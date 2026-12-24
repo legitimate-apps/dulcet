@@ -6655,6 +6655,56 @@
       }
     },
     {
+      "id": "playback.listen_together",
+      "title": "Listen together: one queue for everyone in a SharePlay session, at the same place in the same song, and each may change it",
+      "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#1216-listening-together",
+      "gates": [
+        "account:authenticated"
+      ],
+      "conformance": [],
+      "platforms": {
+        "macos": {
+          "status": "partial",
+          "reason": "DulcetKit: ListenTogetherTests (songs added at the same moment all stay and every device agrees, two people skipping the same song skip one, a late listener gets the whole queue from one message, a song is matched to the same recording on another server and never to another) and twoListenersPauseSeekSkipAndEndTogether in AVPlayerEngineTests (two engines under one coordinator). Used by hand on 2026-12-24 with an iPhone: invited through Messages, the Mac joined in the middle of a song and played it two seconds later; next song, pause, play, a skip and a jump reached it, and pause, play, a skip and clearing the queue on the Mac reached the iPhone. A song only one of the two has was not tried.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "listen-together-two-device-proof",
+            "reason": "SharePlay has no simulator or hosted-runner path: two signed devices with two Apple Accounts must be recorded listening together on this platform, one joining in the middle of a song."
+          }
+        },
+        "ios": {
+          "status": "partial",
+          "reason": "DulcetKit: ListenTogetherTests (songs added at the same moment all stay and every device agrees, two people skipping the same song skip one, a late listener gets the whole queue from one message, a song is matched to the same recording on another server and never to another) and twoListenersPauseSeekSkipAndEndTogether in AVPlayerEngineTests (two engines under one coordinator). Used by hand on 2026-12-24 on an iPhone with a Mac: inviting through Messages while a song goes on, next song, pause, play, a skip, a jump, another album, ten seconds without a connection, a locked screen, leaving, playing something else and joining again, and the end.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "listen-together-two-device-proof",
+            "reason": "SharePlay has no simulator or hosted-runner path: two signed devices with two Apple Accounts must be recorded listening together on this platform, one joining in the middle of a song."
+          }
+        },
+        "ipados": {
+          "status": "partial",
+          "reason": "DulcetKit: ListenTogetherTests (songs added at the same moment all stay and every device agrees, two people skipping the same song skip one, a late listener gets the whole queue from one message, a song is matched to the same recording on another server and never to another) and twoListenersPauseSeekSkipAndEndTogether in AVPlayerEngineTests (two engines under one coordinator). The iPad runs the iPhone's code; a session on an iPad was not tried.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "listen-together-two-device-proof",
+            "reason": "SharePlay has no simulator or hosted-runner path: two signed devices with two Apple Accounts must be recorded listening together on this platform, one joining in the middle of a song."
+          }
+        },
+        "tvos": {
+          "status": "planned",
+          "reason": "Apple TV has no Listen Together yet."
+        },
+        "android": {
+          "status": "n/a",
+          "reason": "SharePlay is Apple's."
+        },
+        "androidtv": {
+          "status": "n/a",
+          "reason": "SharePlay is Apple's."
+        }
+      }
+    },
+    {
       "id": "playlists.people",
       "title": "The people of a playlist: its maker adds and removes them, each can leave, and one that somebody shared is new until it is opened",
       "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#299-my-library-in-the-apps",
