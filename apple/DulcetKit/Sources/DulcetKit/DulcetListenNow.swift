@@ -149,7 +149,7 @@ struct DulcetListenNowView: View {
 /// waits until every shelf has answered: it is the last thing on the page, so nothing moves for it.
 private struct DulcetListenNowServerShelf: View {
     /// With this many shelves of their own a Home is full.
-    private static let enoughShelves = 3
+    private static let enoughShelves = 4
     @Environment(DulcetPresentationStore.self) private var store
     @State private var model = DulcetLibraryWindowModel(query: .listenNow(.newest))
     let page: DulcetShelfPageModel
