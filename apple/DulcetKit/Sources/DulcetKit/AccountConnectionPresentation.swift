@@ -3168,6 +3168,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     ) {
         latestPlaybackPresentation = presentation
         presentation.nowPlaying.map { librarySession?.played($0) }
+        librarySession?.playbackLoads(presentation.status == .preparing || presentation.nowPlaying?.phase == .buffering)
         let destination = selectNowPlaying ? .nowPlaying : currentSnapshot.selectedDestination
         let state: DulcetPresentationState
         if destination == .nowPlaying {

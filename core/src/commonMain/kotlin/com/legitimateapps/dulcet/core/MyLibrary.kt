@@ -680,6 +680,7 @@ internal class MyLibrary(
                 if (outcome is MutationOutcome.Saved) readAfterWrite(outcome)
             }
         }
+        reader.myLibraryFailedAgain = { if (lastError?.automaticRetryFloorMillis() != null) refresh() }
         reader.addVisibleSurface {
             // Revalidate an offered library, or retry detection a shell requested but which never
             // obtained an answer (offline or failed). An account not asked for, or known to lack
@@ -834,6 +835,7 @@ internal class MyLibrary(
             lastError = (outcome as? MyLibraryRefreshOutcome.Failed)?.error
             refreshedThisSession = refreshedThisSession || outcome !is MyLibraryRefreshOutcome.Failed
             changed()
+            lastError?.automaticRetryFloorMillis()?.let(reader::readFailedForNow)
             if (outcome !is MyLibraryRefreshOutcome.Failed) reader.scope.launch { guardedSuspend { readArtistPictures() } }
             outcome
         }
@@ -1092,6 +1094,7 @@ internal class MyLibrary(
 
     private fun writePage(page: MyLibraryPage) {
         serverTotals = page.serverTotals
+        reader.serverTotals = page.serverTotals
         writingLibraryPage = true
         try {
             reader.cache.writeEntities(CacheWriteStamp(page.issueSeq, reader.cache.now(), null), CacheEntitySource.ListPage, page.entities)

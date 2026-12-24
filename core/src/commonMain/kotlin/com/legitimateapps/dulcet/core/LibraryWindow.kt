@@ -161,8 +161,31 @@ internal abstract class ReaderHandle(
      */
     protected open fun owedFailure(): DomainError? = null
 
-    protected val hasUnansweredRead: Boolean
-        get() = failure == DomainError.Transport.Unreachable || failure == DomainError.Transport.Timeout
+    /** The last read failed in a way that passes, so however fresh the content is, it is read again. */
+    protected val hasUnansweredRead: Boolean get() = failure?.automaticRetryFloorMillis() != null
+
+    /** The floor under the wait before this screen is read again by itself; null when nothing failed, or only a person can help. */
+    private val retryFloorMillis: Long? get() = (failure ?: owedFailure())?.automaticRetryFloorMillis()
+
+    /** During [readFailedAgain] the screen goes on saying what failed until there is an answer, so its line doesn't come and go. */
+    private var readsFailedAgain = false
+
+    /** Reads this screen again if its last read failed in a way that passes; the reader's timer calls this. */
+    suspend fun readFailedAgain() = guarded {
+        lock.withLock {
+            if (!closed && retryFloorMillis != null) {
+                readsFailedAgain = true
+                try {
+                    performRevalidate(RevalidateCause.Open)
+                } finally {
+                    readsFailedAgain = false
+                }
+            }
+        }
+    }
+
+    /** A read is in flight or coming, and the screen should say so. */
+    private fun saysReading(error: DomainError?): Boolean = (inFlight > 0 || revalidationPending) && !(readsFailedAgain && error != null)
 
     /** Builds the publication from the cache as it stands now. */
     protected abstract fun snapshot(): LibraryPublication
@@ -247,6 +270,7 @@ internal abstract class ReaderHandle(
             )
         }
         emit(publication)
+        if (inFlight == 0 && !revalidationPending) retryFloorMillis?.let(reader::readFailedForNow)
     }
 
     /**
@@ -333,6 +357,7 @@ internal abstract class ReaderHandle(
         closed = true
         jobs.toList().forEach { it.cancel() }
         reader.lookAhead.windowClosed(this)
+        reader.wholeAlbums.pageClosed(this)
         reader.closed(this)
     }
 
@@ -344,7 +369,7 @@ internal abstract class ReaderHandle(
         return when {
             !reader.online -> LibraryFreshness.Cached(asOfWall, offlineReason())
             // The label follows the read: a read in flight says so, quiet or not.
-            inFlight > 0 || revalidationPending -> LibraryFreshness.Cached(asOfWall, LibraryCachedReason.Revalidating)
+            saysReading(error) -> LibraryFreshness.Cached(asOfWall, LibraryCachedReason.Revalidating)
             reader.completingReconnect && quietUntilReconnectEnds -> LibraryFreshness.Cached(asOfWall, offlineReason())
             // Nothing is `live` until a reconnect has run every step (§16.14).
             reader.completingReconnect -> LibraryFreshness.Cached(asOfWall, LibraryCachedReason.Revalidating)
@@ -383,7 +408,7 @@ internal abstract class ReaderHandle(
                     ReaderStandstill.InternalFailure -> LibraryUnavailableReason.InternalFailure
                 },
             )
-            inFlight > 0 || revalidationPending || reader.completingReconnect -> LibraryFreshness.Loading
+            saysReading(error) || reader.completingReconnect -> LibraryFreshness.Loading
             internalFailure -> LibraryFreshness.Unavailable(LibraryUnavailableReason.InternalFailure)
             error != null -> LibraryFreshness.Unavailable(LibraryUnavailableReason.Failed(error))
             else -> LibraryFreshness.Loading
@@ -1629,6 +1654,7 @@ internal class ListWindow(
             val itemsFrom = firstIndex.coerceIn(0, published.lastIndex)
             val itemsTo = lastIndex.coerceIn(itemsFrom, published.lastIndex)
             reader.lookAhead.viewportChanged(this, published, itemsFrom, itemsTo)
+            if (query == WholeAlbumList.QUERY) reader.wholeAlbums.pageMoved(this)
         }
     }
 
@@ -1706,9 +1732,10 @@ internal class ListWindow(
     private fun hasRowsUnder(index: Int?, rows: List<LibraryItem>, state: CachedListState?): Boolean =
         index == null || index + ROWS_UNDER_A_LETTER <= rows.size || state?.total?.let { state.endLoadedOffset >= it } == true
 
-    private fun withRowsUnder(position: Int, total: Int?): IntRange {
-        val last = position + ROWS_UNDER_A_LETTER - 1
-        return position..(if (total != null) minOf(last, total - 1).coerceAtLeast(position) else last)
+    /** [found] is where the letter can begin: its rows are counted from the latest of those places. */
+    private fun withRowsUnder(found: IntRange, total: Int?): IntRange {
+        val last = found.last + ROWS_UNDER_A_LETTER - 1
+        return found.first..(if (total != null) minOf(last, total - 1).coerceAtLeast(found.first) else last)
     }
 
     /** Reads the window anew around [positions], wherever it stood. Returns whether there is still a screen to go on for. */
@@ -1764,14 +1791,14 @@ internal class ListWindow(
             val targetRank = catalogTargetRank(target, placement)
             val jumpToStart = (placement == CatalogLetterPlacement.NonLettersFirst && targetRank == 0) ||
                 (placement == CatalogLetterPlacement.LettersFirst && target == "A")
-            val rawOffset = if (jumpToStart) {
-                0
+            val found = if (jumpToStart) {
+                0..0
             } else {
                 locateOffsetForLetter(targetRank, epoch, sizeParameter, mode, placement) ?: return@live
             }
-            val totalKnown = cache.listState(spec.listKey)?.total
-            val targetOffset = if (totalKnown != null && totalKnown > 0) rawOffset.coerceIn(0, totalKnown - 1) else rawOffset
-            if (!moveWindow(withRowsUnder(targetOffset, totalKnown), epoch)) return@live
+            val totalKnown = cache.listState(spec.listKey)?.total?.takeIf { it > 0 }
+            val places = if (totalKnown != null) found.first.coerceIn(0, totalKnown - 1)..found.last else found
+            if (!moveWindow(withRowsUnder(places, totalKnown), epoch)) return@live
             // If the binary search stopped slightly before the target letter's first item and that
             // item landed on the next page, step forward one page so the target letter is in view.
             val rowsAfter = itemsOf(cache.listRows(spec.listKey), dedupe = true).first
@@ -1781,7 +1808,7 @@ internal class ListWindow(
                 stateAfter != null && stateAfter.coverage != CacheCoverage.Complete &&
                 (stateAfter.total == null || stateAfter.endLoadedOffset < stateAfter.total)
             ) {
-                moveWindow(withRowsUnder(stateAfter.endLoadedOffset, stateAfter.total), reader.sessionEpoch ?: epoch)
+                moveWindow(withRowsUnder(stateAfter.endLoadedOffset..stateAfter.endLoadedOffset, stateAfter.total), reader.sessionEpoch ?: epoch)
             }
             val finalRows = itemsOf(cache.listRows(spec.listKey), dedupe = true).first
             val anchorIdx = findLocalIndexForLetter(finalRows, target, mode, placement)
@@ -1845,7 +1872,7 @@ internal class ListWindow(
     }
 
     /**
-     * The first offset at or past [targetRank], to within half a page, from single-row probes
+     * Where the first row at or past [targetRank] can be, to within half a page, from single-row probes
      * (size=1). Three are asked at once, and what earlier jumps found narrows the search: on
      * 44,000 songs a first letter takes about six round trips, a later one fewer.
      */
@@ -1855,7 +1882,7 @@ internal class ListWindow(
         sizeParameter: String,
         mode: LetterJumpMode,
         placement: CatalogLetterPlacement,
-    ): Int? {
+    ): IntRange? {
         suspend fun probeRank(offset: Int): Int? {
             val probe = probeTextAt(offset, sizeParameter, mode) ?: return null
             val text = probe.second ?: return Int.MAX_VALUE // empty page means past end of list
@@ -1894,7 +1921,7 @@ internal class ListWindow(
             }
             steps += 1
         }
-        return minOf(lo, hi)
+        return minOf(lo, hi)..hi
     }
 
     // ---- Presentation -------------------------------------------------------------------------------
@@ -1924,6 +1951,9 @@ internal class ListWindow(
     }
 
     private fun listSnapshot(): LibraryPublication {
+        val restored = query == WholeAlbumList.QUERY && (!reader.online || reader.serverUnreachable) && reader.wholeAlbums.restorePage()
+        // A page read before that no longer fits what the list holds now.
+        if (restored) generation += 1
         val state = cache.listState(spec.listKey)
         filteredSongs(state)?.let { songs ->
             val (sort, filter) = songsChoice ?: ("title" to "all")
@@ -1955,6 +1985,10 @@ internal class ListWindow(
         publishedPositions = positions
         val current = reader.sessionEpoch
         val liveUnderCurrent = liveThisSession && current != null && state.windowEpoch == current.key
+        if (restored && pendingAnchor == null && published.isNotEmpty()) {
+            val place = items.indexOfFirst { it.rawId == viewportFirstRawId }
+            if (place >= 0) pendingAnchor = LibraryAnchor(items[place].rawId, place)
+        }
         val anchor = pendingAnchor.also { pendingAnchor = null }
         return LibraryPublication(
             query = query,

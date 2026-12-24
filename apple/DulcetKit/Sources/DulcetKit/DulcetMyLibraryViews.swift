@@ -52,6 +52,11 @@ struct DulcetMyLibraryButton: View {
     @State private var answered: Bool?
     @State private var addedHere = false
     private static let answerHolds: Duration = .seconds(5)
+#if os(iOS)
+    private static let standsInColumns = false
+#else
+    private static let standsInColumns = true
+#endif
 
     static func title(membership: DulcetMyLibraryMembership, trackHasOnlyAlbumMembership: Bool) -> String {
         if membership == .added {
@@ -83,8 +88,9 @@ struct DulcetMyLibraryButton: View {
                     DulcetLibraryMark(style: style, isOn: shown)
                 }
                 .buttonStyle(.borderless)
-                // It keeps its room, so the times above and below it stay in line.
                 .opacity(hidden ? 0 : 1)
+                // In a table it keeps its room, so the times above and below it stay in line.
+                .frame(width: hidden && !Self.standsInColumns ? 0 : nil)
                 .disabled(hidden)
                 .accessibilityHidden(hidden)
                 .onChange(of: on) { _, published in if published == answered { answered = nil } }

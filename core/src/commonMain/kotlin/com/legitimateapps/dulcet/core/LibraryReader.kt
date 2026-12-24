@@ -106,6 +106,10 @@ internal class LibraryReader(
     private val permits = Semaphore(config.serverConcurrency)
     private val handles = mutableListOf<ReaderHandle>()
     internal val lookAhead = DetailLookAhead(this)
+    internal val wholeAlbums = WholeAlbumList(this)
+
+    /** What the server last said it has altogether; null from one that doesn't say. */
+    internal var serverTotals: ServerLibraryTotals? = null
 
     /** One writer per list: two handles on the same list serialize their live operations. */
     private val listLocks = mutableMapOf<String, Mutex>()
@@ -253,6 +257,7 @@ internal class LibraryReader(
         val changed = serverUnreachable != value
         serverUnreachable = value
         if (!online) return
+        if (changed && !value) failedReadRetryDelayMillis = config.reconnectRetryInitialMillis
         if (changed && republish) {
             visibleHandles().forEach(ReaderHandle::republish)
             localPlayabilityChanged?.invoke()
@@ -800,6 +805,38 @@ internal class LibraryReader(
         }
     }
 
+    /** The one [readFailedAgain] coming; null when none is. */
+    private var failedReadRetry: Job? = null
+    private var failedReadRetryDelayMillis: Long = config.reconnectRetryInitialMillis
+
+    /** Set by [MyLibrary]: reads it again if its last refresh failed in a way that passes. */
+    internal var myLibraryFailedAgain: (suspend () -> Unit)? = null
+
+    /**
+     * Something open says its last read failed in a way that passes ([automaticRetryFloorMillis]) while the reader stays
+     * online: typically a proxy's 502 while the server restarts. No reconnect follows and the epoch may never change, so
+     * it is read again by itself, after the wait a reconnect starts with and then ever longer, until there is an answer.
+     * Never in the background. While [serverUnreachable], the probe's answer republishes every screen, which asks again.
+     */
+    internal fun readFailedForNow(floorMillis: Long) {
+        if (!online || !foreground || serverUnreachable || failedReadRetry != null) return
+        val base = failedReadRetryDelayMillis
+        failedReadRetryDelayMillis = minOf(base * 2, config.reconnectRetryMaxMillis)
+        failedReadRetry = scope.launch {
+            delay(maxOf(base, floorMillis))
+            failedReadRetry = null
+            readFailedAgain()
+        }
+    }
+
+    private suspend fun readFailedAgain() {
+        if (!online || !foreground || serverUnreachable) return
+        visibleHandles().forEach { it.readFailedAgain() }
+        myLibraryFailedAgain?.invoke()
+        // Whatever failed again has asked for the next one.
+        if (failedReadRetry == null) failedReadRetryDelayMillis = config.reconnectRetryInitialMillis
+    }
+
     /**
      * The in-foreground epoch cadence (§16.11 policy 1): every [LibraryReaderConfig.epochIntervalMillis]
      * while the app is in the foreground and a library screen is open. Nothing reads the epoch in
@@ -822,11 +859,19 @@ internal class LibraryReader(
             reconnectRetry = null
             serverProbe?.cancel()
             serverProbe = null
+            failedReadRetry?.cancel()
+            failedReadRetry = null
             return
         }
+        failedReadRetryDelayMillis = config.reconnectRetryInitialMillis
         if ((!online || serverUnreachable) && reachable) {
             reconnectRetryDelayMillis = config.reconnectRetryInitialMillis
             startReconnect()
+        } else if (failedReadRetry == null) {
+            failedReadRetry = scope.launch {
+                failedReadRetry = null
+                readFailedAgain()
+            }
         }
         periodicEpoch = scope.launch {
             while (true) {
@@ -921,6 +966,7 @@ internal class LibraryReader(
         if (!online) return
         changeOnline(false)
         lookAhead.cancelAll()
+        wholeAlbums.stop()
         visibleHandles().forEach { it.republish() }
         revalidateSurfaces()
     }
@@ -953,7 +999,12 @@ internal class LibraryReader(
     fun setNetworkConstrained(constrained: Boolean) {
         checkConfined()
         networkConstrained = constrained
-        if (constrained) lookAhead.cancelAll()
+        if (constrained) {
+            lookAhead.cancelAll()
+            wholeAlbums.stop()
+        } else {
+            wholeAlbums.goOn()
+        }
     }
 
     internal var localCollectionsChanged: (() -> Unit)? = null
@@ -1661,6 +1712,10 @@ internal data class LibraryReaderConfig(
     val lookAheadSettleMillis: Long = 300,
     val lookAheadMaxPerViewport: Int = 24,
     val lookAheadInFlight: Int = 2,
+    /** Whether Albums is kept from its first row to its last ([WholeAlbumList]), and when its page counts as still. */
+    val keepsWholeAlbumList: Boolean = false,
+    val wholeAlbumListSettleMillis: Long = 2_000,
+    val wholeAlbumListPageSize: Int = 500,
     /** How often a torn page is re-read before the window is labelled unverified instead. */
     val maxTearRetries: Int = 3,
     /** The in-foreground epoch cadence while a library screen is visible (ASSUMED, §16.11). */
@@ -1688,6 +1743,7 @@ internal data class LibraryReaderConfig(
         require(wholeSongsLimit > 0 && wholeSongsPageSize in 1..500 && wholeSongsInFlight >= 1)
         require(serverConcurrency > 0 && lookAheadInFlight in 1..serverConcurrency)
         require(lookAheadMaxPerViewport >= 0 && lookAheadSettleMillis >= 0 && maxTearRetries > 0)
+        require(wholeAlbumListSettleMillis >= 0 && wholeAlbumListPageSize in 1..500)
         require(epochIntervalMillis > 0)
         require(reconnectRetryInitialMillis > 0 && reconnectRetryMaxMillis >= reconnectRetryInitialMillis)
     }
