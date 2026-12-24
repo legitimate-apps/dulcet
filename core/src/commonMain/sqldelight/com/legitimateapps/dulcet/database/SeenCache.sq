@@ -767,7 +767,7 @@ WHERE rowid > :after AND +server_id = :server_id ORDER BY rowid LIMIT :limit;
 
 -- What a first letter or two can begin, in name order and by index, without the rows themselves.
 selectArtistNamesBetween:
-SELECT raw_id, name, normalized_name FROM cache_artist
+SELECT raw_id, name, normalized_name, starred, album_count FROM cache_artist
 WHERE server_id = :server_id AND normalized_name >= :from AND normalized_name < :to AND gone = 0;
 
 selectAlbumTitlesBetween:

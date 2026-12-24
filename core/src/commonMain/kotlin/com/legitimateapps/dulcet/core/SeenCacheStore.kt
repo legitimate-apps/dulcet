@@ -1346,10 +1346,13 @@ internal class BoundSeenCache internal constructor(
     }
 
     /** A row by its name alone: [normalized] is the name as stored for searching. */
-    data class NamedRow(val rawId: String, val name: String, val normalized: String, val albumRawId: String? = null)
+    data class NamedRow(val rawId: String, val name: String, val normalized: String, val albumRawId: String? = null,
+        val artist: ArtistStanding = ArtistStanding.Unknown)
 
     fun artistNamesBetween(from: String, to: String): List<NamedRow> =
-        queries.selectArtistNamesBetween(serverId, from, to) { id, name, normalized -> NamedRow(id, name, normalized.orEmpty()) }.executeAsList()
+        queries.selectArtistNamesBetween(serverId, from, to) { id, name, normalized, starred, albums ->
+            NamedRow(id, name, normalized.orEmpty(), artist = ArtistStanding(starred == 1L, albums?.toInt() ?: 0))
+        }.executeAsList()
 
     fun albumTitlesBetween(from: String, to: String): List<NamedRow> =
         queries.selectAlbumTitlesBetween(serverId, from, to) { id, title, normalized -> NamedRow(id, title.orEmpty(), normalized.orEmpty()) }.executeAsList()

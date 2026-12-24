@@ -22,7 +22,9 @@ class SearchFirstLettersTest {
             val albums = listOf("Ra", "“Ra”", "Re") + List(1_200) { name(random.nextInt(1, 3)) }
             fun credit(at: Int) = listOf(CacheCredit(CreditRole.Artist, artists[at % artists.size], "artist-${at % artists.size}"))
             cache.writeEntities(CacheWriteStamp(cache.issue(), 1, null), CacheEntitySource.Search, CacheEntities(
-                artists = artists.mapIndexed { at, it -> CacheArtistRecord("artist-$at", it) },
+                artists = artists.mapIndexed { at, it -> 
+                    CacheArtistRecord("artist-$at", it, albumCount = (at * 7) % 23, userState = CacheUserState(starred = at % 211 == 9))
+                },
                 albums = albums.mapIndexed { at, it -> CacheAlbumRecord("album-$at", it, credits = credit(at), year = 1970 + at % 50) },
                 tracks = List(3_600) { at ->
                     CacheTrackRecord("song-$at", albumRawId = "album-${at / 3}", title = name(random.nextInt(1, 4)), albumTitle = albums[at / 3],
@@ -48,7 +50,10 @@ class SearchFirstLettersTest {
                 }
             }
             fun leads(rows: List<SearchResultItem>) =
-                topResultIndex(query, rows.map { LibrarySearchRow(it, SearchResultSource.Device, null, null) })?.let { rows[it].id.rawId }
+                topResultIndex(query, rows.map {
+                    val artist = if (it.type == SearchResultType.Artist) cache.artist(it.id.rawId)?.record else null
+                    LibrarySearchRow(it, SearchResultSource.Device, favourite = artist?.userState?.starred, rating = null, albumCount = artist?.albumCount)
+                })?.let { rows[it].id.rawId }
             assertEquals(leads(all), leads(first), "what leads $query")
         }
         return shorter
@@ -56,6 +61,18 @@ class SearchFirstLettersTest {
 
     @Test fun aFirstLetterBringsTheRowsThatLeadTheWholeSearch() = withLibrary { cache ->
         assertTrue(check(cache, null) >= 10, "the library must be large enough to be cut short")
+    }
+
+    @Test fun theFullerOfTwoArtistsComesFirst() = withLibrary { cache ->
+        cache.writeEntities(CacheWriteStamp(cache.issue(), 2, null), CacheEntitySource.Search, CacheEntities(artists = listOf(
+            CacheArtistRecord("one-song", "Raaa", albumCount = 1), CacheArtistRecord("well-known", "Rzz", albumCount = 40),
+            CacheArtistRecord("favourite", "Rzzz", albumCount = 2, userState = CacheUserState(starred = true)))))
+        fun rows(query: String) = SeenCacheSearch(cache).search(query).items.filter { it.type == SearchResultType.Artist }
+        fun artists(query: String) = rows(query).map { it.id.rawId }
+        assertTrue(artists("r").indexOf("favourite") < artists("r").indexOf("well-known"))
+        assertEquals("well-known", artists("r").first { !it.startsWith("artist-") && it != "favourite" })
+        assertEquals("ra", rows("ra").first().title.filter(Char::isLetter).lowercase(), "a name that is exactly the text stays first")
+        assertEquals(listOf("well-known", "favourite"), artists("rzz"))
     }
 
     @Test fun soDoesAFirstLetterInMyLibrary() = withLibrary { cache ->

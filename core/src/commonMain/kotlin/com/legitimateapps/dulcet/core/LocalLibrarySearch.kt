@@ -93,11 +93,13 @@ internal class SeenCacheSearch(
         val needle = NameQuery(normalized)
         val provider = cache.serverId
         val userStates = mutableMapOf<CacheListMember, CacheUserState>()
+        val standings = HashMap<String, ArtistStanding>()
         val first = if (everything) FirstLetters.None else firstLetters(normalized, library, checkCurrent)
         val artists = (first.artists ?: cache.searchArtists(needle)).filter {
             library.holds(SearchResultType.Artist, it.record.rawId) && normalized.matchesField(it.record.name)
         }.map {
             userStates[CacheListMember(CacheItemKind.Artist, it.record.rawId)] = it.record.userState
+            standings[it.record.rawId] = it.record.standing()
             it.record.toSearchResult(provider)
         }
         checkCurrent()
@@ -130,7 +132,7 @@ internal class SeenCacheSearch(
             typed + mistyped(trimmed, already, userStates, library, checkCurrent)
         }
         return Matches(
-            rankResultsStably(trimmed, found) { id ->
+            rankResultsStably(trimmed, found, { standings[it] ?: cache.artist(it)?.record.standing() }) { id ->
                 SongStanding(cache.listens(id), userStates[CacheListMember(CacheItemKind.Track, id)]?.playCount)
             },
             userStates,
@@ -159,17 +161,20 @@ internal class SeenCacheSearch(
                 row.takeIf { (same || key.startsWith(text)) && library.holds(type, row.rawId, row.albumRawId) }?.let { it to same }
             }
         fun leading(rows: List<Pair<BoundSeenCache.NamedRow, Boolean>>): List<String>? = if (rows.size < FIRST_ROWS) null else {
-            rows.sortedWith(compareBy({ !it.second }, { it.first.normalized }, { it.first.rawId })).take(FIRST_ROWS).map { it.first.rawId }
+            rows.sortedWith(compareBy({ !it.second }, { !it.first.artist.favourite }, { -it.first.artist.albums }, { it.first.normalized }, { it.first.rawId })).take(FIRST_ROWS).map { it.first.rawId }
         }
         val artists = leading(beginning(SearchResultType.Artist, cache::artistNamesBetween))
         checkCurrent()
-        val albumRows = beginning(SearchResultType.Album, cache::albumTitlesBetween)
-        val albums = leading(albumRows)
+        // A song can be in My Library without its album, so albums named exactly this count wherever they are.
+        val albumsNamed = mutableSetOf<String>()
+        val albums = leading(beginning(SearchResultType.Album) { from, to ->
+            cache.albumTitlesBetween(from, to).onEach { if (nameSearchKey(it.name).sameName(text)) albumsNamed += it.normalized }
+        })
         val tracks = leading(beginning(SearchResultType.Track, cache::trackTitlesBetween))
         checkCurrent()
         val exactly = if (albums == null && tracks == null) emptyList() else {
             (between.flatMap { (from, to) -> cache.creditNamesBetween(from, to) }.filter { nameSearchKey(it).sameName(text) } +
-                albumRows.filter { it.second }.map { it.first.normalized }).distinct()
+                albumsNamed).distinct()
         }
         return FirstLetters(
             artists?.let(cache::artistsForSearch),

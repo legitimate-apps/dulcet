@@ -315,6 +315,8 @@ internal data class LibrarySearchRow(
      * every other server. After the person's own listening, breaks ties for the Top Result.
      */
     val listens: Long? = null,
+    /** How many albums the server has of an artist; the fuller of two artists that match alike comes first. */
+    val albumCount: Int? = null,
     val lyricLine: String? = null,
     val lyricOnly: Boolean = false,
 )
@@ -797,6 +799,7 @@ internal class LibrarySearchSession(
                     entities.artists.map { it.toSearchResult(provider) } +
                         entities.albums.map { it.toSearchResult(provider) } +
                         entities.tracks.map { it.toSearchResult(provider) },
+                    artists = { id -> entities.artists.firstOrNull { it.rawId == id }.standing() },
                 ) { id -> SongStanding(cache.listens(id), entities.tracks.firstOrNull { it.rawId == id }?.userState?.playCount) },
                 readAt = cache.now(),
                 epochKey = epochKey,
@@ -877,6 +880,7 @@ internal class LibrarySearchSession(
                 rating = overlay?.userRating ?: state?.userRating,
                 playCount = state?.playCount,
                 listens = if (item.type == SearchResultType.Track) cache.listens(item.id.rawId) else null,
+                albumCount = if (item.type == SearchResultType.Artist) cache.artist(item.id.rawId)?.record?.albumCount else null,
                 playability = when {
                     item.type == SearchResultType.Track -> reader.trackPlayability(item.id.rawId, downloaded)
                     local == null -> null
@@ -1074,6 +1078,14 @@ internal data class SongStanding(val listens: Long?, val plays: Long?) {
     companion object { val Unknown = SongStanding(null, null) }
 }
 
+/** What puts one of two artists first whose names match alike: a favourite, then the one with more albums here. */
+internal data class ArtistStanding(val favourite: Boolean, val albums: Int) {
+    companion object { val Unknown = ArtistStanding(false, 0) }
+}
+
+internal fun CacheArtistRecord?.standing(): ArtistStanding =
+    if (this == null) ArtistStanding.Unknown else ArtistStanding(userState.starred == true, albumCount ?: 0)
+
 /**
  * [rankResults] with a total order: ties within a match tier and type never break on input order.
  * The reader's search uses it for both halves, so the same rows rank the same way whichever order
@@ -1082,12 +1094,14 @@ internal data class SongStanding(val listens: Long?, val plays: Long?) {
  *
  * Songs found by their artist or album, not by their own title, all match alike. They go by
  * [standing]: worldwide listens, then this person's plays, then album order (newest album first,
- * its songs as on the record). Everything else that ties goes by title. The opaque id settles what
+ * its songs as on the record). Artists that match alike go by [artists]: "b" brings the Beatles before
+ * a name from one compilation. Everything else that ties goes by title. The opaque id settles what
  * is left.
  */
 internal fun rankResultsStably(
     query: String,
     results: List<SearchResultItem>,
+    artists: (artistRawId: String) -> ArtistStanding = { ArtistStanding.Unknown },
     standing: (trackRawId: String) -> SongStanding = { SongStanding.Unknown },
 ): List<SearchResultItem> {
     val normalizedQuery = nameSearchKey(query)
@@ -1101,6 +1115,7 @@ internal fun rankResultsStably(
         val listens: Long = 0, val plays: Long = 0, val year: Int = 0,
         /** A song that only carries the name searched for. */
         val carried: Boolean = false,
+        val artist: ArtistStanding = ArtistStanding.Unknown,
     )
     val byStanding = Comparator<Ranked> { a, b ->
         var order = b.listens.compareTo(a.listens)
@@ -1115,6 +1130,7 @@ internal fun rankResultsStably(
     return results.map {
         val match = matchRank(normalizedQuery, it, typed)
         val title = normalizeSearchText(it.title)
+        if (it.type == SearchResultType.Artist) return@map Ranked(it, match, typeRank(it.type), title, artist = artists(it.id.rawId))
         if (it.type != SearchResultType.Track || !isCarriedMatch(match)) return@map Ranked(it, match, typeRank(it.type), title)
         val known = standing(it.id.rawId)
         Ranked(it, match, typeRank(it.type), title, known.listens ?: 0, known.plays ?: 0,
@@ -1123,6 +1139,8 @@ internal fun rankResultsStably(
         var order = a.match.compareTo(b.match)
         if (order == 0) order = a.type.compareTo(b.type)
         if (order == 0 && a.carried && b.carried) order = byStanding.compare(a, b)
+        if (order == 0) order = b.artist.favourite.compareTo(a.artist.favourite)
+        if (order == 0) order = b.artist.albums.compareTo(a.artist.albums)
         if (order == 0) order = a.title.compareTo(b.title)
         if (order == 0) order = a.item.id.rawId.compareTo(b.item.id.rawId)
         order
@@ -1137,7 +1155,9 @@ internal fun LibrarySearchPublication.rankedRows(): List<LibrarySearchRow> {
     val byId = ordinary.associateBy { it.item.id }
     val songs = ordinary.filter { it.item.type == SearchResultType.Track }
         .associate { it.item.id.rawId to SongStanding(it.listens, it.playCount) }
-    return rankResultsStably(query.trim(), ordinary.map(LibrarySearchRow::item)) { songs[it] ?: SongStanding.Unknown }
+    val artists = ordinary.filter { it.item.type == SearchResultType.Artist }
+        .associate { it.item.id.rawId to ArtistStanding(it.favourite == true, it.albumCount ?: 0) }
+    return rankResultsStably(query.trim(), ordinary.map(LibrarySearchRow::item), { artists[it] ?: ArtistStanding.Unknown }) { songs[it] ?: SongStanding.Unknown }
         .map { byId.getValue(it.id) } + rows.drop(ordinary.size)
 }
 
@@ -1175,6 +1195,8 @@ internal fun TypedName.rank(result: SearchResultItem): Int? =
  * 3. the recording whose title and album are free of alternate-version markers;
  * 4. worldwide listens ([LibrarySearchRow.listens]) among recordings in the same version tier.
  *
+ * Artists that share a rank go by favourite, then by how many albums the server has of them.
+ *
  * Title and opaque id settle ties independently of the order in which rows arrive. A match that
  * only sits inside a word (`matchRank` above 5) leads nothing. A name one typing mistake away leads
  * when nothing matches as typed.
@@ -1211,6 +1233,7 @@ internal fun topResultIndex(query: String, rows: List<LibrarySearchRow>): Int? {
             { -personalPlays(it) },
             { it.alternate },
             { -(it.row.listens ?: 0L) },
+            { -(it.row.albumCount ?: 0) },
             { it.title },
             { it.row.item.id.rawId },
         ),
