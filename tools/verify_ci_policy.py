@@ -843,8 +843,7 @@ def partial_rerun_errors(workflow: Path, lines: list[str]) -> list[str]:
 
 # The checks branch protection requires, matched on a job's id or its name. One that needs other
 # jobs or downloads artifacts gates a merge on their outcome, so it is held to the aggregator rules
-# below whether or not it currently verifies anything. One that does neither (parity-gate today)
-# checks its own work and is not an aggregator.
+# below whether or not it currently verifies anything.
 REQUIRED_CHECKS = {"apple-ci", "core-ci", "parity-gate"}
 # Shell reads of Actions artifacts: `gh run download`, or the artifacts REST API by its path. Local
 # paths that merely contain "artifacts" (`ls build/artifacts/1`) are not reads and do not match.
@@ -1013,7 +1012,8 @@ def aggregator_errors(workflow: Path, lines: list[str]) -> list[str]:
         verify_steps = [index for index, step in enumerate(agg_steps)
                         if any(words[:2] == ["python3", "tools/verify-parity-evidence"]
                                for words in direct_commands(str(step.get("run", ""))))]
-        if len(verify_steps) != 1:
+        # parity-gate cites no JUnit: it reads no artifact, only the result of its one checks job.
+        if len(verify_steps) != 1 and not (aggregator == "parity-gate" and not verify_steps and not download_steps):
             found.append(
                 f"{workflow}: job {aggregator} must make exactly one direct "
                 f"python3 tools/verify-parity-evidence call, and makes {len(verify_steps)}; a call "
@@ -1540,12 +1540,78 @@ def merge_gate_errors(apple_lines: list[str], tour_lines: list[str] | None) -> l
     return errors
 
 
+# spec §21.6 (2026-12-24): a push to main may rest on its pull request's checks for the same tree. The
+# one thing that can say so is the plan job's `proved` step, which runs on a push to main and nowhere
+# else; every other event leaves its output empty, and an empty output runs everything. So a pull
+# request cannot skip a leg this way as long as each piece below is exactly this.
+# Each entry: check, plan job, plan outputs, and the jobs held to the first output.
+PROVED_STEP = {"id": "proved", "continue-on-error": "true",
+               "if": "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}"}
+REUSED = "${{ steps.proved.outputs.reused }}"
+NOT_REUSED = "${{ steps.proved.outputs.reused == '' }}"
+PLANNED_UNLESS_REUSED = "${{ steps.proved.outputs.reused != '' && 'false' || steps.plan.outputs.%s }}"
+REUSE = (
+    ("core-ci", "core-plan", {"legs": NOT_REUSED, "reused": REUSED}, "",
+     ("core-build", "conformance-env-linux", "android-emulator")),
+    ("parity-gate", "parity-plan", {"checks": NOT_REUSED, "reused": REUSED}, "", ("parity-checks",)),
+    ("apple-ci", "apple-plan", {"platform": PLANNED_UNLESS_REUSED % "platform",
+                                "core_native": PLANNED_UNLESS_REUSED % "core_native", "reused": REUSED},
+     ' "$PLATFORM_LEGS" "$CORE_NATIVE_LEG"',
+     ("apple-platform", "apple-platform-macos", "apple-platform-tvos", "apple-release-compile")),
+)
+APPLE_REUSE_LEGS = {
+    "PLATFORM_LEGS": "${{ steps.plan.outputs.platform == 'true' && 'apple-platform apple-platform-macos "
+                     "apple-platform-tvos apple-release-compile' || '' }}",
+    "CORE_NATIVE_LEG": "${{ steps.plan.outputs.core_native == 'true' && 'apple-core-native-test' || '' }}",
+}
+
+
+def reuse_errors(texts: dict[str, str]) -> list[str]:
+    errors = []
+    for name, text in texts.items():
+        lines = text.splitlines()
+        rule = next((rule for rule in REUSE if name == f"{rule[0]}.yml"), None)
+        callers = [(job, step) for job, start, end in job_spans(lines) for step in job_steps(lines, start, end)
+                   if "proved_tree" in str(step.get("run", "")) or step.get("id") == "proved"]
+        if rule is None:
+            if callers:
+                errors.append(f".github/workflows/{name}: only core-ci, parity-gate and apple-ci may reuse a "
+                              "pull request's checks (spec §21.6)")
+            continue
+        check, plan_job, outputs, arguments, held = rule
+        where = f".github/workflows/{name}"
+        spans = {job: (start, end) for job, start, end in job_spans(lines)}
+        props = {job: job_properties(lines, *span) for job, span in spans.items()}
+        command = f'python3 tools/proved_tree.py {check}{arguments} >> "$GITHUB_OUTPUT"'
+        environment = {"GITHUB_TOKEN": "${{ github.token }}", **(APPLE_REUSE_LEGS if check == "apple-ci" else {})}
+        if ([job for job, _ in callers] != [plan_job] or callers[0][1].get("run") != command
+                or callers[0][1].get("env") != environment
+                or any(callers[0][1].get(key) != value for key, value in PROVED_STEP.items())):
+            errors.append(f"{where}: {plan_job} must hold the one `proved` step, running exactly `{command}` "
+                          "with the job token, on a push to main only; no other event may reuse a result")
+        plan = props.get(plan_job, {})
+        plan_outputs = plan.get("outputs") if isinstance(plan.get("outputs"), dict) else {}
+        for output, value in outputs.items():
+            if plan_outputs.get(output) != value:
+                errors.append(f"{where}: {plan_job} output {output} must be exactly `{value}`, so everything "
+                              "runs unless the `proved` step named a pull request head")
+        if plan.get("permissions") != {"contents": "read", "checks": "read", "pull-requests": "read"}:
+            errors.append(f"{where}: {plan_job} needs exactly contents, checks and pull-requests, read only")
+        condition = f"${{{{ needs.{plan_job}.outputs.{next(iter(outputs))} == 'true' }}}}"
+        for job in held:
+            if props.get(job, {}).get("if") != condition:
+                errors.append(f"{where}: {job} must run exactly `if: {condition}`; it runs on every pull "
+                              "request" + (" with an Apple input" if check == "apple-ci" else ""))
+    return errors
+
+
 VERIFY_CALL = re.compile(r"(?m)^\s*(?:-\s+)?(?:run:\s*)?python3\s+tools/verify-parity-evidence\b")
 # Applies to the repository, where both apple-ci and apple-design-tour are dispatch-only for full
 # runs; the synthetic fixtures in tools/test-verify-ci-policy have no tour.
 _tour = Path(".github/workflows/apple-design-tour.yml")
 if apple_ci and _tour in workflows:
     errors.extend(merge_gate_errors(apple_ci.splitlines(), _tour.read_text().splitlines()))
+    errors.extend(reuse_errors({workflow.name: workflow.read_text() for workflow in workflows}))
 if apple_ci:
     apple_lines = apple_ci.splitlines()
     apple_jobs = {name: (start, end) for name, start, end in job_spans(apple_lines)}

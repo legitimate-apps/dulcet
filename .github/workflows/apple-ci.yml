@@ -46,15 +46,22 @@ jobs:
   # a workflow that does not run leaves its required check pending forever, while a job skipped by
   # a condition reports, and the required apple-ci job below always runs and decides. Anything the
   # planner cannot establish plans MORE work (tools/ci/plan-apple-legs).
+  #
+  # spec §21.6 (2026-12-24): a push to main whose tree its pull request already proved does not run
+  # the same checks again. Only the `proved` step can say so, it runs on a push to main alone, and
+  # when it is skipped, fails or finds nothing, `reused` is empty and everything below runs.
   apple-plan:
     name: apple-plan
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
+      checks: read
+      pull-requests: read
     outputs:
-      platform: ${{ steps.plan.outputs.platform }}
-      core_native: ${{ steps.plan.outputs.core_native }}
+      platform: ${{ steps.proved.outputs.reused != '' && 'false' || steps.plan.outputs.platform }}
+      core_native: ${{ steps.proved.outputs.reused != '' && 'false' || steps.plan.outputs.core_native }}
+      reused: ${{ steps.proved.outputs.reused }}
       conformance: ${{ steps.plan.outputs.conformance }}
       discover: ${{ steps.plan.outputs.discover }}
     steps:
@@ -71,6 +78,17 @@ jobs:
           DISCOVER_ONLY: ${{ inputs.discover_only || false }}
           PUSH_BEFORE: ${{ github.event.before || '' }}
         run: python3 tools/ci/plan-apple-legs plan --event "$EVENT" --push-before "$PUSH_BEFORE" --conformance-only "$CONFORMANCE_ONLY" --discover-only "$DISCOVER_ONLY" >> "$GITHUB_OUTPUT"
+      # Names the legs this push planned, so the pull request's run must have run and passed them all.
+      - name: Ask whether this push's tree was proved on its pull request
+        id: proved
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PLATFORM_LEGS: ${{ steps.plan.outputs.platform == 'true' && 'apple-platform apple-platform-macos apple-platform-tvos apple-release-compile' || '' }}
+          CORE_NATIVE_LEG: ${{ steps.plan.outputs.core_native == 'true' && 'apple-core-native-test' || '' }}
+        run: python3 tools/proved_tree.py apple-ci "$PLATFORM_LEGS" "$CORE_NATIVE_LEG" >> "$GITHUB_OUTPUT"
 
   # spec §21.5: two parallel legs on the standard hosted image behind the required `apple-ci`
   # job below. This leg is the platform half -- the macOS presentation and captures, then the
@@ -4360,6 +4378,7 @@ jobs:
       DISCOVER_IPHONE_RESULT: ${{ needs.discover-wishlist-iphone.result }}
       DISCOVER_IPAD_RESULT: ${{ needs.discover-wishlist-ipad.result }}
       APPLE_PLAN_RESULT: ${{ needs.apple-plan.result }}
+      REUSED_HEAD: ${{ needs.apple-plan.outputs.reused }}
       RUN_APPLE_PLATFORM: ${{ needs.apple-plan.outputs.platform }}
       RUN_APPLE_CORE_NATIVE: ${{ needs.apple-plan.outputs.core_native }}
       RUN_APPLE_CONFORMANCE: ${{ needs.apple-plan.outputs.conformance }}
@@ -4409,6 +4428,9 @@ jobs:
           python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_DISCOVER" "$DISCOVER_IPHONE_RESULT"
           python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_DISCOVER" "$DISCOVER_IPAD_RESULT"
           echo "APPLE CI LEGS PASS apple-platform=$APPLE_PLATFORM_RESULT apple-platform-macos=$APPLE_PLATFORM_MACOS_RESULT apple-platform-tvos=$APPLE_PLATFORM_TVOS_RESULT apple-release-compile=$APPLE_RELEASE_COMPILE_RESULT apple-core-native-test=$APPLE_CORE_NATIVE_TEST_RESULT apple-conformance-connections=$APPLE_CONFORMANCE_CONNECTIONS_RESULT apple-conformance-core=$APPLE_CONFORMANCE_CORE_RESULT apple-conformance-ipad-iphone=$APPLE_CONFORMANCE_IPAD_IPHONE_RESULT"
+      - name: Say which pull request head a reused result rests on
+        if: ${{ needs.apple-plan.outputs.reused != '' }}
+        run: echo "APPLE CI REUSED the green apple-ci of pull request head $REUSED_HEAD, whose tree is this commit's; no leg ran here" | tee -a "$GITHUB_STEP_SUMMARY"
       # Evidence is resolved only on a run that planned every leg: a plain dispatch, and so before
       # any PROD release (release.yml requires this run green on the commit it ships). The merge
       # gate runs no conformance job, so its FEATURES.yml citations are resolved by the next full

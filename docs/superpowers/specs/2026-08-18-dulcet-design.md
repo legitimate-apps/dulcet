@@ -7947,8 +7947,18 @@ the event name, so a merge cannot cancel a release's full dispatch.
    plans the conformance or Discover jobs. A push reads its own diff from the checkout: exactly
    one commit whose sole parent is the event's `before`. A missing, all-zero or unrelated `before`,
    a multi-commit push or a merge commit plans the merge-gate legs (`platform=true`,
-   `core_native=true`). `apple-plan` needs only `contents: read`; it makes no API request, and no
-   run reuses or inherits another run's proof.
+   `core_native=true`).
+   **Amended 2026-12-24: a push to `main` may rest on its pull request's checks.** `main` takes only
+   up-to-date branches, so a squash merge normally commits exactly the tree the pull request's checks
+   ran on. On such a push `apple-plan`, `core-plan` and `parity-plan` each ask
+   `tools/proved_tree.py`. It accepts only this: one merged pull request into `main` whose merge
+   commit is the pushed commit; a head that contained the `main` it was merged into and has the
+   identical tree; and, as the latest run there by the GitHub Actions app, that workflow's required
+   check green, for `apple-ci` with every leg this push planned green in the same run. The legs are
+   then skipped, and the required check succeeds and names the head it rests on. Anything else,
+   including an API error or no answer, runs everything. A pull request or dispatch never asks: the
+   step runs on a push to `main` only, and `tools/verify_ci_policy.py` holds it there. The plan jobs
+   read with the job's own token (`contents`, `checks` and `pull-requests`, read only).
    Plain manual `workflow_dispatch` runs plan every leg (`platform`, `core_native`, `conformance`,
    `discover`). Neither `apple-ci.yml` nor `apple-design-tour.yml` declares a `schedule` trigger.
    The boolean dispatch input `conformance_only` defaults to `false`; setting it to `true` plans all
@@ -7990,21 +8000,25 @@ the event name, so a merge cannot cancel a release's full dispatch.
    required check green, and one `apple-ci` check suite in which `apple-ci`, all three platform legs
    (`apple-platform`, `apple-platform-macos`, `apple-platform-tvos`) and `apple-release-compile`
    succeeded (the push to `main` provides it; a plain dispatch suite
-   qualifies too). A push that skipped any platform leg does not qualify. **PROD** needs the full
+   qualifies too). When that push reused its pull request's run (item 1), `release_plan.py` finds the
+   pull request and compares the trees itself, and requires that same suite on the pull request's
+   head. A push that skipped a platform leg for any other reason does not qualify. **PROD** needs the full
    run: every required check and the three platform legs, `apple-release-compile`, `apple-conformance-core`,
    `apple-conformance-ipad`, `apple-conformance-iphone`, `apple-conformance-connections` and its
    three native device jobs all concluded `success` on the exact commit, all in the latest
    `apple-ci` aggregator's check suite; results from separate runs cannot be combined. Check IDs
    determine recency, not API response order. Neither a conformance-only dispatch nor a merge-gate
-   push satisfies PROD; a plain full dispatch on the release commit does.
+   push satisfies PROD; a plain full dispatch on the release commit does. PROD never counts a reused
+   result: `core-ci` and `parity-gate` must also have run their own jobs on the release commit, so
+   dispatch those two as well.
    `tools/verify_release_policy.py` fails when a full-run-only `apple-ci` job is missing from
    `release_plan.py`'s `FULL_RUN_JOBS`, when `release.yml` does not pass the channel, and when the
    gate accepts PROD on the merge gate alone or refuses DEV with its merge gate green. Only a dry
    run may waive the gate, and only with the explicit `skip_full_run_gate` input, which defaults
    to `false`.
-5. **`core-ci` keeps its merge-gate core and playback legs unconditional**, including `core-build`,
-   `conformance-env-linux` (about 3.5 minutes) and the `android-emulator` phone and TV playback legs
-   on every pull request and push to `main`, so Linux and Android live-server conformance and playback
+5. **`core-ci` runs its merge-gate core and playback legs on every pull request**, including `core-build`,
+   `conformance-env-linux` (about 3.5 minutes) and the `android-emulator` phone and TV playback legs,
+   and on every push to `main` that does not rest on its pull request (item 1), so Linux and Android live-server conformance and playback
    still gate every merge. `discover-wishlist-android` runs on `workflow_dispatch` only via
    `core-plan` (`discover == 'true'`), matching the Apple Discover/Wishlist legs; `core-ci` downloads
    and resolves Android `FEATURES.yml` parity evidence on that dispatch.
@@ -8012,7 +8026,7 @@ the event name, so a merge cannot cancel a release's full dispatch.
 **What this gives up, stated so it is not rediscovered as a defect.** A pull request can merge with
 a change that breaks Darwin conformance, an iPad layout, a conformance-only
 step, `discover-wishlist-android`, or a
-`FEATURES.yml` citation. The main push does not catch it either: it runs the same merge gate, and
+`FEATURES.yml` citation. The main push does not catch it either: it runs the same merge gate or rests on it, and
 there is no scheduled run to surface it between dispatches. No PROD release can ship without
 a full dispatch and full evidence resolution on its commit; a DEV build needs only the merge gate.
 A pull request that changes server-protocol or conformance machinery can be proved before merge by
@@ -8046,7 +8060,8 @@ TestFlight actually works rather than onto a naming convention.
 stops a bad afternoon on `main` reaching anyone who is not the person who caused it. Do not add a
 mechanism that routes around it.
 
-**DEV gate (2026-11-16):** the merge gate green on the dispatched commit (§21.6 item 4); the full
+**DEV gate (2026-11-16):** the merge gate green on the dispatched commit, or on the pull request whose
+identical tree it reused (§21.6 item 4); the full
 UI suite never holds a DEV build.
 
 **PROD cut gate — all three, no exceptions:** CI green on the tagged commit, including a green
@@ -8782,6 +8797,15 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-24 — A merge does not run its pull request's checks a second time (§21.6).** `main` takes only
+up-to-date branches, so a squash merge commits the tree the pull request's checks already ran on, and the push
+used to run all of them again. The three required workflows now look first. If the pushed commit has the identical
+tree as the head of its one merged pull request, and the latest run there was green, the push skips the legs and
+its required check says which head it rests on. In every other case, and whenever GitHub gives no clear answer,
+everything runs as before. Pull requests and dispatches are unchanged. A DEV build can start on such a commit,
+because the release gate checks the tree and the pull request's Apple legs itself. PROD does not accept it: every
+check, `core-ci` and `parity-gate` included, must have run on the release commit.
 
 **2026-12-24 — CI checks the project, not its own checks (§21.6).** The steps that fed made-up bad input to a
 gate, a CI helper, a resolver, a capture tool or a UI-test helper are gone, with their scripts and the

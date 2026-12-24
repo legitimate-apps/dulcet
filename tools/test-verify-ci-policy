@@ -122,3 +122,58 @@ def run_case(case: Case) -> None:
 
 for case in CASES:
     run_case(case)
+
+
+# --- Which push to main may rest on its pull request's checks (tools/proved_tree.py, spec §21.6) ---
+sys.path.insert(0, str(VERIFIER.parent))
+import proved_tree  # noqa: E402
+
+PUSHED, BASE, HEAD, TREE, OTHER = (character * 40 for character in "abcde")
+LEGS = ["apple-platform", "apple-release-compile"]
+
+
+def check_run(name: str, number: int = 1, suite: int = 7, conclusion: str | None = "success", app: int = 15368) -> dict:
+    return {"name": name, "id": number, "conclusion": conclusion, "app": {"id": app}, "check_suite": {"id": suite}}
+
+
+def decision(pulls=1, base="main", head_tree=TREE, behind=0, runs=None, broken=None) -> str:
+    runs = [check_run(name) for name in ("apple-ci", *LEGS)] if runs is None else runs
+    pull = {"merged_at": "2026-12-24T00:00:00Z", "merge_commit_sha": PUSHED, "head": {"sha": HEAD},
+            "base": {"ref": base, "repo": {"full_name": "o/r"}}}
+    answers = {
+        f"/commits/{PUSHED}/pulls": [pull] * pulls,
+        f"/git/commits/{PUSHED}": {"tree": {"sha": TREE}, "parents": [{"sha": BASE}]},
+        f"/git/commits/{HEAD}": {"tree": {"sha": head_tree}},
+        f"/compare/{BASE}...{HEAD}": {"behind_by": behind},
+        f"/commits/{HEAD}/check-runs": {"total_count": len(runs), "check_runs": runs},
+    }
+
+    def get(path: str) -> object:
+        path = path.removeprefix("/repos/o/r").split("?")[0]
+        if broken and broken in path:
+            raise OSError("no answer")
+        return answers[path]
+    try:
+        return proved_tree.proved_head("o/r", PUSHED, "apple-ci", LEGS, get)
+    except proved_tree.NotProved:
+        return ""
+
+
+GREEN = [check_run(name) for name in ("apple-ci", *LEGS)]
+assert decision() == HEAD, "an identical tree with green checks must be reused"
+for label, arguments in {
+    "a direct push": {"pulls": 0},
+    "several candidate pull requests": {"pulls": 2},
+    "a pull request into another branch": {"base": "feature"},
+    "a different tree": {"head_tree": OTHER},
+    "a head that did not contain main": {"behind": 1},
+    "a missing check": {"runs": GREEN[1:]},
+    "a failed check": {"runs": [check_run("apple-ci", conclusion="failure"), *GREEN[1:]]},
+    "a newer run still going": {"runs": [*GREEN, check_run("apple-ci", 9, 8, None)]},
+    "another app's check": {"runs": [check_run("apple-ci", app=1), *GREEN[1:]]},
+    "a newer dispatch that built no app": {"runs": [*GREEN, check_run("apple-ci", 9, 8), check_run(LEGS[0], 8, 8, "skipped")]},
+    "no answer about the pull request": {"broken": "/pulls"},
+    "no answer about the checks": {"broken": "/check-runs"},
+}.items():
+    assert decision(**arguments) == "", f"{label} must run everything"
+print("PASS: a push to main reuses only its own pull request's green checks on the identical tree")

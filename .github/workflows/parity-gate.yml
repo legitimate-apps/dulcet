@@ -14,8 +14,35 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  parity-gate:
-    name: parity-gate
+  # spec §21.6 (2026-12-24): a push to main whose tree its pull request already proved does not run
+  # the same checks again. Only the `proved` step can say so, it runs on a push to main alone, and
+  # when it is skipped, fails or finds nothing, `reused` is empty and everything below runs.
+  parity-plan:
+    name: parity-plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: read
+      pull-requests: read
+    outputs:
+      checks: ${{ steps.proved.outputs.reused == '' }}
+      reused: ${{ steps.proved.outputs.reused }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Ask whether this push's tree was proved on its pull request
+        id: proved
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 tools/proved_tree.py parity-gate >> "$GITHUB_OUTPUT"
+
+  parity-checks:
+    name: parity-checks
+    needs: [parity-plan]
+    if: ${{ needs.parity-plan.outputs.checks == 'true' }}
     runs-on: ubuntu-latest
     # 2026-10-19: both attempts of run39300490385 passed every test step, then the
     # five-minute deadline cancelled cleanup (5m03s/5m01s). Keep completion headroom.
@@ -56,3 +83,25 @@ jobs:
         run: python3 tools/verify_xcode_script_phases.py
       - name: Require every path named in the project spec to exist
         run: python3 tools/verify_project_spec_paths.py
+
+  parity-gate:
+    name: parity-gate
+    if: ${{ always() }}
+    needs: [parity-plan, parity-checks]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      PARITY_PLAN_RESULT: ${{ needs.parity-plan.result }}
+      RUN_PARITY_CHECKS: ${{ needs.parity-plan.outputs.checks }}
+      PARITY_CHECKS_RESULT: ${{ needs.parity-checks.result }}
+      REUSED_HEAD: ${{ needs.parity-plan.outputs.reused }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Require the parity checks
+        run: |
+          echo "parity-plan=$PARITY_PLAN_RESULT checks=$RUN_PARITY_CHECKS parity-checks=$PARITY_CHECKS_RESULT"
+          test "$PARITY_PLAN_RESULT" = success
+          python3 tools/ci/plan-apple-legs require-leg "$RUN_PARITY_CHECKS" "$PARITY_CHECKS_RESULT"
+      - name: Say which pull request head a reused result rests on
+        if: ${{ needs.parity-plan.outputs.reused != '' }}
+        run: echo "PARITY GATE REUSED the green parity-gate of pull request head $REUSED_HEAD, whose tree is this commit's; no check ran here" | tee -a "$GITHUB_STEP_SUMMARY"

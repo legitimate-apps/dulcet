@@ -9,6 +9,8 @@ dispatch runs every leg; a PROD release requires such a full run green on the ex
 (tools/release_plan.py). --conformance-only true runs conformance and Discover; --discover-only true
 runs only the three Discover jobs as a diagnostic, without qualifying as a full release run. The
 required `apple-ci` job always runs, because a check that never reports blocks a merge forever.
+A push to `main` whose tree its pull request proved then skips what is planned here
+(tools/proved_tree.py, which only that event asks).
 
   plan-apple-legs plan --event EVENT [--changed-files FILE] [--push-before SHA]
                        [--conformance-only true|false] [--discover-only true|false]

@@ -29,8 +29,10 @@ one pull request in flight this **serialises**: merging one invalidates the othe
 status and each must re-run. Land them deliberately in dependency order, and tell the other branches
 when `main` moves so they rebase once instead of twice.
 
-**What a merge waits for** (spec §21.6, decided 2026-11-15, amended 2026-12-07). A PR run and the
-push to `main` run the same gate: `core-ci` (`core-build`, `conformance-env-linux` and the phone/TV
+**What a merge waits for** (spec §21.6, decided 2026-11-15, amended 2026-12-07). A PR runs this
+gate, and the push to `main` reuses its result when the squashed commit has the PR head's exact tree and
+the PR's checks were green (`tools/proved_tree.py`; amended 2026-12-24); in every other case the push
+runs the gate again: `core-ci` (`core-build`, `conformance-env-linux` and the phone/TV
 `android-emulator` playback legs; `discover-wishlist-android` is dispatch-only), `parity-gate`, and
 `apple-ci`'s parallel merge-gate legs — the three platform legs (`apple-platform` for iOS,
 `apple-platform-macos`, `apple-platform-tvos`) and `apple-release-compile` when Apple inputs
@@ -51,8 +53,10 @@ are `skipped` in this mode. That dispatch is reviewer evidence, not a merge gate
 runs every leg.
 
 **Before a release** (maintainer, 2026-11-16: "Full suite for PROD only"): a DEV commit needs
-the merge gate green, which its push to `main` provides. A PROD commit needs one full `apple-ci`
-run with every leg successful in the latest check suite from a plain dispatch on that SHA. A
+the merge gate green, which its push to `main` provides, by running it or by resting on the PR's run of
+the same tree. A PROD commit needs one full `apple-ci`
+run with every leg successful in the latest check suite from a plain dispatch on that SHA, and its own
+`core-ci` and `parity-gate` runs, dispatched there if the push reused the PR's. A
 conformance-only dispatch or a merge-gate push cannot satisfy PROD's
 `tools/release_plan.py full-run-gate`. Full `FEATURES.yml` evidence resolution runs on full
 dispatches (`apple-ci` and `core-ci`).
