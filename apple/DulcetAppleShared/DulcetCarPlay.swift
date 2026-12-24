@@ -551,7 +551,7 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         patience.end()
         guard !items.isEmpty else {
             shown = nil
-            if case .unavailable = window?.freshness { return template.sayUnreachable() }
+            if window?.itemsUnavailable != nil { return template.sayUnreachable() }
             return template.say("Nothing here yet")
         }
         // Genres come all at once, so a letter is found among them here, as in the person's own lists.
