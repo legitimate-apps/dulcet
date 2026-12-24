@@ -376,6 +376,7 @@ private struct DulcetMacSidebarLabel: View {
                 if store.offersNewPlaylist(in: list.id.library) {
                     Button(DulcetStrings.playlistNewEllipsis, systemImage: "plus") { store.playlistDialogs.namesNewIn = list.id.library }
                 }
+                DulcetNewSmartPlaylistButton(store: store, library: list.id.library)
                 if list.id == .playlists, store.librarySession?.playlistFolders?.tree != nil {
                     Button(DulcetStrings.folderNewEllipsis, systemImage: "folder.badge.plus") { store.playlistDialogs.namesNewFolder = .init() }
                 }

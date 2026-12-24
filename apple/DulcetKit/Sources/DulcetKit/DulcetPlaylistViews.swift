@@ -560,7 +560,7 @@ private struct DulcetPlaylistPageContent: View {
     }
 
     private func showsEdit(_ window: DulcetLibraryWindow?) -> Bool {
-        window?.header?.isEditable == true && store.playlistEditor != nil
+        window?.header?.isEditable == true && store.playlistEditor != nil || window?.header?.standing.mayEditRules == true
     }
 
     private var peopleButton: some View {
@@ -573,8 +573,22 @@ private struct DulcetPlaylistPageContent: View {
     }
 
     private func editButton(_ window: DulcetLibraryWindow) -> some View {
-        Button(DulcetStrings.playlistEdit) { editing = true }
-            .disabled(DulcetPlaylistEditContext(window: window, id: id) == nil)
+        // What can be edited is its songs, or the rules it has them by.
+        let smart = window.header.flatMap { $0.standing.mayEditRules ? $0 : nil }
+        let name = smart == nil ? DulcetStrings.playlistEdit : DulcetStrings.smartEdit
+#if os(iOS)
+        // Beside the tab bar of an upright iPad the longer name has no room: iOS 27 puts it and More into a menu of its own.
+        let title = UIDevice.current.userInterfaceIdiom == .pad ? DulcetStrings.playlistEdit : name
+#else
+        let title = name
+#endif
+        // With a symbol that isn't shown: a Mac toolbar button of text alone kept, for VoiceOver, the name of the menu opened on the page before.
+        return Button(title, systemImage: smart == nil ? "pencil" : "gearshape") {
+            if let smart { store.playlistDialogs.smart = .init(playlist: smart) } else { editing = true }
+        }
+            .labelStyle(.titleOnly)
+            .disabled(smart == nil ? DulcetPlaylistEditContext(window: window, id: id) == nil : !store.canChangeSmartPlaylists)
+            .accessibilityLabel(name)
             .accessibilityIdentifier("dulcet.playlist.edit")
 #if os(iOS)
             // In the label colour the header's content gave it when it carried the toolbar.
@@ -607,6 +621,10 @@ private struct DulcetPlaylistPageContent: View {
         let canAdd = false
 #else
         let canAdd = window.header?.isEditable == true && store.playlistEditor != nil
+        if let item = window.header, item.standing.mayEditRules, store.canChangeSmartPlaylists {
+            return DulcetReaderEmptyState(title: DulcetStrings.readerEmptyList, hint: nil, systemImage: "gearshape",
+                                          action: DulcetStateAction(DulcetStrings.smartEdit) { store.playlistDialogs.smart = .init(playlist: item) })
+        }
 #endif
         return DulcetReaderEmptyState(
             title: DulcetStrings.readerEmptyList,
@@ -950,6 +968,7 @@ struct DulcetPlaylistMenuItems: View {
                     Button(DulcetStrings.playlistAddSongs, systemImage: "plus", action: addSongs)
                         .accessibilityIdentifier("dulcet.playlist.addSongs")
                 }
+                DulcetEditSmartRulesButton(item: item)
                 if item.standing.mayRename {
                     Button(DulcetStrings.playlistRenameEllipsis, systemImage: "character.cursor.ibeam", action: rename)
                         .accessibilityIdentifier("dulcet.playlist.rename")
@@ -987,6 +1006,7 @@ struct DulcetPlaylistItemMenuItems: View {
             case .playlist where offersChanges:
 #if !os(tvOS)
                 DulcetPlaylistMadeMenuItems(item: item)
+                DulcetEditSmartRulesButton(item: item)
                 if item.standing.mayRename {
                     Button(DulcetStrings.playlistRenameEllipsis, systemImage: "character.cursor.ibeam") {
                         store.playlistDialogs.renames = item

@@ -213,10 +213,13 @@ public struct DulcetPlaylistStanding: Sendable, Hashable, Codable {
     public var named: [DulcetPerson]
     /// Someone shared it with the person, who hasn't opened it yet.
     public var isNew: Bool
+    /// The server keeps its songs to rules.
+    public var isSmart: Bool
+    public var mayEditRules: Bool
 
     public init(ownerName: String? = nil, isOwn: Bool = false, inMyLibrary: Bool = true, inServerLibrary: Bool = false,
                 isKeepable: Bool = false, mayRename: Bool = false, mayPublish: Bool = false, mayDelete: Bool = false, people: Int = 0,
-                named: [DulcetPerson] = [], isNew: Bool = false) {
+                named: [DulcetPerson] = [], isNew: Bool = false, isSmart: Bool = false, mayEditRules: Bool = false) {
         self.ownerName = ownerName
         self.isOwn = isOwn
         self.inMyLibrary = inMyLibrary
@@ -228,6 +231,8 @@ public struct DulcetPlaylistStanding: Sendable, Hashable, Codable {
         self.people = people
         self.named = named
         self.isNew = isNew
+        self.isSmart = isSmart
+        self.mayEditRules = mayEditRules
     }
 }
 

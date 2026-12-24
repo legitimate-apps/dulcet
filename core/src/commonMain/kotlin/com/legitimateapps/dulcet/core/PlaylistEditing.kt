@@ -1197,6 +1197,8 @@ internal class PlaylistEditor(
                 mayRename = may(PlaylistAct.Rename, record),
                 mayPublish = twoLibraries && may(PlaylistAct.Publish, record),
                 mayDelete = may(PlaylistAct.Delete, record),
+                smart = record.rawId in cache.smartPlaylists,
+                mayEditRules = cache.smartPlaylists[record.rawId] == true,
             )
         }
     }

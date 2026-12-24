@@ -90,6 +90,7 @@ public fun Resources.playlistQuestionLine(question: PlaylistQuestion, name: Stri
 /** The line under a playlist's name: its owner when it is someone else's, and read-only then (§18.6). */
 public fun Resources.playlistOwnerLine(playlist: AndroidLibraryItem.Playlist): String? = when {
     playlist.local -> getString(R.string.playlist_local)
+    playlist.smart -> getString(R.string.playlist_smart)
     !playlist.editable && playlist.owner != null -> getString(R.string.playlist_read_only_owner, playlist.owner)
     !playlist.editable -> getString(R.string.playlist_read_only)
     else -> null

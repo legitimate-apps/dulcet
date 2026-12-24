@@ -4905,7 +4905,7 @@ extension DulcetReaderItem {
                 named: stride(from: 0, to: item.peopleNames.count - item.peopleNames.count % 3, by: 3).map {
                     DulcetPerson(id: item.peopleNames[$0], name: item.peopleNames[$0 + 1], isMe: item.peopleNames[$0 + 2] == "me")
                 },
-                isNew: item.isNew
+                isNew: item.isNew, isSmart: item.smart, mayEditRules: item.mayEditRules
             ) : nil,
             covers: DulcetReaderItem.covers(ofSongs: item.covers, on: item.providerInstanceId),
             addedBy: item.addedByMe || !item.addedByName.isEmpty

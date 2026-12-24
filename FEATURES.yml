@@ -6756,6 +6756,57 @@
       }
     },
     {
+      "id": "playlists.smart",
+      "title": "Smart playlists: rules choose the songs, and the server keeps them up to date; made and changed with a connection, played without one",
+      "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#299-my-library-in-the-apps",
+      "gates": [
+        "account:authenticated",
+        "extension:dulcetSmartPlaylists:1"
+      ],
+      "conformance": [],
+      "platforms": {
+        "macos": {
+          "status": "partial",
+          "reason": "Server: SmartPlaylistsTest in :server:test (every field and operator against a small library, only the maker reads and changes the rules, nobody changes the songs by hand, no circles, plays gathered for a minute, a choice at random that keeps what still fits). Looked at in the Mac app on 24 December 2026 against a disposable server: made from a starting point, from rules of its own with a limit and an order, and inside a folder; changed from its page and its menus; copied to a playlist that stays; an open list of favorites followed a heart within four seconds; without the server its songs stayed and its rules waited.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "smart-playlists-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server, make a smart playlist with two rules and a limit on this platform, change a rule, and read rules and songs back from the server."
+          }
+        },
+        "ios": {
+          "status": "partial",
+          "reason": "Server: SmartPlaylistsTest in :server:test (every field and operator against a small library, only the maker reads and changes the rules, nobody changes the songs by hand, no circles, plays gathered for a minute, a choice at random that keeps what still fits). Looked at in the iPhone app on 24 December 2026 against a disposable server, dark and light and at the largest text size: made from a starting point and from a rule of its own whose name was suggested while typing, with a limit from the number pad and an order; its rules changed, and left without a change; its page, its menus and its line in the list; an empty one offers its rules.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "smart-playlists-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server, make a smart playlist with two rules and a limit on this platform, change a rule, and read rules and songs back from the server."
+          }
+        },
+        "ipados": {
+          "status": "partial",
+          "reason": "Server: SmartPlaylistsTest in :server:test (every field and operator against a small library, only the maker reads and changes the rules, nobody changes the songs by hand, no circles, plays gathered for a minute, a choice at random that keeps what still fits). Looked at in the iPad app on 24 December 2026 against a disposable server, upright and on its side, dark and light: made from a rule of its own whose value was suggested while typing, with a limit from the digits at the field; its page, its menus, its line in the list and in the sidebar; its rules opened from the page and from the menu.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "smart-playlists-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server, make a smart playlist with two rules and a limit on this platform, change a rule, and read rules and songs back from the server."
+          }
+        },
+        "tvos": {
+          "status": "planned",
+          "reason": "Apple TV lists and plays a smart playlist like any other, with a gear beside its line, and changes nothing about it; not yet run there."
+        },
+        "android": {
+          "status": "planned",
+          "reason": "Android lists and plays a smart playlist like any other, says Smart Playlist under its name and changes nothing about it; not yet run there."
+        },
+        "androidtv": {
+          "status": "planned",
+          "reason": "Android TV lists and plays a smart playlist like any other and changes nothing about it; not yet run there."
+        }
+      }
+    },
+    {
       "id": "playlists.made",
       "title": "Playlists made on request by a model outside the server: from an idea, an artist's Essentials or one's own words; updated in place, undone once, copied to a playlist that stays",
       "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#306-optional-playlists-made-on-request",

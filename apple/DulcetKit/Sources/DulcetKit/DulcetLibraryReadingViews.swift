@@ -1298,7 +1298,7 @@ struct DulcetReaderTile: View {
             }
 #endif
             if !resolvedSubtitle.isEmpty {
-                Text(resolvedSubtitle)
+                DulcetPlaylistLine(text: resolvedSubtitle, isSmart: item.standing.isSmart)
                     .font(.caption)
                     .dulcetForeground(.secondaryTextOnWindow)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
@@ -1339,10 +1339,27 @@ struct DulcetReaderTile: View {
 
     private var accessibilityLabel: String {
         let title = rank.map { DulcetStrings.readerRowAccessibility($0.formatted(), item.displayTitle) } ?? item.displayTitle
-        let spoken = [resolvedSubtitle, detail ?? String()].filter { !$0.isEmpty }.joined(separator: ", ")
+        let spoken = [item.standing.isSmart ? DulcetStrings.smartPlaylist : String(), resolvedSubtitle, detail ?? String()].filter { !$0.isEmpty }.joined(separator: ", ")
         let base = spoken.isEmpty ? title : DulcetStrings.readerRowAccessibility(title, spoken)
         guard store.librarySession?.isFavourite(item.id, published: item.isFavourite) == true else { return base }
         return DulcetStrings.readerFavoriteAccessibility(base)
+    }
+}
+
+/// The line under a name, after a gear for a playlist that the server keeps to rules.
+struct DulcetPlaylistLine: View {
+    let text: String
+    let isSmart: Bool
+
+    var body: some View {
+        if isSmart {
+            HStack(alignment: .firstTextBaseline, spacing: DulcetSpacing.xxs) {
+                Image(systemName: "gearshape")
+                Text(text)
+            }
+        } else {
+            Text(text)
+        }
     }
 }
 
@@ -1424,7 +1441,7 @@ struct DulcetReaderListRow: View {
                             .dulcetForeground(.primaryTextOnWindow)
                             .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                         if !subtitle.isEmpty {
-                            Text(subtitle)
+                            DulcetPlaylistLine(text: subtitle, isSmart: item.standing.isSmart)
                                 .font(.caption)
                                 .dulcetForeground(.secondaryTextOnWindow)
                                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
@@ -1511,7 +1528,8 @@ struct DulcetReaderListRow: View {
     }
 
     private var accessibilityLabel: String {
-        let title = rank.map { DulcetStrings.readerRowAccessibility($0.formatted(), item.displayTitle) } ?? item.displayTitle
+        let name = rank.map { DulcetStrings.readerRowAccessibility($0.formatted(), item.displayTitle) } ?? item.displayTitle
+        let title = item.standing.isSmart ? DulcetStrings.readerRowAccessibility(name, DulcetStrings.smartPlaylist) : name
         let said = subtitle.isEmpty ? title : DulcetStrings.readerRowAccessibility(title, subtitle)
         return item.standing.isNew ? DulcetStrings.readerRowAccessibility(said, DulcetStrings.playlistIsNew) : said
     }
