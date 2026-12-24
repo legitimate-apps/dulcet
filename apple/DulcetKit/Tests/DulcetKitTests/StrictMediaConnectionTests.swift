@@ -7,7 +7,7 @@ import Testing
 /// connection can go wrong are played through here.
 @Suite(.serialized)
 struct StrictMediaConnectionTests {
-    enum Fault: CaseIterable { case none, closesUnsaid, saysClose, strayBytes, otherPiece, refusal, wholeFile, silence }
+    enum Fault: CaseIterable { case none, cancelled, closesUnsaid, saysClose, strayBytes, otherPiece, refusal, wholeFile, silence }
 
     @Test(arguments: Fault.allCases)
     func everyPieceIsRightWhateverAKeptConnectionDoes(fault: Fault) async throws {
@@ -20,13 +20,20 @@ struct StrictMediaConnectionTests {
         for first in [0, 1000, 2000] {
             var request = URLRequest(url: server.url)
             request.setValue("bytes=\(first)-\(first + 999)", forHTTPHeaderField: "Range")
+            if fault == .cancelled {
+                let given = session.dataTask(with: request)
+                given.resume()
+                try await Task.sleep(for: .milliseconds(50))
+                given.cancel()
+            }
             let (data, response) = try await session.data(for: request)
             #expect((response as? HTTPURLResponse)?.statusCode == 206)
             #expect(data == PieceServer.song[first..<(first + 1000)])
             // The server's word that it closed needs a moment to arrive, as between two pieces of a song.
             try await Task.sleep(for: .milliseconds(50))
         }
-        #expect(server.connections == (fault == .none ? 1 : 3))
+        // Half an answer that was given up ends its connection, whichever it came on.
+        #expect(server.connections == (fault == .none ? 1 : fault == .cancelled ? 4 : 3))
     }
 }
 
@@ -37,6 +44,7 @@ private final class PieceServer: @unchecked Sendable {
     private let listener: NWListener
     private let queue = DispatchQueue(label: "com.legitimateapps.dulcet.tests.pieces")
     private var opened = 0
+    private var asked = 0
     var connections: Int { queue.sync { opened } }
     var url: URL { URL(string: "http://127.0.0.1:\(listener.port!.rawValue)/rest/stream.view")! }
 
@@ -65,6 +73,9 @@ private final class PieceServer: @unchecked Sendable {
             var reply = piece(first)
             switch fault {
             case .none: break
+            case .cancelled:
+                asked += 1
+                if asked % 2 == 1 { connection.send(content: reply.prefix(300), completion: .idempotent); return }
             case .closesUnsaid: connection.send(content: reply, contentContext: .finalMessage, isComplete: true, completion: .idempotent); return
             case .saysClose: reply = piece(first, extra: "Connection: close\r\n")
             case .strayBytes: reply += piece(0)

@@ -31,7 +31,8 @@ private final class DulcetUnsupportedMediaProxyProtocol: URLProtocol, @unchecked
 
 /// A connection that may carry one piece of a song after another. A new one costs up to three round trips
 /// before the first byte, and a FLAC's start takes several pieces. It is kept only after an answer that was
-/// exactly the piece asked for and ended by its own length, and anything it says while nobody asks ends it.
+/// the piece asked for, or its beginning, and ended by its own length. Anything it says while nobody asks
+/// ends it, and what comes later than that is taken for an answer only if it is the next piece.
 /// Everything here runs on ``DulcetStrictMediaURLProtocol/queue``.
 private final class MediaConnection: @unchecked Sendable {
     struct Key: Hashable {
@@ -40,8 +41,11 @@ private final class MediaConnection: @unchecked Sendable {
         let cellular, expensive, constrained: Bool
     }
     typealias Reader = (Data?, _ eof: Bool, NWError?) -> Void
-    /// Below what servers and routers commonly allow an idle connection.
+    /// Dulcet Server and Navidrome wait longer. Where a server doesn't, the next piece opens a new one.
     private static let idleSeconds = 15.0
+    /// How long a server that fell silent on a kept connection gets new ones only.
+    private static let restSeconds = 300.0
+    nonisolated(unsafe) private static var resting: [Key: Date] = [:]
     private static let keptPerServer = 2
     nonisolated(unsafe) private static var kept: [MediaConnection] = []
 
@@ -50,10 +54,31 @@ private final class MediaConnection: @unchecked Sendable {
     private var reader: Reader?
     private var isReading = false
     private var keptAt = Date.distantPast
+    /// The network went away under it, or a better one came: it finishes its piece and gets no other.
+    private var isOutdated = false
 
-    init(_ socket: NWConnection, key: Key) { (self.socket, self.key) = (socket, key) }
+    init(_ socket: NWConnection, key: Key) {
+        (self.socket, self.key) = (socket, key)
+        socket.viabilityUpdateHandler = { [weak self] viable in if !viable { self?.outdate() } }
+        socket.betterPathUpdateHandler = { [weak self] better in if better { self?.outdate() } }
+    }
+
+    private func outdate() {
+        isOutdated = true
+        dropIfKept()
+    }
+
+    /// One kept connection turned out dead, so the others to that server are as old or older.
+    static func distrust(_ key: Key, silent: Bool) {
+        if silent { resting[key] = Date() }
+        while let other = kept.first(where: { $0.key == key }) { other.dropIfKept() }
+    }
 
     static func take(_ key: Key) -> MediaConnection? {
+        if let since = resting[key] {
+            guard abs(Date().timeIntervalSince(since)) > restSeconds else { return nil }
+            resting[key] = nil
+        }
         guard let index = kept.lastIndex(where: { $0.key == key }) else { return nil }
         let connection = kept.remove(at: index)
         // The clock goes on while the app is suspended, the timer below doesn't.
@@ -64,11 +89,10 @@ private final class MediaConnection: @unchecked Sendable {
     }
 
     func keep() {
+        guard !isOutdated else { close(); return }
         reader = nil
         keptAt = Date()
         socket.stateUpdateHandler = { [weak self] state in if state != .ready { self?.dropIfKept() } }
-        socket.viabilityUpdateHandler = { [weak self] viable in if !viable { self?.dropIfKept() } }
-        socket.betterPathUpdateHandler = { [weak self] better in if better { self?.dropIfKept() } }
         Self.kept.append(self)
         while Self.kept.count(where: { $0.key == key }) > Self.keptPerServer {
             Self.kept.first { $0.key == key }?.dropIfKept()
@@ -225,6 +249,7 @@ final class DulcetStrictMediaURLProtocol: URLProtocol, @unchecked Sendable {
     private func lost(_ error: URLError) {
         guard isTryingKept else { finish(error: error); return }
         isTryingKept = false
+        if let connection { MediaConnection.distrust(connection.key, silent: error.code == .timedOut) }
         connection?.close()
         connection = nil
         parser = StrictMediaHTTPParser()
