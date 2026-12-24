@@ -192,12 +192,12 @@ internal class ServerAdministration(
         return found
     }
 
-    /** Several people can wait for one album; giving it one answer settles them all. */
+    /** Several people can wait for one album, or for one song's; giving it one answer settles them all. */
     private suspend fun unmatched(): List<ServerUnmatchedAlbum> {
         val page = optional(HttpMethod.Get, "/admin/wishes", mapOf("match" to "none", "limit" to "100")) ?: return emptyList()
         // A server from before `match` ignores it and answers with every wish.
         return (page["items"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.filter { it.text("match") == "none" }
-            .distinctBy { (it["externalIds"] as? JsonObject)?.text("deezerAlbumId") ?: it.text("id") }
+            .distinctBy { wish -> (wish["externalIds"] as? JsonObject)?.let { it.text("deezerAlbumId") ?: it.text("isrc") } ?: wish.text("id") }
             .mapNotNull { wish ->
                 val snapshot = wish["snapshot"] as? JsonObject
                 ServerUnmatchedAlbum(wish.text("id") ?: return@mapNotNull null, snapshot?.text("title") ?: return@mapNotNull null, snapshot.text("artist"))
