@@ -121,6 +121,12 @@ internal fun MobileSearchScreen(
     val recentError by presenter.recentSearchError.collectAsStateWithLifecycle()
     var expanded by remember(state.query) { mutableStateOf(setOf<SearchResultType>()) }
     val list = rememberLazyListState()
+    // New words and their answer start at the top; a list left to itself would keep its old first row there. Coming back to the page doesn't.
+    var startedFor by rememberSaveable { mutableStateOf("") }
+    LaunchedEffect(state.query, state.answered) {
+        val now = state.query + "\n" + state.answered
+        if (startedFor != now) { startedFor = now; list.scrollToItem(0) }
+    }
     // The words last sent off with Search or picked from the offered ones. While the field holds others, the person is typing.
     var searched by rememberSaveable { mutableStateOf("") }
     val keyboard = LocalSoftwareKeyboardController.current

@@ -34,7 +34,7 @@ import com.legitimateapps.dulcet.ui.DulcetIcons
 @Composable
 internal fun PhoneRequestButton(title: String, modifier: Modifier = Modifier, onRequest: () -> Unit) {
     val spoken = stringResource(R.string.search_request_named, title)
-    RequestTarget(modifier.semantics { contentDescription = spoken }, onRequest) { RequestCapsule(isAsked = false) }
+    RequestTarget(modifier.semantics { contentDescription = spoken }, onRequest) { RequestCapsule(asked = false, drops = false) }
 }
 
 /** What became of it; a tap says so in words and takes it back. */
@@ -46,7 +46,7 @@ internal fun PhoneRequestedButton(title: String, stateName: String, state: Strin
             when (state) {
                 "unavailable" -> Icon(DulcetIcons.Close, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 "fulfilled" -> Icon(DulcetIcons.Check, null, tint = MaterialTheme.colorScheme.primary)
-                else -> RequestCapsule(isAsked = true)
+                else -> RequestCapsule(asked = true, drops = false)
             }
         }
         DropdownMenu(open, { open = false }) {
@@ -61,22 +61,3 @@ internal fun PhoneRequestedButton(title: String, stateName: String, state: Strin
 private fun RequestTarget(modifier: Modifier, onClick: () -> Unit, content: @Composable () -> Unit) {
     Box(modifier.minimumInteractiveComponentSize().clip(CircleShape).clickable(role = Role.Button, onClick = onClick), Alignment.Center) { content() }
 }
-
-/** An arrow down to a line; once asked, the line is three dots on a soft fill. */
-@Composable
-private fun RequestCapsule(isAsked: Boolean) {
-    val dark = isSystemInDarkTheme()
-    val fill = when { !isAsked -> RequestBlue; dark -> Color.White.copy(alpha = 0.20f); else -> RequestBlue.copy(alpha = 0.15f) }
-    val mark = if (isAsked && !dark) RequestBlue else Color.White
-    Box(Modifier.size(48.dp, 32.dp).background(fill, CircleShape), Alignment.Center) { // design-token: allow the mark's own drawing
-        Canvas(Modifier.size(17.dp, 18.6.dp)) { // design-token: allow the mark's own drawing
-            val unit = size.height / 24f
-            fun at(x: Float, y: Float) = Offset(x * unit, y * unit)
-            fun line(from: Offset, to: Offset) = drawLine(mark, from, to, 2.6f * unit, StrokeCap.Round)
-            line(at(11f, 2.6f), at(11f, 15f)); line(at(5.5f, 9.7f), at(11f, 15.2f)); line(at(11f, 15.2f), at(16.5f, 9.7f))
-            if (isAsked) for (x in listOf(4.4f, 11f, 17.6f)) drawCircle(mark, 1.7f * unit, at(x, 21f)) else line(at(4f, 21f), at(18f, 21f))
-        }
-    }
-}
-
-private val RequestBlue = Color(0xFF3357C7)

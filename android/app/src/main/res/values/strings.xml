@@ -2,14 +2,13 @@
 <resources>
     <string name="app_name">Dulcet</string>
     <string name="account_connect_title">Connect your music server</string>
-    <string name="account_connect_body">Enter the OpenSubsonic address and the account you use with that server.</string>
     <string name="server_address">Server address</string>
     <string name="server_address_error_hint">Enter the full HTTP or HTTPS address.</string>
     <string name="server_address_placeholder">https://music.example.com</string>
     <string name="username">Username</string>
     <string name="password">Password</string>
     <string name="allow_local_http">Allow HTTP on this local network</string>
-    <string name="allow_local_http_hint">Use only for a server you control on a private local network.</string>
+    <string name="allow_local_http_hint">This connection isn’t encrypted.</string>
     <string name="connect">Connect</string>
     <string name="cancel">Cancel</string>
     <string name="connecting">Connecting to the server…</string>
@@ -17,7 +16,6 @@
     <string name="connected_to">Connected to %1$s</string>
     <string name="saved_disconnected">%1$s · Disconnected</string>
     <string name="saved_disconnected_body">This account is saved. Dulcet remains disconnected until you choose Connect.</string>
-    <string name="credential_storage_note">After a successful connection, Dulcet encrypts these credentials with the Android Keystore.</string>
     <string name="error_persistence_title">The account could not be saved</string>
     <string name="error_unreadable_title">The saved account could not be read</string>
     <string name="error_unreadable_body">Android Keystore could not read the saved account on this phone. Connect again, or sign it out.</string>

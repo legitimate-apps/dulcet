@@ -172,7 +172,7 @@ internal fun LibraryHome(
     val observation by session.observation.collectAsState()
     val browse = title != R.string.tab_library
     val rows = if (browse) rememberHomeRows(session) else emptyList()
-    val discovery by session.discoverWishlist.publication.collectAsState()
+    val outside = if (browse) ReadOutsideShelves(session.discoverWishlist) else null
     val list = rememberLazyListState()
     val statedConnection = rememberStatedConnection(session.connection.collectAsState().value)
     LibraryRootFrame(stringResource(title), "library.refresh", session::refresh, list,
@@ -183,12 +183,13 @@ internal fun LibraryHome(
                 ConnectionNotices(session, accountNotices = !browse, savedAccount = account, statedConnection = statedConnection)
                 Spacer(Modifier.height(DulcetSpacing.s))
             }
-            phoneLibraryDestinations(navigation, browse, discoverAvailable = discovery?.access?.discoverAvailable == true,
-                wishlist = wishlist)
-            // The one shelf Browse keeps: the rankings and the history are Library rows, as on Apple.
+            phoneLibraryDestinations(navigation, browse, wishlist = wishlist)
+            // The rankings and the history are Library rows, as on Apple.
             if (browse) rows.firstOrNull()?.let { row ->
                 item(key = "browse-shelf:0") { RecentlyAddedStrip(account, row, navigation, myLibrary, "library.home.0") }
             }
+            requestsShelf(session.discoverWishlist, outside, navigation)
+            outsideShelves(session.discoverWishlist, outside, listOf("topSongs", "topAlbums", "topPlaylists", "newReleases"), navigation)
         }
     }
 }

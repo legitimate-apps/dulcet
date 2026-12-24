@@ -157,16 +157,23 @@ internal fun SongRequestButton(wishlist: DiscoverWishlistSession?, track: Androi
     }
 }
 
+/** The mark stands on a cover, which may be any colour. */
+internal val LocalMarkOnCover = androidx.compose.runtime.staticCompositionLocalOf { false }
+
 /** Its arrow goes down to a line, where the plain arrow means a download to this device; the line turns into dots while the music is on its way. */
 @Composable
-private fun RequestCapsule(asked: Boolean, drops: Boolean) {
+internal fun RequestCapsule(asked: Boolean, drops: Boolean, arrived: Boolean = false) {
+    if (arrived) return Box(Modifier.size(DulcetSizes.requestHeight).background(MaterialTheme.colorScheme.surface, CircleShape), Alignment.Center) {
+        Icon(DulcetIcons.Check, null, tint = MaterialTheme.colorScheme.primary)
+    }
     val dark = isSystemInDarkTheme()
     val fill = when { !asked -> DulcetRequestColors.fill; dark -> DulcetRequestColors.askedFillDark; else -> DulcetRequestColors.askedFill }
     val ink = if (!asked || dark) Color.White else DulcetRequestColors.fill
     var landed by remember(asked) { mutableStateOf(!(asked && drops)) }
     LaunchedEffect(asked) { landed = true }
     val drop by animateFloatAsState(if (landed) 0f else 1f, spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMediumLow), label = "request")
-    Box(Modifier.size(DulcetSizes.requestWidth, DulcetSizes.requestHeight).clip(CircleShape).background(fill), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(DulcetSizes.requestWidth, DulcetSizes.requestHeight).clip(CircleShape)
+        .then(if (LocalMarkOnCover.current) Modifier.background(MaterialTheme.colorScheme.surface) else Modifier).background(fill), contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxHeight(MARK_HEIGHT_FRACTION).aspectRatio(MARK_WIDTH / MARK_HEIGHT)) {
             val unit = size.height / MARK_HEIGHT
             fun line(x1: Float, y1: Float, x2: Float, y2: Float, lift: Float = 0f) =

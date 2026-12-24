@@ -3,7 +3,7 @@ package com.legitimateapps.dulcet.library
 /** Destination ownership shared by the phone and television shells. */
 public object LibraryCategories {
     public fun rootIds(browse: Boolean, personalLibrary: Boolean): List<String> = if (browse) {
-        listOf("discover", "artists", "albums", "songs", "genres")
+        listOf("artists", "albums", "songs", "genres")
     } else {
         listOf("playlists", "favourites", "downloaded", "wishlist", "pinned", "mostPlayed") +
             if (personalLibrary) listOf("artists", "albums", "songs") else emptyList()
@@ -13,14 +13,13 @@ public object LibraryCategories {
     public fun phoneRootIds(browse: Boolean, personalLibrary: Boolean): List<String> =
         phoneDestinations.filter { id ->
             when (id) {
-                "discover" -> browse
                 "artists", "albums", "songs", "genres" -> browse || personalLibrary
                 else -> !browse
             }
         }
 
     private val phoneDestinations = listOf(
-        "discover", "playlists", "artists", "albums", "songs", "genres", "downloaded",
+        "playlists", "artists", "albums", "songs", "genres", "downloaded",
         "favourites", "wishlist", "pinned", "recentlyPlayed", "mostPlayed",
     )
 

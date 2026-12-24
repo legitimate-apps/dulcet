@@ -8,18 +8,23 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.legitimateapps.dulcet.core.*
 import com.legitimateapps.dulcet.library.DiscoverWishlistSession
@@ -29,127 +34,116 @@ import com.legitimateapps.dulcet.shared.R as SharedR
 import com.legitimateapps.dulcet.ui.DulcetIcons
 import com.legitimateapps.dulcet.ui.ArtworkEntity
 
-/** Compass points distinguish Discover from Browse's catalog grid. */
-internal val DiscoverCompass = androidx.compose.ui.graphics.vector.ImageVector.Builder("Discover", 24.dp, 24.dp, 24f, 24f)
-    .addPath(androidx.compose.ui.graphics.vector.PathParser().parsePathString(
-        "M12 2L15 9L22 12L15 15L12 22L9 15L2 12L9 9Z").toNodes(),
-        fill = androidx.compose.ui.graphics.SolidColor(androidx.compose.ui.graphics.Color.Black))
-    .build()
-
-private val shelfIds = listOf("topSongs", "topAlbums", "newReleases", "topPlaylists", "similarArtists")
-
-@OptIn(ExperimentalMaterial3Api::class)
+/** Reads what the shelves from outside show, each time their page comes up. */
 @Composable
-internal fun PhoneDiscoverHome(session: DiscoverWishlistSession, openShelf: (String) -> Unit,
-    openPlaylists: () -> Unit, openPlaylist: (String) -> Unit, openWishlist: () -> Unit,
-    openLibrary: (DiscoverLibraryRef) -> Unit, openArtist: (String) -> Unit, openAlbum: (String) -> Unit, openRecentWish: (String) -> Unit = { openWishlist() }, back: (() -> Unit)? = null) {
+internal fun ReadOutsideShelves(session: DiscoverWishlistSession): DiscoverPublication? {
     val publication by session.publication.collectAsState()
-    val current = publication ?: return
-    if (!current.access.discoverAvailable) return
-    LaunchedEffect(session) { session.refreshHome() }
-    LaunchedEffect(session, current.access.canReadWishlist) {
-        if (current.access.canReadWishlist) session.refreshWishlist(WishFilter())
+    val access = publication?.access
+    LaunchedEffect(session, access?.requestsAvailable, access?.canReadWishlist) {
+        if (access?.requestsAvailable != true) return@LaunchedEffect
+        session.refreshHome()
+        if (access.canReadWishlist) session.refreshWishlist(WishFilter())
     }
-    val home = current.home
-    val barList = rememberLazyListState()
-    val scrollBehavior = rememberPositionTintedBar { barList.firstVisibleItemIndex > 0 || barList.firstVisibleItemScrollOffset > 0 }
-    val stale = home?.shelves?.firstOrNull { it.page?.age?.isSaved() == true }
-    val failedShelf = home?.shelves?.firstOrNull { it.error != null || it.page?.refreshError != null }
-    val statusShown = stale != null || failedShelf != null || current.connection == "offline"
-    // The list keeps its first item in place, which would leave a status line arriving above it out of view.
-    LaunchedEffect(statusShown) { if (statusShown && barList.firstVisibleItemIndex <= 1) barList.scrollToItem(0) }
-    Column(Modifier.fillMaxSize().testTag("discover.home")) {
-        DiscoverShelfBar(stringResource(R.string.discover_home_title), back = back,
-            refresh = if (current.connection == "offline") null else ({ session.refreshHome() }), scrollBehavior = scrollBehavior)
-        LazyColumn(
-            Modifier.weight(1f).fillMaxWidth().testTag("discover.home.list"),
-            state = barList,
-            contentPadding = PaddingValues(top = DulcetSpacing.s, bottom = DulcetSpacing.l),
-        ) {
-            if (statusShown) item("status") {
-                Box(Modifier.padding(horizontal = DulcetSpacing.pageGutter).padding(bottom = DulcetSpacing.sectionGap)) {
-                    ShelfNotices("discover.home.status", stale?.page?.age ?: home?.shelves?.firstNotNullOfOrNull { it.page?.age },
-                        failedShelf?.let { it.error ?: it.page?.refreshError }, false, false, "", current.connection,
-                        retry = session::refreshHome)
-                }
-            }
-            for (id in shelfIds) {
-                val state = home?.shelves?.firstOrNull { it.id == id }
-                val page = state?.page
-                if (state != null && page == null && !state.loading) continue
-                // A server that can't ask for music has no chart to show.
-                if (page != null && page.items.isEmpty() && page.playlists.isEmpty()) continue
-                val loading = (state?.loading ?: (home == null)) && page == null
-                val empty = page != null && page.items.isEmpty() && page.playlists.isEmpty()
-                item(id) {
-                    val tag = "discover.shelf.$id"
-                    val seeAll: (() -> Unit)? = if (page?.nextCursor != null) {
-                        ({ openShelf(id) })
-                    } else null
-                    Column(Modifier.fillMaxWidth().testTag(tag)) {
-                        DulcetSectionHeader(shelfTitle(id), onSeeAll = seeAll, seeAllTag = "$tag.all",
-                            seeAllLabel = stringResource(R.string.discover_see_all))
-                        if (loading || empty) {
-                            Box(Modifier.padding(horizontal = DulcetSpacing.pageGutter)) {
-                                ShelfNotices(tag, null, null, loading, empty, shelfEmpty(id), null, cards = true,
-                                    retry = session::refreshHome)
-                            }
+    return publication?.takeIf { it.access.requestsAvailable }
+}
+
+/** Shelves of music the server may not have. One stands only once it has something to show, below what is the server's own. */
+internal fun LazyListScope.outsideShelves(session: DiscoverWishlistSession, publication: DiscoverPublication?, ids: List<String>, actions: PhoneActions) {
+    for (id in ids) {
+        val page = publication?.home?.shelves?.firstOrNull { it.id == id }?.page ?: continue
+        // New releases are everybody's; here are those by artists the server has.
+        val items = listed(id, page.items).filter { id != "newReleases" || it.artistHeld }
+        if (items.isEmpty() && page.playlists.isEmpty()) continue
+        item(key = "outside:$id") {
+            val tag = "discover.shelf.$id"
+            Column(Modifier.fillMaxWidth().testTag(tag)) {
+                DulcetSectionHeader(shelfTitle(id), onSeeAll = { actions.openRoute("discoverShelf:$id") }, seeAllTag = "$tag.all",
+                    seeAllLabel = stringResource(R.string.discover_see_all))
+                val rail = rememberLazyListState()
+                val songs = id == "topSongs"
+                LazyRow(
+                    Modifier.fillMaxWidth().testTag("$tag.items"), state = rail,
+                    flingBehavior = rememberSnapFlingBehavior(rail, SnapPosition.Start),
+                    contentPadding = PaddingValues(horizontal = if (songs) 0.dp else DulcetSpacing.pageGutter),
+                    horizontalArrangement = Arrangement.spacedBy(if (songs) 0.dp else DulcetSpacing.cardGap),
+                ) {
+                    if (songs) items(items.indices.step(SONGS_PER_COLUMN).toList(), key = { it }) { start ->
+                        Column(Modifier.width(songColumnWidth())) {
+                            for (index in start..<minOf(start + SONGS_PER_COLUMN, items.size)) ShelfMusicItem(session, items[index], "$tag.item.${items[index].id}",
+                                WishSource("shelf", id), actions, rank = index + 1)
                         }
-                        if (!loading && !empty && page != null) {
-                            val rail = rememberLazyListState()
-                            LazyRow(
-                                Modifier.fillMaxWidth().testTag("$tag.items"),
-                                state = rail,
-                                flingBehavior = rememberSnapFlingBehavior(rail, SnapPosition.Start),
-                                contentPadding = PaddingValues(horizontal = DulcetSpacing.pageGutter),
-                                horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.cardGap),
-                            ) {
-                                items(page.items, key = { "item:${it.id}" }) { item ->
-                                    ShelfMusicItem(session, item, "$tag.item.${item.id}", WishSource("shelf", id),
-                                        openLibrary, openArtist, openAlbum, Modifier.railTileWidth(), card = true)
-                                }
-                                items(page.playlists, key = { "playlist:${it.id}" }) { playlist ->
-                                    ShelfPlaylistRow(session, playlist, "$tag.playlist.${playlist.id}", { openPlaylist(playlist.id) },
-                                        Modifier.railTileWidth(), card = true)
-                                }
-                            }
+                    } else {
+                        items(items, key = { "item:${it.id}" }) { item ->
+                            ShelfMusicItem(session, item, "$tag.item.${item.id}", WishSource("shelf", id), actions, Modifier.railTileWidth(), card = true)
+                        }
+                        items(page.playlists, key = { "playlist:${it.id}" }) { playlist ->
+                            ShelfPlaylistRow(session, playlist, "$tag.playlist.${playlist.id}", { actions.openRoute("discoverPlaylist:${playlist.id}") },
+                                Modifier.railTileWidth(), card = true)
                         }
                     }
-                }
-            }
-            if (current.access.wishlistAvailable) item("recent-wishes") {
-                val recent = home?.recentWishes.orEmpty()
-                Column(Modifier.fillMaxWidth().testTag("discover.recentWishes")) {
-                    DulcetSectionHeader(stringResource(R.string.discover_recent_wishes), onSeeAll = openWishlist,
-                        seeAllTag = "discover.recentWishes.all", seeAllLabel = stringResource(R.string.discover_see_all))
-                    val loading = home?.wishesLoading ?: true
-                    val empty = home != null && home.wishesSettled && recent.isEmpty()
-                    if (loading || empty || home?.wishesError != null) {
-                        Box(Modifier.padding(horizontal = DulcetSpacing.pageGutter)) {
-                            ShelfNotices("discover.recentWishes", null, home?.wishesError, loading, empty,
-                                stringResource(R.string.discover_empty_wishes), current.connection, retry = session::refreshHome)
-                        }
-                    }
-                    recent.forEach { row ->
-                        key(row.key) { RecentWishRow(session, row) { openRecentWish(row.key) } }
-                    }
-                }
-            }
-            item("credit") {
-                Column(Modifier.padding(horizontal = DulcetSpacing.pageGutter).padding(top = DulcetSpacing.sectionGap),
-                    verticalArrangement = Arrangement.spacedBy(DulcetSpacing.xs)) {
-                    ShelfCredit()
                 }
             }
         }
-
     }
 }
 
+/** What this person asked for and how it stands. One that came stays for three days. */
+internal fun LazyListScope.requestsShelf(session: DiscoverWishlistSession, publication: DiscoverPublication?, actions: PhoneActions, now: Long = System.currentTimeMillis()) {
+    val rows = publication?.wishes.orEmpty().filter { row ->
+        !row.isRefused && (row.wish?.state != "fulfilled" || (row.wish?.fulfilledAtMillis ?: now) > now - ARRIVED_FOR_MILLIS)
+    }
+    if (rows.isEmpty()) return
+    item(key = "outside:requests") {
+        Column(Modifier.fillMaxWidth().testTag("discover.requests")) {
+            DulcetSectionHeader(stringResource(R.string.wishlist_title), onSeeAll = { actions.openRoute("wishlist") }, seeAllTag = "discover.requests.all",
+                seeAllLabel = stringResource(R.string.discover_see_all))
+            LazyRow(contentPadding = PaddingValues(horizontal = DulcetSpacing.pageGutter), horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.cardGap)) {
+                items(rows, key = { it.key }) { RequestCard(session, it, actions) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RequestCard(session: DiscoverWishlistSession, row: WishRow, actions: PhoneActions) {
+    val snapshot = row.wish?.snapshot ?: row.pendingAdd?.snapshot ?: return
+    val target = row.wish?.target ?: row.pendingAdd?.target
+    val state = row.wish?.state
+    val name = wishStateName(row, state ?: "wanted")
+    AlbumCardVisual(
+        title = snapshot.title, subtitle = snapshot.artist,
+        modifier = Modifier.railTileWidth().testTag("discover.request.${row.key}").semantics { stateDescription = name },
+        artwork = { DiscoverArtwork(session, snapshot.artworkId, snapshot.title, null, Modifier.fillMaxWidth().aspectRatio(1f),
+            entity = if (target?.kind == DiscoverKind.Song) ArtworkEntity.Song else ArtworkEntity.Album) },
+        onClick = {
+            val arrival = row.wish?.libraryItem
+            when {
+                state == "fulfilled" && arrival != null -> actions.openDiscoverLibrary(arrival)
+                target?.kind == DiscoverKind.Album -> actions.openRoute("discoverAlbum:${target.mbid}")
+                else -> actions.openRoute("wishlist:${row.key}")
+            }
+        },
+        captionStatus = if (state == "unavailable") ({ Text(name, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }) else null,
+        corner = if (state == "unavailable") null else ({
+            Box(Modifier.padding(vertical = DulcetSpacing.s)) { RequestCapsule(asked = state != "fulfilled", drops = false, arrived = state == "fulfilled") }
+        }),
+    )
+}
+
+private const val SONGS_PER_COLUMN = 4
+private const val ARRIVED_FOR_MILLIS = 3L * 24 * 60 * 60 * 1000
+
+/** A little of the next column shows. */
+@Composable
+private fun songColumnWidth(): Dp = (LocalConfiguration.current.screenWidthDp.dp - DulcetSpacing.xl * 2).coerceAtMost(DulcetSizes.songColumnMax)
+
+/** What a shelf's own page lists: new releases the server doesn't have, everything else as it comes. */
+private fun listed(id: String, items: List<DiscoverItem>) =
+    if (id == "newReleases") items.filter { it.availability.status !in setOf("held", "partlyHeld") } else items
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun PhoneDiscoverShelf(session: DiscoverWishlistSession, id: String, openLibrary: (DiscoverLibraryRef) -> Unit,
-    openArtist: (String) -> Unit, openAlbum: (String) -> Unit, back: () -> Unit,
+internal fun PhoneDiscoverShelf(session: DiscoverWishlistSession, id: String, actions: PhoneActions,
     memory: DiscoverBrowseMemory = remember(session) { DiscoverBrowseMemory() }) {
     var savedPages by rememberSaveable(session, id) { mutableIntStateOf(1) }
     val reader = remember(session, id, memory) { memory.shelf(id) }
@@ -161,21 +155,25 @@ internal fun PhoneDiscoverShelf(session: DiscoverWishlistSession, id: String, op
     val barList = rememberLazyListState()
     val scrollBehavior = rememberPositionTintedBar { barList.firstVisibleItemIndex > 0 || barList.firstVisibleItemScrollOffset > 0 }
     Column(Modifier.fillMaxSize()) {
-        DiscoverShelfBar(shelfTitle(id), back, scrollBehavior = scrollBehavior)
+        DiscoverShelfBar(shelfTitle(id), actions.back, scrollBehavior = scrollBehavior)
         LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag(tag), state = barList, contentPadding = PaddingValues(DulcetSpacing.pageGutter)) {
             // Keep a first list item across loading. Otherwise the initially visible credit can
             // become the scroll anchor, so inserting the first page opens the list at its tail.
             item("notice") {
                 val failure = reader.error ?: page?.refreshError
                 val loading = reader.loading || (page == null && failure == null)
-                val empty = page?.items?.isEmpty() == true
+                val empty = page != null && page.items.isEmpty() && page.playlists.isEmpty()
                 if (hasShelfNotice(page?.age, failure, loading, empty, publication?.connection)) {
                     ShelfNotices("discover.shelf.$id", page?.age, failure, loading, empty,
                         shelfEmpty(id), publication?.connection, retry = reader::refresh)
                 }
             }
-            items(page?.items.orEmpty(), key = { it.id }) { item ->
-                ShelfMusicItem(session, item, "discover.shelf.$id.item.${item.id}", WishSource("shelf", id), openLibrary, openArtist, openAlbum)
+            itemsIndexed(listed(id, page?.items.orEmpty()), key = { _, item -> item.id }) { index, item ->
+                ShelfMusicItem(session, item, "discover.shelf.$id.item.${item.id}", WishSource("shelf", id), actions, Modifier.bleedKeyline(),
+                    rank = (index + 1).takeIf { id == "topSongs" || id == "topAlbums" })
+            }
+            items(page?.playlists.orEmpty(), key = { it.id }) { playlist ->
+                ShelfPlaylistRow(session, playlist, "discover.shelf.$id.playlist.${playlist.id}", { actions.openRoute("discoverPlaylist:${playlist.id}") }, Modifier.bleedKeyline())
             }
             if (page?.nextCursor != null) item("more") { ShelfMore("$tag.more", reader.loading, reader::more) }
             item("credit") { ShelfCredit() }
@@ -185,47 +183,7 @@ internal fun PhoneDiscoverShelf(session: DiscoverWishlistSession, id: String, op
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun PhoneDiscoverPlaylists(session: DiscoverWishlistSession, openPlaylist: (String) -> Unit, back: () -> Unit,
-    memory: DiscoverBrowseMemory = remember(session) { DiscoverBrowseMemory() }) {
-    var field by rememberSaveable(session) { mutableStateOf("") }
-    var query by rememberSaveable(session) { mutableStateOf("") }
-    var savedPages by rememberSaveable(session, query) { mutableIntStateOf(1) }
-    val reader = remember(session, query, memory) { memory.list(query) }
-    LaunchedEffect(reader.pagesLoaded) { if (reader.pagesLoaded > 0) savedPages = reader.pagesLoaded }
-    DisposableEffect(reader, session) { reader.mount(savedPages) { cursor, done -> session.playlists(query, cursor, done) }; onDispose { reader.close() } }
-    val publication by session.publication.collectAsState()
-    val page = reader.value
-    val barList = rememberLazyListState()
-    val scrollBehavior = rememberPositionTintedBar { barList.firstVisibleItemIndex > 0 || barList.firstVisibleItemScrollOffset > 0 }
-    Column(Modifier.fillMaxSize()) {
-        DiscoverShelfBar(stringResource(R.string.discover_public_playlists), back, scrollBehavior = scrollBehavior)
-        PhoneSearchField(field, { field = it }, { if (query == field) reader.refresh() else query = field },
-            "discover.playlists.query", stringResource(R.string.discover_playlists_query), avatar = false,
-            submitTag = "discover.playlists.submit",
-            submitLabel = stringResource(R.string.discover_playlists_submit), windowInsets = WindowInsets(0)) // The bar above has the status bar.
-        LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("discover.playlists"), state = barList, contentPadding = PaddingValues(DulcetSpacing.pageGutter)) {
-            // Keep a first list item across loading. Otherwise the initially visible credit can
-            // become the scroll anchor, so inserting the first page opens the list at its tail.
-            item("notice") {
-                val failure = reader.error ?: page?.refreshError
-                val loading = reader.loading || (page == null && failure == null)
-                val empty = page?.items?.isEmpty() == true
-                if (hasShelfNotice(page?.age, failure, loading, empty, publication?.connection)) {
-                    ShelfNotices("discover.playlists", page?.age, failure, loading, empty,
-                        stringResource(R.string.discover_empty_playlists), publication?.connection, retry = reader::refresh)
-                }
-            }
-            items(page?.items.orEmpty(), key = { it.id }) { playlist -> ShelfPlaylistRow(session, playlist, "discover.playlists.item.${playlist.id}", { openPlaylist(playlist.id) }, Modifier.bleedKeyline()) }
-            if (page?.nextCursor != null) item("more") { ShelfMore("discover.playlists.more", reader.loading, reader::more) }
-            item("credit") { ShelfCredit() }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun PhoneDiscoverPlaylist(session: DiscoverWishlistSession, mbid: String, openLibrary: (DiscoverLibraryRef) -> Unit,
-    openArtist: (String) -> Unit, openAlbum: (String) -> Unit, back: () -> Unit,
+internal fun PhoneDiscoverPlaylist(session: DiscoverWishlistSession, mbid: String, actions: PhoneActions,
     memory: DiscoverBrowseMemory = remember(session) { DiscoverBrowseMemory() },
     playMatches: ((String, List<DiscoverItem>, Boolean) -> Unit)? = null,
     downloadedOnly: Boolean = false,
@@ -251,7 +209,7 @@ internal fun PhoneDiscoverPlaylist(session: DiscoverWishlistSession, mbid: Strin
     Column(Modifier.fillMaxSize()) {
         // The hero names the playlist at rest; the bar takes the name over once the hero has left.
         DiscoverShelfBar(page?.summary?.title?.let { if (barList.firstVisibleItemIndex > 0) it else "" }
-            ?: stringResource(R.string.discover_public_playlists), back,
+            ?: stringResource(R.string.discover_top_playlists), actions.back,
             scrollBehavior = scrollBehavior, menuItems = { close ->
                 PhoneMenuItem(text = { Text(stringResource(R.string.library_refresh)) },
                     leadingIcon = { Icon(DulcetIcons.Refresh, null) },
@@ -268,15 +226,12 @@ internal fun PhoneDiscoverPlaylist(session: DiscoverWishlistSession, mbid: Strin
                         }
                     }
                     page?.summary?.let { summary ->
-                        LibraryDetailHeader(summary.title, modifier = Modifier.bleedKeyline(), artwork = { DiscoverArtwork(session, null, summary.title, null, Modifier.detailHeroArt(), entity = ArtworkEntity.Playlist) }, subtitle = summary.creator,
+                        LibraryDetailHeader(summary.title, modifier = Modifier.bleedKeyline(), artwork = { DiscoverArtwork(session, summary.artworkId, summary.title, null, Modifier.detailHeroArt(), entity = ArtworkEntity.Playlist) }, subtitle = summary.creator,
                             artworkSpacing = DulcetSpacing.l,
                             metadata = summary.trackCount?.let { pluralStringResource(R.plurals.discover_playlist_songs, it, it) },
                             status = {
                                 if (matchedEntries.isNotEmpty()) Text(
                                     stringResource(R.string.discover_shelves_partial, matchedEntries.size, summary.trackCount ?: matchedEntries.size),
-                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.testTag("$tag.availability"))
-                                else Text(stringResource(R.string.discover_playlist_no_matches),
                                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.testTag("$tag.availability"))
                             },
@@ -294,7 +249,7 @@ internal fun PhoneDiscoverPlaylist(session: DiscoverWishlistSession, mbid: Strin
                     role = SectionRole.Detail)
             }
             items(page?.entries.orEmpty(), key = { it.position }) { entry ->
-                ShelfMusicItem(session, entry.item, "$tag.entry.${entry.position}", WishSource("playlist", mbid), openLibrary, openArtist, openAlbum, position = entry.position)
+                ShelfMusicItem(session, entry.item, "$tag.entry.${entry.position}", WishSource("playlist", mbid), actions, position = entry.position)
             }
             if (page?.nextCursor != null) item("more") { ShelfMore("$tag.more", reader.loading, reader::more) }
             item("credit") { ShelfCredit() }
@@ -310,8 +265,7 @@ internal fun shelfLibraryRoute(item: DiscoverItem, provider: String?): DiscoverL
 
 @Composable
 private fun ShelfMusicItem(session: DiscoverWishlistSession, item: DiscoverItem, tag: String, source: WishSource,
-    openLibrary: (DiscoverLibraryRef) -> Unit, openArtist: (String) -> Unit, openAlbum: (String) -> Unit,
-    modifier: Modifier = Modifier, card: Boolean = false, position: Int? = null) {
+    actions: PhoneActions, modifier: Modifier = Modifier, card: Boolean = false, position: Int? = null, rank: Int? = null) {
     val publication by session.publication.collectAsState()
     val state = publication
     val wish = (state?.wishes.orEmpty() + state?.home?.recentWishes.orEmpty()).firstOrNull {
@@ -320,9 +274,11 @@ private fun ShelfMusicItem(session: DiscoverWishlistSession, item: DiscoverItem,
     val recognized = item.kind in setOf("artist", "album", "song")
     val local = if (recognized) shelfLibraryRoute(item, state?.providerInstanceId) else null
     val open: (() -> Unit)? = when {
-        local != null -> ({ openLibrary(local) })
-        item.target != null && item.kind == "artist" -> ({ openArtist(item.target!!.mbid) })
-        item.target != null && item.kind == "album" -> ({ openAlbum(item.target!!.mbid) })
+        local != null -> ({ actions.openDiscoverLibrary(local) })
+        item.target != null && item.kind == "artist" -> ({ actions.openRoute("discoverArtist:${item.target!!.mbid}") })
+        item.target != null && item.kind == "album" -> ({ actions.openRoute("discoverAlbum:${item.target!!.mbid}") })
+        // A song that isn't here opens the album it was found on.
+        item.albumTarget != null -> ({ actions.openRoute("discoverAlbum:${item.albumTarget!!.mbid}") })
         else -> null
     }
     var failure by remember(session, tag) { mutableStateOf<DiscoverFailure?>(null) }
@@ -330,33 +286,26 @@ private fun ShelfMusicItem(session: DiscoverWishlistSession, item: DiscoverItem,
     val lifetime = remember(session, tag) { ShelfActionLifetime() }
     DisposableEffect(lifetime) { onDispose { lifetime.close() } }
     val explicitLocal = item.availability.libraryItems.firstOrNull { recognized && it.providerInstanceId == state?.providerInstanceId }
-    val canRemove = recognized && wish != null && state?.access?.canRemoveWish == true
-    val canAdd = wish == null && recognized && item.wishable && item.target != null && state?.access?.canAddWish == true
     val canReject = recognized && state?.access?.canRejectMatch == true && item.availability.libraryItems.isNotEmpty()
-    val hasActions = explicitLocal != null || canRemove || canAdd || canReject
-    val wishLabel = stringResource(if (canRemove) R.string.discover_remove_wish_named else R.string.discover_shelves_wish, item.title)
+    val hasActions = explicitLocal != null || canReject
     val actionsLabel = stringResource(R.string.discover_item_actions, item.title)
     val menuItems: @Composable (() -> Unit) -> Unit = { close ->
         explicitLocal?.let { ref -> PhoneMenuItem(text = { Text(stringResource(R.string.discover_open_library)) },
-            leadingIcon = { Icon(DulcetIcons.LibraryMusic, null) }, onClick = { close(); openLibrary(ref) },
+            leadingIcon = { Icon(DulcetIcons.LibraryMusic, null) }, onClick = { close(); actions.openDiscoverLibrary(ref) },
             modifier = Modifier.testTag("$tag.openLibrary")) }
-        if (canRemove || canAdd) PhoneMenuItem(
-            text = { Text(stringResource(if (canRemove) R.string.discover_remove_wish else R.string.discover_add_wish)) },
-            leadingIcon = { Icon(if (canRemove) DulcetIcons.Requested else DulcetIcons.Request, null) },
-            onClick = {
-                close()
-                if (canRemove) session.remove(checkNotNull(wish).key) { if (lifetime.active) failure = (it as? DiscoverResult.Failed)?.error }
-                else session.add(item, source) { if (lifetime.active) failure = (it as? DiscoverResult.Failed)?.error }
-            }, modifier = Modifier.testTag("$tag.wish").semantics {
-                contentDescription = wishLabel
-            })
         if (canReject) item.availability.libraryItems.forEachIndexed { index, ref -> PhoneMenuItem(
             text = { Text(stringResource(R.string.discover_reject)) }, leadingIcon = { Icon(DulcetIcons.Edit, null) },
             onClick = { close(); session.reject(item, ref, wish?.wish?.id) { if (lifetime.active) failure = (it as? DiscoverResult.Failed)?.error } },
             modifier = Modifier.testTag("$tag.reject.$index")) }
     }
-    val actions: @Composable () -> Unit = {
-        if (hasActions) Box {
+    // A whole artist is never one request: their page lists the albums.
+    val canAsk = item.kind != "artist" && item.availability.status != "held" && item.target != null &&
+        (wish != null || item.wishable && state?.access?.canAddWish == true)
+    var refused by remember(session, tag) { mutableStateOf(false) }
+    val request: @Composable () -> Unit = { SearchRequest(session, item, tag, source) { refused = it } }
+    val more: @Composable () -> Unit = {
+        if (canAsk) request()
+        else if (hasActions) Box {
             IconButton({ menuOpen = true }, Modifier.testTag("$tag.menu")) {
                 Icon(DulcetIcons.MoreVert, actionsLabel)
             }
@@ -371,7 +320,7 @@ private fun ShelfMusicItem(session: DiscoverWishlistSession, item: DiscoverItem,
                 stringResource(R.string.discover_playlist_no_match), Modifier.testTag("$tag.noMatch"),
                 color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             if (position != null && wish?.pending == true) DiscoverSyncLine("$tag.sync")
-            (failure ?: wish?.error)?.let { Text(stringResource(if (it.retryable) R.string.discover_waiting else R.string.discover_not_saved), color = MaterialTheme.colorScheme.error) }
+            (failure ?: wish?.error ?: NOT_SAVED.takeIf { refused })?.let { Text(stringResource(if (it.retryable) R.string.discover_waiting else R.string.discover_not_saved), color = MaterialTheme.colorScheme.error) }
         }
     }
     if (card) {
@@ -384,14 +333,15 @@ private fun ShelfMusicItem(session: DiscoverWishlistSession, item: DiscoverItem,
                     entity = item.artworkEntity(), loadTag = "$tag.artwork")
             },
             menuItems = menuItems.takeIf { hasActions },
-            moreTag = "$tag.menu".takeIf { hasActions },
+            moreTag = "$tag.menu".takeIf { hasActions && !canAsk },
             moreLabel = actionsLabel,
             moreInset = if (item.kind == "artist") DulcetSpacing.m else 0.dp,
             onClick = open,
+            corner = if (canAsk) request else null,
             captionStatus = {
                 DiscoverAvailabilityText(item.availability, "$tag.availability", compact = true)
                 if (wish?.pending == true) DiscoverSyncLine("$tag.sync")
-                (failure ?: wish?.error)?.let {
+                (failure ?: wish?.error ?: NOT_SAVED.takeIf { refused })?.let {
                     Text(stringResource(if (it.retryable) R.string.discover_waiting else R.string.discover_not_saved),
                         color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
@@ -399,21 +349,26 @@ private fun ShelfMusicItem(session: DiscoverWishlistSession, item: DiscoverItem,
         )
     } else if (position != null) {
         CuratedEntryRow(position, item.title, supporting, open, modifier.bleedKeyline().testTag(tag),
-            trailing = actions.takeIf { hasActions })
+            trailing = more.takeIf { canAsk || hasActions })
     } else {
         val trailing: @Composable () -> Unit = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.xs)) {
                 if (wish?.pending == true) DiscoverSyncStatus("$tag.sync")
-                actions()
+                more()
             }
         }
         PhoneMediaRow(title = item.title, supporting = supporting,
-            leading = { Box(Modifier.clearAndSetSemantics {}) {
-                DiscoverArtwork(session, item.artworkId, item.title, DulcetSizes.rowArt, entity = item.artworkEntity())
-            } }, trailing = trailing.takeIf { hasActions || wish?.pending == true },
-            modifier = modifier.bleedKeyline().testTag(tag), onClick = open, titleMaxLines = 2)
+            leading = {
+                val art: @Composable () -> Unit = { Box(Modifier.clearAndSetSemantics {}) {
+                    DiscoverArtwork(session, item.artworkId, item.title, DulcetSizes.rowArt, entity = item.artworkEntity())
+                } }
+                if (rank == null) art() else RankedLeading(rank, art)
+            }, trailing = trailing.takeIf { canAsk || hasActions || wish?.pending == true },
+            modifier = modifier.testTag(tag), onClick = open, titleMaxLines = if (rank != null && !isLargeText()) 1 else 2)
     }
 }
+
+private val NOT_SAVED = DiscoverFailure("storage", null, false)
 
 /** Curated rows share Library's numbered song geometry even when a recording has no local match. */
 @Composable
@@ -444,7 +399,7 @@ private fun ShelfPlaylistRow(session: DiscoverWishlistSession, playlist: Discove
             title = playlist.title,
             subtitle = playlistMetadata(playlist),
             modifier = modifier.testTag(tag),
-            artwork = { DiscoverArtwork(session, null, playlist.title, null, Modifier.fillMaxWidth().aspectRatio(1f),
+            artwork = { DiscoverArtwork(session, playlist.artworkId, playlist.title, null, Modifier.fillMaxWidth().aspectRatio(1f),
                 entity = ArtworkEntity.Playlist) },
             onClick = open,
         )
@@ -452,7 +407,7 @@ private fun ShelfPlaylistRow(session: DiscoverWishlistSession, playlist: Discove
         PhoneMediaRow(
             title = playlist.title,
             supporting = { MetadataText(playlistMetadata(playlist), maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
-            leading = { DiscoverArtwork(session, null, playlist.title, DulcetSizes.rowArt, entity = ArtworkEntity.Playlist) },
+            leading = { DiscoverArtwork(session, playlist.artworkId, playlist.title, DulcetSizes.rowArt, entity = ArtworkEntity.Playlist) },
             modifier = modifier.testTag(tag), onClick = open, titleMaxLines = 2,
         )
     }
@@ -522,7 +477,7 @@ private fun DiscoverShelfBar(
 @Composable private fun ShelfMore(tag: String, loading: Boolean, more: () -> Unit) { TextButton(more, Modifier.testTag(tag), enabled = !loading) { Text(stringResource(R.string.discover_more)) } }
 @Composable private fun shelfTitle(id: String) = stringResource(when (id) {
     "topSongs" -> R.string.discover_top_songs; "topAlbums" -> R.string.discover_top_albums; "topPlaylists" -> R.string.discover_top_playlists
-    "newReleases" -> R.string.discover_new_releases; "similarArtists" -> R.string.discover_similar_artists; else -> R.string.discover_public_playlists
+    "newReleases" -> R.string.discover_new_releases; else -> R.string.discover_similar_artists
 })
 @Composable private fun shelfEmpty(id: String) = stringResource(when (id) {
     "topPlaylists" -> R.string.discover_empty_playlists

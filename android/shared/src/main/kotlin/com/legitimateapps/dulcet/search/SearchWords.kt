@@ -23,20 +23,21 @@ public object SearchWords {
         if (typed.isEmpty() || results.isEmpty()) return emptyList()
         val key = Folded(typed).text
         val words = mutableListOf<SearchWord>()
-        val seen = mutableSetOf(key)
+        val seen = mutableSetOf<String>()
         fun offer(text: String, evenWithout: Boolean = false) {
             val folded = Folded(text)
             val place = folded.place(key)
             if (words.size < SHOWN && text.isNotEmpty() && (place != null || evenWithout) && seen.add(folded.text)) words += SearchWord(text, place)
         }
         val names = results.flatMap { result -> listOf(result.title) + result.credits.map { it.name } }.map(::plain)
-        // What begins with the typed words says more than what has them further on.
+        // A name typed to its end comes first, then what begins with the typed words, then what has them further on.
+        names.filter { Folded(it).text == key }.forEach { offer(it) }
         names.filter { Folded(it).text.startsWith(key) }.forEach { offer(it) }
-        names.forEach { offer(it) }
         // An artist's name leads on to their music.
         results.filter { it.type != SearchResultType.Artist }.forEach { result ->
             result.credits.map { plain(it.name) + " " + plain(result.title) }.filter { Folded(it).text.startsWith(key) }.forEach { offer(it) }
         }
+        names.forEach { offer(it) }
         // Nothing found has the words in it: they were a slip of the finger.
         val first = results.first()
         val all = Folded((listOf(first.title, first.albumTitle.orEmpty()) + first.credits.map { it.name }).joinToString(" ")).text
