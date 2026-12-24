@@ -2,9 +2,10 @@ package com.legitimateapps.dulcet.server.discover
 
 import com.legitimateapps.dulcet.server.SeasonalAlbums
 import java.text.Normalizer
+import java.time.LocalDate
 
 /** A held song as the ranking of an artist's songs sees it. */
-class HeldSong(val id: String, val title: String, val recordingMbid: String?)
+class HeldSong(val id: String, val title: String, val recordingMbid: String?, val album: String = "", val released: String? = null)
 
 /** One of an artist's songs with all the copies held here, and how many people listen to it. */
 class RankedSong(val copies: List<String>, val listeners: Long)
@@ -16,7 +17,8 @@ class RankedSong(val copies: List<String>, val listeners: Long)
  * A song's place on Deezer's list of the artist counts [DEEZER] times its place by ListenBrainz's listeners, who prefer
  * other songs than most people do. Deezer alone is not enough: its list favours the newest record, fills with Christmas
  * songs in December and sometimes lacks a big hit. Both places weigh by 1/([NEAR] + place), so the first few decide.
- * Without a list from Deezer the order is ListenBrainz's.
+ * So a Christmas song, or any song on a Christmas record, goes by ListenBrainz's place, and a song that came out within
+ * the last year stands at most [LIFT] places above it, or in place [LIFT] while ListenBrainz has no figure for it. Without a list from Deezer the order is ListenBrainz's.
  *
  * How many people listen to a song stays ListenBrainz's figure, since songs of different artists are compared by it:
  * the figures of an artist's songs stay the same, and the order says which song carries which.
@@ -25,7 +27,7 @@ object SongOrder {
     private class Song(val title: String, val copies: List<HeldSong>)
 
     /** [songs] is one artist's, [known] Deezer's list, best known first. A song neither source names is left out. */
-    fun of(songs: List<HeldSong>, recordings: List<PopularRecording>, known: List<String> = emptyList()): List<RankedSong> {
+    fun of(songs: List<HeldSong>, recordings: List<PopularRecording>, known: List<String> = emptyList(), today: LocalDate = LocalDate.now()): List<RankedSong> {
         if (songs.isEmpty() || recordings.isEmpty() && known.isEmpty()) return emptyList()
         val byName = songs.groupBy { SongTitles.song(it.title) }.mapValues { (_, copies) -> Song(copies.first().title, copies) }
         val byRecording = HashMap<String, Song>()
@@ -43,12 +45,13 @@ object SongOrder {
         // Where only a note differs, as in "Song (From the Film)", it is likely the same song, but it says nothing sure about its place.
         val byWork by lazy { byName.values.filter { !part.containsMatchIn(it.title) }.groupBy { SongTitles.version(it.title) } }
         fun likely(title: String): Song? = if (part.containsMatchIn(title)) null else byWork[SongTitles.version(title)]?.let { same -> same.firstOrNull { SongTitles.ordinary(it.title) == null } ?: same.first() }
+        val festive = songs.groupBy { it.album }.filter { (album, held) -> album.isNotEmpty() && SeasonalAlbums.isSeasonal(album, "", emptyList(), held.map { it.title }) }.keys
         val listed = LinkedHashSet<Song>()
         val unsure = LinkedHashMap<Song, Int>()
         for (title in known) {
             val song = byName[SongTitles.song(title)]
             if (song == null) likely(title)?.let { unsure.putIfAbsent(it, listed.size) }
-            else if (SeasonalAlbums.isChristmasSong(title) || season.containsMatchIn(title)) unsure.putIfAbsent(song, listed.size)
+            else if (SeasonalAlbums.isChristmasSong(title) || season.containsMatchIn(title) || song.copies.any { it.album in festive }) unsure.putIfAbsent(song, listed.size)
             else listed.add(song)
         }
         val listedAt = listed.withIndex().associate { it.value to it.index }
@@ -56,7 +59,8 @@ object SongOrder {
         fun weight(song: Song): Double {
             val heard = countedAt[song]
             // A short list is all Deezer has of the artist: a song missing there is a gap, often a very big hit, and no verdict.
-            val place = listedAt[song] ?: if (song in unsure) heard ?: unsure[song] else if (known.size < WHOLE) heard else null
+            val listedPlace = listedAt[song]?.let { if (isNew(song, today)) maxOf(it, heard?.minus(LIFT) ?: LIFT) else it }
+            val place = listedPlace ?: if (song in unsure) heard ?: unsure[song] else if (known.size < WHOLE) heard else null
             return DEEZER / (NEAR + (place ?: FAR)) + 1 / (NEAR + (heard ?: FAR))
         }
         val order = (listed + counted.keys + unsure.keys).sortedByDescending(::weight)
@@ -80,10 +84,18 @@ object SongOrder {
         }
     }
 
-    // Weights tried on 27 artists of a real library. The first five songs of 12 well-known ones were all among Deezer's first ten.
+    /** Out for less than a year, by its oldest copy. Where only the year is known, the middle of it stands for the day. */
+    private fun isNew(song: Song, today: LocalDate): Boolean = song.copies.all { copy ->
+        val date = copy.released ?: return false
+        val day = runCatching { LocalDate.parse(date.take(10)) }.getOrNull() ?: date.take(4).toIntOrNull()?.let { LocalDate.of(it, 7, 1) } ?: return false
+        day > today.minusYears(1)
+    }
+
+    // Tried on 32 artists of a real library.
     private const val DEEZER = 2.5
     private const val NEAR = 6.0
     private const val FAR = 60
+    private const val LIFT = 10
     /** The list ends at 100; a few of those are left out as doubles. */
     private const val WHOLE = 90
     /** Songs whose place on a list of December says little; with [SeasonalAlbums.isChristmasSong]. */

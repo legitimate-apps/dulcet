@@ -8803,7 +8803,10 @@ alone, whose listeners prefer other songs than most people do. OBSERVED on a lib
 first five Top Songs of 12 well-known artists, 41 of 60 were among the first ten held songs of Deezer's list for the
 artist, and for Tyler, The Creator none. Deezer's list now counts two and a half times ListenBrainz's place (`SongOrder`).
 It doesn't decide alone: OBSERVED the same day, it lacked "drivers license" for Olivia Rodrigo and "Supalonely" for BENEE
-and led with Christmas songs for Glen Campbell. With both, the same comparison gives 59 of 60. An artist of the same name at
+and led with Christmas songs for Glen Campbell. With both, the same comparison gives 60 of 60. A Christmas song, or any
+song on a Christmas record, goes by ListenBrainz's place, and a song less than a year old stands at most ten places above
+it: Deezer's list had a four-month-old record of Phoebe Bridgers before "Kyoto" and "Motion Sickness". A limit for every
+song, whatever its age, brought the 60 down to 53 to 57. An artist of the same name at
 Deezer counts only when enough of the songs and albums held here are theirs (`KnownSongs`); otherwise ListenBrainz's order
 stays. Copies such as "(Album Version)" are one song, and another version such as "(Extended Version)" comes after the
 ordinary one where that is held. The number of listeners behind Home and Radio stays ListenBrainz's: an artist's songs

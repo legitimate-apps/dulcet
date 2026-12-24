@@ -401,7 +401,7 @@ private fun topSongIds(ctx: ServerContext, userId: String, foldedArtist: String)
     val visible = ctx.access.catalogPredicate(userId, "track", "t")
     val candidates = ctx.db.read {
         query(
-            """SELECT t.id, t.title, t.mbz_recording_id, t.album_id, al.name AS album_name, al.year AS album_year, al.song_count, t.disc_no, t.track_no, t.duration,
+            """SELECT t.id, t.title, t.mbz_recording_id, COALESCE(t.release_date, t.year) AS released, t.album_id, al.name AS album_name, al.year AS album_year, al.song_count, t.disc_no, t.track_no, t.duration,
                       t.album_id IN (SELECT aa.album_id FROM album_artist aa WHERE aa.artist_id IN (SELECT id FROM artist WHERE search = ?)) AS own_album,
                       COALESCE(a.play_count, 0) AS plays, a.starred AS starred, COALESCE(a.rating, 0) AS rating
                FROM track t
@@ -415,7 +415,7 @@ private fun topSongIds(ctx: ServerContext, userId: String, foldedArtist: String)
                 albumYear = it.intOrNull("album_year"), albumSongCount = it.int("song_count"), ownAlbum = it.bool("own_album"),
                 disc = it.intOrNull("disc_no") ?: 1, track = it.intOrNull("track_no") ?: Int.MAX_VALUE, seconds = it.double("duration"),
                 ownPlays = it.int("plays"), ownStarred = it.longOrNull("starred") != null, ownRating = it.int("rating"),
-                recordingMbid = it.stringOrNull("mbz_recording_id"),
+                recordingMbid = it.stringOrNull("mbz_recording_id"), released = it.stringOrNull("released"),
             )
         }
     }

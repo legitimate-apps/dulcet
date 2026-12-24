@@ -43,10 +43,11 @@ object TopSongs {
         val ownStarred: Boolean,
         val ownRating: Int,
         val recordingMbid: String? = null,
+        val released: String? = null,
         /** Place among the artist's popular songs held here, 0 for the most popular; null if not among them. */
         var popularity: Int? = null,
     ) {
-        val held get() = HeldSong(id, title, recordingMbid)
+        val held get() = HeldSong(id, title, recordingMbid, albumName, released)
         val ownScore: Long get() = 3L * ownPlays + (if (ownStarred) 20 else 0) + ratingBonus(ownRating)
         val score: Long get() = ownScore + popularityPoints(popularity)
         val vetoed: Boolean get() = ownRating in 1..2

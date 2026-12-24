@@ -5,6 +5,7 @@ import com.legitimateapps.dulcet.server.discover.DiscoverSettings
 import com.legitimateapps.dulcet.server.discover.HeldSong
 import com.legitimateapps.dulcet.server.discover.PopularRecording
 import com.legitimateapps.dulcet.server.discover.SongOrder
+import com.legitimateapps.dulcet.server.discover.SongTitles
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
 import kotlinx.serialization.json.jsonArray
@@ -115,5 +116,23 @@ class TopSongsTest {
         )
         // A list that is all Deezer has, and lacks the biggest hit, doesn't hide it.
         assertEquals(listOf("Old"), SongOrder.of(held, listOf(PopularRecording(null, "Old", 9, 9)), listOf("New", "Crush")).first().copies)
+    }
+
+    @Test fun `a new record and a Christmas record don't push the known songs back`() {
+        val today = java.time.LocalDate.of(2026, 12, 24)
+        val old = List(20) { HeldSong("Old $it", "Old $it", null, "First", "2010") }
+        fun order(released: String, vararg copies: HeldSong): List<String> {
+            val held = old + HeldSong("New", "New", null, "Second", released) + HeldSong("So Much Wine", "So Much Wine", null, "A Christmas Record") + HeldSong("Silent Night", "Silent Night", null, "A Christmas Record") + copies
+            val heard = (old.map { it.title } + "New" + "So Much Wine").mapIndexed { i, title -> PopularRecording(null, title, 1000L - i, 1000L - i) }
+            return SongOrder.of(held, heard, listOf("So Much Wine", "New") + List(95) { "Old $it" }, today).map { it.copies.first() }
+        }
+        assertTrue(order("2025-12-24").indexOf("New") < 4)
+        val place = order("2026-08-14").indexOf("New")
+        assertTrue(place in 5..12, "$place"); assertEquals(place, order("2026").indexOf("New"))
+        // A single of today with an older copy isn't new.
+        assertTrue(order("2026-08-14", HeldSong("New, first", "New", null, "First", "2010")).indexOf("New") < 4)
+        assertTrue(order("2025-12-24").indexOf("So Much Wine") > 15)
+        assertEquals(SongTitles.song("Guess"), SongTitles.song("Guess featuring billie eilish"))
+        for (guest in listOf("(feat. A Guest)", "feat. A Guest", "ft. A Guest", "(with A Guest)", "[with A Guest]")) assertEquals(SongTitles.song("Guess"), SongTitles.song("Guess $guest"), guest)
     }
 }
