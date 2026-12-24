@@ -113,6 +113,7 @@
 "search.clearQuery" = "Clear Search";
 "search.summary" = "Results come from the connected server. Search begins after two characters.";
 "search.idle.title" = "Search Your Server";
+"search.idle.myLibrary" = "Search My Library";
 "search.idle.body" = "Find artists, albums and songs on your server.";
 "search.loading" = "Searching the server…";
 "search.empty.title" = "No Results";
@@ -642,38 +643,33 @@
 "offline.downloadProgress.waitingForWiFiOnly" = "%@ to download on Wi-Fi";
 
 // Discover and Wishlist
-"discover.discoverYourServer" = "Your server";
-"discover.discoverEverywhere" = "Everywhere";
-"discover.discoverScope" = "Search scope";
-"discover.discoverSearchPrompt" = "Search everywhere";
 "discover.discoverCredit" = "Data from MusicBrainz and ListenBrainz";
-"discover.discoverNoResults" = "No Results";
-"discover.discoverHeld" = "In your library";
-"discover.discoverNotHeld" = "Not in your library";
-"discover.discoverUnknown" = "Library match unknown";
+"discover.discoverHeld" = "On the server";
+"discover.discoverNotHeld" = "Not on the server";
+"discover.discoverUnknown" = "May be on the server";
 "discover.discoverReadFailed" = "Could not refresh. Your last results are still here.";
 "discover.discoverWaiting" = "Not synced yet";
 "discover.discoverNotSaved" = "Not saved";
-"discover.discoverAddWish" = "Add Wish";
-"discover.discoverRemoveWish" = "Remove Wish";
-"discover.discoverOpenLibrary" = "Open in Library";
+"discover.discoverAddWish" = "Request";
+"discover.discoverRemoveWish" = "Cancel Request";
+"discover.discoverOpenLibrary" = "Open";
 "discover.discoverReject" = "This Isn’t It";
 "discover.discoverEdition" = "Edition";
 "discover.discoverUnknownDate" = "Date unavailable";
-"discover.wishlist" = "Wishlist";
-"discover.wishlistEmpty" = "No Wishes Yet";
-"discover.wishlistLoading" = "Loading Wishlist";
+"discover.wishlist" = "Requests";
+"discover.wishlistEmpty" = "No Requests";
+"discover.wishlistLoading" = "Loading Requests";
 "discover.wishlistHistory" = "Include older arrivals";
 "discover.wishlistKind" = "Kind";
 "discover.wishlistState" = "State";
-"discover.wishlistWanted" = "Wanted";
-"discover.wishlistRequested" = "Requested";
+"discover.wishlistWanted" = "Requested";
+"discover.wishlistRequested" = "Accepted";
 "discover.wishlistSearching" = "Searching";
-"discover.wishlistUnavailable" = "Not found";
+"discover.wishlistUnavailable" = "Not Found";
 "discover.wishlistArrived" = "Arrived";
 "discover.wishlistAll" = "All";
 "discover.discoverLookupUnavailable" = "This item is not available in the current Library view. Open its album in Library to play it.";
-"discover.discoverPartial" = "%ld of %ld in your library";
+"discover.discoverPartial" = "%ld of %ld on the server";
 "discover.discoverBusy" = "Server is busy. Try again in %ld seconds.";
 "discover.discoverShowingOlderResults" = "Showing results from %@";
 "discover.discoverShowingEarlierResults" = "Showing earlier results";
@@ -718,8 +714,8 @@
 "discover.discoverTrending" = "Trending on ListenBrainz";
 "discover.discoverForYou" = "For You";
 "discover.discoverSuggestionsCredit" = "Suggestions use ListenBrainz";
-"discover.discoverRecentWishes" = "Recent wishes";
-"discover.discoverRecentWishesEmpty" = "Your recent wishes will appear here.";
+"discover.discoverRecentWishes" = "Recent Requests";
+"discover.discoverRecentWishesEmpty" = "Music you ask for shows up here.";
 "discover.discoverAgeUnavailable" = "Age unavailable";
 "discover.discoverUnavailable" = "Discovery is temporarily unavailable.";
 "discover.discoverLoading" = "Loading";
@@ -727,9 +723,9 @@
 "discover.discoverShowingAllPlaylists" = "Showing all public playlists";
 "discover.discoverLoadMore" = "Load More";
 "discover.discoverDone" = "Done";
-"discover.discoverWishedFor" = "Wished for %@";
+"discover.discoverWishedFor" = "Requested %@";
 "discover.discoverListens" = "%@ listens";
-"discover.discoverWishFor" = "Wish for %@";
+"discover.discoverWishFor" = "Request %@";
 "discover.discoverShowingResults" = "Showing results for %@";
 "discover.discoverSongPosition" = "Song %ld";
 
@@ -751,9 +747,9 @@
 
 "discover.sectionUnavailable" = "Couldn’t load this section.";
 "discover.wishlistEmptyBody" = "Music you ask for shows up here.";
-"discover.wishlistFilters" = "Filter Wishlist";
-"discover.wishlistRefresh" = "Refresh Wishlist";
-"discover.wishlistNoMatches" = "No Matching Wishes";
+"discover.wishlistFilters" = "Filter Requests";
+"discover.wishlistRefresh" = "Refresh Requests";
+"discover.wishlistNoMatches" = "No Matching Requests";
 "discover.wishlistClearFilters" = "Clear Filters";
 "album.downloadedCountOfTotal" = "%1$@ of %2$@ downloaded";
 "album.downloadedCount" = "%@ downloaded";
@@ -801,3 +797,6 @@
 "support.period.month" = "per month";
 "support.period.year" = "per year";
 "support.period.every" = "every %@";
+"search.missing.title" = "Not on the Server";
+"search.missing.more" = "Show More";
+"search.elsewhere.failed" = "Couldn’t Search";

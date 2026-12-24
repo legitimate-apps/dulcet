@@ -1828,7 +1828,7 @@ func backFromTheMenuBarLeavesOnePageAndOnlyOnTheLibrary() throws {
 
 #if !os(tvOS)
 @Test @MainActor
-func searchKeepsItsScopeAndEverywherePagesUntilTheAccountChanges() throws {
+func searchKeepsItsTabAndPagesUntilTheAccountChanges() throws {
     let saved = DulcetAccountConnectRequest(
         serverURL: "https://music.example.invalid",
         username: "listener",
@@ -1840,21 +1840,21 @@ func searchKeepsItsScopeAndEverywherePagesUntilTheAccountChanges() throws {
     store.searchKeepsPages = true
     #expect(store.searchScope == .server)
     store.navigate(to: .search)
-    store.searchScope = .everywhere
+    store.searchScope = .myLibrary
     store.searchQuery = "kali"
     let artist = DulcetReaderRoute.discover(.artist(mbid: "artist-1"))
     let album = DulcetReaderRoute.discover(.album(mbid: "album-1", releaseId: nil))
     store.pushReaderPage(artist)
     store.pushReaderPage(album)
-    #expect(store.selectedDestination == .search, "an Everywhere page opens inside Search")
+    #expect(store.selectedDestination == .search, "a page of music the server lacks opens inside Search")
     store.navigate(to: .library)
     store.navigate(to: .search)
     #expect(store.readerPath(for: .search) == [artist, album])
-    #expect(store.searchScope == .everywhere)
+    #expect(store.searchScope == .myLibrary)
     #expect(store.searchQuery == "kali")
     store.resetReaderNavigation()
     #expect(store.readerPath(for: .search).isEmpty)
-    #expect(store.searchScope == .server, "another account starts on its own server")
+    #expect(store.searchScope == .server, "another account starts on the server's music")
 }
 #endif
 
