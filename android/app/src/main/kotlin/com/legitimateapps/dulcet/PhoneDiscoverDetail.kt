@@ -55,7 +55,7 @@ internal fun DiscoverDetailHeader(
     val publication by session.publication.collectAsState()
     val access = publication?.access
     val wish = publication?.wishes?.firstOrNull {
-        (it.wish?.target ?: it.pendingAdd?.target) == item.target && item.target != null
+        it.isFor(item.target)
     }
     var saveError by remember(session, item.id) { mutableStateOf<DiscoverFailure?>(null) }
     val wishAction = when {
@@ -132,7 +132,7 @@ internal fun DiscoverTrackRow(
 ) {
     val publication by session.publication.collectAsState()
     val wish = publication?.wishes?.firstOrNull {
-        (it.wish?.target ?: it.pendingAdd?.target) == item.target && item.target != null
+        it.isFor(item.target)
     }
     var saveError by remember(session, item.id) { mutableStateOf<DiscoverFailure?>(null) }
     val largeText = isLargeText()
@@ -178,7 +178,7 @@ internal fun DiscoverAlbumCard(
     val publication by session.publication.collectAsState()
     val access = publication?.access
     val wish = publication?.wishes?.firstOrNull {
-        (it.wish?.target ?: it.pendingAdd?.target) == item.target && item.target != null
+        it.isFor(item.target)
     }
     var saveError by remember(session, item.id) { mutableStateOf<DiscoverFailure?>(null) }
     val openRef = item.availability.libraryItems.firstOrNull()
@@ -252,7 +252,7 @@ internal fun DiscoverRejectMenu(
     val publication by session.publication.collectAsState()
     val access = publication?.access
     val wish = publication?.wishes?.firstOrNull {
-        (it.wish?.target ?: it.pendingAdd?.target) == item.target && item.target != null
+        it.isFor(item.target)
     }
     if (access?.canRejectMatch != true || item.availability.libraryItems.isEmpty()) return
     var open by remember(session, item.id) { mutableStateOf(false) }

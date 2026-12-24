@@ -319,7 +319,7 @@ private fun ShelfMusicItem(session: DiscoverWishlistSession, item: DiscoverItem,
     val publication by session.publication.collectAsState()
     val state = publication
     val wish = (state?.wishes.orEmpty() + state?.home?.recentWishes.orEmpty()).firstOrNull {
-        item.target != null && (it.wish?.target ?: it.pendingAdd?.target) == item.target
+        it.isFor(item.target)
     }
     val recognized = item.kind in setOf("artist", "album", "song")
     val local = if (recognized) shelfLibraryRoute(item, state?.providerInstanceId) else null

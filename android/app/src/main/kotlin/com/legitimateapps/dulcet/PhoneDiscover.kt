@@ -61,7 +61,7 @@ internal fun DiscoverItemRow(session: DiscoverWishlistSession, item: DiscoverIte
         item.kind == "album" -> ({ openAlbum(knownTarget.mbid) })
         else -> null
     }
-    val wish = publication?.wishes?.firstOrNull { (it.wish?.target ?: it.pendingAdd?.target) == knownTarget && knownTarget != null }
+    val wish = publication?.wishes?.firstOrNull { it.isFor(knownTarget) }
     var saveError by remember(session, item.id) { mutableStateOf<DiscoverFailure?>(null) }
     val largeText = isLargeText()
     val hasActions = item.canChangeWish(wish, access) || item.availability.libraryItems.isNotEmpty()
