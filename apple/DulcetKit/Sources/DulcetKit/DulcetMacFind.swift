@@ -167,7 +167,7 @@ struct DulcetMacSongsPage: View {
         let typed = DulcetMacTypedWords(text)
         return Group {
             if typed.isEmpty || (!holdsEverySong && !typed.isEnoughForServer) {
-                DulcetMacSongTable(model: model, window: window, sourceName: title)
+                DulcetMacSongTable(model: model, window: window, sourceName: title, showsWholeList: true)
             } else if holdsEverySong {
                 let songs = found.find(typed, in: window)
                 if songs.isEmpty {

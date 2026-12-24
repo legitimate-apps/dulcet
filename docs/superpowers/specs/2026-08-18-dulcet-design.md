@@ -8775,6 +8775,13 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-23 — The Mac's Songs are as long as the server's list, and the reader can go to a place in it (§16.9, §16.12).**
+Where the server gives a total, the table has a row for every song and one that is not read yet is empty: it
+takes no selection, menu, play or drag, and VoiceOver passes over it. When the table rests on such rows, the
+reader reads the window anew at their positions with the page after it (`jumpToPositions`); a newer place ends
+the read for an older one. Offline, with words typed or without a total the table has the rows it has. While
+another order is read whose first rows are not here, the rows of the order left stay.
+
 **2026-12-23 — A scan takes nothing out of a library (§29).** When a scan divided an album, whoever had added
 it kept a row for an album that was gone, and so lost its songs, their favourite and their rating; a song that
 left an added album was lost to them too. Now each song that goes to another album stays in their library as a
