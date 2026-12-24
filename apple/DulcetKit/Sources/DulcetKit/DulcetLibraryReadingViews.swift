@@ -2116,7 +2116,13 @@ struct DulcetReaderListBody<Rows: View>: View {
                     .focusable()
 #endif
                 } else {
+#if os(iOS)
+                    if window.lacksRows(.above), displayLimit == nil { DulcetMissingRowsLine() }
+#endif
                     rows(window)
+#if os(iOS)
+                    if window.lacksRows(.below), displayLimit == nil { DulcetMissingRowsLine() }
+#endif
                     if window.freshness == .loading || window.itemsState == .loading {
                         ProgressView()
                             .modifier(DulcetLateProgress())
@@ -2140,6 +2146,27 @@ struct DulcetReaderListBody<Rows: View>: View {
 }
 
 #if os(iOS)
+extension DulcetLibraryWindow {
+    enum Edge { case above, below }
+
+    /// Whether the server has rows before or after these that this device cannot show while it is away.
+    func lacksRows(_ edge: Edge) -> Bool {
+        guard freshness.isOffline, hasContent else { return false }
+        return edge == .above ? leadingOffset > 0 : growsAtEnd
+    }
+}
+
+/// Stands where a list goes on that is only partly on this device.
+private struct DulcetMissingRowsLine: View {
+    var body: some View {
+        Text(DulcetStrings.readerUnavailableList)
+            .font(.footnote)
+            .dulcetForeground(.secondaryTextOnWindow)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, DulcetSpacing.md)
+    }
+}
+
 /// `DulcetReaderListBody` without a wrapping `VStack`, so each row emitted by `rows` stays its
 /// own `List` cell and receives native `swipeActions`.
 struct DulcetReaderListRows<Rows: View>: View {
@@ -2163,7 +2190,9 @@ struct DulcetReaderListRows<Rows: View>: View {
                         .embeddedInScrollingPage()
                 }
             } else {
+                if window.lacksRows(.above), displayLimit == nil { DulcetMissingRowsLine() }
                 rows(window)
+                if window.lacksRows(.below), displayLimit == nil { DulcetMissingRowsLine() }
                 if window.freshness == .loading || window.itemsState == .loading {
                     ProgressView()
                         .frame(maxWidth: .infinity)
