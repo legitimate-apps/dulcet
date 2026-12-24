@@ -343,10 +343,10 @@ struct DulcetServerAdminPage: View {
         Form {
             if let state = model.state {
                 if state.deliversTo != nil { requests(state) }
+                if model.picked == "lidarr" { lidarr(state) }
                 if !state.unmatched.isEmpty {
                     Section(DulcetStrings.serverUnmatched) { ForEach(state.unmatched) { needsAlbum($0) } }
                 }
-                if model.picked == "lidarr" { lidarr(state) }
                 let people = state.people.filter { $0.publishesPlaylists != nil }
                 if !people.isEmpty {
                     Section(DulcetStrings.serverPeople) { ForEach(people) { person($0) } }
