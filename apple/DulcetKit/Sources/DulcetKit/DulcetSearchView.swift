@@ -190,6 +190,14 @@ struct DulcetSearchView: View {
     }
 
 #if os(iOS) || os(macOS)
+    /// The core's best match and what it ranks after it, whatever kinds match.
+    private var listedMatches: [DulcetSearchResult] {
+        guard let publication = reader?.publication else { return [] }
+        return [publication.topResult?.result].compactMap { $0 } + publication.mixedResults
+    }
+
+    private var offeredWords: [DulcetSearchWords] { DulcetSearchWords.offered(for: searchQuery, in: listedMatches) }
+
     /// One of the offered words was picked.
     private func search(for words: String) {
         searchQuery = words
@@ -269,7 +277,7 @@ struct DulcetSearchView: View {
 #endif
 #if os(macOS)
         .modifier(DulcetMacSearchList(
-            words: reader == nil ? [] : DulcetSearchWords.offered(for: searchQuery, in: allResults),
+            words: offeredWords,
             results: listedMatches, text: searchQuery, search: search, open: activate))
         // A page opened from a result was worth remembering, however it was opened.
         .onChange(of: store.readerPath.count) { before, now in
@@ -681,12 +689,6 @@ struct DulcetSearchView: View {
         Set(allResults.map(\.kind)).count > 1 ? listedMatches : []
     }
 
-    /// The same order for the list under the field, whatever kinds match.
-    private var listedMatches: [DulcetSearchResult] {
-        guard let publication = reader?.publication else { return [] }
-        return [publication.topResult?.result].compactMap { $0 } + publication.mixedResults
-    }
-
     private func bestMatchCards(width: CGFloat) -> some View {
         let columns = DulcetMacSearchMetrics.columns(DulcetMacSearchMetrics.cardMinWidth, in: width, spacing: DulcetSpacing.sm)
         let shown = bestMatches.prefix(columns * DulcetMacSearchMetrics.cardRows)
@@ -819,7 +821,7 @@ struct DulcetSearchView: View {
             // song rows carry their leading Favorite and trailing queue swipe actions.
             List {
                 if offersWords {
-                    DulcetSearchWordRows(words: DulcetSearchWords.offered(for: searchQuery, in: allResults), choose: search)
+                    DulcetSearchWordRows(words: offeredWords, choose: search)
                         .listRowInsets(EdgeInsets())
                         .listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
