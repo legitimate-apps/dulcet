@@ -12,7 +12,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 
 class ScannerIdentityRegressionTest {
-    @Test fun splitCreatesSeparateSuccessorsAndRetainsAmbiguousSavedState() {
+    @Test fun splitCreatesSeparateSuccessorsAndKeepsSavedState() {
         val root = createTempDirectory("dulcet-album-split")
         val ctx = Fixtures.context(root)
         try {
@@ -39,9 +39,9 @@ class ScannerIdentityRegressionTest {
                 assertFalse(old in ids)
                 assertEquals("split", string("SELECT reason FROM api_identity WHERE type='album' AND id=?", old))
                 assertEquals(ids, Json.parseToJsonElement(string("SELECT replaced_by FROM api_identity WHERE type='album' AND id=?", old)!!).jsonArray.map { it.jsonPrimitive.content }.toSet())
-                assertEquals(4L, long("SELECT rating FROM annotation WHERE item_type='album' AND item_id=?", old))
-                assertEquals(6L, long("SELECT added FROM library_item WHERE item_type='album' AND item_id=?", old))
-                assertEquals(1L, long("SELECT COUNT(*) FROM annotation WHERE item_type='album'"), "an ambiguous rating is not assigned to either successor")
+                assertEquals(4L, long("SELECT rating FROM annotation WHERE item_type='album' AND item_id=?", ids.min()), "as many songs in each, so the first id")
+                assertEquals(1L, long("SELECT COUNT(*) FROM annotation WHERE item_type='album'"))
+                assertEquals(before.values.map { "song $it 6" }.toSet(), query("SELECT item_type,item_id,added FROM library_item") { "${it.string("item_type")} ${it.string("item_id")} ${it.long("added")}" }.toSet())
                 ids
             }
             ctx.scanner.scan()
@@ -50,6 +50,49 @@ class ScannerIdentityRegressionTest {
         } finally {
             ctx.db.close()
             root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test fun noScanTakesWhatSomebodyAdded() {
+        for (server in listOf(true, false)) {
+            val root = createTempDirectory("dulcet-regrouped")
+            val ctx = Fixtures.context(root)
+            // As the server writes it, worked out beforehand, and as a large import does, directly.
+            val scanner = if (server) ctx.scanner else com.legitimateapps.dulcet.server.scan.Scanner(ctx.db, ctx.config.musicFolder, com.legitimateapps.dulcet.server.scan.Probe(Fixtures.ffprobe), rehearsedChanges = 0)
+            var made = 0
+            fun song(album: String, n: Int, now: String = album) = Fixtures.track(ctx.config.musicFolder.resolve("$album$n.flac"), seconds = 0.3 + (album[0] - 'A') * 0.1 + n * 0.02, tags = mapOf("title" to "$album$n", "artist" to "Artist", "album" to now))
+                .also { Files.setLastModifiedTime(ctx.config.musicFolder.resolve("$album$n.flac"), FileTime.fromMillis(System.currentTimeMillis() + 5000L * ++made)) }
+            try {
+                // Aplit falls in two, Beeps loses one song, Coves gets another name as a whole, Dig is not in the library.
+                for (n in 1..3) for (album in listOf("Aplit", "Beeps", "Coves", "Dig")) song(album, n)
+                scanner.scan()
+                val ids = ctx.db.read { query("SELECT name,id FROM album") { it.string("name") to it.string("id") }.toMap() }
+                val songs = ctx.db.read { query("SELECT title,id FROM track") { it.string("title") to it.string("id") }.toMap() }
+                val user = ctx.users.create("someone", "pw", false)
+                ctx.db.write {
+                    for ((n, album) in listOf("Aplit", "Beeps", "Coves").withIndex()) execute("INSERT INTO library_item VALUES(?,'album',?,?)", user.id, ids.getValue(album), 10 + n)
+                    execute("INSERT INTO library_item VALUES(?,'song',?,99)", user.id, songs.getValue("Aplit1"))
+                    execute("INSERT INTO annotation VALUES(?,'album',?,5,4,7,11)", user.id, ids.getValue("Aplit"))
+                    execute("UPDATE api_state_clock SET at=3 WHERE item_id=?", ids.getValue("Aplit"))
+                }
+                song("Aplit", 1, "Left"); song("Aplit", 2, "Dig"); song("Aplit", 3, "Dig")
+                song("Beeps", 1, "Dig")
+                for (n in 1..3) song("Coves", n, "Renamed")
+                assertEquals(7, scanner.scan(force = false)!!.updated)
+                ctx.db.read {
+                    val now = query("SELECT name,id FROM album") { it.string("name") to it.string("id") }.toMap()
+                    assertEquals(setOf("Left", "Dig", "Beeps", "Renamed"), now.keys)
+                    assertEquals(songs, query("SELECT title,id FROM track") { it.string("title") to it.string("id") }.toMap())
+                    val expected = setOf("song ${songs["Aplit1"]} 99", "song ${songs["Aplit2"]} 10", "song ${songs["Aplit3"]} 10", "song ${songs["Beeps1"]} 11", "album ${now["Beeps"]} 11", "album ${now["Renamed"]} 12")
+                    assertEquals(expected, query("SELECT item_type,item_id,added FROM library_item") { "${it.string("item_type")} ${it.string("item_id")} ${it.long("added")}" }.toSet())
+                    assertEquals(listOf("${now["Dig"]} 5 4 7"), query("SELECT item_id,starred,rating,play_count FROM annotation WHERE item_type='album'") { "${it.string("item_id")} ${it.long("starred")} ${it.int("rating")} ${it.int("play_count")}" }, "To the album with most of its songs")
+                    assertEquals(3L, long("SELECT at FROM api_state_clock WHERE item_id=? AND field='library'", songs["Aplit2"]), "The time the person added it")
+                    assertEquals(0L, long("SELECT COUNT(*) FROM api_state_mutation"))
+                }
+            } finally {
+                ctx.db.close()
+                root.toFile().deleteRecursively()
+            }
         }
     }
 

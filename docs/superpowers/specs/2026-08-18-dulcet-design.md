@@ -8775,6 +8775,13 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-23 — A scan takes nothing out of a library (§29).** When a scan divided an album, whoever had added
+it kept a row for an album that was gone, and so lost its songs, their favourite and their rating; a song that
+left an added album was lost to them too. Now each song that goes to another album stays in their library as a
+song, with the time the album was added. The new albums are not added, since they may hold many songs the
+person never chose. The favourite, the rating and the play count of a divided album go to the one with most of
+its songs. An album whose songs all go to one other keeps passing everything on to it.
+
 **2026-12-23 — An added album brings its songs into My Library, and one song can leave alone (§29.9;
 `dulcetLibrary` version 3).** An added album stood under Albums only: its songs were missing under Songs, in
 their count and in Shuffle, and removing one song removed the album. With `albumSongs=true` the server lists

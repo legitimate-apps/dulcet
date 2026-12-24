@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.server.scan
 
+import com.legitimateapps.dulcet.server.api.markLibraryChanged
 import com.legitimateapps.dulcet.server.db.Db
 import com.legitimateapps.dulcet.server.media.artworkFileIdentity
 import com.legitimateapps.dulcet.server.media.trackFileIdentity
@@ -396,14 +397,27 @@ class Scanner(
                 }
             }
             regroup(folderArt, relationships, changedPictures, picturesKnown, root, ::identity, now)
+            val finalTracks=query("SELECT id,path,album_id FROM track") { Triple(it.string("id"),it.string("path"),it.string("album_id")) }
+            val albumNow=finalTracks.associate { it.first to it.third }
+            val albumsNow=albumNow.values.toSet()
+            // Before the albums' rows go over to their successors below.
+            val regrouped=oldAlbums.mapNotNull { (oldId,members) ->
+                val songs=members.mapNotNull { (song,_) -> albumNow[song]?.let { song to it } }.distinct()
+                val places=songs.map { it.second }.distinct()
+                if(places.isEmpty() || places.singleOrNull()==oldId) return@mapNotNull null
+                val next=releaseMerges[oldId] ?: oldId.takeIf { it in albumsNow } ?: places.singleOrNull()
+                Regrouped(oldId,next,songs.filter { it.second != next }.map { it.first },songs.groupingBy { it.second }.eachCount().entries.sortedWith(compareBy({ -it.value },{ it.key })).first().key)
+                    .takeIf { it.elsewhere.isNotEmpty() }
+            }
+            if(regrouped.isNotEmpty()) live { regrouped.forEach { keepUserState(it,now) } }
             for ((oldId,survivor) in releaseMerges) {
                 remapUserItem("album",oldId,survivor)
                 recordReplacement("album",oldId,listOf(survivor),"merged",now)
             }
             for ((oldId,members) in oldAlbums) {
                 if (oldId in releaseMerges) continue
-                if (long("SELECT COUNT(*) FROM album WHERE id=?",oldId)>0) continue
-                val next=members.mapNotNull { string("SELECT album_id FROM track WHERE id=?",it.first) }.distinct()
+                if (oldId in albumsNow) continue
+                val next=members.mapNotNull { albumNow[it.first] }.distinct()
                 if(next.size == 1) { remapUserItem("album",oldId,next.single()); recordReplacement("album",oldId,next,"merged",now) }
                 else if(next.size > 1) recordReplacement("album",oldId,next,"split",now)
             }
@@ -421,7 +435,6 @@ class Scanner(
             }
             val scanId=java.util.UUID.randomUUID().toString()
             val paths=probed.map { it.path }.toSet()
-            val finalTracks=query("SELECT id,path,album_id FROM track") { Triple(it.string("id"),it.string("path"),it.string("album_id")) }
             // A removal, split or merge changes the album measurement even for unchanged files.
             val membership = finalTracks.groupBy({ it.third }, { it.first }).mapValues { it.value.toSet() }
             val albumsBefore = oldGroups.groupBy { it.second }
@@ -503,6 +516,36 @@ class Scanner(
     private fun Db.Session.remapUserItem(type: String, old: String, replacement: String) {
         execute("UPDATE api_group_identity SET id=? WHERE type=? AND id=?",replacement,type,old)
         live { remapUserState(type, old, replacement) }
+    }
+
+    /** An album some of whose songs are no longer in [next], the album that goes on for it, which a split has none of. */
+    private class Regrouped(val old: String, val next: String?, val elsewhere: List<String>, val largest: String)
+
+    /**
+     * Whoever added an album added its songs: those that go to another album stay in their library as songs,
+     * since that album may hold many they never added. A favourite and a rating have no such meaning for
+     * songs, so when the album is gone they go to the one with most of them.
+     */
+    private fun Db.Session.keepUserState(album: Regrouped, now: Long) {
+        val clocks = long("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='api_state_mutation'") > 0
+        for ((user, added) in query("SELECT user_id,added FROM library_item WHERE item_type='album' AND item_id=?", album.old) { it.string("user_id") to it.long("added") }) {
+            markLibraryChanged(user, now)
+            for (song in album.elsewhere) {
+                // Not something the person did now: what they did to the song or the album before keeps its time.
+                val quiet = clocks && execute("INSERT OR IGNORE INTO api_state_mutation(user_id,item_id) VALUES(?,?)", user, song) > 0
+                if (execute("INSERT OR IGNORE INTO library_item(user_id,item_type,item_id,added) VALUES(?,'song',?,?)", user, song, added) > 0 && clocks) {
+                    // An app that asks what came since a time hears of a song with an older one by this.
+                    execute("INSERT INTO api_library_receipt(user_id,item_id,at) SELECT ?,?,CAST(value AS INTEGER) FROM meta WHERE key=? ON CONFLICT(user_id,item_id) DO UPDATE SET at=excluded.at", user, song, "library_changed:$user")
+                    execute("""INSERT INTO api_state_clock(user_id,item_id,field,at) SELECT user_id,?,field,at FROM api_state_clock WHERE user_id=? AND item_id=? AND field='library'
+                        ON CONFLICT(user_id,item_id,field) DO UPDATE SET at=MAX(api_state_clock.at,excluded.at)""", song, user, album.old)
+                }
+                if (quiet) execute("DELETE FROM api_state_mutation WHERE user_id=? AND item_id=?", user, song)
+            }
+        }
+        if (album.next != null) return
+        execute("DELETE FROM library_item WHERE item_type='album' AND item_id=?", album.old)
+        if (clocks) execute("DELETE FROM api_state_clock WHERE item_id=? AND field='library'", album.old)
+        remapUserState("album", album.old, album.largest)
     }
 
     private fun Db.Session.remapUserState(type: String, old: String, replacement: String) {
