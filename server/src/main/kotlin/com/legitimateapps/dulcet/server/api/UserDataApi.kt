@@ -215,6 +215,15 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
                     this["songCount"] = counts["song"] ?: 0
                     this["shows"] = shows
                     changed?.let { this["changed"] = Catalog.iso(it.toLong()) }
+                    // Everything on the server this person may see, for the app's sidebar.
+                    val everything = ctx.catalogCounts.totals(userId)
+                    child("server") {
+                        this["artistCount"] = everything.artists
+                        this["albumCount"] = everything.albums
+                        this["songCount"] = everything.songs
+                        this["genreCount"] = everything.genres
+                        this["playlistCount"] = ctx.catalogCounts.publicPlaylists()
+                    }
                     if (type == null || type == "artist") catalog.artists(userId, "li.added IS NOT NULL$sinceClause", sinceArgs, order = "li.added DESC, ar.id", limit = size, offset = offset).forEach { add(it) }
                     if (type == null || type == "album") catalog.albums(userId, "li.added IS NOT NULL$sinceClause", sinceArgs, order = "li.added DESC, al.id", limit = size, offset = offset).forEach { add(it) }
                     if (type == null || type == "song") catalog.songs(userId, "li.added IS NOT NULL$sinceClause", sinceArgs, order = "li.added DESC, t.id", limit = size, offset = offset).forEach { add(it) }

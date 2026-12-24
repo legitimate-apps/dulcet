@@ -279,6 +279,12 @@ class Catalog(private val db: Db, private val access: com.legitimateapps.dulcet.
 
     // ---- artists -----------------------------------------------------------------------------
 
+    fun artistsById(userId: String, ids: List<String>): List<Node> {
+        if (ids.isEmpty()) return emptyList()
+        val byId = artists(userId, "ar.id IN (${ids.joinToString(",") { "?" }})", ids).associateBy { it["id"] as String }
+        return ids.mapNotNull { byId[it] }
+    }
+
     fun artists(userId: String, where: String = "ar.album_count > 0", args: List<Any?> = emptyList(), order: String = "ar.name_order, ar.id", limit: Int = -1, offset: Int = 0, elementName: String = "artist"): List<Node> = db.read {
         val unrestricted = access.isUnrestricted(userId) && access.sourceIds(userId).isNotEmpty()
         val countProjection = if (unrestricted) {

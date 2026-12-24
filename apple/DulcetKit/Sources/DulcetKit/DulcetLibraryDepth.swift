@@ -21,6 +21,7 @@ public protocol DulcetLibraryDepthReading: AnyObject {
     func setLibraryCategory(_ category: String, sort: String, filter: String) -> Bool
     func setLibraryPin(_ item: DulcetReaderItem, pinned: Bool) -> Bool
     func rememberSearch(_ text: String) -> Bool
+    func rememberSearched(_ kind: DulcetReaderItemKind, rawID: String) -> Bool
     func clearRecentSearches() -> Bool
 }
 
@@ -73,6 +74,11 @@ public extension DulcetLibrarySession {
     func rememberSearch(_ text: String) {
         guard let depth = reader as? any DulcetLibraryDepthReading, depth.rememberSearch(text) else { return }
         refreshLibraryDepth()
+    }
+
+    /// Something opened from Search. The list of these publishes itself.
+    func rememberSearched(_ kind: DulcetReaderItemKind, rawID: String) {
+        _ = (reader as? any DulcetLibraryDepthReading)?.rememberSearched(kind, rawID: rawID)
     }
 
     /// Online, a fresh sample of the whole server. Offline, every song downloaded here, wherever it
@@ -246,9 +252,6 @@ struct DulcetLibraryCategoryControls: View {
                             VStack(alignment: .leading) { sortPicker(sort); categoryFilter(filter) }
                         }
                     }
-                    if albumSort && sort.wrappedValue == "releaseDate" {
-                        Text(DulcetStrings.libraryUndatedAlbums).font(.caption).dulcetForeground(.secondaryTextOnWindow)
-                    }
                 }
 #if os(iOS)
                 // Inside a `List` cell a menu picker draws as a settings row, its label ("Sort
@@ -289,9 +292,6 @@ struct DulcetLibraryCategoryControls: View {
                     .accessibilityValue(filterTitle(filter.wrappedValue))
                     .accessibilityIdentifier("dulcet.library.\(category).filter")
                 }
-            }
-            if albumSort && sort.wrappedValue == "releaseDate" {
-                Text(DulcetStrings.libraryUndatedAlbums).font(.caption).dulcetForeground(.secondaryTextOnWindow)
             }
         }
         .focusSection()
@@ -511,18 +511,35 @@ struct DulcetLibrarySongsPage: View {
 
     @ViewBuilder
     private func songRows(_ window: DulcetLibraryWindow, model: DulcetLibraryWindowModel) -> some View {
-        ForEach(Array(window.items.enumerated()), id: \.element.id) { index, item in
-            DulcetReaderTrackRow(item: item, index: window.leadingOffset + index + 1, showsLibraryQuickAction: !downloaded) { track in
-                if downloaded {
-                    store.playReaderTracks(window.playableTracks, startingAt: track, sourceKind: .library, sourceID: nil, sourceName: title)
-                } else {
-                    store.playSong(track, inSongs: window.playableTracks, sourceName: title)
-                }
+#if os(iOS)
+        let lettered = !downloaded && DulcetCatalogIndex.isAvailable(for: .songs, songsSort: songsSort(model))
+        ForEach(DulcetLetteredRow.rows(window.items, lettered: lettered)) { row in
+            switch row {
+            case let .heading(letter, over: item):
+                DulcetLetterHeading(letter: letter).id(DulcetLetteredRow.HeadingID(item: item))
+            case let .item(index, item, underHeading):
+                songRow(item, at: index, in: window, model: model, isSeparated: index > 0 && !underHeading)
             }
-            .id(item.id)
-            .dulcetReaderRow(index, in: model)
-            .dulcetSongRowSeparator(above: index > 0, songRowShowingIndex: true, artwork: true)
         }
+#else
+        ForEach(Array(window.items.enumerated()), id: \.element.id) { index, item in
+            songRow(item, at: index, in: window, model: model, isSeparated: index > 0)
+        }
+#endif
+    }
+
+    private func songRow(_ item: DulcetReaderItem, at index: Int, in window: DulcetLibraryWindow, model: DulcetLibraryWindowModel,
+                         isSeparated: Bool) -> some View {
+        DulcetReaderTrackRow(item: item, index: window.leadingOffset + index + 1, showsAlbum: false, showsLibraryQuickAction: !downloaded) { track in
+            if downloaded {
+                store.playReaderTracks(window.playableTracks, startingAt: track, sourceKind: .library, sourceID: nil, sourceName: title)
+            } else {
+                store.playSong(track, inSongs: window.playableTracks, sourceName: title)
+            }
+        }
+        .id(item.id)
+        .dulcetReaderRow(index, in: model)
+        .dulcetSongRowSeparator(above: isSeparated, songRowShowingIndex: true, artwork: true)
     }
 }
 /// The ways Downloaded is browsed, as Music's Downloaded is.
@@ -614,7 +631,7 @@ struct DulcetDownloadedPage: View {
     }
 
     static let emptyState = DulcetReaderEmptyState(title: DulcetStrings.downloadedEmptyTitle,
-        hint: DulcetStrings.downloadedEmptyHint, systemImage: "arrow.down.circle")
+        hint: nil, systemImage: "arrow.down.circle")
 }
 
 /// Downloaded albums or playlists as tiles, artists as rows.

@@ -115,7 +115,6 @@ struct DulcetListenNowView: View {
             DulcetStateMessage(
                 symbol: "music.note.house",
                 title: DulcetStrings.homeEmptyTitle,
-                message: DulcetStrings.homeEmptyBody,
                 action: DulcetStateAction(DulcetStrings.findMusic, isDefaultAction: false,
                     accessibilityIdentifier: "dulcet.listenNow.findMusic") { store.navigate(to: .browse) }
             )

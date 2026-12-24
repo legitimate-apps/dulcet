@@ -81,6 +81,11 @@ public protocol DulcetLibraryReading: AnyObject {
     func subscribeSearch(
         onPublication: @escaping @MainActor (DulcetReaderSearchPublication) -> Void
     ) -> any DulcetLibrarySearchSubscribing
+    /// `inMyLibrary` finds only what the person added, where the server keeps that.
+    func subscribeSearch(
+        inMyLibrary: Bool,
+        onPublication: @escaping @MainActor (DulcetReaderSearchPublication) -> Void
+    ) -> any DulcetLibrarySearchSubscribing
     /// The change is in the next publication of every open screen showing it, before any request.
     /// False when the reader could not take it.
     func setFavourite(_ target: DulcetFavouriteTarget, favourite: Bool) -> Bool
@@ -1107,11 +1112,12 @@ public final class DulcetLibrarySession {
     // MARK: Search
 
     public func subscribeSearch(
+        inMyLibrary: Bool = false,
         onPublication: @escaping @MainActor (DulcetReaderSearchPublication) -> Void
     ) -> (any DulcetLibrarySearchSubscribing)? {
         let generation = readerGeneration
         var lastSequence: Int?
-        return reader?.subscribeSearch { [weak self] publication in
+        return reader?.subscribeSearch(inMyLibrary: inMyLibrary) { [weak self] publication in
             guard let self, self.readerGeneration == generation,
                   lastSequence.map({ publication.sequence > $0 }) ?? true else { return }
             lastSequence = publication.sequence
@@ -1796,8 +1802,9 @@ public final class DulcetReaderSearchModel {
     /// Whether the open subscription has answered yet. Rows kept across a reopen were the last
     /// subscription's, so the reopened one's first server answer is still a fresh one.
     @ObservationIgnored private var subscriptionAnswered = false
+    private let inMyLibrary: Bool
 
-    public init() {}
+    public init(inMyLibrary: Bool = false) { self.inMyLibrary = inMyLibrary }
 
     public func open(in session: DulcetLibrarySession, query: String) {
         self.session = session
@@ -1818,7 +1825,7 @@ public final class DulcetReaderSearchModel {
             }
             subscribedGeneration = session.readerGeneration
             subscriptionAnswered = false
-            subscription = session.subscribeSearch { [weak self, weak session] publication in
+            subscription = session.subscribeSearch(inMyLibrary: inMyLibrary) { [weak self, weak session] publication in
                 guard let self, let session, self.subscriptionRevision == revision,
                       publication.query == self.query else { return }
                 if publication.scope.isConnectionFailure {
@@ -1892,4 +1899,11 @@ public enum DulcetReachabilityLog {
     public static func write(_ line: String) {
         logger.notice("\(line, privacy: .public)")
     }
+}
+
+public extension DulcetLibraryReading {
+    func subscribeSearch(
+        inMyLibrary: Bool,
+        onPublication: @escaping @MainActor (DulcetReaderSearchPublication) -> Void
+    ) -> any DulcetLibrarySearchSubscribing { subscribeSearch(onPublication: onPublication) }
 }

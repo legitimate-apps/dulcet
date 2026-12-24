@@ -78,15 +78,51 @@ struct DulcetLibraryLine: ViewModifier {
     @Environment(DulcetPresentationStore.self) private var store
     let route: DulcetReaderRoute
 
-    func body(content: Content) -> some View {
+    @ViewBuilder func body(content: Content) -> some View {
 #if os(macOS)
         content
             .navigationSubtitle(store.libraryLine(for: route) ?? String())
+#elseif os(iOS)
+        // Not a navigation subtitle: iOS 27 pushes a page that has one with its large title collapsed.
+        content.environment(\.dulcetLibraryLine, store.libraryLine(for: route))
 #else
         content
 #endif
     }
 }
+
+#if os(iOS)
+extension EnvironmentValues {
+    /// What the page's list says first, under its title.
+    @Entry var dulcetLibraryLine: String?
+}
+
+/// The library a list belongs to, as the first thing in it, so it leaves with the large title.
+struct DulcetLibraryLineRow: View {
+    @Environment(\.dulcetLibraryLine) private var line
+
+    var body: some View {
+        if let line {
+            Text(line)
+                .font(.subheadline)
+                .dulcetForeground(.secondaryTextOnWindow)
+                .padding(.bottom, DulcetSpacing.md)
+                .accessibilityIdentifier("dulcet.library.line")
+        }
+    }
+}
+
+/// A list's room above its first row: none under a title whose line comes first.
+struct DulcetListMargins: ViewModifier {
+    @Environment(\.dulcetLibraryLine) private var line
+
+    func body(content: Content) -> some View {
+        content
+            .contentMargins(.top, line == nil ? DulcetSpacing.md : 0, for: .scrollContent)
+            .contentMargins(.bottom, DulcetSpacing.md, for: .scrollContent)
+    }
+}
+#endif
 
 // MARK: - What is folded
 
