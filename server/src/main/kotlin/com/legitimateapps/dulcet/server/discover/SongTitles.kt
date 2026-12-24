@@ -39,8 +39,10 @@ object SongTitles {
         tail.find(name)?.takeIf { isEdition(it.groupValues[1]) }?.let { name = name.take(it.range.first) }
         return name.replace(bareTail, "").trim().ifEmpty { title }
     }
-    /** An album's name for comparing, the same for all its editions and however it is spelled: "Abbey Road (Remastered 2009)" is "Abbey Road". */
-    fun album(title: String): String = fold(withoutEdition(title))
+    /** An album's name for comparing, the same for all its editions and however it is spelled: "Abbey Road (Remastered 2009)" is "Abbey Road", "Mind State" is "Mindstate". */
+    fun album(title: String): String = albumWords(title).replace(" ", "")
+    /** The same with its words apart, for searching elsewhere. */
+    fun albumWords(title: String): String = fold(withoutEdition(title))
     /** Whether a title names no edition. */
     fun plain(title: String) = withoutEdition(title) == title.trim()
     fun artist(name: String): String = fold(name.replace(guest, "").ifBlank { name })

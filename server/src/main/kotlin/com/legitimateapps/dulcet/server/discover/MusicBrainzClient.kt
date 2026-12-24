@@ -71,7 +71,7 @@ class MusicBrainzClient(private val http:PoliteHttp,private val cache:DiscoverCa
     /** Albums of exactly this name by this artist, of this type where it is known; live recordings, compilations and the like only when nothing else is called that. */
     suspend fun albumsNamed(title:String,artist:String,type:String?):List<DiscoverItem> {
         fun quoted(text:String)="\""+text.replace("\\","\\\\").replace("\"","\\\"")+"\""
-        val found=load("/ws/2/release-group",mapOf("query" to "releasegroup:${quoted(SongTitles.album(title))} AND artist:${quoted(artist)}","limit" to "100")) { root ->
+        val found=load("/ws/2/release-group",mapOf("query" to "releasegroup:${quoted(SongTitles.albumWords(title))} AND artist:${quoted(artist)}","limit" to "100")) { root ->
             root.rows("release-groups").map { it.obj() }.map { item(it,DiscoverKind.Album).copy(primaryType=it.text("primary-type")) to (it["secondary-types"] as? JsonArray).isNullOrEmpty() }
         }.value.filter { (album,_) -> SongTitles.album(album.title)==SongTitles.album(title) && SongTitles.sameArtist(album.artist.orEmpty(),artist) && (type==null || album.primaryType==type) }
         return found.filter { it.second }.ifEmpty { found }.map { it.first }
