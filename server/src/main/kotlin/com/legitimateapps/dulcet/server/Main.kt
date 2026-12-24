@@ -75,6 +75,7 @@ data class Config(
     val coversAhead: Boolean = true,
     val atmosFolder: Path? = null,
     val integrations: com.legitimateapps.dulcet.server.integrations.IntegrationSettings = com.legitimateapps.dulcet.server.integrations.IntegrationSettings(),
+    val musicAssistant: com.legitimateapps.dulcet.server.streaming.MusicAssistantSettings? = null,
     /** Where requested albums go: `off`, `worker` or `lidarr`. Null leaves it to an administrator in the app; so do the four after it. */
     val wishDelivery: String? = null,
     val wishApproval: Boolean = false,
@@ -108,6 +109,7 @@ data class Config(
                 webhookAllowOtherPorts = value("webhook-allow-other-ports", "false")=="true",
                 discover = com.legitimateapps.dulcet.server.discover.DiscoverSettings.load { name, default -> value(name, default) },
                 integrations = com.legitimateapps.dulcet.server.integrations.IntegrationSettings.load { name, default -> value(name, default) },
+                musicAssistant = com.legitimateapps.dulcet.server.streaming.MusicAssistantSettings.load { name, default -> value(name, default) },
                 wishDelivery = value("wish-delivery")?.takeIf(String::isNotBlank)?.also { require(it in setOf("off", "worker", "lidarr")) { "wish-delivery is off, worker or lidarr" } },
                 wishApproval = value("wish-approval", "off").also { require(it in setOf("on", "off")) { "wish-approval is on or off" } } == "on",
                 wishRootFolder = value("wish-lidarr-root-folder")?.takeIf(String::isNotBlank),
@@ -185,7 +187,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     val apiWishJobs = com.legitimateapps.dulcet.server.v1.ApiWishJobs(this)
     val apiDiscover = com.legitimateapps.dulcet.server.v1.ApiDiscover(this)
     val scanner = Scanner(db, config.musicFolder, Probe(config.ffprobe), atmosFolder = config.atmosFolder, afterLyricsScan = { lyricsSearch.request(); coversAhead?.request() }, afterCatalogCommit={ delta -> loudness?.request(); wishFulfilment.enqueue(delta); artistPopularity.refreshLibrary(); firstReleases.refresh(); home.prepare(); radio.prepare(); songOrders.prepare() })
-    override fun close() { mp3Cache.close(); lyricsSearch.close(); loudness?.close(); coversAhead?.close(); integrations.close();wishFulfilment.close();wishJobs.close();lidarrWishes.close();artistPopularity.close();similarArtists.close();firstReleases.close();discoverHttp.close() }
+    override fun close() { serviceSongs.close(); mp3Cache.close(); lyricsSearch.close(); loudness?.close(); coversAhead?.close(); integrations.close();wishFulfilment.close();wishJobs.close();lidarrWishes.close();artistPopularity.close();similarArtists.close();firstReleases.close();discoverHttp.close() }
     val artwork = Artwork(db, config.musicFolder, config.dataFolder.resolve("cache"), config.ffmpeg, access, integrations.takeIf { it.configured }).also { it.kept = apiMedia::picture }
     val transcoder = Transcoder(config.ffmpeg)
     internal val mp3Cache = com.legitimateapps.dulcet.server.media.Mp3Cache(transcoder)
@@ -201,6 +203,9 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
         coversAhead = com.legitimateapps.dulcet.server.v1.CoversAhead(this) { scanner.isScanning || transcoder.active || waiting.any() }
         coversAhead?.request()
     }
+    /** Songs from streaming services, played through Music Assistant where one is configured. */
+    internal val streamingSecret: String = java.security.MessageDigest.getInstance("SHA-256").digest(key + "streamingPlayers".toByteArray()).take(16).joinToString("") { "%02x".format(it) }
+    val serviceSongs = com.legitimateapps.dulcet.server.streaming.ServiceSongs(this, config.musicAssistant)
     val transcodeParams = TranscodeParams(java.security.MessageDigest.getInstance("SHA-256").digest(key + "transcodeParams".toByteArray()))
     val lyrics = LyricsService(db, config.musicFolder, lyricsProvider ?: config.lrclibUrl?.let { LrcLibProvider(it, USER_AGENT) })
     internal val lyricsSearch = com.legitimateapps.dulcet.server.lyrics.LyricsSearch(db, config.musicFolder, lyrics)
@@ -238,6 +243,7 @@ fun Application.dulcetModule(ctx: ServerContext) {
     ctx.wishFulfilment.start(this)
     ctx.wishJobs.start(this)
     ctx.lidarrWishes.start(this)
+    monitor.subscribe(io.ktor.server.application.ServerReady) { ctx.serviceSongs.start() }
     monitor.subscribe(io.ktor.server.application.ApplicationStopping) { ctx.close() }
     launch(kotlinx.coroutines.Dispatchers.IO) {
         while(isActive) {
@@ -286,6 +292,7 @@ fun Application.dulcetModule(ctx: ServerContext) {
                     proceed()
                 }
                 api.install(this)
+                ctx.serviceSongs.players?.install(this)
                 ctx.dulcetApi.install(this, prefix)
             }
         }

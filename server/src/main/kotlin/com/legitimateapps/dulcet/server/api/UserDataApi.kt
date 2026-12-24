@@ -67,6 +67,7 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
             val now = System.currentTimeMillis()
             val client = call.param("c") ?: ""
             db.write {
+                if (submission) ctx.serviceSongs.heard(this, call.user.id, ids, now)
                 ids.forEachIndexed { index, id ->
                     if(catalog.kindOf(id)!=null && !ctx.access.canReadCatalog(call.user.id,"track",id)) throw SubsonicError.notFound()
                     // An id this server does not hold is accepted and dropped, as other servers do.

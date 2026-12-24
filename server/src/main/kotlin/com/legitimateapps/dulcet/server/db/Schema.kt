@@ -397,6 +397,7 @@ object Schema {
             }
             installLyrics(this)
             installJournal(this)
+            com.legitimateapps.dulcet.server.streaming.ServiceSongs.install(this)
         }
     }
 }

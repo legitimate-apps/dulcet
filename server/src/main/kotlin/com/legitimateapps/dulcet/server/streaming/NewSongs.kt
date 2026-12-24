@@ -1,0 +1,224 @@
+package com.legitimateapps.dulcet.server.streaming
+
+import com.legitimateapps.dulcet.server.SeasonalAlbums
+import com.legitimateapps.dulcet.server.ServerContext
+import com.legitimateapps.dulcet.server.db.Db
+import com.legitimateapps.dulcet.server.discover.OpenSongRow
+import com.legitimateapps.dulcet.server.discover.SongTitles
+import com.legitimateapps.dulcet.server.discover.UpstreamNotFound
+import com.legitimateapps.dulcet.server.discover.UpstreamUnavailable
+import com.legitimateapps.dulcet.server.media.replayGain
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import org.slf4j.LoggerFactory
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
+import kotlin.math.sqrt
+
+/** One of a person's artists, with how much they play it these days. */
+class TasteArtist(val name: String, val weight: Double)
+
+/**
+ * Finds the songs Radio brings in: songs the server does not hold, by the artists somebody plays
+ * these days and by artists like them. Which artists are alike and what an artist is known for comes
+ * from Deezer's open catalogue; the song itself has to be at a service the person connected.
+ *
+ * It works ahead of listening, once a day for somebody who uses Radio, and remembers its picks.
+ */
+internal class NewSongs(private val ctx: ServerContext, private val songs: ServiceSongs, private val assistant: MusicAssistant, private val scope: CoroutineScope) {
+    private val log = LoggerFactory.getLogger("dulcet-streaming")
+    private val running = ConcurrentHashMap.newKeySet<String>()
+
+    class Pick(val id: String, val artist: String, val weight: Double)
+
+    /** The songs picked for [userId] as they stood at [since], so a station's order does not move under it. Those heard lately seldom come again. */
+    fun picks(userId: String, since: Long): List<Pick> = ctx.db.read {
+        query(
+            """SELECT s.id,s.artist,p.weight,s.played FROM service_pick p JOIN service_song s ON s.id=p.song_id
+                WHERE p.user_id=? AND p.added<=? AND (p.retired IS NULL OR p.retired>?) ORDER BY s.id""", userId, since, since,
+        ) {
+            val played = it.longOrNull("played")?.takeIf { at -> at <= since }
+            val rested = if (played == null) 1.0 else ((since - played).toDouble() / REST_MILLIS).coerceIn(0.0, 1.0).let { share -> share * share }
+            Pick(it.string("id"), it.string("artist"), it.double("weight") * rested)
+        }
+    }.filter { it.weight > 0 }
+
+    /** Looks for songs again when the last time is a day ago. Returns at once. */
+    fun refresh(userId: String, now: Long = System.currentTimeMillis()) {
+        val last = ctx.db.read { long("SELECT COALESCE(MAX(seen),0) FROM service_pick WHERE user_id=?", userId) }
+        if (now - last < AGAIN_MILLIS || !running.add(userId)) return
+        scope.launch(Dispatchers.IO) {
+            try { find(userId) } catch (error: CancellationException) { throw error } catch (error: Exception) {
+                log.warn("looking for new songs stopped: {}", error.message)
+                delay(600_000)
+            } finally { running.remove(userId) }
+        }
+    }
+
+    private class Candidate(val row: OpenSongRow, val home: String, var weight: Double)
+
+    /** The person's artists these days: what they play here, and what their phone says they play outside Dulcet. */
+    private fun taste(userId: String): List<TasteArtist> {
+        val outside = ctx.db.read { query("SELECT artist,weight FROM service_taste WHERE user_id=?", userId) { TasteArtist(it.string("artist"), it.double("weight")) } }
+        val weights = LinkedHashMap<String, TasteArtist>()
+        for (list in listOf(outside, ctx.radio.taste(userId))) {
+            val strongest = list.maxOfOrNull { it.weight } ?: continue
+            for (artist in list) weights.merge(SongTitles.artist(artist.name), TasteArtist(artist.name, artist.weight / strongest)) { a, b -> TasteArtist(a.name, a.weight + b.weight) }
+        }
+        return weights.values.sortedWith(compareByDescending<TasteArtist> { it.weight }.thenBy { it.name }).take(SEEDS)
+    }
+
+    private suspend fun find(userId: String) {
+        val started = System.nanoTime()
+        val here = taste(userId)
+        // Somebody who plays most of their music elsewhere has it in the service's own list of what was played lately.
+        val elsewhere = playedAtServices().filter { name -> here.none { SongTitles.artist(it.name) == SongTitles.artist(name) } }
+        val taste = here + elsewhere.map { TasteArtist(it, (here.firstOrNull()?.weight ?: 1.0) * ELSEWHERE) }
+        if (taste.isEmpty()) return
+        val strongest = taste.maxOf { it.weight }
+        // How near each artist is to every one of theirs.
+        val near = HashMap<String, MutableList<Double>>()
+        // Whose artist each one is: that of theirs it is nearest to.
+        val home = HashMap<String, Pair<String, Double>>()
+        for (seed in taste) {
+            val weight = sqrt(seed.weight / strongest)
+            val artist = quietly { ctx.deezer.artists(seed.name).value.filter { SongTitles.artist(it.name) == SongTitles.artist(seed.name) }.maxByOrNull { it.fans } } ?: continue
+            near.getOrPut(artist.id) { ArrayList() }.add(weight * OWN)
+            home[artist.id] = artist.id to 1.0
+            quietly { ctx.deezer.related(artist.id).value }.orEmpty().forEachIndexed { place, other ->
+                val close = weight / (1 + 0.15 * place)
+                near.getOrPut(other.id) { ArrayList() }.add(close)
+                if (close > (home[other.id]?.second ?: 0.0)) home[other.id] = artist.id to close
+            }
+        }
+        // The nearest decides and the others add a little: a few artists of one scene must not fill the station with it.
+        val fits = near.mapValues { (_, all) -> all.max() + BESIDE * (all.sum() - all.max()) }
+        val held = held(userId)
+        val candidates = ArrayList<Candidate>()
+        for ((id, fit) in fits.entries.sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }.thenBy { it.key }).take(ARTISTS)) {
+            quietly { ctx.deezer.top(id).value }.orEmpty().asSequence()
+                .filter { fresh(it, held) }.distinctBy { SongTitles.work(it.title) }.take(PER_ARTIST)
+                .forEachIndexed { place, row -> candidates.add(Candidate(row, home.getValue(id).first, fit * surprise(row.rank) / (1 + 0.25 * place))) }
+        }
+        // One of their artists has no more than its share, or the one with the most songs around it fills the station.
+        val shares = candidates.groupBy { it.home }.mapValues { (_, all) -> all.sumOf { it.weight } }
+        val share = shares.values.average()
+        for (candidate in candidates) candidate.weight *= sqrt(share / shares.getValue(candidate.home).coerceAtLeast(share / 4))
+        val now = System.currentTimeMillis()
+        val kept = ArrayList<Pair<String, Double>>()
+        val known = ctx.db.read { query("SELECT source,id FROM service_song WHERE user_id=? AND source IS NOT NULL", userId) { it.string("source") to it.string("id") } }.toMap()
+        candidates.sortedByDescending { it.weight }.take(CANDIDATES).forEach { candidate ->
+            songs.letPlay()
+            val id = known[candidate.row.id] ?: quietly { resolve(userId, quietly { ctx.deezer.song(candidate.row.id) } ?: candidate.row) }?.let(songs::keep) ?: return@forEach
+            kept.add(id to candidate.weight)
+            if (kept.size % 10 == 0) store(userId, kept, now)
+        }
+        store(userId, kept, now)
+        if (kept.size >= ENOUGH) {
+            ctx.db.write { execute("UPDATE service_pick SET retired=? WHERE user_id=? AND seen<? AND retired IS NULL", now, userId, now) }
+        }
+        log.info("found {} new songs by {} artists in {} s", kept.size, fits.size, (System.nanoTime() - started) / 1_000_000_000)
+    }
+
+    /** Less for a song the more everybody has heard it, down to nothing: what plays in every shop is no find. */
+    private fun surprise(rank: Int) = ((FAMOUS - rank) / FAMOUS_FROM).coerceIn(0.0, 1.0)
+
+    private suspend fun playedAtServices(): List<String> = quietly { assistant.call("music/recommendations") }.objects()
+        .filter { it.text("item_id") == "recently_played" && it.text("provider") != "recommendations" }
+        .flatMap { row -> quietly { assistant.call("music/recommendations/items") { put("provider", row.text("provider")); put("item_id", "recently_played") } }.objects() }
+        .mapNotNull { it["artists"].objects().firstOrNull()?.text("name") }.distinctBy(SongTitles::artist).filter { SongTitles.artist(it) != "various artists" }
+
+    private fun store(userId: String, kept: List<Pair<String, Double>>, now: Long) = ctx.db.write {
+        // A song picked again keeps the day it was added, so it stays in the stations that are playing.
+        batch(
+            "INSERT INTO service_pick(user_id,song_id,weight,added,seen) VALUES(?,?,?,?,?) ON CONFLICT(user_id,song_id) DO UPDATE SET weight=excluded.weight,seen=excluded.seen,added=CASE WHEN retired IS NULL THEN added ELSE excluded.added END,retired=NULL",
+            kept.map { listOf(userId, it.first, it.second, now, now) },
+        )
+    }
+
+    /** What the library already has, by artist and title without their notes, however either is spelled. */
+    private fun held(userId: String): Set<Pair<String, String>> = ctx.db.read {
+        val names = HashSet<Pair<String, String>>()
+        query("SELECT t.title,t.artist FROM track t WHERE ${ctx.access.catalogPredicate(userId, "track", "t")}") {
+            val work = SongTitles.work(it.string("title"))
+            SongTitles.artists(it.string("artist")).forEach { artist -> names.add(artist to work) }
+        }
+        names
+    }
+
+    private fun fresh(row: OpenSongRow, held: Set<Pair<String, String>>) =
+        row.seconds in 90..600 && row.rank < FAMOUS && !OTHER_TAKE.containsMatchIn(row.title) && !SeasonalAlbums.isChristmasSong(row.title) && !CHRISTMAS.containsMatchIn(row.title) && SongTitles.artists(row.artist).none { (it to SongTitles.work(row.title)) in held }
+
+    /** The same recording at a service [userId] connected. */
+    private suspend fun resolve(userId: String, row: OpenSongRow): ServiceSong? {
+        val found = (assistant.call("music/search") {
+            put("search_query", "${row.artist} ${row.title}"); putJsonArray("media_types") { add("track") }; put("limit", 8)
+        } as? JsonObject)?.get("tracks").objects().filter { it.text("provider") != "library" }
+        fun name(track: JsonObject) = track.text("name").orEmpty()
+        fun isrc(track: JsonObject) = (track["external_ids"] as? kotlinx.serialization.json.JsonArray).orEmpty()
+            .mapNotNull { it as? kotlinx.serialization.json.JsonArray }.firstOrNull { (it.firstOrNull() as? JsonPrimitive)?.content == "isrc" }?.let { (it[1] as JsonPrimitive).content }
+        fun seconds(track: JsonObject) = (track["duration"] as? JsonPrimitive)?.doubleOrNull ?: 0.0
+        val track = found.firstOrNull { row.isrc != null && isrc(it).equals(row.isrc, true) }
+            ?: found.firstOrNull { track ->
+                SongTitles.work(name(track)) == SongTitles.work(row.title) && SongTitles.sameVersion(name(track), row.title) && abs(seconds(track) - row.seconds) <= 4 &&
+                    track["artists"].objects().any { SongTitles.sameArtist(it.text("name").orEmpty(), row.artist) }
+            } ?: return null
+        val album = track["album"] as? JsonObject
+        val images = ((track["metadata"] as? JsonObject)?.get("images").objects() + listOfNotNull(track["image"] as? JsonObject, album?.get("image") as? JsonObject)).mapNotNull { it.text("path") }
+        return ServiceSong(
+            "", userId, track.text("provider")!!.substringBefore("--"), track.text("uri")!!, name(track), track["artists"].objects().mapNotNull { it.text("name") }.joinToString(", "),
+            album?.text("name").orEmpty(), seconds(track), isrc(track), images.firstOrNull { it.startsWith("https://") }, (album?.get("year") as? JsonPrimitive)?.intOrNull,
+            row.explicit, row.preview?.let { quietly { loudness(it) } }?.let(::replayGain), row.id,
+        )
+    }
+
+    /** How loud a song is, from the half minute of it that anyone may hear. */
+    private suspend fun loudness(preview: String): Double? = withContext(Dispatchers.IO) {
+        val sound = ctx.deezer.preview(preview) ?: return@withContext null
+        val process = ProcessBuilder(ctx.config.ffmpeg, "-hide_banner", "-nostats", "-f", "mp3", "-i", "pipe:0", "-af", "ebur128", "-f", "null", "-").redirectErrorStream(true).start()
+        runCatching { process.outputStream.use { it.write(sound) } }
+        val said = process.inputStream.bufferedReader().readText()
+        process.waitFor()
+        INTEGRATED.findAll(said).lastOrNull()?.groupValues?.get(1)?.toDoubleOrNull()
+    }
+
+    private suspend fun <T> quietly(ask: suspend () -> T?): T? = try { ask() } catch (_: UpstreamNotFound) { null } catch (error: UpstreamUnavailable) {
+        delay((error.retryAfterMillis ?: 1_000).coerceAtMost(60_000)); null
+    } catch (error: MusicAssistantFailure) { if (error.status == 0) throw error; null }
+
+    companion object {
+        private const val SEEDS = 24
+        private const val ARTISTS = 90
+        private const val PER_ARTIST = 4
+        private const val CANDIDATES = 260
+        private const val ENOUGH = 60
+        /** An artist of their own next to one that is like it: the songs of it they do not have. */
+        private const val OWN = 0.8
+        private const val BESIDE = 0.2
+        private const val FAMOUS = 750_000
+        private const val FAMOUS_FROM = 350_000.0
+        private val CHRISTMAS = Regex("\\b(christmas|xmas|santa|holidays?|noel|yule\\w*|sleigh|mistletoe|jingle|holy night)\\b", RegexOption.IGNORE_CASE)
+        private const val ELSEWHERE = 0.2
+        private const val AGAIN_MILLIS = 20 * 3_600_000L
+        private const val REST_MILLIS = 45.0 * 86_400_000
+        private val INTEGRATED = Regex("I:\\s+(-?[0-9.]+) LUFS")
+        private val OTHER_TAKE = Regex("\\b(live|remix\\w*|mix|demos?|acoustic|instrumental|karaoke|a ?cappella|unplugged|sessions?|sped up|slowed|nightcore|intro|outro|interlude|skit|commentary|version|edit|reprise|tribute)\\b", RegexOption.IGNORE_CASE)
+
+        fun install(session: Db.Session) = with(session) {
+            execute("CREATE TABLE IF NOT EXISTS service_taste(user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE, artist TEXT NOT NULL, weight REAL NOT NULL, PRIMARY KEY(user_id,artist))")
+            execute("""CREATE TABLE IF NOT EXISTS service_pick(user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+                song_id TEXT NOT NULL REFERENCES service_song(id) ON DELETE CASCADE, weight REAL NOT NULL, added INTEGER NOT NULL, seen INTEGER NOT NULL, retired INTEGER, PRIMARY KEY(user_id,song_id))""")
+        }
+    }
+}
