@@ -112,7 +112,7 @@ struct DulcetOutsideSongRow: View {
     }
 
     private var song: DulcetDiscoverItem { songs[index] }
-    private var lines: Int { dynamicTypeSize.isAccessibilitySize ? 2 : 1 }
+    private var lines: Int { dynamicTypeSize.isAccessibilitySize ? 3 : 1 }
     private var spoken: String {
         [(index + 1).formatted(), song.title, song.artist ?? String(), model.isHere(song) ? String() : DulcetStrings.discoverNotHeld]
             .filter { !$0.isEmpty }.joined(separator: ", ")

@@ -172,19 +172,22 @@ struct DulcetRequestCapsule: View {
 #endif
     let isAsked: Bool
     let drops: Bool
+    private let size: DulcetRequestSize
     @ScaledMetric private var scaledWidth: CGFloat
 
     init(isAsked: Bool, drops: Bool, size: DulcetRequestSize) {
-        self.isAsked = isAsked; self.drops = drops
+        self.isAsked = isAsked; self.drops = drops; self.size = size
         _scaledWidth = ScaledMetric(wrappedValue: size.width, relativeTo: .subheadline)
     }
 
     var body: some View {
-        let height = scaledWidth * 2 / 3
+        // It grows with the text only so far: at the largest sizes the words beside it need the room.
+        let width = min(scaledWidth, size.width * 1.25)
+        let height = width * 2 / 3
         DulcetRequestMark(isAsked: isAsked, drops: drops)
             .frame(width: height * 0.58 * DulcetRequestMark.box.width / DulcetRequestMark.box.height, height: height * 0.58)
             .dulcetForeground(isAsked || isFocused ? .requestedIconOnFill : .requestIconOnFill)
-            .frame(width: scaledWidth, height: height)
+            .frame(width: width, height: height)
             .background(isFocused ? .white : isAsked ? Color.dulcetRequestedFill : Color.dulcetRequest, in: .capsule)
             .background(Color.dulcetWindow, in: .capsule) // It also stands on covers.
     }
