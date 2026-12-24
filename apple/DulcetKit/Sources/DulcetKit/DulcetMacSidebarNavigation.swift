@@ -16,6 +16,10 @@ extension DulcetPresentationStore {
 
     /// A row was clicked, reached with the arrow keys or chosen in the menu bar.
     func chooseSidebarRow(_ row: DulcetMacSidebarRow) {
+#if os(macOS)
+        // Chosen before the library is there, it is what opens then, not the row of the last launch.
+        if readerOwnsLibrary { hasRestoredSidebar = true } else if !hasRestoredSidebar { sidebarMemory?.remember(row) }
+#endif
         if selectedDestination == .nowPlaying, row == sidebarRow {
             leavePlayer()
             return

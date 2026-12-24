@@ -3453,6 +3453,31 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
         loadArtwork(reference, sizeBucket: sizeBucket, cachedOnly: false, completion: completion)
     }
 
+    public func loadPhoto(
+        _ reference: DulcetArtworkReference,
+        sizeBucket: DulcetArtworkSizeBucket,
+        completion: @escaping @MainActor (DulcetArtworkFetchOutcome) -> Void
+    ) -> (any DulcetArtworkFetchOperation)? {
+        let generation = artworkGeneration
+        guard acceptsArtwork(reference, generation: generation), let artworkKey = reference.artworkKey, let artworkFetcher else {
+            completion(.unavailable)
+            return nil
+        }
+        return artworkFetcher.fetch(artworkRequest(reference, sizeBucket: sizeBucket, purpose: .photo)) { [weak self] outcome in
+            guard let data = outcome.imageData else { return completion(outcome) }
+            let bucket = if case let .loadedFromOtherSize(_, other) = outcome { other } else { sizeBucket }
+            // In memory before the page hears of it, so the photo is there in the frame that shows it.
+            Task { @MainActor [weak self] in
+                let image = await DulcetArtworkMemoryCache.decodeOffMain(data, maximumPixelSize: bucket.rawValue)
+                guard let self, self.acceptsArtwork(reference, generation: generation) else { return completion(.cancelled) }
+                guard let image else { return completion(.failed) }
+                self.artworkMemoryCache.insert(data, image: image,
+                    for: DulcetArtworkCacheKey(serverID: reference.serverID, artworkKey: artworkKey, sizeBucket: bucket))
+                completion(outcome)
+            }
+        }
+    }
+
     public func loadArtwork(
         _ reference: DulcetArtworkReference, sizeBucket: DulcetArtworkSizeBucket, cachedOnly: Bool,
         completion: @escaping @MainActor (DulcetArtworkFetchOutcome) -> Void

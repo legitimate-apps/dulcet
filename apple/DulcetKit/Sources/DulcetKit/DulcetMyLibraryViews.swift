@@ -241,7 +241,7 @@ struct DulcetMyLibraryStatusLines: View {
                 symbol: "exclamationmark.circle", floats: DulcetAccountBannerStyle.page == .floating, retry: onRetry)
                 .accessibilityLabel(DulcetStrings.myLibraryRefreshFailed(DulcetStrings.readerErrorPhrase(error)))
                 .modifier(DulcetAccountBannerFrame(style: .page))
-        } else if library.syncState == "syncing", library.albums.isEmpty, library.artists.isEmpty, library.songs.isEmpty {
+        } else if library.isFillingFirst, library.albums.isEmpty, library.artists.isEmpty, library.songs.isEmpty {
             // What the device has is on the page already, and a read of the same list says nothing: only the
             // first one, with nothing to show yet, does.
             ProgressView().modifier(DulcetAccountBannerFrame(style: .page))
@@ -544,13 +544,13 @@ struct DulcetMyLibrarySectionPage: View {
 
     @ViewBuilder private func collection(_ library: DulcetMyLibrarySnapshot, width: CGFloat) -> some View {
 #if os(macOS)
-        if section == .albums, library.albums.isEmpty, library.syncState != "syncing" {
+        if section == .albums, library.albums.isEmpty, !library.isFillingFirst {
             nothingYet(DulcetStrings.myLibraryAlbumHint, buttonTitle: DulcetStrings.browseServerAlbums,
                        identifier: "dulcet.myLibrary.albums.browse") { store.showServerAlbums() }
-        } else if section == .artists, library.artists.isEmpty, library.syncState != "syncing" {
+        } else if section == .artists, library.artists.isEmpty, !library.isFillingFirst {
             nothingYet(nil, buttonTitle: DulcetStrings.browseServerArtists,
                        identifier: "dulcet.myLibrary.artists.browse") { store.showServerArtists() }
-        } else if section == .songs, library.songs.isEmpty, library.syncState != "syncing" {
+        } else if section == .songs, library.songs.isEmpty, !library.isFillingFirst {
             nothingYet(DulcetStrings.myLibrarySongHint, buttonTitle: DulcetStrings.findMusic,
                        identifier: "dulcet.myLibrary.songs.empty") { store.navigate(to: .browse) }
         } else {
@@ -577,7 +577,7 @@ struct DulcetMyLibrarySectionPage: View {
 #if os(iOS)
     @ViewBuilder private func rows(_ library: DulcetMyLibrarySnapshot, width: CGFloat) -> some View {
         if let nothing = nothing(in: library) {
-            if library.syncState != "syncing" {
+            if !library.isFillingFirst {
                 DulcetStateMessage(
                     symbol: section.symbolName,
                     title: nothing,
@@ -607,7 +607,7 @@ struct DulcetMyLibrarySectionPage: View {
 #if !os(tvOS)
         if section == .albums {
             DulcetMyLibraryCollection(library: library, section: section, width: width)
-            if library.albums.count <= 2 && (library.syncState != "syncing" || !library.albums.isEmpty) {
+            if library.albums.count <= 2 && (!library.isFillingFirst || !library.albums.isEmpty) {
                 browseInvitation(
                     DulcetStrings.myLibraryAlbumHint,
                     buttonTitle: DulcetStrings.browseServerAlbums,
@@ -624,13 +624,13 @@ struct DulcetMyLibrarySectionPage: View {
                 .padding(.bottom, DulcetSpacing.sm)
             }
             DulcetMyLibraryCollection(library: library, section: section, width: width)
-            if library.artists.count <= 2 && (library.syncState != "syncing" || !library.artists.isEmpty) {
+            if library.artists.count <= 2 && (!library.isFillingFirst || !library.artists.isEmpty) {
                 browseShortcut(DulcetStrings.browseServerArtists, identifier: "dulcet.myLibrary.artists.browse") {
                     store.showServerArtists()
                 }
                 .padding(.top, DulcetSpacing.md)
             }
-        } else if section == .songs && library.songs.isEmpty && library.syncState != "syncing" {
+        } else if section == .songs && library.songs.isEmpty && !library.isFillingFirst {
             browseInvitation(
                 DulcetStrings.myLibrarySongHint,
                 buttonTitle: DulcetStrings.findMusic,
@@ -639,17 +639,17 @@ struct DulcetMyLibrarySectionPage: View {
                 store.navigate(to: .browse)
             }
         } else if library.albums.isEmpty && library.artists.isEmpty && library.songs.isEmpty {
-            if library.syncState != "syncing" { DulcetMyLibraryEmptyState() }
+            if !library.isFillingFirst { DulcetMyLibraryEmptyState() }
         } else {
             DulcetMyLibraryCollection(library: library, section: section, width: width)
         }
 #else
-        if section == .songs && library.songs.isEmpty && library.syncState != "syncing" {
+        if section == .songs && library.songs.isEmpty && !library.isFillingFirst {
             DulcetStateMessage(symbol: "music.note", title: DulcetStrings.readerEmptyList,
                                accessibilityIdentifier: "dulcet.myLibrary.songs.empty")
                 .embeddedInScrollingPage()
         } else if library.albums.isEmpty && library.artists.isEmpty && library.songs.isEmpty {
-            if library.syncState != "syncing" { DulcetMyLibraryEmptyState() }
+            if !library.isFillingFirst { DulcetMyLibraryEmptyState() }
         } else {
             DulcetMyLibraryCollection(library: library, section: section, width: width)
         }
@@ -725,7 +725,7 @@ enum DulcetLibraryHomeContent: Equatable {
         if playlists == .filled || downloads == .filled {
             return .yourMusic(playlists: playlists == .filled, downloads: downloads == .filled)
         }
-        if library.syncState == "syncing" || playlists == .pending || downloads == .pending { return .waiting }
+        if library.isFillingFirst || playlists == .pending || downloads == .pending { return .waiting }
         return .invitation
     }
 }
