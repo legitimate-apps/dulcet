@@ -143,12 +143,14 @@ class PlaylistAccessTest {
             "GET /playlists" to { _, _ -> "/playlists?limit=500" },
             "GET /playlists/{playlistId}" to { id, _ -> "/playlists/$id" },
             "GET /search" to { _, name -> "/search?q=${name.encodeURLParameter()}" },
+            "GET /me/library" to { _, _ -> "/me/library?limit=500" },
             "GET /me/favorites" to { _, _ -> "/me/favorites?limit=500" },
             "GET /sync/changes" to { _, _ -> "/sync/changes?start=snapshot&types=playlist&limit=500" },
             "GET /recommendations/home" to { _, _ -> "/recommendations/home?limit=50" },
         )
         val mcp = mapOf<String, (String, String) -> JsonObject>(
             "search_catalog" to { _, name -> j("query" to name) },
+            "list_my_library" to { _, _ -> j("limit" to 100) },
             "list_favorites" to { _, _ -> j("limit" to 100) },
             "list_playlists" to { _, _ -> j("limit" to 100) },
             "get_playlist" to { id, _ -> j("id" to id) },
@@ -162,12 +164,12 @@ class PlaylistAccessTest {
             "searchDulcetDiscover", "getDulcetDiscoverShelf", "getDulcetDiscoverArtist", "getDulcetDiscoverArtistAlbums", "getDulcetDiscoverAlbum",
             "getDulcetDiscoverAlbumTracks", "searchDulcetDiscoverPlaylists", "getDulcetDiscoverPlaylist", "getDulcetDiscoverCoverArt", "getDulcetWishlist", "getDulcetWish")
         val quietApi = setOf("/capabilities", "/me/wishes", "/me/wishes/{wishId}", "/admin/wishes", "/discover/search", "/discover/shelves/{shelfId}", "/discover/artists/{mbid}",
-            "/discover/artists/{mbid}/albums", "/discover/albums/{mbid}", "/discover/albums/{mbid}/tracks", "/discover/playlists", "/discover/playlists/{mbid}", "/discover/artwork/{artworkId}", "/openapi.yaml", "/me", "/me/tokens", "/me/library", "/me/plays", "/me/devices", "/me/queue", "/me/queue/entries", "/me/queue/playback",
+            "/discover/artists/{mbid}/albums", "/discover/albums/{mbid}", "/discover/albums/{mbid}/tracks", "/discover/playlists", "/discover/playlists/{mbid}", "/discover/artwork/{artworkId}", "/openapi.yaml", "/me", "/me/tokens", "/me/plays", "/me/devices", "/me/queue", "/me/queue/entries", "/me/queue/playback",
             "/now-playing", "/users", "/users/{userId}", "/artists", "/artists/{id}", "/artists/{id}/albums", "/albums", "/albums/{id}", "/tracks", "/tracks/{id}",
             "/tracks/{id}/lyrics", "/genres", "/sources", "/webhooks", "/webhooks/{webhookId}", "/admin/scans", "/admin/scans/{scanId}", "/mcp").map { "GET $it" }.toSet()
         // Pictures, songs and one's own copy follow below; what reaches /events is in PlaylistMembershipTest.
         val apart = setOf("GET /playlists/{playlistId}/items", "GET /me/export", "GET /artwork/{artworkId}", "GET /media/{grant}", "GET /events")
-        val quietTools = setOf("get_artist", "get_album", "get_track", "get_lyrics", "list_my_library", "list_recent_plays", "get_listening_stats", "get_now_playing", "get_queue", "search_discover", "list_wishes")
+        val quietTools = setOf("get_artist", "get_album", "get_track", "get_lyrics", "list_recent_plays", "get_listening_stats", "get_now_playing", "get_queue", "search_discover", "list_wishes")
 
         assertEquals(ctx.handlers().keys - WRITING_REST, rest.keys + quietRest + "getCoverArt", "Every /rest method that reads needs a decision here")
         val gets = operations(tree).filter { it.startsWith("GET ") }.toSet()
@@ -178,8 +180,8 @@ class PlaylistAccessTest {
         for (state in State.entries) for (role in everybody) {
             val (id, name) = world.playlist(state, role)
             val person = world.people.getValue(role).id
-            // They once played it and kept it as a favourite, whatever they may see of it today.
-            ctx.db.write { execute("INSERT INTO annotation(user_id,item_type,item_id,starred,played) VALUES(?,'playlist',?,1000,1000)", person, id) }
+            // They once played it, kept it and made it a favourite, whatever they may see of it today.
+            ctx.db.write { execute("INSERT INTO library_item VALUES(?,'playlist',?,1000)", person, id); execute("INSERT INTO annotation(user_id,item_type,item_id,starred,played) VALUES(?,'playlist',?,1000,1000)", person, id) }
             val may = reads(role, state)
             fun check(path: String, text: String, expected: Boolean = may) = assertEquals(expected, name in text, "$role, $state: $path answered $text")
 
@@ -271,11 +273,11 @@ class PlaylistAccessTest {
             Way("delete_playlist", Act.Delete) { role, id -> toolCode(role, "delete_playlist", j("playlistId" to id, "revision" to revision(role, id))) },
         )
         // Decided: these change something of the caller's own. The first set names a playlist and needs one they may read.
-        val aboutOne = setOf("scrobble", "PUT /me/favorites/{itemId}", "PUT /me/ratings/{itemId}", "POST /me/batch", "set_favorite", "set_rating")
-        val elsewhere = setOf("star", "unstar", "setRating", "setDulcetLibraryShows", "addToDulcetLibrary", "removeFromDulcetLibrary", "addToDulcetWishlist", "removeFromDulcetWishlist",
+        val aboutOne = setOf("scrobble", "addToDulcetLibrary", "removeFromDulcetLibrary", "PUT /me/library/{itemId}", "add_to_my_library", "PUT /me/favorites/{itemId}", "PUT /me/ratings/{itemId}", "POST /me/batch", "set_favorite", "set_rating")
+        val elsewhere = setOf("star", "unstar", "setRating", "setDulcetLibraryShows", "addToDulcetWishlist", "removeFromDulcetWishlist",
             "rejectDulcetDiscoverMatch", "startScan", "POST /playlists", "create_playlist", "PATCH /me", "POST /me/password", "DELETE /me", "POST /me/tokens", "DELETE /me/tokens/{tokenId}",
-            "PUT /me/library/{itemId}", "DELETE /me/library/{itemId}", "DELETE /me/favorites/{itemId}", "DELETE /me/ratings/{itemId}", "POST /me/plays", "DELETE /me/plays/{playId}",
-            "PUT /me/now-playing", "DELETE /me/now-playing", "add_to_my_library", "remove_from_my_library", "add_to_queue", "control_playback", "delete_play", "add_wish", "DELETE /mcp", "POST /mcp", "POST /media/urls", "POST /playback/decisions", "POST /admin/scans", "POST /users", "PATCH /users/{userId}", "DELETE /users/{userId}",
+            "DELETE /me/library/{itemId}", "DELETE /me/favorites/{itemId}", "DELETE /me/ratings/{itemId}", "POST /me/plays", "DELETE /me/plays/{playId}",
+            "PUT /me/now-playing", "DELETE /me/now-playing", "remove_from_my_library", "add_to_queue", "control_playback", "delete_play", "add_wish", "DELETE /mcp", "POST /mcp", "POST /media/urls", "POST /playback/decisions", "POST /admin/scans", "POST /users", "PATCH /users/{userId}", "DELETE /users/{userId}",
             "PUT /me/devices/{deviceId}", "DELETE /me/devices/{deviceId}", "PUT /me/queue", "PATCH /me/queue", "POST /me/queue/commands", "POST /me/queue/entries", "PATCH /me/queue/entries/{entryId}",
             "DELETE /me/queue/entries/{entryId}", "PUT /me/queue/playback", "POST /me/queue/transfer", "POST /webhooks", "PATCH /webhooks/{webhookId}", "DELETE /webhooks/{webhookId}", "POST /webhooks/{webhookId}/test",
             "POST /me/wishes", "POST /me/wishes/cancellations", "DELETE /me/wishes/{wishId}", "POST /me/wishes/{wishId}/reject-match", "PATCH /admin/wishes/{wishId}", "POST /discover/rejected-matches")
@@ -336,6 +338,10 @@ class PlaylistAccessTest {
             assertEquals(expected, toolCode(role, "set_rating", j("itemId" to id, "rating" to 8)), "$role, $state: set_rating")
             val batch = client.api(world, role, HttpMethod.Post, "/me/batch", j("operations" to listOf(j("op" to "favorite", "itemId" to id)))).bodyAsText()
             assertEquals(may, "\"status\":200" in batch, "$role, $state: $batch")
+            assertEquals(expected, restCode(role, "addToDulcetLibrary", "playlistId" to id), "$role, $state: kept")
+            assertEquals(expected, apiCode(role, HttpMethod.Put, "/me/library/$id"), "$role, $state: kept")
+            assertEquals(expected, toolCode(role, "add_to_my_library", j("itemId" to id)), "$role, $state: kept")
+            assertEquals("done", restCode(role, "removeFromDulcetLibrary", "playlistId" to id), "$role, $state: let go")
             // Letting go is always possible, and says nothing about whether there is such a playlist.
             assertEquals("done", apiCode(role, HttpMethod.Delete, "/me/favorites/$id"), "$role, $state: unfavourite")
             val person = world.people.getValue(role).id

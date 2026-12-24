@@ -59,6 +59,7 @@ Compatibility is proven by the suite in CONFORMANCE.md.
   POST /media/urls signs artwork or original-file URLs. GET /media/{grant} serves bytes with Range.
   Asking for a URL never records a play.
 - My Library: GET /me/library; PUT (user:write) | DELETE (user:delete) /me/library/{itemId}.
+  Takes playlists too. Own and shared-by-name playlists belong already and are not listed there.
   Per item, no cascade; idempotent.
 - Favourites/ratings: PUT|DELETE /me/favorites/{itemId}; PUT|DELETE /me/ratings/{itemId} {rating}.
   Offline outbox: POST /me/batch {operations[]}.

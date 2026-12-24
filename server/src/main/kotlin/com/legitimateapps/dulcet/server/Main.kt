@@ -194,7 +194,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
         "songLyrics" to listOf(1, 2),
         "transcodeOffset" to listOf(1),
         "transcoding" to listOf(1),
-        "dulcetLibrary" to listOf(1, 2, 3),
+        "dulcetLibrary" to listOf(1, 2, 3, 4),
         "dulcetAtmos" to listOf(1),
         "dulcetMp3Ranges" to listOf(1),
         "dulcetHome" to listOf(1, 2),

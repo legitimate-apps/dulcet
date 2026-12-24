@@ -1,9 +1,9 @@
-# OpenSubsonic extension `dulcetLibrary`, versions 1 to 3
+# OpenSubsonic extension `dulcetLibrary`, versions 1 to 4
 
 Dulcet Server advertises this extension in `getOpenSubsonicExtensions`:
 
 ```json
-{ "name": "dulcetLibrary", "versions": [1, 2, 3] }
+{ "name": "dulcetLibrary", "versions": [1, 2, 3, 4] }
 ```
 
 It gives each user a personal **My Library**: the artists, albums and songs that user has added,
@@ -164,6 +164,7 @@ What the calling user may do with a playlist is part of every `playlist` element
 |---|---|
 | `readonly` | `true` when the caller may not change the songs, otherwise `false`. |
 | `dulcetOwnerName` | The display name of the playlist's maker. Absent when there is none. |
+| `dulcetInLibrary` | `true` when it belongs in the caller's My Library: their own, shared with them by name, or kept with `addToDulcetLibrary`. |
 | `dulcetShared` | `true` when somebody else made it and shared it with the caller by name. |
 | `dulcetMayRename` | `true` when the caller may change its name and description now. |
 | `dulcetMayPublish` | `true` when the caller may flip `public` from what it is now: put a private playlist in for everyone, or take a public one out. |
@@ -180,6 +181,21 @@ The same rule decides the writes, so an absent field means that the call answers
 
 `updatePlaylist` with the `name`, `comment` or `public` that the playlist already has changes nothing and needs
 no right. A playlist the caller cannot read answers `70`, as an unknown id does.
+
+`addToDulcetLibrary` and `removeFromDulcetLibrary` also take `playlistId`, repeatable, alone or beside the
+other ids:
+
+- Adding takes a playlist the caller can read. Otherwise the call answers `70` and adds nothing.
+- The caller's own playlists and those shared with them belong to their library already. Adding or removing one
+  succeeds and changes nothing.
+- Removing also works for a playlist the caller can no longer read, and says nothing about whether it exists.
+- A kept playlist leaves the library by itself when its maker or an administrator takes it back from everyone,
+  unless it is shared with the caller, and when it is deleted. It does not return by itself.
+
+`getDulcetLibrary` does not list or count playlists, so a client of version 1 to 3 meets no type it does not
+know; a client reads them from `getPlaylists` by `dulcetInLibrary`. The library clock (`changed`) moves for
+everyone whose playlists in My Library change: kept or let go, made or deleted, shared with them or no longer,
+or taken back from everyone.
 
 `getDulcetLibrary` carries `publishesPlaylists: true` when the calling account has the right to publish.
 Administrators always have it. For everyone else it is off until an administrator turns it on, over Dulcet

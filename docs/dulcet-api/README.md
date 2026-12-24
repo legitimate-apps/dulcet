@@ -430,7 +430,7 @@ OpenSubsonic offers no change token, so a client has to infer change. What that 
 
 ## 8. My Library
 
-My Library is the user's personal collection: the artists, albums and tracks they have added,
+My Library is the user's personal collection: the artists, albums, tracks and playlists they have added,
 separate from everything the server holds (Browse). It belongs to the user, like favourites, and
 adding an album to one user's library changes nothing for anyone else.
 
@@ -445,6 +445,10 @@ adding an album to one user's library changes nothing for anyone else.
   is "my albums, by title", including an album where only one song was added. Search takes the
   same `scope`.
 - `GET /me/library` lists direct members, newest first, with whole-library counts.
+- **Playlists.** The user's own playlists and those shared with them by name (`sharedWithMe`) belong to
+  My Library without being added, so `/me/library` does not list them and adding or removing one changes
+  nothing. Another playlist the user can read can be added. It leaves by itself, with an `itemState` change,
+  when it is deleted or the user can no longer read it. Search for playlists with `scope=library` finds all three.
 - Every catalog item's `userState.libraryAddedAt` is set when it is a direct member.
 - Membership changes travel in the change feed as `itemState`, with tombstone-free semantics: an
   `itemState` upsert with `libraryAddedAt: null` means removed. *This fixes the extension's one
