@@ -156,6 +156,7 @@ public class AppleDiscoverWish internal constructor(
     public val libraryItem: AppleDiscoverLibraryRef?,
     public val availability: AppleDiscoverAvailability,
     public val revision: String,
+    public val matchedTarget: AppleDiscoverTarget?,
 ) {
 }
 
@@ -288,7 +289,7 @@ internal fun WishSource.appleDiscover(): AppleWishSource = AppleWishSource(
 )
 
 internal fun DiscoverWish.appleDiscover(): AppleDiscoverWish = AppleDiscoverWish(
-    id, userId, target?.appleDiscover(), kind, snapshot.appleDiscover(), source.appleDiscover(), addedAtMillis, updatedAtMillis, state, note, noteAtMillis, fulfilledAtMillis, libraryItem?.appleDiscover(), availability.appleDiscover(), revision
+    id, userId, target?.appleDiscover(), kind, snapshot.appleDiscover(), source.appleDiscover(), addedAtMillis, updatedAtMillis, state, note, noteAtMillis, fulfilledAtMillis, libraryItem?.appleDiscover(), availability.appleDiscover(), revision, matchedTarget?.appleDiscover()
 )
 
 internal fun WishFilter.appleDiscover(): AppleWishFilter = AppleWishFilter(

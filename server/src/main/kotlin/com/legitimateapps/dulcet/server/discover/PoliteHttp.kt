@@ -58,6 +58,30 @@ class PoliteHttp(private val clock: DiscoverClock = SystemDiscoverClock, private
         val uri=URI(baseUrl.trimEnd('/')+path+if(encoded.isEmpty()) "" else "?$encoded")
         return request(uri,maxBytes,credentials=credentials,authorization=authorization)
     }
+    /** One call to a service beside this server that also changes something there. Never repeated and never queued behind the
+     * polite gap: whoever calls decides what a lost answer means. Same rules for credentials and redirects as [get]. */
+    suspend fun send(method: String, baseUrl: String, path: String, query: Map<String,String>, body: ByteArray?, credentials: Map<String,String>, timeoutSeconds: Long, maxBytes: Int = 32*1024*1024): UpstreamResponse {
+        DiscoverSettings.validateBase(baseUrl)
+        require(path.startsWith("/") && !path.startsWith("//") && '?' !in path && '#' !in path)
+        require(credentials.keys.all { it in CREDENTIAL_HEADERS } && credentials.values.all { v -> v.isNotEmpty() && v.all { it.code in 0x21..0x7e } })
+        if(closed) throw UpstreamUnavailable(reason=UpstreamFailure.Closed)
+        val encoded=query.toSortedMap().entries.joinToString("&") { (k,v) -> "${URLEncoder.encode(k, Charsets.UTF_8)}=${URLEncoder.encode(v, Charsets.UTF_8)}" }
+        val request=HttpRequest.newBuilder(URI(baseUrl.trimEnd('/')+path+if(encoded.isEmpty()) "" else "?$encoded")).timeout(Duration.ofSeconds(timeoutSeconds)).header("User-Agent",userAgent).header("Accept","application/json")
+            .apply { credentials.forEach { (k,v) -> header(k,v) }; if(body!=null) header("Content-Type","application/json") }
+            .method(method,if(body==null) HttpRequest.BodyPublishers.noBody() else HttpRequest.BodyPublishers.ofByteArray(body)).build()
+        val sending=client.sendAsync(request,HttpResponse.BodyHandler { BoundedBody(maxBytes) })
+        return try {
+            suspendCancellableCoroutine { continuation ->
+                continuation.invokeOnCancellation { sending.cancel(true) }
+                sending.copy().orTimeout(timeoutSeconds,java.util.concurrent.TimeUnit.SECONDS).whenComplete { value,error ->
+                    if(error!=null) { sending.cancel(true); continuation.resumeWith(Result.failure(error)) }
+                    else continuation.resumeWith(Result.success(UpstreamResponse(value.statusCode(),value.headers().map().mapKeys { it.key.lowercase() },value.body())))
+                }
+            }
+        } catch(e: CancellationException) { currentCoroutineContext().ensureActive(); throw UpstreamUnavailable(reason=UpstreamFailure.Transport) }
+          catch(_: Exception) { throw UpstreamUnavailable(reason=UpstreamFailure.Transport) }
+    }
+    suspend fun pause(millis: Long) = clock.sleepMillis(millis)
     internal suspend fun request(uri: URI, maxBytes: Int, pinned: java.net.InetAddress? = null, credentials: Map<String,String> = emptyMap(), authorization: String? = null): UpstreamResponse {
         require(credentials.keys.all { it in CREDENTIAL_HEADERS } && credentials.values.all { v -> v.isNotEmpty() && v.all { it.code in 0x21..0x7e } })
         // Credentials go only to an operator origin over the ordinary client, never to a pinned image host.
