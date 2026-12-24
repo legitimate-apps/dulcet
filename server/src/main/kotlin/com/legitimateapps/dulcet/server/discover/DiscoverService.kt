@@ -17,6 +17,7 @@ class DiscoverService(private val ctx:ServerContext) {
     private fun DiscoverItem.forPage()=copy(artworkId=artworkId?.plus(LARGE))
     private val ids=DiscoverIdentity(ctx.db,artistImages=ctx.integrations.configured)
     private val cursors=CursorCodec(ctx)
+    private val complete=CompleteAlbums(ctx.db,ctx.access,ctx.deezer) { ids.registerOpen(listOf(it)).single() }
     private val shelves=DiscoverShelves(ctx.db,ctx.access,ctx.listenBrainz)
     private val cacheOnly=MusicBrainzClient(ctx.discoverHttp,ctx.discoverCache,ctx.config.discover.copy(enabled=false))
     init { ctx.db.write {
@@ -110,6 +111,12 @@ class DiscoverService(private val ctx:ServerContext) {
             val wish=wishes.firstOrNull { open!=null && it.externalIds[DEEZER_ALBUM]==open } ?: wishes.firstOrNull { SongTitles.album(it.snapshot.title)==SongTitles.album(item.title) && SongTitles.sameArtist(it.snapshot.artist.orEmpty(),item.artist.orEmpty()) }
             if(wish==null)item else item.copy(externalIds=item.externalIds.filterKeys { it==DEEZER_ARTIST }+wish.externalIds)
         }
+    }
+    /** The complete album behind one in the library that has songs missing; empty where nothing is missing, nobody could fetch it, or the catalogue can't be reached. */
+    suspend fun completeAlbum(userId:String,albumId:String):DiscoverPage<DiscoverItem> {
+        enabled()
+        val item=if(ctx.wishJobs.delivery().to==WishJobs.OFF)null else try { complete.find(userId,albumId) } catch(_:UpstreamUnavailable) { null } catch(_:UpstreamNotFound) { null }
+        return DiscoverPage(listOfNotNull(item),null,CacheAge(System.currentTimeMillis(),0,false))
     }
     /** What an item shown earlier stands for in its catalogue; null for an unknown id. */
     fun albumShown(id:String):String?=ids.item(id)?.takeIf { it.first==DiscoverKind.Album }?.second

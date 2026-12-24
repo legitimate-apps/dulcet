@@ -403,6 +403,18 @@ extension DulcetCoreLibraryReader: DulcetDiscoverProviding {
         }
         return lifetime.operation { operation.cancel(); deliver(.failure(.init(code: "cancelled"))) }
     }
+    func completeAlbum(id: String, completion: @escaping @MainActor (Result<DulcetDiscoverPage, DulcetDiscoverFailure>) -> Void) -> any DulcetLibraryReaderCancellable {
+        let deliver = lifetime.delivery(completion)
+        guard !closed else { return DulcetDiscoverCancellation {} }
+        let operation = client.completeAlbum(id: id) { [weak self] response in
+            MainActor.assumeIsolated {
+                guard let self, !self.closed else { return }
+                if let value = response.value { self.remember(value) }
+                deliver(self.result(response.value.map { DulcetDiscoverPage(copy: $0) }, response.error))
+            }
+        }
+        return lifetime.operation { operation.cancel(); deliver(.failure(.init(code: "cancelled"))) }
+    }
     func artwork(artworkId: String, completion: @escaping @MainActor (Result<Data, DulcetDiscoverFailure>) -> Void) -> any DulcetLibraryReaderCancellable {
         let deliver = lifetime.delivery(completion)
         guard !closed else { return DulcetDiscoverCancellation {} }

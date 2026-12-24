@@ -65,6 +65,8 @@ internal class DiscoverPages(
         if(op is PageOperation<*> && !op.done) albumOperations.getOrPut(mbid){mutableSetOf()}.add(op)
         return op
     }
+    fun completeAlbum(id: String,completion: (DiscoverResult<DiscoverPage>)->Unit): DiscoverOperation = json(
+        "complete-album:$id",DiscoverPage.serializer(),{it.asDeviceCached()},completion) {transport.completeAlbum(id)}
     fun cachedShelf(id: String): DiscoverShelfPage? = store.read(shelfKey(id, null, homeLimit(id)))?.let {
         runCatching { Json.decodeFromString(DiscoverShelfPage.serializer(), it.decodeToString()).let { page -> page.copy(age=page.age.copy(fromDeviceCache=true)) } }.getOrNull()
     }

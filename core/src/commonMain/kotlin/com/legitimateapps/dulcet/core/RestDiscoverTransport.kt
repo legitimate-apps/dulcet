@@ -30,6 +30,9 @@ internal class RestDiscoverTransport(
     override suspend fun albumTracks(mbid: String, releaseId: String, cursor: String?, limit: Int) = wire.result {
         page(wire.read("getDulcetDiscoverAlbumTracks", pageParameters(cursor, limit) + mapOf("mbid" to mbid, "releaseId" to releaseId)).discoverObj("dulcetDiscover"), "song")
     }
+    override suspend fun completeAlbum(id: String) = wire.result {
+        page(wire.read("getDulcetCompleteAlbum", mapOf("id" to id)).discoverObj("dulcetDiscover"), "album")
+    }
     override suspend fun shelf(id: String, cursor: String?, limit: Int) = wire.result {
         if (id !in discoverShelfIds) invalidDiscover()
         val response = wire.read("getDulcetDiscoverShelf", pageParameters(cursor, limit) + ("id" to id))

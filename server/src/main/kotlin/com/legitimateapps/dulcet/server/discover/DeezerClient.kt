@@ -45,6 +45,12 @@ class DeezerClient(private val http: PoliteHttp, private val cache: DiscoverCach
         return combineCached(listOfNotNull(named, own, songs), order(query, named.value, songs?.value.orEmpty(), own?.value.orEmpty()))
     }
 
+    /** Every edition the catalogue lists of one album by its artist. */
+    suspend fun editions(title: String, artist: String): List<OpenAlbum> =
+        load("/search/album", mapOf("q" to "$artist ${SongTitles.albumWords(title)}", "limit" to "50"), DiscoverCache.HOUR) { root -> root.rows("data").mapNotNull { album(it.obj()) } }.value
+            .filter { SongTitles.album(it.item.title) == SongTitles.album(title) && SongTitles.sameArtist(it.item.artist.orEmpty(), artist) }
+            .distinctBy { it.item.externalIds[DEEZER_ALBUM] }.take(12)
+
     private suspend fun <T> unlessMissing(ask: suspend () -> T): T? = try { ask() } catch (_: UpstreamUnavailable) { null } catch (_: UpstreamNotFound) { null }
 
     /** Null unless the words are the name of an artist people know, give or take a typing mistake. A search for albums finds only those called like the artist. */

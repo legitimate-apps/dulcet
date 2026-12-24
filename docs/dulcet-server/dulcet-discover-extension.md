@@ -25,6 +25,7 @@ is optional on the first page and opaque thereafter. `mbid` is a canonical Music
 | `getDulcetDiscoverArtist` | required `mbid` | `dulcetDiscoverArtist` |
 | `getDulcetDiscoverArtistAlbums` | required `mbid`; `size`, `cursor` | `dulcetDiscover`, `album[]` |
 | `getDulcetDiscoverAlbum` | required `mbid`; optional `releaseId` | `dulcetDiscoverAlbum` |
+| `getDulcetCompleteAlbum` | required `id`, an album in the library | `dulcetDiscover`, `album[]`: the complete album when songs of it are missing here, otherwise empty |
 | `getDulcetDiscoverAlbumTracks` | required `mbid`, `releaseId`; `size`, `cursor` | `dulcetDiscover`, `song[]` |
 | `searchDulcetDiscoverPlaylists` | `query` (empty or omitted allowed); `size`, `cursor` | `dulcetDiscoverPlaylists`, `playlist[]` |
 | `getDulcetDiscoverPlaylist` | required `mbid`; `size`, `cursor` | `dulcetDiscoverPlaylist` |

@@ -13,6 +13,7 @@ internal open class DiscoverTestTransport : DiscoverTransport {
     override suspend fun artistAlbums(mbid:String,cursor:String?,limit:Int)=DiscoverResult.Value(sampleDiscoverPage())
     override suspend fun album(mbid:String,releaseId:String?)=onAlbum(mbid,releaseId)
     override suspend fun albumTracks(mbid:String,releaseId:String,cursor:String?,limit:Int)=onTracks(mbid,releaseId,cursor)
+    override suspend fun completeAlbum(id:String)=DiscoverResult.Value(sampleDiscoverPage())
     var onShelf: suspend (String,String?,Int)->DiscoverResult<DiscoverShelfPage> = {id,_,_ -> DiscoverResult.Value(DiscoverShelfPage(id,sampleDiscoverPage().items,emptyList(),null,sampleDiscoverPage().age))}
     var onPlaylists: suspend (String,String?)->DiscoverResult<DiscoverPlaylistList> = {_,_ -> DiscoverResult.Value(DiscoverPlaylistList(emptyList(),null,sampleDiscoverPage().age))}
     var onPlaylist: suspend (String,String?)->DiscoverResult<DiscoverPlaylist> = {id,_ -> DiscoverResult.Value(DiscoverPlaylist(DiscoverPlaylistSummary(id,"Playlist",null,null),emptyList(),null,sampleDiscoverPage().age))}

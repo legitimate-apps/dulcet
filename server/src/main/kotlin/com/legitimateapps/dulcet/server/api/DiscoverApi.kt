@@ -41,6 +41,7 @@ fun discoverHandlers(ctx:ServerContext):Map<String,Handler> {
         "getDulcetDiscoverArtist" to handler {c -> extensionReply("dulcetDiscoverArtist",artistJson(ctx.discover.artist(c.user.id,c.required("mbid"))))},
         "getDulcetDiscoverArtistAlbums" to handler {c -> extensionReply("dulcetDiscover",pageJson(ctx.discover.albums(c.user.id,c.required("mbid"),c.discoverPage()),::itemJson),"album")},
         "getDulcetDiscoverAlbum" to handler {c -> extensionReply("dulcetDiscoverAlbum",albumJson(ctx.discover.album(c.user.id,c.required("mbid"),c.param("releaseId"))))},
+        "getDulcetCompleteAlbum" to handler {c -> extensionReply("dulcetDiscover",pageJson(ctx.discover.completeAlbum(c.user.id,c.required("id")),::itemJson),"album")},
         "getDulcetDiscoverAlbumTracks" to handler {c -> extensionReply("dulcetDiscover",pageJson(ctx.discover.albumTracks(c.user.id,c.required("mbid"),c.required("releaseId"),c.discoverPage()),::itemJson),"song")},
         "searchDulcetDiscoverPlaylists" to handler {c -> extensionReply("dulcetDiscoverPlaylists",pageJson(ctx.discover.playlists(c.user.id,c.param("query").orEmpty(),c.discoverPage()),::summaryJson),"playlist")},
         "getDulcetDiscoverPlaylist" to handler {c -> extensionReply("dulcetDiscoverPlaylist",playlistJson(ctx.discover.playlist(c.user.id,c.required("mbid"),c.discoverPage())))},
