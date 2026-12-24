@@ -103,11 +103,13 @@ internal class DiscoverPages(
      * picture instead of keeping its stand-in until someone scrolls away and back. A cover the server says it does not
      * have, and every failure that retrying cannot change, is final at once.
      */
-    fun artwork(artworkId: String,completion: (DiscoverResult<ByteArray>)->Unit): DiscoverOperation = request(
+    fun artwork(artworkId: String,completion: (DiscoverResult<ByteArray>)->Unit): DiscoverOperation =
+        artwork(artworkId,ARTWORK_RETRY_DELAYS_MILLIS,completion)
+    private fun artwork(artworkId: String,delays: List<Long>,completion: (DiscoverResult<ByteArray>)->Unit): DiscoverOperation = request(
         "artwork:$artworkId",true,{bytes -> if(!validDiscoverArtwork(bytes)) invalidDiscover();bytes},
         {bytes -> if(!validDiscoverArtwork(bytes)) invalidDiscover();bytes},{it},completion,{true},cacheFirst=true) {
         var result=transport.artwork(artworkId)
-        for(wait in ARTWORK_RETRY_DELAYS_MILLIS) {
+        for(wait in delays) {
             val failure=(result as? DiscoverResult.Failed)?.error ?: break
             if(!failure.retryable || failure.code !in ARTWORK_RETRYABLE_CODES || !online()) break
             delay(wait)
@@ -127,11 +129,17 @@ internal class DiscoverPages(
         if(wanted.isEmpty()) return
         prefetches.removeAll {it.isCompleted}
         prefetches+=scope.launch {
-            for(id in wanted) {
-                if(closed || !active() || !online()) return@launch
-                val done=CompletableDeferred<Unit>()
-                artwork(id) {done.complete(Unit)}
-                done.await()
+            // The first asking lets the server fetch what it does not have yet, the second takes it.
+            for(wait in listOf(0L,PREFETCH_AGAIN_MILLIS)) {
+                val missing=if(wait==0L) wanted else wanted.filter {store.read("artwork:$it")==null}
+                if(missing.isEmpty()) return@launch
+                delay(wait)
+                for(id in missing) {
+                    if(closed || !active() || !online()) return@launch
+                    val done=CompletableDeferred<Unit>()
+                    artwork(id,emptyList()) {done.complete(Unit)}
+                    done.await()
+                }
             }
         }
     }
@@ -186,7 +194,8 @@ internal class DiscoverPages(
         override fun cancel() {job?.cancel();finish(DiscoverResult.Failed(DiscoverFailure("cancelled",null,false)))}
     }
 }
-private val ARTWORK_RETRY_DELAYS_MILLIS=listOf(2_000L,8_000L)
+private val ARTWORK_RETRY_DELAYS_MILLIS=listOf(2_000L,8_000L,20_000L,40_000L)
+private const val PREFETCH_AGAIN_MILLIS=30_000L
 private val ARTWORK_RETRYABLE_CODES=setOf("invalid-response","upstream-unavailable")
 internal fun validDiscoverArtwork(bytes: ByteArray): Boolean = bytes.size<=DISCOVER_ART_LIMIT && (
     bytes.matchesBytes(0,0xff,0xd8,0xff) || bytes.matchesBytes(0,137,80,78,71,13,10,26,10) ||
