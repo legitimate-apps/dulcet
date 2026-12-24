@@ -27,6 +27,7 @@ final class DulcetQueueFeeder {
         private(set) var sort: String?
         private(set) var filter: String?
 
+        @MainActor
         init(passed: [String] = [], offset: Int = 0, of query: DulcetLibraryQuery? = nil, in session: DulcetLibrarySession? = nil) {
             if let session, let category = query?.category {
                 sort = session.libraryDepth.sorts[category] ?? "title"
