@@ -1986,6 +1986,18 @@ struct DulcetReaderItemMenuItems: View {
     }
 }
 
+#if os(macOS)
+/// The words over an album's buttons stand on them, so a status that came and went would move its name.
+private struct DulcetKeepsStatusRoom: ViewModifier {
+    func body(content: Content) -> some View {
+        ZStack(alignment: .leading) {
+            Text(verbatim: "\u{00A0}").font(.caption).accessibilityHidden(true)
+            content
+        }
+    }
+}
+#endif
+
 /// An album's download status under its detail header: mirrors playlist download status so a
 /// person sees when tracks are waiting for Wi-Fi, downloading, or all on this device.
 struct DulcetAlbumDownloadStatus: View {
@@ -3342,6 +3354,9 @@ struct DulcetReaderTrackListPage: View {
         } accessory: {
             if kind == .album, showCompleteAlbum == nil, store.downloadsEnabled {
                 DulcetAlbumDownloadStatus(tracks: window.items.compactMap(\.playableTrack))
+#if os(macOS)
+                    .modifier(DulcetKeepsStatusRoom())
+#endif
             }
         } actions: {
 #if os(tvOS)

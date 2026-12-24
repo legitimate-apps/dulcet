@@ -744,9 +744,14 @@ private struct DulcetTabSidebarProbe: ViewModifier {
     func body(content: Content) -> some View {
         content
             .background { DulcetSidebarTextLimit() }
-            .onChange(of: placement, initial: true) { _, placement in
-                guard let placement else { return }
-                store.sidebarBeganListingLibrary(placement == .sidebar)
+            .onChange(of: placement, initial: true) { before, placement in
+                // A page the sidebar has only just drawn still reads the bar's old place (OBSERVED on iPadOS 27.0:
+                // the opened sidebar lost both libraries again). Only a page that saw it open can say it folded.
+                if placement == .sidebar {
+                    store.sidebarBeganListingLibrary(true)
+                } else if placement != nil, before == .sidebar {
+                    store.sidebarBeganListingLibrary(false)
+                }
             }
     }
 }
