@@ -1,4 +1,3 @@
-#if os(macOS) || os(iOS)
 import DulcetCore
 import DulcetKit
 import Foundation
@@ -62,4 +61,3 @@ private final class DulcetCoreRadioCancellable: DulcetLibraryReaderCancellable {
         operation = nil
     }
 }
-#endif

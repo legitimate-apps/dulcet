@@ -431,7 +431,7 @@ public final class DulcetPresentationStore {
         var result: [DulcetSidebarDestination] = []
         for destination in base {
 #if os(tvOS)
-            if destination == .discover || destination == .radio { continue }
+            if destination == .discover { continue }
 #else
             if destination == .discover && librarySession?.discoverPublication?.access.discoverAvailable != true { continue }
 #endif

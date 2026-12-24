@@ -1,4 +1,3 @@
-#if os(iOS) || os(macOS)
 import SwiftUI
 
 /// Asks for music the server doesn't have, and then shows what became of it. Its arrow goes down to a line,
@@ -13,6 +12,40 @@ struct DulcetRequestButton: View {
     /// Tapped here just now, so the arrow drops. A row that comes on screen already asked for stands still.
     @State private var isNew = false
 
+#if os(tvOS)
+    @State private var isAskedAbout = false
+
+    /// One button before and after: a menu in its place would lose the remote's focus.
+    var body: some View {
+        let row = model.row(for: item).flatMap { $0.isRefused ? nil : $0 }
+        if row != nil || (DulcetDiscoverItemPresentation(item: item).canWish && model.publication?.access.canAddWish == true) {
+            let state = row.map { DulcetWishlistRowPresentation(row: $0).stateTitle } ?? DulcetStrings.discoverAddWish
+            Button {
+                if row != nil { isAskedAbout = true } else {
+                    isNew = true
+                    model.add(item, source: source ?? .init(type: "search", id: item.id))
+                }
+            } label: {
+                Group {
+                    if let row { mark(row) } else { DulcetRequestCapsule(isAsked: false, drops: false, size: size) }
+                }
+                .dulcetRequestTarget(size)
+            }
+            .dulcetRequestButtonStyle()
+            .fixedSize()
+            .accessibilityLabel(DulcetStrings.readerRowAccessibility(state, item.title))
+            .accessibilityIdentifier((row == nil ? identifiers?.ask : identifiers?.asked) ?? "dulcet.request.\(item.id)")
+            .confirmationDialog(state, isPresented: $isAskedAbout, titleVisibility: .visible) {
+                if let row, model.publication?.access.canRemoveWish == true {
+                    Button(DulcetStrings.discoverRemoveWish, role: .destructive) {
+                        isNew = false
+                        model.remove(row.key)
+                    }
+                }
+            }
+        }
+    }
+#else
     var body: some View {
         if let row = model.row(for: item), !row.isRefused {
             let state = DulcetWishlistRowPresentation(row: row).stateTitle
@@ -25,18 +58,11 @@ struct DulcetRequestButton: View {
                     .disabled(model.publication?.access.canRemoveWish != true)
                 }
             } label: {
-                Group {
-                    switch row.wish?.state {
-                    case "unavailable": Image(systemName: "xmark").dulcetForeground(.secondaryTextOnWindow)
-                    case "fulfilled": Image(systemName: "checkmark").dulcetForeground(.accentIconOnWindow)
-                    default: DulcetRequestCapsule(isAsked: true, drops: isNew, size: size)
-                    }
-                }
-                .dulcetRequestTarget(size)
+                mark(row).dulcetRequestTarget(size)
             }
             .menuStyle(.button)
             .menuIndicator(.hidden)
-            .buttonStyle(.plain)
+            .dulcetRequestButtonStyle()
             .fixedSize()
             .accessibilityLabel(DulcetStrings.readerRowAccessibility(state, item.title))
             .accessibilityIdentifier(identifiers?.asked ?? "dulcet.request.\(item.id)")
@@ -48,13 +74,22 @@ struct DulcetRequestButton: View {
             } label: {
                 DulcetRequestCapsule(isAsked: false, drops: false, size: size).dulcetRequestTarget(size)
             }
-            .buttonStyle(.plain)
+            .dulcetRequestButtonStyle()
             .fixedSize()
 #if os(macOS)
             .help(DulcetStrings.discoverAddWish)
 #endif
             .accessibilityLabel(DulcetStrings.readerRowAccessibility(DulcetStrings.discoverAddWish, item.title))
             .accessibilityIdentifier(identifiers?.ask ?? "dulcet.request.\(item.id)")
+        }
+    }
+#endif
+
+    @ViewBuilder private func mark(_ row: DulcetWishRow) -> some View {
+        switch row.wish?.state {
+        case "unavailable": Image(systemName: "xmark").dulcetForeground(.secondaryTextOnWindow)
+        case "fulfilled": Image(systemName: "checkmark").dulcetForeground(.accentIconOnWindow)
+        default: DulcetRequestCapsule(isAsked: true, drops: isNew, size: size)
         }
     }
 }
@@ -65,6 +100,8 @@ enum DulcetRequestSize {
     var width: CGFloat {
 #if os(macOS)
         self == .page ? 48 : 36
+#elseif os(tvOS)
+        96 // As high as the round buttons beside it.
 #else
         self == .page ? 75 : 48 // As high as Play beside it.
 #endif
@@ -72,6 +109,23 @@ enum DulcetRequestSize {
 }
 
 private extension View {
+    /// On a television the capsule itself lifts under focus.
+    @ViewBuilder func dulcetRequestFocusEffect() -> some View {
+#if os(tvOS)
+        if #available(tvOS 18.0, *) { contentShape(.hoverEffect, .capsule).hoverEffect(.highlight) } else { hoverEffect(.highlight) }
+#else
+        self
+#endif
+    }
+
+    @ViewBuilder func dulcetRequestButtonStyle() -> some View {
+#if os(tvOS)
+        buttonStyle(.borderless)
+#else
+        buttonStyle(.plain)
+#endif
+    }
+
     func dulcetRequestTarget(_ size: DulcetRequestSize) -> some View {
         frame(minWidth: size.width, minHeight: DulcetMetrics.minimumTouchTarget).contentShape(Rectangle())
     }
@@ -95,6 +149,7 @@ private struct DulcetRequestCapsule: View {
             .frame(width: scaledWidth, height: height)
             .background(isAsked ? Color.dulcetRequestedFill : Color.dulcetRequest, in: .capsule)
             .background(Color.dulcetWindow, in: .capsule) // It also stands on covers.
+            .dulcetRequestFocusEffect()
     }
 }
 
@@ -139,4 +194,3 @@ private struct DulcetRequestMark: View {
         .onAppear { hasLanded = true }
     }
 }
-#endif
