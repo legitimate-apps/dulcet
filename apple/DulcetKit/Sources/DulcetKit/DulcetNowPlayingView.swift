@@ -1198,6 +1198,12 @@ struct DulcetNowPlayingView: View {
                         && (player.progressBegan || player.phase == .paused)) {
                         DulcetDolbyAtmosSwitch(playsMix: player.audioFormat.isDolbyAtmos)
                         Spacer()
+                    } else if player.audioFormat.isLossless {
+                        Text(DulcetStrings.lossless)
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .accessibilityIdentifier("dulcet.now-playing.lossless")
+                        Spacer()
                     }
 #endif
                 }
@@ -1362,30 +1368,21 @@ struct DulcetNowPlayingView: View {
 struct DulcetNowPlayingMoreMenu: View, Equatable {
     @Environment(DulcetPresentationStore.self) private var store
     let track: DulcetTrack
-    let audioFormat: DulcetAudioFormat
     let sleepTimer: DulcetSleepTimerState?
     let onNavigate: () -> Void
 
     init(player: DulcetNowPlaying, onNavigate: @escaping () -> Void) {
         track = player.current
-        audioFormat = player.audioFormat
         sleepTimer = player.sleepTimer
         self.onNavigate = onNavigate
     }
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.track == rhs.track && lhs.audioFormat == rhs.audioFormat && lhs.sleepTimer == rhs.sleepTimer
+        lhs.track == rhs.track && lhs.sleepTimer == rhs.sleepTimer
     }
 
     var body: some View {
         Menu {
-            Text(audioFormat.sampleRateKilohertz > 0
-                ? DulcetStrings.audioFormat(codec: audioFormat.codec,
-                    sampleRateKilohertz: audioFormat.sampleRateKilohertz)
-                : audioFormat.codec)
-                .font(.callout.weight(.medium))
-                .dulcetForeground(.primaryTextOnRegularMaterial)
-                .accessibilityAddTraits(.isHeader)
             DulcetTrackMenuItems(
                 track: track.replacingDownloadState(store.downloadState(for: track)),
                 onPlay: nil, queueAddition: nil, offersAlbum: true, publishedRating: nil,

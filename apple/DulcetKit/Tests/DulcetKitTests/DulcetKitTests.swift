@@ -360,7 +360,6 @@ func replaceableSourceControlsRecentlyAddedOrdering() {
 func localizedPresentationFormattingOwnsFormerViewLiterals() {
     #expect(DulcetStrings.playbackProgress(elapsed: "2:22", duration: "3:45") == "2:22 of 3:45")
     #expect(DulcetStrings.volumeValue(0.68) == "68%")
-    #expect(DulcetStrings.audioFormat(codec: "FLAC", sampleRateKilohertz: 44.1) == "FLAC · 44.1 kHz")
     #expect(DulcetStrings.playingOn("Studio Display") == "Playing on Studio Display")
 }
 
