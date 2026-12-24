@@ -31,6 +31,11 @@ class PlaylistAccess(private val db: Db, private val mayPublish: (String) -> Boo
     /** Whether it is theirs without having to be kept: their own, or shared with them by name. */
     fun belongs(userId: String, playlistId: String): Boolean = allowed(userId, playlistId).let { PlaylistAction.ChangePeople in it || PlaylistAction.Leave in it }
 
+    /** How many people are in it with its maker, for one of them to know. Nothing for anyone else, and for a playlist of one. */
+    fun people(userId: String, playlistId: String): Int? = if (!belongs(userId, playlistId)) null else db.read {
+        long("SELECT 1+COUNT(*) FROM playlist_member m JOIN playlist p ON p.id=m.playlist_id WHERE p.id=? AND m.user_id<>p.owner_id", playlistId).toInt()
+    }.takeIf { it > 1 }
+
     fun may(userId: String, playlistId: String, action: PlaylistAction): Boolean = answer(userId, playlistId, action) == PlaylistAnswer.Yes
 
     fun answer(userId: String, playlistId: String, action: PlaylistAction): PlaylistAnswer =

@@ -262,7 +262,7 @@ class RequestTransactionTest {
     @Test fun aPlaylistMadePrivateDoesNotGiveOutItsNewSongs() = serving {
         playlist(owner, tracks = arrayOf("t1"))
         val change = listOf("UPDATE playlist SET public=0 WHERE id='list'", "INSERT INTO playlist_track VALUES('list',1,'t2')")
-        val answer = justBefore("SELECT track_id FROM playlist_track WHERE playlist_id = ? ORDER BY position", change) { Answer(200, rest("getPlaylist", listener, "id" to "list").toString(), java.net.http.HttpHeaders.of(emptyMap()) { _, _ -> true }) }
+        val answer = justBefore("SELECT pt.track_id, u.id AS user_id", change) { Answer(200, rest("getPlaylist", listener, "id" to "list").toString(), java.net.http.HttpHeaders.of(emptyMap()) { _, _ -> true }) }
         assertEquals(listOf("t1"), answer.json["playlist"]!!.jsonObject["entry"]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content })
     }
 

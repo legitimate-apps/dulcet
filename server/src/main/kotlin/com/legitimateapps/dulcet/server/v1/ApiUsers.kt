@@ -155,9 +155,11 @@ class ApiUsers(private val ctx: ServerContext) {
         resource(id)!!
     }
 
-    /** The name a playlist's maker goes by is part of how the playlist is shown. */
-    internal fun Db.Session.makerRenamed(id: String) =
-        execute(com.legitimateapps.dulcet.server.db.Schema.playlistChanged("p.owner_id=${quoted(id)}", System.currentTimeMillis().toString()))
+    /** The name somebody goes by is part of how the playlists they made and the songs they added are shown. */
+    internal fun Db.Session.makerRenamed(id: String) = playlistsChanged("p.owner_id=${quoted(id)} OR ${addedTo(id)}")
+    private fun addedTo(id: String) = "p.id IN (SELECT playlist_id FROM api_playlist_entry WHERE added_by=${quoted(id)})"
+    private fun Db.Session.playlistsChanged(which: String) =
+        execute(com.legitimateapps.dulcet.server.db.Schema.playlistChanged(which, System.currentTimeMillis().toString()))
     private fun quoted(id: String) = "'${id.replace("'", "''")}'"
     private fun administratorsPublish(): Nothing = throw ApiProblem(422, "invalid-request", "An administrator can always publish playlists")
 
@@ -165,6 +167,8 @@ class ApiUsers(private val ctx: ServerContext) {
         val user = ctx.users.byId(id) ?: return@write
         if (user.isAdmin) protectLastAdmin(id)
         execute("DELETE FROM now_playing WHERE user_id=?", id)
+        // The songs they added to other people's playlists stay, and nobody is named for them any more.
+        playlistsChanged("p.owner_id<>${quoted(id)} AND ${addedTo(id)}")
         execute("DELETE FROM user WHERE id=?", id)
     }
 

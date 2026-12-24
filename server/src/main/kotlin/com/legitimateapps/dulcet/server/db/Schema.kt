@@ -274,7 +274,7 @@ object Schema {
 
     /** Journals a change to the playlists `p` for which [which] holds: for everyone while one is public, otherwise for its maker and members. */
     internal fun playlistChanged(which: String, at: String): String {
-        fun rows(person: String, from: String, condition: String) = "SELECT 'playlist',p.id,$person,'upsert',$at FROM $from WHERE $condition AND $which"
+        fun rows(person: String, from: String, condition: String) = "SELECT 'playlist',p.id,$person,'upsert',$at FROM $from WHERE $condition AND ($which)"
         return "INSERT INTO api_journal(type,id,user_id,op,at) " + listOf(
             rows("NULL", "playlist p", "p.public=1"),
             rows("p.owner_id", "playlist p", "p.public=0"),

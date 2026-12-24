@@ -39,7 +39,7 @@ class PlaylistAccessTest {
                 execute("INSERT INTO playlist VALUES(?,?,?,?,?,?,?)", id, maker, name, "Canary comment", state == State.Public, now, now)
                 listOf("track", "track2").forEachIndexed { at, track ->
                     execute("INSERT INTO playlist_track VALUES(?,?,?)", id, at, track)
-                    execute("INSERT INTO api_playlist_entry VALUES(?,?,?,?,?)", id, at, track, "$id-$at", now)
+                    execute("INSERT INTO api_playlist_entry VALUES(?,?,?,?,?,?)", id, at, track, "$id-$at", now, maker)
                 }
                 if (state != State.Private) for (member in listOf(Role.MemberWithRight, Role.MemberWithout))
                     execute("INSERT INTO playlist_member VALUES(?,?,?,?)", id, people.getValue(member).id, now, maker)
@@ -316,6 +316,8 @@ class PlaylistAccessTest {
                 val rest = Json.parseToJsonElement(client.restText(world, role, "getPlaylist", "id" to told)).jsonObject["subsonic-response"]!!.jsonObject["playlist"]!!.jsonObject
                 val flags = mapOf("dulcetMayRename" to allowed(Act.ChangeDetails), "dulcetMayPublish" to flip, "dulcetMayDelete" to allowed(Act.Delete), "dulcetShared" to shared)
                 assertEquals(!allowed(Act.ChangeSongs), rest.getValue("readonly").jsonPrimitive.boolean, "$role, $state")
+                val people = if (state == State.Private || role !in MEMBERS && role !in MAKERS) null else 3
+                assertEquals(listOf(people, people), listOf(rest["dulcetPeople"], Json.parseToJsonElement(client.api(world, role, HttpMethod.Get, "/playlists/$told").bodyAsText()).jsonObject["peopleCount"]).map { it?.jsonPrimitive?.int }, "$role, $state: how many people")
                 for ((field, so) in flags) assertEquals(if (so) JsonPrimitive(true) else null, rest[field], "$role, $state: $field")
                 val listed = client.restText(world, role, "getPlaylists")
                 assertTrue(JsonObject(rest - "entry").toString() in listed, "$role, $state: the list says the same: $listed")

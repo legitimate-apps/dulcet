@@ -5,6 +5,10 @@ import com.legitimateapps.dulcet.server.ServerContext
 import com.legitimateapps.dulcet.server.auth.PlaylistAction
 import com.legitimateapps.dulcet.server.auth.PlaylistAnswer
 import com.legitimateapps.dulcet.server.db.Db
+import com.legitimateapps.dulcet.server.v1.PlaylistEntry
+import com.legitimateapps.dulcet.server.v1.matchEntries
+import com.legitimateapps.dulcet.server.v1.playlistEntries
+import com.legitimateapps.dulcet.server.v1.savePlaylistEntries
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -144,7 +148,7 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
                     // getPlaylist showed this caller; rows it hid keep their place (spec §18.6).
                     if (songIds.isNotEmpty()) {
                         val rows = playlistTrackRows(ctx, call.user.id, existingId)
-                        storePlaylistTracks(existingId, replaceVisibleRows(rows, readableSongIds))
+                        savePlaylistEntries(existingId, replaceVisibleRows(rows, readableSongIds, call.user.id))
                     }
                     execute("UPDATE playlist SET changed = ? WHERE id = ?", now, existingId)
                     existingId
@@ -154,7 +158,7 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
                     // Drop unknown or unreadable song ids silently (spec §18.6); never reveal which were dropped.
                     val readableSongIds = songIds.filter { ctx.access.canReadCatalog(call.user.id, "track", it) }
                     execute("INSERT INTO playlist(id, owner_id, name, comment, public, created, changed) VALUES (?,?,?,?,?,?,?)", newId, call.user.id, name, "", false, now, now)
-                    readableSongIds.forEachIndexed { index, songId -> execute("INSERT INTO playlist_track VALUES (?,?,?)", newId, index, songId) }
+                    savePlaylistEntries(newId, readableSongIds.map { PlaylistEntry.new(it, call.user.id, now) })
                     newId
                 }
                 val row = playlistRows("p.id = ?", id).first()
@@ -191,7 +195,7 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
                     // are never removed by index and keep their place (spec §18.6).
                     var visibleIndex = 0
                     val kept = playlistTrackRows(ctx, call.user.id, id).filter { row -> !row.visible || visibleIndex++ !in remove }
-                    storePlaylistTracks(id, kept.map { it.trackId } + readableAdd)
+                    savePlaylistEntries(id, kept.map { it.entry } + readableAdd.map { PlaylistEntry.new(it, call.user.id) })
                 }
                 execute("UPDATE playlist SET changed = ? WHERE id = ?", System.currentTimeMillis(), id)
                 ok()
@@ -387,6 +391,7 @@ internal fun playlistNode(row: PlaylistRow, viewerId: String, ctx: ServerContext
     ctx.db.read { string("SELECT display_name FROM api_profile WHERE user_id = ?", row.ownerId) }?.let { this["dulcetOwnerName"] = it }
     if (ctx.db.read { long("SELECT COUNT(*) FROM playlist p WHERE p.id = ? AND ${ctx.access.playlists.collected(viewerId, "p")}", row.id) } > 0) this["dulcetInLibrary"] = true
     if (PlaylistAction.Leave in may) this["dulcetShared"] = true
+    this["dulcetPeople"] = ctx.access.playlists.people(viewerId, row.id)
     if (PlaylistAction.ChangeDetails in may) this["dulcetMayRename"] = true
     if ((if (row.public) PlaylistAction.Withdraw else PlaylistAction.Publish) in may) this["dulcetMayPublish"] = true
     if (PlaylistAction.Delete in may) this["dulcetMayDelete"] = true
@@ -413,54 +418,49 @@ private fun Db.Session.letPlaylistsGo(ctx: ServerContext, call: Call) = call.par
 /** The triggers on `library_item` move the library clock for playlists, and only when something changed. */
 private fun onlyPlaylists(call: Call) = call.params("playlistId").isNotEmpty() && listOf("id", "albumId", "artistId").all { call.params(it).isEmpty() }
 
-/** One stored `playlist_track` row and whether `getPlaylist` shows it to the caller. */
-internal data class PlaylistTrackRow(val trackId: String, val visible: Boolean)
+/** One entry of a playlist and whether `getPlaylist` shows it to the caller. */
+internal data class PlaylistTrackRow(val entry: PlaylistEntry, val visible: Boolean)
 
-/** The playlist's rows in position order. A row is visible when its track exists and the user can read it. */
-internal fun Db.Session.playlistTrackRows(ctx: ServerContext, userId: String, playlistId: String): List<PlaylistTrackRow> = query(
-    """SELECT pt.track_id, EXISTS(SELECT 1 FROM track t WHERE t.id = pt.track_id AND ${ctx.access.catalogPredicate(userId, "track", "t")}) AS visible
-       FROM playlist_track pt WHERE pt.playlist_id = ? ORDER BY pt.position""",
-    playlistId,
-) { PlaylistTrackRow(it.string("track_id"), it.bool("visible")) }
-
-/** Rewrites the rows with dense positions from 0. Delete and insert fire the `api_journal` triggers. */
-internal fun Db.Session.storePlaylistTracks(playlistId: String, trackIds: List<String>) {
-    execute("DELETE FROM playlist_track WHERE playlist_id = ?", playlistId)
-    trackIds.forEachIndexed { index, trackId -> execute("INSERT INTO playlist_track VALUES (?,?,?)", playlistId, index, trackId) }
+/** The playlist's entries in order. One is visible when its track exists and the user can read it. */
+internal fun Db.Session.playlistTrackRows(ctx: ServerContext, userId: String, playlistId: String): List<PlaylistTrackRow> {
+    val entries = playlistEntries(playlistId)
+    val visible = query("SELECT t.id FROM track t WHERE t.id IN (SELECT track_id FROM playlist_track WHERE playlist_id = ?) AND ${ctx.access.catalogPredicate(userId, "track", "t")}", playlistId) { it.string("id") }.toSet()
+    return entries.map { PlaylistTrackRow(it, it.track in visible) }
 }
 
 /**
- * Replaces the visible entries with [visibleTrackIds] and keeps every hidden row. Each hidden row travels
- * with the visible entry it followed: it goes immediately after the nearest visible entry before it that
- * survives in the new list, matched by track id and occurrence number. Rows anchored to the same entry
- * keep their order; rows with no surviving visible entry before them go first, in their original order.
- * When visible entries are reordered, hidden rows anchored to different entries move with them, so
- * `[A, h1, B, h2]` replaced with `[B, A]` becomes `[B, h2, A, h1]`.
+ * Replaces the visible entries with [visibleTrackIds], where a new one is added by [userId], and keeps every hidden row.
+ * Each hidden row travels with the visible entry it followed: it goes immediately after the nearest visible entry before
+ * it that survives in the new list, as [matchEntries] tells. Rows anchored to the same entry keep their order; rows with
+ * no surviving visible entry before them go first, in their original order. When visible entries are reordered, hidden
+ * rows anchored to different entries move with them, so `[A, h1, B, h2]` replaced with `[B, A]` becomes `[B, h2, A, h1]`.
  */
-internal fun replaceVisibleRows(rows: List<PlaylistTrackRow>, visibleTrackIds: List<String>): List<String> {
-    // Where each (track id, occurrence) lands in the new list.
-    val newIndex = HashMap<Pair<String, Int>, Int>()
-    val newSeen = HashMap<String, Int>()
-    visibleTrackIds.forEachIndexed { index, trackId ->
-        val occurrence = newSeen.merge(trackId, 1, Int::plus)!!
-        newIndex[trackId to occurrence] = index
+internal fun replaceVisibleRows(rows: List<PlaylistTrackRow>, visibleTrackIds: List<String>, userId: String): List<PlaylistEntry> {
+    val next = matchEntries(rows.filter { it.visible }.map { it.entry }, visibleTrackIds) { PlaylistEntry.new(it, userId) }
+    val surviving = next.mapTo(HashSet()) { it.id }
+    val leading = ArrayList<PlaylistEntry>()
+    val after = HashMap<String, MutableList<PlaylistEntry>>()
+    var anchor: String? = null // the nearest earlier visible entry that survives
+    for ((entry, visible) in rows) {
+        if (visible) { if (entry.id in surviving) anchor = entry.id }
+        else anchor?.let { after.getOrPut(it, ::ArrayList).add(entry) } ?: leading.add(entry)
     }
-    val leading = ArrayList<String>()
-    val after = HashMap<Int, MutableList<String>>()
-    val oldSeen = HashMap<String, Int>()
-    var anchor: Int? = null // the new index of the nearest earlier visible entry that survives
-    for (row in rows) {
-        if (row.visible) {
-            val occurrence = oldSeen.merge(row.trackId, 1, Int::plus)!!
-            newIndex[row.trackId to occurrence]?.let { anchor = it }
-        } else {
-            anchor?.let { after.getOrPut(it, ::ArrayList).add(row.trackId) } ?: leading.add(row.trackId)
-        }
-    }
-    return leading + visibleTrackIds.flatMapIndexed { index, trackId -> listOf(trackId) + after[index].orEmpty() }
+    return leading + next.flatMap { listOf(it) + after[it.id].orEmpty() }
 }
 
-private fun playlistWithEntries(ctx: ServerContext, call: Call, row: PlaylistRow): Node {
-    val ids = ctx.db.read { query("SELECT track_id FROM playlist_track WHERE playlist_id = ? ORDER BY position", row.id) { it.string("track_id") } }
-    return playlistNode(row, call.user.id,ctx).apply { ctx.catalog.songsById(call.user.id, ids, "entry").forEach { add(it) } }
+private fun playlistWithEntries(ctx: ServerContext, call: Call, row: PlaylistRow): Node = ctx.db.read {
+    // Every write keeps both tables in step; an entry of another song would be from before that, and nobody is known for it.
+    val entries = query("""SELECT pt.track_id, u.id AS user_id, COALESCE(a.display_name, u.name) AS user_name FROM playlist_track pt
+        LEFT JOIN api_playlist_entry e ON e.playlist_id = pt.playlist_id AND e.position = pt.position AND e.track_id = pt.track_id
+        LEFT JOIN user u ON u.id = e.added_by LEFT JOIN api_profile a ON a.user_id = u.id WHERE pt.playlist_id = ? ORDER BY pt.position""", row.id) {
+        Triple(it.string("track_id"), it.stringOrNull("user_id"), it.stringOrNull("user_name"))
+    }
+    val songs = ctx.catalog.songsById(call.user.id, entries.map { it.first }.distinct(), "entry").associateBy { it["id"] }
+    // Who added what is between the people of the playlist, not for everyone who may read it.
+    val named = ctx.access.playlists.belongs(call.user.id, row.id)
+    playlistNode(row, call.user.id, ctx).apply {
+        for ((track, userId, userName) in entries) add((songs[track] ?: continue).copy().apply {
+            if (named) { this["dulcetAddedBy"] = userName; this["dulcetAddedById"] = userId; if (userId == call.user.id) this["dulcetAddedByMe"] = true }
+        })
+    }
 }

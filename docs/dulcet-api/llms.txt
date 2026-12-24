@@ -71,7 +71,7 @@ Compatibility is proven by the suite in CONFORMANCE.md.
   bodies), revision + If-Match. Deleting a playlist or entries needs user:delete.
   Private: its maker and the users it is shared with read it and change its items. Public: everyone
   reads it; admins, and maker/shared users with permissions.publishPlaylists, change it. Each playlist
-  says what you may do: readOnly, sharedWithMe, permissions{editDetails,changeVisibility,delete}.
+  says what you may do: readOnly, sharedWithMe, peopleCount (its people only), permissions{editDetails,changeVisibility,delete}.
 - Queue: one per user, shared by all devices, one active device (like Spotify Connect).
   PUT /me/devices/{deviceId} to register; send Dulcet-Device-Id on every request.
   GET|PUT|PATCH /me/queue (revision; PUT/PATCH need If-Match, 412 returns current);

@@ -8781,7 +8781,8 @@ an admin as a reader of everything, as Navidrome does. The rule now lives in one
 members beside its maker, and existing databases get new change triggers with schema 16. Naming members has no
 route yet. An admin can now change a public playlist of somebody else. Publishing takes the new account permission
 `publishPlaylists`, off by default and set by an admin, where `share` used to be enough. A readable playlist can be kept in My Library
-(`dulcetLibrary` version 4).
+(`dulcetLibrary` version 4), and the server remembers who added each song of a playlist, for the people of that
+playlist only.
 
 **2026-12-23 — An added album brings its songs into My Library, and one song can leave alone (§29.9;
 `dulcetLibrary` version 3).** An added album stood under Albums only: its songs were missing under Songs, in
