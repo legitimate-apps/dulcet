@@ -6543,7 +6543,7 @@
         },
         "ipados": {
           "status": "partial",
-          "reason": "Core: PlaylistLibrariesTest (each library's own list, a server playlist kept and let go, kept without the server and sent on reconnect, one's own put on the server with the right to and taken out without it, a server with one list), PlaylistDownloadTest and PlaylistColumnsMigrationTest in :core:jvmTest. The iPhone's pages at the iPad's sizes; not yet looked at on an iPad, and not yet a UI test.",
+          "reason": "Core: PlaylistLibrariesTest (each library's own list, a server playlist kept and let go, kept without the server and sent on reconnect, one's own put on the server with the right to and taken out without it, a server with one list), PlaylistDownloadTest and PlaylistColumnsMigrationTest in :core:jvmTest. On an iPad Pro 11-inch simulator against a disposable Dulcet Server, both libraries stood in the sidebar, a playlist was opened from it, and somebody's server playlist was kept and let go; not yet a UI test.",
           "promotion_condition": {
             "status": "blocked",
             "blocked_on": "playlist-libraries-ui-proof",
@@ -6645,7 +6645,7 @@
         },
         "ipados": {
           "status": "partial",
-          "reason": "Server: PlaylistMakerTest in :server:test. Core: PlaylistMakerTest in :core:jvmTest (a request read with everything the maker said, a new one kept before it is made, one this version cannot read left out, nothing else asked of a server without a maker, outlines there before any request and none for an artist with few songs, a made playlist in the lists once its request says so). The iPhone's pages at the iPad's sizes; not yet looked at on an iPad, and not yet a UI test.",
+          "reason": "Server: PlaylistMakerTest in :server:test. Core: PlaylistMakerTest in :core:jvmTest (a request read with everything the maker said, a new one kept before it is made, one this version cannot read left out, nothing else asked of a server without a maker, outlines there before any request and none for an artist with few songs, a made playlist in the lists once its request says so). On an iPad Pro 11-inch simulator against a disposable Dulcet Server with a real worker, a playlist was made from an idea; not yet a UI test.",
           "promotion_condition": {
             "status": "blocked",
             "blocked_on": "playlist-maker-ui-proof",
