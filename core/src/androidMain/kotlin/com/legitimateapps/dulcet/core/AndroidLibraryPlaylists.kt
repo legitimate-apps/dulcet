@@ -31,9 +31,9 @@ public class AndroidLibraryPlaylists internal constructor(private val reader: An
      * empty). It is shown at once under the local id in the result; the server's id arrives as
      * [AndroidPlaylistOutcome.Created].
      */
-    public fun create(name: String, songRawIds: List<String>, completion: (AndroidPlaylistEditResult) -> Unit = {}) {
+    public fun create(name: String, songRawIds: List<String>, inServerLibrary: Boolean = false, completion: (AndroidPlaylistEditResult) -> Unit = {}) {
         reader.operation(completion, ::failedEdit) { session ->
-            val created = session.playlists.create(name, songRawIds)
+            val created = session.playlists.create(name, songRawIds, isPublic = true.takeIf { inServerLibrary })
             AndroidPlaylistEditResult(created.record.toAndroid(), created.localId, null)
         }
     }
@@ -41,6 +41,11 @@ public class AndroidLibraryPlaylists internal constructor(private val reader: An
     /** Renames a playlist. A blank name is [AndroidPlaylistEditRecord.Invalid] and nothing is recorded. */
     public fun rename(playlistId: String, name: String, completion: (AndroidPlaylistEditResult) -> Unit = {}) {
         record(completion) { it.rename(playlistId, name) }
+    }
+
+    /** Puts the playlist in the Server Library, where everyone on the server has it, or takes it out. It stays the same playlist. */
+    public fun setInServerLibrary(playlistId: String, inServerLibrary: Boolean, completion: (AndroidPlaylistEditResult) -> Unit = {}) {
+        record(completion) { it.setPublic(playlistId, inServerLibrary) }
     }
 
     /** Appends [songRawIds] at the end: never positional, so it needs no view. */

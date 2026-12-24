@@ -53,7 +53,7 @@ class PlaylistAndLyricsPresentationTest {
         AndroidLibraryItem.Track(id, title, null, null, null, null, null, null, if (unknownDuration) null else 1_000, null, null, null, null, null, playability, false)
 
     private fun playlist(editable: Boolean = true, owner: String? = "listener", pending: Boolean = false, local: Boolean = false) =
-        AndroidLibraryItem.Playlist("pl-1", "Mix", 4, null, owner, null, editable = editable, pendingChanges = pending, local = local)
+        AndroidLibraryItem.Playlist("pl-1", "Mix", 4, null, owner, null, editable = editable, pendingChanges = pending, local = local, own = owner == "listener")
 
     private fun publication(items: List<AndroidLibraryItem>, state: AndroidLibraryItemsState = AndroidLibraryItemsState.Present) =
         AndroidLibraryPublication(1, AndroidLibraryFreshness.Live, null, items.size, 0, playlist(), items, state,

@@ -215,6 +215,20 @@ public sealed interface AndroidLibraryItem {
         val local: Boolean = false,
         /** Rules on the server choose its songs, so nobody edits it, its owner neither (§29.9). */
         val smart: Boolean = false,
+        /** The maker's name as people know them; [owner] is the account's. */
+        val ownerName: String? = null,
+        /** The person signed in made it. */
+        val own: Boolean = false,
+        /** In the person's My Library (§29.9). Every playlist is, where the server has one list. */
+        val inMyLibrary: Boolean = true,
+        /** In the Server Library, where everyone on the server has it. */
+        val inServerLibrary: Boolean = false,
+        /** Somebody else's, which the person can keep in My Library and let go again. */
+        val keepable: Boolean = false,
+        val mayRename: Boolean = false,
+        /** May put it in the Server Library, or take it out if it is there. */
+        val mayPublish: Boolean = false,
+        val mayDelete: Boolean = false,
     ) : AndroidLibraryItem
 
     public data class Genre(override val rawId: String) : AndroidLibraryItem
@@ -524,6 +538,8 @@ internal fun LibraryItem.toAndroid(): AndroidLibraryItem = when (this) {
     is LibraryItem.Playlist -> AndroidLibraryItem.Playlist(
         rawId, name, songCount, durationMilliseconds, owner, artworkKey,
         comment = comment, isPublic = isPublic, editable = editable, pendingChanges = pendingChanges, local = local, smart = smart,
+        ownerName = ownerName, own = own, inMyLibrary = inMyLibrary, inServerLibrary = inServerLibrary, keepable = keepable,
+        mayRename = mayRename, mayPublish = mayPublish, mayDelete = mayDelete,
     )
     is LibraryItem.Genre -> AndroidLibraryItem.Genre(rawId)
 }

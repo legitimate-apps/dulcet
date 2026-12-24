@@ -122,7 +122,8 @@ internal fun LibraryRoutePage(
         else -> if (title != null) LibraryPage(session, stringResource(title), "library.$route.back", actions.back,
             refreshing = false, onRefresh = session::refresh, line = libraryLine(route, myLibrary),
             toolbarActions = {
-                if (route == "playlists" || route == "myLibraryPlaylists") TextButton(
+                if (route == "playlists" || route == "myLibraryPlaylists" ||
+                    (route == "serverPlaylists" && myLibrary?.state?.collectAsState()?.value?.publishesPlaylists == true)) TextButton(
                     onClick = { createPlaylistOpen = true },
                     modifier = Modifier.testTag("library.playlists.new"),
                 ) { Text(stringResource(R.string.playlist_new)) }
@@ -135,8 +136,8 @@ internal fun LibraryRoutePage(
                 "downloaded" -> DeviceSongs(account, session, actions, true, playingRawId)
                 "favourites" -> FavouritesList(account, session, actions, playingRawId, myLibrary)
                 "playlists" -> PlaylistsList(account, session, actions, createPlaylistOpen) { createPlaylistOpen = it }
-                "myLibraryPlaylists" -> PlaylistsList(account, session, actions, createPlaylistOpen, ofServer = false) { createPlaylistOpen = it }
-                "serverPlaylists" -> PlaylistsList(account, session, actions, false, ofServer = true) {}
+                "myLibraryPlaylists" -> PlaylistsList(account, session, actions, createPlaylistOpen, ofServer = false, myLibrary = myLibrary) { createPlaylistOpen = it }
+                "serverPlaylists" -> PlaylistsList(account, session, actions, createPlaylistOpen, ofServer = true, myLibrary = myLibrary) { createPlaylistOpen = it }
                 else -> MyLibraryCollection(account, session, myLibrary, actions, route, playingRawId)
             }
         }
@@ -156,7 +157,8 @@ private fun libraryLine(route: String, myLibrary: MyLibrarySession?): String? {
         "albums" -> Triple(false, library.server?.albums, SharedR.plurals.library_count_albums)
         "songsBrowse" -> Triple(false, library.server?.songs, SharedR.plurals.library_count_tracks)
         "genres" -> Triple(false, library.server?.genres, SharedR.plurals.library_count_genres)
-        "serverPlaylists" -> Triple(false, library.server?.playlists, SharedR.plurals.library_count_playlists)
+        // Its figure is as old as the last read, and a playlist put in here a moment ago is in the list already.
+        "serverPlaylists" -> Triple(false, null, 0)
         else -> return null
     }
     val name = stringResource(if (mine) SharedR.string.search_my_library else SharedR.string.search_server_library)
