@@ -31,6 +31,7 @@ struct DulcetListenTogetherMenuItem: View {
 /// Above the title while a session is on: how many listen, or why nothing sounds here.
 struct DulcetListeningLine: View {
     @Environment(DulcetPresentationStore.self) private var store
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         if let listening = store.listenTogether, listening.isOn {
@@ -38,7 +39,8 @@ struct DulcetListeningLine: View {
                 if let title = listening.missingTitle {
                     VStack(alignment: .leading, spacing: 0) {
                         Text(DulcetStrings.listenMissing(title))
-                        Text(DulcetStrings.listenRejoins)
+                        // At the largest text it would push Play off a small screen.
+                        if !dynamicTypeSize.isAccessibilitySize { Text(DulcetStrings.listenRejoins) }
                     }
                 } else {
                     Menu {
@@ -57,6 +59,7 @@ struct DulcetListeningLine: View {
             .lineLimit(3)
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             .dulcetForeground(.secondaryTextOnWindow)
             .accessibilityIdentifier("dulcet.listen.line")
         }

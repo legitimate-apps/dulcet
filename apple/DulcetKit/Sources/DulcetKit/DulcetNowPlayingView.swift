@@ -878,6 +878,10 @@ struct DulcetNowPlayingView: View {
 
     private func trackIdentity(alignment: HorizontalAlignment) -> some View {
         VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
+#if os(iOS) || os(macOS)
+            // A row of its own: the cover gives way for it where there is no room to spare.
+            DulcetListeningLine()
+#endif
             HStack(spacing: DulcetSpacing.sm) {
                 identityText
                 if !dynamicTypeSize.isAccessibilitySize { identityActions }
@@ -895,10 +899,6 @@ struct DulcetNowPlayingView: View {
 
     private var identityText: some View {
         VStack(alignment: .leading, spacing: 4) {
-#if os(iOS) || os(macOS)
-            // A row of its own: the cover gives way for it where there is no room to spare.
-            DulcetListeningLine()
-#endif
             Text(player.current.title)
                 .font(.title2.weight(.bold))
 #if os(macOS)
