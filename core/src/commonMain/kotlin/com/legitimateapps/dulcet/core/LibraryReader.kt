@@ -1993,6 +1993,13 @@ internal interface LibraryWindowHandle {
      */
     fun jumpToLetter(letter: String) = Unit
 
+    /**
+     * Moves a paged list whose length is known to the server positions a screen shows, where none
+     * of them is loaded: the window is read anew there, with the page after it. A newer place ends
+     * the read for an older one. Offline, or where every row is here, it does nothing.
+     */
+    fun jumpToPositions(first: Int, last: Int) = Unit
+
     /** Idempotent; cancels this handle's in-flight reads. Nothing is published after it. */
     fun close()
 }

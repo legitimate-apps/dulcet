@@ -124,6 +124,52 @@ class CatalogBrowseLetterJumpTest {
     }
 
     @Test
+    fun positionJumpLandsWhereAskedAndOnTheLastPageOfAListThatShrank() = readerTest { env ->
+        var songs = List(1_000) { "song-$it" to "Track ${it.toString().padStart(4, '0')}" }
+        env.server.responseOverride = { req ->
+            if (req.endpoint == "search3") {
+                val slice = songs.drop(req.parameters["songOffset"]?.toInt() ?: 0).take(req.parameters["songCount"]?.toInt() ?: 100)
+                val body = slice.joinToString(",") { (id, title) ->
+                    """{"id":"$id","title":"$title","album":"Album","albumId":"al-1","artist":"Artist","artistId":"ar-1","duration":180,"suffix":"flac"}"""
+                }
+                LibraryEndpointResponse(
+                    statusCode = 200,
+                    body = """{"subsonic-response":{"status":"ok","searchResult3":{"song":[$body]}}}""",
+                    redactedUrl = "<redacted>",
+                    totalCount = songs.size,
+                )
+            } else {
+                null
+            }
+        }
+        val reader = env.reader(noLookAhead, dulcetServer = true)
+        reader.connect()
+        val pubs = Publications(env.server)
+        val handle = reader.open(LibraryQuery.Songs(), pubs)
+        advanceUntilIdle()
+
+        // The newer place wins, and the page after it comes along.
+        handle.jumpToPositions(300, 325)
+        handle.jumpToPositions(640, 665)
+        advanceUntilIdle()
+        assertEquals(600, pubs.last.leadingOffset)
+        assertEquals(songs.subList(600, 800).map { it.first }, pubs.last.items.map { it.rawId })
+        assertEquals(1_000, pubs.last.total)
+
+        songs = songs.take(250)
+        handle.jumpToPositions(900, 925)
+        advanceUntilIdle()
+        assertEquals(200, pubs.last.leadingOffset)
+        assertEquals(songs.drop(200).map { it.first }, pubs.last.items.map { it.rawId })
+        assertEquals(250, pubs.last.total)
+
+        handle.jumpToPositions(0, 25)
+        advanceUntilIdle()
+        assertEquals(0, pubs.last.leadingOffset)
+        assertEquals("song-0", pubs.last.items.first().rawId)
+    }
+
+    @Test
     fun songsLetterJumpHandlesLettersFirstServerWithHashAfterZAndAAtTop() = readerTest { env ->
         // New Dulcet Server order: A..Z, non-Latin letters, then numbers and signs.
         val songs = buildList {

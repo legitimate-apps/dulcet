@@ -102,12 +102,15 @@ struct DulcetMacSongTable: View {
     /// What the queue says it plays from.
     private let sourceName: String
     private let typed: String
+    private let showsWholeList: Bool
     @ScaledMetric(relativeTo: .callout) private var rowHeight = DulcetMetrics.macSongTableRowHeight
     @ScaledMetric(relativeTo: .callout) private var fontSize = DulcetMetrics.macSongTableFontSize
 
     /// `found` holds the window's songs that the typed words are in, while something is typed.
+    /// `showsWholeList`: the table is as long as the server's list, and a row is empty until it is read.
     init(model: DulcetLibraryWindowModel, window: DulcetLibraryWindow, sourceName: String,
-         found: [DulcetReaderItem]? = nil, typed: String = "") {
+         found: [DulcetReaderItem]? = nil, typed: String = "", showsWholeList: Bool = false) {
+        self.showsWholeList = showsWholeList
         self.model = model
         self.window = window
         items = found ?? window.items
@@ -119,6 +122,7 @@ struct DulcetMacSongTable: View {
 
     /// Songs that are all here, in the order chosen for `category`.
     init(songs: [DulcetReaderItem], sort: String, category: String, sourceName: String, typed: String = "") {
+        showsWholeList = false
         model = nil
         window = nil
         items = songs
@@ -134,6 +138,7 @@ struct DulcetMacSongTable: View {
                 model: model,
                 window: window,
                 items: items,
+                wholeCount: showsWholeList ? window?.rowsInWholeList : nil,
                 order: order,
                 category: category,
                 typed: typed,
@@ -178,6 +183,7 @@ private struct DulcetMacSongTableView: NSViewRepresentable {
     let model: DulcetLibraryWindowModel?
     let window: DulcetLibraryWindow?
     let items: [DulcetReaderItem]
+    let wholeCount: Int?
     let order: DulcetSongsOrder?
     let category: String
     let typed: String
@@ -242,7 +248,7 @@ private struct DulcetMacSongTableView: NSViewRepresentable {
         coordinator.sourceName = sourceName
         coordinator.category = category
         coordinator.dynamicTypeSize = dynamicTypeSize
-        coordinator.show(window, items: items, order: order, typed: typed, marks: marks, rowHeight: rowHeight, fontSize: fontSize)
+        coordinator.show(window, items: items, wholeCount: wholeCount, order: order, typed: typed, marks: marks, rowHeight: rowHeight, fontSize: fontSize)
         coordinator.follow(anchorRequest)
         coordinator.reveal(songToReveal)
     }
@@ -267,6 +273,15 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
     private var order: DulcetSongsOrder?
     private var typed = String()
     private var items: [DulcetReaderItem] = []
+    /// The rows of the whole list, of which `items` are those from `firstRow` on. Nil when they are all the rows.
+    private var wholeCount: Int?
+    private var firstRow = 0
+    /// Another order was chosen, and its rows are not here yet.
+    private var startsOver = false
+    /// Waits for the table to rest on rows that are not read.
+    private var rest: Task<Void, Never>?
+    /// The rows last asked for, and the window they were missing from: a read that failed is not asked for in a loop.
+    private var askedRows: (rows: Range<Int>, firstRow: Int, count: Int)?
     private var marks = DulcetMacSongMarks()
     private var fontSize: CGFloat = 0
     private var followed: DulcetListAnchorRequest?
@@ -304,6 +319,7 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
     }
 
     fileprivate func detach() {
+        rest?.cancel()
         NotificationCenter.default.removeObserver(self)
         menuHost.rootView = AnyView(EmptyView())
         store.songSelection.tableHolds = nil
@@ -311,7 +327,18 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
 
     // MARK: Following the reader
 
-    fileprivate func show(_ window: DulcetLibraryWindow?, items: [DulcetReaderItem], order: DulcetSongsOrder?, typed: String,
+    private var rowCount: Int { wholeCount ?? items.count }
+
+    /// The song in a row; nil for one that is not read yet.
+    private func item(at row: Int) -> DulcetReaderItem? {
+        items.indices.contains(row - firstRow) ? items[row - firstRow] : nil
+    }
+
+    private func row(of song: DulcetProviderItemID) -> Int? {
+        items.firstIndex { $0.id == song }.map { $0 + firstRow }
+    }
+
+    fileprivate func show(_ window: DulcetLibraryWindow?, items: [DulcetReaderItem], wholeCount: Int?, order: DulcetSongsOrder?, typed: String,
                           marks: DulcetMacSongMarks, rowHeight: CGFloat, fontSize: CGFloat) {
         guard let table else { return }
         isMatching = true
@@ -322,13 +349,14 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
         if table.rowHeight != rowHeight { table.rowHeight = rowHeight }
 
         // A window says itself when it changed; a list without one is compared.
-        if self.window != window || self.typed != typed || self.order != order || (window == nil && self.items != items) {
-            let startsOver = (self.order != nil && self.order?.shown != order?.shown) || self.typed != typed
+        if self.window != window || self.typed != typed || self.order != order || self.wholeCount != wholeCount
+            || (window == nil && self.items != items) {
+            if (self.order != nil && self.order?.shown != order?.shown) || self.typed != typed { startsOver = true }
             self.window = window
             self.order = order
             self.typed = typed
             showSort(order)
-            place(items, startsOver: startsOver)
+            place(items, wholeCount: wholeCount)
         }
         if redraws { redrawVisibleRows() }
         // The rows in view can change without a scroll: a first page, a taller window, a new sort.
@@ -355,35 +383,41 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
 
     /// Rows that arrive, leave or move keep the row at the top of the page where it is, and the songs
     /// that were selected selected. A new sort starts from its top, or from the selected song.
-    private func place(_ updated: [DulcetReaderItem], startsOver: Bool) {
+    private func place(_ updated: [DulcetReaderItem], wholeCount: Int?) {
         guard let table, let scroll else { return }
+        let updatedFirst = wholeCount == nil ? 0 : window?.leadingOffset ?? 0
         let sameSongs = items.count == updated.count && zip(items, updated).allSatisfy { $0.id == $1.id }
-        if sameSongs {
+        if sameSongs, firstRow == updatedFirst, rowCount == wholeCount ?? updated.count {
+            self.wholeCount = wholeCount
             let changed = IndexSet(items.indices.filter { items[$0] != updated[$0] })
             items = updated
             let visible = IndexSet(integersIn: Range(table.rows(in: table.visibleRect)) ?? 0..<0)
-            table.reloadData(forRowIndexes: changed.intersection(visible), columnIndexes: IndexSet(table.tableColumns.indices))
+            table.reloadData(forRowIndexes: IndexSet(changed.map { $0 + firstRow }).intersection(visible),
+                             columnIndexes: IndexSet(table.tableColumns.indices))
             return
         }
-        let selected = Set(table.selectedRowIndexes.compactMap { items.indices.contains($0) ? items[$0].id : nil })
+        let startsOver = startsOver
+        self.startsOver = false
+        let selected = Set(table.selectedRowIndexes.compactMap { item(at: $0)?.id })
         let origin = scroll.contentView.bounds.minY
         let top = table.row(at: NSPoint(x: 1, y: origin + headerHeight + 1))
-        let held = !startsOver && top > 0 && items.indices.contains(top)
-            ? (id: items[top].id, offset: origin - table.rect(ofRow: top).minY) : nil
+        let held = startsOver || top <= 0 ? nil : item(at: top).map { (id: $0.id, offset: origin - table.rect(ofRow: top).minY) }
         items = updated
+        firstRow = updatedFirst
+        self.wholeCount = wholeCount
         table.reloadData()
         guard !selected.isEmpty || held != nil || startsOver else { return }
         var selection = IndexSet()
         var heldRow: Int?
-        for (row, item) in items.enumerated() {
-            if selected.contains(item.id) { selection.insert(row) }
-            if item.id == held?.id { heldRow = row }
+        for (index, item) in items.enumerated() {
+            if selected.contains(item.id) { selection.insert(index + firstRow) }
+            if item.id == held?.id { heldRow = index + firstRow }
         }
         table.selectRowIndexes(selection, byExtendingSelection: false)
         if let held, let heldRow {
             moveTop(to: table.rect(ofRow: heldRow).minY + held.offset)
         } else if startsOver {
-            if let first = selection.first { scrollToMiddle(first) } else { table.scrollRowToVisible(0) }
+            if let first = selection.first { scrollToMiddle(first) } else { moveTop(to: -headerHeight) }
         }
     }
 
@@ -407,7 +441,36 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
 
     @objc private func scrolled() {
         guard let table, let rows = Range(table.rows(in: table.visibleRect)), !rows.isEmpty else { return }
-        model?.showsRows(rows)
+        model?.showsRows((rows.lowerBound - firstRow)..<(rows.upperBound - firstRow))
+        readWhereItRests(rows)
+    }
+
+    /// Dragged or jumped to rows that are not read, the table waits until it rests there and has them read.
+    /// Next to rows that are here the window grows by itself.
+    private func readWhereItRests(_ rows: Range<Int>) {
+        guard wholeCount != nil else { return forgetRest() }
+        let loaded = firstRow..<firstRow + items.count
+        if rows.overlaps(loaded) {
+            // Back before the rows asked for came: the reader is to stay here.
+            if let askedRows, askedRows.firstRow == firstRow, askedRows.count == items.count {
+                model?.jumpToPositions(rows.clamped(to: loaded))
+            }
+            return forgetRest()
+        }
+        if let askedRows, askedRows == (rows, firstRow, items.count) { return }
+        rest?.cancel()
+        rest = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, let self else { return }
+            self.askedRows = (rows, self.firstRow, self.items.count)
+            self.model?.jumpToPositions(rows)
+        }
+    }
+
+    private func forgetRest() {
+        rest?.cancel()
+        rest = nil
+        askedRows = nil
     }
 
     /// The columns fill the page, and all of them stay in view when it gets narrower.
@@ -452,8 +515,7 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
 
     /// Goes to a letter the reader found. Holding a place is this table's own work.
     fileprivate func follow(_ request: DulcetListAnchorRequest?) {
-        guard let request, request.isChosen, request != followed, let table,
-              let row = items.firstIndex(where: { $0.id == request.id }) else { return }
+        guard let request, request.isChosen, request != followed, let table, let row = row(of: request.id) else { return }
         followed = request
         moveTop(to: table.rect(ofRow: row).minY - headerHeight)
         if awaitsLetter {
@@ -466,11 +528,11 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
     fileprivate func reveal(_ song: DulcetProviderItemID?) {
         guard song != revealed else { return }
         guard let song else { revealed = nil; return }
-        guard let table, let row = items.firstIndex(where: { $0.id == song }) else { return }
+        guard let table, let row = row(of: song) else { return }
         revealed = song
         // Selecting tells the store, which must not change while the page is being drawn.
         Task { [weak self, weak table] in
-            guard let self, let table, self.items.indices.contains(row), self.items[row].id == song else { return }
+            guard let self, let table, self.item(at: row)?.id == song else { return }
             table.selectRowIndexes([row], byExtendingSelection: false)
             self.scrollToMiddle(row)
             table.window?.makeFirstResponder(table)
@@ -487,15 +549,14 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
 
     // MARK: Rows
 
-    func numberOfRows(in tableView: NSTableView) -> Int { items.count }
+    func numberOfRows(in tableView: NSTableView) -> Int { rowCount }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard let column = tableColumn.flatMap({ DulcetMacSongColumn(rawValue: $0.identifier.rawValue) }),
-              items.indices.contains(row) else { return nil }
+              let item = item(at: row) else { return nil }
         let identifier = NSUserInterfaceItemIdentifier("cell.\(column.rawValue)")
         let cell = tableView.makeView(withIdentifier: identifier, owner: nil) as? DulcetMacSongCell ?? DulcetMacSongCell()
         cell.identifier = identifier
-        let item = items[row]
         let track = item.playableTrack
         cell.show(column.text(for: item), isNumber: column.isNumber, fontSize: fontSize,
                   isAvailable: track != nil && !item.isUnavailableOffline)
@@ -528,17 +589,25 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
         }
     }
 
-    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { DulcetMacSongRowView() }
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let view = DulcetMacSongRowView()
+        view.setAccessibilityHidden(item(at: row) == nil)
+        return view
+    }
+
+    func tableView(_ tableView: NSTableView, selectionIndexesForProposedSelection proposed: IndexSet) -> IndexSet {
+        wholeCount == nil ? proposed : proposed.intersection(IndexSet(integersIn: firstRow..<firstRow + items.count))
+    }
 
     // MARK: Choosing and playing
 
     func tableViewSelectionDidChange(_ notification: Notification) {
         guard !isMatching, let table else { return }
-        guard let first = table.selectedRowIndexes.first, items.indices.contains(first) else {
+        guard let first = table.selectedRowIndexes.first, let song = item(at: first) else {
             store.songSelection.clear()
             return
         }
-        store.songSelection.select(.init(song: items[first].id, index: first)) { [weak self] in self?.playSelection() }
+        store.songSelection.select(.init(song: song.id, index: first)) { [weak self] in self?.playSelection() }
     }
 
     func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
@@ -558,8 +627,8 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
 
     /// The song plays on into the ones after it, as from any list.
     private func play(_ row: Int) {
-        guard items.indices.contains(row), let track = items[row].playableTrack else { return }
-        guard !items[row].isUnavailableOffline else {
+        guard let song = item(at: row), let track = song.playableTrack else { return }
+        guard !song.isUnavailableOffline else {
             store.librarySession?.post(store.downloadState(for: track) == .missingFile
                 ? DulcetStrings.downloadMissingOfflineHint : DulcetStrings.readerPlaysOnReconnect)
             return
@@ -571,14 +640,14 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
     // MARK: Dragging to a playlist
 
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
-        guard items.indices.contains(row), let track = items[row].playableTrack,
+        guard let track = item(at: row)?.playableTrack,
               store.playlistEditor != nil, store.isSessionItem(track.id) else { return nil }
         return DulcetMacPlaylistDrag.pasteboardItem()
     }
 
     func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession, willBeginAt screenPoint: NSPoint,
                    forRowIndexes rows: IndexSet) {
-        let tracks = rows.compactMap { items.indices.contains($0) ? items[$0].playableTrack : nil }
+        let tracks = rows.compactMap { item(at: $0)?.playableTrack }
         let title = tracks.count == 1 ? tracks[0].title : DulcetStrings.trackCount(tracks.count)
         DulcetMacPlaylistDrag.begin(.songs(tracks.map(\.id.rawID), title: title))
     }
@@ -588,9 +657,9 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
     func tableView(_ tableView: NSTableView, nextTypeSelectMatchFromRow startRow: Int, toRow endRow: Int,
                    for searchString: String) -> Int {
         // With nothing selected both are the first row, and the search goes all the way round.
-        let rows = startRow < endRow ? Array(startRow..<endRow) : Array(startRow..<items.count) + Array(0..<endRow)
+        let rows = startRow < endRow ? Array(startRow..<endRow) : Array(startRow..<rowCount) + Array(0..<endRow)
         let options: String.CompareOptions = [.anchored, .caseInsensitive, .diacriticInsensitive]
-        let found = rows.first { items.indices.contains($0) && items[$0].displayTitle.range(of: searchString, options: options) != nil }
+        let found = rows.first { item(at: $0)?.displayTitle.range(of: searchString, options: options) != nil }
         if let found { return found }
         // A long list is read a part at a time: the reader finds the letter in the part not read yet.
         if let window, window.growsAtEnd || window.leadingOffset > 0, let letter = searchString.first,
@@ -605,9 +674,9 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
 
     /// The menu of every selected song when the click is on one of them, else of the song clicked.
     private func menu(forRow row: Int, event: NSEvent) -> NSMenu? {
-        guard let table, let scroll, items.indices.contains(row) else { return nil }
+        guard let table, let scroll, item(at: row) != nil else { return nil }
         if !table.selectedRowIndexes.contains(row) { table.selectRowIndexes([row], byExtendingSelection: false) }
-        let songs = table.selectedRowIndexes.compactMap { items.indices.contains($0) ? items[$0] : nil }
+        let songs = table.selectedRowIndexes.compactMap(item(at:))
         menuHost.rootView = AnyView(
             Color.clear.contentShape(Rectangle())
                 .contextMenu {

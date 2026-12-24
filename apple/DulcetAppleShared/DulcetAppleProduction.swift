@@ -1469,6 +1469,9 @@ private final class DulcetCoreWindowSubscription: DulcetLibraryWindowSubscribing
     func loadMore() { subscription.loadMore() }
     func loadBefore() { subscription.loadBefore() }
     func jumpToLetter(_ letter: String) { subscription.jumpToLetter(letter: letter) }
+    func jumpToPositions(first: Int, last: Int) {
+        subscription.jumpToPositions(first: Int32(clamping: first), last: Int32(clamping: last))
+    }
     func setViewport(first: Int, last: Int) {
         subscription.setViewport(first: Int32(clamping: first), last: Int32(clamping: last))
     }
