@@ -135,32 +135,40 @@ struct DulcetPlaylistPeopleSheet: View {
         let page = page
         NavigationStack {
             Form {
-                if !isOnline {
-                    let status = store.librarySession?.connectionIndicator()
-                    DulcetDestinationStatus(title: status?.title ?? DulcetStrings.readerPageOffline, symbol: status?.symbol ?? "wifi.slash",
-                                            identifier: "dulcet.playlist.people.offline")
-                } else if let problem = people.problems[id] {
-                    DulcetDestinationStatus(title: problem, symbol: "exclamationmark.circle", identifier: "dulcet.playlist.people.problem")
-                }
-                members(page)
-                if item.standing.isOwn {
-                    if let others = page.others, !others.isEmpty { candidates(others) }
-                    if page.people.count > 1 {
+                Group {
+                    if !isOnline {
+                        let status = store.librarySession?.connectionIndicator()
+                        DulcetDestinationStatus(title: status?.title ?? DulcetStrings.readerPageOffline, symbol: status?.symbol ?? "wifi.slash",
+                                                identifier: "dulcet.playlist.people.offline")
+                    } else if let problem = people.problems[id] {
+                        DulcetDestinationStatus(title: problem, symbol: "exclamationmark.circle", identifier: "dulcet.playlist.people.problem")
+                    }
+                    members(page)
+                    if item.standing.isOwn {
+                        if let others = page.others, !others.isEmpty { candidates(others) }
+                        if page.people.count > 1 {
+                            Section {
+                                Button(DulcetStrings.peopleStop, role: .destructive) { asksToStop = true }
+                                    .disabled(!isOnline)
+                                    .accessibilityIdentifier("dulcet.playlist.people.stop")
+                            }
+                        }
+                    } else if page.people.contains(where: \.person.isMe) {
                         Section {
-                            Button(DulcetStrings.peopleStop, role: .destructive) { asksToStop = true }
-                                .disabled(!isOnline)
-                                .accessibilityIdentifier("dulcet.playlist.people.stop")
+                            Button(DulcetStrings.peopleLeave, role: .destructive) { asksToLeave = true }
+                                .disabled(!isOnline || people.leaving.contains(id))
+                                .accessibilityIdentifier("dulcet.playlist.people.leave")
                         }
                     }
-                } else if page.people.contains(where: \.person.isMe) {
-                    Section {
-                        Button(DulcetStrings.peopleLeave, role: .destructive) { asksToLeave = true }
-                            .disabled(!isOnline || people.leaving.contains(id))
-                            .accessibilityIdentifier("dulcet.playlist.people.leave")
-                    }
                 }
+#if os(iOS)
+                .listRowBackground(Color(uiColor: .secondarySystemGroupedBackground))
+#endif
             }
             .formStyle(.grouped)
+#if os(iOS)
+            .scrollContentBackground(.hidden)
+#endif
             .animation(.snappy, value: page)
             .navigationTitle(item.displayTitle)
 #if os(iOS)
@@ -195,6 +203,8 @@ struct DulcetPlaylistPeopleSheet: View {
 #if os(iOS)
         .presentationDetents([.fraction(DulcetMetrics.peopleSheetShare), .large])
         .presentationDragIndicator(.visible)
+        // Glass would let the page's cover and buttons through behind the names.
+        .presentationBackground(Color(uiColor: .systemGroupedBackground))
 #else
         .frame(width: DulcetMetrics.macPickerSheetSize.width, height: DulcetMetrics.macPickerSheetSize.height)
 #endif
