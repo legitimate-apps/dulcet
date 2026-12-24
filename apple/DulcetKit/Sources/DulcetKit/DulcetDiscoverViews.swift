@@ -528,8 +528,9 @@ struct DulcetDiscoverWishActions: View {
             HStack(spacing: DulcetSpacing.sm) {
                 DulcetRequestButton(item: item, model: model, source: source, identifiers: ("discover.wish", "discover.wish"), size: .page)
                 ForEach(Array(references.enumerated()), id: \.offset) { _, ref in
-                    Button(ref.type == "song" ? DulcetStrings.play : DulcetStrings.discoverOpenLibrary) { openLibrary(ref) }
-                        .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
+                    let isSong = ref.type == "song"
+                    Button(isSong ? DulcetStrings.play : DulcetStrings.discoverOpenLibrary) { openLibrary(ref) }
+                        .buttonStyle(.dulcetProminent)
                         .accessibilityIdentifier("discover.openLibrary")
                 }
             }
