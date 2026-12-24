@@ -36,7 +36,8 @@ struct DulcetMacGenrePage: View {
     var body: some View {
         DulcetReaderScreen(query: .albumsByGenre(name), showsDestinationStatus: listTitle == nil) { model in
             DulcetReaderPage(title: listTitle ?? name, titleInHeader: listTitle == nil, windowModel: model) { width in
-                DulcetMacAlbumsHeader(title: name, summary: summary(model.window), identifier: "dulcet.genre") { shuffle in
+                DulcetMacAlbumsHeader(title: name, summary: summary(model.window), identifier: "dulcet.genre",
+                                      isEmpty: isEmpty(model.window)) { shuffle in
                     play(shuffle: shuffle)
                 } menu: {
                     Button(DulcetStrings.play, systemImage: "play") { play(shuffle: false) }
@@ -57,6 +58,12 @@ struct DulcetMacGenrePage: View {
                 }
             }
         }
+    }
+
+    /// Nothing to play, known only once the page has its answer.
+    private func isEmpty(_ window: DulcetLibraryWindow?) -> Bool {
+        guard let window else { return false }
+        return window.items.isEmpty && window.freshness != .loading && window.itemsState != .loading
     }
 
     private func summary(_ window: DulcetLibraryWindow?) -> String {

@@ -69,6 +69,7 @@ struct DulcetMacAlbumsHeader<MenuItems: View>: View {
     let title: String
     let summary: String
     let identifier: String
+    var isEmpty = false
     let play: (_ shuffle: Bool) -> Void
     @ViewBuilder let menu: () -> MenuItems
 
@@ -95,6 +96,7 @@ struct DulcetMacAlbumsHeader<MenuItems: View>: View {
                 .buttonBorderShape(.circle)
                 .controlSize(.large)
                 .tint(.dulcetAccent)
+                .disabled(isEmpty)
             }
             Divider()
             Text(summary)
