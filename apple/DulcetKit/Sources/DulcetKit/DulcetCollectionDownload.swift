@@ -7,12 +7,14 @@ struct DulcetSongListActions<Shuffle: View, Play: View, Download: View>: View {
     @ViewBuilder let shuffle: Shuffle
     @ViewBuilder let play: Play
     @ViewBuilder let download: Download
+    /// Grows with the text, or "Play" breaks in two.
+    @ScaledMetric private var playWidth = DulcetMetrics.detailHeaderPlayMaxWidth
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: DulcetSpacing.md) {
                 shuffle
-                play.frame(maxWidth: DulcetMetrics.detailHeaderPlayMaxWidth)
+                play.frame(maxWidth: playWidth)
                 download
             }
             VStack(spacing: DulcetSpacing.xs) {
