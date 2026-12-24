@@ -14,6 +14,7 @@ extension DulcetPresentationStore {
         case .serverSection(.albums): library.server?.albums
         case .serverSection(.songs): library.server?.songs
         case .section(.genres): library.server?.genres
+        case .serverSection(.playlists): library.server?.playlists
         case .myLibrarySection(.artists): library.artists.count
         case .myLibrarySection(.albums): library.albums.count
         case .myLibrarySection(.songs): library.songs.count

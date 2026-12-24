@@ -3475,6 +3475,9 @@ struct DulcetReaderArtistPage: View {
 #endif
           }
         }
+#if !os(tvOS)
+        .dulcetReadsPlaylist(store, ofArtist: id)
+#endif
     }
 
 #if os(macOS)

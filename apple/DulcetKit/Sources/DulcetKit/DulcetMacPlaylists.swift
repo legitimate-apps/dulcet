@@ -36,6 +36,7 @@ struct DulcetMacPlaylistsPage: View {
             }
             .dulcetPageBarItem(.sort) { sortMenu.disabled(model.window?.items.isEmpty != false) }
         }
+        .dulcetReadsPlaylistIdeas(store, in: library)
         .dulcetPlaylistNamePrompt(isPresented: $naming, title: DulcetStrings.playlistNew, initial: "",
                                   confirm: DulcetStrings.playlistCreate) { name in
             store.playlistEditor?.createPlaylist(named: name, with: nil, inServerLibrary: library == .server)

@@ -18,6 +18,29 @@ extension DulcetPresentationStore {
     }
 }
 
+// The pages ask, not the rows they show: a row with nothing in it yet never appears, so it could not ask.
+extension View {
+    /// On a list of playlists: who makes them here, and their ideas.
+    func dulcetReadsPlaylistIdeas(_ store: DulcetPresentationStore, in library: DulcetLibraryPlace) -> some View {
+        task(id: store.librarySession?.readerGeneration) {
+            if library == .myLibrary { store.librarySession?.playlistMaker?.refresh() }
+        }
+    }
+
+    /// On an artist's page: the artist's "… Essentials".
+    func dulcetReadsPlaylist(_ store: DulcetPresentationStore, ofArtist id: DulcetProviderItemID) -> some View {
+        task(id: DulcetArtistPlaylistLook(artist: id, generation: store.librarySession?.readerGeneration, isOffered: store.playlistMaker != nil)) {
+            store.librarySession?.playlistMaker?.look(atArtist: id.rawID)
+        }
+    }
+}
+
+private struct DulcetArtistPlaylistLook: Hashable {
+    let artist: DulcetProviderItemID
+    let generation: Int?
+    let isOffered: Bool
+}
+
 struct DulcetPlaylistRecipeArtwork: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let recipe: DulcetPlaylistRecipe
@@ -64,36 +87,28 @@ struct DulcetArtistPlaylistRow: View {
     let id: DulcetProviderItemID
 
     var body: some View {
-        Group {
-            if let recipe = store.playlistMaker?.recipe(ofArtist: id.rawID) {
-                Button { store.openPlaylistRecipe(recipe) } label: {
-                    HStack(spacing: DulcetSpacing.sm) {
-                        DulcetPlaylistRecipeArtwork(recipe: recipe, size: DulcetMetrics.playlistRowArtworkSize)
-                        Text(recipe.displayTitle)
-                            .font(.headline)
-                            .dulcetForeground(.primaryTextOnWindow)
-                            .multilineTextAlignment(.leading)
-                        Spacer(minLength: 0)
-                        if !recipe.isOutline {
-                            Image(systemName: "chevron.forward")
-                                .font(.subheadline.weight(.semibold))
-                                .dulcetForeground(.secondaryTextOnWindow)
-                        }
+        if let recipe = store.playlistMaker?.recipe(ofArtist: id.rawID) {
+            Button { store.openPlaylistRecipe(recipe) } label: {
+                HStack(spacing: DulcetSpacing.sm) {
+                    DulcetPlaylistRecipeArtwork(recipe: recipe, size: DulcetMetrics.playlistRowArtworkSize)
+                    Text(recipe.displayTitle)
+                        .font(.headline)
+                        .dulcetForeground(.primaryTextOnWindow)
+                        .multilineTextAlignment(.leading)
+                    Spacer(minLength: 0)
+                    if !recipe.isOutline {
+                        Image(systemName: "chevron.forward")
+                            .font(.subheadline.weight(.semibold))
+                            .dulcetForeground(.secondaryTextOnWindow)
                     }
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .padding(.bottom, DulcetSpacing.md)
-                .accessibilityLabel(recipe.isOutline ? DulcetStrings.playlistMakeNamed(recipe.displayTitle) : recipe.displayTitle)
-                .accessibilityIdentifier("dulcet.artist.essentials")
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .padding(.bottom, DulcetSpacing.md)
+            .accessibilityLabel(recipe.isOutline ? DulcetStrings.playlistMakeNamed(recipe.displayTitle) : recipe.displayTitle)
+            .accessibilityIdentifier("dulcet.artist.essentials")
         }
-        .task(id: LookKey(artist: id, offered: store.playlistMaker != nil)) { store.playlistMaker?.look(atArtist: id.rawID) }
-    }
-
-    private struct LookKey: Hashable {
-        let artist: DulcetProviderItemID
-        let offered: Bool
     }
 }
 
@@ -150,29 +165,26 @@ struct DulcetPlaylistIdeasShelf: View {
     let width: CGFloat
 
     var body: some View {
-        Group {
-            if let maker = store.playlistMaker { DulcetPlaylistWordsField(maker: maker) }
-            if let ideas = store.playlistMaker?.ideas, !ideas.isEmpty {
-                let side = DulcetListenNowShelfMetrics.tileWidth(pageWidth: width, accessibilityText: textSize.isAccessibilitySize)
-                VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
-                    Text(DulcetStrings.playlistIdeas)
-                        .font(.title2.bold())
-                        .dulcetForeground(.primaryTextOnWindow)
-                        .accessibilityAddTraits(.isHeader)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(alignment: .top, spacing: DulcetLibraryMetrics.shelfTileSpacing) {
-                            ForEach(ideas) { tile($0, side: side) }
-                        }
-                        .padding(.vertical, DulcetSpacing.xs)
+        if let maker = store.playlistMaker { DulcetPlaylistWordsField(maker: maker) }
+        if let ideas = store.playlistMaker?.ideas, !ideas.isEmpty {
+            let side = DulcetListenNowShelfMetrics.tileWidth(pageWidth: width, accessibilityText: textSize.isAccessibilitySize)
+            VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
+                Text(DulcetStrings.playlistIdeas)
+                    .font(.title2.bold())
+                    .dulcetForeground(.primaryTextOnWindow)
+                    .accessibilityAddTraits(.isHeader)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: DulcetLibraryMetrics.shelfTileSpacing) {
+                        ForEach(ideas) { tile($0, side: side) }
                     }
-                    .modifier(DulcetEdgeToEdgeShelf(pageWidth: width))
+                    .padding(.vertical, DulcetSpacing.xs)
                 }
-                .padding(.bottom, DulcetSpacing.md)
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("dulcet.playlists.ideas")
+                .modifier(DulcetEdgeToEdgeShelf(pageWidth: width))
             }
+            .padding(.bottom, DulcetSpacing.md)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("dulcet.playlists.ideas")
         }
-        .task { store.librarySession?.playlistMaker?.refresh() }
     }
 
     private func tile(_ recipe: DulcetPlaylistRecipe, side: CGFloat) -> some View {
@@ -248,7 +260,7 @@ struct DulcetPlaylistRequestSheet: View {
         }
         .onAppear {
             request = recipe.request
-            makerID = recipe.makerID ?? maker.makers.first?.id ?? ""
+            makerID = suggestedMakerID
         }
 #if os(iOS)
         .presentationDetents([.medium, .large])
@@ -345,11 +357,17 @@ struct DulcetPlaylistRequestSheet: View {
         .frame(maxWidth: .infinity)
     }
 
+    /// The one chosen for it before, while it is there, else the one the server names first.
+    private var suggestedMakerID: String {
+        let chosen = maker.makers.first { $0.id == recipe.makerID && $0.isHere }
+        return (chosen ?? maker.makers.first)?.id ?? ""
+    }
+
     private var asked: DulcetPlaylistRequest {
         let parts = [request, words].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         let whole = parts.joined(separator: " ")
         return DulcetPlaylistRequest(request: whole.isEmpty || whole == recipe.request ? nil : whole,
-                                     makerID: makerID.isEmpty || makerID == recipe.makerID ? nil : makerID)
+                                     makerID: makerID.isEmpty || makerID == (recipe.makerID ?? suggestedMakerID) ? nil : makerID)
     }
 }
 

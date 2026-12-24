@@ -177,6 +177,8 @@ public final class DulcetPlaylistMaker {
     /// By id: every request the server listed, and the outlines of the artists looked at.
     public private(set) var recipes: [String: DulcetPlaylistRecipe] = [:]
     private var listed: [String] = []
+    /// The server has said, since the app connected, who makes playlists.
+    @ObservationIgnored private var hasAnswered = false
     /// The request on the sheet.
     public var opened: DulcetPlaylistRecipe?
     /// Asked for and not answered yet.
@@ -214,11 +216,20 @@ public final class DulcetPlaylistMaker {
 
     public func refresh() {
         making.readPlaylistMaker(cached: false) { [weak self] page in
-            if let self, let page { self.take(page) }
+            guard let self, let page else { return }
+            self.hasAnswered = true
+            self.take(page)
         }
     }
 
-    public func look(atArtist rawID: String) { call(.artist(rawID), on: Self.artistRecipe(rawID)) }
+    /// Where nobody is known to make playlists, asks the server that first, once.
+    public func look(atArtist rawID: String) {
+        if isOffered {
+            call(.artist(rawID), on: Self.artistRecipe(rawID))
+        } else if !hasAnswered {
+            refresh()
+        }
+    }
     /// With its notes, which the list leaves out.
     public func look(at id: String) { call(.read(id), on: id) }
 

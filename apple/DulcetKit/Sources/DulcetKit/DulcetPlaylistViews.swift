@@ -157,6 +157,7 @@ private struct DulcetPlaylistsListPage: View {
             // Marked as text, so that a name typed here -- "all", "favorites" -- is never a choice.
             store.librarySession?.setLibraryCategory(library.playlistsCategory, filter: typed.isEmpty ? "all" : "text:" + typed)
         }
+        .dulcetReadsPlaylistIdeas(store, in: library)
 #endif
         .dulcetPlaylistNamePrompt(isPresented: $naming, title: DulcetStrings.playlistNew, initial: "", confirm: DulcetStrings.playlistCreate) { name in
             store.playlistEditor?.createPlaylist(named: name, with: nil, inServerLibrary: library == .server)

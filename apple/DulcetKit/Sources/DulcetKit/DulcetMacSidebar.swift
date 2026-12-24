@@ -50,7 +50,7 @@ struct DulcetMacSidebar: View {
             ) { section, entry, isLit in
                 Group {
                     if let entry {
-                        DulcetMacSidebarLabel(entry: entry, count: store.libraryCount(of: entry.id.row), isLit: isLit)
+                        DulcetMacSidebarLabel(entry: entry, count: entry.list == nil ? store.libraryCount(of: entry.id.row) : nil, isLit: isLit)
                     } else {
                         DulcetMacSidebarHeading(section: section)
                     }
