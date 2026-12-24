@@ -54,7 +54,7 @@ class WishDetailsSheetAlignmentTest {
                 assertTrue(row.bottom - row.top >= DulcetSizes.rowArt, "$action tap target is $row")
             }
             val refreshLabel = left("Refresh status")
-            val removeLabel = left("Remove wish")
+            val removeLabel = left("Cancel request")
             assertTrue(refreshLabel > edge, "The action label should follow its icon")
             assertTrue(abs((refreshLabel - removeLabel).value) <= 1f, "The labels start at $refreshLabel and $removeLabel")
 

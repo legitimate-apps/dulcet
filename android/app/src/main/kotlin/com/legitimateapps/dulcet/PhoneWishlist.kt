@@ -456,8 +456,6 @@ private fun WishDetailsSheet(session: DiscoverWishlistSession, row: WishRow, ind
                         Text(note, Modifier.testTag("wishlist.details.note"), style = MaterialTheme.typography.bodyLarge)
                     }
                 }
-                if (row.pending) Text(stringResource(R.string.restyle_wishlist_pending_detail),
-                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Column(Modifier.padding(top = DulcetSpacing.l)) {
                 if (state == "fulfilled") row.wish?.libraryItem?.let { ref ->
@@ -478,10 +476,9 @@ private fun WishDetailsSheet(session: DiscoverWishlistSession, row: WishRow, ind
     }
     if (confirmRemove) AlertDialog(onDismissRequest = { confirmRemove = false },
         title = { Text(stringResource(R.string.wishlist_remove_named, snapshot.title)) },
-        text = { Text(stringResource(R.string.restyle_wishlist_remove_note)) },
         confirmButton = { TextButton({ confirmRemove = false; session.remove(row.key) {}; dismiss() },
             Modifier.testTag("wishlist.details.remove.confirm")) { Text(stringResource(R.string.wishlist_remove)) } },
-        dismissButton = { TextButton({ confirmRemove = false }) { Text(stringResource(R.string.cancel)) } })
+        dismissButton = { TextButton({ confirmRemove = false }) { Text(stringResource(R.string.wishlist_keep)) } })
 }
 
 @Composable

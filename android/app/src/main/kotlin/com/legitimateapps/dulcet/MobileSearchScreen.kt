@@ -86,7 +86,16 @@ import kotlin.math.roundToInt
 internal fun rememberSearchPresenter(account: SearchAccount, dependencies: SearchHostDependencies): SearchPresenter {
     val context = LocalContext.current
     val foreground = hostInForeground()
-    val presenter = remember(account) { dependencies.createPresenter(account, context, foreground) }
+    // Turning the phone or a change to dark makes the screen anew; what was typed, and where it was looked for, stay.
+    var words by rememberSaveable(account) { mutableStateOf("") }
+    var place by rememberSaveable(account) { mutableStateOf(SearchPlace.ServerLibrary) }
+    val presenter = remember(account) {
+        dependencies.createPresenter(account, context, foreground).also {
+            if (words.isNotEmpty()) it.updateQuery(words)
+            it.show(place)
+        }
+    }
+    LaunchedEffect(presenter) { presenter.state.collect { words = it.query; place = it.place } }
     DisposableEffect(presenter) {
         onDispose(presenter::close)
     }
@@ -258,20 +267,24 @@ internal fun MobileSearchScreen(
                         val row = indexed.value
                         val result = row.item
                         val available = row.playability != AndroidLibraryPlayability.UnavailableOffline
+                        val partly = rest[result.id.rawId].takeIf { result.type == SearchResultType.Album }
                         MobileSearchResult(
                             result = result,
                             index = index,
                             account = account,
                             unavailableOffline = !available,
-                            onActivate = { presenter.commitQuery(); onActivate(result) },
+                            onActivate = {
+                                presenter.commitQuery()
+                                // An album with songs missing opens whole, with those to ask for.
+                                partly?.let { missing?.open(it) }?.invoke() ?: onActivate(result)
+                            },
                             onPlay = onPlay?.takeIf { result.type == SearchResultType.Track && available }
                                 ?.let { play -> { presenter.commitQuery(); play(result) } },
                             onQueue = onQueue?.takeIf { result.type == SearchResultType.Track && available }
                                 ?.let { queue -> { insertion -> queue(result, insertion) } },
                             myLibrary = myLibrary,
-                            request = if (missing != null && result.type == SearchResultType.Album) rest[result.id.rawId]?.let { item ->
-                                { SearchRequest(missing.session, item, "rest.$index") {} }
-                            } else null,
+                            request = if (missing != null) partly?.let { item -> { SearchRequest(missing.session, item, "rest.$index") {} } } else null,
+                            songsHere = partly?.availability?.songsHere(),
                         )
                     }
                 }
@@ -340,6 +353,8 @@ internal fun MobileSearchResult(
     onQueue: ((AndroidQueueInsertion) -> Unit)? = null,
     myLibrary: MyLibrarySession? = null,
     request: (@Composable () -> Unit)? = null,
+    /** "4 of 10 songs", for an album that isn't all here. */
+    songsHere: String? = null,
 ) {
     val target = when (result.type) {
         SearchResultType.Artist -> null
@@ -357,7 +372,7 @@ internal fun MobileSearchResult(
     PhoneMediaRow(
         title = resources.trackDisplayTitle(result.title),
         supporting = {
-            val notes = listOfNotNull(resources.getString(SharedR.string.library_not_available_offline).takeIf { unavailableOffline })
+            val notes = listOfNotNull(songsHere, resources.getString(SharedR.string.library_not_available_offline).takeIf { unavailableOffline })
             MetadataText((listOfNotNull(kind.takeUnless { result.type == SearchResultType.Artist }, credits) + notes).filter { it.isNotBlank() }.metadataLine(), maxLines = 2,
                 overflow = TextOverflow.Ellipsis)
         },
