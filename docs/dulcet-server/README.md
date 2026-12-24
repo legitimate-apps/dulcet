@@ -75,9 +75,9 @@ while it plays. A song is held in memory only, belongs to the person it was foun
 until its address and the server's own are set.
 
 Each person connects their own services in the app, and puts the one to ask first on top. Dulcet Server makes a user
-for them at Music Assistant, so nobody plays from somebody else's account. Apple Music has been tried. Spotify (needs
-Premium), TIDAL, Deezer, Qobuz and SoundCloud can be connected too, but nobody here has listened through them yet:
-please say how it went. YouTube Music needs a token generator beside Music Assistant; connect it there as its administrator.
+for them at Music Assistant, so nobody plays from somebody else's account. Apple Music has been tried, and SoundCloud
+with a free account: its songs come whole. Spotify (needs Premium), TIDAL, Deezer and Qobuz can be connected too, but
+nobody here has tried them yet: please say how it went. YouTube Music needs a token generator beside Music Assistant; connect it there as its administrator.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -127,6 +127,10 @@ by its barcode, or its title and artist; a song by its ISRC, there and at Deezer
 else goes with any of it: no account, no device, nothing of the library. The server doesn't log the words.
 It keeps the answers for a while so the same search isn't asked twice. With `wish-delivery=off`, or `discover=off`,
 searching in the app's library sends nothing.
+
+**Which songs an artist is known for.** With a ListenBrainz token set up (`listenbrainz-token`) and `discover` on, the
+server sends the names of the artists in the library to Deezer (`api.deezer.com`), each about once a month, to lead with
+the songs most people know. Nothing about any account goes with it, and no words anybody typed.
 
 An artist's image is chosen in this order: `artist.jpg`, `artist.jpeg` or `artist.png` in the
 artist's folder (the parent of its album folders), in any letter case, which needs no setting (at

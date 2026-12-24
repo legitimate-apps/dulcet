@@ -24,6 +24,22 @@ class DiscoverCacheTest {
             assertEquals(1,values.map { it.generation }.distinct().size)
         }
     }
+    /** MusicBrainz took 8 to 11 s an answer on 2026-12-24, and the page of an album stayed empty however often it was opened. */
+    @Test fun aPersonDoesNotWaitForASlowSourceAndFindsItsAnswerLater() = runBlocking {
+        Db.temporary().use { db ->
+            val clock=Clock(); val c=DiscoverCache(db,clock); val asked=AtomicInteger(); var slow=CompletableDeferred<Unit>()
+            suspend fun read()=withContext(SomebodyWaits()) { c.read(key,100,::decode) { val n=asked.incrementAndGet(); slow.await(); UpstreamResponse(200,emptyMap(),"[$n]".toByteArray()) } }
+            assertEquals(3_000L,assertFailsWith<UpstreamUnavailable> { withTimeout(6_000) { read() } }.retryAfterMillis)
+            slow.complete(Unit)
+            assertEquals("[1]",withTimeout(3_000) { read() }.value)
+            clock.now+=101; slow=CompletableDeferred()
+            val old=withTimeout(3_000) { read() }
+            assertEquals("[1]",old.value); assertTrue(old.age.stale)
+            slow.complete(Unit)
+            withTimeout(3_000) { while(read().age.stale) delay(20) }
+            assertEquals("[2]",read().value); assertEquals(2,asked.get()); c.close()
+        }
+    }
     @Test fun restartRetainsAgeAndBadRefreshNeverOverwritesGood() = runBlocking {
         val file=Files.createTempDirectory("discover-cache").resolve("cache.db"); val clock=Clock()
         val original=Db.open(file).use { db -> DiscoverCache(db,clock).read(key,100,::decode) { UpstreamResponse(200,emptyMap(),"[]".toByteArray()) } }

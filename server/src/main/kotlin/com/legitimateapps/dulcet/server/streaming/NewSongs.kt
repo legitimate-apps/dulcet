@@ -126,7 +126,10 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         // What Radio played there itself is in that list too, and Radio is not to learn from its own picks.
         val brought = ctx.db.read { query("SELECT DISTINCT artist FROM service_song WHERE user_id=? AND played IS NOT NULL", userId) { it.string("artist") } }.flatMapTo(HashSet()) { SongTitles.artists(it) + SongTitles.artist(it) }
         val elsewhere = (if (own) playedAtServices(userId, services.of(userId).filter { it.own || it.nobodys && songs.onlyOne }.mapTo(HashSet()) { it.instance }) else emptyList()).filter { name -> here.none { SongTitles.artist(it.name) == SongTitles.artist(name) } && SongTitles.artist(name) !in brought }
-        val taste = (here + elsewhere.map { TasteArtist(it, (here.firstOrNull()?.weight ?: 1.0) * ELSEWHERE) }).let { if (first) it.take(FIRST_SEEDS) else it }
+        val taste = (here + elsewhere.map { TasteArtist(it, (here.firstOrNull()?.weight ?: 1.0) * ELSEWHERE) })
+            // Nobody has to have played something before Radio finds them something new.
+            .ifEmpty { if (own) ctx.radio.ownedArtists(userId).sortedWith(compareByDescending<TasteArtist> { it.weight }.thenBy { it.name }).take(SEEDS) else emptyList() }
+            .let { if (first) it.take(FIRST_SEEDS) else it }
         if (taste.isEmpty()) return
         val strongest = taste.maxOf { it.weight }
         // How near each artist is to every one of theirs.

@@ -8798,6 +8798,47 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-24 — A slow source is answered for, not waited for (§29.10).** MusicBrainz took 8 to 11 s for an answer
+(**OBSERVED** 2026-12-24) and the server gave up on a connection after 5, so no album from Discover could be opened,
+however often one tried, and nothing was kept for the next time. Now the source gets its time in the background and a
+person gets an answer after 4 s. The server also reads the albums of a shelf that are not here ahead of the first tap,
+one after another.
+
+**2026-12-24 — An artist's songs lead with the ones most people know (§18.1, §29.4.1).** The order came from ListenBrainz
+alone, whose listeners prefer other songs than most people do. OBSERVED on a library of 44,434 songs (2026-12-24): of the
+first five Top Songs of 12 well-known artists, 41 of 60 were among the first ten held songs of Deezer's list for the
+artist, and for Tyler, The Creator none. Deezer's list now counts two and a half times ListenBrainz's place (`SongOrder`).
+It doesn't decide alone: OBSERVED the same day, it lacked "drivers license" for Olivia Rodrigo and "Supalonely" for BENEE
+and led with Christmas songs for Glen Campbell. With both, the same comparison gives 60 of 60. A Christmas song, or any
+song on a Christmas record, goes by ListenBrainz's place, and a song less than a year old stands at most ten places above
+it: Deezer's list had a four-month-old record of Phoebe Bridgers before "Kyoto" and "Motion Sickness". A limit for every
+song, whatever its age, brought the 60 down to 53 to 57. An artist of the same name at
+Deezer counts only when enough of the songs and albums held here are theirs (`KnownSongs`); otherwise ListenBrainz's order
+stays. Copies such as "(Album Version)" are one song, and another version such as "(Extended Version)" comes after the
+ordinary one where that is held. The number of listeners behind Home and Radio stays ListenBrainz's: an artist's songs
+exchange their figures. Top Songs, search, Home, Radio and the playlist maker follow the one order. `dulcetListens` is
+now the number of listeners times 100, so that a figure an app remembers from an earlier answer, which counted plays,
+doesn't stand above a new one; only comparing two of them means anything.
+
+**2026-12-24 — An update keeps the server's `instanceId`, and nobody waits for a picture from outside (§29.10, §30).**
+Schema 16 writes to the journal while it migrates, before the server compares the journal with its marker. So the
+update looked like a break in the history, the server took a new `instanceId`, and apps that knew it asked to remove
+their downloads and start over. Every update from schema 15 or older to 16 does this without the change made here.
+A picture for Discover comes from the Cover Art Archive or Deezer and can take a minute (**OBSERVED** 2026-12-24: 9
+to 88 s). The server held the request until it was there, and an app has four to six connections to its server in
+all, so a page opened after New stood empty for 25 s. At most two of a person's requests now wait for such a picture,
+a second at most; the others are told to come back at once, and the fetching goes on. The server fetches a shelf's
+pictures when it hands out the shelf. The app sends at most two such requests at a time.
+**2026-12-24 — A damaged song that plays gets a loudness, and the log says why one has none (§29.2).** One bad
+frame used to leave a song without a level for good, and the log named only the track. The strict decode still
+comes first, because a share that falters must not leave a wrong value. After three refusals and six hours the
+damaged frames are left out, and the level of the rest counts when it is at least 90% of the song. A file or
+share that could not be read is never taken for damage. Two kinds of undamaged files were refused as well and
+now pass the strict decode: a FLAC with a little more audio than its header declares, and an MP3 without a
+length of its own, whose length in the catalog is a guess from the bitrate. The log gives ffmpeg's first
+error, or the check that refused, once for each song and reason while the server runs. **OBSERVED** in
+`LoudnessPassTest`, `LoudnessDecoderTest` and `LoudnessRecoveryTest`.
+
 **2026-12-24 — Dulcet Server draws a playlist's picture from four covers (§29.9).** It answered with the cover of the
 first song that had one, so a playlist looked one way on its tile and another on its own page until the app had read it.
 The Dulcet API's `Playlist` now carries the `artwork` its schema always had.
@@ -17593,8 +17634,9 @@ for the loudness filter, ashowinfo must report a first timestamp of zero, even o
 shorter than half a second. The worker sums the sample counts, including queued clean
 frames reported after a decoder diagnostic. Trailing junk therefore cannot remove an already decoded final frame.
 
-With a declared sample count, the decoded count must reach the final 0.5 seconds and must
-not exceed the total, even on a successful exit. A timestamp discontinuity before that
+With a declared sample count, the decoded count must reach the final 0.5 seconds. Without any
+error it may also exceed the total by up to 0.5 seconds, because some encoders declare less than
+they wrote. After an error it must not exceed the total. A timestamp discontinuity before that
 boundary withholds the song. Within the tail the worker counts decoded samples in order,
 ignoring timestamp jumps. A FLAC decoder error (including a CRC failure) is tolerated only
 after that much clean audio. Without a declared total, any decoder error withholds the song.
@@ -17615,9 +17657,22 @@ immediately. Completed measurements and tags are unchanged.
 Undefined momentary levels during silence count toward duration but contribute no energy. A finite
 integrated loudness and peak are still required.
 Unrecovered ffmpeg errors, changes to the file and decoded output short by more than the greater of 250 ms
-and 2% of catalog duration leave the song pending. After the pass drains, the worker wakes for
-retries due after 10 seconds and one minute, plus up to 20% jitter. After three failures a later
-startup or catalog pass can retry after a six-hour cooldown with the same jitter. A blocked kernel
+and 2% of catalog duration leave the song pending. The duration does not count where ffmpeg says that it is
+only estimated from the bitrate: a decode without any error has then read all there is. After the pass drains, the worker wakes for
+retries due after 10 seconds, one minute and then six hours, plus up to 20% jitter.
+
+From the fourth try on, a file the strict decode refuses is decoded once more in the same attempt, without
+`-xerror`. `-err_detect` stays, so the FLAC decoder drops a damaged frame and does not hand on the noise it
+may have made of it. It has no such effect on an MP3, where a few frames beside a gap can decode wrongly:
+too short to move the level, but they can peak far above full scale. The peak of a song measured this way is
+therefore stored as at most 2 (6 dB over full scale). The level counts when the decoded audio is at least 90%
+of the catalog duration. If that duration is estimated, the total is that of the file's packets instead.
+An error of the file system in either decode, such as an I/O error or a file that is gone, ends the attempt
+without a value. A file with too little left is tried again after seven days, everything else after six
+hours. Replacing the file starts over with the strict decode. Schema and stored fields are unchanged.
+
+The log names the track, its path below the music folder and the reason: ffmpeg's first error, the check that
+refused, or both. The same reason for the same song is logged once while the server runs. A blocked kernel
 call can outlive cancellation. At most eight isolated I/O tasks can remain occupied, and saturation
 defers submissions without counting unattempted songs as failures. The coordinator checks
 for recovery after five seconds and resumes without needing another scan.
@@ -17852,8 +17907,8 @@ The core's public shelf ids are available to shells and future system surfaces.
 | `hearTheRest` | album | some but not all songs in the caller's library and the album itself not added; most recently played or added first |
 | `because1` `because2` `because3` | album | from each artist similar to one the caller plays most, their most popular album the caller does not know; most similar first |
 
-Popularity is the number of ListenBrainz listeners of a song, from the stored answers `getTopSongs` uses, matched by
-the same rule; an album's is the median over its songs, with an unmatched song as zero. The figures live in
+Popularity is a number of ListenBrainz listeners. Which of an artist's songs carries which of the artist's figures
+follows the order `getTopSongs` uses, for which Deezer is told the artist's name (§28, 2026-12-24); an album's is the median over its songs, with an unmatched song as zero. The figures live in
 `track_popularity` and `album_popularity`, updated in the background when an artist's answer arrives, after a scan and at
 startup. The first release date behind `newReleases` is the MusicBrainz release group's, found from the album's release id through
 the shared polite queue after a scan and at startup, albums in the window first and one at a time, then every other album
@@ -18190,8 +18245,11 @@ Dulcet Server implements design step 1 in
 [the approved Discover and Wishlist design](2026-10-22-discover-and-wishlist-design.md).
 The independent `discover=on|off` and `wishlist=on|off` switches default on. All four upstream
 bases are settings. MusicBrainz, ListenBrainz and its labs, and Cover Art Archive requests stay
-server-side, use the Dulcet Server/repository User-Agent, serialize per origin and obey
-Retry-After/rate headers. No token, user credentials or account identity reaches an upstream.
+server-side, use the Dulcet Server/repository User-Agent and obey Retry-After/rate headers.
+Requests to one origin start at least its gap apart. Four may be under way at MusicBrainz and at
+ListenBrainz, six for pictures, one everywhere else. An answer a person waits for goes out after 4 s
+in all: with the expired version of what is still on its way, or as `upstream-unavailable` with
+`retryAfterSeconds` 3. The source then has up to 30 s, and the next request finds what it said. No token, user credentials or account identity reaches an upstream.
 
 Metadata raw caches are shared across users; visibility, matches and rejected pairs are projected
 locally afterward. Valid stale data survives source failure for at most 90 days, with age/stale
@@ -18348,7 +18406,8 @@ apps use `start=now`, not a snapshot. The OpenSubsonic path keeps every rule it 
   least 90 days of it. A catalog entity needs only its newest row: the feed skips one with a later row
   for the same entity. Keep `instanceId` outside the database, regenerate it whenever journal
   continuity cannot be proven (a restore, a copy, a rollback), and embed it in cursors, revisions
-  and ETags. Mint ids randomly so a restore can never reissue one. Keep the merge mapping for as
+  and ETags. A migration that writes to the journal keeps it: `api_journal_opened` in `meta` holds
+  where the journal stood when the database was opened, until the server has compared it. Mint ids randomly so a restore can never reissue one. Keep the merge mapping for as
   long as the server runs. Signed media URLs live six hours; signed artwork URLs a week.
 - Hold the shared queue per user with its revision, a separate playback record written only by the
   active device, and relay of commands to that device's event stream.

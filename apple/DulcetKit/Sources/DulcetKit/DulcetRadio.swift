@@ -216,6 +216,8 @@ enum DulcetRadioMetrics {
 struct DulcetRadioView: View {
     @Environment(DulcetPresentationStore.self) private var store
     @State private var page = DulcetRadioPageModel()
+    /// How often a streaming service was connected while this page stood open.
+    @State private var newServices = 0
 
     var body: some View {
         DulcetReaderPage(title: DulcetSidebarDestination.radio.windowTitle, sectionSpacing: 0, titleHeadsPage: true) { width in
@@ -227,6 +229,17 @@ struct DulcetRadioView: View {
             if online == true { page.readAgain(in: store.librarySession) }
         }
         .onChange(of: store.librarySession?.answeredReconnects) { _, _ in page.readAgain(in: store.librarySession) }
+        .onChange(of: store.librarySession?.streamingServices?.connections.filter(\.isWorking).map(\.id) ?? []) { old, new in
+            if !Set(new).subtracting(old).isEmpty { newServices += 1 }
+        }
+        .task(id: newServices) {
+            guard newServices > 0 else { return }
+            // Its first songs are found within seconds, and Discovery comes with them.
+            for wait in [8, 15] {
+                guard (try? await Task.sleep(for: .seconds(wait))) != nil else { return }
+                page.read(in: store.librarySession)
+            }
+        }
         .onDisappear { page.close(in: store.librarySession) }
         .dulcetMacRefresh { page.read(in: store.librarySession) }
         .accessibilityIdentifier("dulcet.radio")

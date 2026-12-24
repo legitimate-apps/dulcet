@@ -1,34 +1,36 @@
 package com.legitimateapps.dulcet.server.discover
 
-import com.legitimateapps.dulcet.server.api.TopSongs
 import com.legitimateapps.dulcet.server.db.Db
 
 /**
- * How many people worldwide listen to each held song, and to each album: the stored
- * [ArtistPopularity] answers, matched to this library once so a request can rank everything with
- * one indexed read. Listeners rather than listens, so a few people playing one song all day do not
- * outrank a song many people know. An album's figure is the median over its songs (a song with no
- * figure counts as zero), so one hit does not carry a record.
+ * How many people worldwide listen to each held song, and to each album: the order [SongOrder] finds for each artist,
+ * stored once so a request can rank everything with one indexed read. Listeners rather than listens, so a few
+ * people playing one song all day do not outrank a song many people know. An album's figure is the median over its songs
+ * (a song with no figure counts as zero), so one hit does not carry a record.
  *
  * Holds nothing about any account: what the household plays is never an input.
  */
 class SongPopularity(private val db: Db) {
-    private val heldByArtist = "SELECT t.id FROM track t WHERE t.artist_id IN (SELECT id FROM artist WHERE lower(mbz_artist_id)=?)"
-
-    /** Replaces the figures of the songs led by [artistMbid] with what [recordings] says. */
-    fun store(artistMbid: String, recordings: List<PopularRecording>) {
-        val songs = db.read {
-            query("SELECT t.id,t.title,t.mbz_recording_id FROM track t WHERE t.id IN ($heldByArtist)", artistMbid) { TopSongs.SongRef(it.string("id"), it.string("title"), it.stringOrNull("mbz_recording_id")) }
-        }
-        val figures = TopSongs.matches(songs, recordings).mapValues { it.value.listeners }.filterValues { it > 0 }
+    /** Replaces the figures of the songs led by the artist. */
+    fun store(artist: String, recordings: List<PopularRecording>, known: List<String> = emptyList()) {
+        val songs = db.read { query("SELECT t.id,t.title,t.mbz_recording_id,al.name AS album,COALESCE(t.release_date,t.year) AS released FROM track t LEFT JOIN album al ON al.id=t.album_id WHERE t.artist_id=?", artist) { HeldSong(it.string("id"), it.string("title"), it.stringOrNull("mbz_recording_id"), it.stringOrNull("album").orEmpty(), it.stringOrNull("released")) } }
+        val figures = SongOrder.of(songs, recordings, known).filter { it.listeners > 0 }.flatMap { song -> song.copies.map { it to song.listeners } }.toMap()
         db.write {
-            val before = query("SELECT track_id,listeners FROM track_popularity WHERE track_id IN ($heldByArtist)", artistMbid) { it.string("track_id") to it.long("listeners") }.toMap()
+            val before = query("SELECT track_id,listeners FROM track_popularity WHERE track_id IN (SELECT id FROM track WHERE artist_id=?)", artist) { it.string("track_id") to it.long("listeners") }.toMap()
             if (before == figures) return@write
             batch("DELETE FROM track_popularity WHERE track_id=?", (before.keys - figures.keys).map { listOf(it) })
             batch("INSERT OR REPLACE INTO track_popularity(track_id,listeners) VALUES(?,?)", figures.filter { before[it.key] != it.value }.map { listOf(it.key, it.value) })
-            albums(this, "t.album_id IN (SELECT album_id FROM track WHERE id IN ($heldByArtist))", artistMbid)
+            albums(this, "t.album_id IN (SELECT album_id FROM track WHERE artist_id=?)", artist)
+            changed(this)
         }
     }
+
+    /** Lets those who keep a copy of the figures see that they moved: only which song has which may change, not their sum. */
+    private fun changed(session: Db.Session) = session.execute("INSERT INTO meta(key,value) VALUES('$STAMP',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", java.util.UUID.randomUUID().toString())
+
+    fun hasFigures(artist: String): Boolean = db.read { long("SELECT COUNT(*) FROM track_popularity WHERE track_id IN (SELECT id FROM track WHERE artist_id=?)", artist) } > 0
+    fun artists(mbid: String): List<String> = db.read { query("SELECT id FROM artist WHERE lower(mbz_artist_id)=?", mbid) { it.string("id") } }
+    fun mbid(artist: String): String? = db.read { string("SELECT mbz_artist_id FROM artist WHERE id=?", artist) }.let(::mbidOrNull)
 
     /**
      * After a scan: forgets songs and albums that are gone and re-reads every album's median, since its songs may
@@ -49,6 +51,7 @@ class SongPopularity(private val db: Db) {
                 execute("DELETE FROM album_popularity WHERE album_id IN ($marks) AND album_id NOT IN (SELECT id FROM album)", *albums.toTypedArray())
                 albums(this, "t.album_id IN ($marks)", *albums.toTypedArray())
             }
+            changed(this)
         }
     }
 
@@ -65,4 +68,6 @@ class SongPopularity(private val db: Db) {
         val before = query("SELECT album_id,listeners FROM album_popularity") { it.string("album_id") to it.long("listeners") }.toMap()
         batch("INSERT OR REPLACE INTO album_popularity(album_id,listeners) VALUES(?,?)", medians.filter { before[it.key] != it.value }.map { listOf(it.key, it.value) })
     }
+
+    companion object { const val STAMP = "popularity_stamp" }
 }

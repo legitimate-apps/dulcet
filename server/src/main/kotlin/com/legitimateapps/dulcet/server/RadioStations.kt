@@ -89,7 +89,7 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
             val library = ctx.db.read {
                 val visible = ctx.access.catalogPredicate(user, "track", "t")
                 val catalog = "${string("SELECT value FROM meta WHERE key='last_scan'")} ${long("SELECT COUNT(*) FROM track")}"
-                val figures = "${long("SELECT SUM(listeners) FROM track_popularity")} ${long("SELECT COUNT(compilation) FROM album_first_release")}"
+                val figures = "${string("SELECT value FROM meta WHERE key='${com.legitimateapps.dulcet.server.discover.SongPopularity.STAMP}'")} ${long("SELECT COUNT(compilation) FROM album_first_release")}"
                 synchronized(held) {
                     held[visible]?.takeIf { it.catalog == catalog && (it.figures == figures || System.currentTimeMillis() - it.at < FIGURES_AGE) }?.let { return@read it.library }
                     building[visible]?.let {
@@ -225,6 +225,26 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         val strongest = weights.values.maxOrNull() ?: return emptyList()
         return weights.entries.filter { it.value >= strongest / 200 }.sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }.thenBy { it.key })
             .mapNotNull { (id, weight) -> library.artists[id]?.let { TasteArtist(it.name, weight) } }
+    }
+
+    /** For somebody whose plays say nothing yet: the artists they added to their library, else those the server has most songs by. */
+    internal fun ownedArtists(user: String): List<TasteArtist> {
+        val library = library(user)
+        val weights = HashMap<String, Double>()
+        ctx.db.read {
+            query("SELECT item_type,item_id FROM library_item WHERE user_id=?", user) {
+                val id = it.string("item_id")
+                when (it.string("item_type")) {
+                    "song" -> library.songOf[id]?.let { song -> weights.merge(song.artistId, 1.0, Double::plus) }
+                    "album" -> library.albumTracks[id]?.firstOrNull()?.let { pick -> weights.merge(pick.song.artistId, 2.0, Double::plus) }
+                    "artist" -> weights.merge(id, 2.0, Double::plus)
+                    else -> Unit
+                }
+            }
+        }
+        weights.keys.retainAll(library.artists.keys)
+        if (weights.isEmpty()) library.artists.values.forEach { artist -> artist.songs.count { !it.christmas }.let { if (it > 0) weights[artist.id] = sqrt(it.toDouble()) } }
+        return weights.map { (id, weight) -> TasteArtist(library.artists.getValue(id).name, weight) }
     }
 
     // ---- orders --------------------------------------------------------------------------------
