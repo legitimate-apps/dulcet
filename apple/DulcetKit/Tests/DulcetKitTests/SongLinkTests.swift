@@ -10,6 +10,7 @@ struct SongLinkTests {
         #expect(DulcetSongLink(url: sent.url) == sent)
         #expect(sent.url.absoluteString.hasPrefix("https://getdulcet.com/song/#v=1&t=Rock%20%26%20Roll%20%2B%20"))
         #expect(sent.url.query == nil)
+        #expect(sent.url(fromDevelopmentApp: true).absoluteString == sent.url.absoluteString + "&x=dev" && DulcetSongLink(url: sent.url(fromDevelopmentApp: true)) == sent)
         for scheme in ["dulcet", "dulcet-dev"] {
             let button = sent.url.absoluteString.replacingOccurrences(of: "https://getdulcet.com/song/", with: "\(scheme)://song/")
             #expect(DulcetSongLink(url: try #require(URL(string: button))) == sent)
