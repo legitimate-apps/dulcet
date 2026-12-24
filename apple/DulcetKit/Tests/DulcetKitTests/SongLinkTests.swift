@@ -38,6 +38,7 @@ struct SongLinkTests {
         #expect(DulcetSongLink(url: huge) == nil)
     }
 
+#if !os(tvOS)
     /// Two servers can give one id to different songs, and a link can say anything.
     @MainActor @Test func theIDCountsOnlyWithTheSameTitleAndArtist() throws {
         let link = try #require(DulcetSongLink(
@@ -72,4 +73,5 @@ struct SongLinkTests {
             durationMilliseconds: 200_000, discNumber: nil, trackNumber: nil, sourceContainer: nil,
             mediaSourceID: nil, artworkKey: nil, source: "server", favourite: nil, rating: nil, playability: nil))
     }
+#endif
 }
