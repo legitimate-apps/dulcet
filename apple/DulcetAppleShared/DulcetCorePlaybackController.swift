@@ -782,6 +782,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         if let cachedFormat, cachedFormat.attempt == attempt { return cachedFormat.codec }
         if let read = currentRead, read.attempt == attempt {
             if read.quality == .kbps256, read.delivery.information?.container == .mp3 { return DulcetPlaybackStrings.automaticMP3 }
+            // A smaller stream is what the server made, not the file it was made from.
+            if read.quality != .original, let made = read.delivery.information?.container { return made.displayName }
             if !read.committed { return DulcetPlaybackStrings.unknownAudioFormat }
         }
         return track.sourceContainer?.displayName ?? DulcetPlaybackStrings.unknownAudioFormat

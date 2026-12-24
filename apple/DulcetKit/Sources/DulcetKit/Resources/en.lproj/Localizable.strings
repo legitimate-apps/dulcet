@@ -80,7 +80,7 @@
 "player.playingOnOutput" = "Playing on %@";
 "player.playingFrom" = "Playing from %@";
 "player.progress" = "%1$@ of %2$@";
-"player.audioFormat" = "%1$@ · %2$@ kHz";
+"player.lossless" = "Lossless";
 "player.audioFormatBitrate" = "%1$@ %2$@ kbps";
 "empty.title" = "Your Music, Wherever You Listen";
 "empty.body" = "Connect your music server to browse your library and start listening.";
