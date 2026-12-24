@@ -372,6 +372,11 @@ internal class LibrarySearchSession(
     private val listener: (LibrarySearchPublication) -> Unit,
     /** Called once, by the first [close]: the owner unregisters what it registered for this search. */
     private val onClose: () -> Unit = {},
+    /**
+     * My Library, for a search of only that: every row then comes from the device, which holds the
+     * whole of it, and no request is sent. Null answers search everything, as when this is absent.
+     */
+    private val library: () -> MyLibrarySearchable? = { null },
 ) {
     private val cache: BoundSeenCache get() = reader.cache
     private val local = SeenCacheSearch(reader.cache, reader.downloads)
@@ -389,6 +394,9 @@ internal class LibrarySearchSession(
     private var lyricOnly: Set<ProviderItemId> = emptySet()
     private var lyricLines: Map<ProviderItemId, String> = emptyMap()
     private var serverIds: Set<ProviderItemId> = emptySet()
+
+    /** What the shown rows were looked for in; null for everything. */
+    private var searchedLibrary: MyLibrarySearchable? = null
     /** Reads the names a mistyped search needs, a step at a time, before someone mistypes. */
     private val namesJob: Job = reader.scope.launch { while (cache.learnSearchNames()) yield() }
 
@@ -426,7 +434,9 @@ internal class LibrarySearchSession(
         cancelServerRead()
         text = value
         val trimmed = value.trim()
-        val matches = local.search(trimmed, checkCurrent)
+        val mine = library()
+        searchedLibrary = mine
+        val matches = local.search(trimmed, mine, checkCurrent)
         val device = matches.items
         checkCurrent()
         serverIds = emptySet()
@@ -437,6 +447,17 @@ internal class LibrarySearchSession(
         lyricOnly = emptySet()
         if (!reader.online) {
             scope = SearchScope.DeviceOffline(local.counts())
+            publish(matches.userStates, checkCurrent)
+            return
+        }
+        if (mine != null) {
+            scope = when {
+                mine.complete -> SearchScope.ServerAndDevice
+                mine.error != null -> SearchScope.DeviceServerFailed(mine.error, local.counts())
+                else -> SearchScope.DeviceWhileServerPending
+            }
+            // Not a guess from what this device happens to have seen: these rows are the library's own.
+            serverIds = device.mapTo(mutableSetOf()) { it.id }
             publish(matches.userStates, checkCurrent)
             return
         }
@@ -530,6 +551,19 @@ internal class LibrarySearchSession(
         return updateQuery(text)
     }
 
+    /** Something was added to My Library or taken out: a search of it answers again when that changes its rows. */
+    fun libraryChanged() {
+        reader.checkConfined()
+        if (closed || text.isBlank()) return
+        try {
+            if (library() != searchedLibrary) query(text)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            // As in updateQuery: the rows already published stand, and nothing crosses the facade.
+        }
+    }
+
     /** Recomputes local playability for already-published rows without reading the server. */
     fun republishLocalPlayability() {
         reader.checkConfined()
@@ -566,7 +600,7 @@ internal class LibrarySearchSession(
         if (closed) return
         try {
             when {
-                !reader.online -> query(text)
+                !reader.online || library() != null -> query(text)
                 scope == SearchScope.ServerAndDevice -> if (!serverAnswerIsCurrent()) reReadQuietly()
                 scope == SearchScope.DeviceWhileServerPending -> {
                     val issued = issuedOnPath

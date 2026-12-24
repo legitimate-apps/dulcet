@@ -117,7 +117,9 @@ data class DiscoverFeatureAccess(val detection: String,
     val error: DiscoverFailure?, val discoverAvailable: Boolean,
     val wishlistAvailable: Boolean, val canSearch: Boolean,
     val canReadWishlist: Boolean, val canAddWish: Boolean, val canRemoveWish: Boolean,
-    val canRejectMatch: Boolean)
+    val canRejectMatch: Boolean,
+    /** What someone asks for goes to a program that can get it. Only then does a search look beyond the server. */
+    val requestsAvailable: Boolean = false)
 // detection: known/unresolved. A failed probe is not a confirmed absence.
 @HiddenFromObjC
 @Serializable

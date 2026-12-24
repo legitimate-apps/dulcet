@@ -202,6 +202,8 @@ private struct DulcetMacSidePanelMenuItems: View {
         item(.queue).keyboardShortcut("u", modifiers: [.command, .option])
         item(.lyrics).keyboardShortcut("u", modifiers: [.command, .control])
         Divider()
+        DulcetMacRefreshMenuItem(store: store)
+        Divider()
     }
 
     private func item(_ panel: DulcetMacSidePanel) -> some View {

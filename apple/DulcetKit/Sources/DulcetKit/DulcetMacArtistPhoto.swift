@@ -41,15 +41,11 @@ struct DulcetMacArtistPhotoPage<Hero: View, MenuItems: View, Content: View>: Vie
         }
         .background(Color.dulcetWindow)
         .dulcetDetailNavigationTitle(title, visible: titleInBar)
-        .toolbar {
-            if !title.isEmpty {
-                ToolbarItem(placement: .primaryAction) {
-                    Menu(DulcetStrings.more, systemImage: "ellipsis", content: menu)
-                        .modifier(DulcetToolbarMenuFollowsItsGlass())
-                        .accessibilityLabel(DulcetStrings.more)
-                        .accessibilityIdentifier("dulcet.artist.more")
-                }
-            }
+        .dulcetPageBarItem(.more, isShown: !title.isEmpty) {
+            Menu(DulcetStrings.more, systemImage: "ellipsis", content: menu)
+                .modifier(DulcetToolbarMenuFollowsItsGlass())
+                .accessibilityLabel(DulcetStrings.more)
+                .accessibilityIdentifier("dulcet.artist.more")
         }
     }
 }

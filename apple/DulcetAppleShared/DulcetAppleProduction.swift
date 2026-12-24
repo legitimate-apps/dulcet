@@ -1114,9 +1114,16 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
     func subscribeSearch(
         onPublication: @escaping @MainActor (DulcetReaderSearchPublication) -> Void
     ) -> any DulcetLibrarySearchSubscribing {
+        subscribeSearch(inMyLibrary: false, onPublication: onPublication)
+    }
+
+    func subscribeSearch(
+        inMyLibrary: Bool,
+        onPublication: @escaping @MainActor (DulcetReaderSearchPublication) -> Void
+    ) -> any DulcetLibrarySearchSubscribing {
         let listener = DulcetCoreSearchListener(handler: onPublication)
         return DulcetCoreSearchSubscription(
-            subscription: client.subscribeSearch(listener: listener),
+            subscription: client.subscribeSearch(inMyLibrary: inMyLibrary, listener: listener),
             listener: listener
         )
     }
