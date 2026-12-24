@@ -568,6 +568,18 @@ struct DulcetAccountConnectionView: View {
                         connectionsHeader(inline: inline)
                     }
                 }
+#if os(iOS)
+                // Before HTTPS is added there are no routes, only the address signed in with.
+                if routes.isEmpty {
+                    Section {
+                        Text(connectionState.ownership.anchorURL)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                            .accessibilityIdentifier("dulcet.connections.current")
+                    }
+                }
+#endif
                 if !routes.isEmpty {
                     Section {
                         ForEach(Array(routes.enumerated()), id: \.element.id) { index, route in

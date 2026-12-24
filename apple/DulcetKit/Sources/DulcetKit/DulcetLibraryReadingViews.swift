@@ -160,6 +160,12 @@ private struct DulcetListAnchoring: ViewModifier {
         case .bottom: .bottom
         }
         proxy.scrollTo(request.id, anchor: anchor)
+#if os(iOS)
+        // A chosen letter shows its heading; where the row has none this finds nothing and stays.
+        if request.isChosen, request.alignment == .top {
+            proxy.scrollTo(DulcetLetteredRow.HeadingID(item: request.id), anchor: .top)
+        }
+#endif
     }
 }
 
@@ -2118,15 +2124,18 @@ struct DulcetReaderListPage<Content: View>: View {
             let trailingInset = inset + (showsIndexBar ? DulcetCatalogIndexMetrics.trailingContentReserve : 0)
             ScrollViewReader { proxy in
                 List {
-                    content(geometry.size.width)
-                        .listRowInsets(EdgeInsets(top: 0, leading: inset, bottom: 0, trailing: trailingInset))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
+                    Group {
+                        if !titleInHeader { DulcetLibraryLineRow() }
+                        content(geometry.size.width)
+                    }
+                    .listRowInsets(EdgeInsets(top: 0, leading: inset, bottom: 0, trailing: trailingInset))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
                 .environment(\.defaultMinListRowHeight, 0)
-                .contentMargins(.vertical, DulcetSpacing.md, for: .scrollContent)
+                .modifier(DulcetListMargins())
                 .modifier(DulcetSystemScrollChrome())
                 .coordinateSpace(name: "dulcet.detail.scroll")
                 .onPreferenceChange(DulcetDetailTitleBottom.self) { bottom in
@@ -2213,6 +2222,8 @@ struct DulcetReaderPage<Content: View>: View {
                     VStack(alignment: .leading, spacing: sectionSpacing) {
 #if os(macOS)
                         if titleHeadsPage { DulcetMacPageHeading(title: title) }
+#elseif os(iOS)
+                        if !titleInHeader { DulcetLibraryLineRow().padding(.bottom, -sectionSpacing) }
 #endif
                         content(max(0, geometry.size.width - indexReserve))
                     }
@@ -2728,14 +2739,25 @@ struct DulcetReaderSimpleListView: View {
 #endif
             DulcetReaderListBody(model: model) { window in
                 LazyVStack(alignment: .leading, spacing: 0) {
+#if os(iOS)
+                    ForEach(DulcetLetteredRow.rows(window.items, lettered: showsIndex)) { row in
+                        switch row {
+                        case let .heading(letter, over: item):
+                            DulcetLetterHeading(letter: letter).id(DulcetLetteredRow.HeadingID(item: item))
+                        case let .item(index, item, _):
+                            DulcetReaderListRow(item: item, showsCounts: showsCounts, isSeparated: true)
+                                .id(item.id)
+                                .dulcetReaderRow(index, in: model)
+                        }
+                    }
+#else
                     ForEach(Array(window.items.enumerated()), id: \.element.id) { index, item in
                         DulcetReaderListRow(item: item, showsCounts: showsCounts, isSeparated: true, takesFocusOnArrival: index == 0)
                             .id(item.id)
                             .dulcetReaderRow(index, in: model)
-#if !os(iOS)
                         DulcetTrackListSeparator()
-#endif
                     }
+#endif
                 }
             }
         }
