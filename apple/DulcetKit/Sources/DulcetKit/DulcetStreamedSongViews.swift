@@ -42,11 +42,12 @@ private struct DulcetSongRequestWatch: ViewModifier {
 }
 
 /// Where a song of the library has its heart: asks the server's owner for this one, and then shows
-/// what became of it. Nothing where the server takes no requests or the service names no recording.
-struct DulcetStreamedSongRequest: View {
+/// what became of it. [otherwise] where the server takes no requests or the service names no recording.
+struct DulcetStreamedSongRequest<Otherwise: View>: View {
     @Environment(DulcetSongRequests.self) private var requests: DulcetSongRequests?
     let track: DulcetTrack
     var identifier = "dulcet.now-playing.request"
+    @ViewBuilder var otherwise: () -> Otherwise
 
     var body: some View {
 #if os(iOS) || os(macOS)
@@ -55,8 +56,16 @@ struct DulcetStreamedSongRequest: View {
                 item: .song(isrc: isrc, title: track.title, artist: track.artistNames.first), model: model,
                 source: .init(type: "api"), identifiers: (identifier, identifier + ".asked")
             )
+        } else {
+            otherwise()
         }
 #endif
+    }
+}
+
+extension DulcetStreamedSongRequest where Otherwise == EmptyView {
+    init(track: DulcetTrack, identifier: String = "dulcet.now-playing.request") {
+        self.init(track: track, identifier: identifier) { EmptyView() }
     }
 }
 

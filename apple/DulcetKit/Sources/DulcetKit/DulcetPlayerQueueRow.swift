@@ -58,16 +58,13 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
 #endif
                     activation
                     if !isEditing {
-#if os(iOS) || os(macOS)
+#if os(iOS)
                         if track.streamed != nil { DulcetStreamedSongRequest(track: track, identifier: moreIdentifier + ".request") }
 #endif
 #if os(macOS)
-                        // The time holds the row's trailing edge; More takes its place on hover,
-                        // so a row at rest doesn't keep an empty column beyond the time.
-                        ZStack(alignment: .trailing) {
-                            Text(track.duration.dulcetDuration).font(.caption.monospacedDigit()).dulcetForeground(primaryPair)
-                                .opacity(moreIsShown ? 0 : 1)
-                            more
+                        // A song the server doesn't have ends in its arrow; a right click has the menu.
+                        if track.streamed == nil { timeOrMore } else {
+                            DulcetStreamedSongRequest(track: track, identifier: moreIdentifier + ".request") { timeOrMore }
                         }
 #else
 #if os(tvOS)
@@ -111,6 +108,18 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
 #endif
 
     private var moreIsShown: Bool { hovered || menuFocused }
+
+#if os(macOS)
+    /// The time holds the row's trailing edge; More takes its place on hover, so a row at rest
+    /// doesn't keep an empty column beyond the time.
+    private var timeOrMore: some View {
+        ZStack(alignment: .trailing) {
+            Text(track.duration.dulcetDuration).font(.caption.monospacedDigit()).dulcetForeground(primaryPair)
+                .opacity(moreIsShown ? 0 : 1)
+            more
+        }
+    }
+#endif
 
     /// A phone's queue is read down a long list, as the system player's Playing Next is: a row is
     /// its title and artist on one line each beside a small cover, about 56 points, so a 14-song

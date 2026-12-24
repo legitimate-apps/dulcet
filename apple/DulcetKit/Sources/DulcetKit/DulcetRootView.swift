@@ -1804,6 +1804,8 @@ private struct DulcetStateSurface: View {
                 )
 #if os(macOS)
                 .dulcetPlayerWindowToolbar(store: store, track: player.current)
+                // Outside the toolbar, or its arrow has no list to read.
+                .dulcetSongRequests(for: [player.current])
 #endif
             } else if snapshot.state == .nowPlayingPreparing {
                 DulcetPlaybackPreparingView()
