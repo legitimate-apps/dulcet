@@ -34,7 +34,9 @@ data class DiscoverItem(val id: String, val kind: String, val target: DiscoverTa
     val primaryType: String?, val links: List<DiscoverLink>, val wishable: Boolean,
     val availability: DiscoverAvailability,
     /** The server holds one of this item's artists. False when it did not say. */
-    val artistHeld: Boolean = false)
+    val artistHeld: Boolean = false,
+    /** Where an album's artist is: in the library, and in the catalogue the album comes from. */
+    val artistItem: DiscoverLibraryRef? = null, val artistTarget: DiscoverTarget? = null)
 @HiddenFromObjC
 @Serializable
 data class DiscoverPage(val items: List<DiscoverItem>, val nextCursor: String?, val age: DiscoverAge)
@@ -73,7 +75,7 @@ data class DiscoverWish(val id: String, val userId: String, val target: Discover
     val addedAtMillis: Long, val updatedAtMillis: Long, val state: String,
     val note: String?, val noteAtMillis: Long?, val fulfilledAtMillis: Long?,
     val libraryItem: DiscoverLibraryRef?, val availability: DiscoverAvailability, val revision: String,
-    /** The album's MusicBrainz name, once found for a wish made from the open catalogue. Pages from MusicBrainz know it by this one. */
+    /** The MusicBrainz name, once found for a wish made from the open catalogue or by a song's ISRC. Pages from MusicBrainz know it by this one. */
     val matchedTarget: DiscoverTarget? = null) {
     fun isFor(item: DiscoverTarget?): Boolean = item != null && (item == target || item == matchedTarget)
 }
@@ -133,6 +135,8 @@ data class DiscoverGroup(val kind: String, val page: DiscoverPage?, val loading:
 @Serializable
 data class WishRow(val key: String, val wish: DiscoverWish?, val pendingAdd: WishMutation.Add?,
     val pending: Boolean, val error: DiscoverFailure?) { // key stable across acknowledgement
+    /** The server turned it down for good, so nothing has been asked for and it can be asked for again. */
+    val isRefused: Boolean get() = wish == null && !pending && error != null
     /** Whether this is the wish for [item], by either of its names. */
     fun isFor(item: DiscoverTarget?): Boolean = item != null && (wish?.isFor(item) ?: (pendingAdd?.target == item))
 }

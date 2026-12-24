@@ -8776,6 +8776,14 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-23 — One song can be asked for by its ISRC, and an open album's page says what is here (§30.7).** A wish
+for a song takes `isrc` in `externalIds` (`isrc:` over `/rest`), so a song from the open catalogue or a streaming
+service needs no MusicBrainz id. Its album is the one the person was looking at if that has the song, otherwise the
+original before a collection; only the song goes into the library. The page of an album from the open catalogue says for
+each song whether the server has it, and leads to its artist, `deezer:` in `/discover/artists/{mbid}`. OBSERVED: for one
+Radiohead ISRC Deezer names a collection by several artists, MusicBrainz the studio album. Additive: `isrc` and
+`deezerArtistId` in `externalIds`, `artistItem` on an album page's item.
+
 **2026-12-23 — The Mac's Songs are as long as the server's list, and the reader can go to a place in it (§16.9, §16.12).**
 Where the server gives a total, the table has a row for every song and one that is not read yet is empty: it
 takes no selection, menu, play or drag, and VoiceOver passes over it. When the table rests on such rows, the

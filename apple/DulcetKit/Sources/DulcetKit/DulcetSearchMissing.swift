@@ -171,15 +171,18 @@ struct DulcetSearchMissing: View {
     private static var columnWidth: CGFloat { 300 }
 }
 
-private struct DulcetSearchMissingRow: View {
+/// Something from outside the server's library: what it is, and the button that asks for it.
+struct DulcetSearchMissingRow: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let item: DulcetDiscoverItem
     let model: DulcetDiscoverModel
+    /// The artist whose page this row stands on; its rows don't repeat the name.
+    let artistPage: String?
     let open: () -> Void
     private var metrics = DulcetSongRowMetrics()
 
-    init(item: DulcetDiscoverItem, model: DulcetDiscoverModel, open: @escaping () -> Void) {
-        self.item = item; self.model = model; self.open = open
+    init(item: DulcetDiscoverItem, model: DulcetDiscoverModel, artistPage: String? = nil, open: @escaping () -> Void) {
+        self.item = item; self.model = model; self.artistPage = artistPage; self.open = open
     }
 
     private var kind: String {
@@ -192,9 +195,12 @@ private struct DulcetSearchMissingRow: View {
 
     private var detail: String {
         let presentation = DulcetDiscoverItemPresentation(item: item)
-        let held = item.availability.status == "partlyHeld" ? presentation.availabilityText : nil
+        let held = ["held", "partlyHeld"].contains(item.availability.status) ? presentation.availabilityText : nil
         let year = DulcetReleaseDatePresentation.year(item.year, originalReleaseDate: item.releaseDate)?
             .formatted(.number.grouping(.never))
+        if let artistPage {
+            return [item.artist == artistPage ? nil : item.artist, year, held].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        }
         return DulcetStrings.searchResultSubtitle(
             kind: kind, detail: [item.artist, held ?? year].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
     }
@@ -224,7 +230,7 @@ private struct DulcetSearchMissingRow: View {
             .buttonStyle(.plain)
             .accessibilityLabel(DulcetStrings.readerRowAccessibility(item.title, detail))
             .accessibilityIdentifier("discover.item.\(item.id)")
-            DulcetRequestButton(item: item, model: model)
+            DulcetRequestButton(item: item, model: model, source: artistPage == nil ? nil : .init(type: "artist", id: item.id))
         }
         .modifier(DulcetSongRowHeight(artwork: true))
     }

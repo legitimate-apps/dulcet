@@ -4103,6 +4103,18 @@ private struct DulcetSignOutOfferDialog: ViewModifier {
 
 #if os(iOS) || os(macOS)
 extension DulcetPresentationStore {
+    /// What the server has of an album from Discover or Search, from its first song or from `song`.
+    func playDiscoverAlbum(_ album: DulcetDiscoverLibraryRef, title: String, from song: DulcetDiscoverLibraryRef? = nil, shuffle: Bool = false) {
+        guard let session = librarySession, album.providerInstanceId == session.account?.providerInstanceID else { return }
+        let id = DulcetProviderItemID(providerInstanceID: album.providerInstanceId, rawID: album.id)
+        session.resolveTracks(of: .album(rawID: album.id)) { [weak self] tracks, window in
+            let start = song.flatMap { song in tracks.first { $0.id.rawID == song.id } }
+            // A copy of the song from another album.
+            if let song, start == nil { self?.openDiscoverLibrary(song); return }
+            self?.playReaderTracks(tracks, startingAt: start, shuffle: shuffle, sourceKind: .album, sourceID: id, sourceName: window.header?.displayTitle ?? title)
+        }
+    }
+
     func openDiscoverLibrary(_ reference: DulcetDiscoverLibraryRef) {
         guard let session = librarySession, let account = session.account,
               reference.providerInstanceId == account.providerInstanceID else { return }

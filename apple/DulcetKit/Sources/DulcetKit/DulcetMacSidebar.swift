@@ -237,7 +237,7 @@ struct DulcetMacSidebarContent {
         case let .section(section):
             (section.title, section.symbolName, "dulcet.sidebar.section.\(section.rawValue)")
         case .downloaded: (DulcetStrings.libraryDownloaded, "arrow.down.circle", "dulcet.sidebar.downloaded")
-        case .wishlist: (DulcetStrings.wishlist, "bookmark", "wishlist.destination")
+        case .wishlist: (DulcetStrings.wishlist, "arrow.down.to.line", "wishlist.destination")
         default: ("", "music.note", "")
         }
     }
