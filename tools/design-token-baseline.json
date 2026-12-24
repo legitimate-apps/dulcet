@@ -254,9 +254,6 @@
       "padding": 1,
       "stack-spacing": 3
     },
-    "apple/DulcetKit/Sources/DulcetKit/DulcetWishlistViews.swift": {
-      "padding": 1
-    },
     "apple/DulcetMac/DulcetMacApp.swift": {
       "frame": 2
     },

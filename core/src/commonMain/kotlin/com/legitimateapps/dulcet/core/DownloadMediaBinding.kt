@@ -141,6 +141,10 @@ private fun decodeMediaBinding(encoded: String?): DecodedMediaBinding? = try {
     }
 } catch (_: Exception) { null }
 
+/** Server address and username. */
+internal fun mediaBindingPrincipal(encoded: String): Pair<String, String>? =
+    decodeMediaBinding(encoded)?.let { it.endpoint to it.username }
+
 internal fun matchesMediaBinding(encoded: String?, binding: DownloadMediaBinding): Boolean {
     val stored = decodeMediaBinding(encoded) ?: return false
     return MediaBindingIdentity.sameEndpoint(stored.endpoint, binding.normalizedBaseUrl) &&

@@ -85,6 +85,10 @@ struct DulcetSearchView: View {
     var heading: String?
     /// The words for which the person went on to the last result.
     @State private var wentToEnd: String?
+#if os(iOS) || os(macOS)
+    /// For which words the music the server doesn't have goes first, or was too slow to.
+    @State private var decided: (query: String, leads: Bool)?
+#endif
 #endif
 
     private enum Phase {
@@ -180,6 +184,13 @@ struct DulcetSearchView: View {
         onRememberSearch(searchQuery)
         if let reader, let row = readerRow(id) {
             remember(row)
+#if os(iOS) || os(macOS)
+            // An album with songs missing opens whole, with those to ask for.
+            if row.result.kind == .album, let missing, let item = rest.items[id.rawID] {
+                missing.open(DulcetDiscoverDestination(item: item))
+                return
+            }
+#endif
             reader.onActivate(row)
         } else {
             onActivateResult(id)
@@ -418,11 +429,27 @@ struct DulcetSearchView: View {
 #if os(iOS) || os(macOS)
     @ViewBuilder private var missingMusic: some View {
         if let missing, selectedGroup == nil, asksElsewhere {
-            DulcetSearchMissing(source: missing, query: searchQuery, shown: Set(allResults.filter { $0.kind == .album }.map(\.id.rawID)))
+            DulcetSearchMissing(source: missing, query: searchQuery, shown: Set(allResults.filter { $0.kind == .album }.map(\.id.rawID))) { found in
+                if missingPlace == .awaited { decided = (searchQuery, found) }
+            }
+            .task(id: missingPlace == .awaited ? searchQuery : nil) {
+                guard missingPlace == .awaited, (try? await Task.sleep(for: Self.patience)) != nil else { return }
+                decided = (searchQuery, false)
+            }
         }
     }
 
-    private var hasServerAnswer: Bool { reader?.publication?.scope == .serverAndDevice }
+    /// The server's own results lead. When they are only alike to what was typed, they wait a moment, so what is really
+    /// called that goes above them and nothing moves under a finger.
+    private enum MissingPlace { case below, awaited, above }
+    private static var patience: Duration { .seconds(3) }
+    private var missingPlace: MissingPlace {
+        guard missing != nil, selectedGroup == nil, asksElsewhere, !DulcetSearchMissingItems.isMet(by: allResults, query: searchQuery) else { return .below }
+        guard let decided, decided.query == searchQuery else { return .awaited }
+        return decided.leads ? .above : .below
+    }
+
+    private var hasServerAnswer: Bool { reader?.publication?.scope == .serverAndDevice && reader?.isHeldOver == false }
 
     /// The server has answered, and it isn't plainly what was looked for. Going on to the end says it wasn't.
     private var asksElsewhere: Bool {
@@ -662,18 +689,22 @@ struct DulcetSearchView: View {
                     if let selectedGroup {
                         everyMatch(selectedGroup, width: width)
                     } else {
-                        if !bestMatches.isEmpty { bestMatchCards(width: width) }
-                        matches(.artist, width: width, inset: inset)
-                        matches(.album, width: width, inset: inset)
-                        if !foundPlaylists.isEmpty {
-                            section(DulcetStrings.readerPlaylists) {
-                                shelf(inset: inset) {
-                                    ForEach(foundPlaylists) { DulcetReaderTile(item: $0, width: DulcetMacSearchMetrics.albumWidth) }
+                        let place = missingPlace
+                        if place != .below { missingMusic }
+                        if place != .awaited {
+                            if !bestMatches.isEmpty { bestMatchCards(width: width) }
+                            matches(.artist, width: width, inset: inset)
+                            matches(.album, width: width, inset: inset)
+                            if !foundPlaylists.isEmpty {
+                                section(DulcetStrings.readerPlaylists) {
+                                    shelf(inset: inset) {
+                                        ForEach(foundPlaylists) { DulcetReaderTile(item: $0, width: DulcetMacSearchMetrics.albumWidth) }
+                                    }
                                 }
                             }
+                            matches(.track, width: width, inset: inset)
                         }
-                        matches(.track, width: width, inset: inset)
-                        missingMusic
+                        if place == .below { missingMusic }
                     }
                     if !pagedKinds.isEmpty || snapshot.searchLoadingMoreKind != nil { loadMoreRow }
                 }
@@ -839,21 +870,33 @@ struct DulcetSearchView: View {
                     .listRowInsets(EdgeInsets())
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
-                if selectedGroup == nil {
-                    ForEach(foundPlaylists.prefix(Self.shownPlaylists)) { DulcetReaderListRow(item: $0) }
+                let place = missingPlace
+                if place != .below {
+                    missingMusic
+                        .padding(.bottom, DulcetSpacing.lg)
                         .listRowInsets(EdgeInsets())
                         .listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
                 }
-                resultRows
-                    .listRowInsets(EdgeInsets())
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-                missingMusic
-                    .padding(.top, DulcetSpacing.lg)
-                    .listRowInsets(EdgeInsets())
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
+                if place != .awaited {
+                    if selectedGroup == nil {
+                        ForEach(foundPlaylists.prefix(Self.shownPlaylists)) { DulcetReaderListRow(item: $0) }
+                            .listRowInsets(EdgeInsets())
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                    }
+                    resultRows
+                        .listRowInsets(EdgeInsets())
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                }
+                if place == .below {
+                    missingMusic
+                        .padding(.top, DulcetSpacing.lg)
+                        .listRowInsets(EdgeInsets())
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                }
             }
             .id(selectedGroup)
             .listStyle(.plain)
@@ -1422,6 +1465,8 @@ struct DulcetReaderSearchContent {
     let publication: DulcetReaderSearchPublication?
     var isDeviceOnly = false
     var isSettlingConnection = false
+    /// These rows are for the words before; they stay until those for the new ones are there.
+    var isHeldOver = false
     let onActivate: (DulcetReaderSearchRow) -> Void
 
     var scopeLabel: String? {

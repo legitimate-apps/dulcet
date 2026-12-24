@@ -122,7 +122,7 @@ struct DulcetTouchLibraryRoot: View {
     private static let newestLimit = 40
 
     private func heading(_ place: DulcetLibraryPlace, folds list: DulcetMacSidebarSection.ID) -> some View {
-        DulcetFoldingHeading(title: place.title, isFolded: store.foldedLists.contains(list), identifier: "dulcet.library.heading.\(list.rawValue)") {
+        DulcetFoldingHeading(title: place.title, isFolded: store.foldedLists.contains(list), identifier: "dulcet.library.heading.\(list.name)") {
             withAnimation(.snappy) { store.fold(list, !store.foldedLists.contains(list)) }
         }
         .listRowSeparator(.hidden)

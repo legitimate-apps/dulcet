@@ -148,7 +148,8 @@ Moving/recreating a database or its data directory, changing volume objects, res
 losing the continuity marker can rotate `instanceId`. This appears as a different timeline to
 enrolled clients even if music/usernames look unchanged. Keep paths/objects stable where
 continuity matters; copying the marker alone does not preserve it. New lineage is quarantined,
-never silently adopted by matching URLs or usernames. Administrator-attested lineage continuation,
+never adopted by matching URLs or usernames: only the songs behind the ids a client holds can show
+the same library, and the client then follows the new lineage on the same routes. Administrator-attested lineage continuation,
 application signing keys, secure HTTP pairing and account consolidation are separate work.
 
 The [constructor audit](../connection-ownership-audit.md) records all equality and construction
@@ -182,7 +183,8 @@ higher-priority routes cannot starve a last-priority candidate. First success se
 changes future selection. Successful admission expires after 60 s idle. Meaningful topology
 hints coalesce for 250 ms, including changes while the OS still reports online. No idle timer
 polls routes. Transport cooldowns use monotonic 1, 2, 4…60 s backoff with bounded jitter;
-identity mismatch quarantines the candidate until a configuration replacement. Topology
+identity mismatch quarantines the candidate until a configuration replacement. When every candidate is
+quarantined, account negotiation alone may ask an enrollment-verified HTTPS one who it is. Topology
 changes permit an immediate coalesced retry without clearing identity quarantine.
 
 Prepared resources retain both authority generation and admission-attempt generation.

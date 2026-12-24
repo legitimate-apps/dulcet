@@ -7939,8 +7939,8 @@ compact shell opening Now Playing), `apple-release-compile` in parallel (unsigne
 builds of all five app schemes `release.yml` archives), and `apple-core-native-test` in parallel when
 core or Gradle build inputs change (`:core:macosArm64Test` against the native SQLite driver).
 `apple-platform`'s iPadOS steps and its two support-page steps (§18.13, on iPhone and iPad against a
-local `.storekit` file), the conformance, connections and Apple Discover/Wishlist jobs,
-`apple-design-tour`, and `core-ci`'s `discover-wishlist-android` run on `workflow_dispatch` only —
+local `.storekit` file), the conformance and connections jobs and
+`apple-design-tour` run on `workflow_dispatch` only —
 neither `apple-ci` nor `apple-design-tour` carries a `schedule` trigger. The concurrency group includes
 the event name, so a merge cannot cancel a release's full dispatch.
 
@@ -7988,11 +7988,9 @@ the event name, so a merge cannot cancel a release's full dispatch.
    (GitHub Docs, *Troubleshooting required status checks*, fetched 2026-09-29): a workflow skipped by
    path filtering leaves its checks "Pending" and blocks merging, while "a job is skipped by a
    conditional" reports "Success". So the workflow always runs, each leg checks
-   `needs.apple-plan.outputs.<leg> == 'true'` (the sequenced Discover jobs also use `!cancelled()`),
+   `needs.apple-plan.outputs.<leg> == 'true'`,
    and the required job named `apple-ci`
    always runs (`if: always()`) and decides.
-   `discover` follows `conformance`, so a merge-gate run skips all three Discover/Wishlist jobs and
-   a full dispatch runs them; diagnostic Discover-only dispatch remains dispatch-only.
 3. **`apple-ci` checks each leg against the plan:** the plan job must succeed, a planned leg must
    report `success`, and an unplanned leg must report `skipped`. Anything else fails, including an
    empty plan output. It downloads and resolves `FEATURES.yml` evidence only on a run that planned
@@ -8026,13 +8024,11 @@ the event name, so a merge cannot cancel a release's full dispatch.
 5. **`core-ci` runs its merge-gate core and playback legs on every pull request**, including `core-build`,
    `conformance-env-linux` (about 3.5 minutes) and the `android-emulator` phone and TV playback legs,
    and on every push to `main` that does not rest on its pull request (item 1), so Linux and Android live-server conformance and playback
-   still gate every merge. `discover-wishlist-android` runs on `workflow_dispatch` only via
-   `core-plan` (`discover == 'true'`), matching the Apple Discover/Wishlist legs; `core-ci` downloads
-   and resolves Android `FEATURES.yml` parity evidence on that dispatch.
+   still gate every merge. Whenever those legs ran, `core-ci` downloads and resolves Android's
+   `FEATURES.yml` parity evidence.
 
 **What this gives up, stated so it is not rediscovered as a defect.** A pull request can merge with
-a change that breaks Darwin conformance, an iPad layout, a conformance-only
-step, `discover-wishlist-android`, or a
+a change that breaks Darwin conformance, an iPad layout, a conformance-only step, or a
 `FEATURES.yml` citation. The main push does not catch it either: it runs the same merge gate or rests on it, and
 there is no scheduled run to surface it between dispatches. No PROD release can ship without
 a full dispatch and full evidence resolution on its commit; a DEV build needs only the merge gate.
@@ -8810,6 +8806,27 @@ hits were queued after the song tapped, though they share its words and not its 
 So that the same tap doesn't end after one song without a connection, AutoPlay chooses from the songs on the device
 where the server can't be asked.
 
+**2026-12-24 — What still changed on Home after its first frame comes with the stored page (§14.5, §16.14).**
+OBSERVED on an iPhone 11 Pro Max, optimized build, 136 downloads, medians of five starts after closing the app,
+seconds after the process began: with 2026-12-23's change Home's first frame was the whole page at 0.70, where the
+release before it had empty places at 0.82, and in the first 3 seconds the main thread was blocked for 0.59 instead of
+1.53. Three details still came late. The page now keeps how many songs of a Hear the Rest album are in the Library, and
+an unread Library no longer counts as an empty one. A mix's card takes its color from the first cover it shows, not from
+one the server has no picture for. The mini player's cover is in a small file of its own, written with every song.
+On Apple four threads can read the database at the same time instead of one: for about 0.13 s of that start the main
+thread had waited for another reader. What these last changes do on an iPhone is not measured yet.
+
+**2026-12-24 — Playlists go into folders (`dulcetPlaylistFolders` v1, §29.9).** A person sorts the playlists of their
+My Library into folders, and folders into folders. Each person's are their own, so a playlist several people have is
+where each of them put it. Two tables of the server's own hold them, and the tables that were there are as they were: a
+server one version back runs on the same database and shows one flat list, as other OpenSubsonic apps do.
+
+**2026-12-24 — The Discover and Wishlist app tests and their four jobs are gone (§21.6).** `discover-wishlist-macos`,
+`-iphone`, `-ipad` and `-android` ran only by dispatch, took the longest of all, and tested pages that change with every
+round. The server's and the core's side stay in `core-ci` (`run-discover-wishlist-proofs components` and `sessions`). The
+`FEATURES.yml` cells those tests proved say `partial`. `core-ci` now resolves Android's evidence on every run with all its
+legs, since nothing it cites is dispatch-only any more.
+
 **2026-12-24 — A slow source is answered for, not waited for (§29.10).** MusicBrainz took 8 to 11 s for an answer
 (**OBSERVED** 2026-12-24) and the server gave up on a connection after 5, so no album from Discover could be opened,
 however often one tried, and nothing was kept for the next time. Now the source gets its time in the background and a
@@ -8841,6 +8858,32 @@ to 88 s). The server held the request until it was there, and an app has four to
 all, so a page opened after New stood empty for 25 s. At most two of a person's requests now wait for such a picture,
 a second at most; the others are told to come back at once, and the fetching goes on. The server fetches a shelf's
 pictures when it hands out the shelf. The app sends at most two such requests at a time.
+
+**2026-12-24 — An account whose Keychain entry is missing is signed in again under its own id.** A Keychain entry
+stays on its device (`AfterFirstUnlockThisDeviceOnly`), so an iPhone, iPad or Mac set up from a backup has the
+account list and the database without the password, and signing in used to end in "The Account Could Not Be Saved".
+A missing entry (`errSecItemNotFound` only) now counts as no saved password: the form opens with the server and
+username the database holds, and the same person on the same server keeps the account id and all it owns. Anyone
+else, or another server, follows the rules for replacing an account. A locked or failing Keychain is never taken
+for a missing entry, and nothing is saved over it. With several accounts each is judged alone. On Android nothing
+is copied: `allowBackup="false"` did not stop every device-to-device transfer from Android 12 on, so
+`dataExtractionRules` now excludes all app data, and a new device starts at an empty sign-in form.
+
+**2026-12-24 — A server that still holds the same library continues without a question.** A Dulcet Server that is
+restored or whose database is replaced answers with another `instanceId`. The app used to treat that as another
+library and offered to delete its downloads and unsent changes. Now `ServerIdentityGate` first asks `getSong` about
+up to 24 songs the device knows, downloads first, and compares title, artist, album and length (within 3 seconds).
+Three of the four make a match. The library is the same when at least half match, or all but one of fewer than
+four, and at most one id names another song. The new identity is then accepted, every download, queue, position and unsent
+change stays, and the library is read again in full, before any outbox is sent. Going back to the earlier instance
+works the same way. A song the server no longer has goes the way of any deleted song: a chosen download stays on the
+device, an automatic one leaves after the next complete My Library read. Another library asks the person as before,
+and is asked about its songs once until they answer or the identity changes. A server that fails to answer
+decides nothing. A device with nothing to lose accepts without asking. Another server type always asks.
+For an account with several addresses, an address set aside for its new instance answers only the identity and
+song lookups, over the HTTPS verified at enrollment, until the identity is accepted; such an account used to look
+unreachable with no question. The limits: songs added after the backup count as missing, so a device whose
+songs are mostly newer still asks.
 **2026-12-24 — A damaged song that plays gets a loudness, and the log says why one has none (§29.2).** One bad
 frame used to leave a song without a level for good, and the log named only the track. The strict decode still
 comes first, because a share that falters must not leave a wrong value. After three refusals and six hours the
@@ -8969,7 +9012,7 @@ Radiohead ISRC Deezer names a collection by several artists, MusicBrainz the stu
 again; on Apple on the main thread, once at launch and once more after signing in. OBSERVED in the iOS simulator
 with 58 songs, optimized build, five starts on a heavily loaded computer: the main thread did not rest between
 Home's first and second frame (0.46 to 0.73 s), and 0.10 to 0.33 s of that was this work. The effect on an
-iPhone is not measured yet. A finished file at its recorded length now stands without being read, and the same
+iPhone is in the entry of 2026-12-24. A finished file at its recorded length now stands without being read, and the same
 account is reconciled once. The stored page now also holds covers the app made itself and covers it had in
 another size, remembers which cards have none, and is written a second after a change and when the app leaves
 the foreground.
@@ -11492,7 +11535,8 @@ detection. The observed acceptance tests and each platform's remaining evidence 
 The account's accepted lineage is durable independently of the disposable seen-cache. Connection
 and reconnection validate it before any epoch read or queued mutation delivery; background scrobble
 drains validate before attempting old IDs. A mismatch keeps the old account offline and requests
-account review. Detection never deletes, adopts a new identity, or silently sends old IDs. After
+account review, unless its songs show the same library (entry of 2026-12-24). Detection never deletes
+or silently sends old IDs. After
 confirmation, playback and preloads are retired, the old reader is closed, local media and the old
 namespace are removed, and a fresh provider ID owns the replacement. Seen-cache, queue, resume,
 mutation/scrobble outboxes, artwork and media therefore cannot cross the replacement boundary.
@@ -18150,6 +18194,16 @@ removes, or leaves, and its answer goes into the cached playlist, so no list has
 leaving, the list is read anew. `seenDulcetPlaylist` follows when the person opens the page; opened without a
 connection, the mark goes at once and the call is sent with the outboxes at the next one, and a list read before
 that doesn't bring it back. People are told apart by id, because two can have one name.
+
+**Folders of playlists** are a person's own and stand in My Library only; the Server Library's list stays flat. The
+server says them with `getPlaylists` ([`dulcetPlaylistFolders`](../../dulcet-server/dulcet-playlist-folders-extension.md)),
+and every published list of the person's playlists carries the whole tree (`PlaylistFolders.kt`), the apps' own changes
+in it from the moment they are made. Those wait in the outbox like any other change, by folder and by playlist, the last
+word winning, so a folder can be made and filled without a connection; a folder gets its id on the device. The server
+refuses to put a folder into itself, which two devices can ask of it with a move each while they are apart. The second
+one takes its move back and says so. A page of playlists shows folders first, by name, each with the pictures of four
+playlists in it, and typing there looks through all of them. Deleting a folder leaves its playlists, one level up.
+iPhone, iPad and Mac make and fill folders; Apple TV, CarPlay and Android open them.
 
 **One seam for the wire.** Detection, paging and add/remove go through `MyLibraryTransport`.
 `OpenSubsonicMyLibraryTransport` is the only implementation; another protocol can replace it

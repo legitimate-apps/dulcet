@@ -217,3 +217,28 @@ private extension DulcetPlaylistPeoplePage {
         self.init(people: page.people.map { .init(person: person($0), isMaker: $0.maker, songs: Int($0.songs)) }, others: page.others?.map(person))
     }
 }
+
+// What a person sorts their playlists into (spec §29.9).
+
+extension DulcetCoreLibraryReader: DulcetPlaylistFolderKeeping {
+    private var folders: ApplePlaylistFoldersClient { ApplePlaylistFoldersClient(reader: client) }
+
+    func createPlaylistFolder(named name: String, in parent: String?, holding playlistIDs: [String]) {
+        _ = folders.create(name: name, parent: parent, playlistIds: playlistIDs)
+    }
+
+    func renamePlaylistFolder(_ id: String, to name: String) { _ = folders.rename(id: id, name: name) }
+
+    func movePlaylistFolder(_ id: String, into parent: String?) { _ = folders.move(id: id, parent: parent) }
+
+    func deletePlaylistFolder(_ id: String) { _ = folders.delete(id: id) }
+
+    func putPlaylists(_ playlistIDs: [String], into folder: String?) { _ = folders.put(playlistIds: playlistIDs, folder: folder) }
+
+    func observeRefusedPlaylistFolders(_ told: @escaping @MainActor (String, String?) -> Void) {
+        _ = folders.onRefusal { refusal in
+            let (name, into) = (refusal.name, refusal.into)
+            MainActor.assumeIsolated { told(name, into) }
+        }
+    }
+}

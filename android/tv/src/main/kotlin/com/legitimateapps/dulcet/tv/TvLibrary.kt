@@ -208,6 +208,8 @@ import com.legitimateapps.dulcet.ui.MediaArtwork
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
+import com.legitimateapps.dulcet.library.PlaylistFolderRows
+import com.legitimateapps.dulcet.library.playlistRows
 
 /*
  * The TV app once an account exists (spec §3, Phase 5): the library and search, each a root, with the
@@ -245,6 +247,7 @@ internal const val ROUTE_RECENTLY_ADDED = "recentlyAdded"
 internal const val ROUTE_RECENTLY_PLAYED = "recentlyPlayed"
 private const val ALBUM = "album:"
 private const val PLAYLIST = "playlist:"
+private const val PLAYLIST_FOLDER = "playlistFolder:"
 private const val ARTIST = "artist:"
 private const val GENRE = "genre:"
 
@@ -401,6 +404,8 @@ internal fun TvLibraryEntry(
                                     top == ROUTE_ACCOUNT -> TvAccountScreen(account, navigator)
                                     top == ROUTE_CONNECTIONS -> TvConnectionsScreen()
                                     top == ROUTE_STORAGE -> TvStorageScreen()
+                                    top.startsWith(PLAYLIST_FOLDER) ->
+                                        TvPlaylistsGrid(account, session, navigator, folder = top.removePrefix(PLAYLIST_FOLDER))
                                     top.startsWith(PLAYLIST) ->
                                         TvPlaylistScreen(account, session, playback, playingRawId, top.removePrefix(PLAYLIST), navigator)
                                     top.startsWith(ARTIST) ->
@@ -1337,10 +1342,14 @@ private fun TvBrowseGrid(account: SearchAccount, session: LibrarySession, surfac
                          filters: com.legitimateapps.dulcet.library.LibraryCategoryState? = null,
                          emptyActionLabel: String? = null, onEmptyAction: (() -> Unit)? = null,
                          leadingCard: (@Composable () -> Unit)? = null,
+                         playlists: ((AndroidLibraryPublication?) -> PlaylistFolderRows)? = null, openFolder: (String) -> Unit = {},
                          open: (AndroidLibraryItem) -> Unit) {
     val publication by surface.state.collectAsState()
     val observation by session.observation.collectAsState()
-    val current = publication
+    val rows = playlists?.invoke(publication)
+    // A page of playlists lists what is in one folder.
+    val current = if (rows == null) publication else publication?.copy(items = rows.playlists)
+    val folders = rows?.folders.orEmpty()
     val grid = rememberLazyGridState()
     // A different window (another order) is a different list: it starts at its top. The grid itself
     // stays, so the control that chose it keeps the remote.
@@ -1357,9 +1366,9 @@ private fun TvBrowseGrid(account: SearchAccount, session: LibrarySession, surfac
     LaunchedEffect(returning, current?.items?.size) {
         val size = current?.items?.size ?: return@LaunchedEffect
         // Grid index 0 is the header; items start at 1.
-        if (returning != null && returning < size) grid.scrollToItem(returning + 1)
+        if (returning != null && returning < size) grid.scrollToItem(returning + folders.size + 1)
     }
-    val settledEmpty = current != null && current.items.isEmpty() &&
+    val settledEmpty = current != null && current.items.isEmpty() && folders.isEmpty() &&
         current.itemsState == AndroidLibraryItemsState.Present &&
         current.freshness !is AndroidLibraryFreshness.Unavailable && current.freshness != AndroidLibraryFreshness.Loading
     LazyVerticalGrid(GridCells.Adaptive(180.dp),
@@ -1371,7 +1380,7 @@ private fun TvBrowseGrid(account: SearchAccount, session: LibrarySession, surfac
                 val filtered = filters?.filter?.takeIf {
                     settledEmpty && it.isNotBlank() && it != "all" && !filters.category.endsWith("playlists")
                 }
-                TvPageHeader(stringResource(title), listSpacing = when {
+                TvPageHeader(rows?.title ?: stringResource(title), listSpacing = when {
                     filtered != null || !settledEmpty && controls != null -> TvSpacing.l
                     else -> TvSpacing.xl
                 })
@@ -1404,13 +1413,18 @@ private fun TvBrowseGrid(account: SearchAccount, session: LibrarySession, surfac
                 }
             }
         }
-        if (current == null || current.items.isEmpty() && current.itemsState == AndroidLibraryItemsState.Loading) {
+        if (current == null || current.items.isEmpty() && folders.isEmpty() && current.itemsState == AndroidLibraryItemsState.Loading) {
             item(span = { GridItemSpan(maxLineSpan) }) { TvShelfSkeleton("$tag.loading.cards") }
         }
         if (leadingCard != null && !settledEmpty) item { leadingCard() }
+        itemsIndexed(folders, key = { _, folder -> "folder" to folder.id }) { position, folder ->
+            TvGlyphCard(DulcetIcons.Folder, folder.name,
+                pluralStringResource(SharedR.plurals.library_count_playlists, folder.playlistCount, folder.playlistCount.toString()),
+                "$tag.folder.${folder.id}", default = leadingCard == null && position == 0) { openFolder(folder.id) }
+        }
         itemsIndexed(current?.items.orEmpty(), key = { _, item -> item.rawId }) { position, item ->
             Box(Modifier.onFocusChanged { if (it.hasFocus) focusedCard = position }) {
-                TvContextCard(account, session, playback, item, "$tag.item.$position", default = leadingCard == null && position == 0,
+                TvContextCard(account, session, playback, item, "$tag.item.$position", default = leadingCard == null && folders.isEmpty() && position == 0,
                     width = null, rank = if (ranked) position + 1 else null,
                     caption = if (caption != null) caption(item) else tvItemSubtitle(item)) { open(item) }
             }
@@ -2201,10 +2215,40 @@ internal fun tvTrackSupportingLine(detail: String?, duration: Long?): String =
 
 // ---- Playlists (spec §18.6): browse, play, delete, and Add to playlist… (TvPlaylistAdd.kt) -----------
 
-/** The account's playlists, one response (§16.9); a "New playlist" card leads the grid. */
+/** A card with a symbol for its picture. */
 @Composable
-private fun TvPlaylistsGrid(account: SearchAccount, session: LibrarySession, navigator: TvNavigator) {
+private fun TvGlyphCard(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, caption: String?, tag: String, default: Boolean, open: () -> Unit) {
+    StandardCardContainer(modifier = Modifier.fillMaxWidth(),
+        imageCard = { interaction ->
+            Card(onClick = open, interactionSource = interaction,
+                modifier = Modifier.fillMaxWidth().aspectRatio(1f).tvFocus(tag, default = default),
+                scale = CardDefaults.scale(focusedScale = TV_CARD_FOCUS_SCALE),
+                shape = CardDefaults.shape(RoundedCornerShape(TV_CARD_RADIUS)),
+                border = tvCardBorder(RoundedCornerShape(TV_CARD_RADIUS))) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Icon(icon, null, Modifier.size(TV_EMPTY_ICON)) }
+            }
+        },
+        title = { TvCardCaption(title, caption) })
+}
+
+/**
+ * The account's playlists, one response (§16.9); a "New playlist" card leads the grid. With a [folder], what is in that
+ * one: it opens and plays here, and is changed on an Apple device.
+ */
+@Composable
+private fun TvPlaylistsGrid(account: SearchAccount, session: LibrarySession, navigator: TvNavigator, folder: String? = null) {
     EnterRoute()
+    if (folder != null) {
+        val surface = rememberSurface(session, PLAYLIST_FOLDER + folder) { openPlaylists() }
+        val publication by surface.state.collectAsState()
+        val isGone = publication.playlistRows(folder).isGone
+        LaunchedEffect(isGone) { if (isGone) navigator.leave(PLAYLIST_FOLDER + folder) }
+        return TvBrowseGrid(account, session, surface, "library.playlists", R.string.tv_library_playlists,
+            empty = TvEmptyCopy(stringResource(SharedR.string.playlist_folder_empty), null, null, icon = DulcetIcons.Folder),
+            playlists = { it.playlistRows(folder) }, openFolder = { navigator.open(PLAYLIST_FOLDER + it) }) { item ->
+            if (item is AndroidLibraryItem.Playlist) navigator.open(PLAYLIST + item.rawId)
+        }
+    }
     val surface = rememberSurface(session, ROUTE_PLAYLISTS) { openPlaylistsPage() }
     val filters = com.legitimateapps.dulcet.library.rememberLibraryCategory(session, "playlists")
     var creating by remember { mutableStateOf(false) }
@@ -2221,18 +2265,10 @@ private fun TvPlaylistsGrid(account: SearchAccount, session: LibrarySession, nav
         filters = filters,
         controls = { TvLibraryCategoryControls(filters) },
         leadingCard = {
-            StandardCardContainer(modifier = Modifier.fillMaxWidth(),
-                imageCard = { interaction ->
-                    Card(onClick = { creating = true }, interactionSource = interaction,
-                        modifier = Modifier.fillMaxWidth().aspectRatio(1f).tvFocus("library.playlists.new", default = true),
-                        scale = CardDefaults.scale(focusedScale = TV_CARD_FOCUS_SCALE),
-                        shape = CardDefaults.shape(RoundedCornerShape(TV_CARD_RADIUS)),
-                        border = tvCardBorder(RoundedCornerShape(TV_CARD_RADIUS))) {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Icon(DulcetIcons.Add, null, Modifier.size(TV_EMPTY_ICON)) }
-                    }
-                },
-                title = { TvCardCaption(stringResource(R.string.tv_new_playlist), null) })
-        }) { item ->
+            TvGlyphCard(DulcetIcons.Add, stringResource(R.string.tv_new_playlist), null, "library.playlists.new", default = true) { creating = true }
+        },
+        playlists = { it.playlistRows(typed = filters.filter.isNotBlank() && filters.filter != "all") },
+        openFolder = { navigator.open(PLAYLIST_FOLDER + it) }) { item ->
         if (item is AndroidLibraryItem.Playlist) navigator.open(PLAYLIST + item.rawId)
     }
 }

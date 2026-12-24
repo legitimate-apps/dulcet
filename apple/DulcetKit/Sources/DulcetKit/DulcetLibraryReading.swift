@@ -360,6 +360,8 @@ public final class DulcetLibrarySession {
     public private(set) var streamingServices: DulcetStreamingServices?
     /// Who is in a playlist; it has nothing to say where the server keeps one list of them.
     public private(set) var playlistPeople: DulcetPlaylistPeople?
+    /// What the person sorts their playlists into, for a reader that can keep folders.
+    public private(set) var playlistFolders: DulcetPlaylistFolders?
     /// Negotiation and lifecycle reports for the saved account, before the reader may send.
     @ObservationIgnored public var onSavedReconnectRequested: (@MainActor () -> Void)?
     @ObservationIgnored public var onServerIdentityChanged: (@MainActor () -> Void)?
@@ -410,6 +412,8 @@ public final class DulcetLibrarySession {
 #if os(iOS) || os(macOS)
     /// Where both are kept for the next start. Nil keeps nothing.
     @ObservationIgnored public var pageFiles: DulcetPageFiles?
+    /// The mini player's cover, for the app's first frame.
+    @ObservationIgnored private(set) var playerCover: DulcetPlayerCoverFile?
 #endif
 
     /// What was played here and the server's Recently Played may not say yet.
@@ -626,6 +630,7 @@ public final class DulcetLibrarySession {
         playlistMaker = (made as? any DulcetPlaylistMaking).map { DulcetPlaylistMaker(making: $0) { [weak self] in self?.post($0) } }
         streamingServices = (made as? any DulcetStreamingConnecting).map { DulcetStreamingServices(server: $0) }
         playlistPeople = (made as? any DulcetPlaylistPeopleReading).map { DulcetPlaylistPeople(reading: $0) }
+        playlistFolders = (made as? any DulcetPlaylistFolderKeeping).map { DulcetPlaylistFolders(keeping: $0) { [weak self] in self?.post($0) } }
         startReachability()
         if requested == .connected {
             observeConnection(start: made.connect)
@@ -653,6 +658,7 @@ public final class DulcetLibrarySession {
         } else {
             for page in [home, new] { page.startEmpty() }
         }
+        playerCover = account.flatMap { account in pageFiles.map { DulcetPlayerCoverFile(files: $0, account: account) } }
         newPage = new
 #endif
         homePage = home
@@ -679,6 +685,7 @@ public final class DulcetLibrarySession {
     public func close(completion: @escaping @MainActor () -> Void = {}) {
 #if os(iOS) || os(macOS)
         // Closing is what comes before an account's rows are deleted.
+        playerCover = nil
         pageFiles?.removeAll()
 #endif
         // A reader waiting for the previous one to close is never made.
@@ -746,6 +753,7 @@ public final class DulcetLibrarySession {
         streamingServices = nil
         playlistPeople?.close()
         playlistPeople = nil
+        playlistFolders = nil
         for window in windows.allObjects {
             window.dropSubscription()
         }
@@ -1672,6 +1680,7 @@ public final class DulcetLibraryWindowModel {
             session?.noteSurfaceAnswered(DulcetReaderSurface(self))
         }
         session?.observe(window.items)
+        if case .playlistsIn(.myLibrary, _) = query, window.freshness != .loading { session?.playlistFolders?.listed(window.playlistFolders) }
         if query == .listenNow(.recent) {
             said = window
             session?.recentlyPlayedAnswered(window)
@@ -1895,7 +1904,14 @@ private struct WindowShape: Equatable {
 @MainActor
 @Observable
 public final class DulcetReaderSearchModel {
-    public private(set) var publication: DulcetReaderSearchPublication?
+    public private(set) var publication: DulcetReaderSearchPublication? {
+        didSet {
+            guard let publication else { previous = nil; return }
+            if !publication.rows.isEmpty { previous = publication } else if publication.scope != .deviceWhileServerPending { previous = nil }
+        }
+    }
+    /// The last answer with rows. The screen keeps it while the next words are looked up, so it doesn't go blank with each letter.
+    public private(set) var previous: DulcetReaderSearchPublication?
     public private(set) var query = ""
 
     @ObservationIgnored private weak var session: DulcetLibrarySession?
@@ -1961,6 +1977,7 @@ public final class DulcetReaderSearchModel {
             return
         }
         self.query = query
+        if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { previous = nil }
         subscription?.updateQuery(query)
     }
 

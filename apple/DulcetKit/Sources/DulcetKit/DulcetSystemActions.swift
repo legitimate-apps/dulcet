@@ -174,7 +174,7 @@ public final class DulcetSystemActions {
         case .track:
             guard let track = item.playableTrack, !item.isUnavailableOffline else { throw Failure.unavailable }
             try enqueue([track], kind: .library, name: item.displayTitle, id: nil)
-        case .genre: throw Failure.unavailable
+        case .genre, .playlistFolder: throw Failure.unavailable
         }
     }
 

@@ -31,6 +31,7 @@ enum DulcetStrings {
     static let lidarrWrongKey = text("server.lidarr.wrongKey", "Wrong API key")
     static let lidarrNotLidarr = text("server.lidarr.notLidarr", "That isn't Lidarr")
     static let lidarrTooOld = text("server.lidarr.tooOld", "Lidarr is too old")
+    static let lidarrNoRecycleBin = text("server.lidarr.noRecycleBin", "Set a Recycling Bin in Lidarr first")
     static let lidarrNoAnswer = text("server.lidarr.noAnswer", "No answer")
     static let serverUnmatched = text("server.unmatched", "Needs an Album")
     static let serverAlbumLink = text("server.unmatched.link", "MusicBrainz Album Link")

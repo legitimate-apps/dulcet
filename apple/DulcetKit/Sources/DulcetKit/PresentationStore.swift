@@ -140,6 +140,7 @@ public enum DulcetReaderRoute: Hashable, Sendable {
     case artist(DulcetProviderItemID)
     case artistTopSongs(DulcetProviderItemID)
     case playlist(DulcetProviderItemID)
+    case playlistFolder(DulcetProviderItemID)
     case genre(String)
     /// One album list in one order: a home row's "See All".
     case albumList(DulcetAlbumListType)
@@ -398,6 +399,7 @@ public final class DulcetPresentationStore {
 #if os(macOS) || os(iOS)
     /// What is folded in the sidebar and on the Library page, kept on this device.
     var foldedLists = DulcetFoldedLists.saved
+    var openFolders = DulcetFoldedLists.openFolders
 #if os(macOS)
     /// The Mac's sidebar has settled which lists start open, for a person who has not folded any.
     @ObservationIgnored var hasFittedSidebar = false
@@ -655,6 +657,8 @@ public final class DulcetPresentationStore {
     /// Bumped when a picture already on screen has been replaced, such as a made cover by the real
     /// one; artwork views ask again, and an unchanged picture answers from memory.
     private(set) var artworkRevision = 0
+    /// Counts when the stored cover of the song in the player came in. The mini player may be drawn before it is read.
+    var playerCoverArrivals = 0
 
     /// Bumped whenever the source says a download state may have changed; read by
     /// `downloadState(for:)` so every row showing one is drawn again.

@@ -7,7 +7,11 @@ data class OpenAlbum(val item: DiscoverItem, val cover: String?, val tracks: Int
 /** An artist and a song in Deezer's open catalogue. [preview] is the half minute of the song anyone may hear, [rank] how much it is played, up to about a million. */
 data class OpenArtistRow(val id: String, val name: String, val fans: Long)
 data class OpenSongRow(val id: String, val title: String, val artist: String, val seconds: Int, val isrc: String?, val explicit: Boolean, val preview: String?, val rank: Int)
-data class OpenAlbumPage(val album: OpenAlbum, val barcode: String?, val songs: List<EditionTrack>)
+data class OpenAlbumPage(val album: OpenAlbum, val barcode: String?, val songs: List<EditionTrack>, val fans: Long = 0)
+/** A song found by its name, and the album it was found on. */
+data class OpenHit(val song: OpenSongRow, val on: OpenAlbum)
+/** What a search found: [songs] of that name, best known first, and [albums]. [wellKnown], the first of them, goes before the songs. */
+data class OpenAnswer(val wellKnown: OpenAlbum?, val songs: List<OpenHit>, val albums: List<OpenAlbum>)
 data class OpenArtist(val id: String, val name: String, val picture: String?, val albums: List<OpenAlbum>)
 
 /**
@@ -50,20 +54,35 @@ class DeezerClient(private val http: PoliteHttp, private val cache: DiscoverCach
     internal suspend fun knownSongs(artistId: String): List<String> = rows("/artist/$artistId/top", mapOf("limit" to "100")).mapNotNull { it.text("title")?.take(500) }
     internal suspend fun albumNames(artistId: String): List<String> = rows("/artist/$artistId/albums", mapOf("limit" to "100")).mapNotNull { it.text("title")?.take(500) }
 
-    /** Albums of that name, and an artist's own when it is an artist that was typed; otherwise the albums a song of that name is on. Every album once, whatever its editions. */
-    suspend fun albums(query: String): Cached<List<OpenAlbum>> {
+    /**
+     * What was most likely meant, first: a well-known album of that name, then the songs of that name people know with the
+     * albums they are on, then the other albums. When it is an artist that was typed, only albums: theirs, and those of that
+     * name. Every album once, whatever its editions. Of several with one name, those by an artist who [isHeld] come first.
+     */
+    suspend fun search(query: String, isHeld: (String) -> Boolean = { false }): Cached<OpenAnswer> {
         val named = load("/search/album", mapOf("q" to query, "limit" to "50"), DiscoverCache.HOUR) { root -> root.rows("data").mapNotNull { album(it.obj()) } }
         val own = unlessMissing { albumsOfArtist(query, named.value) }
-        val songs = if (own != null) null else unlessMissing {
+        if (own != null) return combineCached(listOf(named, own), order(query, named.value, own = own.value, isHeld = isHeld))
+        val songs = unlessMissing {
             load("/search/track", mapOf("q" to query, "limit" to "25"), DiscoverCache.HOUR) { root ->
                 root.rows("data").mapNotNull { element ->
                     val song = element.obj(); val on = song["album"] as? JsonObject ?: return@mapNotNull null
-                    album(JsonObject(on + ("artist" to (song["artist"] ?: JsonNull))))?.let { song.text("title").orEmpty() to it }
+                    OpenHit(songRow(song) ?: return@mapNotNull null, album(JsonObject(on + ("artist" to (song["artist"] ?: JsonNull)))) ?: return@mapNotNull null)
                 }
             }
         }
-        return combineCached(listOfNotNull(named, own, songs), order(query, named.value, songs?.value.orEmpty(), own?.value.orEmpty()))
+        // Of an album's editions people follow one, and it isn't always the plain one.
+        val wellKnown = exact(query, named.value).take(2).firstOrNull { album ->
+            named.value.filter { !it.isSingle() && sameAlbum(it, album) }.take(2).any { (unlessMissing { page(it.item.externalIds.getValue(DEEZER_ALBUM)) }?.value?.fans ?: 0) >= WELL_KNOWN_ALBUM }
+        }
+        return combineCached(listOfNotNull(named, songs), order(query, named.value, songs?.value.orEmpty(), wellKnown = wellKnown, isHeld = isHeld))
     }
+
+    /** Every edition the catalogue lists of one album by its artist. */
+    suspend fun editions(title: String, artist: String): List<OpenAlbum> =
+        load("/search/album", mapOf("q" to "$artist ${SongTitles.albumWords(title)}", "limit" to "50"), DiscoverCache.HOUR) { root -> root.rows("data").mapNotNull { album(it.obj()) } }.value
+            .filter { SongTitles.album(it.item.title) == SongTitles.album(title) && SongTitles.sameArtist(it.item.artist.orEmpty(), artist) }
+            .distinctBy { it.item.externalIds[DEEZER_ALBUM] }.take(12)
 
     private suspend fun <T> unlessMissing(ask: suspend () -> T): T? = try { ask() } catch (_: UpstreamUnavailable) { null } catch (_: UpstreamNotFound) { null }
 
@@ -122,7 +141,7 @@ class DeezerClient(private val http: PoliteHttp, private val cache: DiscoverCach
                 val song = element as? JsonObject ?: return@mapIndexedNotNull null
                 EditionTrack(1, index + 1, null, song.text("title") ?: return@mapIndexedNotNull null, (song["artist"] as? JsonObject)?.text("name").orEmpty(), song.text("duration")?.toLongOrNull()?.times(1000))
             }
-            OpenAlbumPage(found, root.text("upc")?.filter(Char::isDigit)?.takeIf { it.length in 8..14 }, songs)
+            OpenAlbumPage(found, root.text("upc")?.filter(Char::isDigit)?.takeIf { it.length in 8..14 }, songs, root.text("fans")?.toLongOrNull() ?: 0)
         }
     }
 
@@ -171,7 +190,7 @@ class DeezerClient(private val http: PoliteHttp, private val cache: DiscoverCach
         private val DATE = Regex("(?!0)\\d{4}-\\d{2}-\\d{2}")
         /** "Various Artists". */
         private const val SEVERAL_ARTISTS = "5080"
-        private val COPY = Regex("\\b(karaoke|tribute|originally performed|made famous|instrumental versions?|lullaby)\\b", RegexOption.IGNORE_CASE)
+        private val COPY = Regex("\\b(karaoke|tribute|originally performed|made famous|instrumentals?|lullab(y|ies)|covers?|kidz bop|tabata|8-?bit|vitamin string)\\b", RegexOption.IGNORE_CASE)
 
         /** An unknown artist's name is more likely an album's; and what is an album's name to the letter is no typing mistake. */
         internal fun isMeant(query: String, artist: String, fans: Long, isAlbumName: Boolean): Boolean {
@@ -189,27 +208,49 @@ class DeezerClient(private val http: PoliteHttp, private val cache: DiscoverCach
             return row[b.length]
         }
 
-        /** The typed artist's own albums, best known first; the title typed beside its artist, what is called exactly what was typed, then the album a song of that name is on, then the rest as answered; singles and imitations last. */
-        internal fun order(query: String, named: List<OpenAlbum>, songs: List<Pair<String, OpenAlbum>>, own: List<OpenAlbum> = emptyList()): List<OpenAlbum> {
-            val typed = SongTitles.album(query)
-            fun beside(title: String, artist: String?): Boolean {
-                val name = SongTitles.album(title); val by = SongTitles.artist(artist.orEmpty()).replace(" ", "")
-                return name.isNotEmpty() && by.isNotEmpty() && (typed == name + by || typed == by + name)
-            }
-            fun meant(album: OpenAlbum) = beside(album.item.title, album.item.artist)
-            fun single(album: OpenAlbum) = album.item.primaryType == "Single"
-            fun copy(album: OpenAlbum) = !COPY.containsMatchIn(query) && COPY.containsMatchIn(album.item.title + " " + album.item.artist.orEmpty())
+        /** Fewer people than this follow an album only because of its name. */
+        private const val WELL_KNOWN_ALBUM = 10_000L
+        /** How much a song is played, up to about a million, before it stands beside the first of its name. */
+        private const val WELL_KNOWN_SONG = 500_000
+        private const val SONGS = 3
+
+        private fun isCopy(query: String, vararg names: String?) = !COPY.containsMatchIn(query) && names.any { it != null && COPY.containsMatchIn(it) }
+        private fun OpenAlbum.isSingle() = item.primaryType == "Single"
+        private fun name(album: OpenAlbum) = SongTitles.album(album.item.title) to SongTitles.artist(album.item.artist.orEmpty())
+        private fun sameAlbum(a: OpenAlbum, b: OpenAlbum) = name(a) == name(b)
+        /** The plain edition stands for the others. */
+        private fun once(albums: List<OpenAlbum>) = albums.groupBy(::name).values
+            .map { same -> same.firstOrNull { SongTitles.plain(it.item.title) } ?: same.first() }
+        /** Records called exactly that which are more than one song, and no imitations. */
+        private fun exact(query: String, named: List<OpenAlbum>) = once(named.filter { !it.isSingle() && SongTitles.album(it.item.title) == SongTitles.album(query) && !isCopy(query, it.item.title, it.item.artist) })
+        /** The title typed beside its artist, in either order. */
+        private fun isBeside(query: String, title: String, artist: String?): Boolean {
+            val typed = SongTitles.album(query); val name = SongTitles.album(title); val by = SongTitles.artist(artist.orEmpty()).replace(" ", "")
+            return name.isNotEmpty() && by.isNotEmpty() && (typed == name + by || typed == by + name)
+        }
+        /** "Dance The Night (From Barbie The Album)" is called "Dance The Night"; a remix or a live take is another song. */
+        private fun isCalled(query: String, title: String): Boolean {
+            val short = title.indexOfAny(charArrayOf('(', '['), 1).takeIf { it > 0 }?.let(title::take) ?: title
+            return SongTitles.sameVersion(title, query) && SongTitles.album(query).let { it == SongTitles.album(title) || it == SongTitles.album(short) }
+        }
+
+        internal fun order(query: String, named: List<OpenAlbum>, hits: List<OpenHit> = emptyList(), own: List<OpenAlbum> = emptyList(), wellKnown: OpenAlbum? = null, isHeld: (String) -> Boolean = { false }): OpenAnswer {
+            fun meant(album: OpenAlbum) = isBeside(query, album.item.title, album.item.artist)
+            fun held(artist: String?) = artist != null && isHeld(artist)
+            val called = hits.filter { !isCopy(query, it.song.title, it.song.artist, it.on.item.title) && (isBeside(query, it.song.title, it.song.artist) || isCalled(query, it.song.title)) }
+                .sortedByDescending { isBeside(query, it.song.title, it.song.artist) }.distinctBy { SongTitles.artist(it.song.artist) }
+            // The best known leads. Without a well-known album of that name it is there however little it is played.
+            val first = called.firstOrNull()?.takeIf { wellKnown == null || it.song.rank >= WELL_KNOWN_SONG }
+            val songs = listOfNotNull(first) + called.drop(1).filter { it.song.rank >= WELL_KNOWN_SONG }.sortedByDescending { held(it.song.artist) }.take(SONGS - 1)
             val known = named.associateBy { it.item.externalIds[DEEZER_ALBUM] }
             // A song's row doesn't say what kind of record it is on.
-            val (theirs, called) = songs.filter { beside(it.first, it.second.item.artist) || SongTitles.album(it.first) == typed }.partition { beside(it.first, it.second.item.artist) }
-            val on = (theirs + called).map { known[it.second.item.externalIds[DEEZER_ALBUM]] ?: it.second }
-                .filter { SongTitles.album(it.item.title) != typed && !meant(it) }.distinctBy { it.item.externalIds[DEEZER_ALBUM] }.take(3)
-            val rest = named.filter { !single(it) }
-            val all = own.filter { !single(it) } + rest.filter(::meant) + rest.filter { SongTitles.album(it.item.title) == typed } + on + rest + (own + named).filter(::single)
-            val ordered = all.filterNot(::copy) + all.filter(::copy)
-            val editions = ordered.groupBy { SongTitles.album(it.item.title) to SongTitles.artist(it.item.artist.orEmpty()) }
-            // The plain edition stands for the others.
-            return editions.values.map { same -> same.firstOrNull { SongTitles.plain(it.item.title) } ?: same.first() }
+            val on = songs.map { known[it.on.item.externalIds[DEEZER_ALBUM]] ?: it.on }
+            val more = named.filter { !it.isSingle() }
+            val rest = own.filter { !it.isSingle() } + more.filter(::meant) + exact(query, named).sortedByDescending { held(it.item.artist) } + more + (own + named).filter { it.isSingle() }
+            val (copies, others) = rest.partition { isCopy(query, it.item.title, it.item.artist) }
+            // A single is only the song it is named after, and that has its row.
+            fun isShown(album: OpenAlbum) = album.item.primaryType.let { it == null || it == "Single" } && songs.any { SongTitles.album(it.song.title) == SongTitles.album(album.item.title) && SongTitles.artist(it.song.artist) == SongTitles.artist(album.item.artist.orEmpty()) }
+            return OpenAnswer(wellKnown, songs, once(listOfNotNull(wellKnown) + (on + others + copies).filterNot(::isShown)))
         }
     }
 }

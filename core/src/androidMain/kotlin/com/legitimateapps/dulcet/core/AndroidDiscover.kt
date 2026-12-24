@@ -90,6 +90,8 @@ public class AndroidDiscoverClient(private val reader: AndroidLibraryReader) : D
         operation(completion) { target,done -> target.album(mbid,releaseId,done) }
     override fun albumTracks(mbid:String,releaseId:String,cursor:String?,completion:(DiscoverResult<DiscoverPage>)->Unit):DiscoverOperation =
         operation(completion) { target,done -> target.albumTracks(mbid,releaseId,cursor,done) }
+    override fun completeAlbum(id:String,completion:(DiscoverResult<DiscoverPage>)->Unit):DiscoverOperation =
+        operation(completion) { target,done -> target.completeAlbum(id,done) }
     override fun refreshHome()=command {it.refreshHome()}
     override fun shelf(id:String,cursor:String?,completion:(DiscoverResult<DiscoverShelfPage>)->Unit):DiscoverOperation =
         operation(completion) {target,done -> target.shelf(id,cursor,done)}
