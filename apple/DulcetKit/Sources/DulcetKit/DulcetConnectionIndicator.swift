@@ -109,6 +109,9 @@ final class DulcetConnectionNotice {
     private(set) var isShown = false
     /// Pages on screen with nothing to show. They say it themselves, with Try Again.
     var emptyPages = 0
+    /// A pale song was tapped, and what the page says itself may stand far below it.
+    private var answersSong = false
+    var isVisible: Bool { isShown && (emptyPages == 0 || answersSong) }
     @ObservationIgnored private var current: DulcetConnectionIndicator?
     @ObservationIgnored private var said: DulcetConnectionIndicator?
     @ObservationIgnored private var leaving: Task<Void, Never>?
@@ -134,10 +137,12 @@ final class DulcetConnectionNotice {
 
     /// Someone asked for something only the server has: a song that is not here, or a fresh page.
     /// False when nothing is wrong.
-    @discardableResult func say() -> Bool {
+    @discardableResult func say(toSong: Bool = false) -> Bool {
         guard let current else { return false }
-        if !isShown, emptyPages == 0 { AccessibilityNotification.Announcement(current.title).post() }
+        let before = isVisible
+        answersSong = toSong
         isShown = true
+        if !before, isVisible { AccessibilityNotification.Announcement(current.title).post() }
         leaving?.cancel()
         // With VoiceOver on, long enough to be read out and to reach Try Again.
         leaving = Task { [weak self] in

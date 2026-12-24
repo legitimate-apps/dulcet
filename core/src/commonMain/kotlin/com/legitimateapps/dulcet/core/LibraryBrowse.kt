@@ -146,6 +146,9 @@ internal fun interface LibraryEndpointTransport {
 
     suspend fun request(endpoint: String, parameters: Map<String, String>): LibraryEndpointResponse
 
+    /** Whether the server answers at all, asked on a connection of its own: the ones in use may hang. */
+    suspend fun ping(): LibraryEndpointResponse = request("ping", emptyMap())
+
     /**
      * A request whose parameters may repeat a name, in order — playlist edits (spec §18.6). With
      * [formPost] the parameters travel as a form body (the OpenSubsonic `formPost` extension). A
@@ -474,18 +477,30 @@ internal class KtorLibraryEndpointTransport(
     hostResolver: HostResolver,
     operationName: String = "library.browse",
 ) : LibraryEndpointTransport, AutoCloseableLibraryTransport {
-    private val client = AuthenticatedEndpointClient(
-        credentials = request.endpointCredentials(),
-        operationName = operationName,
-        saltSource = saltSource,
-        logSink = logSink,
-        hostResolver = hostResolver,
-    )
+    private val newClient = {
+        AuthenticatedEndpointClient(
+            credentials = request.endpointCredentials(),
+            operationName = operationName,
+            saltSource = saltSource,
+            logSink = logSink,
+            hostResolver = hostResolver,
+        )
+    }
+    private val client = newClient()
 
     override suspend fun request(
         endpoint: String,
         parameters: Map<String, String>,
     ): LibraryEndpointResponse = client.request(endpoint, parameters).toLibraryResponse()
+
+    override suspend fun ping(): LibraryEndpointResponse {
+        val own = newClient()
+        return try {
+            own.request("ping", emptyMap()).toLibraryResponse()
+        } finally {
+            own.close()
+        }
+    }
 
     override suspend fun requestBinary(endpoint: String, parameters: Map<String, String>, maxBodyBytes: Int): AuthenticatedEndpointResponse =
         client.request(endpoint, parameters, AuthenticatedEndpointRequestOptions(maxBodyBytes = maxBodyBytes))

@@ -1288,6 +1288,12 @@ struct PlaybackTransfer {
     var completedBody: Data { bodySnapshot?() ?? body }
 }
 
+/// Told of every piece of a song that arrives. While they do, a line that brings nothing else is slow, not dead.
+public enum DulcetServerSigns {
+    /// Set once, before anything plays.
+    nonisolated(unsafe) public static var heard: (@Sendable () -> Void)?
+}
+
 /// URLSession retains its delegate until invalidation completes. The delegate must not retain
 /// the resource which owns that session, including while a cancelled task is being torn down.
 private final class PlaybackSessionDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
@@ -1303,6 +1309,7 @@ private final class PlaybackSessionDelegate: NSObject, URLSessionDataDelegate, @
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        DulcetServerSigns.heard?()
         owner?.urlSession(session, dataTask: dataTask, didReceive: data)
     }
 

@@ -234,6 +234,7 @@ internal class AuthenticatedEndpointClient(
                     setBody(jsonBody)
                 }
                 statement.execute { response ->
+                    ConnectionNetworkEvents.heard()
                     if (response.status.value in setOf(401, 403, 429))
                         validatedRefusal = response.toSnapshot(ByteArray(0))
                     val body = options.maxBodyBytes?.let { response.bodyAsBytesWithin(it) }
@@ -373,6 +374,7 @@ internal class AuthenticatedEndpointClient(
             val count = channel.readAvailable(scratch, 0, scratch.size)
             if (count < 0) break
             if (count == 0) continue
+            ConnectionNetworkEvents.heard()
             total += count
             if (total > limit) throw AuthenticatedEndpointFailure(refusal)
             chunks += scratch.copyOf(count)

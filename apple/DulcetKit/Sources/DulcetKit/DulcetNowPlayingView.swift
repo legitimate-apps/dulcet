@@ -1172,7 +1172,7 @@ struct DulcetNowPlayingView: View {
                 // inside a song never lays it out.
                 HStack(spacing: DulcetSpacing.xs) {
                     ProgressView().controlSize(.small)
-                    Text(DulcetStrings.buffering).font(.footnote)
+                    Text(store.connectionTrouble ?? DulcetStrings.buffering).font(.footnote)
                 }
                 .opacity(bufferingCueShown ? 1 : 0)
                 .accessibilityHidden(!bufferingCueShown)
@@ -1256,8 +1256,10 @@ struct DulcetNowPlayingView: View {
                 if player.phase == .buffering, cueShown {
                     HStack(spacing: DulcetSpacing.xs) {
                         ProgressView().controlSize(.mini)
-                        Text(DulcetStrings.buffering).font(.caption)
+                        Text(store.connectionTrouble ?? DulcetStrings.buffering).font(.caption).lineLimit(1).minimumScaleFactor(0.8)
                     }
+                    // Between the times.
+                    .padding(.horizontal, DulcetSpacing.xxl)
                     .accessibilityIdentifier("dulcet.now-playing.buffering")
                 }
             }
