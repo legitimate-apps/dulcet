@@ -125,7 +125,11 @@ extension DulcetCoreLibraryReader: DulcetMyLibraryReading {
             showsEverything: publication.showsEverything,
             canChooseShows: publication.canChooseShows,
             hasServerPlaylists: publication.playlistLibraries,
-            publishesPlaylists: publication.publishesPlaylists)
+            publishesPlaylists: publication.publishesPlaylists,
+            server: publication.serverSongCount < 0 ? nil : DulcetServerLibraryTotals(
+                artists: Int(publication.serverArtistCount), albums: Int(publication.serverAlbumCount),
+                songs: Int(publication.serverSongCount), genres: Int(publication.serverGenreCount),
+                playlists: Int(publication.serverPlaylistCount)))
     }
 }
 

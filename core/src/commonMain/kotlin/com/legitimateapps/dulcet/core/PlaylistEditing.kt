@@ -1183,6 +1183,7 @@ internal class PlaylistEditor(
             val own = isThisAccount(record.owner)
             val twoLibraries = reader.playlistLibraries() != null
             item.copy(
+                covers = cache.playlistCovers(record.rawId),
                 editable = editable(record),
                 own = own,
                 twoLibraries = twoLibraries,
@@ -1241,8 +1242,13 @@ internal class PlaylistEditor(
             isPublic = details[PlaylistDetailField.Public]?.value?.toBooleanStrict() ?: item.isPublic,
             songCount = entries?.size ?: appendOnlyUnknown?.let { (item.songCount ?: 0) + it.suffix.size } ?: item.songCount,
             durationMilliseconds = if (entries != null) duration(entries) else item.durationMilliseconds,
+            covers = if (entries != null) covers(entries) else item.covers,
             pendingChanges = rows.isNotEmpty(),
         )
+    }
+
+    private fun covers(songs: List<String>): List<PlaylistCover> = guarded(emptyList()) {
+        songs.take(60).mapNotNull { cache.track(it)?.record }.map { PlaylistCover(it.rawId, it.albumRawId, it.artworkKey) }.onePerAlbum()
     }
 
     private fun localHeader(row: PendingPlaylistRow.Create) = LibraryItem.Playlist(
@@ -1252,6 +1258,7 @@ internal class PlaylistEditor(
         durationMilliseconds = duration(row.songs),
         owner = username,
         artworkKey = null,
+        covers = covers(row.songs),
         comment = row.comment,
         isPublic = row.isPublic,
         editable = true,

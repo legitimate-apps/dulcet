@@ -990,6 +990,11 @@ internal class LibraryReader(
         if (online) visibleHandles().filter { it.query == query }.forEach { it.revalidate(RevalidateCause.Refresh) }
     }
 
+    /** A playlist's songs were read here, and with them the picture its rows and tiles show. */
+    internal fun playlistCoversChanged(rawId: String) {
+        visibleHandles().filter { it.query is LibraryQuery.PlaylistList && it.mentionsAny(setOf(rawId)) }.forEach { it.republish() }
+    }
+
     /**
      * Re-reads a one-response list live after the device itself changed it on the server (a
      * playlist created or deleted), so the cached list and every open screen on it show the server's
@@ -1060,8 +1065,8 @@ internal class LibraryReader(
     fun open(query: LibraryQuery, listener: (LibraryPublication) -> Unit): LibraryWindowHandle {
         checkConfined()
         val handle: ReaderHandle = when (query) {
-            LibraryQuery.Downloaded, LibraryQuery.DownloadedAlbums, LibraryQuery.DownloadedArtists,
-            LibraryQuery.DownloadedPlaylists, LibraryQuery.Pinned, is LibraryQuery.ArtistTopSongs ->
+            LibraryQuery.Downloaded, LibraryQuery.DownloadedAlbums, LibraryQuery.DownloadedAlbumsRecent, LibraryQuery.DownloadedArtists,
+            LibraryQuery.DownloadedPlaylists, LibraryQuery.Pinned, LibraryQuery.RecentlySearched, is LibraryQuery.ArtistTopSongs ->
                 LibraryDepthWindow(this, query, listener)
             is LibraryQuery.Album -> AlbumDetailWindow(this, query, listener)
             is LibraryQuery.Artist -> CollectionDetailWindow(this, query, listener)
@@ -1691,9 +1696,14 @@ internal sealed interface LibraryQuery {
     data object Downloaded : LibraryQuery
     /** Downloaded, browsed by album, artist or playlist: each derived from the downloaded songs. */
     data object DownloadedAlbums : LibraryQuery
+
+    /** The same albums, the one with the latest download first. */
+    data object DownloadedAlbumsRecent : LibraryQuery
     data object DownloadedArtists : LibraryQuery
     data object DownloadedPlaylists : LibraryQuery
     data object Pinned : LibraryQuery
+    /** What was opened from Search on this device, the latest first. */
+    data object RecentlySearched : LibraryQuery
     data class ArtistTopSongs(val rawId: String) : LibraryQuery
     data object Genres : LibraryQuery
     data class SongsByGenre(val genre: String, val musicFolderId: String? = null) : LibraryQuery
@@ -1960,6 +1970,8 @@ internal sealed interface LibraryItem {
         val pendingChanges: Boolean = false,
         /** Created on this device and not yet on the server: its id is a local one, never sent. */
         val local: Boolean = false,
+        /** What its picture is made of; empty until its songs have been read here, and [artworkKey] stands in. */
+        val covers: List<PlaylistCover> = emptyList(),
         /** The maker's name as people know them; [owner] is the account's. */
         val ownerName: String? = null,
         /** The person signed in made it. */
@@ -2123,7 +2135,12 @@ internal data class PlaylistOverlayView(
  * track whose file is on the device and playable, [downloaded] is the subset the person's download
  * policy keeps (a cache-only row is local but never downloaded).
  */
-internal data class DownloadedTrackSets(val local: Set<String>, val downloaded: Set<String>) {
+internal data class DownloadedTrackSets(
+    val local: Set<String>,
+    val downloaded: Set<String>,
+    /** [downloaded], the latest one first ([OnDeviceMedia.newestFirst]). */
+    val newestFirst: List<String> = downloaded.toList(),
+) {
     companion object {
         val Empty = DownloadedTrackSets(emptySet(), emptySet())
     }
@@ -2204,13 +2221,14 @@ internal fun interface DownloadedTrackSource {
             override fun downloadedPlaylistRawIds(serverId: String): List<String> {
                 val automatic = (database.offlineLibraryQueries.selectSettings(serverId).executeAsOneOrNull()
                     ?.automatic_downloads ?: 1L) == 1L
-                val intents = database.libraryDepthQueries.selectEntries(serverId).executeAsList()
-                    .filter { it.category == PLAYLIST_DOWNLOAD_CATEGORY }.associate { it.raw_id to (it.value_ == "1") }
+                val projection = OfflineLibraryProjection(database)
+                val intents = projection.playlistDownloadIntents(serverId)
+                val followed = projection.automaticPlaylists(serverId)
                 val listed = database.seenCacheQueries.selectListMembers(serverId, canonicalListKey("getPlaylists", emptyMap()))
                     .executeAsList().filter { it.item_kind == "playlist" }.map { it.raw_id }
                 val downloaded = downloadedTrackRawIds(serverId)
                 if (downloaded.isEmpty()) return emptyList()
-                return (intents.filterValues { it }.keys + listed).distinct().filter { intents[it] ?: automatic }.filter { id ->
+                return (intents.filterValues { it }.keys + listed).distinct().filter { intents[it] ?: (automatic && followed(it)) }.filter { id ->
                     database.seenCacheQueries.selectListMembers(serverId, playlistDetailListKey(id)).executeAsList()
                         .any { it.raw_id in downloaded }
                 }

@@ -35,8 +35,7 @@ internal class OfflineLibraryProjection(private val database: DulcetDatabase) {
                 }
             }
         }
-        val intents = playlistDownloadIntents(serverId)
-        val playlistProjection = if (automatic) playlistTracks(serverId) { intents[it] != false }
+        val playlistProjection = if (automatic) playlistTracks(serverId, automaticPlaylists(serverId))
             else downloadedPlaylistTracks(serverId)
         complete = complete && playlistProjection.complete
         playlistProjection.tracks.forEach { (id, rank) -> tracks[id] = maxOf(tracks[id] ?: Long.MIN_VALUE, rank) }
@@ -57,16 +56,30 @@ internal class OfflineLibraryProjection(private val database: DulcetDatabase) {
 
     fun missingTrackIds(serverId: String, automatic: Boolean): List<String> {
         val ids = if (!automatic) downloadedPlaylistTracks(serverId).tracks.keys.toList()
-        else playlistDownloadIntents(serverId).let { intents ->
-            memberRanks(serverId).filterKeys { it.first == "track" }.keys.map { it.second } +
-                playlistTracks(serverId) { intents[it] != false }.tracks.keys
-        }
+        else memberRanks(serverId).filterKeys { it.first == "track" }.keys.map { it.second } +
+            playlistTracks(serverId, automaticPlaylists(serverId)).tracks.keys
         return ids.distinct().filter { database.seenCacheQueries.selectTrack(serverId, it).executeAsOneOrNull()?.source_container == null }
     }
 
     fun missingPlaylistIds(serverId: String, automatic: Boolean): List<String> =
         if (!automatic) downloadedPlaylistTracks(serverId).missingDetails
-        else playlistDownloadIntents(serverId).let { intents -> playlistTracks(serverId) { intents[it] != false }.missingDetails }
+        else playlistTracks(serverId, automaticPlaylists(serverId)).missingDetails
+
+    /**
+     * The playlists Automatic Downloads keeps here: what the person chose for one, else every one in
+     * My Library. What somebody else put in the Server Library waits until it is added (spec §29.9);
+     * one the server has said nothing about yet stays, so an update removes no download.
+     */
+    fun automaticPlaylists(serverId: String): (String) -> Boolean {
+        val intents = playlistDownloadIntents(serverId)
+        val library = database.myLibraryQueries.selectState(serverId).executeAsOneOrNull()
+        if (library?.advertised != 1L || library.playlist_libraries != 1L) return { intents[it] != false }
+        val kept = pendingMembership(serverId).filterKeys { it.first == LibraryEntityKind.Playlist.outboxName }.mapKeys { it.key.second }
+        return { id ->
+            intents[id] ?: kept[id]
+                ?: (database.seenCacheQueries.selectPlaylist(serverId, id).executeAsOneOrNull()?.in_library != 0L)
+        }
+    }
 
     /** Per-playlist download intent: true downloaded, false kept off this device. Absent follows the setting. */
     fun playlistDownloadIntents(serverId: String): Map<String, Boolean> =
@@ -84,16 +97,20 @@ internal class OfflineLibraryProjection(private val database: DulcetDatabase) {
     fun memberRanks(serverId: String): Map<Pair<String, String>, Long> {
         val members = database.myLibraryQueries.selectMembers(serverId).executeAsList()
             .associate { (it.item_kind to it.raw_id) to it.added_rank }.toMutableMap()
-        database.protectedReservedDataQueries.selectPendingMutations(serverId).executeAsList().forEach { row ->
-            if (row.field_.endsWith(".inLibrary")) {
-                val kind = row.field_.substringBefore('.')
-                val value = runCatching { Json.parseToJsonElement(row.value_).jsonObject["value"]?.jsonPrimitive?.intOrNull }.getOrNull()
-                if (value == 1) members[kind to row.target_id] = Long.MAX_VALUE
-                if (value == 0) members.remove(kind to row.target_id)
-            }
+        pendingMembership(serverId).forEach { (item, added) ->
+            if (added) members[item] = Long.MAX_VALUE else members.remove(item)
         }
         return members
     }
+
+    /** What was added to My Library here, or taken out, and the server has not confirmed: by outbox kind and id. */
+    private fun pendingMembership(serverId: String): Map<Pair<String, String>, Boolean> =
+        database.protectedReservedDataQueries.selectPendingMutations(serverId).executeAsList()
+            .filter { it.field_.endsWith(".${MutationField.InLibrary.wireName}") }
+            .mapNotNull { row ->
+                val value = runCatching { Json.parseToJsonElement(row.value_).jsonObject["value"]?.jsonPrimitive?.intOrNull }.getOrNull()
+                value?.takeIf { it in 0..1 }?.let { (row.field_.substringBefore('.') to row.target_id) to (it == 1) }
+            }.toMap()
 
     /** The account's playlists: its cached index with this device's pending creates and deletes. */
     fun playlistIds(serverId: String): Set<String> {

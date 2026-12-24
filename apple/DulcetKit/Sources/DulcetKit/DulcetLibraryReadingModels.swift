@@ -263,6 +263,8 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable {
     public let isPublic: Bool?
     /// Playlists only: whose library it is in, and what the person may do with it.
     public let standing: DulcetPlaylistStanding
+    /// Playlists only: what the picture is made of, once its songs have been read here.
+    public let covers: [DulcetArtwork]
     /// Tracks only: whether the server has a Dolby Atmos mix of this song (spec §29.4). It says
     /// nothing about what is playing.
     public let hasAtmosMix: Bool
@@ -311,7 +313,8 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable {
         trackGainDb: Double? = nil,
         trackPeak: Double? = nil,
         lastPlayed: Date? = nil,
-        standing: DulcetPlaylistStanding? = nil
+        standing: DulcetPlaylistStanding? = nil,
+        covers: [DulcetArtwork] = []
     ) {
         guard let itemKind = DulcetReaderItemKind(rawValue: kind) else { return nil }
         self.kind = itemKind
@@ -351,6 +354,17 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable {
         self.comment = comment
         self.isPublic = isPublic
         self.standing = standing ?? .init(isOwn: self.editable, mayRename: self.editable, mayDelete: self.editable)
+        self.covers = covers
+    }
+
+    /// The covers of songs named as the core names them: track, album and picture in turn, empty where unknown.
+    public static func covers(ofSongs names: [String], on server: String) -> [DulcetArtwork] {
+        stride(from: 0, to: names.count - names.count % 3, by: 3).map { at in
+            let album = names[at + 1], key = names[at + 2]
+            return DulcetArtwork.derived(seed: names[at], serverID: server, artworkKey: key.isEmpty ? nil : key)
+                .forTrack(.init(providerInstanceID: server, rawID: names[at]),
+                          album: album.isEmpty ? nil : .init(providerInstanceID: server, rawID: album), artist: nil)
+        }
     }
 
     /// The name to draw. A genre's name is its id; an item whose name the server never gave says
@@ -612,9 +626,13 @@ public enum DulcetLibraryQuery: Sendable, Hashable {
     case downloaded
     /// Downloaded, browsed by album, artist or playlist (spec §14.5.2).
     case downloadedAlbums
+    /// The same albums, the latest download first.
+    case downloadedAlbumsRecent
     case downloadedArtists
     case downloadedPlaylists
     case pinned
+    /// What was opened from Search on this device, the latest first.
+    case recentlySearched
     case artistTopSongs(rawID: String)
     case artist(rawID: String)
     case album(rawID: String)
@@ -635,7 +653,7 @@ public enum DulcetLibraryQuery: Sendable, Hashable {
     /// What is on this device, whichever way it is browsed.
     public var isDownloaded: Bool {
         switch self {
-        case .downloaded, .downloadedAlbums, .downloadedArtists, .downloadedPlaylists, .downloadedAlbum: true
+        case .downloaded, .downloadedAlbums, .downloadedAlbumsRecent, .downloadedArtists, .downloadedPlaylists, .downloadedAlbum: true
         default: false
         }
     }
@@ -653,9 +671,11 @@ public enum DulcetLibraryQuery: Sendable, Hashable {
         case .shuffleSongs: ("shuffleSongs", nil, nil, nil)
         case .downloaded: ("downloaded", nil, nil, nil)
         case .downloadedAlbums: ("downloaded.albums", nil, nil, nil)
+        case .downloadedAlbumsRecent: ("downloaded.albums.recent", nil, nil, nil)
         case .downloadedArtists: ("downloaded.artists", nil, nil, nil)
         case .downloadedPlaylists: ("downloaded.playlists", nil, nil, nil)
         case .pinned: ("pinned", nil, nil, nil)
+        case .recentlySearched: ("searched", nil, nil, nil)
         case let .artistTopSongs(rawID): ("artistTopSongs", rawID, nil, nil)
         case let .artist(rawID): ("artist", rawID, nil, nil)
         case let .album(rawID): ("album", rawID, nil, nil)

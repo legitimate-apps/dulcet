@@ -18,9 +18,13 @@ protocol DulcetCorePlaybackEngine: DulcetApplePlaybackEngine {
     )
     func setNowPlayingArtwork(_ imageData: Data?, for sessionID: DulcetPlaybackSessionID)
     func wakeTransportRetries(topologyChanged: Bool)
+    /// Whether the engine holds that prepared song open, so that Next can use it (`takeOverPreloaded`).
+    /// An engine that can't take a prepared song over on request always says no.
+    func holdsOpenPreload(_ attemptID: DulcetPlaybackAttemptID) -> Bool
 }
 
 extension DulcetCorePlaybackEngine {
+    func holdsOpenPreload(_ attemptID: DulcetPlaybackAttemptID) -> Bool { false }
     func presentPausedSelection(_ selection: DulcetSystemNowPlayingState?, attemptID: DulcetPlaybackAttemptID) -> Bool { false }
     func withdrawPausedSelection(for attemptID: DulcetPlaybackAttemptID?) {}
     func setNowPlayingArtwork(_ imageData: Data?, for sessionID: DulcetPlaybackSessionID) {}
@@ -1460,6 +1464,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             execute(.play(commandID: commandID("play"))) { [weak self] outcome in
                 self?.withdrawRefusedPlay(outcome, of: session.attemptId)
             }
+            publishBeforeFirstProgress(session)
         case .pause:
             setPlaybackPaused(true)
             invalidateMeasurements()
@@ -1492,13 +1497,20 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 publishFailure()
             }
             execute(.pause(commandID: commandID("pause")))
+            if !progressingSessions.contains(sessionID) {
+                // Should it fail unheard, what follows it stays paused as well.
+                _ = queueClient.recordStartPauseRequested(playbackSessionId: sessionID, attemptId: session.attemptId)
+            }
+            publishBeforeFirstProgress(session)
             settleAtmosSwitchNext()
         case .toggle:
             send(currentPresentation.nowPlaying?.isPlaying == true ? .pause : .play)
         case .next:
             clearCurrentEntryRecoveryBudget()
-            startOrStop(queueClient.nextForSession(playbackSessionId: sessionID, shouldAutoPlay: skipKeepsPlaying),
-                asksServer: true)
+            let transition = queueClient.nextForSession(playbackSessionId: sessionID,
+                shouldAutoPlay: skipKeepsPlaying, takesOverPreloaded: canTakeOverPreload)
+            if let next = preload, next.attemptID == transition.takeOverAttemptId { takeOver(next, transition) }
+            else { startOrStop(transition, asksServer: true) }
         case .previous:
             clearCurrentEntryRecoveryBudget()
             guard queueClient.acceptsCommand(playbackSessionId: sessionID, requiresSeekable: false) else { return }
@@ -1630,6 +1642,62 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         start(transition.startDirective, allowsUnavailableServerProbe: asksServer && permitsRemoteProbe,
             presentsPausedSelection: transition.startDirective?.shouldAutoPlay == false,
             continuingAtBoundary: asksServer && plays && !serverAvailable)
+    }
+
+    /// The engine holds the next song open, at the quality wanted now, and nothing about the current
+    /// one is still being settled. Whether it is the song Next goes to, the core says.
+    private var canTakeOverPreload: Bool {
+        guard let preload, preload.inEngine,
+              engine.holdsOpenPreload(DulcetPlaybackAttemptID(preload.attemptID)) else { return false }
+        return routeRecoveryTask == nil && heldRouteFailureAttempt == nil && pendingStarts.isEmpty
+            && startAwaitingConnection == nil && startingTrackLookup == nil && attemptAwaitingLocalMedia == nil
+    }
+
+    /// Next onto the prepared song. The queue is at it already; the engine follows, and what it then
+    /// reports of the song before is over for the core. Should it no longer be able to, the entry
+    /// starts afresh, as after any other Next.
+    private func takeOver(_ next: DulcetPreloadInFlight, _ transition: ApplePlaybackQueueTransitionDto) {
+        let outgoing = currentResource
+        pendingSeek = nil
+        retryLimitReachedForCurrentTrack = false
+        routePlaybackWanted = true
+        adopt(next)
+        // Before publishing, which sends the new song's crossfade and what the lock screen may offer
+        // for it: the engine takes neither for a song that is not its current one.
+        execute(.takeOverPreloaded(commandID: commandID("take-over"),
+            attemptID: DulcetPlaybackAttemptID(next.attemptID))) { [weak self] outcome in
+            // A skipped song needs no more bytes. One that ended by itself may still be fading out.
+            if case .accepted = outcome {} else { outgoing?.cancelPlayback() }
+            guard let self, case .rejected = outcome,
+                  queueClient.snapshot().snapshot?.currentSession?.attemptId == next.attemptID else { return }
+            preloadLog.append("take-over-refused")
+            startOrStop(queueClient.replayCurrent(shouldAutoPlay: routePlaybackWanted), asksServer: true)
+        }
+        publish(transition)
+    }
+
+    /// The prepared song is the current one from here on, whether the one before it ended or was skipped.
+    private func adopt(_ next: DulcetPreloadInFlight) {
+        currentResource = next.resource
+        currentRead = next.localCodec == nil ? next.qualityRead : nil
+        currentRead?.committed = true
+        currentResource?.promoteFromPrefetch()
+        // It can have been prepared during a pause that nobody has ended for it since.
+        currentResource?.setPlaybackPaused(!routePlaybackWanted)
+        if let currentRead { committedQuality = (next.sessionID, currentRead.quality) }
+        cachedFormat = next.localCodec.map { (next.attemptID, $0) }
+        currentSoundCheck = (next.sessionID, next.soundCheck)
+        preloadLog.append("advanced")
+        automaticPreloadFailuresByItem[next.track.id] = nil
+        currentRemoteAttemptID = next.corePlan == nil ? nil : next.attemptID
+        boundaryTransportRecoveryAttempt = next.endHeld ? next.attemptID : nil
+        routeRecoveryFailedAtMilliseconds = 0
+        currentPlanIsTranscoded = next.corePlan?.isTranscoded ?? false
+        // Promoted before its own Ready, the mark waits for that Ready (§29.4).
+        atmosAttempt = next.localMix != nil || next.corePlan?.isAtmos == true
+            ? (next.attemptID, next.track.id, next.ready, next.localMix) : nil
+        atmosHeldCache = next.heldCache && !next.ready ? (next.attemptID, next.track.id) : nil
+        preload = nil
     }
 
     // MARK: Queue editing (spec §14.1, §14.2)
@@ -2306,7 +2374,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 if fallBackToOriginal(read.attempt, error: error.coreName) { return }
                 if case .failedBeforeStart(_, .transport) = event { noteOpeningTransportFailure(read.attempt) }
             case .buffering:
-                if let next = preload, !next.endHeld, next.qualityRead != nil {
+                // A song that runs dry may need a lighter successor. One that waits at the place the
+                // listener jumped to says nothing of the kind, and the engine keeps the link for it.
+                if let next = preload, !next.endHeld, next.qualityRead != nil, jumpWithoutMusic != read.attempt {
                     discardPreload(next, reason: "buffering")
                 }
             case .bufferingEnded: requestPreloadIfNeeded()
@@ -2391,6 +2461,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                abs(position.playbackMilliseconds - jump.target) < 500 { unreportedJump = nil }
         case let .seekFailed(attemptID, _, _):
             if unreportedJump?.attemptID == attemptID.rawValue { unreportedJump = nil }
+        case let .positionChanged(attemptID, _, _):
+            if unreportedJump?.attemptID != attemptID.rawValue { jumpWithoutMusic = nil }
         default: break
         }
         settleAtmosSwitchNext()
@@ -2428,25 +2500,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         if case let .advancedToPreloaded(_, newAttemptID) = event,
            let currentPreload = preload,
            currentPreload.attemptID == newAttemptID.rawValue {
-            currentResource = currentPreload.resource
-            currentRead = currentPreload.localCodec == nil ? currentPreload.qualityRead : nil
-            currentRead?.committed = true
-            currentResource?.promoteFromPrefetch()
-            if let currentRead { committedQuality = (currentPreload.sessionID, currentRead.quality) }
-            cachedFormat = currentPreload.localCodec.map { (newAttemptID.rawValue, $0) }
-            currentSoundCheck = (currentPreload.sessionID, currentPreload.soundCheck)
-            preloadLog.append("advanced")
-            automaticPreloadFailuresByItem[currentPreload.track.id] = nil
-            currentRemoteAttemptID = currentPreload.corePlan == nil ? nil : newAttemptID.rawValue
-            boundaryTransportRecoveryAttempt = currentPreload.endHeld ? newAttemptID.rawValue : nil
-            routeRecoveryFailedAtMilliseconds = 0
-            currentPlanIsTranscoded = currentPreload.corePlan?.isTranscoded ?? false
-            // Promoted before its own Ready, the mark waits for that Ready (§29.4).
-            atmosAttempt = currentPreload.localMix != nil || currentPreload.corePlan?.isAtmos == true
-                ? (newAttemptID.rawValue, currentPreload.track.id, currentPreload.ready, currentPreload.localMix) : nil
-            atmosHeldCache = currentPreload.heldCache && !currentPreload.ready
-                ? (newAttemptID.rawValue, currentPreload.track.id) : nil
-            preload = nil
+            adopt(currentPreload)
         }
         if case let .playbackProgressBegan(attemptID, _, mediaPosition) = event,
            let session = transition.snapshot?.currentSession,
@@ -3420,6 +3474,14 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             heldSystemArtwork = []
             artworkPrefetchMisses = []
         }
+    }
+
+    /// The engine reports a Pause or a Play only of a song that has been heard. Until then the button
+    /// and the next skip learn of it here.
+    private func publishBeforeFirstProgress(_ session: ApplePlaybackCoreSessionDto) {
+        guard !progressingSessions.contains(session.playbackSessionId),
+              session.phase != Self.failedPhase, session.phase != Self.stoppedPhase else { return }
+        publish(queueClient.snapshot())
     }
 
     /// A Pause while the current entry's media is still opening: the start will not play it.
@@ -4470,11 +4532,14 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// The last jump until the engine has reported where it landed. That report and the command's
     /// outcome reach the main actor separately, so the outcome alone does not prove the core has it.
     private var unreportedJump: (attemptID: String, commandID: DulcetPlaybackCommandID, target: Int64)?
+    /// The attempt that jumped and has not been heard at its new place yet.
+    private var jumpWithoutMusic: String?
 
     private func seek(to position: Duration, session: ApplePlaybackCoreSessionDto) {
         let command = commandID("seek")
         pendingSeek = (session.attemptId, command, position.playbackMilliseconds)
         unreportedJump = (session.attemptId, command, position.playbackMilliseconds)
+        jumpWithoutMusic = session.attemptId
         publish(queueClient.snapshot())
         // The engine emits the position result first. Only the command outcome identifies
         // which drag ended when two consecutive seeks have the same destination.
@@ -4785,7 +4850,8 @@ extension DulcetReaderItem {
             standing: item.kind == "playlist" ? DulcetPlaylistStanding(
                 ownerName: item.ownerName, isOwn: item.own, inMyLibrary: item.inMyLibrary, inServerLibrary: item.inServerLibrary,
                 isKeepable: item.keepable, mayRename: item.mayRename, mayPublish: item.mayPublish, mayDelete: item.mayDelete
-            ) : nil
+            ) : nil,
+            covers: DulcetReaderItem.covers(ofSongs: item.covers, on: item.providerInstanceId)
         )
     }
 

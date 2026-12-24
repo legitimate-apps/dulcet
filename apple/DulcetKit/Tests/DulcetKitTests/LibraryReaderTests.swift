@@ -36,6 +36,8 @@ private class RecordingReader: DulcetLibraryReading, DulcetMyLibraryReading, Dul
     }
     func setLibraryPin(_ item: DulcetReaderItem, pinned: Bool) -> Bool { depthPins.append((item, pinned)); return true }
     func rememberSearch(_ text: String) -> Bool { depthSearches.append(text); return true }
+    var depthSearched: [String] = []
+    func rememberSearched(_ kind: DulcetReaderItemKind, rawID: String) -> Bool { depthSearched.append("\(kind.rawValue):\(rawID)"); return true }
     func clearRecentSearches() -> Bool { true }
 
     var libraryHandler: (@MainActor (DulcetMyLibrarySnapshot) -> Void)?
@@ -1826,7 +1828,7 @@ func backFromTheMenuBarLeavesOnePageAndOnlyOnTheLibrary() throws {
 
 #if !os(tvOS)
 @Test @MainActor
-func searchKeepsItsScopeAndEverywherePagesUntilTheAccountChanges() throws {
+func searchKeepsItsTabAndPagesUntilTheAccountChanges() throws {
     let saved = DulcetAccountConnectRequest(
         serverURL: "https://music.example.invalid",
         username: "listener",
@@ -1838,21 +1840,21 @@ func searchKeepsItsScopeAndEverywherePagesUntilTheAccountChanges() throws {
     store.searchKeepsPages = true
     #expect(store.searchScope == .server)
     store.navigate(to: .search)
-    store.searchScope = .everywhere
+    store.searchScope = .myLibrary
     store.searchQuery = "kali"
     let artist = DulcetReaderRoute.discover(.artist(mbid: "artist-1"))
     let album = DulcetReaderRoute.discover(.album(mbid: "album-1", releaseId: nil))
     store.pushReaderPage(artist)
     store.pushReaderPage(album)
-    #expect(store.selectedDestination == .search, "an Everywhere page opens inside Search")
+    #expect(store.selectedDestination == .search, "a page of music the server lacks opens inside Search")
     store.navigate(to: .library)
     store.navigate(to: .search)
     #expect(store.readerPath(for: .search) == [artist, album])
-    #expect(store.searchScope == .everywhere)
+    #expect(store.searchScope == .myLibrary)
     #expect(store.searchQuery == "kali")
     store.resetReaderNavigation()
     #expect(store.readerPath(for: .search).isEmpty)
-    #expect(store.searchScope == .server, "another account starts on its own server")
+    #expect(store.searchScope == .server, "another account starts on the server's music")
 }
 #endif
 
@@ -1906,6 +1908,26 @@ func aSearchResultOpensInsideSearchAndBackReturnsToTheSameResults() throws {
     store.showArtist(artistID)
     store.focusSearch()
     #expect(store.readerPath.isEmpty, "the search command comes back to the field")
+}
+
+@Test @MainActor
+func somethingSearchedForBeforeOpensAgainAndMovesToTheFront() throws {
+    let saved = DulcetAccountConnectRequest(
+        serverURL: "https://music.example.invalid", username: "listener", password: "fixture-password", allowLocalHTTP: false)
+    let factory = RecordingReaderFactory()
+    let (store, _, _) = readerModeStore(persisted: saved, providerInstanceID: "provider-reader", factory: factory)
+    store.searchKeepsPages = true
+    store.navigate(to: .search)
+    let reader = try #require(factory.made.first)
+
+    let album = item("album", "album-1")
+    store.openSearchedAgain(album)
+    #expect(store.selectedDestination == .search && store.readerPath == [.album(album.id)])
+    #expect(reader.depthSearched == ["album:album-1"])
+    store.openSearchedAgain(item("track", "song-1"))
+    #expect(store.readerPath == [.album(album.id)], "a song plays where the person is")
+    #expect(reader.depthSearched == ["album:album-1", "track:song-1"])
+    #expect(album.searchedDetail.hasPrefix(DulcetStrings.album))
 }
 
 @Test @MainActor
@@ -3297,28 +3319,19 @@ func eachListSaysWhichLibraryItIsAndHowMuchItHas() throws {
     let saved = DulcetAccountConnectRequest(serverURL: "https://music.example.invalid", username: "listener", password: "fixture-password", allowLocalHTTP: false)
     let (store, session, _) = readerModeStore(persisted: saved, providerInstanceID: "provider-reader", factory: factory)
     let reader = try #require(factory.made.first)
-    let before = reader.windows.count
-    store.serverCounts.read(from: session)
-    let asked = reader.windows.dropFirst(before)
-    #expect(asked.map(\.query) == [.artists, .albums(.alphabeticalByName), .songs, .genres])
-    let albums = try #require(asked.first { $0.query == .albums(.alphabeticalByName) })
-    albums.publish(window([], freshness: .cached(.revalidating, asOf: nil), coverage: "open", total: 4_000))
-    #expect(store.libraryCount(of: .myLibrarySection(.albums)) == 4_000, "a server with one library: its Albums are the server's")
-    #expect(!albums.events.contains("close"), "what the device remembers may be old")
-    albums.publish(window([], coverage: "open", total: 4_458))
-    #expect(albums.events.contains("close"), "read once, not followed")
-    #expect(store.libraryCount(of: .serverSection(.songs)) == nil, "not known yet")
+    #expect(store.libraryCount(of: .myLibrarySection(.albums)) == nil, "a server with one library says no numbers")
     #expect(store.libraryLine(for: .serverSection(.albums)) == nil, "one library needs no name")
 
+    let windows = reader.windows.count
     reader.libraryHandler?(DulcetMyLibrarySnapshot(availability: .available))
+    #expect(store.libraryLine(for: .serverSection(.albums)) == "Server Library", "an older server names no number")
+    reader.libraryHandler?(DulcetMyLibrarySnapshot(availability: .available, server: .init(artists: 789, albums: 4_458, songs: 44_051, genres: 585, playlists: 3)))
+    #expect(store.libraryCount(of: .serverSection(.songs)) == 44_051 && store.libraryCount(of: .section(.genres)) == 585)
     #expect(store.libraryLine(for: .serverSection(.albums)) == "Server Library \u{00B7} \(DulcetStrings.readerCount(.albums, 4_458))")
     #expect(store.libraryLine(for: .myLibrarySection(.albums)) == "My Library", "nothing in it yet")
     #expect(store.libraryLine(for: .section(.favourites)) == "My Library")
     #expect(store.libraryLine(for: .album(.init(providerInstanceID: "provider-reader", rawID: "a"))) == nil)
-
-    let windows = reader.windows.count
-    store.serverCounts.read(from: session)
-    #expect(reader.windows.count == windows, "not again within ten minutes")
+    #expect(reader.windows.count == windows, "the numbers cost no list")
 }
 
 @Test @MainActor

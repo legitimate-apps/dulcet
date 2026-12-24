@@ -105,6 +105,8 @@ public class AppleLibraryReaderItem internal constructor(
     /** A playlist only: may be put in the Server Library, or taken out if it is there. */
     public val mayPublish: Boolean = false,
     public val mayDelete: Boolean = false,
+    /** A playlist only: the songs whose covers make its picture, as track id, album id and artwork key in turn, each empty where unknown. */
+    public val covers: List<String> = emptyList(),
     public val releaseTypes: String = "",
     public val originalReleaseDate: String? = null,
     public val discographyGroup: String = "albums",
@@ -439,6 +441,7 @@ internal fun LibraryItem.toApple(providerInstanceId: String): AppleLibraryReader
         editable = editable, pendingChanges = pendingChanges, local = local, comment = comment, isPublic = isPublic,
         ownerName = ownerName, own = own, inMyLibrary = inMyLibrary, inServerLibrary = inServerLibrary, keepable = keepable,
         mayRename = mayRename, mayPublish = mayPublish, mayDelete = mayDelete,
+        covers = covers.flatMap { listOf(it.trackRawId, it.albumRawId.orEmpty(), it.artworkKey.orEmpty()) },
     )
     is LibraryItem.Genre -> AppleLibraryReaderItem(
         kind = "genre", providerInstanceId = providerInstanceId, rawId = rawId, title = rawId,

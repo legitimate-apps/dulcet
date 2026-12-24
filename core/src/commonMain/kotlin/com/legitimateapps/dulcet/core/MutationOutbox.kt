@@ -1083,15 +1083,20 @@ internal class LibraryReaderSession(
      */
     fun openSearch(
         config: LibrarySearchConfig = LibrarySearchConfig(),
+        /** Search only My Library, where the server offers one that is not everything it holds. */
+        inMyLibrary: Boolean = false,
         listener: (LibrarySearchPublication) -> Unit,
     ): LibrarySearchSession {
         reader.checkConfined()
         lateinit var session: LibrarySearchSession
         val changes: (Set<String>) -> Unit = { rawIds -> session.republishPendingChanges(rawIds) }
-        session = LibrarySearchSession(reader, config, listener) {
+        val libraryChanges: () -> Unit = { session.libraryChanged() }
+        session = LibrarySearchSession(reader, config, listener, onClose = {
             favourites.removeChangeListener(changes)
+            if (inMyLibrary) myLibrary.removeChangeListener(libraryChanges)
             searches -= session
-        }
+        }, library = { if (inMyLibrary) myLibrary.searchable() else null })
+        if (inMyLibrary) myLibrary.addChangeListener(libraryChanges)
         favourites.addChangeListener(changes)
         searches += session
         return session
