@@ -6794,7 +6794,7 @@
         },
         "tvos": {
           "status": "planned",
-          "reason": "Apple TV lists and plays a smart playlist like any other, with a gear beside its line, and changes nothing about it; not yet run there."
+          "reason": "Apple TV lists and plays a smart playlist like any other, with a gear beside its line, and changes nothing about its rules. The list, such a playlist's page and its menu were opened on an Apple TV simulator on 24 December 2026 against a disposable server, and it was played from there; no UI test yet."
         },
         "android": {
           "status": "planned",
