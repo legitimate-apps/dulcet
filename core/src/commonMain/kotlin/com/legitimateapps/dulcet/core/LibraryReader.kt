@@ -1068,6 +1068,11 @@ internal class LibraryReader(
         if (online) visibleHandles().filter { it.query == query }.forEach { it.revalidate(RevalidateCause.Refresh) }
     }
 
+    /** A heart, a rating or an addition to the library made here can change what an open playlist with rules holds. */
+    internal suspend fun rereadSmartPlaylists() {
+        if (online) visibleHandles().filter { it is CollectionDetailWindow && it.isSmart }.forEach { it.revalidate(RevalidateCause.Refresh) }
+    }
+
     /** A playlist's songs were read here, and with them the picture its rows and tiles show. */
     internal fun playlistCoversChanged(rawId: String) {
         visibleHandles().filter { it.query is LibraryQuery.PlaylistList && it.mentionsAny(setOf(rawId)) }.forEach { it.republish() }
@@ -1812,6 +1817,8 @@ internal sealed interface LibraryQuery {
     /** What was opened from Search on this device, the latest first. */
     data object RecentlySearched : LibraryQuery
     data class ArtistTopSongs(val rawId: String) : LibraryQuery
+    /** Artists the server holds that sound like this one, the closest first. */
+    data class SimilarArtists(val rawId: String) : LibraryQuery
     data object Genres : LibraryQuery
     data class SongsByGenre(val genre: String, val musicFolderId: String? = null) : LibraryQuery
 }
@@ -2106,6 +2113,9 @@ internal sealed interface LibraryItem {
         val peopleNames: List<PlaylistPerson> = emptyList(),
         /** Someone shared it with the person, who hasn't opened it yet. */
         val isNew: Boolean = false,
+        /** The server keeps its songs to rules, so nobody else changes them. */
+        val smart: Boolean = false,
+        val mayEditRules: Boolean = false,
     ) : LibraryItem {
         val inServerLibrary: Boolean get() = twoLibraries && isPublic == true
     }

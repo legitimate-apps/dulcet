@@ -75,7 +75,9 @@ val fatJar by tasks.registering(Jar::class) {
 
 tasks.test {
     useJUnitPlatform()
-    // Each fault runs its named checks and setup; the healthy test covers the whole suite once.
+    // The healthy test covers the whole suite once. Breaking the mock on purpose, fault by fault, is for whoever
+    // changes a check: -Pdulcet.conformance.faults=true
+    if (providers.gradleProperty("dulcet.conformance.faults").orNull != "true") filter { excludeTestsMatching("*every deliberate fault*") }
     maxHeapSize = "1g"
     testLogging {
         events("started", "passed", "failed")

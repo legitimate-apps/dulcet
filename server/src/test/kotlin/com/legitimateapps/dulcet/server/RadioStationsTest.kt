@@ -66,6 +66,41 @@ class RadioStationsTest {
         assertEquals(page.songs, ctx.radio.station(alice.id, page.id, null, page.session, 0, 30, december)!!.songs, "the reply's id carries on the same station")
     }
 
+    @Test fun `what follows an artist is by the likes of them, with their own between, from the folders the account may read`() = world {
+        val alice = ctx.users.create("alice", "password", false)
+        val bob = ctx.users.create("bob", "password", false)
+        ctx.db.write { execute("INSERT INTO music_folder(id,name,path) VALUES(2,'Private','/private')") }
+        rock(8, songs = 12)
+        rock(3, folder = 2, from = 20)
+        // Pop, and far better known, with a trace of rock: the genre alone would bring it all the time.
+        artist("Pop", mbid(40)); album("Pop", "Pop", listeners = 1_000_000, genre = "Pop"); album("PopRock", "Pop", songs = 1, listeners = 10, genre = "Rock")
+        ready()
+        ctx.db.write { execute("INSERT OR REPLACE INTO api_user_access(user_id,source_ids) VALUES(?,'[\"1\"]')", bob.id) }
+        val heard = "R3/1"
+        assertEquals(emptyList(), ctx.radio.following(alice.id, mapOf("ar-A3" to 1.0), setOf(heard), 30), "nobody waits for the library to be read")
+        listOf(alice, bob).forEach { ctx.radio.page(it.id, december) }
+        fun after(user: User) = List(4) { ctx.radio.following(user.id, mapOf("ar-A3" to 1.0), setOf(heard), 30) }
+        for (songs in after(alice)) {
+            val artists = songs.map { it.substringBefore('/') }
+            assertEquals(30, songs.toSet().size); assertFalse(heard in songs)
+            assertNotEquals("R3", artists.first(), "it has just been heard"); assertTrue(artists.count { it == "R3" } in 7..11, "$artists")
+            assertTrue(artists.zipWithNext().none { (x, y) -> x == y }, "$artists")
+            assertTrue(artists.count { it.startsWith("Pop") } <= 5, "$artists")
+        }
+        fun private(ids: List<String>) = ids.filter { it.substringBefore('/') in setOf("R20", "R21", "R22") }
+        assertTrue(private(after(alice).flatten()).isNotEmpty(), "control: alice hears the private folder")
+        assertEquals(emptyList(), private(after(bob).flatten()))
+        val similar = ctx.radio.similarArtists(bob.id, "ar-A3", 20)
+        assertEquals("ar-A8", similar.first(), "as close as the others here, and the best known"); assertEquals("ar-Pop", similar.last()); assertTrue(similar.none { it.startsWith("ar-A2") && it != "ar-A2" }, "$similar")
+    }
+
+    @Test fun `Discovery goes on with the library for someone who has played nothing yet`() = world {
+        val alice = ctx.users.create("alice", "password", false)
+        rock(8, songs = 12)
+        ready()
+        assertEquals(50, listen(alice, "discovery", "s", pages = 2).toSet().size)
+    }
+
     @Test fun `a hidden folder is in no station or tile for an account without it`() = world {
         val alice = ctx.users.create("alice", "password", false)
         val bob = ctx.users.create("bob", "password", false)
@@ -77,6 +112,7 @@ class RadioStationsTest {
         fun hidden(songs: List<String>) = songs.filter { it.removePrefix("R").substringBefore('/').toInt() >= 20 }
         assertTrue(hidden(listen(alice, "genre:rock", "s", pages = 4)).isNotEmpty(), "control: alice hears the private folder")
         assertEquals(emptyList(), hidden(listen(bob, "genre:rock", "s", pages = 4)))
+        assertEquals(emptyList(), hidden(listen(bob, "discovery", "s", pages = 2)))
         assertEquals(emptyList(), hidden(listen(bob, "artist:ar-A1", "s", pages = 4)))
         assertNull(ctx.radio.station(bob.id, null, "ar-A20", "s", 0, 25, december), "an artist only in the hidden folder")
         assertNotNull(ctx.radio.station(alice.id, null, "ar-A20", "s", 0, 25, december), "control")

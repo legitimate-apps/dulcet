@@ -38,7 +38,9 @@ enum DulcetMetrics {
     static let macInsetListRowMargins: CGFloat = 8
     /// How much of a scrolling page's height a message in place of its content takes: the page's title
     /// stands above it, and the player's bar floats over the end.
-    static let macStateMessageShare: CGFloat = 0.8
+    static let stateMessageShare: CGFloat = 0.8
+    /// The height of a page whose list cannot tell its message.
+    static let stateMessagePageHeight: CGFloat = 600
     static let macArtistListMinWidth: CGFloat = 180
     /// The width a page's covers are kept near. Music's: four across in a window 1,180 points wide, five
     /// at 1,518, and three in the smallest.
@@ -201,6 +203,11 @@ extension DulcetMetrics {
     static let macPickerSheetSize = CGSize(width: 480, height: 520)
     /// The Mac's page of people is as high as what is on it, up to this.
     static let macPeopleSheetMaxHeight: CGFloat = 640
+    /// The rules of a smart playlist on the Mac: one rule to a line.
+    static let macRulesSheetSize = CGSize(width: 600, height: 560)
+    /// In a rule, a number of up to six digits, before Dynamic Type scaling, and what is typed into on iPhone and iPad.
+    static let smartNumberWidth: CGFloat = 76
+    static let smartFieldHeight: CGFloat = 36
 
     /// The artist hero's Play glyph frame inside its glass circle, and Shuffle's beside it.
     static let heroPlayGlyphFrame: CGFloat = 40

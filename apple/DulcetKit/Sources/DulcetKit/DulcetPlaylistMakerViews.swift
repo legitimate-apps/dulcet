@@ -256,7 +256,7 @@ struct DulcetPlaylistRequestSheet: View {
                             .padding(DulcetSpacing.sm)
                             .background(.quaternary, in: RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius, style: .continuous))
                             .accessibilityIdentifier("dulcet.playlist.request.words")
-                        if let problem = maker.problems[recipe.id] ?? (recipe.failed ? DulcetPlaylistMaker.notMade(recipe) : nil) {
+                        if let problem = maker.problem(of: recipe) {
                             Text(problem)
                                 .font(.callout)
                                 .dulcetForeground(.primaryTextOnWindow)

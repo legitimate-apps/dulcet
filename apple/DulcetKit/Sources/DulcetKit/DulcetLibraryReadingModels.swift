@@ -213,10 +213,13 @@ public struct DulcetPlaylistStanding: Sendable, Hashable, Codable {
     public var named: [DulcetPerson]
     /// Someone shared it with the person, who hasn't opened it yet.
     public var isNew: Bool
+    /// The server keeps its songs to rules.
+    public var isSmart: Bool
+    public var mayEditRules: Bool
 
     public init(ownerName: String? = nil, isOwn: Bool = false, inMyLibrary: Bool = true, inServerLibrary: Bool = false,
                 isKeepable: Bool = false, mayRename: Bool = false, mayPublish: Bool = false, mayDelete: Bool = false, people: Int = 0,
-                named: [DulcetPerson] = [], isNew: Bool = false) {
+                named: [DulcetPerson] = [], isNew: Bool = false, isSmart: Bool = false, mayEditRules: Bool = false) {
         self.ownerName = ownerName
         self.isOwn = isOwn
         self.inMyLibrary = inMyLibrary
@@ -228,6 +231,8 @@ public struct DulcetPlaylistStanding: Sendable, Hashable, Codable {
         self.people = people
         self.named = named
         self.isNew = isNew
+        self.isSmart = isSmart
+        self.mayEditRules = mayEditRules
     }
 }
 
@@ -695,6 +700,8 @@ public enum DulcetLibraryQuery: Sendable, Hashable {
     /// What was opened from Search on this device, the latest first.
     case recentlySearched
     case artistTopSongs(rawID: String)
+    /// Artists on the server that sound like this one.
+    case similarArtists(rawID: String)
     case artist(rawID: String)
     case album(rawID: String)
     /// An album as Downloaded shows it: only its songs downloaded on this device (spec §14.5.2).
@@ -739,6 +746,7 @@ public enum DulcetLibraryQuery: Sendable, Hashable {
         case .pinned: ("pinned", nil, nil, nil)
         case .recentlySearched: ("searched", nil, nil, nil)
         case let .artistTopSongs(rawID): ("artistTopSongs", rawID, nil, nil)
+        case let .similarArtists(rawID): ("similarArtists", rawID, nil, nil)
         case let .artist(rawID): ("artist", rawID, nil, nil)
         case let .album(rawID): ("album", rawID, nil, nil)
         case let .downloadedAlbum(rawID): ("album", rawID, "downloaded", nil)

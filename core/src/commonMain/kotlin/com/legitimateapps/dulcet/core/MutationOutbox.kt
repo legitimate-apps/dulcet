@@ -869,6 +869,7 @@ internal class LibraryFavourites(
         }
         val pending = outbox.pendingCount().toInt()
         busyRun.flushed(met429, sent, pending)
+        if (saved > 0) reader.scope.launch { reader.rereadSmartPlaylists() }
         MutationFlushReport(sent, saved, adopted, refused, superseded, deferred.size, stoppedBy, pending)
     } }
 
@@ -1018,6 +1019,9 @@ internal class LibraryReaderSession(
         foldersRef = folders
         playlists.addOutcomeListener { if (it is PlaylistEditOutcome.Created) folders.launchFlush() }
     }
+
+    /** Playlists the server keeps to rules (§29.9). */
+    val smartPlaylists = SmartPlaylists(reader, discoverStore, formPost)
 
     /**
      * My Library (§29.9): offered only while the account's server advertises `dulcetLibrary`; on

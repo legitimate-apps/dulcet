@@ -501,6 +501,11 @@ internal data class ListRequestSpec(
                 val tracks = parseReaderRandomSongs(it)
                 ParsedList(tracks.map { t -> CacheListMember(CacheItemKind.Track, t.rawId) }, CacheEntities(tracks = tracks))
             }
+            is LibraryQuery.SimilarArtists -> whole("getArtistInfo2", mapOf("id" to query.rawId)) {
+                // A mention, not the artist's own record: it leaves what is known of them alone.
+                val artists = parseReaderSimilarArtists(it).filter { a -> a.rawId != query.rawId }.map { a -> a.copy(nameOnly = true) }
+                ParsedList(artists.map { a -> CacheListMember(CacheItemKind.Artist, a.rawId) }, CacheEntities(artists = artists))
+            }
             LibraryQuery.Genres -> whole("getGenres", emptyMap()) {
                 ParsedList(parseReaderGenres(it).map { g -> CacheListMember(CacheItemKind.Genre, g) }, CacheEntities())
             }
@@ -676,6 +681,8 @@ internal class ListWindow(
 
     private var pendingAnchor: LibraryAnchor? = null
     private var activeJumpJob: Job? = null
+    /** A letter asked of the server and not reached yet, and the row that was at the top when it was. */
+    private var owedLetter: Pair<String, String?>? = null
     private var cachedLeadingPlacement: Pair<String?, CatalogLetterPlacement>? = null
 
     /** The letters single rows of this list were under, by place, for as long as the catalog stands still. */
@@ -728,6 +735,7 @@ internal class ListWindow(
         viewportFirstRawId = null
         viewportSerial += 1
         pendingAnchor = null
+        owedLetter = null
         cachedLeadingPlacement = null
         holdsPlaceInNewList = false
         owedExtends.clear()
@@ -1650,6 +1658,8 @@ internal class ListWindow(
         viewport = visiblePositions.min()..visiblePositions.max()
         viewportFirstRawId = published.getOrNull(from)?.rawId
         viewportSerial += 1
+        // Whoever scrolls on no longer waits for the letter.
+        if (owedLetter?.let { it.second != viewportFirstRawId } == true) owedLetter = null
         if ((query is LibraryQuery.AlbumList || query is LibraryQuery.PlaylistList) && published.isNotEmpty()) {
             val itemsFrom = firstIndex.coerceIn(0, published.lastIndex)
             val itemsTo = lastIndex.coerceIn(itemsFrom, published.lastIndex)
@@ -1669,6 +1679,7 @@ internal class ListWindow(
         if (closed) return
         val target = normalizeCatalogIndexLetter(letter) ?: return
         val mode = letterJumpMode() ?: return
+        owedLetter = null
         val current = published
         val state = cache.listState(spec.listKey)
         val allHere = publishedSongsOrder?.whole == true
@@ -1690,6 +1701,7 @@ internal class ListWindow(
             return
         }
         activeJumpJob?.cancel()
+        owedLetter = target to viewportFirstRawId
         activeJumpJob = launchRead {
             performServerLetterJump(target, mode)
         }
@@ -1698,6 +1710,7 @@ internal class ListWindow(
     override fun jumpToPositions(first: Int, last: Int) {
         reader.checkConfined()
         if (closed || !spec.paged || !reader.online || shownMeanwhile != null || publishedSongsOrder?.whole == true) return
+        owedLetter = null
         val total = cache.listState(spec.listKey)?.total?.takeIf { it > 0 } ?: return
         val start = first.coerceIn(0, total - 1)
         // No more than a screen's worth, whatever was asked, and the page after it: a song played
@@ -1803,6 +1816,8 @@ internal class ListWindow(
             // item landed on the next page, step forward one page so the target letter is in view.
             val rowsAfter = itemsOf(cache.listRows(spec.listKey), dedupe = true).first
             val stateAfter = cache.listState(spec.listKey)
+            // The read failed: the rows are still those of the old place, and none of them is the letter's.
+            if (stateAfter == null || places.first !in stateAfter.firstLoadedOffset..stateAfter.endLoadedOffset) return@live
             val lastRank = rowsAfter.lastOrNull()?.let { itemLetterRank(it, mode, placement) }
             if (lastRank != null && lastRank < targetRank &&
                 stateAfter != null && stateAfter.coverage != CacheCoverage.Complete &&
@@ -1816,6 +1831,7 @@ internal class ListWindow(
             if (anchorIdx != null) {
                 viewportFirstRawId = finalRows[anchorIdx].rawId
                 pendingAnchor = LibraryAnchor(finalRows[anchorIdx].rawId, anchorIdx, chosen = true)
+                owedLetter = null
             }
         }
         emitSnapshot()
@@ -1985,6 +2001,15 @@ internal class ListWindow(
         publishedPositions = positions
         val current = reader.sessionEpoch
         val liveUnderCurrent = liveThisSession && current != null && state.windowEpoch == current.key
+        // The server went away under a letter jump: the rows on this device answer it.
+        val letter = owedLetter?.first?.takeIf { items.isNotEmpty() && (!reader.online || reader.serverUnreachable) }
+        val mode = letter?.let { letterJumpMode() }
+        if (letter != null && mode != null) {
+            owedLetter = null
+            val placement = knownPlacement(items, state.firstLoadedOffset, state.windowEpoch, mode) ?: CatalogLetterPlacement.LettersFirst
+            val place = findLocalIndexForLetter(items, letter, mode, placement) ?: fallbackIndexForLetter(items, letter, placement)
+            if (place != null) pendingAnchor = LibraryAnchor(items[place].rawId, place, chosen = true)
+        }
         if (restored && pendingAnchor == null && published.isNotEmpty()) {
             val place = items.indexOfFirst { it.rawId == viewportFirstRawId }
             if (place >= 0) pendingAnchor = LibraryAnchor(items[place].rawId, place)
@@ -2677,8 +2702,13 @@ internal class CollectionDetailWindow(
     private var gone = false
     private val liveThisSession: Boolean get() = listKey in reader.liveListReads
 
+    /** A playlist whose songs the server keeps to rules. */
+    val isSmart: Boolean get() = query is LibraryQuery.Playlist && rawId in cache.smartPlaylists
+
     override fun needsRevalidation(): Boolean {
         if (isLocalPlaylist) return false
+        // The server brings it up to date for whoever opens it.
+        if (isSmart) return true
         val readAt = reader.liveListReads[listKey] ?: return true
         val state = cache.listState(listKey) ?: return true
         // No epoch is never "unchanged": without a current stamp the 60-second rule spares nothing.

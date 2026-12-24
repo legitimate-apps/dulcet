@@ -50,7 +50,7 @@ private struct DulcetReaderScreenBody<Content: View>: View {
 
     init(query: DulcetLibraryQuery, session: DulcetLibrarySession?, showsDestinationStatus: Bool, content: @escaping (DulcetLibraryWindowModel) -> Content) {
         let model = DulcetLibraryWindowModel(query: query)
-#if os(macOS)
+#if !os(tvOS)
         if let session { model.startWhereLeft(in: session) }
 #endif
         _model = State(initialValue: model)
@@ -1136,6 +1136,9 @@ struct DulcetReaderTile: View {
     private var destination: DulcetReaderRoute? { opens ?? item.route }
 
     @State private var menuOpen = false
+    /// Which tile this is, for the page that grows out of it: the same album can stand in several places.
+    @State private var zoomID = UUID()
+    @Environment(\.dulcetZoom) private var zoom
 
     private var compactAccessibilityAlbum: Bool {
 #if os(iOS)
@@ -1186,6 +1189,7 @@ struct DulcetReaderTile: View {
                     DulcetMyLibraryButton(target: target, style: .glyph, itemTitle: item.displayTitle)
                 }
             }
+            .dulcetZoomSource(zoomID, in: zoom)
 #endif
 #endif
     }
@@ -1215,7 +1219,7 @@ struct DulcetReaderTile: View {
 
     private var tileButton: some View {
         Button {
-            if let destination { store.pushReaderPage(destination) }
+            if let destination { store.pushReaderPage(destination, from: zoomID) }
         } label: { tileContent }
     }
 
@@ -1298,7 +1302,7 @@ struct DulcetReaderTile: View {
             }
 #endif
             if !resolvedSubtitle.isEmpty {
-                Text(resolvedSubtitle)
+                DulcetPlaylistLine(text: resolvedSubtitle, isSmart: item.standing.isSmart)
                     .font(.caption)
                     .dulcetForeground(.secondaryTextOnWindow)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
@@ -1339,10 +1343,27 @@ struct DulcetReaderTile: View {
 
     private var accessibilityLabel: String {
         let title = rank.map { DulcetStrings.readerRowAccessibility($0.formatted(), item.displayTitle) } ?? item.displayTitle
-        let spoken = [resolvedSubtitle, detail ?? String()].filter { !$0.isEmpty }.joined(separator: ", ")
+        let spoken = [item.standing.isSmart ? DulcetStrings.smartPlaylist : String(), resolvedSubtitle, detail ?? String()].filter { !$0.isEmpty }.joined(separator: ", ")
         let base = spoken.isEmpty ? title : DulcetStrings.readerRowAccessibility(title, spoken)
         guard store.librarySession?.isFavourite(item.id, published: item.isFavourite) == true else { return base }
         return DulcetStrings.readerFavoriteAccessibility(base)
+    }
+}
+
+/// The line under a name, after a gear for a playlist that the server keeps to rules.
+struct DulcetPlaylistLine: View {
+    let text: String
+    let isSmart: Bool
+
+    var body: some View {
+        if isSmart {
+            HStack(alignment: .firstTextBaseline, spacing: DulcetSpacing.xxs) {
+                Image(systemName: "gearshape")
+                Text(text)
+            }
+        } else {
+            Text(text)
+        }
     }
 }
 
@@ -1424,7 +1445,7 @@ struct DulcetReaderListRow: View {
                             .dulcetForeground(.primaryTextOnWindow)
                             .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                         if !subtitle.isEmpty {
-                            Text(subtitle)
+                            DulcetPlaylistLine(text: subtitle, isSmart: item.standing.isSmart)
                                 .font(.caption)
                                 .dulcetForeground(.secondaryTextOnWindow)
                                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
@@ -1511,7 +1532,8 @@ struct DulcetReaderListRow: View {
     }
 
     private var accessibilityLabel: String {
-        let title = rank.map { DulcetStrings.readerRowAccessibility($0.formatted(), item.displayTitle) } ?? item.displayTitle
+        let name = rank.map { DulcetStrings.readerRowAccessibility($0.formatted(), item.displayTitle) } ?? item.displayTitle
+        let title = item.standing.isSmart ? DulcetStrings.readerRowAccessibility(name, DulcetStrings.smartPlaylist) : name
         let said = subtitle.isEmpty ? title : DulcetStrings.readerRowAccessibility(title, subtitle)
         return item.standing.isNew ? DulcetStrings.readerRowAccessibility(said, DulcetStrings.playlistIsNew) : said
     }
@@ -2085,9 +2107,9 @@ struct DulcetReaderEmptyState {
     var action: DulcetStateAction? = nil
 }
 
-/// On the Mac a page that is there within a moment shows no spinner first.
+/// A page that is there within a moment shows no spinner first.
 struct DulcetLateProgress: ViewModifier {
-#if os(macOS)
+#if !os(tvOS)
     @State private var late = false
 
     func body(content: Content) -> some View {
@@ -2134,7 +2156,7 @@ struct DulcetReaderListBody<Rows: View>: View {
                                 .embeddedInScrollingPage(followsHeader: window.header != nil)
                         } else {
                             DulcetStateMessage(symbol: "music.note", title: DulcetStrings.readerEmptyList)
-                                .embeddedInScrollingPage()
+                                .embeddedInScrollingPage(followsHeader: window.header != nil)
                         }
                     }
 #if os(tvOS)
@@ -2209,10 +2231,10 @@ struct DulcetReaderListRows<Rows: View>: View {
                 if let emptyState {
                     DulcetStateMessage(symbol: emptyState.systemImage, title: emptyState.title,
                                        message: emptyState.hint, action: emptyState.action)
-                        .embeddedInScrollingPage()
+                        .embeddedInList(followsHeader: window.header != nil)
                 } else {
                     DulcetStateMessage(symbol: "music.note", title: DulcetStrings.readerEmptyList)
-                        .embeddedInScrollingPage()
+                        .embeddedInList(followsHeader: window.header != nil)
                 }
             } else {
                 if window.lacksRows(.above), displayLimit == nil { DulcetMissingRowsLine() }
@@ -2220,6 +2242,7 @@ struct DulcetReaderListRows<Rows: View>: View {
                 if window.lacksRows(.below), displayLimit == nil { DulcetMissingRowsLine() }
                 if window.freshness == .loading || window.itemsState == .loading {
                     ProgressView()
+                        .modifier(DulcetLateProgress())
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, DulcetSpacing.sm)
                         .accessibilityLabel(DulcetStrings.loadingMore)
@@ -3141,6 +3164,9 @@ struct DulcetReaderRouteView: View {
         case let .artist(id): DulcetReaderArtistPage(id: id)
         case let .artistTopSongs(id): DulcetArtistTopSongsPage(id: id)
 #if os(macOS)
+        case let .artistReleases(id, group): DulcetMacArtistReleasesPage(id: id, group: group)
+#endif
+#if os(macOS)
         case let .genre(name): DulcetMacGenrePage(name: name)
 #else
         case let .genre(name): DulcetReaderTrackListPage(query: .songsByGenre(name), kind: .genre, id: nil, genreName: name)
@@ -3240,6 +3266,11 @@ struct DulcetReaderTrackListPage: View {
 #else
                 DulcetReaderListBody(model: model, subject: subject) { window in
                     tracks(window, model: model)
+                }
+#endif
+#if os(macOS)
+                if kind == .album, showCompleteAlbum == nil, typed.isEmpty, window.itemsState == .present, let album = window.header {
+                    DulcetMacMoreByArtist(album: album, width: width)
                 }
 #endif
             } else {
@@ -3712,7 +3743,7 @@ struct DulcetReaderArtistPage: View {
                 let playable = topSongs.window?.playableTracks ?? []
                 DulcetArtistHero(
                     title: header.displayTitle,
-                    metadata: DulcetArtistDiscography.releaseCountLabel(albums, publishedCount: header.albumCount),
+                    metadata: nil,
                     artwork: header.artwork,
                     fallback: DulcetArtistHeroLayout.newestAlbum(albums)?.artwork,
                     height: height,
@@ -3735,12 +3766,11 @@ struct DulcetReaderArtistPage: View {
             if let header = model.window?.header { DulcetReaderItemMenuItems(item: header) }
         } content: { width in
             if let window = model.window {
-                DulcetArtistTopSongsSection(id: id, model: topSongs)
-                    .accessibilityIdentifier("dulcet.artist.topSongs")
-                DulcetArtistPlaylistRow(id: id).padding(.bottom, DulcetSpacing.md)
+                DulcetMacArtistTop(id: id, model: topSongs, width: width)
                 DulcetReaderListBody(model: model, subject: window.header == nil ? .list : .albumTracks) { _ in
-                    DulcetArtistDiscography(items: window.items, width: width)
+                    DulcetMacArtistShelves(id: id, items: window.items, width: width)
                 }
+                DulcetMacSimilarArtists(id: id, width: width)
             } else {
                 ProgressView().frame(maxWidth: .infinity, minHeight: 120) // design-token: allow the shared artist page's loading placeholder
             }

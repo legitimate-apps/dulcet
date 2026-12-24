@@ -44,11 +44,8 @@ struct DulcetOutsideShelf: View {
                         openLibrary: store.openDiscoverLibrary)
                 }
                 ForEach(answer.playlists, id: \.id) { playlist in
-                    Button { store.pushReaderPage(.discoverPage(.playlist(playlist.id))) } label: {
-                        DulcetDiscoverPlaylistTile(summary: playlist, reader: model.reader, side: tileWidth)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("dulcet.outside.\(shelf.rawValue).playlist.\(playlist.id)")
+                    DulcetDiscoverPlaylistButton(summary: playlist, reader: model.reader, side: tileWidth)
+                        .accessibilityIdentifier("dulcet.outside.\(shelf.rawValue).playlist.\(playlist.id)")
                 }
             }
         }

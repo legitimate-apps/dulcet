@@ -15,6 +15,7 @@ newer and nothing else.
             "--system-prompt-file", "{system}", "--mcp-config", "{mcp}", "--strict-mcp-config",
             "--setting-sources", "", "--tools", "", "--no-session-persistence"],
          "env": {"ENABLE_TOOL_SEARCH": "false"},
+         "full": "hit your .*limit",
          "short": ["--effort", "low"],
          "long": ["--effort", "medium", "--allowedTools", "mcp__library__look_up,mcp__library__find_songs,
             mcp__library__songs_by_artist,mcp__library__similar,mcp__library__lyrics,
@@ -29,10 +30,11 @@ The token is a personal token with the scope playlist:make, which can fetch jobs
 command reads the request from its standard input and prints the model's last words. In it, {system} is a
 file with the instructions, {mcp} one with the MCP server of this job, in the form most command line
 agents read, and {dir} an empty folder of its own, in which it runs unless you name another as "folder".
-"short" is added for ideas and questions, "long" for playlists. One token serves one account; for more
+"short" is added for ideas and questions, "long" for playlists. "full" is a pattern for what the command says when
+it fails because its plan is used up; the app then says so. One token serves one account; for more
 accounts, start it once for each.
 """
-import json, os, signal, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
+import json, os, re, signal, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 
 TIMEOUT = 20 * 60  # A model that needs longer than this for one list is stuck.
 IDLE = 60  # Seconds between two looks when no event says there is work.
@@ -72,7 +74,7 @@ def listen(server, wake):
 
 
 def run(maker, job, server):
-    """Starts the maker's command for one job and returns whether it worked and what it said."""
+    """Starts the maker's command for one job and returns how it went and what it said."""
     with tempfile.TemporaryDirectory(prefix="playlist-") as folder:
         places = {"{system}": os.path.join(folder, "system.md"), "{mcp}": os.path.join(folder, "mcp.json"), "{dir}": os.path.join(folder, "work")}
         os.mkdir(places["{dir}"])
@@ -118,7 +120,8 @@ def run(maker, job, server):
             stop()
         if process.returncode:
             log("command ended with", process.returncode, errors.strip()[-300:])
-        return process.returncode == 0, said
+        full = maker.get("full") and re.search(maker["full"], said + errors)
+        return "done" if process.returncode == 0 else "full" if full else "failed", said
 
 
 def main():
@@ -140,8 +143,8 @@ def main():
                 continue
             maker, started = makers.get(job.get("maker")) or config["makers"][0], time.monotonic()
             log(job["kind"], job["id"], "for", maker["name"])
-            worked, said = run(maker, job, server)
-            state = server.post("/playlist-jobs/%s/finish" % job["id"], {"outcome": "done" if worked else "failed", "text": said[-90000:]})["state"]
+            outcome, said = run(maker, job, server)
+            state = server.post("/playlist-jobs/%s/finish" % job["id"], {"outcome": outcome, "text": said[-90000:]})["state"]
             log(job["kind"], job["id"], state, "after %d s" % (time.monotonic() - started))
         except urllib.error.HTTPError as error:
             if error.code in (401, 403):

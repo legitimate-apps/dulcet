@@ -1099,7 +1099,7 @@ private struct DulcetCompactShell: View {
             }
             .modifier(DulcetTabSidebarProbe(store: store))
         } label: {
-            Label(entry.title, systemImage: entry.item?.kind == .playlist ? "music.note.list" : entry.symbol)
+            Label(entry.title, systemImage: entry.item?.kind == .playlist ? entry.item?.standing.isSmart == true ? "gearshape" : "music.note.list" : entry.symbol)
                 .accessibilityIdentifier(entry.identifier)
         }
         .badge(entry.list == nil ? store.libraryCount(of: entry.id.row) ?? 0 : 0)
@@ -1195,7 +1195,7 @@ struct DulcetDestinationStack: View {
     @State private var retainedLibrary: DulcetSnapshot?
     /// Where Listen Now's tiles register their artwork, so the album or playlist a tile opens
     /// grows out of it and shrinks back into it.
-    @Namespace private var listenNowZoom
+    @Namespace private var zoom
     @State private var listenNowShown: [DulcetListenNowShelf: [DulcetReaderItem]] = [:]
     private struct ReaderContext: Hashable {
         var destination: DulcetSidebarDestination
@@ -1259,7 +1259,7 @@ struct DulcetDestinationStack: View {
                         .id(sidebarRow)
                 } else if usesReader {
                     if destination == .listenNow {
-                        DulcetListenNowView().environment(\.dulcetListenNowZoom, listenNowZoom)
+                        DulcetListenNowView()
                             .onPreferenceChange(DulcetListenNowShelfItems.self) { items in
                                 if items != listenNowShown { listenNowShown = items }
                             }
@@ -1285,6 +1285,7 @@ struct DulcetDestinationStack: View {
                 stackPage(path)
             }
         }
+        .environment(\.dulcetZoom, zoom)
         // The split detail keeps its navigation owner when a destination changes. Recreating
         // it with an already-pushed path causes SwiftUI to write its initial [] over that push.
         .onAppear(perform: retainLibrary)
@@ -1350,10 +1351,7 @@ struct DulcetDestinationStack: View {
                 .environment(\.dulcetReaderPage, route)
                 .environment(\.dulcetListenNowShown, listenNowShown)
                 .modifier(bar(drawsNotices: showing && store.readerPath.last == route))
-                // Only the page Listen Now opened directly zooms: a page pushed from that page has
-                // no tile on Listen Now to grow out of.
-                .modifier(DulcetListenNowZoomPage(route: route, namespace: listenNowZoom,
-                    zooms: destination == .listenNow && store.readerPath(for: .listenNow) == [route]))
+                .modifier(DulcetZoomPage(tile: store.zoomOrigin?.route == route ? store.zoomOrigin?.tile : nil, namespace: zoom))
         case let .library(route):
             DulcetLibraryRouteView(store: store, route: route)
                 .modifier(bar(drawsNotices: showing && libraryPath.wrappedValue.last == route))

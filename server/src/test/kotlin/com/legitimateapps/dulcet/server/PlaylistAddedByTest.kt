@@ -70,7 +70,10 @@ class PlaylistAddedByTest {
         assertEquals(listOf("three member", "two maker", "four maker", "one maker"), seen(member))
 
         // The version before this one, gone back to for a while: its /rest writes songs alone, its Dulcet API entries of five columns.
-        ctx.db.write { execute("DELETE FROM playlist_track WHERE playlist_id=? AND position=0", id); execute("UPDATE playlist_track SET position=position-1 WHERE playlist_id=?", id); execute("INSERT INTO playlist_track VALUES(?,3,'three')", id) }
+        ctx.db.write {
+            execute("DELETE FROM playlist_track WHERE playlist_id=?", id)
+            listOf("two", "four", "one", "three").forEachIndexed { at, song -> execute("INSERT INTO playlist_track VALUES(?,?,?)", id, at, song) }
+        }
         assertEquals(listOf("two maker", "four maker", "one maker", "three member"), seen(member))
         val left = items(maker).map { it["entryId"]!!.jsonPrimitive.content }
         ctx.db.write {

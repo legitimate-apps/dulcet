@@ -347,7 +347,7 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
     }
 
     /** The worker is through: its list goes in place, or what it [said] is read. Told twice, the second time changes nothing. */
-    fun finish(user: User, id: String, worked: Boolean, said: String): String {
+    fun finish(user: User, id: String, worked: Boolean, said: String, isFull: Boolean = false): String {
         val session = sessions[id]?.takeIf { it.user == user.id }
         val job = db.read { single("SELECT * FROM api_playlist_job WHERE id=? AND user_id=?", id, user.id, map = ::job) }
         // A job goes with its playlist, when that is deleted.
@@ -360,7 +360,7 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
                 when (job.kind) {
                     "ideas" -> if (keep(user, ideas)) null else "no-answer"
                     "questions" -> if (keepQuestions(user, job.recipe!!, said)) null else "no-answer"
-                    else -> session.tools.let { tools -> val draft = tools?.draft; if (draft != null && place(user, job.recipe!!, draft, tools.own)) null else if (worked) "no-playlist" else "maker-failed" }
+                    else -> session.tools.let { tools -> val draft = tools?.draft; if (draft != null && place(user, job.recipe!!, draft, tools.own)) null else if (worked) "no-playlist" else if (isFull) "maker-full" else "maker-failed" }
                 }
             } catch (_: IllegalArgumentException) { "no-answer" } catch (_: ApiProblem) { "not-allowed" }
             execute("UPDATE api_playlist_job SET state=?,problem=?,finished=? WHERE id=?", if (problem == null) "done" else "failed", problem, clock(), id)

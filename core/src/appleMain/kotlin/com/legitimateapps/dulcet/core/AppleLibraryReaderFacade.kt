@@ -933,6 +933,7 @@ internal fun AppleLibraryWindowRequest.toTarget(): AppleLibraryWindowTarget {
         "pinned" -> AppleLibraryWindowTarget.Screen(LibraryQuery.Pinned)
         "searched" -> AppleLibraryWindowTarget.Screen(LibraryQuery.RecentlySearched)
         "artistTopSongs" -> AppleLibraryWindowTarget.Screen(LibraryQuery.ArtistTopSongs(id()))
+        "similarArtists" -> AppleLibraryWindowTarget.Screen(LibraryQuery.SimilarArtists(id()))
         "genres" -> AppleLibraryWindowTarget.Screen(LibraryQuery.Genres)
         "songsByGenre" -> AppleLibraryWindowTarget.Screen(
             LibraryQuery.SongsByGenre(requireNotNull(genre?.takeIf { it.isNotBlank() }) { "missing genre" }, folder),

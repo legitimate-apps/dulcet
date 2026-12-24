@@ -5110,6 +5110,130 @@ paths:
         default:
           $ref: '#/components/responses/Default'
 
+  /me/smart-playlists:
+    post:
+      tags: [Playlists]
+      operationId: createSmartPlaylist
+      summary: Make a playlist with rules
+      description: |
+        Optional `dulcet.smartPlaylists` version 1. The answer holds the songs that fit already.
+      security:
+        - oauth2: [user:write]
+        - personalToken: [user:write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SmartPlaylistCreate'
+      responses:
+        '201':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Playlist'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Default'
+  /me/smart-playlists/preview:
+    post:
+      tags: [Playlists]
+      operationId: previewSmartPlaylist
+      summary: How many songs fit rules now
+      description: |
+        Keeps nothing.
+      security:
+        - oauth2: [user:read]
+        - personalToken: [user:read]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SmartPlaylistPreviewRequest'
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SmartPlaylistPreview'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Default'
+  /me/smart-playlists/{playlistId}:
+    parameters:
+      - name: playlistId
+        in: path
+        required: true
+        schema: {type: string}
+    get:
+      tags: [Playlists]
+      operationId: getSmartPlaylistRules
+      summary: The rules of one's own playlist
+      security:
+        - oauth2: [user:read]
+        - personalToken: [user:read]
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SmartPlaylist'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Default'
+    put:
+      tags: [Playlists]
+      operationId: replaceSmartPlaylistRules
+      summary: Change the rules
+      description: |
+        A name that is left out stays. Rules by which a playlist would be made from itself are a conflict.
+      security:
+        - oauth2: [user:write]
+        - personalToken: [user:write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SmartPlaylistUpdate'
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Playlist'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Default'
   /me/playlist-folders:
     get:
       tags: [Playlists]
@@ -8523,7 +8647,9 @@ components:
             editDetails: {type: boolean, description: Change its name and description.}
             changeVisibility: {type: boolean, description: 'Change `visibility` from what it is now: make a private playlist public, or a public one private.'}
             delete: {type: boolean}
+            editRules: {type: boolean, description: Change the rules of a smart playlist.}
           additionalProperties: {type: boolean}
+        smart: {type: boolean, description: True when the server keeps its items to rules.}
         itemCount: {type: integer}
         durationMs: {type: integer}
         artwork:
@@ -9460,7 +9586,7 @@ components:
                 names: {type: array, items: {type: string}}
             considered: {type: integer, description: Songs looked at so far.}
             trackIds: {type: array, items: {type: string}, description: The last of them.}
-        problem: {type: [string, 'null'], description: 'What went wrong the last time. Known values: `maker-failed`, `maker-stopped`, `no-playlist`, `no-answer`, `not-allowed`, `server-error`.'}
+        problem: {type: [string, 'null'], description: 'What went wrong the last time. Known values: `maker-failed`, `maker-full` (its plan has no room for now), `maker-stopped`, `no-playlist`, `no-answer`, `not-allowed`, `server-error`.'}
         questions:
           type: [object, 'null']
           properties:
@@ -9498,6 +9624,66 @@ components:
             properties:
               artist: {type: string}
               title: {type: string}
+    SmartPlaylistRules:
+      type: object
+      description: What fits, how much of it and in which order. Fields and operators are listed in docs/dulcet-server/dulcet-smart-playlists-extension.md; anything else is refused.
+      properties:
+        from: {type: string, default: library, description: '`library` for the maker''s My Library, `server` for all they can see.'}
+        match: {type: string, default: all, description: '`all` or `any`.'}
+        rules:
+          type: array
+          maxItems: 100
+          items: {$ref: '#/components/schemas/SmartPlaylistRule'}
+        limit:
+          type: object
+          required: [count]
+          properties:
+            count: {type: integer, minimum: 1}
+            unit: {type: string, default: songs, description: '`songs`, `minutes`, `hours`, `megabytes` or `gigabytes`.'}
+            by: {type: string, default: random, description: 'Which songs are taken first, and the order they stand in, for example `mostPlayed`.'}
+        live: {type: boolean, default: true, description: Whether the songs go on following the rules.}
+        zone: {type: string, default: UTC, description: 'The time zone the maker''s days begin and end in, for example `America/New_York`.'}
+    SmartPlaylistRule:
+      type: object
+      description: One rule, or a group with `match` and `rules` of its own.
+      properties:
+        field: {type: string}
+        operator: {type: string}
+        value: {description: 'Text, a whole number, true or false, a day such as `2026-12-24`, or the id of a playlist.'}
+        to: {description: The other end with `between`.}
+        unit: {type: string, description: '`days`, `weeks` or `months` with `inLast` and `notInLast`.'}
+        match: {type: string}
+        rules:
+          type: array
+          items: {$ref: '#/components/schemas/SmartPlaylistRule'}
+    SmartPlaylist:
+      type: object
+      required: [rules]
+      properties:
+        rules: {$ref: '#/components/schemas/SmartPlaylistRules'}
+    SmartPlaylistCreate:
+      type: object
+      required: [name, rules]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 200}
+        rules: {$ref: '#/components/schemas/SmartPlaylistRules'}
+    SmartPlaylistUpdate:
+      type: object
+      required: [rules]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 200}
+        rules: {$ref: '#/components/schemas/SmartPlaylistRules'}
+    SmartPlaylistPreviewRequest:
+      type: object
+      required: [rules]
+      properties:
+        rules: {$ref: '#/components/schemas/SmartPlaylistRules'}
+    SmartPlaylistPreview:
+      type: object
+      required: [itemCount, durationMs]
+      properties:
+        itemCount: {type: integer}
+        durationMs: {type: integer}
     PlaylistFolder:
       type: object
       required: [id, name]
@@ -9576,7 +9762,7 @@ components:
       type: object
       required: [outcome]
       properties:
-        outcome: {type: string, enum: [done, failed]}
+        outcome: {type: string, enum: [done, failed, full], description: '`full`: the maker''s plan has no room for now.'}
         text: {type: string, maxLength: 100000}
     PlaylistJobState:
       type: object

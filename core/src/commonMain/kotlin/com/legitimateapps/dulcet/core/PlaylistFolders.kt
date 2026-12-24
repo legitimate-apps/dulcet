@@ -57,17 +57,17 @@ public data class PlaylistFolderTree(public val folders: List<PlaylistFolder> = 
     }
 }
 
-/** What `getPlaylists` says of folders. Without a [tree] the server keeps none. */
-internal data class PlaylistFoldersRead(val tree: PlaylistFolderTree?)
+/** What `getPlaylists` says of folders. Without a [tree] the server keeps none. [smart] are the playlists with rules; null says nothing of them. */
+internal data class PlaylistFoldersRead(val tree: PlaylistFolderTree?, val smart: Map<String, Boolean>? = null)
 
 /** Of the `playlists` in an answer. */
 internal fun JsonObject.readerPlaylistFolders(): PlaylistFoldersRead {
     fun rows(name: String) = (get(name) as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
-    if ("dulcetFolders" !in this) return PlaylistFoldersRead(null)
+    if ("dulcetFolders" !in this) return PlaylistFoldersRead(null, readerSmartPlaylists())
     return PlaylistFoldersRead(PlaylistFolderTree(
         rows("dulcetFolders").mapNotNull { PlaylistFolder(it.words("id") ?: return@mapNotNull null, it.words("name") ?: return@mapNotNull null, it.words("parent")) },
         rows("playlist").mapNotNull { (it.words("id") ?: return@mapNotNull null) to (it.words("dulcetFolder") ?: return@mapNotNull null) }.toMap(),
-    ))
+    ), readerSmartPlaylists())
 }
 
 private fun JsonObject.words(name: String): String? = (get(name) as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
@@ -99,6 +99,7 @@ private fun BoundSeenCache.putPlaylistFolders(read: PlaylistFoldersRead, issue: 
     depthPut(FOLDERS, FOLDERS_READ_AT, issue.toString(), issue)
     if (read.tree == null) depthQueries.deleteEntry(serverId, FOLDERS, FOLDERS_TREE)
     else depthPut(FOLDERS, FOLDERS_TREE, FOLDERS_JSON.encodeToString(PlaylistFolderTree.serializer(), read.tree), issue)
+    read.smart?.let { keepSmartPlaylists(it, issue) }
 }
 
 private fun BoundSeenCache.playlistFolders(): PlaylistFolderTree? = depthValue(FOLDERS, FOLDERS_TREE)?.let { text ->
