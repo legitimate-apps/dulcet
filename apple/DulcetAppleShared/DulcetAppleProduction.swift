@@ -1246,6 +1246,14 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
         client.observeServerAnswers { MainActor.assumeIsolated { listener() } }
     }
 
+    func songWaits(_ waits: Bool) {
+        client.songWaits(waits: waits)
+    }
+
+    func observeServerAway(_ listener: @escaping @MainActor (Bool) -> Void) {
+        client.observeServerAway { away in MainActor.assumeIsolated { listener(away.boolValue) } }
+    }
+
     func reconnect(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable {
         let operation = client.reconnect { connection in
             let copy = Self.copy(connection)
