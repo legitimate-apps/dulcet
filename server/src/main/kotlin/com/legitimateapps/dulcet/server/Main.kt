@@ -255,8 +255,9 @@ fun Application.dulcetModule(ctx: ServerContext) {
     launch {
         while (isActive) {
             delay(60_000)
-            ctx.apiAuth.maintenance()
-            ctx.journal.prune()
+            // A pass that fails must not end the ones after it; one that the closing server cuts short is no failure.
+            runCatching { ctx.apiAuth.maintenance() }.onFailure { if (isActive) log.warn("sign-in maintenance failed", it) }
+            runCatching { ctx.journal.prune() }.onFailure { if (isActive) log.warn("change journal maintenance failed", it) }
         }
     }
     val api = ctx.restApi()
