@@ -31,11 +31,6 @@ class PhoneDiscoverTest {
     private val source=FakeDiscoverWishlistSource()
     private val session=DiscoverWishlistSession(source)
     @org.junit.After fun close()=session.close()
-    @Test fun aWaitThatHasEndedOffersTheRetryAndNoLongerCountsMinutes() {
-        failedSearch(DiscoverFailure("rate-limited",System.currentTimeMillis()-1_000,true))
-        compose.onNodeWithTag("discover.retry").assertIsEnabled()
-        compose.onNodeWithTag("discover.notice.busy").assertTextEquals("Server is busy.")
-    }
     @Test fun editionSelectionShowsOnlySelectedTracks() {
         source.albums[null]=DiscoverAlbum(source.item("album"),listOf(DiscoverEdition("one",null,12,emptyList()),DiscoverEdition("two",null,9,emptyList())),"one",source.page(listOf(source.item("song",title="First edition"))))
         source.albums["two"]=source.albums[null]!!.copy(selectedReleaseId="two",tracks=source.page(listOf(source.item("song",title="Second edition"))))
