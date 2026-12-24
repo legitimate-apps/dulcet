@@ -784,12 +784,14 @@ private struct DulcetTabSidebarLibrary: ViewModifier {
 
     private func read() {
         pinned.close()
-        guard isRegular, let session = store.librarySession else {
+        guard let session = store.librarySession else {
             playlists.close()
             serverPlaylists.close()
             return
         }
+        // Without a sidebar too: Library's tab says how many shared playlists are new.
         playlists.open(in: session)
+        guard isRegular else { return serverPlaylists.close() }
         serverPlaylists.open(in: session)
         if !session.libraryDepth.pins.isEmpty { pinned.open(in: session) }
     }
@@ -852,10 +854,12 @@ private struct DulcetCompactShell: View {
                 ForEach(places) { destination in
                     tabPage(destination, systemAccessory: false)
                         .tabItem { tabLabel(destination) }
+                        .badge(destination == .library ? newPlaylists : 0)
                         .tag(destination)
                 }
             }
-            .modifier(DulcetMacPlaylistDialogs(store: store))
+            .modifier(DulcetTabSidebarLibrary(store: store, isRegular: false, playlists: sidebarPlaylists,
+                                              serverPlaylists: sidebarServerPlaylists, pinned: sidebarPinned))
         }
     }
 
@@ -1062,6 +1066,12 @@ private struct DulcetCompactShell: View {
             }
             .modifier(DulcetTabSidebarProbe(store: store))
         } label: { tabLabel(.library) }
+        .badge(newPlaylists)
+    }
+
+    /// Playlists shared with the person that they haven't opened, on Library's tab of a phone.
+    private var newPlaylists: Int {
+        horizontalSizeClass == .compact ? (sidebarPlaylists.window?.items ?? []).filter(\.standing.isNew).count : 0
     }
 
     /// One of Library's pages. Only the page showing is there: the others would all draw the one path.

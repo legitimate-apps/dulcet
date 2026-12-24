@@ -21,7 +21,7 @@ struct DulcetMacPlaylistsPage: View {
                         let places = found.count == window.items.count ? [:]
                             : Dictionary(window.items.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
                         DulcetArtworkGrid(items: found, width: width) { item, index, size in
-                            DulcetReaderTile(item: item, width: size, subtitle: DulcetPlaylistPresentation.line(for: item, in: library),
+                            DulcetReaderTile(item: item, width: size, subtitle: subtitle(item),
                                              titleLineLimit: 2, showsLibraryButtonOnCover: library == .server)
                                 .dulcetReaderRow(places[item.id] ?? index, in: model)
                         }
@@ -41,6 +41,12 @@ struct DulcetMacPlaylistsPage: View {
                                   confirm: DulcetStrings.playlistCreate) { name in
             store.playlistEditor?.createPlaylist(named: name, with: nil, inServerLibrary: library == .server)
         }
+    }
+
+    /// A tile has no end of a row to stand New at.
+    private func subtitle(_ item: DulcetReaderItem) -> String {
+        let line = DulcetPlaylistPresentation.line(for: item, in: library)
+        return item.standing.isNew ? DulcetStrings.playlistIsNew + " \u{00B7} " + line : line
     }
 
     private var sortMenu: some View {

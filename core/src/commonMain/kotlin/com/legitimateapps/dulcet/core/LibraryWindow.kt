@@ -2913,4 +2913,6 @@ internal fun CachedPlaylist.toItem() = LibraryItem.Playlist(
     editable = record.readonly == false,
     ownerName = record.ownerName,
     people = record.people,
+    peopleNames = record.peopleNames,
+    isNew = record.isNew,
 )
