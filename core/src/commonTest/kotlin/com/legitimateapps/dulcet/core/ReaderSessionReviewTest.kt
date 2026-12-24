@@ -265,14 +265,15 @@ class ReaderSessionReviewTest {
         search.updateQuery("H")
         val broad = pubs.last
         assertIs<SearchScope.DeviceOffline>(broad.scope)
-        assertEquals(tracks.size, broad.rows.size)
+        assertEquals(FIRST_ROWS, broad.rows.size)
         val reads = env.driver.countSince(mark)
-        assertTrue(reads <= 20, "first character ran $reads SQL statements for ${tracks.size} matches")
-        assertEquals(LibraryPlayability.Downloaded, broad.rows.single { it.item.id.rawId == downloaded }.playability)
+        // Five ranges of opening characters for each kind and for names in credits, then the rows themselves; never one per match.
+        assertTrue(reads <= 40, "first character ran $reads SQL statements for ${tracks.size} matches")
 
         search.updateQuery("Harbor Light")
         val song = pubs.last.rows.single()
         assertEquals(downloaded, song.item.id.rawId)
+        assertEquals(LibraryPlayability.Downloaded, song.playability)
         assertEquals(listOf("The Lanterns"), song.item.credits.map { it.name })
         assertEquals(true, song.favourite)
         assertEquals(5L, song.playCount)
