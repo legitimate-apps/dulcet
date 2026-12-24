@@ -6525,7 +6525,7 @@
       "platforms": {
         "macos": {
           "status": "partial",
-          "reason": "Core: PlaylistLibrariesTest (each library's own list, a server playlist kept and let go, kept without the server and sent on reconnect, one's own put on the server with the right to and taken out without it, a server with one list), PlaylistDownloadTest and PlaylistColumnsMigrationTest in :core:jvmTest. The sidebar's two Playlists rows and the server's page were looked at in the Mac app against a disposable Dulcet Server; not yet a UI test.",
+          "reason": "Core: PlaylistLibrariesTest (each library's own list, a server playlist kept and let go, kept without the server and sent on reconnect, one's own put on the server with the right to and taken out without it, a server with one list), PlaylistDownloadTest and PlaylistColumnsMigrationTest in :core:jvmTest. Both lists, + and \u2713, the menu's Add to and Remove from Server Library and a new playlist on the server were used in the Mac app against a disposable Dulcet Server, with and without the right to publish; not yet a UI test.",
           "promotion_condition": {
             "status": "blocked",
             "blocked_on": "playlist-libraries-ui-proof",
@@ -6534,7 +6534,7 @@
         },
         "ios": {
           "status": "partial",
-          "reason": "Core: PlaylistLibrariesTest (each library's own list, a server playlist kept and let go, kept without the server and sent on reconnect, one's own put on the server with the right to and taken out without it, a server with one list), PlaylistDownloadTest and PlaylistColumnsMigrationTest in :core:jvmTest. Both lists, + and \u2713, the menu's Add to and Remove from Server Library and a new playlist on the server were used on an iPhone 18 Pro simulator against a disposable Dulcet Server; not yet a UI test.",
+          "reason": "Core: PlaylistLibrariesTest (each library's own list, a server playlist kept and let go, kept without the server and sent on reconnect, one's own put on the server with the right to and taken out without it, a server with one list), PlaylistDownloadTest and PlaylistColumnsMigrationTest in :core:jvmTest. Both lists, + and \u2713 and the menu's Add to and Remove from Server Library were used on an iPhone 18 Pro simulator against a disposable Dulcet Server; not yet a UI test.",
           "promotion_condition": {
             "status": "blocked",
             "blocked_on": "playlist-libraries-ui-proof",
@@ -6543,7 +6543,7 @@
         },
         "ipados": {
           "status": "partial",
-          "reason": "Core: PlaylistLibrariesTest (each library's own list, a server playlist kept and let go, kept without the server and sent on reconnect, one's own put on the server with the right to and taken out without it, a server with one list), PlaylistDownloadTest and PlaylistColumnsMigrationTest in :core:jvmTest. As iOS, looked at on an iPad simulator; not yet a UI test.",
+          "reason": "Core: PlaylistLibrariesTest (each library's own list, a server playlist kept and let go, kept without the server and sent on reconnect, one's own put on the server with the right to and taken out without it, a server with one list), PlaylistDownloadTest and PlaylistColumnsMigrationTest in :core:jvmTest. The iPhone's pages at the iPad's sizes; not yet looked at on an iPad, and not yet a UI test.",
           "promotion_condition": {
             "status": "blocked",
             "blocked_on": "playlist-libraries-ui-proof",
@@ -6576,7 +6576,7 @@
       "platforms": {
         "macos": {
           "status": "partial",
-          "reason": "Server: PlaylistMakerTest in :server:test. Core: PlaylistMakerTest in :core:jvmTest (a request read with everything the maker said, a new one kept before it is made, one this version cannot read left out, nothing else asked of a server without a maker, outlines there before any request and none for an artist with few songs, a made playlist in the lists once its request says so). Ideas, the request and what goes in were looked at in the Mac app against a disposable Dulcet Server with a real worker; not yet a UI test.",
+          "reason": "Server: PlaylistMakerTest in :server:test. Core: PlaylistMakerTest in :core:jvmTest (a request read with everything the maker said, a new one kept before it is made, one this version cannot read left out, nothing else asked of a server without a maker, outlines there before any request and none for an artist with few songs, a made playlist in the lists once its request says so). Ideas, the request with what goes in, Undo Update and an artist's Essentials were used in the Mac app against a disposable Dulcet Server with a real worker; not yet a UI test.",
           "promotion_condition": {
             "status": "blocked",
             "blocked_on": "playlist-maker-ui-proof",
@@ -6594,7 +6594,7 @@
         },
         "ipados": {
           "status": "partial",
-          "reason": "Server: PlaylistMakerTest in :server:test. Core: PlaylistMakerTest in :core:jvmTest (a request read with everything the maker said, a new one kept before it is made, one this version cannot read left out, nothing else asked of a server without a maker, outlines there before any request and none for an artist with few songs, a made playlist in the lists once its request says so). As iOS, looked at on an iPad simulator; not yet a UI test.",
+          "reason": "Server: PlaylistMakerTest in :server:test. Core: PlaylistMakerTest in :core:jvmTest (a request read with everything the maker said, a new one kept before it is made, one this version cannot read left out, nothing else asked of a server without a maker, outlines there before any request and none for an artist with few songs, a made playlist in the lists once its request says so). The iPhone's pages at the iPad's sizes; not yet looked at on an iPad, and not yet a UI test.",
           "promotion_condition": {
             "status": "blocked",
             "blocked_on": "playlist-maker-ui-proof",
