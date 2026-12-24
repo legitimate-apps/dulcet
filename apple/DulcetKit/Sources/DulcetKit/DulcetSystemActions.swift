@@ -186,14 +186,40 @@ public final class DulcetSystemActions {
             guard session.readerGeneration == generation else { throw Failure.changedAccount }
             try await Task.sleep(for: .milliseconds(50))
         }
-        if session.myLibrary.availability == .available {
-            try enqueue(session.myLibrary.songs.filter { !$0.isUnavailableOffline }.compactMap(\.playableTrack), kind: .library, name: "My Library", id: nil, shuffle: true)
+        if session.myLibrary.availability == .available, !session.myLibrary.songs.isEmpty {
+            try enqueue(session.myLibrary.songs.filter { !$0.isUnavailableOffline }.compactMap(\.playableTrack), kind: .library, name: DulcetStrings.myLibraryTitle, id: nil, shuffle: true)
             return
         }
         guard session.myLibrary.availability != .unknown else { throw Failure.unavailable }
-        // The shared reader obtains a fresh server-wide song sample, independent of seen albums.
-        let songs = try await window(.shuffleSongs)
-        try enqueue(songs.playableTracks, kind: .library, name: "Library Shuffle", id: nil, shuffle: true)
+        try await shuffleServerLibrary()
+    }
+
+    /// All the music on the server, on and on, as Shuffle on the Songs page plays it. Without the server, what is downloaded here.
+    public func shuffleServerLibrary() async throws {
+        let session = try await readySession()
+        if session.isOnline, let songs = try? await window(.shuffleSongs).playableTracks, !songs.isEmpty, let store {
+            let name = store.serverSourceName(orList: DulcetStrings.librarySongs)
+            try enqueue(songs, kind: .library, name: name, id: nil, shuffle: true)
+            store.queueFeeder.begin(.shuffle, named: name, queued: songs, in: session)
+            return
+        }
+        try Task.checkCancellation()
+        try enqueue(try await window(.downloaded).playableTracks, kind: .library, name: DulcetStrings.libraryDownloaded, id: nil, shuffle: true)
+    }
+
+    /// Starts a station, or goes on with it where it is the one that is paused.
+    public func play(_ station: DulcetRadioStation) async throws {
+        _ = try await readySession()
+        guard let store else { throw Failure.connect }
+        if let player = store.snapshot.nowPlaying, player.stationID == station.key {
+            if !player.isPlaying { store.sendPlaybackControl(.play) }
+            return
+        }
+        let starter = DulcetStationStarter.shared
+        starter.play(station, store: store)
+        while starter.startingID == station.key { try await Task.sleep(for: .milliseconds(50)) }
+        for _ in 0..<20 where store.snapshot.nowPlaying?.stationID != station.key { try await Task.sleep(for: .milliseconds(50)) }
+        guard store.snapshot.nowPlaying?.stationID == station.key else { throw Failure.unavailable }
     }
 
     public func playFavourites() async throws {
