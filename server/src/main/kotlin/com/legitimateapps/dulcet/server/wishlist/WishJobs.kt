@@ -259,15 +259,12 @@ class WishJobs(private val ctx: ServerContext, private val clock: () -> Long = S
         return state
     }
 
-    /** Whether an album this worker handed on is still not here a day after it last looked. */
-    internal fun lookAgain(worker: Worker): Boolean = db.read { long("SELECT COUNT(*) FROM api_wish_job WHERE state='taken' AND token=? AND next_attempt<=?", worker.token, clock() - DiscoverCache.DAY) } > 0
-    /** Those albums, marked as looked for now. */
-    internal fun takeLookAgain(worker: Worker): List<String> = db.write {
-        val before = clock() - DiscoverCache.DAY
-        val albums = query("SELECT mbid FROM api_wish_job WHERE state='taken' AND token=? AND next_attempt<=? ORDER BY next_attempt LIMIT 20", worker.token, before) { it.string("mbid") }
-        albums.forEach { execute("UPDATE api_wish_job SET next_attempt=? WHERE mbid=?", clock(), it) }
-        albums
+    /** An album this worker handed on that isn't here yet: when it last searched for it, and since when it says the same of it. */
+    internal class HandedOn(val id: String, val mbid: String, val searched: Long, val since: Long)
+    internal fun handedOn(worker: Worker): List<HandedOn> = db.read {
+        query("SELECT id,mbid,next_attempt,updated FROM api_wish_job WHERE state IN ('taken','unavailable') AND taken=1 AND token=? ORDER BY created,id", worker.token) { HandedOn(it.string("id"), it.string("mbid"), it.long("next_attempt"), it.long("updated")) }
     }
+    internal fun searchedAgain(worker: Worker, id: String) = db.write { execute("UPDATE api_wish_job SET next_attempt=? WHERE id=? AND token=?", clock(), id, worker.token) }
 
     /** What became of an album this token handed on. [noteGiven] tells an omitted note from a cleared one. */
     fun update(asking: Worker, id: String, state: String, note: String?, noteGiven: Boolean): JsonObject = db.write {
