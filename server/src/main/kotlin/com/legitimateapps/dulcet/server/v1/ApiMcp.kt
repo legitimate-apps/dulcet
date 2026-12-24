@@ -28,7 +28,7 @@ class ApiMcp(private val ctx: ServerContext, private val clock: () -> Long = Sys
 
     private fun enabled(d:JsonObject):Boolean=when(d["x-dulcet-capability"]?.jsonPrimitive?.content) {
         "dulcet.discover"->ctx.config.discover.enabled
-        "dulcet.wishlist"->ctx.config.discover.wishlistEnabled
+        "dulcet.wishlist","dulcet.wishJobs"->ctx.config.discover.wishlistEnabled
         null->true
         else->false
     }
@@ -124,7 +124,7 @@ class ApiMcp(private val ctx: ServerContext, private val clock: () -> Long = Sys
                     try {
                         val scope = definition["x-dulcet-scope"]!!.jsonPrimitive.content
                         // These two may ask an outside service, so the permission is asked again after them instead.
-                        val value = if (name in setOf("search_discover", "get_lyrics")) execute(p, name!!, args).also { ctx.apiAuth.live(p, scope) }
+                        val value = if (name in setOf("search_discover", "get_lyrics", "claim_wish_job")) execute(p, name!!, args).also { ctx.apiAuth.live(p, scope) }
                             else ctx.whole(write = scope !in setOf("catalog:read", "user:read")) { execute(ctx.apiAuth.live(p, scope), name!!, args) }
                         val schema = definition["outputSchema"]!!.jsonObject
                         val output = project(value, schema).jsonObject
@@ -154,6 +154,10 @@ class ApiMcp(private val ctx: ServerContext, private val clock: () -> Long = Sys
             catch(e:UpstreamNotFound){throw ApiProblem(404,"not-found")}
         "list_wishes" -> ctx.apiWishlist.page(p,false,args.mapValues {it.value.jsonPrimitive.content})
         "add_wish" -> ctx.wishlist.add(p.user.id,addWishInput(args,wishActionTime(args["actionTime"]?.jsonPrimitive?.content))).let {mutationJson(it.copy(wish=it.wish?.let(ctx.wishlist::present)))}
+        "list_wish_jobs" -> ctx.apiWishJobs.list(p, args["state"]?.jsonPrimitive?.contentOrNull)
+        "claim_wish_job" -> j("job" to ctx.apiWishJobs.claim(p, args))
+        "update_wish_job" -> ctx.apiWishJobs.update(p, args["jobId"]!!.jsonPrimitive.content, args)
+        "finish_wish_job" -> ctx.apiWishJobs.finish(p, args["jobId"]!!.jsonPrimitive.content, args)
         "search_catalog" -> search(p, args)
         "get_artist" -> catalog(p, "artist", args["id"]!!.jsonPrimitive.content)
         "get_track" -> track(catalog(p, "track", args["id"]!!.jsonPrimitive.content))

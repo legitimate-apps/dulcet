@@ -1063,11 +1063,14 @@ struct DulcetTrackRow<Trailing: View>: View {
 
     var body: some View {
 #if os(macOS)
-        if macList == nil {
-            rowControls.contextMenu { trackMenuItems }.dulcetSongShareHost()
-        } else {
-            rowControls
+        Group {
+            if macList == nil {
+                rowControls.contextMenu { trackMenuItems }
+            } else {
+                rowControls
+            }
         }
+        .dulcetSongShareHost()
 #else
         rowControls
 #if os(iOS)
@@ -1189,6 +1192,10 @@ struct DulcetTrackRow<Trailing: View>: View {
                 .dulcetForeground(drawnSurface.primaryPair)
                 .accessibilityLabel(rowAccessibilityLabel)
                 .accessibilityHint(selection?.accessibilityHint ?? String())
+#if os(iOS)
+                .contentShape(Rectangle())
+                .onTapGesture { store.connectionNotice.say() }
+#endif
         } else if onActivate == nil {
             rowContent
                 .dulcetForeground(drawnSurface.primaryPair)

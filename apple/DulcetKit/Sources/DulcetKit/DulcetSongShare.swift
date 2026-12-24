@@ -9,14 +9,14 @@ struct DulcetSongShare: Identifiable {
     let link: DulcetSongLink
     /// The cover this device already has.
     let cover: CGImage?
-    /// The view the sheet points at on iPad and Mac; nil when the menu belongs to none.
-    let host: Namespace.ID?
+    /// The view the sheet points at on iPad and Mac. It also keeps the sheet in the window it was asked for in.
+    let host: Namespace.ID
 
     var previewTitle: String { DulcetStrings.songShareTitle(link.title, artists: link.artists) }
 }
 
 extension DulcetPresentationStore {
-    func share(_ track: DulcetTrack, from host: Namespace.ID?) {
+    func share(_ track: DulcetTrack, from host: Namespace.ID) {
         guard let link = DulcetSongLink(track) else { return }
         songShare = DulcetSongShare(link: link, cover: storedCover(of: track), host: host)
     }
@@ -34,7 +34,7 @@ struct DulcetShareSongMenuItem: View {
     let track: DulcetTrack
 
     var body: some View {
-        if DulcetSongLink(track) != nil {
+        if let host, DulcetSongLink(track) != nil {
             Button(DulcetStrings.shareSong, systemImage: "square.and.arrow.up") { store.share(track, from: host) }
                 .accessibilityIdentifier("dulcet.track.share")
         }
@@ -46,15 +46,11 @@ extension EnvironmentValues {
 }
 
 extension View {
-    /// The share sheet of a song menu in this view points at this view, or at `area` of it. Goes around the
-    /// menu, which reads the name from the environment. A row at rest gets no view of its own for it.
-    func dulcetSongShareHost(area: CGRect? = nil) -> some View {
-        modifier(DulcetSongShareHost(area: area))
-    }
-
-    /// For the menus that stand in no such view.
-    func dulcetSongShareFallback() -> some View {
-        modifier(DulcetSongShareFallback())
+    /// The share sheet of a song menu in this view points at this view, at `area` of it, or, for a list with one
+    /// menu for all its rows, at the pointer. Goes around the menu, which reads the name from the environment; a
+    /// menu in no such view doesn't offer Share Song. A row at rest gets no view of its own for it.
+    func dulcetSongShareHost(area: CGRect? = nil, pointsAtMouse: Bool = false) -> some View {
+        modifier(DulcetSongShareHost(area: area, pointsAtMouse: pointsAtMouse))
     }
 }
 
@@ -62,27 +58,16 @@ private struct DulcetSongShareHost: ViewModifier {
     @Environment(DulcetPresentationStore.self) private var store
     @Namespace private var name
     let area: CGRect?
+    let pointsAtMouse: Bool
 
     func body(content: Content) -> some View {
         content
             .background {
                 if let share = store.songShare, share.host == name {
-                    DulcetSongShareAnchor(share: share, area: area) { store.songShare = nil }.id(share.id)
+                    DulcetSongShareAnchor(share: share, area: area, pointsAtMouse: pointsAtMouse) { store.songShare = nil }.id(share.id)
                 }
             }
             .environment(\.dulcetSongShareHost, name)
-    }
-}
-
-private struct DulcetSongShareFallback: ViewModifier {
-    @Environment(DulcetPresentationStore.self) private var store
-
-    func body(content: Content) -> some View {
-        content.background {
-            if let share = store.songShare, share.host == nil {
-                DulcetSongShareAnchor(share: share, area: nil, pointsAtMouse: true) { store.songShare = nil }.id(share.id)
-            }
-        }
     }
 }
 
@@ -90,23 +75,22 @@ private struct DulcetSongShareFallback: ViewModifier {
 private struct DulcetSongShareAnchor: UIViewRepresentable {
     let share: DulcetSongShare
     let area: CGRect?
-    var pointsAtMouse = false
+    /// Only the Mac has lists with one menu for all rows.
+    let pointsAtMouse: Bool
     let onEnd: () -> Void
 
-    func makeUIView(context: Context) -> Anchor { Anchor(share: share, area: area, pointsAtItself: !pointsAtMouse, onEnd: onEnd) }
+    func makeUIView(context: Context) -> Anchor { Anchor(share: share, area: area, onEnd: onEnd) }
     func updateUIView(_ view: Anchor, context: Context) {}
 
     final class Anchor: UIView {
         private let share: DulcetSongShare
         private let area: CGRect?
-        private let pointsAtItself: Bool
         private let onEnd: () -> Void
         private var hasStarted = false
 
-        init(share: DulcetSongShare, area: CGRect?, pointsAtItself: Bool, onEnd: @escaping () -> Void) {
+        init(share: DulcetSongShare, area: CGRect?, onEnd: @escaping () -> Void) {
             self.share = share
             self.area = area
-            self.pointsAtItself = pointsAtItself
             self.onEnd = onEnd
             super.init(frame: .zero)
             isUserInteractionEnabled = false
@@ -145,12 +129,7 @@ private struct DulcetSongShareAnchor: UIViewRepresentable {
             sheet.completionWithItemsHandler = { [onEnd] _, _, _, _ in onEnd() }
             if let popover = sheet.popoverPresentationController {
                 popover.sourceView = self
-                if pointsAtItself {
-                    popover.sourceRect = area ?? bounds
-                } else {
-                    popover.sourceRect = CGRect(x: bounds.midX, y: bounds.midY, width: 0, height: 0)
-                    popover.permittedArrowDirections = []
-                }
+                popover.sourceRect = area ?? bounds
             }
             presenter.present(sheet, animated: true)
         }
@@ -197,7 +176,7 @@ private final class DulcetSongShareItem: NSObject, UIActivityItemSource {
 private struct DulcetSongShareAnchor: NSViewRepresentable {
     let share: DulcetSongShare
     let area: CGRect?
-    var pointsAtMouse = false
+    let pointsAtMouse: Bool
     let onEnd: () -> Void
 
     func makeNSView(context: Context) -> Anchor { Anchor(share: share, area: area, pointsAtMouse: pointsAtMouse, onEnd: onEnd) }
@@ -242,7 +221,8 @@ private struct DulcetSongShareAnchor: NSViewRepresentable {
             var place = area ?? bounds
             if pointsAtMouse {
                 let mouse = convert(window.mouseLocationOutsideOfEventStream, from: nil)
-                place = CGRect(x: mouse.x, y: mouse.y, width: 1, height: 1)
+                place = CGRect(x: min(max(mouse.x, bounds.minX), bounds.maxX), y: min(max(mouse.y, bounds.minY), bounds.maxY),
+                               width: 1, height: 1)
             }
             picker.show(relativeTo: place, of: self, preferredEdge: .maxY)
         }

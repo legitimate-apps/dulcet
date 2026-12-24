@@ -228,12 +228,20 @@ struct DulcetSongLinkSheet: View {
                         }
                     }
                 case .unreachable:
-                    message(DulcetStrings.serverUnreachableGenericTitle, detail: DulcetStrings.songLinkLooksAgain) {
-                        Button(DulcetStrings.tryAgain) {
-                            if let session = store.librarySession { model.retry(in: session) }
+                    let connection = store.readerConnectionIndicator(serverReadFailed: true)
+                    message(connection?.title ?? DulcetStrings.serverUnreachableGenericTitle, detail: DulcetStrings.songLinkLooksAgain) {
+                        if connection?.offersRetry != false {
+                            Button(DulcetStrings.tryAgain) {
+                                if let session = store.librarySession { model.retry(in: session) }
+                            }
+                            .buttonStyle(.bordered)
                         }
-                        .buttonStyle(.bordered)
                     }
+#if os(iOS)
+                    // It says so itself; the page under it need not.
+                    .onAppear { store.connectionNotice.emptyPages += 1 }
+                    .onDisappear { store.connectionNotice.emptyPages -= 1 }
+#endif
                 case .looking, .found: EmptyView()
                 }
             }

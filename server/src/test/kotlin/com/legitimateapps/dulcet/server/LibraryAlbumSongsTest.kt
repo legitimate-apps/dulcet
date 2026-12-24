@@ -74,6 +74,14 @@ class LibraryAlbumSongsTest {
         assertEquals(emptyList(), rows("Gone"), "an album leaves with every song")
         call("removeFromDulcetLibrary", arrayOf("id" to "Old/2"))
         assertEquals(listOf("album Old 2000"), rows("Old"), "without the parameter nothing changes for a song that has no row")
+
+        // Removed on an offline device ten minutes ago; since then another device added a song by itself.
+        val now = System.currentTimeMillis()
+        add(alice, "song", "Old/2", at = now - 60_000); add(alice, "song", "Old/3", at = 3_000)
+        call("removeFromDulcetLibrary", arrayOf("id" to "Old/2", "albumSongs" to "true", "removedAgo" to "600000"))
+        assertEquals(listOf("album Old 2000", "song Old/2 ${now - 60_000}", "song Old/3 3000"), rows("Old"), "added again since, so it stays")
+        call("removeFromDulcetLibrary", arrayOf("albumId" to "Old", "albumSongs" to "true", "removedAgo" to "600000"))
+        assertEquals(listOf("song Old/2 ${now - 60_000}"), rows("Old"), "the album goes with what was there when it was removed")
     }
 
     @Test

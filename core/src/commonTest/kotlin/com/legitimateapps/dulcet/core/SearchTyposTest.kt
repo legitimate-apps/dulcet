@@ -111,8 +111,8 @@ class SearchTyposTest {
                 null, 1, i % 5, null, null, null, albumRawId = "id-${i % 4 * 10}")
         }
         val standing = { id: String -> SongStanding(id.last().digitToInt().takeIf { it > 6 }?.toLong(), id.length.toLong()) }
-        val once = rankResultsStably("radiohead", rows, standing)
-        repeat(20) { assertEquals(once, rankResultsStably("radiohead", rows.shuffled(kotlin.random.Random(it)), standing)) }
+        val once = rankResultsStably("radiohead", rows, standing = standing)
+        repeat(20) { assertEquals(once, rankResultsStably("radiohead", rows.shuffled(kotlin.random.Random(it)), standing = standing)) }
         assertTrue(once.isNotEmpty())
     }
 }

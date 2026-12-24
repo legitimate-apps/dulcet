@@ -27,7 +27,7 @@ fun wishlistHandlers(ctx:ServerContext):Map<String,Handler> {
             if(!ctx.config.discover.enabled)throw SubsonicError.notAuthorized()
             val kind=DiscoverKind.parse(c.required("kind"));val mbid=c.required("mbid")
             val year=c.param("year")?.let {it.toIntOrNull() ?: throw SubsonicError(0,"Invalid year","invalid-request")}
-            mutation(ctx.wishlist.add(c.user.id,AddWish(kind,mapOf(kind.registryKey to mbid),WishSnapshot(c.required("title"),c.param("artist"),year,c.param("artworkId")),WishSource(c.required("sourceType"),c.param("sourceId")),c.required("operationId"),wishActionTime(c.param("actionTime")))))
+            mutation(ctx.wishlist.add(c.user.id,AddWish(kind,targetIds(kind,mbid),WishSnapshot(c.required("title"),c.param("artist"),year,c.param("artworkId")),WishSource(c.required("sourceType"),c.param("sourceId")),c.required("operationId"),wishActionTime(c.param("actionTime")))))
         },
         "removeFromDulcetWishlist" to handler {c ->
             if(c.param("id")==null && c.param("addOperationId")==null)throw SubsonicError.missing("id or addOperationId")
@@ -35,7 +35,7 @@ fun wishlistHandlers(ctx:ServerContext):Map<String,Handler> {
         },
         "rejectDulcetDiscoverMatch" to handler(reject=true) {c ->
             val kind=DiscoverKind.parse(c.required("kind"));val type=c.required("libraryType").let {if(it=="song")"track" else it}
-            mutation(ctx.wishlist.rejectMatch(c.user.id,ExternalTarget(kind,mapOf(kind.registryKey to c.required("mbid"))),LibraryRef(c.required("libraryId"),type),c.param("wishId"),c.required("operationId")))
+            mutation(ctx.wishlist.rejectMatch(c.user.id,ExternalTarget(kind,targetIds(kind,c.required("mbid"))),LibraryRef(c.required("libraryId"),type),c.param("wishId"),c.required("operationId")))
         },
     )
 }
