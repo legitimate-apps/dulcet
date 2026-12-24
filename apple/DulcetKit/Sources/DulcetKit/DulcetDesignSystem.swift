@@ -127,7 +127,7 @@ extension DulcetMetrics {
     static let personLineSize: CGFloat = 24
     static let personLineOverlap: CGFloat = 6
     static let personLineRing: CGFloat = 2
-    /// How much of the screen the page of people first takes on a phone.
+    /// How much of the screen the page of people takes on a phone before its own height is known.
     static let peopleSheetShare: CGFloat = 0.7
     /// A context menu's lifted preview: a cover's square, and an artist's circle.
     static let contextMenuCoverPreviewSize: CGFloat = 260
