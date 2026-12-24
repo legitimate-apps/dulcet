@@ -2733,7 +2733,7 @@ struct DulcetReaderAlbumGridView: View {
 #if os(iOS)
                 if category != nil, model.window?.hasContent == true {
                     DulcetListPlayActions(identifier: "dulcet.albums") {
-                        store.playAlbums(from: model, sourceName: title)
+                        store.playAlbums(from: model, sourceName: store.serverSourceName(orList: title))
                     } shuffle: {
                         store.librarySession?.shuffleLibrarySongs(using: store)
                     }

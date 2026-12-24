@@ -323,7 +323,7 @@ struct DulcetMyLibraryCollection: View {
     private func trackRows(_ items: [DulcetReaderItem]) -> some View {
         ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
             DulcetReaderTrackRow(item: item, index: index + 1, showsAlbum: false) { track in
-                store.playSong(track, inMyLibrary: items.compactMap(\.playableTrack), sourceName: DulcetStrings.library)
+                store.playSong(track, inMyLibrary: items.compactMap(\.playableTrack), sourceName: DulcetLibraryPlace.myLibrary.title)
             }
             .dulcetSongRowSeparator(above: index > 0, songRowShowingIndex: true, artwork: true)
         }
@@ -404,10 +404,10 @@ struct DulcetMyLibrarySectionPage: View {
                                 if section == .songs && !library.songs.isEmpty {
                                     let songs = library.songs.compactMap(\.playableTrack).filter { $0.availability == .playable }
                                     DulcetListPlayActions(identifier: "dulcet.myLibrary", isEnabled: !songs.isEmpty) {
-                                        if let first = songs.first { store.playSong(first, inMyLibrary: songs, sourceName: DulcetStrings.library) }
+                                        if let first = songs.first { store.playSong(first, inMyLibrary: songs, sourceName: DulcetLibraryPlace.myLibrary.title) }
                                     } shuffle: {
                                         store.playReaderTracks(songs, shuffle: true, sourceKind: .library, sourceID: nil,
-                                                               sourceName: DulcetStrings.libraryPersonalTitle)
+                                                               sourceName: DulcetLibraryPlace.myLibrary.title)
                                     }
                                     .padding(.bottom, DulcetSpacing.md)
                                 }
@@ -964,7 +964,7 @@ struct DulcetMyLibraryShuffle: View {
     private var button: some View {
         Button(DulcetStrings.libraryShufflePersonal, systemImage: "shuffle") {
             store.playReaderTracks(songs.compactMap(\.playableTrack).filter { $0.availability == .playable }, shuffle: true,
-                                   sourceKind: .library, sourceID: nil, sourceName: DulcetStrings.libraryPersonalTitle)
+                                   sourceKind: .library, sourceID: nil, sourceName: DulcetLibraryPlace.myLibrary.title)
         }
         .disabled(songs.compactMap(\.playableTrack).allSatisfy { $0.availability != .playable })
         .accessibilityIdentifier("dulcet.myLibrary.shuffleAll")
