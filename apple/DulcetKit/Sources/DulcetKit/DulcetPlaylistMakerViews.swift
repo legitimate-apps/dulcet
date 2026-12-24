@@ -97,7 +97,53 @@ struct DulcetArtistPlaylistRow: View {
     }
 }
 
-/// What a maker thinks the person would like, over their playlists. One that is being made stays until it is one.
+/// What they want to hear, in their own words. Everything else about a request is on its sheet.
+private struct DulcetPlaylistWordsField: View {
+    let maker: DulcetPlaylistMaker
+    @State private var words = ""
+
+    private var said: String { words.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
+            HStack(spacing: DulcetSpacing.xs) {
+                TextField(DulcetStrings.playlistWords, text: $words)
+                    .textFieldStyle(.plain)
+                    .submitLabel(.go)
+                    .onSubmit(send)
+                    .accessibilityIdentifier("dulcet.playlists.words")
+                if maker.isAsking {
+                    ProgressView().controlSize(.small)
+                } else if !said.isEmpty {
+                    Button(DulcetStrings.playlistMake, systemImage: "arrow.up.circle.fill", action: send)
+                        .labelStyle(.iconOnly)
+                        .font(.title2)
+                        .buttonStyle(.plain)
+                        .dulcetForeground(.accentIconOnWindow)
+                        .accessibilityIdentifier("dulcet.playlists.words.make")
+                }
+            }
+            .frame(minHeight: DulcetMetrics.minimumTouchTarget)
+            .padding(.horizontal, DulcetSpacing.md)
+            .background(.quaternary, in: Capsule())
+            if maker.askFailure != nil {
+                Text(DulcetStrings.playlistMakeFailed)
+                    .font(.callout)
+                    .dulcetForeground(.primaryTextOnWindow)
+                    .accessibilityIdentifier("dulcet.playlists.words.failed")
+            }
+        }
+        .padding(.bottom, DulcetSpacing.md)
+    }
+
+    private func send() {
+        guard !said.isEmpty else { return }
+        maker.make(words: said) { words = "" }
+    }
+}
+
+/// Over a person's playlists, where somebody makes them: the words for a new one, and what a maker thinks they
+/// would like. One that is being made stays until it is a playlist.
 struct DulcetPlaylistIdeasShelf: View {
     @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.dynamicTypeSize) private var textSize
@@ -105,6 +151,7 @@ struct DulcetPlaylistIdeasShelf: View {
 
     var body: some View {
         Group {
+            if let maker = store.playlistMaker { DulcetPlaylistWordsField(maker: maker) }
             if let ideas = store.playlistMaker?.ideas, !ideas.isEmpty {
                 let side = DulcetListenNowShelfMetrics.tileWidth(pageWidth: width, accessibilityText: textSize.isAccessibilitySize)
                 VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
@@ -393,6 +440,7 @@ extension DulcetPlaylistRecipe {
 }
 
 extension DulcetStrings {
+    static let playlistWords = dynamicText("playlist.words", fallback: "What do you want to hear?")
     static let playlistIdeas = dynamicText("playlist.ideas", fallback: "Ideas")
     static let playlistIdeaRemove = dynamicText("playlist.idea.remove", fallback: "Not for Me")
     static let playlistMake = dynamicText("playlist.make", fallback: "Make")

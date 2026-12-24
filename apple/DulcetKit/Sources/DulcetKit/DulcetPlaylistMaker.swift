@@ -185,6 +185,10 @@ public final class DulcetPlaylistMaker {
     public private(set) var failures: [String: DulcetReaderErrorKind] = [:]
     /// The playlist that was finished last while the app looked.
     public private(set) var finished: DulcetPlaylistRecipe?
+    /// Words of the person's own are on their way to the server.
+    public private(set) var isAsking = false
+    /// Why they did not get there.
+    public private(set) var askFailure: DulcetReaderErrorKind?
 
     public init(making: any DulcetPlaylistMaking, delays: any DulcetDelayScheduling = DulcetTaskDelayScheduler()) {
         self.making = making
@@ -221,6 +225,26 @@ public final class DulcetPlaylistMaker {
     /// Has `recipe` made as it stands or as `asked` changes it, and updates it when it is made.
     public func make(_ recipe: DulcetPlaylistRecipe, asked: DulcetPlaylistRequest = .init()) {
         call(.make(id: recipe.id, asked), on: recipe.id, sends: true)
+    }
+
+    /// Has a new one made of what the person said, and opens it. `sent`: the server has it, so the words can go.
+    public func make(words: String, sent: @escaping @MainActor () -> Void) {
+        guard !isAsking else { return }
+        isAsking = true
+        askFailure = nil
+        making.callPlaylistRecipe(.make(id: nil, DulcetPlaylistRequest(request: words))) { [weak self] result in
+            guard let self, !self.closed else { return }
+            self.isAsking = false
+            switch result {
+            case let .success(recipe?):
+                self.take(recipe, for: recipe.id)
+                self.opened = recipe
+                sent()
+            case .success(nil): self.askFailure = .server
+            case let .failure(failure): self.askFailure = failure.kind
+            }
+            self.watch()
+        }
     }
 
     public func cancel(_ recipe: DulcetPlaylistRecipe) { call(.cancel(recipe.id), on: recipe.id, sends: true) }
