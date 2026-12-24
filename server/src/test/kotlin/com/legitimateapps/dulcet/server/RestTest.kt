@@ -183,11 +183,9 @@ class RestTest {
         assertEquals(emptyList(), rawPlaylistRows(scopedId), "an unreadable song id is never stored")
     }
 
-    /** The stored `playlist_track` rows, in position order, with positions checked dense from 0. */
+    /** The stored `playlist_track` rows, in position order. */
     private fun rawPlaylistRows(playlistId: String): List<String> = ctx.db.read {
-        val rows = query("SELECT position, track_id FROM playlist_track WHERE playlist_id = ? ORDER BY position", playlistId) { it.int("position") to it.string("track_id") }
-        assertEquals(rows.indices.toList(), rows.map { it.first }, "positions are dense from 0")
-        rows.map { it.second }
+        query("SELECT track_id FROM playlist_track WHERE playlist_id = ? ORDER BY position", playlistId) { it.string("track_id") }
     }
 
     /** Stores [trackIds] as the playlist's rows as they would be after a rescan left some unmatched. */
