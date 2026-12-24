@@ -1081,6 +1081,7 @@ internal class MyLibrary(
 
     private fun writePage(page: MyLibraryPage) {
         serverTotals = page.serverTotals
+        reader.serverTotals = page.serverTotals
         writingLibraryPage = true
         try {
             reader.cache.writeEntities(CacheWriteStamp(page.issueSeq, reader.cache.now(), null), CacheEntitySource.ListPage, page.entities)

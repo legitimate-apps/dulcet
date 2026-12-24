@@ -1231,6 +1231,7 @@ private fun productionComposer(
                     config.copy(
                         epochIntervalMillis = epochIntervalMillis ?: config.epochIntervalMillis,
                         pageSize = pageSize ?: config.pageSize,
+                        keepsWholeAlbumList = true,
                     )
                 },
                 downloads = DownloadedTrackSource.fromDownloads(opened.database),

@@ -478,4 +478,50 @@ class CatalogBrowseLetterJumpTest {
         assertEquals(LibraryFreshness.Live, pubs.last.freshness)
         assertEquals(listOf("s-1"), pubs.ids())
     }
+
+    /** Albums looked at, then a jump far down, then no server: the list still begins with its first album. */
+    @Test
+    fun albumsBeginAtTheTopWithoutTheServerAfterAJump() = readerTest { env ->
+        env.server.albums.clear()
+        ('A'..'Z').forEach { letter ->
+            repeat(20) { env.server.albums += FakeReaderServer.Album("al-$letter-$it", "$letter Album ${it.toString().padStart(2, '0')}", mutableListOf()) }
+        }
+        val all = env.server.albums.map { it.id }
+        fun wholePages() = env.server.log.count { it.endpoint == "getAlbumList2" && it.parameters["size"] == "200" }
+        val reader = env.reader(noLookAhead.copy(keepsWholeAlbumList = true, wholeAlbumListPageSize = 200))
+        reader.connect()
+        val pubs = Publications(env.server)
+        val handle = reader.open(WholeAlbumList.QUERY, pubs)
+        advanceUntilIdle()
+
+        reader.setNetworkConstrained(true)
+        handle.setViewport(0, 5)
+        advanceUntilIdle()
+        assertEquals(0, wholePages(), "nothing is read ahead on a constrained network")
+
+        reader.setNetworkConstrained(false)
+        handle.setViewport(0, 6)
+        advanceUntilIdle()
+        assertEquals(3, wholePages())
+        handle.jumpToLetter("P")
+        advanceUntilIdle()
+        assertTrue(pubs.last.leadingOffset > 0)
+
+        // Another scan of the same albums reads nothing again.
+        env.server.lastScan = "2026-09-23T10:00:00.123+02:00"
+        reader.refreshEpoch()
+        advanceUntilIdle()
+        handle.setViewport(0, 5)
+        advanceUntilIdle()
+        assertEquals(3, wholePages())
+
+        reader.setOnline(false)
+        advanceUntilIdle()
+        assertEquals(all, pubs.ids())
+        assertEquals(0, pubs.last.leadingOffset)
+        handle.jumpToLetter("C")
+        advanceUntilIdle()
+        assertEquals("al-C-0", pubs.last.anchor?.itemRawId)
+        assertEquals(all, pubs.ids())
+    }
 }

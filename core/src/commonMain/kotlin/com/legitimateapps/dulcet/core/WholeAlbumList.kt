@@ -1,0 +1,113 @@
+package com.legitimateapps.dulcet.core
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/**
+ * The server's albums by name, kept from the first to the last beside the piece their page holds.
+ *
+ * A page's own list is one connected piece, and a letter far down puts another in its place. Without
+ * the server that page would begin at the letter. This copy is read from the top while the page is open
+ * and nobody scrolls, one request at a time, and never on a metered or constrained network. Its page
+ * shows it only without the server (§16.14).
+ *
+ * It is read again only when the server's albums are others than the ones it was read of, whatever the
+ * scans since: [CachedListState.windowEpoch] holds what the server said of them then, not a scan.
+ */
+internal class WholeAlbumList(private val reader: LibraryReader) {
+    private var job: Job? = null
+    private var owner: ReaderHandle? = null
+
+    /** What the server says of its albums now: a figure over the list, or else how many there are. */
+    private fun edition(): String? {
+        reader.serverTotals?.let { return it.albumSet ?: "count:${it.albums}" }
+        return reader.cache.listState(spec.listKey)?.total?.let { "count:$it" }
+    }
+
+    /** Somebody looks at, or scrolls, the page of [window]: the copy goes on once that stands still. */
+    fun pageMoved(window: ReaderHandle) {
+        if (!reader.config.keepsWholeAlbumList) return
+        owner = window
+        stop()
+        if (!mayRead() || isWhole(edition())) return
+        job = reader.scope.launch {
+            delay(reader.config.wholeAlbumListSettleMillis)
+            readOn()
+        }
+    }
+
+    fun pageClosed(window: ReaderHandle) {
+        if (owner !== window) return
+        owner = null
+        stop()
+    }
+
+    fun stop() {
+        job?.cancel()
+        job = null
+    }
+
+    /** The list to show without the server: the copy, unless the page's own begins as early and goes as far. */
+    fun listKeyWithoutServer(): String {
+        val copy = reader.cache.listState(LIST_KEY)?.takeIf { it.endLoadedOffset > 0 } ?: return spec.listKey
+        val own = reader.cache.listState(spec.listKey) ?: return LIST_KEY
+        if (copy.coverage == CacheCoverage.Complete) return LIST_KEY
+        return if (own.firstLoadedOffset == 0 && own.endLoadedOffset >= copy.endLoadedOffset) spec.listKey else LIST_KEY
+    }
+
+    private fun mayRead() = reader.online && !reader.networkConstrained
+
+    private fun isWhole(edition: String?): Boolean =
+        reader.cache.listState(LIST_KEY)?.let { it.coverage == CacheCoverage.Complete && it.windowEpoch == edition } == true
+
+    /** Reads on from where the copy ends. Whatever fails is read when the page next stands still. */
+    private suspend fun readOn() {
+        val size = reader.config.wholeAlbumListPageSize
+        while (mayRead()) {
+            val edition = edition() ?: return
+            if (isWhole(edition)) return
+            val held = reader.cache.listState(LIST_KEY)
+            // A new edition is read from the top over the old one, whose rows stay until theirs are read.
+            val offset = if (held?.windowEpoch == edition) held.endLoadedOffset else 0
+            val sent = try {
+                reader.sendChecked(spec.endpoint, spec.parameters + (spec.sizeParameter!! to "$size") + (spec.offsetParameter to "$offset"))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                return
+            }
+            val page = try {
+                spec.parse(sent.response.body)
+            } catch (_: LibraryRequestFailure) {
+                return
+            }
+            // The albums changed under this page: its places may be others by now.
+            if (edition() != edition) continue
+            val now = reader.cache.now()
+            val end = offset + page.members.size
+            val ends = page.members.size < size
+            val total = if (ends) end else sent.response.totalCount ?: held?.total
+            reader.cache.writeWindowPage(
+                CacheWriteStamp(sent.issueSeq, now, reader.sessionEpoch?.key),
+                CacheEntitySource.ListPage,
+                CachedListState(
+                    LIST_KEY, edition, null, 0, end, total,
+                    if (ends) CacheCoverage.Complete else CacheCoverage.Open, now, now, sent.issueSeq,
+                ),
+                pageStart = offset,
+                replacedEnd = offset + size,
+                members = page.members,
+                entities = page.entities,
+            )
+            reader.cache.evictIfNeeded()
+        }
+    }
+
+    companion object {
+        val QUERY = LibraryQuery.AlbumList(AlbumListType.AlphabeticalByName)
+        private val spec = ListRequestSpec.of(QUERY)
+        private val LIST_KEY = "${spec.listKey}#whole"
+    }
+}

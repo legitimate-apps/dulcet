@@ -927,7 +927,11 @@ internal data class DulcetLibraryPageBody(
 )
 
 /** How much music is on the server that this account may see. */
-internal data class ServerLibraryTotals(val artists: Int, val albums: Int, val songs: Int, val genres: Int, val playlists: Int)
+internal data class ServerLibraryTotals(
+    val artists: Int, val albums: Int, val songs: Int, val genres: Int, val playlists: Int,
+    /** A figure over the albums as their list shows them; null from a server that has none. */
+    val albumSet: String? = null,
+)
 
 /** Null unless the server states all of them: Dulcet Server does since it counts them once for each scan. */
 private fun JsonObject.serverLibraryTotals(): ServerLibraryTotals? {
@@ -939,6 +943,7 @@ private fun JsonObject.serverLibraryTotals(): ServerLibraryTotals? {
         songs = count("songCount") ?: return null,
         genres = count("genreCount") ?: return null,
         playlists = count("playlistCount") ?: return null,
+        albumSet = server.string("albumSet")?.takeIf(String::isNotBlank),
     )
 }
 
