@@ -108,6 +108,7 @@ class ApiUsers(private val ctx: ServerContext) {
         if (user.isAdmin && newRole == false) protectLastAdmin(id)
         val oldSources = sourceIds(id).toSet()
         val oldPermissions = permissions(id)
+        val couldPublish = ctx.access.publishPlaylists(id)
         execute("INSERT OR IGNORE INTO api_user_access(user_id) VALUES(?)", id)
         if (newSources != null) {
             execute("UPDATE api_user_access SET source_ids=? WHERE user_id=?", jArray(newSources).toString(), id)
@@ -136,6 +137,13 @@ class ApiUsers(private val ctx: ServerContext) {
                 execute("UPDATE api_credential SET retry_pair=NULL WHERE grant_id IN (SELECT id FROM api_grant WHERE user_id=? AND revoked=1)", id)
                 execute("DELETE FROM api_authorization WHERE user_id=? AND (' '||scopes||' ') LIKE '% admin %'", id)
             }
+        }
+        // What they may do with a playlist in the Server Library is part of how it is shown to them.
+        val roleChanged = newRole != null && newRole != user.isAdmin
+        if (roleChanged || ctx.access.publishPlaylists(id) != couldPublish) {
+            val person = "'${id.replace("'", "''")}'"
+            val theirs = "p.public=1 AND ($roleChanged OR p.owner_id=$person OR EXISTS(SELECT 1 FROM playlist_member t WHERE t.playlist_id=p.id AND t.user_id=$person))"
+            execute(com.legitimateapps.dulcet.server.db.Schema.playlistChanged(theirs, System.currentTimeMillis().toString()))
         }
         if (newPassword != null) {
             ctx.users.setPassword(user.name, newPassword)

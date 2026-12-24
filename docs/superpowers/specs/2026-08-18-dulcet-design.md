@@ -8761,6 +8761,12 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-23 — Dulcet Server: a private playlist is private from admins too, and one rule decides who may read
+and change a playlist (§29.4).** The rule used to be written out at each place that needed it, and `/rest` treated
+an admin as a reader of everything, as Navidrome does. The rule now lives in one function, a playlist can have
+members beside its maker, and existing databases get new change triggers with schema 16. Naming members has no
+route yet. An admin can now change a public playlist of somebody else.
+
 **2026-12-23 — Home stands with held places from its first frame at a cold start (§16.9, §16.14).** Home's
 stored shelves are read first and by themselves; New's, and the artists of its cards, follow. OBSERVED on an
 iPhone 11 Pro Max, optimized builds, seconds from the launch command to the first screenshot that shows it
@@ -17447,9 +17453,20 @@ Work already admitted can overlap a new scan or transcode.
 - Each user has their own stars, ratings, play counts and last-played times. A scrobble counts
   toward the song, the album and the artist. A scrobble of an id the server does not hold is
   accepted and dropped.
-- Playlists are per user:
-  - `readonly` is true when the requesting user is not the owner.
-  - An admin sees every user's playlists, read-only.
+- Who may see and change a playlist is one rule for every protocol (`auth/PlaylistAccess.kt`). A playlist is
+  in the Server Library when it is `public`; `playlist_member` holds the people its maker named.
+  - Its maker and members read it, and everyone does while it is public. An admin does not see somebody
+    else's private playlist: it is not listed and answers code 70. This differs from Navidrome 0.63.2 on
+    purpose (§18.6), which lists every user's playlists for an admin; who made a playlist private meant it.
+  - Songs: while it is private, the maker and members change them. While it is public, admins do, and those of
+    the maker and members who may publish.
+  - Name and description: the maker while it is private; while it is public, admins and a maker who may publish.
+  - Making it public takes its maker and that permission. Its maker and admins may always take it back.
+    Only its maker names people and deletes it. An admin always has the permission.
+  - `readonly` is true when the requesting user may not change its songs.
+  - A value sent back as it already is counts as no change. A refusal is code 50.
+  - A change is journalled for the maker and each member, or for everyone while it is public. Whoever is taken
+    off gets a `delete` with reason `hidden`. Making one private expires the sync cursors, as before.
   - An empty `name` on update is ignored, and an empty `comment` clears the comment.
   - A replace with no `songId` changes nothing.
 - My Library is per user: the `dulcetLibrary` extension

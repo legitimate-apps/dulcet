@@ -71,7 +71,7 @@ class ApiCatalog(private val ctx: ServerContext) {
             else -> null
         }
         when(type) {
-            "playlist" -> query("SELECT id FROM playlist WHERE owner_id=? OR public=1 ORDER BY id",p.user.id) { it.string("id") }
+            "playlist" -> query("SELECT id FROM playlist item WHERE ${ctx.access.playlists.readable(p.user.id,"item")} ORDER BY id") { it.string("id") }
             "artist","album","track" -> query("SELECT id FROM $type item WHERE ${ctx.access.catalogPredicate(p.user.id,type,"item")}${narrow?.let { " AND item.${it.first}" }.orEmpty()} ORDER BY id",*listOfNotNull(narrow?.second).toTypedArray()) { it.string("id") }
             "genre" -> query("SELECT DISTINCT genre FROM track_genre ORDER BY genre") { it.string("genre") }.map(::genreId).filter { ctx.access.canReadCatalog(p.user.id,"genre",it) }
             "source" -> ctx.access.sourceIds(p.user.id).filter { ctx.access.canReadCatalog(p.user.id,"source",it) }
@@ -85,7 +85,7 @@ class ApiCatalog(private val ctx: ServerContext) {
             "artist" -> single("SELECT name,sort_name FROM artist WHERE id=?",id) { j("name" to it.string("name"),"sortName" to it.string("sort_name")) }
             "album" -> single("SELECT name,sort_name,album_artist,year,created FROM album WHERE id=?",id) { j("title" to it.string("name"),"sortTitle" to it.string("sort_name"),"artistDisplay" to it.string("album_artist"),"releaseDate" to it.intOrNull("year")?.toString(),"addedAt" to iso(it.long("created"))) }
             "track" -> single("SELECT title,sort_title,artist,album_id,album,disc_no,track_no,release_date,year,created FROM track WHERE id=?",id) { j("title" to it.string("title"),"sortTitle" to it.stringOrNull("sort_title"),"artistDisplay" to it.string("artist"),"album" to j("id" to it.string("album_id"),"title" to it.string("album")),"discNumber" to (it.intOrNull("disc_no") ?: 1),"trackNumber" to it.intOrNull("track_no"),"releaseDate" to (it.stringOrNull("release_date") ?: it.intOrNull("year")?.toString()),"addedAt" to iso(it.long("created"))) }
-            "playlist" -> single("SELECT name FROM playlist WHERE id=? AND (owner_id=? OR public=1)",id,p.user.id) { j("name" to it.string("name")) }
+            "playlist" -> single("SELECT name FROM playlist item WHERE id=? AND ${ctx.access.playlists.readable(p.user.id,"item")}",id) { j("name" to it.string("name")) }
             else -> resource(type,id,p)
         }?.let { value -> if(includeState) JsonObject(value+j("userState" to state(id,p))) else value }
     }

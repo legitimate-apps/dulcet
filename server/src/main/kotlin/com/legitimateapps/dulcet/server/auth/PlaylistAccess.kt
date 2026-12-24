@@ -1,0 +1,44 @@
+package com.legitimateapps.dulcet.server.auth
+
+import com.legitimateapps.dulcet.server.db.Db
+
+/** What a person can want with a playlist. Nothing but [Read] is possible without being able to read it. */
+enum class PlaylistAction { Read, ChangeSongs, ChangeDetails, Publish, Withdraw, ChangePeople, Leave, Delete }
+
+/** [Unknown] also stands for a playlist that exists and is not theirs to know about: answer as for an id never issued. */
+enum class PlaylistAnswer { Yes, No, NeedsRight, Unknown }
+
+/**
+ * Who may see and change a playlist, for every protocol. `playlist.public` puts it in the Server Library, where
+ * everyone reads it; `playlist_member` holds the people its maker named, who read it and change its songs. While
+ * it is public, what everyone sees is changed only by administrators, and by its maker and members who may publish.
+ * An administrator reads somebody else's private playlist only when named as a member, like anyone else.
+ */
+class PlaylistAccess(private val db: Db, private val mayPublish: (String) -> Boolean) {
+    /** SQL for the playlists [userId] may read, for filtering before pagination. [alias] comes only from server code. */
+    fun readable(userId: String, alias: String): String {
+        val user = "'${userId.replace("'", "''")}'"
+        return "($alias.public=1 OR $alias.owner_id=$user OR EXISTS(SELECT 1 FROM playlist_member reader WHERE reader.playlist_id=$alias.id AND reader.user_id=$user))"
+    }
+
+    fun may(userId: String, playlistId: String, action: PlaylistAction): Boolean = answer(userId, playlistId, action) == PlaylistAnswer.Yes
+
+    fun answer(userId: String, playlistId: String, action: PlaylistAction): PlaylistAnswer = db.read {
+        val (public, maker, member) = single(
+            """SELECT p.public,p.owner_id,EXISTS(SELECT 1 FROM playlist_member m WHERE m.playlist_id=p.id AND m.user_id=?) AS member
+               FROM playlist p WHERE p.id=? AND ${readable(userId, "p")}""", userId, playlistId,
+        ) { Triple(it.bool("public"), it.string("owner_id") == userId, it.bool("member")) } ?: return@read PlaylistAnswer.Unknown
+        fun only(allowed: Boolean) = if (allowed) PlaylistAnswer.Yes else PlaylistAnswer.No
+        fun withRight(allowed: Boolean) = if (!allowed) PlaylistAnswer.No else if (mayPublish(userId)) PlaylistAnswer.Yes else PlaylistAnswer.NeedsRight
+        val admin by lazy { long("SELECT COUNT(*) FROM user WHERE id=? AND is_admin=1", userId) > 0 }
+        when (action) {
+            PlaylistAction.Read -> PlaylistAnswer.Yes
+            PlaylistAction.ChangeSongs -> if (public) withRight(maker || member || admin) else only(maker || member)
+            PlaylistAction.ChangeDetails -> if (public) withRight(maker || admin) else only(maker)
+            PlaylistAction.Publish -> withRight(maker)
+            PlaylistAction.Withdraw -> only(maker || admin)
+            PlaylistAction.ChangePeople, PlaylistAction.Delete -> only(maker)
+            PlaylistAction.Leave -> only(member)
+        }
+    }
+}
