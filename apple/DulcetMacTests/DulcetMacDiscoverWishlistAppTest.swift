@@ -194,24 +194,24 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         // The date's spaces do not break, but AppKit gives a menu item's title ordinary ones.
         try await app.chooseMenuItem("Feb 1, 2026 · 12 songs", described: "edition") { try await self.press("discover.edition", in: app) }
         try await effect("held-detail", revision: editionHold, flag: "held")
-        let heldAction = try await app.element(identifiedBy: "discover.openLibrary", timeout: .seconds(10))
+        let heldAction = try await app.element(identifiedBy: "discover.album.play", timeout: .seconds(10))
         XCTAssertFalse(app.isAccessibilityEnabled(heldAction), "Edition loading must disable the held library action")
         print("DISCOVER_MAC_EDITION held=true actionEnabled=\(app.isAccessibilityEnabled(heldAction))")
         try await capture("Album-Edition-Pending", app)
         _ = try await control("release-detail", [:])
         try await effect("held-detail", revision: editionHold, flag: "released")
         try await waitUntil(timeout: .seconds(20), "Released edition must enable its library action") {
-            guard let action = app.firstElement(where: { app.identifier($0) == "discover.openLibrary" }) else { return false }
+            guard let action = app.firstElement(where: { app.identifier($0) == "discover.album.play" }) else { return false }
             return app.isAccessibilityEnabled(action)
         }
         try await capture("Album", app)
-        try await press("discover.openLibrary", in: app)
+        try await app.chooseMenuItem("Open", described: "album more") { try await self.press("discover.album.more", in: app) }
         _ = try await app.element(identifiedBy: "dulcet.album.title", timeout: .seconds(20))
         let albums = try await rest("getAlbumList2", ["type": "alphabeticalByName", "size": "100"])["albumList2"] as? [String: Any]
         let album = try XCTUnwrap((albums?["album"] as? [[String: Any]])?.first { $0["name"] as? String == "Fixture Album 00" })
         XCTAssertEqual(app.store.readerPath.last, .album(.init(providerInstanceID: try XCTUnwrap(app.session.account?.providerInstanceID), rawID: try XCTUnwrap(album["id"] as? String))))
-        // A song the server has isn't among what it lacks; its album's page still leads to it.
-        try await search(in: app); try await open("Fixture Album 00", in: app); try await open("Fixture Song 10", in: app); try await press("discover.openLibrary", in: app)
+        // A song the server has isn't among what it lacks; its album's page plays it.
+        try await search(in: app); try await open("Fixture Album 00", in: app); try await open("Fixture Song 10", in: app)
         try await waitUntil(timeout: .seconds(20), "Exact held track must play") { app.store.snapshot.nowPlaying?.current.title == "Fixture Song 10" }
     }
 

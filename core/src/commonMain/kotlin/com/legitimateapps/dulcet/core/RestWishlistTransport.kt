@@ -71,6 +71,7 @@ internal class RestWishlistTransport(
             WishSource(source.discoverRequired("type"),source.discoverText("id")),body.discoverTime("addedAt") ?: invalidDiscover(),body.discoverTime("updatedAt") ?: invalidDiscover(),
             body.discoverRequired("state"),body.discoverText("note"),body.discoverTime("noteAt"),body.discoverTime("fulfilledAt"),(body["libraryItem"] as? JsonObject)?.let { parseDiscoverRef(it,reader.cache.serverId) },
             parseDiscoverAvailability(body.discoverObj("availability"),reader.cache.serverId),body.discoverRequired("revision"),
-            matchedTarget = (body["externalIds"] as? JsonObject)?.discoverText("musicbrainzReleaseGroupId")?.takeIf { kind == DiscoverKind.Album.wire && it.isNotBlank() }?.let { DiscoverTarget(DiscoverKind.Album,it) })
+            matchedTarget = when (kind) { DiscoverKind.Album.wire -> DiscoverKind.Album to "musicbrainzReleaseGroupId"; DiscoverKind.Song.wire -> DiscoverKind.Song to "musicbrainzRecordingId"; else -> null }
+                ?.let { (type, key) -> (body["externalIds"] as? JsonObject)?.discoverText(key)?.takeIf { it.isNotBlank() }?.let { DiscoverTarget(type,it) } })
     }
 }

@@ -425,20 +425,20 @@ class TvGenresAndAlbumSortTest {
         focus("library.albums.sort")
         key(Key.DirectionCenter)
         await("the sort dialog") { focused("library.albums.sort.alphabeticalbyname") }
-        focus("library.albums.sort.highest")
-        keyAt("library.albums.sort.highest", Key.DirectionCenter)
+        focus("library.albums.sort.alphabeticalbyartist")
+        keyAt("library.albums.sort.alphabeticalbyartist", Key.DirectionCenter)
         await("the chosen order to publish a local view of the seen albums") {
             val frame = compose.onNodeWithTag("library.albums").fetchSemanticsNode().config[
-                com.legitimateapps.dulcet.library.LibraryObservation].surfaces["albums:Highest"]?.lastOrNull()
+                com.legitimateapps.dulcet.library.LibraryObservation].surfaces["albums:AlphabeticalByArtist"]?.lastOrNull()
             frame != null && frame.order == AndroidLibraryItemsOrder.LocalView && frame.itemRawIds.containsAll(seenIds)
         }
-        assertEquals("Highest", savedSort(), "The offline choice remains the selected album order")
+        assertEquals("AlphabeticalByArtist", savedSort(), "The offline choice remains the selected album order")
         focus("library.albums.sort")
         key(Key.DirectionCenter)
-        await("the sort dialog marks the offline choice") { selected("library.albums.sort.highest") }
+        await("the sort dialog marks the offline choice") { selected("library.albums.sort.alphabeticalbyartist") }
         dismissDialog()
         assertTrue(exists("library.albums.item.0"), "the albums this device has seen are shown")
-        assertTrue(server.requests("getAlbumList2").none { it["type"] == "highest" }, "the order chosen offline is not read")
+        assertTrue(server.requests("getAlbumList2").none { it["type"] == "alphabeticalByArtist" }, "the order chosen offline is not read")
         network.restore()
     }
 

@@ -2,15 +2,17 @@
 import AppKit
 import SwiftUI
 
-/// The best matches in a list under Search's field while words are typed, for the keyboard, as in Music:
+/// What the typed words could become and the best matches, in a list under Search's field, for the keyboard, as in Music:
 /// the arrows choose, Return opens or plays, Escape puts the list away. It shows what the page found, in
 /// the page's order, and asks the server for nothing itself.
 struct DulcetMacSearchList: ViewModifier {
+    let words: [DulcetSearchWords]
     let results: [DulcetSearchResult]
     let text: String
+    let search: (String) -> Void
     let open: (DulcetSearchResult.ID) -> Void
     @State private var list = DulcetMacSearchListState()
-    @State private var hovered: DulcetSearchResult.ID?
+    @State private var hovered: DulcetMacSearchListRow.ID?
 
     func body(content: Content) -> some View {
         content
@@ -23,22 +25,33 @@ struct DulcetMacSearchList: ViewModifier {
                 }
             }
             .background { DulcetMacSearchListKeys(list: list) }
-            .onChange(of: results, initial: true) { _, results in list.found = .init(rows: results, open: open) }
+            .onChange(of: words.map(DulcetMacSearchListRow.word) + results.map(DulcetMacSearchListRow.result), initial: true) { _, _ in
+                list.found = .init(words: words, results: results, search: search, open: open)
+            }
             .onChange(of: text) { _, text in list.typed(text) }
     }
 
     private var rows: some View {
         VStack(spacing: 0) {
-            ForEach(list.rows, id: \.id) { result in
-                let chosen = result.id == list.chosen
-                Button { list.take(result.id) } label: { row(result, chosen: chosen) }
-                    .buttonStyle(.plain)
-                    .background(plate(chosen: chosen, hovered: result.id == hovered),
-                                in: RoundedRectangle(cornerRadius: DulcetMetrics.macRowSelectionCornerRadius, style: .continuous))
-                    .onHover { inside in
-                        if inside { hovered = result.id } else if hovered == result.id { hovered = nil }
+            let rows = list.rows
+            ForEach(Array(rows.enumerated()), id: \.element.id) { place, row in
+                let chosen = row.id == list.chosen
+                Button { list.take(row) } label: {
+                    switch row {
+                    case let .word(word): self.word(word, chosen: chosen)
+                    case let .result(result): self.row(result, chosen: chosen)
                     }
-                    .accessibilityAddTraits(chosen ? .isSelected : [])
+                }
+                .buttonStyle(.plain)
+                .background(plate(chosen: chosen, hovered: row.id == hovered),
+                            in: RoundedRectangle(cornerRadius: DulcetMetrics.macRowSelectionCornerRadius, style: .continuous))
+                .onHover { inside in
+                    if inside { hovered = row.id } else if hovered == row.id { hovered = nil }
+                }
+                .accessibilityAddTraits(chosen ? .isSelected : [])
+                if row.isWord, place + 1 < rows.count, !rows[place + 1].isWord {
+                    Divider().padding(.vertical, DulcetSpacing.xxs)
+                }
             }
         }
         .padding(DulcetSpacing.xxs)
@@ -56,6 +69,22 @@ struct DulcetMacSearchList: ViewModifier {
     private func plate(chosen: Bool, hovered: Bool) -> AnyShapeStyle {
         if chosen { return AnyShapeStyle(Color.dulcetAccent) }
         return hovered ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear)
+    }
+
+    private func word(_ word: DulcetSearchWords, chosen: Bool) -> some View {
+        HStack(spacing: DulcetSpacing.xs) {
+            Image(systemName: "magnifyingglass")
+                .dulcetForeground(chosen ? .labelOnAccentFill : .secondaryTextOnRegularMaterial)
+                .accessibilityHidden(true)
+            Text(word.line(typed: chosen ? .labelOnAccentFill : .primaryTextOnRegularMaterial,
+                           added: chosen ? .labelOnAccentFill : .secondaryTextOnRegularMaterial))
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .padding(DulcetSpacing.xxs)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(word.text)
     }
 
     private func row(_ result: DulcetSearchResult, chosen: Bool) -> some View {
@@ -82,32 +111,66 @@ struct DulcetMacSearchList: ViewModifier {
     }
 }
 
+enum DulcetMacSearchListRow: Hashable, Identifiable {
+    case word(DulcetSearchWords)
+    case result(DulcetSearchResult)
+
+    enum ID: Hashable {
+        case word(String)
+        case result(DulcetSearchResult.ID)
+    }
+
+    var id: ID {
+        switch self {
+        case let .word(word): .word(word.id)
+        case let .result(result): .result(result.id)
+        }
+    }
+    var isWord: Bool { if case .word = self { true } else { false } }
+    var spoken: String {
+        switch self {
+        case let .word(word): word.text
+        case let .result(result): DulcetStrings.readerRowAccessibility(result.displayTitle, result.kind.displayTitle)
+        }
+    }
+}
+
 @MainActor @Observable
 final class DulcetMacSearchListState {
-    /// What was found, with the page's way to open just these.
+    /// What was found, with the page's way to open just these and to search for one of the words.
     struct Found {
-        var rows: [DulcetSearchResult] = []
+        var words: [DulcetSearchWords] = []
+        var results: [DulcetSearchResult] = []
+        var search: (String) -> Void = { _ in }
         var open: (DulcetSearchResult.ID) -> Void = { _ in }
+
+        /// Two rows of words take about the room of one with a cover.
+        func rows(in room: Int) -> [DulcetMacSearchListRow] {
+            words.map { .word($0) } + results.prefix(max(1, room - (words.count + 1) / 2)).map { .result($0) }
+        }
     }
 
     var found = Found()
     private(set) var isOpen = false
-    private(set) var chosen: DulcetSearchResult.ID?
+    private(set) var chosen: DulcetMacSearchListRow.ID?
     /// The rows as they were when one was chosen: what arrives later must not move them under the arrow keys.
-    private var held: Found?
+    private var held: (rows: [DulcetMacSearchListRow], found: Found)?
+    /// Words that were picked and not typed: they are searched for, and offer nothing more.
+    private var picked: String?
     /// Where the list stands in the page.
     var place = CGRect.zero
     /// How many rows the window has room for.
     var room = DulcetMacSearchMetrics.listRows
     @ObservationIgnored var fieldHasKeyboard: () -> Bool = { false }
 
-    var rows: [DulcetSearchResult] { held?.rows ?? Array(found.rows.prefix(room)) }
+    var rows: [DulcetMacSearchListRow] { held?.rows ?? found.rows(in: room) }
 
     func typed(_ text: String) {
         chosen = nil
         held = nil
+        defer { picked = nil }
         // Words can also come from a search done before, which a click brought back.
-        isOpen = !text.trimmingCharacters(in: .whitespaces).isEmpty && fieldHasKeyboard()
+        isOpen = text != picked && !text.trimmingCharacters(in: .whitespaces).isEmpty && fieldHasKeyboard()
     }
 
     func close() {
@@ -116,10 +179,15 @@ final class DulcetMacSearchListState {
         held = nil
     }
 
-    func take(_ id: DulcetSearchResult.ID) {
-        let open = (held ?? found).open
+    func take(_ row: DulcetMacSearchListRow) {
+        let found = held?.found ?? found
         close()
-        open(id)
+        switch row {
+        case let .word(word):
+            picked = word.text
+            found.search(word.text)
+        case let .result(result): found.open(result.id)
+        }
     }
 
     /// Whether the key was the list's.
@@ -135,8 +203,8 @@ final class DulcetMacSearchListState {
             guard isOpen, let place else { return false }
             if place == 0 { chosen = nil; held = nil } else { choose(rows[place - 1], of: rows) }
         case Self.returnKey, Self.enter:
-            guard isOpen, let chosen, place != nil else { close(); return false }
-            take(chosen)
+            guard isOpen, let place else { close(); return false }
+            take(rows[place])
         case Self.escape:
             guard isOpen, !rows.isEmpty else { return false }
             close()
@@ -149,12 +217,11 @@ final class DulcetMacSearchListState {
         return true
     }
 
-    private func choose(_ result: DulcetSearchResult, of rows: [DulcetSearchResult]) {
-        if held == nil { held = Found(rows: rows, open: found.open) }
-        chosen = result.id
+    private func choose(_ row: DulcetMacSearchListRow, of rows: [DulcetMacSearchListRow]) {
+        if held == nil { held = (rows, found) }
+        chosen = row.id
         // The keyboard stays in the field, so VoiceOver has to be told.
-        AccessibilityNotification.Announcement(
-            DulcetStrings.readerRowAccessibility(result.displayTitle, result.kind.displayTitle)).post()
+        AccessibilityNotification.Announcement(row.spoken).post()
     }
 
     private static let down: UInt16 = 125, up: UInt16 = 126, returnKey: UInt16 = 36, enter: UInt16 = 76

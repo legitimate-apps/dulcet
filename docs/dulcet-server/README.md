@@ -85,8 +85,9 @@ Lidarr's address and key are `integration-lidarr-url` and `integration-lidarr-ap
 **What leaves the server.** Once requests go somewhere, a search in the app also looks for albums the server
 doesn't have. The server then sends **the words that were searched for** to Deezer's open catalogue
 (`api.deezer.com`), and to MusicBrainz when Deezer doesn't answer. Covers in that list are fetched by the
-server from Deezer (`cdn-images.dzcdn.net`), never by the app. Once someone asks for an album, the server
-looks it up at MusicBrainz by its barcode, or its title and artist; Lidarr gets its MusicBrainz id. Nothing
+server from Deezer (`cdn-images.dzcdn.net`), never by the app. The page of such an
+album or its artist is asked for there too. Once someone asks for an album, the server looks it up at MusicBrainz
+by its barcode, or its title and artist; a song by its ISRC, there and at Deezer. Lidarr gets the album's MusicBrainz id. Nothing
 else goes with any of it: no account, no device, nothing of the library. The server doesn't log the words.
 It keeps the answers for a while so the same search isn't asked twice. With `wish-delivery=off`, or `discover=off`,
 searching in the app's library sends nothing.

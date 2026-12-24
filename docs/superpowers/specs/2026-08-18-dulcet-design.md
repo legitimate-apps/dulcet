@@ -8853,6 +8853,13 @@ edition, and for an album that joins one that was there already, unless the pers
 copies of one release still become one, and an album that only gets another name stays added. The favourite, the
 rating and the play count of a divided album go to the part with most of its songs, of equal parts the one with
 the lowest id. The library clock `changed` moves for each person whose rows a scan rewrites.
+**2026-12-23 — One song can be asked for by its ISRC, and an open album's page says what is here (§30.7).** A wish
+for a song takes `isrc` in `externalIds` (`isrc:` over `/rest`), so a song from the open catalogue or a streaming
+service needs no MusicBrainz id. Its album is the one the person was looking at if that has the song, otherwise the
+original before a collection; only the song goes into the library. The page of an album from the open catalogue says for
+each song whether the server has it, and leads to its artist, `deezer:` in `/discover/artists/{mbid}`. OBSERVED: for one
+Radiohead ISRC Deezer names a collection by several artists, MusicBrainz the studio album. Additive: `isrc` and
+`deezerArtistId` in `externalIds`, `artistItem` on an album page's item.
 
 **2026-12-23 — A start no longer opens every downloaded file, and Home's stored page keeps its covers (§14.5,
 §16.14).** Reconciliation read the first 64 KiB of each finished download, checked them, and wrote the row
