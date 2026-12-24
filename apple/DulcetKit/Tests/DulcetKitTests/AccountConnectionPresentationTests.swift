@@ -5394,6 +5394,40 @@ func learnedLegacyServerIdentityRequiresConsentAndSavedMetadataCannotReplaceIt()
     }
 }
 
+@Test @MainActor
+func onlyAnotherLibraryAsksBeforeReplacingASavedServer() throws {
+    final class Check: DulcetAccountConnectOperation { func cancel() {} }
+    let request = DulcetAccountConnectRequest(serverURL: "https://music.example.invalid", username: "alice", password: "fixture", allowLocalHTTP: false)
+    let failure = DulcetAccountErrorPresenter.presentation(for: .init(kind: .transportTimeout, serverName: "Music",
+        targetHost: nil, invalidServerURLIsInternationalized: false))
+    let outcomes: [DulcetLibraryCheckOutcome] = [.sameLibrary, .otherLibrary, .failed(failure)]
+    for (index, outcome) in outcomes.enumerated() {
+        let credentials = SavedServerMemoryCredentials()
+        try credentials.save(request, providerInstanceID: "saved", serverIdentity: "before")
+        let connector = ControlledAccountConnector()
+        var accepted = "before"
+        var answered: [String] = []
+        var finish: (@MainActor (DulcetLibraryCheckOutcome) -> Void)?
+        let source = DulcetAccountDataSource(connector: connector, credentialStore: credentials,
+            acceptServerIdentity: { _, identity in accepted = identity; return true },
+            readServerIdentity: { _ in accepted }, checkLibrary: { _, _, _, _, completion in finish = completion; return Check() },
+            libraryQuestionAnswered: { answered.append($0) }, countAccountDownloads: { _ in 3 })
+        let store = DulcetPresentationStore(source: source)
+        connector.complete(.connected(.init(serverName: "Music", normalizedServerURL: request.serverURL,
+            canonicalUsername: "alice", serverIdentity: "restored")))
+        #expect(store.pendingDownloadRemovalCount == nil, "Nothing is asked while the songs are compared")
+        if index == 0 { accepted = "restored" } // the core accepts it in the same transaction
+        let answer = try #require(finish)
+        answer(outcome)
+        #expect(store.pendingDownloadRemovalCount == (index == 1 ? 3 : nil))
+        #expect(credentials.providerInstanceID == "saved")
+        #expect(credentials.serverIdentity == (index == 0 ? "restored" : "before"))
+        #expect(accepted == (index == 0 ? "restored" : "before"))
+        store.cancelServerReplacement()
+        #expect(answered == (index == 1 ? ["saved"] : []))
+    }
+}
+
 @Test
 func rejectedConnectionAddSurvivesRuntimeSelectionRefreshWithoutFreezingRoutes() {
     let owner = DulcetConnectionOwnership(accountID: "saved-account", anchorURL: "http://bootstrap.example.invalid",

@@ -636,11 +636,33 @@ internal class LibraryReader(
         return run
     }
 
+    /** The accepted server identity this session's in-memory readings were made under. */
+    private var readUnderIdentity: String? = null
+
+    /**
+     * The same library under a new server identity (restored, or its database replaced) is read again
+     * in full: nothing read before says "current", even where the server names the same last scan.
+     */
+    private fun noteServerIdentity() {
+        val accepted = cache.depthValue(SERVER_IDENTITY_CATEGORY, SERVER_IDENTITY_KEY).orEmpty()
+        val previous = readUnderIdentity
+        readUnderIdentity = accepted
+        if (previous == null || !ServerIdentityPolicy.isReplacement(previous, accepted)) return
+        sessionEpoch = null
+        firstEpoch = null
+        completedSequence = CompletedSequence(null)
+        liveDetailReads.clear()
+        liveListReads.clear()
+        detailsReadWhileScanning.clear()
+    }
+
     private suspend fun performReconnect(): ReaderConnectionOutcome {
         invalidateExtensions()
         var transitioned = false
         return try {
+            noteServerIdentity()
             val identityFailure = validateIdentity()
+            noteServerIdentity()
             // The real probe answers a cancellation with `Transport.Cancelled` rather than throwing. A run
             // an unreachable report cancelled found out nothing about the server, and a fresh run owns the answer.
             currentCoroutineContext().ensureActive()
@@ -832,6 +854,7 @@ internal class LibraryReader(
      */
     suspend fun refreshEpoch() {
         checkConfined()
+        noteServerIdentity()
         val previous = sessionEpoch
         val baseline = completedSequence ?: CompletedSequence(previous?.key)
         completedSequence = baseline

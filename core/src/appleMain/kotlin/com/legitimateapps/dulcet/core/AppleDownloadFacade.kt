@@ -1554,6 +1554,12 @@ public class AppleDownloadClient(
         val row = scheduled.record
         val identityFailure = validateServerIdentity()
         requireReconciled()
+        if (identityFailure == DomainError.Protocol.ServerIdentityChanged) {
+            // Not this download's failure: it waits for the account's answer with its attempts left.
+            requireNotNull(engine).pauseForUnmeteredNetwork(row.downloadId, null, failureWallClockMilliseconds)
+            return AppleDownloadPreparationOutcomeDto(null, "interrupted", identityFailure.appleDownloadKind(), null,
+                failedRawId = row.identity.rawId)
+        }
         if (identityFailure != null) {
             val retry = requireNotNull(engine).recordFailure(row.downloadId, identityFailure, failureWallClockMilliseconds)
             val exhausted = retry?.exhausted == true

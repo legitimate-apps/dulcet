@@ -8798,6 +8798,22 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-24 — A server that still holds the same library continues without a question.** A Dulcet Server that is
+restored or whose database is replaced answers with another `instanceId`. The app used to treat that as another
+library and offered to delete its downloads and unsent changes. Now `ServerIdentityGate` first asks `getSong` about
+up to 24 songs the device knows, downloads first, and compares title, artist, album and length (within 3 seconds).
+Three of the four make a match. The library is the same when at least half match, or all but one of fewer than
+four, and at most one id names another song. The new identity is then accepted, every download, queue, position and unsent
+change stays, and the library is read again in full, before any outbox is sent. Going back to the earlier instance
+works the same way. A song the server no longer has goes the way of any deleted song: a chosen download stays on the
+device, an automatic one leaves after the next complete My Library read. Another library asks the person as before,
+and is asked about its songs once until they answer or the identity changes. A server that fails to answer
+decides nothing. A device with nothing to lose accepts without asking. Another server type always asks.
+For an account with several addresses, an address set aside for its new instance answers only the identity and
+song lookups, over the HTTPS verified at enrollment, until the identity is accepted; such an account used to look
+unreachable with no question. The limits: songs added after the backup count as missing, so a device whose
+songs are mostly newer still asks.
+
 **2026-12-24 — A damaged song that plays gets a loudness, and the log says why one has none (§29.2).** One bad
 frame used to leave a song without a level for good, and the log named only the track. The strict decode still
 comes first, because a share that falters must not leave a wrong value. After three refusals and six hours the
@@ -11444,7 +11460,8 @@ detection. The observed acceptance tests and each platform's remaining evidence 
 The account's accepted lineage is durable independently of the disposable seen-cache. Connection
 and reconnection validate it before any epoch read or queued mutation delivery; background scrobble
 drains validate before attempting old IDs. A mismatch keeps the old account offline and requests
-account review. Detection never deletes, adopts a new identity, or silently sends old IDs. After
+account review, unless its songs show the same library (entry of 2026-12-24). Detection never deletes
+or silently sends old IDs. After
 confirmation, playback and preloads are retired, the old reader is closed, local media and the old
 namespace are removed, and a fresh provider ID owns the replacement. Seen-cache, queue, resume,
 mutation/scrobble outboxes, artwork and media therefore cannot cross the replacement boundary.
