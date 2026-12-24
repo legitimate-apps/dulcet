@@ -390,7 +390,11 @@ public final class DulcetPresentationStore {
     public var libraryIsPicked: Bool { myLibraryAvailable }
 #if os(macOS) || os(iOS)
     /// What is folded in the sidebar and on the Library page, kept on this device.
-    var foldedLists = DulcetFoldedLists.saved { didSet { DulcetFoldedLists.saved = foldedLists } }
+    var foldedLists = DulcetFoldedLists.saved
+#if os(macOS)
+    /// The Mac's sidebar has settled which lists start open, for a person who has not folded any.
+    @ObservationIgnored var hasFittedSidebar = false
+#endif
 #endif
     /// Whether Search asks the person's server or Everywhere. Kept here with the query, because a
     /// window that changes width can rebuild Search's views.
