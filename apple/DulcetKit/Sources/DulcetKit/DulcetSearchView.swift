@@ -189,6 +189,17 @@ struct DulcetSearchView: View {
         }
     }
 
+#if os(iOS) || os(macOS)
+    /// One of the offered words was picked.
+    private func search(for words: String) {
+        searchQuery = words
+        store.finishTypingSearch()
+#if os(iOS)
+        store.dismissSearchKeyboard()
+#endif
+    }
+#endif
+
     private func remember(_ row: DulcetReaderSearchRow) {
         let kind: DulcetReaderItemKind = switch row.result.kind {
         case .track: .track
@@ -257,7 +268,9 @@ struct DulcetSearchView: View {
         .onChange(of: store.searchKeyboardDismissals) { _, _ in searchFieldFocused = false }
 #endif
 #if os(macOS)
-        .modifier(DulcetMacSearchList(results: listedMatches, text: searchQuery, open: activate))
+        .modifier(DulcetMacSearchList(
+            words: reader == nil ? [] : DulcetSearchWords.offered(for: searchQuery, in: allResults),
+            results: listedMatches, text: searchQuery, search: search, open: activate))
         // A page opened from a result was worth remembering, however it was opened.
         .onChange(of: store.readerPath.count) { before, now in
             guard before == 0, now > 0, !allResults.isEmpty || !foundPlaylists.isEmpty else { return }
@@ -783,12 +796,6 @@ struct DulcetSearchView: View {
 #else
     /// While typing, the words it could become stand over the results; once Search is pressed, the filters do.
     private var offersWords: Bool { reader != nil && store.isTypingSearch }
-
-    private func search(for words: String) {
-        searchQuery = words
-        store.finishTypingSearch()
-        store.dismissSearchKeyboard()
-    }
 
     private var resultsTable: some View {
         VStack(alignment: .leading, spacing: DulcetSpacing.xs) {

@@ -62,10 +62,10 @@ struct DulcetSearchWords: Hashable, Identifiable {
     }
 
     /// The typed part stands out from what would be added.
-    var line: AttributedString {
+    func line(typed loud: DulcetRegisteredContrastPair, added quiet: DulcetRegisteredContrastPair) -> AttributedString {
         var line = AttributedString(text)
-        line.foregroundColor = DulcetRegisteredContrastPair.secondaryTextOnWindow.foreground
-        if let typed, let part = Range(typed, in: line) { line[part].foregroundColor = DulcetRegisteredContrastPair.primaryTextOnWindow.foreground }
+        line.foregroundColor = quiet.foreground
+        if let typed, let part = Range(typed, in: line) { line[part].foregroundColor = loud.foreground }
         return line
     }
 }
@@ -81,7 +81,7 @@ struct DulcetSearchWordRows: View {
             Button { choose(word.text) } label: {
                 HStack(spacing: DulcetSpacing.sm) {
                     Image(systemName: "magnifyingglass").dulcetForeground(.primaryTextOnWindow).accessibilityHidden(true)
-                    Text(word.line).lineLimit(1)
+                    Text(word.line(typed: .primaryTextOnWindow, added: .secondaryTextOnWindow)).lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, minHeight: DulcetMetrics.minimumTouchTarget, alignment: .leading)
                 .contentShape(.rect)
