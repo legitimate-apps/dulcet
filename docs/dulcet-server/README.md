@@ -91,8 +91,8 @@ by its barcode, or its title and artist; a song by its ISRC, there and at Deezer
 When someone opens an album whose track numbers skip some, the server asks Deezer for **that album's title and artist**
 to find the complete one, and keeps the answer until the album's songs change. Nothing
 else goes with any of it: no account, no device, nothing else of the library. The server doesn't log the words.
-It keeps the answers for a while so the same search isn't asked twice. With `wish-delivery=off`, or `discover=off`,
-searching in the app's library sends nothing.
+It keeps the answers for a while so the same search isn't asked twice. With `wish-delivery=off` the words go to
+MusicBrainz only; with `discover=off` they go nowhere.
 
 An artist's image is chosen in this order: `artist.jpg`, `artist.jpeg` or `artist.png` in the
 artist's folder (the parent of its album folders), in any letter case, which needs no setting (at
