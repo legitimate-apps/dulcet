@@ -239,7 +239,7 @@ struct DulcetSearchMissing: View {
                 .font(.title2.bold())
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("dulcet.search.missing")
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: Self.columnWidth), spacing: DulcetSpacing.lg, alignment: .top)],
+            LazyVGrid(columns: Self.columns,
                       alignment: .leading, spacing: 0) {
                 ForEach(showsAll ? items : Array(items.prefix(DulcetSearchMissingItems.shown)), id: \.id) { item in
                     DulcetSearchMissingRow(item: item, model: model) { source.open(DulcetDiscoverDestination(item: item)) }
@@ -258,6 +258,15 @@ struct DulcetSearchMissing: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .dulcetForeground(.primaryTextOnWindow)
+    }
+
+    /// As wide as the results around them: columns on the Mac, whole rows on iPhone and iPad.
+    private static var columns: [GridItem] {
+#if os(macOS)
+        [GridItem(.adaptive(minimum: columnWidth), spacing: DulcetSpacing.lg, alignment: .top)]
+#else
+        [GridItem(.flexible(), alignment: .top)]
+#endif
     }
 
     private static var columnWidth: CGFloat { 300 }
