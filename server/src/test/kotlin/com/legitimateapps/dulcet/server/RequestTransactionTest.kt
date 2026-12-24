@@ -779,7 +779,7 @@ class RequestTransactionTest {
     private companion object {
         const val PASSWORD = "first-password"
         /** Statements about the caller's token and account, which are read before the answer too, and those every transaction makes. */
-        val ACCOUNT_ONLY = listOf("name_search_v1", "FROM api_credential", "FROM api_grant", "FROM user WHERE", "password_", "UPDATE api_grant", "UPDATE api_credential", "total_changes()", "UPDATE api_device", "FROM api_event", "FROM api_webhook",
+        val ACCOUNT_ONLY = listOf("name_search_v2", "FROM api_credential", "FROM api_grant", "FROM user WHERE", "password_", "UPDATE api_grant", "UPDATE api_credential", "total_changes()", "UPDATE api_device", "FROM api_event", "FROM api_webhook",
             "api_journal", "api_visibility", "FROM now_playing", "DELETE FROM api_event", "sqlite_sequence", "INTO api_event_scan_seen", "FROM api_scan s", "wishlist_scan_pending")
     }
 }

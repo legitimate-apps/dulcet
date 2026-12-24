@@ -482,7 +482,7 @@ internal data class ListRequestSpec(
                 })
             }
             LibraryQuery.Downloaded, LibraryQuery.DownloadedAlbums, LibraryQuery.DownloadedArtists, LibraryQuery.DownloadedPlaylists,
-            LibraryQuery.Pinned, is LibraryQuery.ArtistTopSongs,
+            LibraryQuery.Pinned, LibraryQuery.RecentlySearched, is LibraryQuery.ArtistTopSongs,
             is LibraryQuery.Album, is LibraryQuery.Artist, is LibraryQuery.Playlist ->
                 error("a detail query is not a list")
         }

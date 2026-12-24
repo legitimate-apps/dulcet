@@ -105,7 +105,6 @@ enum DulcetStrings {
     static func radioNothingToPlay(_ title: String) -> String { formatted("radio.nothing", "%@ has nothing to play right now.", title) }
     static func radioCouldNotStart(_ title: String) -> String { formatted("radio.failed", "Couldn't start %@.", title) }
     static let homeEmptyTitle = text("home.empty.title", "Nothing Played Yet")
-    static let homeEmptyBody = text("home.empty.body", "Albums and songs you play show up here, with more like them.")
     static let homeHearTheRest = text("home.hearTheRest", "Hear the Rest")
     static let homeBecauseYouPlayAnyone = text("home.because", "Because You Play")
     static func homeBecauseYouPlay(_ artist: String) -> String { formatted("home.becauseArtist", "Because You Play %@", artist) }
@@ -340,6 +339,7 @@ enum DulcetStrings {
     static let album = text("search.kind.album", "Album")
     static let artist = text("search.kind.artist", "Artist")
     static let track = text("search.kind.track", "Song")
+    static let searchKindPlaylist = text("search.kind.playlist", "Playlist")
     static let tlsTitle = text("tls.title", "This Server’s Certificate Isn’t Trusted")
     static let tlsBody = text("tls.body", "Dulcet stopped before sending account credentials. There is no “continue anyway” option.")
     static let tlsWhy = text("tls.why", "Why Dulcet stopped the connection")
@@ -806,7 +806,6 @@ enum DulcetStrings {
     static let readerUnavailableInternal = text("reader.unavailable.internal", "Couldn\u{2019}t load this · something went wrong on this device.")
     static let readerUnavailableClosed = text("reader.unavailable.closed", "This screen has closed.")
     static let readerNoFavorites = text("reader.favorites.empty.title", "No Favorites Yet")
-    static let readerAddFavoritesHint = text("reader.favorites.empty.hint", "Choose the heart on a song, album or artist to keep it here.")
     static let readerEmptyList = text("reader.empty", "Nothing here yet")
     static let readerNoPlaylists = text("reader.playlists.empty.title", "No Playlists Yet")
     static let readerAddPlaylistsHint = text("reader.playlists.empty.hint", "Gather songs into a playlist to play them together.")

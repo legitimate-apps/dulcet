@@ -96,7 +96,7 @@ class DiscoverFixture:
         self.direct='http://127.0.0.1:'+str(dulcet_port);nav='http://127.0.0.1:'+str(nav_port)
         self.settings=[f'--music={music}',f'--data={self.root/"server-data"}','--bind=127.0.0.1',f'--port={dulcet_port}',
             '--lrclib=off','--scan-on-start=false','--test-mode=true',f'--ffmpeg={self.ffmpeg}',f'--ffprobe={Path(self.ffmpeg).with_name("ffprobe")}',
-            f'--musicbrainz-url={upstream}',f'--cover-art-archive-url={upstream}',f'--listenbrainz-url={upstream}',f'--listenbrainz-labs-url={upstream}','--musicbrainz-min-gap-ms=0']
+            f'--musicbrainz-url={upstream}',f'--cover-art-archive-url={upstream}',f'--listenbrainz-url={upstream}',f'--listenbrainz-labs-url={upstream}','--musicbrainz-min-gap-ms=0','--wish-delivery=worker']
         for user in [ADMIN,USER,OTHER]:self.run_cli('user','add',user,PASSWORD,*(['--admin=true'] if user==ADMIN else []))
         token=self.run_cli('user','token',ADMIN,'--scopes=admin,user:read,user:write',capture=True)
         self.run_cli('scan')

@@ -282,6 +282,7 @@ public class AppleLibraryReaderClient internal constructor(
         it.cache.setLibraryPin(kind, rawId, pinned)
     }
     public fun recordSearch(text: String): Boolean = depthChange { it.cache.recordSearch(text) }
+    public fun recordSearched(kind: String, rawId: String): Boolean = depthChange { it.cache.recordSearched(kind, rawId) }
     public fun clearRecentSearches(): Boolean = depthChange { it.cache.clearRecentSearches() }
     private fun depthChange(work: (LibraryReader) -> Unit): Boolean = onSession { session ->
         session.reader.changeLibraryDepth(work)
@@ -332,8 +333,12 @@ public class AppleLibraryReaderClient internal constructor(
     // ---- Search -------------------------------------------------------------------------------------------
 
     /** Search as you type over what this device has seen and the server (§16.15, §18.1). Threading as [subscribeLibraryWindow]. */
-    public fun subscribeSearch(listener: AppleLibrarySearchListener): AppleLibrarySearchSubscription {
-        val subscription = AppleLibrarySearchSubscription(this, listener)
+    public fun subscribeSearch(listener: AppleLibrarySearchListener): AppleLibrarySearchSubscription =
+        subscribeSearch(inMyLibrary = false, listener)
+
+    /** As above; [inMyLibrary] finds only what the person's My Library holds, where the server keeps one. */
+    public fun subscribeSearch(inMyLibrary: Boolean, listener: AppleLibrarySearchListener): AppleLibrarySearchSubscription {
+        val subscription = AppleLibrarySearchSubscription(this, listener, inMyLibrary)
         if (!onReader { subscription.open(composition) }) subscription.openedOnClosedClient()
         return subscription
     }
@@ -918,6 +923,7 @@ internal fun AppleLibraryWindowRequest.toTarget(): AppleLibraryWindowTarget {
         "downloaded.artists" -> AppleLibraryWindowTarget.Screen(LibraryQuery.DownloadedArtists)
         "downloaded.playlists" -> AppleLibraryWindowTarget.Screen(LibraryQuery.DownloadedPlaylists)
         "pinned" -> AppleLibraryWindowTarget.Screen(LibraryQuery.Pinned)
+        "searched" -> AppleLibraryWindowTarget.Screen(LibraryQuery.RecentlySearched)
         "artistTopSongs" -> AppleLibraryWindowTarget.Screen(LibraryQuery.ArtistTopSongs(id()))
         "genres" -> AppleLibraryWindowTarget.Screen(LibraryQuery.Genres)
         "songsByGenre" -> AppleLibraryWindowTarget.Screen(
@@ -1219,6 +1225,7 @@ public class AppleLibraryWindowSubscription internal constructor(
 public class AppleLibrarySearchSubscription internal constructor(
     private val client: AppleLibraryReaderClient,
     listener: AppleLibrarySearchListener,
+    private val inMyLibrary: Boolean = false,
 ) {
     private val listener = AtomicReference<AppleLibrarySearchListener?>(listener)
 
@@ -1275,7 +1282,7 @@ public class AppleLibrarySearchSubscription internal constructor(
             return
         }
         try {
-            session = composition.session.openSearch(composition.searchConfig, ::publish)
+            session = composition.session.openSearch(composition.searchConfig, inMyLibrary, ::publish)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Throwable) {
