@@ -437,7 +437,7 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        NSAppleMusicUsageDescription: "Dulcet plays your Apple Music and starts Radio from the artists you play most. Only your own server learns which ones."
+        NSAppleMusicUsageDescription: "Dulcet plays your Apple Music and starts Radio from the artists you play most. Their names go to your Dulcet server."
         NSLocalNetworkUsageDescription: "Dulcet connects to the music server you choose, which may be on your local network."
         # The type a drag onto the queue carries (DulcetQueueDragAndDrop.swift declares it with
         # UTType(exportedAs:)); DEV gets it from its partial plist.

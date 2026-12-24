@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>NSAppleMusicUsageDescription</key>
-	<string>Dulcet plays your Apple Music and starts Radio from the artists you play most. Only your own server learns which ones.</string>
+	<string>Dulcet plays your Apple Music and starts Radio from the artists you play most. Their names go to your Dulcet server.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Dulcet connects to the music server you choose, which may be on your local network.</string>
 	<key>UIApplicationSceneManifest</key>
