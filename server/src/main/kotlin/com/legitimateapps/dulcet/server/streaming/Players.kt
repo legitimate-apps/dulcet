@@ -98,6 +98,10 @@ internal class Players(private val assistant: MusicAssistant, private val settin
         } finally { player.handed = null }
     }
 
+    /** The connection [player]'s song really comes from. Music Assistant looks for the song elsewhere when its own account is busy. */
+    suspend fun source(player: Player): String? =
+        (((player.queue?.let { queue -> assistant.call("player_queues/get") { put("queue_id", queue) } } as? JsonObject)?.get("current_item") as? JsonObject)?.get("streamdetails") as? JsonObject)?.text("provider")
+
     /** Lets go of the player's song, at Music Assistant too. Afterwards nothing of it can still arrive. */
     suspend fun release(player: Player) = player.lock.withLock {
         player.asked?.join()

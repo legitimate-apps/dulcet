@@ -67,8 +67,8 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
     private val signingOn = Mutex()
     private val looking = Mutex()
     @Volatile private var ready = false
-    /** Which Music Assistant this server is signed on to. */
-    @Volatile private var id: String? = null
+    /** Which Music Assistant this server is signed on to, or was last. What people have at another one waits for it to come back. */
+    @Volatile private var id: String? = ctx.db.read { string("SELECT value FROM meta WHERE key=?", SERVER) }
     /** When the kept password may be tried again, after Music Assistant refused it. */
     @Volatile private var loginAgain = 0L
     /** What went wrong already, to say it once. */
@@ -84,7 +84,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
     /** What [userId] can play from, the one they want first in front. */
     fun of(userId: String): List<Source> = held.getOrPut(userId) {
         ctx.db.read {
-            query("SELECT * FROM service_source WHERE user_id=? ORDER BY place,instance", userId) { Source(it.string("instance"), it.string("service"), it.stringOrNull("account"), it.bool("own"), it.bool("working"), it.bool("nobodys")) }
+            query("SELECT * FROM service_source WHERE user_id=? AND server=? ORDER BY place,instance", userId, id) { Source(it.string("instance"), it.string("service"), it.stringOrNull("account"), it.bool("own"), it.bool("working"), it.bool("nobodys")) }
         }
     }
 
@@ -93,18 +93,18 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         // It may have been replaced while this server ran on.
         if (ready && server() != id) ready = false
         begin()
-        val known = ctx.db.read { query("SELECT user_id FROM service_person") { it.string("user_id") } }.toSet()
+        val known = ctx.db.read { query("SELECT user_id FROM service_person WHERE server=?", id) { it.string("user_id") } }.toSet()
         for (user in ctx.users.all()) if (user.id !in known && named(user.id)) attempt("somebody has no user at Music Assistant", user.id) { person(user.id) }
         val everything = admin.call("config/providers").objects()
         clear(everything)
-        val ours = ctx.db.read { query("SELECT assistant_user FROM service_person") { it.string("assistant_user") } }.toSet()
+        val ours = ctx.db.read { query("SELECT assistant_user FROM service_person WHERE server=?", id) { it.string("assistant_user") } }.toSet()
         val still = ctx.db.read { query("SELECT instance FROM service_quiet") { it.string("instance") } }.toSet()
         for (source in everything) {
             val instance = source.text("instance_id") ?: continue
             if ((source["access"] as? JsonObject)?.text("owner") in ours && instance !in still) attempt("the copying of a library was not switched off", instance) { quiet(instance, source) }
         }
         val sources = everything.filter { it.text("type") == "music" && it.text("domain") in SERVICES }
-        val theirs = ctx.db.read { query("SELECT user_id,assistant_user FROM service_person") { it.string("user_id") to it.string("assistant_user") } }
+        val theirs = ctx.db.read { query("SELECT user_id,assistant_user FROM service_person WHERE server=?", id) { it.string("user_id") to it.string("assistant_user") } }
         for ((userId, assistantUser) in theirs) {
             val all = sources.mapNotNull { source ->
                 val access = source["access"] as? JsonObject
@@ -159,8 +159,8 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         ctx.db.write {
             // What the device said they play came with that connection and goes with it.
             if (apart) execute("DELETE FROM service_taste WHERE user_id=?", userId)
-            execute("DELETE FROM service_source WHERE user_id=?", userId)
-            batch("INSERT INTO service_source(user_id,instance,service,account,own,working,nobodys,place) VALUES(?,?,?,?,?,?,?,?)", sources.mapIndexed { place, it -> listOf(userId, it.instance, it.service, it.account, if (it.own) 1 else 0, if (it.working) 1 else 0, if (it.nobodys) 1 else 0, place) })
+            execute("DELETE FROM service_source WHERE user_id=? AND server=?", userId, id)
+            batch("INSERT INTO service_source(user_id,server,instance,service,account,own,working,nobodys,place) VALUES(?,?,?,?,?,?,?,?,?)", sources.mapIndexed { place, it -> listOf(userId, id, it.instance, it.service, it.account, if (it.own) 1 else 0, if (it.working) 1 else 0, if (it.nobodys) 1 else 0, place) })
             execute("UPDATE service_person SET changed=? WHERE user_id=?", System.currentTimeMillis(), userId)
         }
         held[userId] = sources
@@ -171,7 +171,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
     internal suspend fun works(instance: String): Boolean = (admin.call("config/providers/get") { put("instance_id", instance) } as? JsonObject)?.let(::working) == true
 
     /** Switched on, loaded, and its sign-in taken. */
-    private fun working(source: JsonObject) = source.text("enabled") == "true" && source.text("status").let { it == null || it == "loaded" } && source.text("last_error") == null
+    private fun working(source: JsonObject) = source.text("enabled") == "true" && source.text("status").let { it == null || it == "loaded" } && source["last_error"].let { it == null || it is JsonNull }
 
     /** When the person's services or their order last changed. */
     internal fun changedAt(userId: String) = ctx.db.read { long("SELECT COALESCE(MAX(changed),0) FROM service_person WHERE user_id=?", userId) }
@@ -206,17 +206,19 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
     internal suspend fun begin() { if (!ready) signingOn.withLock { if (!ready) signOn() } }
 
     private suspend fun signOn() {
+        ready = false
         // Tokens are for the Music Assistant that gave them. Another one at the address gets none of them.
         val id = server()
         val before = ctx.db.read { string("SELECT value FROM meta WHERE key=?", SERVER) }
         ctx.db.write {
             if (before != null && before != id) {
-                // Their users go to service_person_left under the server they are at, so what they connected there is
-                // taken away should that one come back. The password for it stays: nobody else has it.
-                for (table in listOf("service_source", "service_taste", "service_person", "service_quiet")) execute("DELETE FROM $table")
                 execute("DELETE FROM meta WHERE key=?", TOKEN)
+                // Another one at the same address may be there by mistake, with an empty data folder say: what people have
+                // at the one before waits for it. Another one at a new address is meant.
+                val address = string("SELECT value FROM meta WHERE key=?", ADDRESS)
+                if (address != null && address != settings.url) for (table in listOf("service_source", "service_taste", "service_person")) execute("DELETE FROM $table")
             }
-            execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", SERVER, id)
+            for ((key, value) in listOf(SERVER to id, ADDRESS to settings.url)) execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", key, value)
         }
         if (before != null && before != id) { people.clear(); held.clear(); loginAgain = 0; admin.token = settings.apiKey }
         this.id = id
@@ -278,7 +280,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
     /** Music Assistant as [userId] uses it. */
     internal suspend fun person(userId: String): MusicAssistant = people[userId] ?: making.withLock {
         people[userId] ?: run {
-            val token = ctx.db.read { single("SELECT token FROM service_person WHERE user_id=?", userId) { it.bytes("token") } }?.let { runCatching { ctx.users.vault.open(it) }.getOrNull() } ?: sign(userId)
+            val token = ctx.db.read { single("SELECT token FROM service_person WHERE user_id=? AND server=?", userId, id) { it.bytes("token") } }?.let { runCatching { ctx.users.vault.open(it) }.getOrNull() } ?: sign(userId)
             MusicAssistant(settings.url, token).also { person ->
                 person.renew = { old -> making.withLock { person.token.takeIf { it != old } ?: sign(userId) } }
                 people[userId] = person
@@ -289,7 +291,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
     /** A token for the person's user there, and the user first where there is none. */
     private suspend fun sign(userId: String): String {
         val name = ctx.users.byId(userId)?.name ?: throw SubsonicError.notFound("User")
-        val held = ctx.db.read { string("SELECT assistant_user FROM service_person WHERE user_id=?", userId) }
+        val held = ctx.db.read { string("SELECT assistant_user FROM service_person WHERE user_id=? AND server=?", userId, id) }
         suspend fun token(user: String) = (admin.call("auth/token/create") { put("name", "Dulcet Server"); put("user_id", user) } as? JsonPrimitive)?.contentOrNull ?: throw MusicAssistantFailure(0, "auth/token/create: no token")
         // Another user only when theirs is gone: what they connected hangs on it.
         val user = held?.takeIf { exists(it) } ?: (admin.call("auth/user/create") {
@@ -299,7 +301,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         ctx.db.write {
             // What a user who is gone had connected may still be there.
             if (held != null && held != user) execute("INSERT OR IGNORE INTO service_person_left(assistant_user,server) VALUES(?,?)", held, id)
-            execute("INSERT INTO service_person(user_id,assistant_user,token,changed) VALUES(?,?,?,0) ON CONFLICT(user_id) DO UPDATE SET assistant_user=excluded.assistant_user,token=excluded.token", userId, user, ctx.users.vault.seal(token))
+            execute("INSERT INTO service_person(user_id,server,assistant_user,token,changed) VALUES(?,?,?,?,0) ON CONFLICT(user_id,server) DO UPDATE SET assistant_user=excluded.assistant_user,token=excluded.token", userId, id, user, ctx.users.vault.seal(token))
         }
         return token
     }
@@ -529,6 +531,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         private const val TOKEN = "music_assistant_token"
         private const val PASSWORD = "music_assistant_password"
         private const val SERVER = "music_assistant_server"
+        private const val ADDRESS = "music_assistant_address"
         private const val USER = "dulcet"
         private val NAMES = mapOf(APPLE to "Apple Music", "spotify" to "Spotify", "tidal" to "TIDAL", "deezer" to "Deezer", "qobuz" to "Qobuz", "soundcloud" to "SoundCloud")
 
@@ -555,13 +558,13 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         private const val CONFIRM = "<!doctype html><title>Dulcet</title>$STYLE<form method=post action='?'><p>Connect %SERVICE% to %NAME% in Dulcet?</p>%FIELDS%<button>Connect</button></form>"
 
         internal fun install(session: Db.Session) = with(session) {
-            execute("CREATE TABLE IF NOT EXISTS service_person(user_id TEXT PRIMARY KEY REFERENCES user(id) ON DELETE CASCADE, assistant_user TEXT NOT NULL, token BLOB NOT NULL, changed INTEGER NOT NULL)")
+            execute("CREATE TABLE IF NOT EXISTS service_person(user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE, server TEXT NOT NULL, assistant_user TEXT NOT NULL, token BLOB NOT NULL, changed INTEGER NOT NULL, PRIMARY KEY(user_id,server))")
             // The connections whose copying of a library was switched off.
             execute("CREATE TABLE IF NOT EXISTS service_quiet(instance TEXT PRIMARY KEY)")
             execute("CREATE TABLE IF NOT EXISTS service_person_left(assistant_user TEXT PRIMARY KEY, server TEXT)")
-            execute("CREATE TRIGGER IF NOT EXISTS service_person_gone AFTER DELETE ON service_person BEGIN INSERT OR IGNORE INTO service_person_left VALUES(OLD.assistant_user,(SELECT value FROM meta WHERE key='$SERVER')); END")
-            execute("""CREATE TABLE IF NOT EXISTS service_source(user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE, instance TEXT NOT NULL, service TEXT NOT NULL, account TEXT,
-                own INTEGER NOT NULL, working INTEGER NOT NULL, nobodys INTEGER NOT NULL, place INTEGER NOT NULL, PRIMARY KEY(user_id,instance))""")
+            execute("CREATE TRIGGER IF NOT EXISTS service_person_gone AFTER DELETE ON service_person BEGIN INSERT OR IGNORE INTO service_person_left VALUES(OLD.assistant_user,OLD.server); END")
+            execute("""CREATE TABLE IF NOT EXISTS service_source(user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE, server TEXT NOT NULL, instance TEXT NOT NULL, service TEXT NOT NULL, account TEXT,
+                own INTEGER NOT NULL, working INTEGER NOT NULL, nobodys INTEGER NOT NULL, place INTEGER NOT NULL, PRIMARY KEY(user_id,server,instance))""")
         }
     }
 }
