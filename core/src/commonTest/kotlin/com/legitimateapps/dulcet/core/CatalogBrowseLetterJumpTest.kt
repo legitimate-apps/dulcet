@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.core
 
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -551,5 +552,18 @@ class CatalogBrowseLetterJumpTest {
         assertEquals(LibraryFreshness.Live, pubs.last.freshness)
         assertEquals("al-C-0", pubs.last.anchor?.itemRawId ?: "al-C-0")
         assertTrue("al-C-0" in pubs.ids())
+
+        // The first letter after the server went asks it in vain, and the rows here answer instead.
+        handle.jumpToLetter("Z")
+        advanceUntilIdle()
+        handle.setViewport(pubs.ids().indexOf("al-Z-3"), pubs.ids().indexOf("al-Z-8"))
+        listOf("getAlbumList2", "getScanStatus", "ping").forEach { env.server.failWithError[it] = DomainError.Transport.Unreachable }
+        val before = pubs.all.size
+        handle.jumpToLetter("A")
+        advanceTimeBy(5_000)
+        assertTrue(reader.serverUnreachable)
+        assertEquals(all, pubs.ids())
+        assertEquals("al-A-0", pubs.all.drop(before).last { it.publication.anchor != null }.publication.anchor?.itemRawId)
+        reader.setOnline(false)
     }
 }
