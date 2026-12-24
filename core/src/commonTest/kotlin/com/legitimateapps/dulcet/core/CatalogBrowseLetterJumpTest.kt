@@ -554,8 +554,9 @@ class CatalogBrowseLetterJumpTest {
         assertTrue("al-C-0" in pubs.ids())
 
         // The first letter after the server went asks it in vain, and the rows here answer instead.
+        reader.setForeground(true)
         handle.jumpToLetter("Z")
-        advanceUntilIdle()
+        advanceTimeBy(5_000)
         handle.setViewport(pubs.ids().indexOf("al-Z-3"), pubs.ids().indexOf("al-Z-8"))
         env.server.beforeRespond = { throw LibraryRequestFailure(DomainError.Transport.Unreachable) }
         val before = pubs.all.size
@@ -564,6 +565,7 @@ class CatalogBrowseLetterJumpTest {
         assertTrue(reader.serverUnreachable)
         assertEquals(all, pubs.ids())
         assertEquals("al-A-0", pubs.all.drop(before).last { it.publication.anchor != null }.publication.anchor?.itemRawId)
+        reader.setForeground(false)
         reader.setOnline(false)
     }
 }
