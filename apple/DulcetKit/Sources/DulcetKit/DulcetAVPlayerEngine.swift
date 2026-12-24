@@ -1420,16 +1420,30 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             // A song that has run out stands still too.
             if let end = current.duration, let now = finiteSeconds(current.item.currentTime()), now >= end - 0.3 { return }
             pause(context: current)
+            // Before its first moment a pause pressed here is known already. This one isn't.
+            if !current.pausedAfterProgress {
+                current.pausedAfterProgress = true
+                emit(.paused(attemptID: current.plan.attemptID, position: currentPosition(for: current)))
+            }
         }
     }
 
+    /// Whether the time moved without this device, which happens only in a session.
+    private func groupMovedTime(of context: PlayerItemContext, to position: TimeInterval) -> Bool {
+        guard group != nil, context.progressBegan, context.seekTarget == nil, !context.isSeeking else { return false }
+        let heard = context.playRequested ? context.lastSampleMonotonic.map {
+            max(0, clock.monotonicNow - Double($0.uptimeNanoseconds) / 1_000_000_000)
+        } ?? 0 : 0
+        return position < context.lastSampledPosition - 0.3 || position > context.lastSampledPosition + heard * Double(desiredRate) + 1
+    }
+
     /// Someone else's seek, or this device catching up. The time up to here was heard; the rest was not.
-    private func groupMovedTime(of context: PlayerItemContext) {
-        guard group != nil, current === context, context.progressBegan, !context.endEmitted, !context.isSeeking,
-              let now = finiteSeconds(context.item.currentTime()),
-              now < context.lastSampledPosition - 0.05 || now > context.lastSampledPosition + 1.5 else { return }
+    private func followGroupTime(of context: PlayerItemContext) {
+        guard current === context, !context.endEmitted, let now = finiteSeconds(context.item.currentTime()),
+              groupMovedTime(of: context, to: now) else { return }
         let from = context.lastSampledPosition
         context.lastSampledPosition = now
+        context.lastSampleMonotonic = .init(uptimeNanoseconds: UInt64(clock.monotonicNow * 1_000_000_000))
         context.stallSince = nil
         context.stallReasserted = false
         emit(.seekCompleted(attemptID: context.plan.attemptID, from: from, to: now))
@@ -1475,7 +1489,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
                 guard let context, let observedItem else { return }
                 self?.enqueue {
                     guard context.item === observedItem else { return }
-                    $0.groupMovedTime(of: context)
+                    $0.followGroupTime(of: context)
                 }
             }
         )
@@ -2869,6 +2883,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
                 return
             }
         }
+        // The regular sample is often earlier than the notice of the jump.
+        if groupMovedTime(of: context, to: position) { return followGroupTime(of: context) }
         guard context.playRequested else { return }
         guard sample.isPlaying, position > context.lastSampledPosition + 0.000_001 else {
             watchForSilentStall(context, at: sample.monotonicTime)

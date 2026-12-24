@@ -69,11 +69,11 @@ struct SoundCheckEngineTests {
         guard #available(macOS 26, iOS 26, *) else { return }
         let medium = AVPlaybackCoordinationMedium()
         struct Listener { let player: AVQueuePlayer, engine: DulcetAVPlayerEngine, events: PlaybackEventRecorder }
-        let both = (0..<2).map { _ in
+        let both: [Listener] = (0..<2).map { _ in
             let player = AVQueuePlayer()
             player.isMuted = true
             let events = PlaybackEventRecorder()
-            let engine = DulcetAVPlayerEngine(player: player, usesAVFoundationMediaStack: true,
+            let engine = DulcetAVPlayerEngine(player: player, clock: DulcetAVPlayerEngineSystemClock(), usesAVFoundationMediaStack: true,
                                               audioSession: RecordingAudioSession(), systemMediaControls: RecordingSystemMediaControls())
             engine.setEventListener { events.append($0) }
             engine.joinGroup(currentName: nil) { try? $0.coordinate(using: medium) }
@@ -86,13 +86,15 @@ struct SoundCheckEngineTests {
             song.sharedName = name
             return song
         }
-        func apart() -> Double { abs(both[0].player.currentTime().seconds - both[1].player.currentTime().seconds) }
-        func plays(_ who: Int) -> Bool { both[who].player.timeControlStatus == .playing }
+        @Sendable func apart() -> Double { abs(both[0].player.currentTime().seconds - both[1].player.currentTime().seconds) }
+        @Sendable func plays(_ who: Int) -> Bool { both[who].player.timeControlStatus == .playing }
         for (who, one) in both.enumerated() {
             _ = await execute(one.engine, .prepare(commandID: .init("prepare"), plan: song("a#1", who, seconds: 60)))
             _ = await execute(one.engine, .play(commandID: .init("play")))
         }
-        try await waitUntil("both never played", engine: both[1].engine) { both.allSatisfy { $0.player.timeControlStatus == .playing } }
+        try await waitUntil("both never played", engine: both[1].engine) {
+            both.allSatisfy { $0.events.snapshot.contains { if case .playbackProgressBegan = $0 { true } else { false } } }
+        }
         #expect(apart() < 0.1)
 
         _ = await execute(both[0].engine, .pause(commandID: .init("pause")))
