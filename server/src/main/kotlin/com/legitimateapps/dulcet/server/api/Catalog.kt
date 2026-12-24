@@ -161,8 +161,12 @@ class Catalog(private val db: Db, private val access: com.legitimateapps.dulcet.
         if (r["u_added"] != null) this["dulcetInLibrary"] = true
     }
 
+    /** The albums whose songs are known to hold different pictures ([com.legitimateapps.dulcet.server.media.SongPictures]). */
+    @Volatile internal var ownPictures: () -> Set<String> = { emptySet() }
+
+    /** Its album's, so that a list needs one picture for all songs of an album and not one from every song file. */
     private fun songCoverArt(r: SongRow): String =
-        if (r["has_embedded_art"] == true) "mf-${r.id}" else "al-${r["album_id"]}"
+        if (r["has_embedded_art"] == true && r["album_id"] in ownPictures()) "mf-${r.id}" else "al-${r["album_id"]}"
 
     // ---- albums ------------------------------------------------------------------------------
 
