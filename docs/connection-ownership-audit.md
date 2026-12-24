@@ -110,3 +110,15 @@ same account. A mismatch returns no metadata and does not rebind or purge the
 cache. Queue entries are also filtered to the account's provider instance.
 This local read names the saved selection before the download index finishes;
 it does not authorize a network request or change media ownership.
+
+## The administrator's Server page
+
+2026-12-23 · source trace for `AppleServerAdminClient`.
+
+The added `AuthenticatedEndpointCredentials` snapshot receives `account.normalizedBaseUrl`. Its caller,
+`DulcetCoreServerAdministration`, copies the saved account's `serverURL`; it receives no selected transport
+route. The address stays inside the page's client and names the account to `ConnectionRouteRegistry`, which
+supplies the route for each request in `HttpServerAdminExchange.send`. An enrolled account without a usable
+route fails as unreachable and never falls back to the saved address. The stored password is sent only when
+the chosen route is HTTPS. Nothing here constructs a binding or an account, compares endpoints or writes the
+address anywhere. A new sign-in changes the credential generation, and the page's next look opens a new client.

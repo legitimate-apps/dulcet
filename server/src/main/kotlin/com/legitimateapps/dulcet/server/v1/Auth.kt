@@ -240,6 +240,29 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             call.send(me(p))
         }
         // Checking and making a password hash is slow on purpose, so neither happens in the write.
+        // The account's own password, straight to a grant: no page in between for an app that keeps it anyway.
+        // Counted by address and by account, never by client: that name is public, and one caller could use it up for all.
+        // Whoever sends the password is the person, so any client may get what the account may, `admin` too.
+        route.post("/session") {
+            call.response.headers.append(HttpHeaders.CacheControl,"no-store")
+            checkBuckets(call,listOf("ip:${ctx.config.clientAddresses.resolve(call)}"))
+            if(call.configuredRoute()?.authAlias==false) throw ApiProblem(404,"not-found")
+            val b=call.body()
+            fun text(name:String,max:Int)=(b[name] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() && it.length<=max } ?: throw ApiProblem(400,"invalid-request")
+            val username=text("username",256);val password=text("password",1024);val client=text("clientId",200);val name=text("name",100)
+            val requested=(b["scopes"] as? JsonArray)?.map { (it as? JsonPrimitive)?.takeIf { value -> value.isString }?.content ?: throw ApiProblem(400,"invalid-request") }?.toSet() ?: throw ApiProblem(400,"invalid-request")
+            if(requested.isEmpty() || !SCOPES.containsAll(requested)) throw ApiProblem(422,"invalid-request")
+            limitedUser(call,username.lowercase())
+            val proven=ctx.users.authenticateDulcet(username,password) as? AuthOutcome.Ok ?: throw ApiProblem(401,"unauthenticated")
+            val result=db.write {
+                val user=ctx.users.stillProven(proven)?.takeIf { call.configuredRoute()?.visible(it)!=false } ?: throw ApiProblem(401,"unauthenticated")
+                if(!allowed(user,requested)) throw ApiProblem(403,"permission-denied")
+                val gid=createGrant(this,user,requested,"oauth",name,client,false,null,null)
+                execute("UPDATE api_grant SET issuance_origin=? WHERE id=?",issuer(call),gid)
+                pair(this,grant(this,gid)!!)
+            }
+            call.send(result)
+        }
         route.post("/me/password") {
             val p=principal(call);requireScopes(p,"account");val b=call.body()
             val current=b["currentPassword"]?.jsonPrimitive?.content ?: throw ApiProblem(400,"invalid-request")
@@ -424,7 +447,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
         } }
         post("/oauth/token") { oauth(call) {
             if (call.configuredRoute()?.authAlias == false) throw OAuthFailure("invalid_target")
-            val f=call.receiveParameters();val client=f["client_id"] ?: throw OAuthFailure("invalid_client");limited(call,client)
+            val f=call.receiveParameters();val client=f["client_id"] ?: throw OAuthFailure("invalid_client");if(client.length>2048) throw OAuthFailure("invalid_client")
             if(f["resource"]!=null && f["resource"]!=issuer(call)+"/dulcet/v1") throw OAuthFailure("invalid_target")
             val result=db.write {
                 val userId=when(f["grant_type"]) {
@@ -456,7 +479,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             if(result["error"]!=null) call.send(result,400) else call.send(result)
         } }
         post("/oauth/revoke") { oauth(call) {
-            val f=call.receiveParameters();limited(call,f["client_id"] ?: "revoke")
+            val f=call.receiveParameters()
             val token=f["token"] ?: throw OAuthFailure("invalid_request")
             db.write {
                 val cid=token.substringBefore('.').substringAfterLast('_')
