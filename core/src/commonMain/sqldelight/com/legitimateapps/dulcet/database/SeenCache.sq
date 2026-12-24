@@ -135,7 +135,7 @@ CREATE TABLE cache_playlist (
   is_public INTEGER,
   readonly INTEGER,
   -- Added by migrations/21.sqm: what Dulcet Server says of a playlist for the person asking
-  -- (`dulcetLibrary` version 3). NULL is "not stated", as above.
+  -- (`dulcetLibrary` version 4). NULL is "not stated", as above.
   owner_name TEXT,
   in_library INTEGER,
   shared INTEGER,

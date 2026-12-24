@@ -8781,7 +8781,7 @@ argue against the recorded rationale — not as filling in a blank.
 ## 28. Revision record
 
 **2026-12-23 — Playlists stand in My Library and in the Server Library (`dulcetLibrary` v3, §18.6, §29.9).**
-A Dulcet Server that advertises version 3 says of every playlist whose library it is in. My Library lists the
+A Dulcet Server that advertises version 4 says of every playlist whose library it is in. My Library lists the
 person's own, those shared with them by name and those they kept with +; the Server Library lists what somebody
 put there for everyone (`public`), with the maker's name. It is one playlist in either: keeping one, letting it
 go, putting it on the server and taking it out never makes a copy. Who may change the songs, the name, the
@@ -17835,7 +17835,7 @@ A server advertising only a later version is treated as not advertising one this
 implements. `CapabilitySet.dulcetLibraryVersion()`
 gives the same answer from a negotiated capability set.
 
-**Playlists in both libraries (version 3).** The app reads `getPlaylists` once and shows views of it:
+**Playlists in both libraries (version 4).** The app reads `getPlaylists` once and shows views of it:
 `playlists.mine`, `playlists.server`, and all of it where a person picks a playlist to add to. `.page` after a
 name is the list's own page, the only one that follows the text typed there. On each playlist the server states,
 for the person asking: `dulcetInLibrary` (own, shared with them by name, or kept), `dulcetShared`,
