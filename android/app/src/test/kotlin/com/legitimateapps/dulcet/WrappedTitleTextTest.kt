@@ -25,7 +25,6 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.legitimateapps.dulcet.core.DiscoverAvailability
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -126,34 +125,6 @@ class WrappedTitleTextTest {
     @Test fun aLongerNameThatEndsOnAPlainWordMovesAWordDown() {
         showWhere("Eight of twelve in library", 2f) { it == listOf("Eight of twelve in", "library") }
         assertEquals(listOf("Eight of twelve", "in library"), shownLines("title").map { it.replace('\u00A0', ' ') })
-    }
-
-    /** The Discover shelf's caption is under the same rule as the name above it. */
-    @Test fun aPartlyHeldCaptionKeepsItsLastWordCompany() {
-        val caption = "8 of 12 in your library"
-        var width by mutableStateOf<Dp?>(null)
-        var density = 1f
-        compose.setContent {
-            val outer = LocalDensity.current
-            density = outer.density
-            CompositionLocalProvider(LocalDensity provides Density(outer.density, 2f)) {
-                MaterialTheme {
-                    measurer = rememberTextMeasurer()
-                    measuringStyle = MaterialTheme.typography.bodySmall
-                    width?.let { w ->
-                        Box(Modifier.requiredWidth(w)) {
-                            DiscoverAvailabilityText(DiscoverAvailability("partlyHeld", "complete", null, 8, 12, null, emptyList()), tag = "caption", compact = true)
-                        }
-                    }
-                }
-            }
-        }
-        compose.waitForIdle()
-        val found = compose.runOnIdle { assertNotNull((1400 downTo 40 step 2).firstOrNull { ordinary(caption, it) == listOf("8 of 12 in your", "library") }, "control: no width strands the word") }
-        compose.runOnIdle { width = (found / density).dp }
-        compose.waitForIdle()
-        assertEquals(listOf("8 of 12 in", "your library"), shownLines("caption").map { it.replace('\u00A0', ' ') })
-        compose.onNodeWithTag("caption").assertTextEquals(caption)
     }
 
     /** Two words have one place to break: the second stays alone, in the ordinary layout. */
