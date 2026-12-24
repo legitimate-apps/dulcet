@@ -58,7 +58,7 @@ fun <T> combineCached(parts:List<Cached<*>>,value:T):Cached<T> {
     val generation=java.security.MessageDigest.getInstance("SHA-256").digest(parts.joinToString(":") { it.generation }.toByteArray()).joinToString("") { "%02x".format(it) }
     return Cached(value,age,generation,parts.flatMap { it.dependencies.entries }.associate { it.key to it.value })
 }
-data class PlaylistSummary(val id:String,val title:String,val creator:String?,val trackCount:Int?)
+data class PlaylistSummary(val id:String,val title:String,val creator:String?,val trackCount:Int?,val artworkId:String?=null)
 data class PlaylistEntry(val position:Int,val item:DiscoverItem)
 data class DiscoverPlaylist(val summary:PlaylistSummary,val entries:List<PlaylistEntry>)
 data class DiscoverArtistPage(val item:DiscoverItem,val albums:DiscoverPage<DiscoverItem>)

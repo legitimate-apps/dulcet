@@ -30,7 +30,7 @@ class AppleDiscoverFacadeTest {
         val shelf=mutableListOf<AppleDiscoverShelfPageResult>()
         val list=mutableListOf<AppleDiscoverPlaylistListResult>()
         val playlist=mutableListOf<AppleDiscoverPlaylistResult>()
-        client.shelf("trendingSongs",null){assertTrue(NSThread.isMainThread);shelf+=it}
+        client.shelf("topSongs",null){assertTrue(NSThread.isMainThread);shelf+=it}
         client.playlists("",null){assertTrue(NSThread.isMainThread);list+=it}
         client.playlist("opaque",null){assertTrue(NSThread.isMainThread);playlist+=it}
         pumpUntil("shelf and playlist errors"){shelf.size==1 && list.size==1 && playlist.size==1}

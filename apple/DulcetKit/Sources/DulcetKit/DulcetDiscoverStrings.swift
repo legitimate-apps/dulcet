@@ -1,7 +1,6 @@
 import Foundation
 
 extension DulcetStrings {
-    static let discoverCredit = dynamicText("discover.discoverCredit", fallback: "Data from MusicBrainz and ListenBrainz")
     static let searchMyLibraryTitle = dynamicText("search.idle.myLibrary", fallback: "Search My Library")
     static let searchNotOnServer = dynamicText("search.missing.title", fallback: "Not on the Server")
     static let searchElsewhereFailed = dynamicText("search.elsewhere.failed", fallback: "Couldn’t Search")
@@ -61,31 +60,11 @@ extension DulcetStrings {
         guard let count else { return date }
         return dynamicFormatted("discover.discoverEditionTitle", fallback: "%1$@ · %2$@", date, discoverSongCount(count))
     }
-    static let discoverTitle = dynamicText("discover.discoverTitle", fallback: "Discover")
-    static let discoverTrending = dynamicText("discover.discoverTrending", fallback: "Trending on ListenBrainz")
-    static let discoverForYou = dynamicText("discover.discoverForYou", fallback: "For You")
-    static let discoverSuggestionsCredit = dynamicText("discover.discoverSuggestionsCredit", fallback: "Suggestions use ListenBrainz")
-    static let discoverRecentWishes = dynamicText("discover.discoverRecentWishes", fallback: "Recent Requests")
-    static let discoverRecentWishesEmpty = dynamicText("discover.discoverRecentWishesEmpty", fallback: "Music you ask for shows up here.")
     static let discoverAgeUnavailable = dynamicText("discover.discoverAgeUnavailable", fallback: "Age unavailable")
     static let discoverUnavailable = dynamicText("discover.discoverUnavailable", fallback: "Discovery is temporarily unavailable.")
-    static let discoverLoading = dynamicText("discover.discoverLoading", fallback: "Loading")
-    static let discoverSectionUnavailable = dynamicText("discover.sectionUnavailable", fallback: "Couldn’t load this section.")
-    static let discoverPlaylistSearchPrompt = dynamicText("discover.discoverPlaylistSearchPrompt", fallback: "Search public playlists")
-    static let discoverShowingAllPlaylists = dynamicText("discover.discoverShowingAllPlaylists", fallback: "Showing all public playlists")
-    static let discoverLoadMore = dynamicText("discover.discoverLoadMore", fallback: "Load More")
     static let discoverDone = dynamicText("discover.discoverDone", fallback: "Done")
-    static func discoverListens(_ count: Int64) -> String {
-        dynamicFormatted("discover.discoverListens", fallback: "%@ listens", count.formatted(.number.notation(.compactName)))
-    }
     static func discoverWishFor(_ title: String) -> String {
         dynamicFormatted("discover.discoverWishFor", fallback: "Request %@", title)
-    }
-    static func discoverShowingResults(_ query: String) -> String {
-        dynamicFormatted("discover.discoverShowingResults", fallback: "Showing results for %@", query)
-    }
-    static func discoverSongPosition(_ position: Int) -> String {
-        dynamicFormatted("discover.discoverSongPosition", fallback: "Song %ld", position)
     }
     static func discoverSongCount(_ count: Int) -> String {
         readerCount(.tracks, count)

@@ -163,11 +163,10 @@ struct DulcetStorefrontView: View {
         DulcetShelfPagePictures(page: page, next: store.librarySession?.homePage, width: width)
         DulcetShelfPagePart(page: page, slot: .cards, width: width) { DulcetStorefrontCards(page: page, width: width) }
         DulcetShelfPageState(page: page, shelves: DulcetListenNowShelf.storefront + [.random]) { EmptyView() }
+        DulcetRequestsShelf(page: page, width: width)
         ForEach(DulcetListenNowShelf.storefront) { DulcetListenNowShelfView(page: page, shelf: $0, width: width) }
-        DulcetShelfPagePart(page: page, slot: .notOnServer, width: width) {
-            if let model = page.discover, let releases = page.releases {
-                DulcetStorefrontNotOnServer(model: model, page: releases, width: width)
-            }
+        ForEach([DulcetDiscoverShelf.topSongs, .topAlbums, .newReleases, .topPlaylists], id: \.self) {
+            DulcetOutsideShelf(page: page, shelf: $0, width: width)
         }
         DulcetListenNowShelfView(page: page, shelf: .random, width: width)
         // Where the page's shelves end. Until every one has been decided they may still go on.
@@ -188,10 +187,6 @@ struct DulcetStorefrontView: View {
             }
             DulcetReaderHomeLink(title: DulcetStrings.librarySongs, symbolName: "music.note",
                 identifier: "dulcet.library.songs") { store.pushReaderPage(.songs) }
-            if store.librarySession?.discoverPublication?.access.discoverAvailable == true {
-                DulcetReaderHomeLink(title: DulcetStrings.discoverTitle, symbolName: DulcetSidebarDestination.discover.symbolName,
-                    identifier: "discover.destination") { store.pushReaderPage(.discoverPage(nil)) }
-            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dulcet.new.explore")
@@ -572,54 +567,6 @@ private struct DulcetShelfSongMenu: ViewModifier {
         } else {
             content
         }
-    }
-}
-
-/// Discover's new releases by artists already on the server, each with its wish button.
-struct DulcetStorefrontNotOnServer: View {
-    @Environment(DulcetPresentationStore.self) private var store
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    let model: DulcetDiscoverModel
-    let page: DulcetDiscoverShelfPage
-    let width: CGFloat
-    private var tileWidth: CGFloat {
-        DulcetListenNowShelfMetrics.tileWidth(pageWidth: width, accessibilityText: dynamicTypeSize.isAccessibilitySize)
-    }
-
-    /// Discover's own list is everybody's new releases. The heading here promises artists the listener already has
-    /// and records the server doesn't, so a server that does not say whose artists it holds gets no shelf.
-    static func shown(_ items: [DulcetDiscoverItem]) -> [DulcetDiscoverItem] {
-        items.filter { $0.artistHeld && !["held", "partlyHeld"].contains($0.availability.status) }
-    }
-
-    var body: some View {
-        let shelf = DulcetDiscoverShelf.newReleases
-        let items = Self.shown(page.items)
-        VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
-            if !items.isEmpty {
-                let source = DulcetWishSource(type: "shelf", id: shelf.rawValue)
-                DulcetShelfHeader(title: DulcetStrings.newNotOnServer,
-                                  identifier: "dulcet.new.notOnServer.all") {
-                    store.pushReaderPage(.discoverPage(nil))
-                }
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(alignment: .top, spacing: DulcetLibraryMetrics.shelfTileSpacing) {
-                        ForEach(items, id: \.id) { item in
-                            DulcetDiscoverShelfItem(model: model, item: item, source: source,
-                                identifier: "dulcet.new.notOnServer.item.\(item.id)", style: .tile, side: tileWidth,
-                                refreshedAt: page.age.fromDeviceCache || page.refreshError != nil ? nil : page.age.receivedAt,
-                                releaseText: DulcetReleaseDay.line(item.releaseDate),
-                                navigate: { store.pushReaderPage(.discoverPage(.metadata($0, source))) },
-                                openLibrary: store.openDiscoverLibrary)
-                        }
-                    }
-                }
-                .modifier(DulcetEdgeToEdgeShelf(pageWidth: width))
-                .padding(.bottom, DulcetSpacing.md)
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("dulcet.new.notOnServer")
     }
 }
 #endif

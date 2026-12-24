@@ -156,8 +156,8 @@ public enum DulcetReaderRoute: Hashable, Sendable {
 #if !os(tvOS)
     case wishlist
     case discover(DulcetDiscoverDestination)
-    /// Discover itself (nil) or one of its lists, opened from New.
-    case discoverPage(DulcetDiscoverHomeRoute?)
+    /// All of a shelf whose music comes from outside, or a page opened from one.
+    case discoverPage(DulcetDiscoverHomeRoute)
 #endif
 }
 
@@ -270,6 +270,7 @@ public final class DulcetPresentationStore {
     /// left -- deriving the stack from the snapshot reset it to the grid on every return.
     public private(set) var libraryPath: [DulcetLibraryRoute] = []
     /// The reader's Library stack, outermost first, while the reader draws the library.
+    @ObservationIgnored var discoverSongsPlaying: Task<Void, Never>?
     @ObservationIgnored var discoverLibraryLookup: (any DulcetLibraryReaderCancellable)?
     @ObservationIgnored var discoverLibraryLookupID: UUID?
     public private(set) var myLibrarySection: DulcetMyLibrarySection = .recent
@@ -370,7 +371,6 @@ public final class DulcetPresentationStore {
         discoverNavigation.close()
         searchScope = .server
         wishlistScrollKey = nil
-        if selectedDestination == .discover { selectDestination(.library) }
         let previousWriter = navigationWriter
         navigationWriter = "resetReaderNavigation"
         defer { navigationWriter = previousWriter }
@@ -432,11 +432,6 @@ public final class DulcetPresentationStore {
     public func destinations(_ base: [DulcetSidebarDestination]) -> [DulcetSidebarDestination] {
         var result: [DulcetSidebarDestination] = []
         for destination in base {
-#if os(tvOS)
-            if destination == .discover { continue }
-#else
-            if destination == .discover && librarySession?.discoverPublication?.access.discoverAvailable != true { continue }
-#endif
             if !result.contains(destination) { result.append(destination) }
             if destination == .library, !base.contains(.browse) { result.append(.browse) }
         }
@@ -708,14 +703,6 @@ public final class DulcetPresentationStore {
                 newPath: String(describing: readerPath), outcome: "drop:applyingSourceSnapshot requested=\(destination)")
             return
         }
-#if !os(tvOS)
-        // Discover is a page of New, so a request for it from anywhere opens it there.
-        if destination == .discover {
-            if selectedDestination != .browse { selectDestination(.browse) }
-            if librarySession?.discoverPublication?.access.discoverAvailable == true { readerPath = [.discoverPage(nil)] }
-            return
-        }
-#endif
         leavePlace(for: destination)
         requestedBrowse = destination == .browse
         selectedDestination = destination

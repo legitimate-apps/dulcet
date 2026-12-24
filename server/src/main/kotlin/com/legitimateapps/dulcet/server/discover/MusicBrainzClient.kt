@@ -44,6 +44,10 @@ class MusicBrainzClient(private val http:PoliteHttp,private val cache:DiscoverCa
         }
     }
     suspend fun artist(mbid:String)=load("/ws/2/artist/${canonicalMbid(mbid)}",mapOf("inc" to "url-rels")) { item(it,DiscoverKind.Artist) }
+    /** The artist's own pages in Deezer's catalogue, as MusicBrainz names them. A name alone can be somebody else's too. */
+    suspend fun deezerArtists(mbid:String):List<String> = load("/ws/2/artist/${canonicalMbid(mbid)}",mapOf("inc" to "url-rels"),30*DiscoverCache.DAY) { root ->
+        root.relationLinks().mapNotNull { DEEZER_PAGE.matchEntire(it.url)?.groupValues?.get(1) }
+    }.value
     suspend fun album(groupMbid:String)=load("/ws/2/release-group/${canonicalMbid(groupMbid)}",mapOf("inc" to "artist-credits+url-rels")) { item(it,DiscoverKind.Album) }
     /** The album a recording is best known from: a studio album before an EP, a single and collections, the earliest of its kind. */
     suspend fun albumOfSong(recordingMbid:String):Cached<DiscoverItem?> = load("/ws/2/recording/${canonicalMbid(recordingMbid)}",mapOf("inc" to "releases+release-groups+artist-credits")) { root ->
@@ -139,6 +143,7 @@ class MusicBrainzClient(private val http:PoliteHttp,private val cache:DiscoverCa
     data class FirstRelease(val date:String?,val compilation:Boolean)
     companion object {
         const val BATCH=50
+        private val DEEZER_PAGE=Regex("https?://(?:www\\.)?deezer\\.com/(?:[a-z]{2}/)?artist/(\\d{1,20})/?")
         /** The album a recording is best known from comes first: a studio album before an EP, a single and collections, the earliest of its kind. */
         internal val ORIGINAL=compareBy<SongOn>({ it.isCollection },{ when(it.album.primaryType) { "Album"->0;"EP"->1;"Single"->2;else->3 } },{ it.album.releaseDate ?: "9999" })
     }

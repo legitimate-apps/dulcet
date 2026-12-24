@@ -501,7 +501,7 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
         /** Longer than this and the app says the maker is away; longer than [GONE_AFTER] and there is none. */
         private const val AWAY_AFTER = 15 * MINUTE
         private const val GONE_AFTER = 14 * DAY
-        private const val IDEAS_EVERY = 20 * 60 * MINUTE
+        private const val IDEAS_EVERY = DAY
         private const val IDEAS_LAST = 4 * DAY
     }
 }

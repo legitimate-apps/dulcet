@@ -5,7 +5,9 @@ import kotlinx.serialization.json.*
 /** An album found in Deezer's open catalogue. [cover] names its picture there. */
 data class OpenAlbum(val item: DiscoverItem, val cover: String?, val tracks: Int?)
 /** An artist and a song in Deezer's open catalogue. [preview] is the half minute of the song anyone may hear, [rank] how much it is played, up to about a million. */
-data class OpenArtistRow(val id: String, val name: String, val fans: Long)
+/** An artist of a name that was searched for. [picture] names their photo there; null when Deezer has none and shows a silhouette. */
+internal class CalledArtist(val id: String, val picture: String?)
+data class OpenArtistRow(val id: String, val name: String, val fans: Long, val picture: String? = null)
 data class OpenSongRow(val id: String, val title: String, val artist: String, val seconds: Int, val isrc: String?, val explicit: Boolean, val preview: String?, val rank: Int)
 data class OpenAlbumPage(val album: OpenAlbum, val barcode: String?, val songs: List<EditionTrack>, val fans: Long = 0)
 /** A song found by its name, and the album it was found on. */
@@ -46,12 +48,14 @@ class DeezerClient(private val http: PoliteHttp, private val cache: DiscoverCach
         if (answer.status != 200) throw UpstreamUnavailable(reason = UpstreamFailure.HttpStatus)
         return try { Json.parseToJsonElement(answer.body.decodeToString()).obj().rows("data").map { it.obj() } } catch (_: Exception) { throw UpstreamUnavailable(reason = UpstreamFailure.Parse) }
     }
-    /** The ids of the artists of exactly that name, the one with the most followers first. */
-    internal suspend fun artistsCalled(name: String): List<String> = rows("/search/artist", mapOf("q" to name, "limit" to "25"))
+    /** The artists of exactly that name, the one with the most followers first. */
+    internal suspend fun artistsCalled(name: String): List<CalledArtist> = rows("/search/artist", mapOf("q" to name, "limit" to "25"))
         .filter { SongTitles.artist(it.text("name").orEmpty()) == SongTitles.artist(name) }.sortedByDescending { it.text("nb_fan")?.toLongOrNull() ?: 0 }
-        .mapNotNull { it.text("id")?.takeIf(ID::matches) }
+        .mapNotNull { row -> row.text("id")?.takeIf(ID::matches)?.let { CalledArtist(it, picture(row)) } }
+    /** The silhouette stands under no name, or under that of an empty file. */
+    private fun picture(artist: JsonObject) = artist.text("picture_small")?.let(ARTIST_PICTURE::find)?.groupValues?.get(1)?.takeIf { it != NO_PICTURE }
     /** The songs an artist is known for, best known first. */
-    internal suspend fun knownSongs(artistId: String): List<KnownSong> = rows("/artist/$artistId/top", mapOf("limit" to "100")).mapNotNull { row -> row.text("title")?.let { KnownSong(it.take(500), row.text("rank")?.toIntOrNull() ?: 0) } }
+    internal suspend fun knownSongs(artistId: String): List<KnownSong> = rows("/artist/$artistId/top", mapOf("limit" to "100")).mapNotNull { row -> row.text("title")?.let { KnownSong(it.take(500), row.text("rank")?.toIntOrNull() ?: 0, row.text("duration")?.toIntOrNull()) } }
     internal suspend fun albumNames(artistId: String): List<String> = rows("/artist/$artistId/albums", mapOf("limit" to "100")).mapNotNull { it.text("title")?.take(500) }
 
     /**
@@ -63,19 +67,47 @@ class DeezerClient(private val http: PoliteHttp, private val cache: DiscoverCach
         val named = load("/search/album", mapOf("q" to query, "limit" to "50"), DiscoverCache.HOUR) { root -> root.rows("data").mapNotNull { album(it.obj()) } }
         val own = unlessMissing { albumsOfArtist(query, named.value) }
         if (own != null) return combineCached(listOf(named, own), order(query, named.value, own = own.value, isHeld = isHeld))
-        val songs = unlessMissing {
-            load("/search/track", mapOf("q" to query, "limit" to "25"), DiscoverCache.HOUR) { root ->
-                root.rows("data").mapNotNull { element ->
-                    val song = element.obj(); val on = song["album"] as? JsonObject ?: return@mapNotNull null
-                    OpenHit(songRow(song) ?: return@mapNotNull null, album(JsonObject(on + ("artist" to (song["artist"] ?: JsonNull)))) ?: return@mapNotNull null)
-                }
-            }
-        }
+        val songs = unlessMissing { load("/search/track", mapOf("q" to query, "limit" to "25"), DiscoverCache.HOUR, ::hits) }
         // Of an album's editions people follow one, and it isn't always the plain one.
         val wellKnown = exact(query, named.value).take(2).firstOrNull { album ->
             named.value.filter { !it.isSingle() && sameAlbum(it, album) }.take(2).any { (unlessMissing { page(it.item.externalIds.getValue(DEEZER_ALBUM)) }?.value?.fans ?: 0) >= WELL_KNOWN_ALBUM }
         }
         return combineCached(listOfNotNull(named, songs), order(query, named.value, songs?.value.orEmpty(), wellKnown = wellKnown, isHeld = isHeld))
+    }
+
+    /** Rows of songs, each naming the album it is on. */
+    private fun hits(root: JsonObject): List<OpenHit> = root.rows("data").mapNotNull { element ->
+        val song = element.obj(); val on = song["album"] as? JsonObject ?: return@mapNotNull null
+        OpenHit(songRow(song) ?: return@mapNotNull null, album(JsonObject(on + ("artist" to (song["artist"] ?: JsonNull)))) ?: return@mapNotNull null)
+    }
+    /** The song a chart names, or null where nothing here is certain to be it. Of several copies the one people play most. */
+    suspend fun chartSong(title: String, artist: String): OpenHit? = orNull {
+        load("/search/track", mapOf("q" to "$artist ${SongTitles.albumWords(title)}".replace('"', ' '), "limit" to "25"), 7 * DiscoverCache.DAY, ::hits).value
+            .filter { SongTitles.version(it.song.title) == SongTitles.version(title) && SongTitles.sameArtist(it.song.artist, artist) && it.song.isrc != null && !isCopy(title, it.song.title, it.song.artist, it.on.item.title) }
+            .maxByOrNull { it.song.rank }
+    }
+    /** The album a chart names: that edition, or else the plain one. */
+    suspend fun chartAlbum(title: String, artist: String): OpenAlbum? = orNull {
+        load("/search/album", mapOf("q" to "$artist ${SongTitles.albumWords(title)}".replace('"', ' '), "limit" to "25"), 7 * DiscoverCache.DAY) { root -> root.rows("data").mapNotNull { album(it.obj()) } }.value
+            .filter { SongTitles.album(it.item.title) == SongTitles.album(title) && SongTitles.sameArtist(it.item.artist.orEmpty(), artist) && !isCopy(title, it.item.title, it.item.artist) }
+            .minWithOrNull(compareBy({ !it.item.title.equals(title, ignoreCase = true) }, { it.isSingle() }, { !SongTitles.plain(it.item.title) }))
+    }
+    private suspend fun <T> orNull(ask: suspend () -> T?): T? = try { ask() } catch (_: UpstreamNotFound) { null }
+
+    /** What the catalogue's editors put together, the most followed today first. */
+    suspend fun playlists(): Cached<List<OpenPlaylist>> = load("/chart/0/playlists", mapOf("limit" to "50"), Charts.EVERY) { root -> root.rows("data").mapNotNull { playlist(it.obj(), "user") } }
+    suspend fun playlist(id: String): Cached<Pair<OpenPlaylist, List<OpenHit>>> {
+        require(ID.matches(id))
+        val head = load("/playlist/$id", emptyMap(), Charts.EVERY) { playlist(it, "creator") ?: throw UpstreamUnavailable() }
+        val songs = load("/playlist/$id/tracks", mapOf("limit" to "300"), Charts.EVERY, ::hits)
+        return combineCached(listOf(head, songs), head.value to songs.value)
+    }
+    private fun playlist(row: JsonObject, by: String): OpenPlaylist? {
+        val id = row.text("id")?.takeIf(ID::matches) ?: return null
+        // An editor signs as "Laeti - Deezer Pop Editor".
+        val creator = (row[by] as? JsonObject)?.text("name")?.let { if ("Deezer" in it) "Deezer" else it.take(500) }
+        return OpenPlaylist(id, row.text("title")?.takeIf(String::isNotBlank)?.take(500) ?: return null, creator, row.text("nb_tracks")?.toIntOrNull(),
+            row.text("picture_small")?.let { PLAYLIST_PICTURE.find(it) }?.groupValues?.get(1))
     }
 
     /** Every edition the catalogue lists of one album by its artist. */
@@ -163,7 +195,8 @@ class DeezerClient(private val http: PoliteHttp, private val cache: DiscoverCach
     ).takeIf { it.id.isNotEmpty() && it.title.isNotEmpty() && it.artist.isNotEmpty() }
     private fun artistRows(root: JsonObject) = root.rows("data").mapNotNull { element ->
         val artist = element.obj()
-        OpenArtistRow(artist.text("id")?.takeIf(ID::matches) ?: return@mapNotNull null, artist.text("name") ?: return@mapNotNull null, artist.text("nb_fan")?.toLongOrNull() ?: 0)
+        OpenArtistRow(artist.text("id")?.takeIf(ID::matches) ?: return@mapNotNull null, artist.text("name") ?: return@mapNotNull null, artist.text("nb_fan")?.toLongOrNull() ?: 0,
+            picture(artist))
     }
     /** The half minute of a song anyone may hear, or null. Only from Deezer's own hosts. */
     internal suspend fun preview(address: String): ByteArray? {
@@ -186,6 +219,8 @@ class DeezerClient(private val http: PoliteHttp, private val cache: DiscoverCach
         private const val NO_SUCH_THING = "800"
         private val ID = Regex("\\d{1,20}")
         val COVER = Regex("[0-9a-f]{32}")
+        private val PLAYLIST_PICTURE = Regex("/images/((?:playlist|cover)/[0-9a-f]{32})/")
+        private const val NO_PICTURE = "d41d8cd98f00b204e9800998ecf8427e"
         private val ARTIST_PICTURE = Regex("/images/artist/([0-9a-f]{32})/")
         private val DATE = Regex("(?!0)\\d{4}-\\d{2}-\\d{2}")
         /** "Various Artists". */

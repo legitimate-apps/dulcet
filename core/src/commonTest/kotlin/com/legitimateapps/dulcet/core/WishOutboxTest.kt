@@ -229,7 +229,7 @@ class WishOutboxTest {
     @Test fun addTappedTwiceThenRemovedAddsNothing() = discoverStoreTest { env ->
         val wire=WishlistTestWire();val store=env.store();val out=outbox(store,wire)
         val first=assertIs<DiscoverResult.Value<WishEnqueued>>(out.enqueueAdd(sampleDiscoverItem(),WishSource("search",null))).value
-        val second=assertIs<DiscoverResult.Value<WishEnqueued>>(out.enqueueAdd(sampleDiscoverItem(),WishSource("shelf","trendingSongs"))).value
+        val second=assertIs<DiscoverResult.Value<WishEnqueued>>(out.enqueueAdd(sampleDiscoverItem(),WishSource("shelf","topSongs"))).value
         assertEquals(first,second,"a wish that waits already is the same wish")
         out.enqueueRemove(out.overlay(WishListSnapshot(emptyList(),"clock")).single().key);out.flush()
         assertTrue(wire.sent.isEmpty());assertNull(wire.wish);assertEquals(0L,store.pendingCount())

@@ -41,7 +41,7 @@ internal class DiscoverSessionWire:LibraryEndpointTransport {
         val child=when(endpoint) {
             "getOpenSubsonicExtensions" -> if(extensionFailure) return LibraryEndpointResponse(extensionStatus,"failure","https://fixture.invalid?<redacted>") else "\"openSubsonicExtensions\":"+if(advertised) """[{"name":"dulcetDiscover","versions":[1]},{"name":"dulcetWishlist","versions":[1]}]""" else "[]"
             "searchDulcetDiscover" -> "\"dulcetDiscover\":"+discoverPageJson()
-            "getDulcetDiscoverShelf" -> if(parameters["id"]=="publicPlaylists") """"dulcetDiscoverPlaylists":{"playlist":[]}""" else "\"dulcetDiscover\":"+discoverPageJson()
+            "getDulcetDiscoverShelf" -> if(parameters["id"]=="topPlaylists") """"dulcetDiscoverPlaylists":{"playlist":[]}""" else "\"dulcetDiscover\":"+discoverPageJson()
             "getArtists" -> """"artists":{}"""
             "getDulcetWishlist" -> """"dulcetWishlist":{"wish":[]}"""
             "addToDulcetWishlist" -> """"dulcetWishMutation":{"applied":true,"wish":${wishJson()},"removed":false}"""

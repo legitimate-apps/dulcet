@@ -1,16 +1,14 @@
 <resources>
     <string name="discover_home_title">Discover</string>
     <string name="discover_home_refresh">Refresh Discover</string>
-    <string name="discover_trending">Trending on ListenBrainz</string>
+    <string name="discover_top_songs">Top songs today</string>
+    <string name="discover_top_albums">Top albums today</string>
+    <string name="discover_top_playlists">Popular playlists</string>
     <string name="discover_new_releases">New releases</string>
     <string name="discover_similar_artists">Artists like yours</string>
     <string name="discover_public_playlists">Public playlists</string>
     <string name="discover_recent_wishes">Recent wishes</string>
     <string name="discover_see_all">See all</string>
-    <string name="discover_suggestions_credit">Suggestions use ListenBrainz</string>
-    <string name="discover_empty_trending_artists">No trending artists right now.</string>
-    <string name="discover_empty_trending_albums">No trending albums right now.</string>
-    <string name="discover_empty_trending_songs">No trending songs right now.</string>
     <string name="discover_empty_releases">No new releases right now.</string>
     <string name="discover_empty_similar">Play or favorite music on your server to find artists like yours.</string>
     <string name="discover_empty_playlists">No public playlists found.</string>

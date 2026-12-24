@@ -1,33 +1,6 @@
 #if os(iOS) || os(macOS)
 import SwiftUI
 
-struct DulcetDiscoverItemRow: View {
-    let item: DulcetDiscoverItem
-    let reader: any DulcetDiscoverReading
-    /// Shelf rows say "In your library" for what is held and nothing for what is not; a search
-    /// result says every state, because there it is the answer to the question asked.
-    var quietAvailability = false
-    private var availability: String? {
-        let text = DulcetDiscoverItemPresentation(item: item).availabilityText
-        guard quietAvailability else { return text }
-        return ["held", "partlyHeld"].contains(item.availability.status) ? text : nil
-    }
-    var body: some View {
-        HStack(spacing: DulcetSpacing.sm) {
-            DulcetDiscoverArtworkView(reader: reader, artworkId: item.artworkId,
-                                      shape: item.kind == "artist" ? .circle : .rounded, title: item.title)
-            VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
-                Text(verbatim: item.title).font(.headline).dulcetForeground(.primaryTextOnWindow)
-                if let artist = item.artist { Text(verbatim: artist).font(.subheadline).dulcetForeground(.secondaryTextOnWindow) }
-                if let availability { Text(availability).font(.caption).dulcetForeground(.secondaryTextOnWindow) }
-            }
-            Spacer(minLength: 0)
-            Image(systemName: "chevron.right").font(.caption).dulcetForeground(.secondaryTextOnWindow).accessibilityHidden(true)
-        }
-        .padding(.vertical, DulcetSpacing.xs).contentShape(Rectangle())
-    }
-}
-
 struct DulcetDiscoverStatusView: View {
     @Environment(DulcetPresentationStore.self) private var store: DulcetPresentationStore?
     let status: DulcetDiscoverStatus

@@ -268,7 +268,7 @@ class PlaylistMakerTest {
         try {
             val job = maker.claim(alice, "worker", makers)!!; assertEquals("ideas", job.said("kind")); assertEquals(JsonNull, job["tools"]); assertContains(job.said("prompt"), "Artists here with the most songs")
             assertEquals("done", maker.finish(alice, job.said("id"), true, ideas("Kitchen Soul", "Night Drive"))); assertEquals(listOf("Kitchen Soul", "Night Drive"), titles()); assertEquals(listOf("R1/1", "R2/1"), maker.list(alice)[0].each("seeds").map { it.said("id") }, "the songs it names that are here")
-            assertNull(maker.claim(alice, "worker", makers), "nothing is due"); now += 21 * 3_600_000L; assertNull(maker.claim(alice, "worker", makers), "they haven't listened since")
+            assertNull(maker.claim(alice, "worker", makers), "nothing is due"); now += 25 * 3_600_000L; assertNull(maker.claim(alice, "worker", makers), "they haven't listened since")
             ctx.db.write { execute("INSERT INTO annotation(user_id,item_type,item_id,play_count,played) VALUES(?,'song','R1/1',1,?)", alice.id, now - 1000) }
             maker.pass(alice, maker.list(alice)[0].said("id")); assertEquals(listOf("Night Drive"), titles())
             val next = maker.claim(alice, "worker", makers)!!; assertContains(next.said("prompt"), "Kitchen Soul"); maker.finish(alice, next.said("id"), true, ideas("kitchen soul", "Night Drive", "Something New"))

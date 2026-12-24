@@ -9,7 +9,7 @@ class DiscoverShelvesTest {
     @Test fun restShelvesAndPlaylistsPreserveOpaqueCursorsDuplicatesAndMissingTargets() = readerTest {env ->
         val wire=DiscoverWireFixture()
         val transport=RestDiscoverTransport(env.reader(transport=wire),{123L})
-        for(id in discoverShelfIds.filter {it!="publicPlaylists"}) {
+        for(id in discoverShelfIds.filter {it!="topPlaylists"}) {
             wire.json={_,_ -> discoverEnvelope("\"dulcetDiscover\":"+discoverPageJson(extra=",\"nextCursor\":\"opaque:/+?\""))}
             val page=assertIs<DiscoverResult.Value<DiscoverShelfPage>>(transport.shelf(id,"cursor:/+?",12)).value
             assertEquals(id,page.id);assertEquals("opaque:/+?",page.nextCursor);assertTrue(page.age.stale)
@@ -18,7 +18,7 @@ class DiscoverShelvesTest {
         }
         val summary="""{"id":"playlist:/+?","title":"Public mix","creator":"Curator","trackCount":3}"""
         wire.json={_,_ -> discoverEnvelope("\"dulcetDiscoverPlaylists\":{\"playlist\":[$summary],\"nextCursor\":\"more\"}")}
-        val shelf=assertIs<DiscoverResult.Value<DiscoverShelfPage>>(transport.shelf("publicPlaylists",null)).value
+        val shelf=assertIs<DiscoverResult.Value<DiscoverShelfPage>>(transport.shelf("topPlaylists",null)).value
         assertTrue(shelf.items.isEmpty());assertEquals("playlist:/+?",shelf.playlists.single().id)
         val list=assertIs<DiscoverResult.Value<DiscoverPlaylistList>>(transport.playlists("A & B",null)).value
         assertEquals(shelf.playlists,list.items)
@@ -63,7 +63,7 @@ class DiscoverShelvesTest {
         val received = 1_000L
         val image = "artist-photo"
         val artist = sampleDiscoverItem(kind = "artist").copy(artworkId = image)
-        val fresh = DiscoverShelfPage("trendingArtists", listOf(artist), emptyList(), null,
+        val fresh = DiscoverShelfPage("similarArtists", listOf(artist), emptyList(), null,
             DiscoverAge(received, 0, received, false, true))
 
         assertTrue(pages.needsHomeRefresh(null, received))
@@ -86,7 +86,7 @@ class DiscoverShelvesTest {
         var first:DiscoverResult<DiscoverPlaylist>?=null
         pages.playlist("playlist",null){first=it};runCurrent()
         assertEquals(2,assertIs<DiscoverResult.Value<DiscoverPlaylist>>(first).value.entries.size)
-        pages.shelf("trendingSongs",null,{});runCurrent();assertEquals(1,shelfCalls)
+        pages.shelf("topSongs",null,{});runCurrent();assertEquals(1,shelfCalls)
         now=-100000L
         var cached:DiscoverResult<DiscoverPlaylist>?=null
         pages.playlist("playlist",null){cached=it};runCurrent()
@@ -106,10 +106,10 @@ class DiscoverShelvesTest {
         var active=true
         val pages=DiscoverPages(this,wire,env.store(),{true},{active})
         val answers=mutableListOf<DiscoverResult<DiscoverShelfPage>>()
-        pages.shelf("trendingSongs",null,{answers+=it},12);runCurrent();active=false;pages.close()
+        pages.shelf("topSongs",null,{answers+=it},12);runCurrent();active=false;pages.close()
         release.complete(Unit);advanceUntilIdle()
         assertEquals("cancelled",assertIs<DiscoverResult.Failed>(answers.single()).error.code)
-        assertNull(pages.cachedShelf("trendingSongs"))
+        assertNull(pages.cachedShelf("topSongs"))
     }
 
     @Test fun homePublishesIndependentStatesAndRecentWishesAndNavidromeSendsNoFeatureReads() = readerTest {env ->
@@ -121,10 +121,10 @@ class DiscoverShelvesTest {
                 val id=parameters.getValue("id");shelfRequests+=id
                 val child=when(id) {
                     "similarArtists" -> "\"dulcetDiscover\":{\"item\":[]}"
-                    "publicPlaylists" -> "\"dulcetDiscoverPlaylists\":{\"playlist\":[]}"
+                    "topPlaylists" -> "\"dulcetDiscoverPlaylists\":{\"playlist\":[]}"
                     else -> "\"dulcetDiscover\":"+discoverPageJson()
                 }
-                val body=if(id=="trendingAlbums") """{"subsonic-response":{"status":"failed","error":{"code":0,"reason":"upstream-unavailable"}}}""" else discoverEnvelope(child)
+                val body=if(id=="topAlbums") """{"subsonic-response":{"status":"failed","error":{"code":0,"reason":"upstream-unavailable"}}}""" else discoverEnvelope(child)
                 return LibraryEndpointResponse(200,body,"https://fixture.invalid?<redacted>")
             }
         }
@@ -138,8 +138,8 @@ class DiscoverShelvesTest {
         assertEquals(discoverShelfIds,home.shelves.map {it.id})
         assertEquals(discoverShelfIds,shelfRequests)
         assertTrue(home.shelves.none {it.loading})
-        assertEquals("upstream-unavailable",home.shelves.first {it.id=="trendingAlbums"}.error?.code)
-        assertTrue(home.shelves.first {it.id=="trendingSongs"}.page!!.items.isNotEmpty())
+        assertEquals("upstream-unavailable",home.shelves.first {it.id=="topAlbums"}.error?.code)
+        assertTrue(home.shelves.first {it.id=="topSongs"}.page!!.items.isNotEmpty())
         assertTrue(home.shelves.first {it.id=="similarArtists"}.page!!.items.isEmpty())
         assertTrue(home.wishesSettled)
         assertTrue(ordinary.requests.contains("getDulcetWishlist"))
@@ -166,7 +166,7 @@ class DiscoverShelvesTest {
                 val child=when(endpoint) {
                     "getDulcetDiscoverShelf" -> {
                         shelfReads++
-                        if(parameters["id"]=="publicPlaylists") "\"dulcetDiscoverPlaylists\":{\"playlist\":[$summary]}"
+                        if(parameters["id"]=="topPlaylists") "\"dulcetDiscoverPlaylists\":{\"playlist\":[$summary]}"
                         else "\"dulcetDiscover\":"+discoverPageJson()
                     }
                     "getDulcetWishlist" -> {
@@ -187,7 +187,7 @@ class DiscoverShelvesTest {
         val client=parent.openDiscoverClient();val pubs=mutableListOf<DiscoverPublication>()
         client.observe {pubs+=it};client.refreshHome();runCurrent()
         assertEquals("initial-wish",pubs.last().home!!.recentWishes.single().wish!!.id)
-        assertTrue(shelfReads>=6)
+        assertTrue(shelfReads>=discoverShelfIds.size)
         val wishlistReadsBefore=wishlistReads
         assertTrue(wishlistReadsBefore>0)
         epoch=null;parent.reader.rejectServerIdentity();runCurrent()
@@ -198,7 +198,7 @@ class DiscoverShelvesTest {
         val home=assertNotNull(pubs.last().home)
         assertEquals(discoverShelfIds,home.shelves.map {it.id})
         assertTrue(home.shelves.all {it.page!=null && !it.loading && it.error==null})
-        assertTrue(shelfReads>=12)
+        assertTrue(shelfReads>=2*discoverShelfIds.size)
         assertTrue(wishlistReads>wishlistReadsBefore,"accepted recovery must refresh the home wishes reader too")
         assertTrue(home.wishesSettled);assertNull(home.wishesError)
         assertEquals("renewed-wish",home.recentWishes.single().wish!!.id)
@@ -318,7 +318,7 @@ class DiscoverShelvesTest {
         }
 
         assertEquals(1, wire.deliveredWishFailures, "the working path returned HTTP 504 for getDulcetWishlist")
-        assertEquals(1, wire.deliveredAlbumShelfFailures, "trendingAlbums failed and fell back to its cached page")
+        assertEquals(1, wire.deliveredAlbumShelfFailures, "topAlbums failed and fell back to its cached page")
         assertTrue(homes.all { home -> home.shelves.mapNotNull { it.page?.id } == initial })
         assertEquals(samples.keys.associateWith { emptyList<String>() }, samples)
         assertTrue(homes.all { it.refreshFeedback().isEmpty() }, "no intermediate publication should show Try Again")
@@ -331,7 +331,7 @@ class DiscoverShelvesTest {
         advanceTimeBy(30_000)
         runCurrent()
         assertEquals(2, wire.deliveredWishFailures)
-        assertEquals(listOf("trendingAlbums:upstream-unavailable", "recentWishes:upstream-unavailable"),
+        assertEquals(listOf("topAlbums:upstream-unavailable", "recentWishes:upstream-unavailable"),
             homes.last().refreshFeedback(), "a failed refresh the listener requested can report a failure")
         client.close()
         parent.closeDiscoverClients()
@@ -410,12 +410,12 @@ class DiscoverShelvesTest {
             if (endpoint == "getScanStatus") holdScanStatus?.await()
             if (endpoint != "getDulcetDiscoverShelf") return server.request(endpoint, parameters)
             val id = parameters["id"]
-            if (id == "trendingAlbums") albumShelfFailureDelay?.let { wait ->
+            if (id == "topAlbums") albumShelfFailureDelay?.let { wait ->
                 delay(wait)
                 deliveredAlbumShelfFailures++
                 return LibraryEndpointResponse(504, "Gateway Timeout", "https://fixture.invalid?<redacted>")
             }
-            val field = if (id == "publicPlaylists") {
+            val field = if (id == "topPlaylists") {
                 """"dulcetDiscoverPlaylists":{"playlist":[]}"""
             } else {
                 """"dulcetDiscover":{"item":[$discoverItemJson],"ageSeconds":1}"""
@@ -436,7 +436,7 @@ class DiscoverShelvesTest {
         assertTrue(env.driver.failedReads>0,"cache read fault must fire")
         assertTrue(env.uncaught.isEmpty() && parent.reader.uncaughtFailures.isEmpty(),"storage failure must be published instead of reaching the reader backstop")
         val home=assertNotNull(pubs.last().home)
-        assertEquals(6,home.shelves.size)
+        assertEquals(discoverShelfIds.size,home.shelves.size)
         assertTrue(home.shelves.all {it.error?.code=="storage" && !it.loading})
         env.driver.failRead=null;client.close();parent.closeDiscoverClients()
     }
@@ -445,7 +445,7 @@ class DiscoverShelvesTest {
         val rows=(1..8).map {WishRow("$it",sampleWish("$it").copy(addedAtMillis=it.toLong()),null,false,null)}+
             WishRow("pending",null,sampleAdd(time=20),true,null)
         val recent=recentDiscoverWishes(rows)
-        assertEquals(listOf("pending","8","7","6","5","4"),recent.map {it.key})
+        assertEquals(listOf("pending","8","7","6","5","4","3","2","1"),recent.map {it.key})
         assertTrue(recent.first().pending)
     }
 
@@ -453,7 +453,7 @@ class DiscoverShelvesTest {
         val store=env.store();var serial=0
         val outbox=WishOutbox(store,WishlistTestWire(),{allDiscoverAccess()},uuid={"operation-${++serial}"})
         val other=sampleDiscoverItem().copy(target=DiscoverTarget(DiscoverKind.Song,"22222222-2222-4222-8222-222222222222"))
-        for((item,source) in listOf(sampleDiscoverItem() to WishSource("shelf","trendingSongs"),other to WishSource("playlist","playlist:/+?"))) {
+        for((item,source) in listOf(sampleDiscoverItem() to WishSource("shelf","topSongs"),other to WishSource("playlist","playlist:/+?"))) {
             assertIs<DiscoverResult.Value<WishEnqueued>>(outbox.enqueueAdd(item,source))
         }
         assertEquals(listOf("shelf","playlist"),store.intents().map {(it.mutation as WishMutation.Add).source.type})

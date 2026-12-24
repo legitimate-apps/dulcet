@@ -227,7 +227,7 @@ struct ShelfPageModelTests {
         let page = try #require(session.newPage)
         try await wait { page.storedPageWasRead }
         #expect(page.isReady && page.layout.shown.isEmpty && !page.layout.isComplete)
-        #expect(page.layout.held.count == page.layout.slots.count - 1)
+        #expect(page.layout.held.count == page.layout.slots.filter { !$0.isPlaceless }.count)
         session.setConnectionPending(false)
         page.update()
         #expect(page.layout.isComplete)

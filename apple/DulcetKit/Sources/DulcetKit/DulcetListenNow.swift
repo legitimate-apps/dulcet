@@ -122,6 +122,7 @@ struct DulcetListenNowView: View {
                 savedSongs: page.savedSongs)
         }
 #if !os(tvOS)
+        DulcetOutsideShelf(page: page, shelf: .similarArtists, width: width)
         Color.clear.frame(height: 0).accessibilityHidden(true).dulcetShelfPagePlace(nil, in: page)
         DulcetShelfPageFoot()
 #endif

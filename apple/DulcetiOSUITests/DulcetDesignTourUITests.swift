@@ -103,9 +103,9 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
 
     /// An artist's picture saved before the server had a photo is replaced on the next visit, with no
     /// reinstall. Phase `standin`: connect to a disposable Dulcet Server with no artist-image source and
-    /// photograph the artist page (the hero is the album cover stand-in) and Discover. Phase `photo`, run
+    /// photograph the artist page (the hero is the album cover stand-in). Phase `photo`, run
     /// after the same server restarts with a stub Lidarr that has the photos: relaunch with the saved
-    /// account and cache and photograph both again. Skipped unless `DULCET_ARTIST_ART_PROOF` names a phase.
+    /// account and cache and photograph it again. Skipped unless `DULCET_ARTIST_ART_PROOF` names a phase.
     @MainActor
     func testArtistPhotoReplacesASavedStandIn() throws {
         let environment = ProcessInfo.processInfo.environment
@@ -130,18 +130,6 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         XCTAssertTrue(openArtist(artist, in: app, compact: compact), app.debugDescription)
         _ = settle(app, seconds: 4)
         shoot("artist-art-\(phase)-hero", app)
-        XCTAssertTrue(openDiscover(in: app, compact: compact),
-            app.debugDescription)
-        _ = settle(app, seconds: 6)
-        shoot("artist-art-\(phase)-discover", app)
-        if environment["DULCET_ARTIST_ART_RAIL"] == "1" {
-            // The artists further along the rail were never on screen: they show a photo only when it was saved.
-            let start = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.42))
-            let end = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.42))
-            for _ in 0..<2 { start.press(forDuration: 0.1, thenDragTo: end) }
-            _ = settle(app, seconds: 2)
-            shoot("artist-art-\(phase)-discover-rail", app)
-        }
         print("ARTIST-ART phase=\(phase) artist=\(artist)")
     }
 
@@ -544,15 +532,6 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         for frame in 0..<3 { shoot("home-hero-open-\(frame)", app) }
         _ = settle(app, seconds: 2)
         shoot("home-hero-opened", app)
-
-        // Discover opens on artists like the listener's own, ahead of what is trending.
-        XCTAssertTrue(openDiscover(in: app, compact: compact),
-            app.debugDescription)
-        let forYou = app.descendants(matching: .any)["discover.forYou"].firstMatch
-        let shown = forYou.waitForExistence(timeout: 30)
-        _ = settle(app, seconds: 3)
-        shoot("home-discover", app)
-        XCTAssertTrue(shown, "Discover leads with For You when the listener has similar artists")
     }
 
     /// A search result opens inside the Search tab, as in the platform's own Music app: the tab
@@ -827,21 +806,6 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
     }
 
     @MainActor
-    func testDiscoverClearsItsRefreshFailureAfterTheServerRestarts() throws {
-        let (app, control, compact) = try launchConnectionRecoveryFixture()
-        XCTAssertTrue(openDiscover(in: app, compact: compact))
-        let refresh = app.buttons["discover.home.refresh"].firstMatch
-        let shelfItem = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@",
-            "discover.shelf.trendingArtists.item.")).firstMatch
-        XCTAssertTrue(refresh.waitForExistence(timeout: 20))
-        XCTAssertTrue(shelfItem.waitForExistence(timeout: 20), app.debugDescription)
-        XCTAssertTrue(setTourOutage(control, enabled: true))
-        refresh.tap()
-        try captureConnectionRecovery("discover", control: control, in: app)
-        XCTAssertTrue(shelfItem.exists, app.debugDescription)
-    }
-
-    @MainActor
     private func launchConnectionRecoveryFixture() throws -> (XCUIApplication, String, Bool) {
         continueAfterFailure = false
         let environment = ProcessInfo.processInfo.environment
@@ -893,8 +857,6 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         XCTAssertEqual(failure.count, 0, screen)
         XCTAssertEqual(offline.count, 0, screen)
         XCTAssertEqual(retry.count, 0, screen)
-        XCTAssertFalse(app.staticTexts["discover.home.error"].firstMatch.exists)
-        XCTAssertFalse(app.staticTexts["discover.home.age"].firstMatch.exists)
     }
 
     /// The server can disappear while the simulator still has a usable network path.
@@ -938,8 +900,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         }
 
         func open(_ tab: String, _ id: String) {
-            let opened = tab == "Discover" ? openDiscover(in: app, compact: compact)
-                : openDestination(tab, sidebar: "dulcet.sidebar." + id, in: app, compact: compact)
+            let opened = openDestination(tab, sidebar: "dulcet.sidebar." + id, in: app, compact: compact)
             XCTAssertTrue(opened, app.debugDescription)
         }
 
@@ -956,8 +917,6 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
 
         let album = try XCTUnwrap(environment["DULCET_CONNECTION_WORDS_ALBUM"])
         XCTAssertTrue(openAlbum(album, in: app, compact: compact), app.debugDescription)
-        open("Discover", "discover")
-        XCTAssertTrue(app.descendants(matching: .any)["discover.home.refresh"].firstMatch.waitForExistence(timeout: 20))
         search(album)
         XCTAssertTrue(app.buttons["dulcet.search.topResult"].firstMatch.waitForExistence(timeout: 20))
 
@@ -979,7 +938,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         // Foreground reconnects the existing reader and shares its failure with every screen.
         XCUIDevice.shared.press(.home)
         app.activate()
-        for (tab, id) in [("Home", "listenNow"), ("Library", "library"), ("Discover", "discover"), ("New", "browse"), ("Radio", "radio")] {
+        for (tab, id) in [("Home", "listenNow"), ("Library", "library"), ("New", "browse"), ("Radio", "radio")] {
             open(tab, id)
             capture(id, failed: true)
         }
@@ -990,7 +949,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         connectionWordsOutageControl = nil
         retry.firstMatch.tap()
         capture("album", failed: false)
-        for (tab, id) in [("Home", "listenNow"), ("Library", "library"), ("Discover", "discover"), ("New", "browse"), ("Radio", "radio")] {
+        for (tab, id) in [("Home", "listenNow"), ("Library", "library"), ("New", "browse"), ("Radio", "radio")] {
             open(tab, id)
             capture(id, failed: false)
         }
@@ -2402,13 +2361,6 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         guard form.exists else { return }
         form.swipeUp()
         remainingScrolls -= 1
-    }
-
-    /// Discover is a page of New, reached from the links at its foot.
-    @MainActor
-    private func openDiscover(in app: XCUIApplication, compact: Bool) -> Bool {
-        openDestination("New", sidebar: "dulcet.sidebar.browse", in: app, compact: compact)
-            && openSectionLink(app.buttons["discover.destination"].firstMatch, in: app)
     }
 
     @MainActor

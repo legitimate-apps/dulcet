@@ -1769,12 +1769,6 @@ private struct DulcetStateSurface: View {
                 store: store,
                 allowsProgrammaticFocus: allowsProgrammaticFocus
             )
-        case .discover:
-#if !os(tvOS)
-            DulcetDiscoverHomeDestination()
-#else
-            librarySurface
-#endif
         case .listenNow:
             if store.readerOwnsLibrary { DulcetListenNowView() } else { librarySurface }
         case .radio:
@@ -1948,7 +1942,6 @@ private extension DulcetStateSurface {
 extension DulcetSidebarDestination {
     var symbolName: String {
         switch self {
-        case .discover: "sparkles"
 #if os(tvOS)
         case .listenNow: "play.circle"
         case .library: "rectangle.grid.2x2"
@@ -1967,7 +1960,6 @@ extension DulcetSidebarDestination {
 
     var windowTitle: String {
         switch self {
-        case .discover: "Discover"
 #if os(tvOS)
         case .listenNow: DulcetStrings.listenNow
         case .browse: DulcetStrings.browseSection
