@@ -55,13 +55,13 @@ class CatalogBrowseLetterJumpTest {
         val pubs = Publications(env.server)
         val handle = reader.open(LibraryQuery.AlbumList(AlbumListType.AlphabeticalByName), pubs)
         advanceUntilIdle()
-        // F begins at 95 of the 100 rows already here, P at 285 and U at 380 of rows that are not.
-        for (letter in listOf("F", "P", "U")) {
+        // K begins at 190 and U at 380, near the end of a page, and the search for a letter may stop up to half a page before it.
+        for ((place, letter) in ('A'..'Z').map(Char::toString).withIndex().drop(1).reversed()) {
             handle.jumpToLetter(letter)
             advanceUntilIdle()
             val chosen = pubs.all.last { it.publication.anchor?.chosen == true }.publication
             assertEquals("al-$letter-0", chosen.anchor?.itemRawId)
-            assertTrue(chosen.items.size - chosen.items.indexOfFirst { it.rawId == "al-$letter-0" } >= 40, letter)
+            assertTrue(chosen.items.size - chosen.items.indexOfFirst { it.rawId == "al-$letter-0" } >= minOf(40, (26 - place) * 19), letter)
         }
         handle.jumpToLetter("Z")
         advanceUntilIdle()

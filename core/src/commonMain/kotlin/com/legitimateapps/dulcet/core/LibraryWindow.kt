@@ -1730,9 +1730,10 @@ internal class ListWindow(
     private fun hasRowsUnder(index: Int?, rows: List<LibraryItem>, state: CachedListState?): Boolean =
         index == null || index + ROWS_UNDER_A_LETTER <= rows.size || state?.total?.let { state.endLoadedOffset >= it } == true
 
-    private fun withRowsUnder(position: Int, total: Int?): IntRange {
-        val last = position + ROWS_UNDER_A_LETTER - 1
-        return position..(if (total != null) minOf(last, total - 1).coerceAtLeast(position) else last)
+    /** [found] is where the letter can begin: its rows are counted from the latest of those places. */
+    private fun withRowsUnder(found: IntRange, total: Int?): IntRange {
+        val last = found.last + ROWS_UNDER_A_LETTER - 1
+        return found.first..(if (total != null) minOf(last, total - 1).coerceAtLeast(found.first) else last)
     }
 
     /** Reads the window anew around [positions], wherever it stood. Returns whether there is still a screen to go on for. */
@@ -1788,14 +1789,14 @@ internal class ListWindow(
             val targetRank = catalogTargetRank(target, placement)
             val jumpToStart = (placement == CatalogLetterPlacement.NonLettersFirst && targetRank == 0) ||
                 (placement == CatalogLetterPlacement.LettersFirst && target == "A")
-            val rawOffset = if (jumpToStart) {
-                0
+            val found = if (jumpToStart) {
+                0..0
             } else {
                 locateOffsetForLetter(targetRank, epoch, sizeParameter, mode, placement) ?: return@live
             }
-            val totalKnown = cache.listState(spec.listKey)?.total
-            val targetOffset = if (totalKnown != null && totalKnown > 0) rawOffset.coerceIn(0, totalKnown - 1) else rawOffset
-            if (!moveWindow(withRowsUnder(targetOffset, totalKnown), epoch)) return@live
+            val totalKnown = cache.listState(spec.listKey)?.total?.takeIf { it > 0 }
+            val places = if (totalKnown != null) found.first.coerceIn(0, totalKnown - 1)..found.last else found
+            if (!moveWindow(withRowsUnder(places, totalKnown), epoch)) return@live
             // If the binary search stopped slightly before the target letter's first item and that
             // item landed on the next page, step forward one page so the target letter is in view.
             val rowsAfter = itemsOf(cache.listRows(spec.listKey), dedupe = true).first
@@ -1805,7 +1806,7 @@ internal class ListWindow(
                 stateAfter != null && stateAfter.coverage != CacheCoverage.Complete &&
                 (stateAfter.total == null || stateAfter.endLoadedOffset < stateAfter.total)
             ) {
-                moveWindow(withRowsUnder(stateAfter.endLoadedOffset, stateAfter.total), reader.sessionEpoch ?: epoch)
+                moveWindow(withRowsUnder(stateAfter.endLoadedOffset..stateAfter.endLoadedOffset, stateAfter.total), reader.sessionEpoch ?: epoch)
             }
             val finalRows = itemsOf(cache.listRows(spec.listKey), dedupe = true).first
             val anchorIdx = findLocalIndexForLetter(finalRows, target, mode, placement)
@@ -1869,7 +1870,7 @@ internal class ListWindow(
     }
 
     /**
-     * The first offset at or past [targetRank], to within half a page, from single-row probes
+     * Where the first row at or past [targetRank] can be, to within half a page, from single-row probes
      * (size=1). Three are asked at once, and what earlier jumps found narrows the search: on
      * 44,000 songs a first letter takes about six round trips, a later one fewer.
      */
@@ -1879,7 +1880,7 @@ internal class ListWindow(
         sizeParameter: String,
         mode: LetterJumpMode,
         placement: CatalogLetterPlacement,
-    ): Int? {
+    ): IntRange? {
         suspend fun probeRank(offset: Int): Int? {
             val probe = probeTextAt(offset, sizeParameter, mode) ?: return null
             val text = probe.second ?: return Int.MAX_VALUE // empty page means past end of list
@@ -1918,7 +1919,7 @@ internal class ListWindow(
             }
             steps += 1
         }
-        return minOf(lo, hi)
+        return minOf(lo, hi)..hi
     }
 
     // ---- Presentation -------------------------------------------------------------------------------
