@@ -8812,7 +8812,8 @@ now follow the measure of Radio's artist stations, nearest first with variety (�
 `getArtistInfo2` answer with the similar artists held here instead of nothing.
 Nobody waits for the measure: the stations' library is read in the background after a start and after a scan, and until
 then the earlier way answers, or the last library. Discovery no longer ends when few new songs are left: the library's
-songs come between them. A new song whose service has no stream free is asked for once more and then skipped.
+songs come between them, the better known ones for somebody who has played too little for a station of their own. A
+new song whose service has no stream free is asked for once more and then skipped.
 
 **2026-12-24 — Playlists with rules (`dulcetSmartPlaylists` v1, §29.9).** A playlist can have rules, as Smart Playlists
 in Music on the Mac have, and Dulcet Server keeps its songs to them. The songs are stored like those of any playlist, so
