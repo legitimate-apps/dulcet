@@ -184,6 +184,7 @@ class PlaylistMakerTest {
             suspend fun like(token: String) = client.post("/me/playlist-recipes", token, j("request" to "More like this", "seeds" to listOf(j("type" to "playlist", "id" to copy)))).body.said("id").let { client.get("/me/playlist-recipes/$it/ingredients", token).body.each("items") }
             like(token)[0].let { assertEquals("playlist", it.said("kind")); assertEquals("Frozen", it.said("name")); assertEquals(JsonPrimitive(2), it["count"]); assertContains(it.said("text"), "A2 – R2 song 1") }
             assertTrue(like(token(bob)).none { it.said("kind") == "playlist" || "Frozen" in it.said("text") })
+            ctx.apiUsers.update(alice.id, j("permissions" to j("publishPlaylists" to true)))
             client.ask(HttpMethod.Patch, "/playlists/$playlist", token, j("visibility" to "public")); val theirs = client.post("/playlists/$playlist/copy", token(bob))
             assertEquals(201, theirs.status); assertEquals(bob.id, theirs.body.getValue("owner").jsonObject.said("id")); assertEquals("private", theirs.body.said("visibility"))
             assertEquals(listOf("More like this"), client.get("/me/playlist-recipes", token(bob)).body.each("items").map { it.said("request") }, "the request stays its owner's")
