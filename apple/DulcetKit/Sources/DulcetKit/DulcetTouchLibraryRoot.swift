@@ -33,11 +33,15 @@ struct DulcetTouchLibraryRoot: View {
         }
         .dulcetForeground(.primaryTextOnWindow)
         .dulcetNavigationTitle(DulcetStrings.library)
-        .dulcetPageBarItem(.action) {
-            Button(isChoosingRows ? DulcetStrings.playlistDone : DulcetStrings.playlistEdit, systemImage: isChoosingRows ? "checkmark" : "checklist") {
-                withAnimation(.snappy) { isChoosingRows.toggle() }
+        .toolbar {
+            if #available(iOS 26.0, *) {
+                ToolbarItem(placement: .topBarTrailing) { chooseRows }
+                ToolbarSpacer(.fixed, placement: .topBarTrailing)
+                ToolbarItem(placement: .topBarTrailing) { DulcetAccountButton() }
+            } else {
+                ToolbarItem(placement: .topBarTrailing) { chooseRows }
+                ToolbarItem(placement: .topBarTrailing) { DulcetAccountButton() }
             }
-            .accessibilityIdentifier("dulcet.library.rows.edit")
         }
         .accessibilityIdentifier("dulcet.myLibrary")
         .dulcetPageStatus { DulcetMyLibraryStatusLines(library: library, onRetry: refresh) }
@@ -52,6 +56,13 @@ struct DulcetTouchLibraryRoot: View {
             startedEmpty = false
             isChoosingRows = false
         }
+    }
+
+    private var chooseRows: some View {
+        Button(isChoosingRows ? DulcetStrings.playlistDone : DulcetStrings.playlistEdit, systemImage: isChoosingRows ? "checkmark" : "checklist") {
+            withAnimation(.snappy) { isChoosingRows.toggle() }
+        }
+        .accessibilityIdentifier("dulcet.library.rows.edit")
     }
 
     private func list(playlistCount: Int?, newest: DulcetLibraryWindow?, width: CGFloat) -> some View {
@@ -135,24 +146,22 @@ struct DulcetTouchLibraryRoot: View {
 
 /// The Library tab's pages as a list to choose from and to order, as Music's Library has it.
 private struct DulcetLibraryRowsList: View {
-    private struct ID: Hashable {
+    private struct ID: Identifiable {
         let place: DulcetLibraryPlace
         let row: DulcetLibraryRows.Row
+        let isShown: Bool
+        var id: String { "\(place.rawValue).\(row.rawValue)" }
     }
 
     @Binding var rows: DulcetLibraryRows
     let offered: (DulcetLibraryPlace) -> [DulcetLibraryRows.Entry]
 
     var body: some View {
-        List(selection: chosen) {
+        List {
             ForEach(DulcetLibraryPlace.allCases, id: \.self) { place in
                 Section {
                     let entries = offered(place)
-                    ForEach(entries.map { ID(place: place, row: $0.row) }, id: \.self) { id in
-                        let name = DulcetLibraryRowName(id.row.route(in: place))
-                        Label(name.title, systemImage: name.symbol)
-                            .dulcetForeground(.primaryTextOnWindow)
-                    }
+                    ForEach(entries.map { ID(place: place, row: $0.row, isShown: $0.isShown) }) { row($0) }
                     .onMove { from, to in
                         var order = entries.map(\.row)
                         order.move(fromOffsets: from, toOffset: to)
@@ -168,16 +177,22 @@ private struct DulcetLibraryRowsList: View {
         .modifier(DulcetSystemScrollChrome())
     }
 
-    private var chosen: Binding<Set<ID>> {
-        Binding {
-            Set(DulcetLibraryPlace.allCases.flatMap { place in
-                offered(place).filter(\.isShown).map { ID(place: place, row: $0.row) }
-            })
-        } set: { ids in
-            for place in DulcetLibraryPlace.allCases {
-                rows.show(Set(ids.filter { $0.place == place }.map(\.row)), of: offered(place).map(\.row), in: place)
+    /// A check of its own, not the list's selection: iOS drags all selected rows at once.
+    private func row(_ id: ID) -> some View {
+        let name = DulcetLibraryRowName(id.row.route(in: id.place))
+        return Button { rows.show(!id.isShown, id.row, in: id.place) } label: {
+            HStack(spacing: DulcetSpacing.md) {
+                Image(systemName: id.isShown ? "checkmark.circle.fill" : "circle").font(.title3)
+                    .dulcetForeground(id.isShown ? .primaryTextOnWindow : .secondaryTextOnWindow)
+                Label(name.title, systemImage: name.symbol).dulcetForeground(.primaryTextOnWindow)
+                Spacer(minLength: 0)
             }
+            .frame(minHeight: DulcetMetrics.minimumTouchTarget)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel(name.title)
+        .accessibilityAddTraits(id.isShown ? .isSelected : [])
     }
 }
 

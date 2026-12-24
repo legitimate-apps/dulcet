@@ -35,8 +35,8 @@ struct DulcetLibraryRows: Equatable {
         }
     }
 
-    mutating func show(_ shown: Set<Row>, of offered: [Row], in place: DulcetLibraryPlace) {
-        entries[place] = self[place].map { offered.contains($0.row) ? Entry(row: $0.row, isShown: shown.contains($0.row)) : $0 }
+    mutating func show(_ isShown: Bool, _ row: Row, in place: DulcetLibraryPlace) {
+        entries[place] = self[place].map { $0.row == row ? Entry(row: row, isShown: isShown) : $0 }
     }
 
     /// Puts the offered rows in this order. The others keep their places.
