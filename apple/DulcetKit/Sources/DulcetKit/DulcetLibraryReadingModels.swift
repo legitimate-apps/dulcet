@@ -573,6 +573,8 @@ public enum DulcetLibraryQuery: Sendable, Hashable {
     case downloadedArtists
     case downloadedPlaylists
     case pinned
+    /// What was opened from Search on this device, the latest first.
+    case recentlySearched
     case artistTopSongs(rawID: String)
     case artist(rawID: String)
     case album(rawID: String)
@@ -613,6 +615,7 @@ public enum DulcetLibraryQuery: Sendable, Hashable {
         case .downloadedArtists: ("downloaded.artists", nil, nil, nil)
         case .downloadedPlaylists: ("downloaded.playlists", nil, nil, nil)
         case .pinned: ("pinned", nil, nil, nil)
+        case .recentlySearched: ("searched", nil, nil, nil)
         case let .artistTopSongs(rawID): ("artistTopSongs", rawID, nil, nil)
         case let .artist(rawID): ("artist", rawID, nil, nil)
         case let .album(rawID): ("album", rawID, nil, nil)

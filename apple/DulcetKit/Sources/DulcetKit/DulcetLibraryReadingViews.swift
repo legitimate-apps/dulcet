@@ -837,6 +837,19 @@ extension DulcetPresentationStore {
         }
     }
 
+    /// What was opened from Search before, opened again: a page, or a song that plays.
+    func openSearchedAgain(_ item: DulcetReaderItem) {
+        dismissSearchKeyboard()
+        librarySession?.rememberSearched(item.kind, rawID: item.id.rawID)
+        if let route = item.route {
+            showReaderPage(route)
+        } else if !item.isUnavailableOffline, let track = item.playableTrack {
+            playReaderTracks([track], startingAt: track, sourceKind: .search, sourceID: nil, sourceName: DulcetStrings.search)
+        } else {
+            librarySession?.post(DulcetStrings.readerPlaysOnReconnect)
+        }
+    }
+
     /// The Top Result card's Play: a song plays as a tap on its row does, and an album plays from
     /// its first track. An artist has no Play on the card; its tap opens the page.
     func playSearchTopResult(_ row: DulcetReaderSearchRow, in publication: DulcetReaderSearchPublication?) {
@@ -3785,6 +3798,8 @@ struct DulcetReaderSearchScreen: View {
             recentSearches: store.librarySession?.libraryDepth.recentSearches ?? [],
             onRememberSearch: { store.librarySession?.rememberSearch($0) },
             onClearRecentSearches: { store.librarySession?.clearRecentSearches() },
+            onOpened: { store.librarySession?.rememberSearched($0, rawID: $1) },
+            onOpenAgain: store.openSearchedAgain,
             snapshot: store.snapshot,
             searchQuery: $store.searchQuery,
             onLoadMore: { _ in },

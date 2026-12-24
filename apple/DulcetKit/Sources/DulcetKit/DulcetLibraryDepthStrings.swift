@@ -37,6 +37,7 @@ extension DulcetStrings {
     static let libraryPersonalEmpty = dynamicText("libraryDepth.libraryPersonalEmpty", fallback: "My Library is your personal collection. Browse the server catalog, open an album, artist or song, then choose Add to My Library. Adding an album also adds its songs. Downloads and pins are separate and stay on this device.")
     static let libraryShufflePersonal = dynamicText("libraryDepth.libraryShufflePersonal", fallback: "Shuffle My Library")
     static let searchRecentTitle = dynamicText("libraryDepth.searchRecentTitle", fallback: "Recent Searches")
+    static let searchedTitle = dynamicText("libraryDepth.searchedTitle", fallback: "Recently Searched")
     static let searchRecentClear = dynamicText("libraryDepth.searchRecentClear", fallback: "Clear")
     static let searchAllResults = dynamicText("libraryDepth.searchAllResults", fallback: "All Results")
     static let libraryEpsSingles = dynamicText("libraryDepth.libraryEpsSingles", fallback: "Singles & EPs")

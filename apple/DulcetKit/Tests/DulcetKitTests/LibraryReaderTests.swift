@@ -36,6 +36,8 @@ private class RecordingReader: DulcetLibraryReading, DulcetMyLibraryReading, Dul
     }
     func setLibraryPin(_ item: DulcetReaderItem, pinned: Bool) -> Bool { depthPins.append((item, pinned)); return true }
     func rememberSearch(_ text: String) -> Bool { depthSearches.append(text); return true }
+    var depthSearched: [String] = []
+    func rememberSearched(_ kind: DulcetReaderItemKind, rawID: String) -> Bool { depthSearched.append("\(kind.rawValue):\(rawID)"); return true }
     func clearRecentSearches() -> Bool { true }
 
     var libraryHandler: (@MainActor (DulcetMyLibrarySnapshot) -> Void)?
@@ -1906,6 +1908,26 @@ func aSearchResultOpensInsideSearchAndBackReturnsToTheSameResults() throws {
     store.showArtist(artistID)
     store.focusSearch()
     #expect(store.readerPath.isEmpty, "the search command comes back to the field")
+}
+
+@Test @MainActor
+func somethingSearchedForBeforeOpensAgainAndMovesToTheFront() throws {
+    let saved = DulcetAccountConnectRequest(
+        serverURL: "https://music.example.invalid", username: "listener", password: "fixture-password", allowLocalHTTP: false)
+    let factory = RecordingReaderFactory()
+    let (store, _, _) = readerModeStore(persisted: saved, providerInstanceID: "provider-reader", factory: factory)
+    store.searchKeepsPages = true
+    store.navigate(to: .search)
+    let reader = try #require(factory.made.first)
+
+    let album = item("album", "album-1")
+    store.openSearchedAgain(album)
+    #expect(store.selectedDestination == .search && store.readerPath == [.album(album.id)])
+    #expect(reader.depthSearched == ["album:album-1"])
+    store.openSearchedAgain(item("track", "song-1"))
+    #expect(store.readerPath == [.album(album.id)], "a song plays where the person is")
+    #expect(reader.depthSearched == ["album:album-1", "track:song-1"])
+    #expect(album.searchedDetail.hasPrefix(DulcetStrings.album))
 }
 
 @Test @MainActor
