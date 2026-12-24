@@ -205,7 +205,11 @@ struct DulcetDiscoverDetailView: View {
             while isWaiting, (try? await Task.sleep(for: .seconds(30))) != nil { model.reader.refreshWishlist(.init()) }
         }
         .onChange(of: arrivals) { old, new in if !new.subtracting(old).isEmpty { detail.load(destination) } }
-        .onAppear { model.open(); detail.load(destination) }
+        .onAppear {
+            model.open()
+            // A page keeps what it shows: a later answer, perhaps from another source, could order its songs differently.
+            if detail.artist == nil, detail.album == nil { detail.load(destination) }
+        }
         .onChange(of: presentationStore?.librarySession?.isOnline) { _, online in
             if online == true, detail.error?.code == "offline" { detail.load(destination) }
         }

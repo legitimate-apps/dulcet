@@ -309,6 +309,6 @@ public struct DulcetDiscoverStatus: Sendable {
     }
     func close() {
         DulcetUIProofMarkers.detail("close", context: "model=\(ObjectIdentifier(self)) reader=\(ObjectIdentifier(reader)) loading=\(loading) albumPresent=\(album != nil)")
-        selection.close(); operation?.cancel(); operation = nil; retry?.cancel(); loading = false
+        selection.close(); operation?.cancel(); operation = nil; retry?.cancel(); loading = false; loadingMore = false
     }
 }
