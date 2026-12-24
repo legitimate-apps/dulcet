@@ -35,6 +35,13 @@
     <string name="radio_paused">Paused</string>
     <string name="radio_nothing">%1$s has nothing to play right now.</string>
     <string name="radio_failed">Couldn\'t start %1$s.</string>
+    <string name="streaming_services">Streaming services</string>
+    <string name="streaming_connected">Connected</string>
+    <string name="streaming_not_connected">Not connected</string>
+    <string name="streaming_refused">Didn\'t work</string>
+    <string name="streaming_disconnect">Disconnect</string>
+    <string name="streaming_sign_in">Sign in</string>
+    <string name="streaming_help">Help</string>
     <string name="library_view_home">Home</string>
     <string name="library_view_albums">Albums</string>
     <string name="library_view_artists">Artists</string>
