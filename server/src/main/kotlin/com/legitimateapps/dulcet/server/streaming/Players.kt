@@ -19,12 +19,15 @@ import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import org.slf4j.LoggerFactory
+import java.net.InetAddress
 import java.net.URI
 import java.util.UUID
 
@@ -57,7 +60,9 @@ internal class Players(private val assistant: MusicAssistant, private val settin
 
     private val path = "/players/$secret"
     val all = List(count) { Player(it + 1) }
+    private val log = LoggerFactory.getLogger("dulcet-streaming")
     private val signing = Mutex()
+    private val refused: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     /** Has [player] fetch [media] (a Music Assistant uri) and answers with the address it is handed. */
     suspend fun play(player: Player, media: String): Handed = try { hand(player, media) } catch (error: MusicAssistantFailure) {
@@ -144,6 +149,8 @@ internal class Players(private val assistant: MusicAssistant, private val settin
 
     fun install(route: Route) = route.route("$path/{player}/{rest...}") {
         handle {
+            // Reached from anywhere this server is, but meant for Music Assistant alone.
+            if (!fromAssistant(call)) return@handle call.respondText("", status = HttpStatusCode.NotFound)
             val player = call.parameters["player"]?.toIntOrNull()?.let { all.getOrNull(it - 1) }
             val rest = call.parameters.getAll("rest").orEmpty().joinToString("/")
             when {
@@ -160,12 +167,27 @@ internal class Players(private val assistant: MusicAssistant, private val settin
         }
     }
 
+    /**
+     * Whether a call can be Music Assistant's: from the home network and through no proxy. Its own
+     * address is not asked for, since a container's calls arrive under another one. The secret in the
+     * path is what keeps everybody else out.
+     */
+    private fun fromAssistant(call: RoutingCall): Boolean {
+        val peer = call.request.local.remoteAddress.substringBefore('%')
+        val near = runCatching { InetAddress.getByName(peer) }.getOrNull()?.let { it.isLoopbackAddress || it.isSiteLocalAddress || it.isLinkLocalAddress || it.address.size == 16 && it.address[0].toInt() and 0xfe == 0xfc } ?: false
+        val ok = near && FORWARDED.none { call.request.header(it) != null }
+        if (!ok && refused.size < 20 && refused.add(peer)) log.warn("refused a call to this server's players from outside the home network or through a proxy")
+        return ok
+    }
+
     private suspend fun xml(call: RoutingCall, text: String) = call.respondText("<?xml version=\"1.0\"?>$text", ContentType.Text.Xml)
 
     private suspend fun control(call: RoutingCall, player: Player) {
         val action = call.request.header("SOAPACTION")?.trim('"').orEmpty()
         val name = action.substringAfter('#')
-        val given = element.findAll(call.receiveText().take(200_000)).associate { it.groupValues[1] to unescape(it.groupValues[2]) }
+        val length = call.request.header("Content-Length")?.toLongOrNull()
+        if (length == null || length > 200_000) return call.respondText("", status = HttpStatusCode.PayloadTooLarge)
+        val given = element.findAll(withTimeout(10_000) { call.receiveText() }).associate { it.groupValues[1] to unescape(it.groupValues[2]) }
         val answer: List<Pair<String, Any>> = when (name) {
             "SetAVTransportURI" -> {
                 val address = given["CurrentURI"].orEmpty()
@@ -219,6 +241,7 @@ internal class Players(private val assistant: MusicAssistant, private val settin
     }
 
     private companion object {
+        val FORWARDED = listOf("Forwarded", "X-Forwarded-For", "X-Real-IP", "Via")
         val UNAVAILABLE = Regex("unavailable|not available")
         const val ADDRESSES = "manual_discovery_ip_addresses"
         const val HANDOVER_MILLIS = 20_000L

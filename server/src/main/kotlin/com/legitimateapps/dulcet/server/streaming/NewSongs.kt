@@ -24,6 +24,7 @@ import kotlinx.serialization.json.putJsonArray
 import org.slf4j.LoggerFactory
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
+import kotlin.math.log10
 import kotlin.math.sqrt
 
 /** One of a person's artists, with how much they play it these days. */
@@ -91,19 +92,24 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         val near = HashMap<String, MutableList<Double>>()
         // Whose artist each one is: that of theirs it is nearest to.
         val home = HashMap<String, Pair<String, Double>>()
+        val fans = HashMap<String, Long>()
+        val theirs = HashSet<String>()
         for (seed in taste) {
             val weight = sqrt(seed.weight / strongest)
             val artist = quietly { ctx.deezer.artists(seed.name).value.filter { SongTitles.artist(it.name) == SongTitles.artist(seed.name) }.maxByOrNull { it.fans } } ?: continue
             near.getOrPut(artist.id) { ArrayList() }.add(weight * OWN)
             home[artist.id] = artist.id to 1.0
+            theirs.add(artist.id)
             quietly { ctx.deezer.related(artist.id).value }.orEmpty().forEachIndexed { place, other ->
                 val close = weight / (1 + 0.15 * place)
+                fans[other.id] = other.fans
                 near.getOrPut(other.id) { ArrayList() }.add(close)
                 if (close > (home[other.id]?.second ?: 0.0)) home[other.id] = artist.id to close
             }
         }
         // The nearest decides and the others add a little: a few artists of one scene must not fill the station with it.
         val fits = near.mapValues { (_, all) -> all.max() + BESIDE * (all.sum() - all.max()) }
+            .mapValues { (id, fit) -> if (id in theirs) fit else fit * unknown(fans[id] ?: 0L) }
         val held = held(userId)
         val candidates = ArrayList<Candidate>()
         for ((id, fit) in fits.entries.sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }.thenBy { it.key }).take(ARTISTS)) {
@@ -133,6 +139,9 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
 
     /** Less for a song the more everybody has heard it, down to nothing: what plays in every shop is no find. */
     private fun surprise(rank: Int) = ((FAMOUS - rank) / FAMOUS_FROM).coerceIn(0.0, 1.0)
+
+    /** Less for an artist the more people follow it: whoever likes this music knows a big act already. */
+    private fun unknown(fans: Long) = 1 - 0.85 * ((log10(fans.coerceAtLeast(1).toDouble()) - log10(SMALL)) / (log10(BIG) - log10(SMALL))).coerceIn(0.0, 1.0)
 
     private suspend fun playedAtServices(): List<String> = quietly { assistant.call("music/recommendations") }.objects()
         .filter { it.text("item_id") == "recently_played" && it.text("provider") != "recommendations" }
@@ -207,6 +216,8 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         private const val OWN = 0.8
         private const val BESIDE = 0.2
         private const val FAMOUS = 750_000
+        private const val SMALL = 50_000.0
+        private const val BIG = 2_000_000.0
         private const val FAMOUS_FROM = 350_000.0
         private val CHRISTMAS = Regex("\\b(christmas|xmas|santa|holidays?|noel|yule\\w*|sleigh|mistletoe|jingle|holy night)\\b", RegexOption.IGNORE_CASE)
         private const val ELSEWHERE = 0.2

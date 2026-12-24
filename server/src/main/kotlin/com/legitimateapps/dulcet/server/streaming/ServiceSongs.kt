@@ -17,6 +17,7 @@ import io.ktor.http.content.OutgoingContent
 import io.ktor.server.response.respond
 import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.writeFully
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -132,7 +133,7 @@ class ServiceSongs(private val ctx: ServerContext, settings: MusicAssistantSetti
         this["contentType"] = "audio/mpeg"
         this["suffix"] = "mp3"
         this["duration"] = song.seconds.toInt()
-        this["bitRate"] = 320
+        this["bitRate"] = BITRATE
         this["type"] = "music"
         this["isVideo"] = false
         this["mediaType"] = "song"
@@ -188,14 +189,17 @@ class ServiceSongs(private val ctx: ServerContext, settings: MusicAssistantSetti
     // ---- sound ---------------------------------------------------------------------------------
 
     /** The song, opened by the first who asks; whoever asks while it opens waits for the same one. */
-    private suspend fun open(song: ServiceSong): OpenSong {
+    private suspend fun open(song: ServiceSong, ahead: Boolean = false): OpenSong? {
         val it = opening.withLock {
             // Asked for last, so last to be let go.
             val held = playing.remove(song.id)?.takeUnless { it.open.isCancelled }
             (held ?: run {
                 val players = players ?: throw SubsonicError.notFound("Song")
                 val inUse = playing.values.map { it.player }.toSet()
-                val player = players.ready.firstOrNull { it !in inUse } ?: playing.values.minByOrNull { it.used }.let { longest ->
+                val free = players.ready.filter { it !in inUse }
+                // Opening ahead takes nobody's place and leaves room for whoever presses play.
+                if (ahead && free.size < SPARE) return null
+                val player = free.firstOrNull() ?: playing.values.minByOrNull { it.used }.let { longest ->
                     if (longest == null) throw MusicAssistantFailure(0, "no player is signed on")
                     if (System.nanoTime() - longest.used < BUSY_NANOS) throw TranscodeBusyException()
                     close(longest)
@@ -214,6 +218,27 @@ class ServiceSongs(private val ctx: ServerContext, settings: MusicAssistantSetti
     internal suspend fun letPlay() {
         while (opening.withLock { playing.values.any { !it.open.isCompleted } }) delay(500)
         if (opening.withLock { playing.isNotEmpty() }) delay(2_000)
+    }
+
+    /** The songs each person's station was last given, in order. */
+    private val stations = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+
+    fun remember(userId: String, ids: List<String>, more: Boolean) {
+        if (players == null) return
+        stations.merge(userId, ids) { before, _ -> if (more) (before + ids).takeLast(200) else ids }
+    }
+
+    /** Opens the new songs that come soon after [id] in the person's station, so Next does not wait for a service. */
+    fun ahead(userId: String, id: String) {
+        val coming = stations[userId]?.let { ids -> ids.drop(ids.indexOf(id).also { if (it < 0) return } + 1).take(NEAR).filter(::isId).take(AHEAD) }.orEmpty()
+        if (coming.isEmpty() || System.nanoTime() < quietUntil) return
+        scope.launch {
+            val songs = byId(userId, coming)
+            for (next in coming) try { songs[next]?.let { open(it, ahead = true) } } catch (error: CancellationException) { throw error } catch (error: Exception) {
+                log.info("a song could not be opened ahead: {}", error.message)
+                break
+            }
+        }
     }
 
     private suspend fun start(players: Players, player: Players.Player, song: ServiceSong): OpenSong {
@@ -247,13 +272,14 @@ class ServiceSongs(private val ctx: ServerContext, settings: MusicAssistantSetti
 
     suspend fun serve(call: Call, id: String) {
         val song = find(call.user.id, id) ?: throw SubsonicError.notFound("Song")
-        val open = try { open(song) } catch (error: MusicAssistantFailure) {
+        val open = try { open(song)!! } catch (error: MusicAssistantFailure) {
             log.warn("a song did not start: {}", error.message)
             // Its one stream is taken by another song that is still arriving.
             if (error.status == 409) throw TranscodeBusyException()
             quietUntil = System.nanoTime() + QUIET_NANOS
             throw SubsonicError.notFound("Song")
         }
+        ahead(call.user.id, id)
         val range = call.ktor.request.headers[HttpHeaders.Range]?.let { parseRange(it, open.size) }
         val headers = call.ktor.response.headers
         headers.append(HttpHeaders.AcceptRanges, "bytes")
@@ -304,12 +330,16 @@ class ServiceSongs(private val ctx: ServerContext, settings: MusicAssistantSetti
 
     companion object {
         const val PREFIX = "svc-"
+        const val BITRATE = 320
         private const val PLAYERS = 8
         private const val PART = 32 * 1024
         private const val BYTES_PER_SECOND = 40_000
         private const val MAX_BYTES = 200_000_000L
         /** A song nobody reads any more is gone after this long; a paused one is fetched again from where it stopped. */
-        private const val IDLE_NANOS = 180_000_000_000L
+        private const val IDLE_NANOS = 600_000_000_000L
+        private const val AHEAD = 2
+        private const val NEAR = 5
+        private const val SPARE = 3
         private const val QUIET_NANOS = 600_000_000_000L
         private const val BUSY_NANOS = 20_000_000_000L
         private fun newId() = PREFIX + UUID.randomUUID().toString().replace("-", "")

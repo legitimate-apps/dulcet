@@ -139,6 +139,7 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
                 return@stream Reply.Handled
             }
             val media = requested(call)
+            ctx.serviceSongs.ahead(call.user.id, media.id)
             val format = call.param("format")?.takeIf(String::isNotEmpty)
             val maxBitRate = call.int("maxBitRate", 0)
             val offset = call.int("timeOffset", 0)
@@ -173,13 +174,15 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
             call.ktor.respond(ByteContent(image.bytes, ContentType.parse(image.contentType)))
             Reply.Handled
         },
-        "getTranscodeDecision" to { call ->
+        "getTranscodeDecision" to handler@{ call ->
             val mediaId = call.required("mediaId")
             val mediaType = call.required("mediaType")
             if (mediaType != "song") throw SubsonicError(0, "Unsupported mediaType: $mediaType")
-            val media = media(mediaId, call) ?: throw SubsonicError.notFound("Song")
             val profile = runCatching { Json.parseToJsonElement(call.body ?: "{}").jsonObject }.getOrNull()
                 ?: throw SubsonicError(10, "Invalid client profile")
+            // A song from a service comes in one form, which every app plays, whatever limit it names.
+            if (ctx.serviceSongs.isId(mediaId)) return@handler ok { put(decide(ctx, Media(mediaId, Path.of(""), "mp3", "audio/mpeg", com.legitimateapps.dulcet.server.streaming.ServiceSongs.BITRATE, "mp3", 2, 44_100, null), JsonObject(profile - "maxAudioBitrate"))) }
+            val media = media(mediaId, call) ?: throw SubsonicError.notFound("Song")
             val mix = if (profile["atmos"] == JsonPrimitive(true)) atmos(mediaId, call) else null
             ok { put(decide(ctx, mix ?: media, profile, fallback = if (mix != null) media else null)) }
         },
@@ -200,11 +203,16 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
                 call.ktor.respondText("Bad Request\n", status = HttpStatusCode.BadRequest)
                 return@stream Reply.Handled
             }
+            ctx.serviceSongs.ahead(call.user.id, media.id)
             transcode(call, media, decoded.format, decoded.bitrateKbps, decoded.channels, call.int("offset", 0))
             Reply.Handled
         },
-        "getLyricsBySongId" to { call ->
+        "getLyricsBySongId" to lyrics@{ call ->
             val id = call.required("id")
+            ctx.serviceSongs.takeIf { it.isId(id) }?.find(call.user.id, id)?.let { song ->
+                val texts = withContext(Dispatchers.IO) { ctx.lyrics.lookUp(song.artist, song.title, song.album, song.seconds) }
+                return@lyrics ok { child("lyricsList") { texts.forEach { text -> add(structured(text, song.artist, song.title)) } } }
+            }
             val song = ctx.db.read { single("SELECT artist, title FROM track WHERE id = ?", id) { it.string("artist") to it.string("title") } }
                 ?: throw SubsonicError.notFound("Song")
             val texts = withContext(Dispatchers.IO) { ctx.lyrics.forTrack(id) }.orEmpty()
