@@ -1598,7 +1598,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
 #endif
 
     @MainActor
-    func testLibrarySearchGroupsAndRecentQuerySurviveRelaunch() throws {
+    func testLibrarySearchGroupsAndWhatWasOpenedSurviveRelaunch() throws {
         continueAfterFailure = false
         try setOffline(false)
         try launch()
@@ -1646,14 +1646,21 @@ final class DulcetMyLibraryUITests: XCTestCase {
         XCTAssertEqual(resultCount.label, "1 result")
 #endif
         try capture("Library-Depth-Search-Groups")
-        activate(field)
-        field.typeText("\n")
+        let artistPage = app.descendants(matching: .any)["dulcet.artist.title"].firstMatch
+        activate(app.buttons["dulcet.search.result.0"].firstMatch)
+        XCTAssertTrue(artistPage.waitForExistence(timeout: 20))
         app.terminate()
         try launch(connect: false)
         try select("search")
-        XCTAssertTrue(app.buttons["dulcet.search.recent.Dulcet"].firstMatch.waitForExistence(timeout: 20), "Submitted query survives relaunch for this account")
-        activate(app.buttons["dulcet.search.recent.Dulcet"].firstMatch)
-        XCTAssertTrue(artists.waitForExistence(timeout: 20), "Recent query reruns the real reader search")
+#if os(iOS)
+        // Before anything is typed a phone shows the genres; what was opened comes with the keyboard.
+        let empty = dulcetSearchField(in: app)
+        XCTAssertTrue(empty.waitForExistence(timeout: 20)); activate(empty)
+#endif
+        let searched = app.buttons["dulcet.search.searched.0"].firstMatch
+        XCTAssertTrue(searched.waitForExistence(timeout: 20), "What was opened from Search survives relaunch for this account")
+        activate(searched)
+        XCTAssertTrue(artistPage.waitForExistence(timeout: 20), "A tap opens it again")
     }
 #endif
 
