@@ -932,7 +932,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
     }
 
     /// Adding an album marks the album header and every track row as in My Library, keeps them
-    /// in agreement after an offline relaunch, names album removal on inherited tracks, exposes
+    /// in agreement after an offline relaunch, offers each track its own removal (version 3), exposes
     /// that action and Download in Now Playing, and links Library Artists to Server Artists.
     func testAlbumMembershipAgreesOnTracksOfflineNowPlayingAndArtistsBridge() throws {
         guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone membership consistency proof") }
@@ -982,7 +982,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
 
         activate(headerButton)
         awaitLabel(headerButton, "Remove from Library, " + album.title)
-        for title in trackTitles { try awaitTrackLibraryAction("Remove Album from Library", for: title) }
+        for title in trackTitles { try awaitTrackLibraryAction("Remove from Library", for: title) }
         try capture("r10-02-album-added-tracks-agree")
         try awaitServerMembership(album.id, added: true)
 
@@ -998,7 +998,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
         let firstTrack = app.buttons.matching(NSPredicate(
             format: "identifier == 'dulcet.search.topResult' AND label BEGINSWITH %@", trackTitles[0])).firstMatch
         XCTAssertTrue(firstTrack.waitForExistence(timeout: 30), "Search must lead with \(trackTitles[0]): " + app.debugDescription)
-        try awaitLibraryAction("Remove Album from Library", for: trackTitles[0], from: firstTrack) {
+        try awaitLibraryAction("Remove from Library", for: trackTitles[0], from: firstTrack) {
             firstTrack.press(forDuration: 1)
         }
         XCTAssertFalse(app.buttons["dulcet.mini-player.open"].exists, "Opening the result's menu must not play it")
@@ -1018,7 +1018,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
         XCTAssertTrue(nowPlayingMore.waitForExistence(timeout: 20))
         activate(nowPlayingMore)
         let nowPlayingRemove = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier == %@ OR label == %@", "dulcet.membership.track.\(trackIDs[0])", "Remove Album from Library")).firstMatch
+            .matching(NSPredicate(format: "identifier == %@ OR label == %@", "dulcet.membership.track.\(trackIDs[0])", "Remove from Library")).firstMatch
         XCTAssertTrue(nowPlayingRemove.waitForExistence(timeout: 15), app.debugDescription)
         let nowPlayingDownload = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == 'dulcet.now-playing.download' OR label IN %@", ["Download", "Remove Download", "Retry Download", "Download Again"])).firstMatch
@@ -1040,7 +1040,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
         let offlineHeader = app.buttons["dulcet.membership.quick.album.\(album.id)"].firstMatch
         XCTAssertTrue(offlineHeader.waitForExistence(timeout: 20))
         awaitLabel(offlineHeader, "Remove from Library, " + album.title)
-        for title in trackTitles { try awaitTrackLibraryAction("Remove Album from Library", for: title) }
+        for title in trackTitles { try awaitTrackLibraryAction("Remove from Library", for: title) }
         try capture("r10-04-offline-relaunch-album-agrees")
     }
 #endif
