@@ -131,31 +131,58 @@ struct DulcetPlaylistsView: View {
 private struct DulcetPlaylistsListPage: View {
     @Environment(DulcetPresentationStore.self) private var store
     @State private var naming = false
+#if os(iOS)
+    @State private var typed = ""
+#endif
+
+    private var showsCounts: Bool {
+#if os(tvOS)
+        true
+#else
+        false
+#endif
+    }
 
     var body: some View {
         DulcetReaderScreen(query: .playlistsPage, showsDestinationStatus: true) { model in
             DulcetReaderPage(title: DulcetStrings.readerPlaylists) { _ in
+#if os(tvOS)
                 if !isEmptyAndUnfiltered(model.window) {
                     DulcetLibraryCategoryControls(category: "playlists", offersArtist: false)
-                }
-#if !os(tvOS)
-                if store.playlistEditor != nil {
-                    Button(DulcetStrings.playlistNewEllipsis, systemImage: "plus") { naming = true }
-                        .buttonStyle(.bordered)
-                        .accessibilityIdentifier("dulcet.playlists.new")
                 }
 #endif
                 DulcetReaderListBody(model: model, emptyState: playlistsEmptyState) { window in
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(window.items.enumerated()), id: \.element.id) { index, item in
-                            DulcetReaderListRow(item: item, takesFocusOnArrival: index == 0)
+                            DulcetReaderListRow(item: item, showsCounts: showsCounts, isSeparated: true, takesFocusOnArrival: index == 0)
                                 .dulcetReaderRow(index, in: model)
+#if !os(iOS)
                             DulcetTrackListSeparator()
+#endif
                         }
                     }
                 }
             }
         }
+#if os(iOS)
+        .dulcetPageBarItem(.action, isShown: store.playlistEditor != nil) {
+            Button(DulcetStrings.playlistNew, systemImage: "plus") { naming = true }
+                .dulcetToolbarMenuTint()
+                .accessibilityIdentifier("dulcet.playlists.new")
+        }
+        .dulcetPageBarItem(.sort) {
+            Menu {
+                DulcetLibraryCategoryControls(category: "playlists", offersArtist: false, menuPresentation: true, offersFilter: false)
+            } label: { Label(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") }
+            .dulcetToolbarMenuTint()
+            .accessibilityIdentifier("dulcet.library.playlists.sort")
+        }
+        .searchable(text: $typed, placement: .navigationBarDrawer(displayMode: .automatic), prompt: Text(DulcetStrings.findInPlaylists))
+        .onChange(of: typed, initial: true) { _, typed in
+            // Marked as text, so that a name typed here -- "all", "favorites" -- is never a choice.
+            store.librarySession?.setLibraryCategory("playlists", filter: typed.isEmpty ? "all" : "text:" + typed)
+        }
+#endif
         .dulcetPlaylistNamePrompt(isPresented: $naming, title: DulcetStrings.playlistNew, initial: "", confirm: DulcetStrings.playlistCreate) { name in
             store.playlistEditor?.createPlaylist(named: name, with: nil)
         }
@@ -178,7 +205,9 @@ private struct DulcetPlaylistsListPage: View {
         return DulcetReaderEmptyState(title: DulcetStrings.readerNoPlaylists, hint: DulcetStrings.readerAddPlaylistsHint,
                                       systemImage: "music.note.list")
 #else
-        nil
+        guard typed.isEmpty else { return nil }
+        return DulcetReaderEmptyState(title: DulcetStrings.readerNoPlaylists, hint: nil, systemImage: "music.note.list",
+            action: store.playlistEditor == nil ? nil : DulcetStateAction(DulcetStrings.playlistNew) { naming = true })
 #endif
     }
 }
@@ -317,7 +346,10 @@ private struct DulcetPlaylistPageContent: View {
 
     private func stackedPage(_ model: DulcetLibraryWindowModel) -> some View {
         listing(model)
-#if !os(tvOS)
+#if os(macOS)
+            .dulcetPageBarItem(.action, isShown: showsEdit(model.window)) { if let window = model.window { editButton(window) } }
+            .dulcetPageBarItem(.more, isShown: model.window?.header != nil) { if let item = model.window?.header { moreMenu(item) } }
+#elseif os(iOS)
             .toolbar {
                 if let window = model.window { pageToolbar(window) }
             }
@@ -447,30 +479,35 @@ private struct DulcetPlaylistPageContent: View {
     /// toolbar items with it, so the page carries them instead of the header.
     @ToolbarContentBuilder
     private func pageToolbar(_ window: DulcetLibraryWindow) -> some ToolbarContent {
-        let item = window.header
-        if let item {
-            if item.isEditable, store.playlistEditor != nil {
-                ToolbarItem(placement: .primaryAction) {
-                    Button(DulcetStrings.playlistEdit) { editing = true }
-                        .disabled(DulcetPlaylistEditContext(window: window, id: id) == nil)
-                        .accessibilityIdentifier("dulcet.playlist.edit")
-#if os(iOS)
-                        // In the label colour the header's content gave it when it carried the toolbar.
-                        .dulcetForeground(.primaryTextOnWindow)
-#endif
-                }
-            }
-            ToolbarItem(placement: .primaryAction) {
-                // Built from a title: a Mac menu with a custom label reached accessibility as
-                // no element at all. This one is a menu button named More.
-                Menu(DulcetStrings.more, systemImage: "ellipsis") {
-                    playlistMenuItems(item)
-                }
-                .dulcetToolbarMenuTint()
-                .accessibilityLabel(DulcetStrings.more)
-                .accessibilityIdentifier("dulcet.playlist.more")
-            }
+        if let item = window.header {
+            if showsEdit(window) { ToolbarItem(placement: .primaryAction) { editButton(window) } }
+            ToolbarItem(placement: .primaryAction) { moreMenu(item) }
         }
+    }
+
+    private func showsEdit(_ window: DulcetLibraryWindow?) -> Bool {
+        window?.header?.isEditable == true && store.playlistEditor != nil
+    }
+
+    private func editButton(_ window: DulcetLibraryWindow) -> some View {
+        Button(DulcetStrings.playlistEdit) { editing = true }
+            .disabled(DulcetPlaylistEditContext(window: window, id: id) == nil)
+            .accessibilityIdentifier("dulcet.playlist.edit")
+#if os(iOS)
+            // In the label colour the header's content gave it when it carried the toolbar.
+            .dulcetForeground(.primaryTextOnWindow)
+#endif
+    }
+
+    private func moreMenu(_ item: DulcetReaderItem) -> some View {
+        // Built from a title: a Mac menu with a custom label reached accessibility as
+        // no element at all. This one is a menu button named More.
+        Menu(DulcetStrings.more, systemImage: "ellipsis") {
+            playlistMenuItems(item)
+        }
+        .dulcetToolbarMenuTint()
+        .accessibilityLabel(DulcetStrings.more)
+        .accessibilityIdentifier("dulcet.playlist.more")
     }
 #endif
 

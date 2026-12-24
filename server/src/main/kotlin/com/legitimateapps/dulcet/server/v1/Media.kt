@@ -93,10 +93,18 @@ class ApiMedia(private val ctx:ServerContext) {
         if(found && image.contentType.startsWith("image/")) remember(original.key,art) else unreadable[original.key]=art to System.nanoTime()+RETRY_NANOS
         return art
     }
-    /** Reads a picture nobody has asked for, for [saveAhead]; null when there is none to be had from it now. */
-    internal fun readAhead(original:Artwork.Original):Art? {
-        val (image,found)=original.load()
-        return if(found && image.contentType.startsWith("image/")) store(image) else null
+    /** The picture kept for this file as it is, whoever it was read for. */
+    internal fun picture(key:String):ByteArray? {
+        val art=known[key] ?: ctx.db.read { single("SELECT artwork_id,mime FROM api_artwork_source WHERE key=?",key) { Art(it.string("artwork_id"),it.string("mime")) } } ?: return null
+        return runCatching { Files.readAllBytes(artRoot.resolve(art.id)) }.getOrNull()?.takeIf { it.isNotEmpty() }
+    }
+    /** Reads a picture nobody has asked for, for [saveAhead]; null when the file has none. Throws when it can't be read or kept. */
+    internal fun readAhead(original:Artwork.Original):Art? = original.loadOrThrow()?.takeIf { it.contentType.startsWith("image/") }?.let(::store)
+    /** Forgets the pictures whose file is gone, as when the cache was emptied, so that they are read again. */
+    internal fun forgetMissing() {
+        val there=Files.list(artRoot).use { files -> files.map { it.fileName.toString() }.toList().toHashSet() }
+        val gone=ctx.db.read { query("SELECT DISTINCT artwork_id FROM api_artwork_source") { it.string("artwork_id") } }.filter { it !in there && !Files.exists(artRoot.resolve(it)) }
+        if(gone.isNotEmpty()) ctx.db.write { batch("DELETE FROM api_artwork_source WHERE artwork_id=?",gone.map { listOf(it) }) }
     }
     /** Stores what was [read] ahead, and which keys have [none], in one write. */
     internal fun saveAhead(read:Map<String,Art>,none:Collection<String>) = ctx.db.write {

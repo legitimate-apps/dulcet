@@ -388,7 +388,7 @@ private struct DulcetTVSectionNavigation: View {
                     .background {
                         if store.selectedDestination == .library, store.readerPath.isEmpty,
                            let library = store.librarySession?.myLibrary,
-                           library.availability == .available, !library.showsEverything, library.albums.isEmpty,
+                           library.availability == .available, library.albums.isEmpty,
                            library.artists.isEmpty, library.songs.isEmpty {
                             DulcetTVStationaryTabBar()
                         }
@@ -735,6 +735,63 @@ private struct DulcetSidebarTextLimitView: UIViewRepresentable {
     }
 }
 
+/// Tells the store whether the sidebar is open. Only a tab's page can read where its tab bar is.
+@available(iOS 18.0, *)
+private struct DulcetTabSidebarProbe: ViewModifier {
+    @Environment(\.tabBarPlacement) private var placement
+    let store: DulcetPresentationStore
+
+    func body(content: Content) -> some View {
+        content
+            .background { DulcetSidebarTextLimit() }
+            .onChange(of: placement, initial: true) { _, placement in
+                guard let placement else { return }
+                store.sidebarBeganListingLibrary(placement == .sidebar)
+            }
+    }
+}
+
+/// Reads the playlists and pins the iPad's sidebar lists, and answers what its rows ask.
+private struct DulcetTabSidebarLibrary: ViewModifier {
+    let store: DulcetPresentationStore
+    let isRegular: Bool
+    let playlists: DulcetLibraryWindowModel
+    let pinned: DulcetLibraryWindowModel
+
+    private struct Source: Hashable {
+        var isRegular: Bool
+        var generation: Int?
+        var pins: Int?
+    }
+
+    private var playlistRows: [DulcetReaderRoute] {
+        (playlists.window?.items ?? []).filter { !$0.local }.map { .playlist($0.id) }
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: Source(isRegular: isRegular, generation: store.librarySession?.readerGeneration,
+                                 pins: store.librarySession?.libraryDepthRevision), initial: true) { _, _ in read() }
+            .onChange(of: playlistRows) { before, now in
+                if store.sidebarListsLibrary { store.leaveDeletedPlaylist(before: before, now: now) }
+            }
+            .onChange(of: isRegular) { _, isRegular in
+                if !isRegular { store.sidebarBeganListingLibrary(false) }
+            }
+            .modifier(DulcetMacPlaylistDialogs(store: store))
+    }
+
+    private func read() {
+        pinned.close()
+        guard isRegular, let session = store.librarySession else {
+            playlists.close()
+            return
+        }
+        playlists.open(in: session)
+        if !session.libraryDepth.pins.isEmpty { pinned.open(in: session) }
+    }
+}
+
 /// Native tab chrome owns the accessory and adapts to a sidebar on iPad.
 private struct DulcetCompactShell: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -749,6 +806,9 @@ private struct DulcetCompactShell: View {
     /// Set when a regular-width submission ends presentation, until the field is presented again.
     @State private var retainsSubmittedSearch = false
     @FocusState private var searchFieldFocused: Bool
+    @State private var sidebarPlaylists = DulcetLibraryWindowModel(query: .playlists)
+    @State private var sidebarPinned = DulcetLibraryWindowModel(query: .pinned)
+    @State private var chosenEntry: DulcetMacSidebarEntry.ID?
     private var places: [DulcetSidebarDestination] { store.destinations(DulcetIOSShell.places) }
     // The system's compact bottom search field and player accessory overlap Search content
     // at accessibility sizes. The in-page field gets its own space above the results.
@@ -763,6 +823,8 @@ private struct DulcetCompactShell: View {
             let home = [.listenNow, .browse, .radio].contains(store.selectedDestination) && store.readerPath.isEmpty
             modernTabs
                 .tabViewStyle(.sidebarAdaptable)
+                .modifier(DulcetTabSidebarLibrary(store: store, isRegular: horizontalSizeClass == .regular,
+                                                  playlists: sidebarPlaylists, pinned: sidebarPinned))
                 .tabViewSearchActivation(horizontalSizeClass == .compact && !usesInlineSearch ? .searchTabSelection : .automatic)
                 .tabViewBottomAccessory(isEnabled: store.showsNowPlayingBar) {
                     DulcetNowPlayingBar(store: store, onOpen: onOpenPlayer)
@@ -777,6 +839,8 @@ private struct DulcetCompactShell: View {
         } else if #available(iOS 18.0, *) {
             modernTabs
                 .tabViewStyle(.sidebarAdaptable)
+                .modifier(DulcetTabSidebarLibrary(store: store, isRegular: horizontalSizeClass == .regular,
+                                                  playlists: sidebarPlaylists, pinned: sidebarPinned))
         } else {
             TabView(selection: tabSelection) {
                 ForEach(places) { destination in
@@ -790,19 +854,51 @@ private struct DulcetCompactShell: View {
 
     @available(iOS 18.0, *)
     private var modernTabs: some View {
-        TabView(selection: tabSelection) {
-            ForEach(places.filter { $0 != .search }) { destination in
-                Tab(value: destination) {
+        let sidebar = sidebarContent
+        return TabView(selection: sidebarSelection(in: sidebar)) {
+            ForEach(places.filter { $0 != .search && $0 != .library }) { destination in
+                Tab(value: Self.place(destination)) {
                     tabPage(destination, systemAccessory: hasSystemAccessory)
-                        .background { DulcetSidebarTextLimit() }
+                        .modifier(DulcetTabSidebarProbe(store: store))
                 } label: { tabLabel(destination) }
             }
-            Tab(value: DulcetSidebarDestination.search, role: usesInlineSearch ? nil : .search) {
+            // Folded into the tab bar, Library is a page that lists its own; the open sidebar lists them instead.
+            // Its default visibility in the sidebar would take it from the tab bar too (OBSERVED on iPadOS 27.0),
+            // and .hidden, even of false, takes the identifiers off an iPhone's tab buttons (OBSERVED on iOS 27).
+            if horizontalSizeClass == .regular {
+                libraryTab.hidden(store.sidebarListsLibrary)
+            } else {
+                libraryTab
+            }
+            if listsLibrary {
+                ForEach(sidebar.sections.filter { $0.id != .places }) { section in
+                    TabSection {
+                        ForEach(section.listedEntries(folded: store.foldedLists, keeping: store.sidebarRow)) { sidebarTab($0) }
+                    } header: {
+                        if let title = section.title { Text(title) }
+                    }
+                    .tabPlacement(.sidebarOnly)
+                    .sectionActions {
+                        if section.id == .library, store.librarySession?.playlists != nil {
+                            Button(DulcetStrings.playlistNew, systemImage: "plus") { store.playlistDialogs.namesNew = true }
+                                .accessibilityIdentifier("dulcet.sidebar.newPlaylist")
+                        }
+                        // A tab's label takes no button, so the arrow of its Playlists row is an action here.
+                        if let row = section.entries.first(where: { $0.list?.entries.isEmpty == false }), let list = row.list {
+                            let isFolded = store.foldedLists.contains(list.id)
+                            Button(isFolded ? DulcetStrings.unfold(row.title) : DulcetStrings.fold(row.title),
+                                   systemImage: isFolded ? "chevron.right" : "chevron.down") { store.fold(list.id, !isFolded) }
+                                .accessibilityIdentifier("dulcet.sidebar.fold.\(list.id.rawValue)")
+                        }
+                    }
+                }
+            }
+            Tab(value: Self.place(.search), role: usesInlineSearch ? nil : .search) {
                 if usesInlineSearch {
                     tabPage(.search, systemAccessory: hasSystemAccessory)
                 } else {
                     tabPage(.search, systemAccessory: hasSystemAccessory)
-                        .background { DulcetSidebarTextLimit() }
+                        .modifier(DulcetTabSidebarProbe(store: store))
                         // The search field belongs to this stack. A searchable ancestor
                         // also installs an inactive field on restored content tabs.
                         .searchable(text: searchText, isPresented: $searchPresented,
@@ -923,6 +1019,84 @@ private struct DulcetCompactShell: View {
                 if searchFieldFocused { searchFieldFocused = false; return }
             }
         }
+    }
+
+    // MARK: The iPad's sidebar
+
+    /// Whether the open sidebar lists Library's pages, as the Mac's does and Music's.
+    private var listsLibrary: Bool { horizontalSizeClass == .regular && store.readerOwnsLibrary }
+
+    private var sidebarContent: DulcetMacSidebarContent {
+        listsLibrary
+            ? DulcetMacSidebarContent(store: store, playlists: sidebarPlaylists.window?.items ?? [],
+                                      pinned: sidebarPinned.window?.items ?? [])
+            : DulcetMacSidebarContent(hasLibrary: false)
+    }
+
+    private static func place(_ destination: DulcetSidebarDestination) -> DulcetMacSidebarEntry.ID {
+        .init(section: .places, row: .destination(destination))
+    }
+
+    @available(iOS 18.0, *)
+    private var libraryTab: some TabContent<DulcetMacSidebarEntry.ID> {
+        Tab(value: Self.place(.library)) {
+            Group {
+                if store.libraryRow == nil {
+                    tabPage(.library, systemAccessory: hasSystemAccessory)
+                } else {
+                    Color.dulcetWindow.ignoresSafeArea()
+                }
+            }
+            .modifier(DulcetTabSidebarProbe(store: store))
+        } label: { tabLabel(.library) }
+    }
+
+    /// One of Library's pages. Only the page showing is there: the others would all draw the one path.
+    @available(iOS 18.0, *)
+    private func sidebarTab(_ entry: DulcetMacSidebarEntry) -> some TabContent<DulcetMacSidebarEntry.ID> {
+        Tab(value: entry.id) {
+            Group {
+                if store.sidebarRow == entry.id.row {
+                    tabPage(.library, systemAccessory: hasSystemAccessory)
+                } else {
+                    Color.dulcetWindow.ignoresSafeArea()
+                }
+            }
+            .modifier(DulcetTabSidebarProbe(store: store))
+        } label: {
+            Label(entry.title, systemImage: entry.item?.kind == .playlist ? "music.note.list" : entry.symbol)
+                .accessibilityIdentifier(entry.identifier)
+        }
+        .badge(entry.list == nil ? store.libraryCount(of: entry.id.row) ?? 0 : 0)
+        .tabPlacement(.sidebarOnly)
+        // Folded, the bar would show the last one chosen beside Library (OBSERVED on iPadOS 27.0).
+        .hidden(!store.sidebarListsLibrary)
+        .dropDestination(for: DulcetQueueDragItem.self) { items in
+            guard let playlist = entry.item, playlist.kind == .playlist else { return }
+            DulcetQueueDragRegistry.drop(items, onto: playlist, store: store)
+        }
+        .contextMenu {
+            if let item = entry.item { DulcetMacSidebarItemMenu(item: item).environment(store) }
+        }
+    }
+
+    private func sidebarSelection(in sidebar: DulcetMacSidebarContent) -> Binding<DulcetMacSidebarEntry.ID> {
+        Binding(
+            get: {
+                if tabSelection.wrappedValue == .library, let row = store.sidebarRow,
+                   let entry = sidebar.entry(for: row, chosen: chosenEntry) { return entry }
+                return Self.place(tabSelection.wrappedValue)
+            },
+            set: { entry in
+                chosenEntry = entry
+                switch entry.row {
+                case let .destination(destination): tabSelection.wrappedValue = destination
+                case let .page(route):
+                    lastTab = .library
+                    store.openLibraryRow(route)
+                }
+            }
+        )
     }
 
     private var hasSystemAccessory: Bool { if #available(iOS 26.1, *) { true } else { false } }
@@ -1057,6 +1231,7 @@ struct DulcetDestinationStack: View {
             }
             .modifier(DulcetAccountToolbar(isEnabled: showsRoot))
 #if os(macOS)
+            .modifier(DulcetMacShowsPageBar())
             .modifier(DulcetMacPlayerBackButton(store: store))
 #endif
             .modifier(DulcetRootTitle(isEnabled: usesReader))
@@ -1120,6 +1295,9 @@ struct DulcetDestinationStack: View {
         switch path {
         case let .reader(route):
             DulcetReaderRouteView(route: route)
+#if os(macOS)
+                .modifier(DulcetMacShowsPageBar())
+#endif
                 .onAppear {
                     readerPresentation.appeared(route)
                     store.navigationBindingReceipt("DulcetDestinationStack.appeared", oldPath: String(describing: readerPresentation.path),

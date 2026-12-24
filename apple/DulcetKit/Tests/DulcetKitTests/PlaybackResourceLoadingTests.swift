@@ -1649,7 +1649,7 @@ struct PlaybackTransferStorageTests {
     @Test
     func progressiveReceiverOwnsTheOnlyCompleteBodyAndSuppliesTerminalValidation() {
         let body = Data(repeating: 0x49, count: 2_097_152)
-        var transfer = PlaybackTransfer(completion: { _, _, _ in }, cancellation: {},
+        var transfer = PlaybackTransfer(completion: { _, _, _, _ in }, cancellation: {},
             receive: { _, _ in }, bodySnapshot: { body })
         transfer.retain(Data(body.prefix(1_048_576)))
         transfer.retain(Data(body.suffix(1_048_576)))
@@ -1662,7 +1662,7 @@ struct PlaybackTransferStorageTests {
     @Test
     func ordinaryBufferedTransferRetainsEveryByteForTerminalValidation() {
         let prefix = Data("ID3".utf8), suffix = Data(repeating: 0x49, count: 65_536)
-        var transfer = PlaybackTransfer(completion: { _, _, _ in }, cancellation: {}, receive: nil)
+        var transfer = PlaybackTransfer(completion: { _, _, _, _ in }, cancellation: {}, receive: nil)
         transfer.retain(prefix); transfer.retain(suffix)
         #expect(transfer.body == prefix + suffix)
         #expect(transfer.completedBody == prefix + suffix)
@@ -2104,7 +2104,7 @@ private extension PlaybackTransfer {
 extension PlaybackResourceLoadingTests {
     @Test(arguments: [60.0, 100.0])
     func steadySlowPayloadStillMeasures(kbps: Double) {
-        var transfer = PlaybackTransfer(completion: { _, _, _ in }, cancellation: {}, receive: nil)
+        var transfer = PlaybackTransfer(completion: { _, _, _, _ in }, cancellation: {}, receive: nil)
         #expect(transfer.measure(1024, now: 0) == nil)
         var result: Double?
         for packet in 1...31 {
@@ -2115,7 +2115,7 @@ extension PlaybackResourceLoadingTests {
 
     @Test
     func prefetchAndSuspendedWindowsNeverReportSpeed() {
-        var transfer = PlaybackTransfer(completion: { _, _, _ in }, cancellation: {}, receive: nil)
+        var transfer = PlaybackTransfer(completion: { _, _, _, _ in }, cancellation: {}, receive: nil)
         #expect(transfer.measure(1024, now: 1) == nil)
         #expect(transfer.measure(31 * 1024, now: .init(uptime: 1.1, wall: 32)) == nil)
         transfer.measuresSpeed = false
@@ -2125,12 +2125,12 @@ extension PlaybackResourceLoadingTests {
 
     @Test
     func payloadRateStartsInsideTheFirstReadAndIgnoresCoalescedBursts() {
-        var transfer = PlaybackTransfer(completion: { _, _, _ in }, cancellation: {}, receive: nil)
+        var transfer = PlaybackTransfer(completion: { _, _, _, _ in }, cancellation: {}, receive: nil)
         #expect(transfer.measure(1024, now: 5) == nil)
         #expect(transfer.measure(30 * 1024, now: 5.3) == nil)
         #expect(transfer.measure(1024, now: 5.5) == 507.904)
         #expect(transfer.measure(32 * 1024, now: 6) == 524.288)
-        var burst = PlaybackTransfer(completion: { _, _, _ in }, cancellation: {}, receive: nil)
+        var burst = PlaybackTransfer(completion: { _, _, _, _ in }, cancellation: {}, receive: nil)
         #expect(burst.measure(64 * 1024, now: 1) == nil)
         #expect(burst.measure(16 * 1024, now: 1) == nil)
     }
@@ -2466,6 +2466,118 @@ extension PlaybackResourceLoadingTests {
     }
 }
 
+/// While the audible song waits, the one prepared behind it starts no transfer (spec §12.8).
+extension PlaybackResourceLoadingTests {
+    /// No transfer starts while the audible song waits. The one under way goes on, and one that is
+    /// given up while it waits is over at once.
+    @Test
+    func aHeldSongStartsNoTransfer() async throws {
+        let server = OpeningServer(), resource = server.resource()
+        let opening = OpeningQuestion(resource)
+        await server.receives(1)
+        resource.holdTransfers(true)
+        server.answer(0)
+        #expect(await opening.end == .loaded(OpeningServer.bytes))
+        #expect(await OpeningQuestion(resource).end == .loaded(OpeningServer.bytes), "what is here is handed out")
+        let later = OpeningQuestion(resource, range: OpeningServer.later)
+        let givenUp = OpeningQuestion(resource, range: .init(start: 16, endInclusive: 23))
+        givenUp.cancel()
+        #expect(await givenUp.end == .cancelled(0))
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(server.requests.count == 1)
+        resource.holdTransfers(false)
+        await server.receives(2)
+        #expect(server.requests[1].range == "bytes=8-15")
+        resource.holdTransfers(true)
+        server.loseConnection(1)
+        // The first repetition is due after a moment, and waits as well.
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(server.requests.count == 2)
+        resource.holdTransfers(false)
+        await server.receives(3)
+        server.answer(2)
+        #expect(await later.end == .loaded(OpeningServer.bytes))
+        #expect(server.requests.count == 3)
+    }
+
+    /// The next hold can come while the reads the last one kept back are on their way out, and while one
+    /// is being authorized. None of them starts then.
+    @Test
+    func aReadLetGoMeetsTheNextHold() async throws {
+        let server = OpeningServer(), routes = OpeningRoutes(), resource = server.resource(routes: routes)
+        defer { routes.authorizes.open() }
+        resource.holdTransfers(true)
+        let reads = [OpeningServer.later, .init(start: 16, endInclusive: 23)].map { OpeningQuestion(resource, range: $0) }
+        routes.authorizes.close()
+        resource.holdTransfers(false)
+        await until("the first read did not go on") { routes.authorizes.isWaiting }
+        resource.holdTransfers(true)
+        routes.authorizes.open()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(server.requests.isEmpty)
+        resource.holdTransfers(false)
+        await server.receives(2)
+        for number in 0..<2 { server.answer(number) }
+        for read in reads { #expect(await read.end == .loaded(OpeningServer.bytes)) }
+        #expect(server.requests.count == 2)
+    }
+
+    /// Being held is no outage. The second loss comes later than the policy allows after the first one,
+    /// but not by the network's fault, also when another network makes the held read ask anew.
+    @Test(arguments: [false, true])
+    func timeSpentHeldIsNoOutage(changesNetwork: Bool) async throws {
+        let server = OpeningServer(), resource = server.resource(transportRetry: .init(delays: [0.05], budget: 0.5))
+        let opening = OpeningQuestion(resource)
+        await server.receives(1)
+        server.answer(0)
+        #expect(await opening.end == .loaded(OpeningServer.bytes))
+        let later = OpeningQuestion(resource, range: OpeningServer.later)
+        await server.receives(2)
+        resource.holdTransfers(true)
+        server.loseConnection(1)
+        try await Task.sleep(for: .milliseconds(900))
+        if changesNetwork {
+            resource.wakeTransportRetries(topologyChanged: true)
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        resource.holdTransfers(false)
+        await server.receives(3)
+        server.loseConnection(2)
+        await server.receives(4)
+        server.answer(3)
+        #expect(await later.end == .loaded(OpeningServer.bytes))
+    }
+
+    /// How long a range took says nothing about the link when a pause fell into it.
+    @Test
+    func aTransferThatAPauseFellIntoIsNotTimed() async throws {
+        let server = OpeningServer(), resource = server.resource(), timings = OSAllocatedUnfairLock(initialState: 0)
+        #expect(resource.observeTransfers { _ in timings.withLock { $0 += 1 } })
+        for (number, range) in [OpeningServer.range, OpeningServer.later].enumerated() {
+            let read = OpeningQuestion(resource, range: range)
+            await server.receives(number + 1)
+            if number == 1 { resource.discardMeasurementWindows() }
+            server.answer(number)
+            #expect(await read.end == .loaded(OpeningServer.bytes))
+        }
+        #expect(timings.withLock { $0 } == 1)
+    }
+
+    /// Whoever gives a held read up hears of it once, also when the hold ends afterwards.
+    @Test
+    func aHeldReadThatWasGivenUpEndsOnce() async throws {
+        let server = OpeningServer(), resource = server.resource(transportRetry: .none)
+        resource.holdTransfers(true)
+        let later = OpeningQuestion(resource, range: OpeningServer.later)
+        later.cancel()
+        #expect(await later.end == .cancelled(0))
+        resource.holdTransfers(false)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(await later.end == .cancelled(0))
+        #expect(server.requests.isEmpty)
+    }
+}
+
 private func until(_ failure: Comment, _ condition: () -> Bool) async {
     let deadline = ContinuousClock.now + .seconds(10)
     while !condition() {
@@ -2548,12 +2660,13 @@ private final class OpeningServer: @unchecked Sendable {
     deinit { OpeningURLProtocol.arrives.withLock { $0[host] = nil } }
     var requests: [OpeningURLProtocol] { lock.withLock { held } }
 
-    func resource(routes: OpeningRoutes = OpeningRoutes(), validator: OpeningValidator = OpeningValidator()) -> DulcetURLSessionPlaybackResource {
+    func resource(routes: OpeningRoutes = OpeningRoutes(), validator: OpeningValidator = OpeningValidator(),
+                  transportRetry: DulcetPlaybackTransportRetryPolicy = .playback) -> DulcetURLSessionPlaybackResource {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [OpeningURLProtocol.self]
         return DulcetURLSessionPlaybackResource(expectedContainer: .mp3, authorizer: OpeningAuthorizer("https://\(host)", routes),
             validator: validator, redirectEvaluator: routes, sessionConfiguration: configuration,
-            transportRetry: .playback)
+            transportRetry: transportRetry)
     }
     func receives(_ count: Int) async { await until("request \(count) did not arrive") { requests.count >= count } }
     func answer(_ number: Int, status: Int = 206, _ body: Data = OpeningServer.bytes) {
@@ -2573,6 +2686,7 @@ private final class OpeningURLProtocol: URLProtocol, @unchecked Sendable {
     private var loop: RunLoop?
     var stopped: Bool { ended.withLock { $0 } }
     var generation: String? { request.value(forHTTPHeaderField: "X-Test-Route") }
+    var range: String? { request.value(forHTTPHeaderField: "Range") }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -2591,7 +2705,10 @@ private final class OpeningURLProtocol: URLProtocol, @unchecked Sendable {
         loop?.perform { [self] in
             guard !stopped else { return }
             var headers = ["Content-Type": "audio/mpeg", "Content-Length": "\(body.count)"]
-            if status == 206 { headers["Content-Range"] = "bytes 0-\(body.count - 1)/960" }
+            if status == 206 {
+                let start = range.flatMap { Int($0.dropFirst(6).prefix { $0 != "-" }) } ?? 0
+                headers["Content-Range"] = "bytes \(start)-\(start + body.count - 1)/960"
+            }
             if status == 429 { headers["Retry-After"] = "0" }
             client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status,
                 httpVersion: "HTTP/1.1", headerFields: headers)!, cacheStoragePolicy: .notAllowed)
@@ -2610,8 +2727,10 @@ private final class OpeningAuthorizer: DulcetPlaybackRequestAuthorizing, @unchec
         completion: @escaping @Sendable (Result<DulcetPlaybackAuthorizedRequest, DulcetPlaybackFailure>) -> Void
     ) -> any DulcetPlaybackResourceLoadOperation {
         let generation = routes.generation
+        routes.authorizes.pass()
         var request = URLRequest(url: URL(string: "\(base)/stream")!, timeoutInterval: 10)
         request.setValue("\(generation)", forHTTPHeaderField: "X-Test-Route")
+        request.setValue("bytes=\(range.start)-\(range.endInclusive)", forHTTPHeaderField: "Range")
         let authorized = DulcetPlaybackAuthorizedRequest(request: request, routeBaseURL: base, routeGeneration: generation)
         DispatchQueue.global().async { [routes] in
             completion(.success(authorized))
@@ -2639,6 +2758,8 @@ private final class OpeningValidator: DulcetPlaybackResponseValidating, @uncheck
 private final class OpeningRoutes: DulcetPlaybackScopedRedirectEvaluating, @unchecked Sendable {
     /// Holds back an answer that was already found.
     let hold = OpeningGate()
+    /// Holds back an authorization that was asked for.
+    let authorizes = OpeningGate()
     private let lock = NSLock()
     private var current: Int64 = 1
     private var finished = 0

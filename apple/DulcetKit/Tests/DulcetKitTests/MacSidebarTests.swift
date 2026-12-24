@@ -118,6 +118,35 @@ private let allPlaylists = DulcetReaderRoute.myLibrarySection(.playlists)
 }
 
 @MainActor
+@Test func openingAndFoldingTheSidebarKeepsThePageShowing() {
+    let store = windowStore()
+    store.sidebarBeganListingLibrary(false)
+    let recent = DulcetReaderRoute.myLibrarySection(.recent)
+    let album = DulcetReaderRoute.album(id("a"))
+    store.navigate(to: .library)
+    #expect(store.readerPath.isEmpty, "the tab bar's Library is a page of its own")
+
+    store.sidebarBeganListingLibrary(true)
+    #expect(store.readerPath == [recent])
+    store.sidebarBeganListingLibrary(false)
+    #expect(store.readerPath.isEmpty)
+
+    store.pushReaderPage(songs)
+    store.sidebarBeganListingLibrary(true)
+    #expect(store.readerPath == [songs], "a page the sidebar lists becomes its row")
+    store.sidebarBeganListingLibrary(false)
+    #expect(store.readerPath == [songs])
+
+    store.resetReaderNavigation()
+    store.pushReaderPage(album)
+    store.sidebarBeganListingLibrary(true)
+    #expect(store.readerPath == [recent, album], "any other page stands on Recently Added")
+    #expect(store.canGoBackInLibrary)
+    store.sidebarBeganListingLibrary(false)
+    #expect(store.readerPath == [album])
+}
+
+@MainActor
 @Test func theStackNeverEmptiesARow() {
     let store = windowStore()
     store.chooseSidebarRow(.page(albums))
@@ -182,7 +211,7 @@ private let allPlaylists = DulcetReaderRoute.myLibrarySection(.playlists)
     defaults.removePersistentDomain(forName: "MacSidebarTests")
     defer { defaults.removePersistentDomain(forName: "MacSidebarTests") }
     let playlist = DulcetMacSidebarRow.page(.playlist(id("p")))
-    for row in [playlist, .page(.section(.genres)), .page(.downloaded), .page(songs), .destination(.radio)] {
+    for row in [playlist, .page(.serverSection(.songs)), .page(.section(.genres)), .page(.downloaded), .page(songs), .destination(.radio)] {
         DulcetMacSidebarMemory(defaults: defaults).remember(row)
         let store = windowStore(connected: false)
         store.sidebarMemory = DulcetMacSidebarMemory(defaults: defaults)
@@ -198,29 +227,57 @@ private let allPlaylists = DulcetReaderRoute.myLibrarySection(.playlists)
     let memory = DulcetMacSidebarMemory(defaults: defaults)
     memory.remember(playlist)
     #expect(memory.row(account: "another") == nil, "another account has no such playlist")
-    memory.collapsed = [.playlists]
-    #expect(DulcetMacSidebarMemory(defaults: defaults).collapsed == [.playlists])
+    DulcetFoldedLists.write([.playlists, .server], to: defaults)
+    #expect(DulcetFoldedLists.read(from: defaults) == [.playlists, .server])
     let artist = DulcetProviderItemID(providerInstanceID: "server", rawID: "ar-1")
     memory.artist = artist
     #expect(DulcetMacSidebarMemory(defaults: defaults).artist == artist, "the artist whose page was open")
 }
 
 @MainActor
+@Test func thePlaylistsStartOpenOnlyWhereTheServersLibraryStaysInSight() {
+    func folded(_ count: Int, hasMyLibrary: Bool = true, room: CGFloat) -> Set<DulcetMacSidebarSection.ID> {
+        DulcetMacSidebarContent(hasMyLibrary: hasMyLibrary, playlists: (0..<count).map { item("playlist", "p\($0)", title: "P\($0)") })
+            .foldedToFit(room: room, rowHeight: 32, headingHeight: 24)
+    }
+    // Four places, six rows of My Library and four of the server's, and the two headings.
+    let rows: CGFloat = 14 * 32 + 2 * (24 + DulcetMetrics.macSidebarHeadingGap)
+    #expect(folded(3, room: rows + 3 * 32).isEmpty)
+    #expect(folded(3, room: rows + 3 * 32 - 1) == [.playlists])
+    #expect(folded(13, hasMyLibrary: false, room: rows).isEmpty, "the only library has nothing under its playlists")
+}
+
 @Test func theSidebarListsLibraryThenPlaylistsByName() {
     func titles(_ content: DulcetMacSidebarContent, _ id: DulcetMacSidebarSection.ID) -> [String]? {
         content.sections.first { $0.id == id }?.entries.map(\.title)
     }
+    func byName(_ content: DulcetMacSidebarContent) -> [String]? {
+        content.sections.flatMap(\.entries).compactMap(\.list).first { $0.id == .playlists }?.entries.map(\.title)
+    }
     let playlists = [item("playlist", "3", title: "road 10"), item("playlist", "2", title: "Road 9"), item("playlist", "1", title: "Autumn")]
-    let everything = DulcetMacSidebarContent(offersDownloads: true, playlists: playlists)
-    #expect(everything.sections.map(\.id) == [.places, .library, .playlists])
-    #expect(titles(everything, .places) == ["Search", "Home", "New", "Radio"])
-    #expect(titles(everything, .library) == ["Recently Added", "Artists", "Albums", "Songs", "Genres", "Downloaded"])
-    #expect(titles(everything, .playlists) == ["All Playlists", "Favorites", "Autumn", "Road 9", "road 10"])
+    let only = DulcetMacSidebarContent(offersDownloads: true, playlists: playlists)
+    #expect(only.sections.map(\.id) == [.places, .library])
+    #expect(only.sections.last?.title == "Library")
+    #expect(titles(only, .places) == ["Search", "Home", "New", "Radio"])
+    #expect(titles(only, .library) == ["Recently Added", "Artists", "Albums", "Songs", "Genres", "Downloaded", "Favorites", "Playlists"])
+    #expect(byName(only) == ["Autumn", "Road 9", "road 10"])
 
-    let picked = DulcetMacSidebarContent(isPicked: true, pinned: [item("track", "t", title: "Song"), item("artist", "x", title: "Artist")])
-    #expect(titles(picked, .library) == ["Recently Added", "Artists", "Albums", "Songs"])
-    #expect(titles(picked, .playlists) == ["All Playlists", "Favorites"])
-    #expect(picked.sections.first { $0.id == .pinned }?.entries.map(\.id.row) == [.page(.album(id("album-of-t"))), .page(.artist(id("x")))])
+    let both = DulcetMacSidebarContent(hasMyLibrary: true, offersDownloads: true, offersWishlist: true, playlists: playlists,
+                                       pinned: [item("track", "t", title: "Song"), item("artist", "x", title: "Artist")])
+    #expect(both.sections.compactMap(\.title) == ["My Library", "Server Library"])
+    #expect(titles(both, .library) == ["Recently Added", "Artists", "Albums", "Songs", "Downloaded", "Favorites",
+                                       DulcetStrings.wishlist, "Song", "Artist", "Playlists"])
+    #expect(titles(both, .server) == ["Artists", "Albums", "Songs", "Genres"])
+    let rows = both.sections.flatMap(\.listedEntries).map(\.id)
+    let library = both.sections[1]
+    #expect(library.listedEntries.count == library.listedEntries(folded: []).count)
+    for row in rows {
+        #expect(both.sections.filter { $0.holds(row.section) }.count == 1, "a row whose section is not found is drawn empty")
+    }
+    #expect(library.listedEntries(folded: [.playlists]).last?.title == "Playlists")
+    #expect(library.listedEntries(folded: [.playlists], keeping: .page(.playlist(id("2")))).last?.title == "Road 9", "the lit one stays")
+    #expect(Set(rows.map(\.row)).count == rows.count, "a row of one library never lights the other's")
+    #expect(rows.filter { $0.section == .pinned }.map(\.row) == [.page(.album(id("album-of-t"))), .page(.artist(id("x")))])
 
     #expect(titles(DulcetMacSidebarContent(hasLibrary: false), .places) == ["Search", "Home", "New", "Radio", "Library"])
     // A playlist made here changes its id when the server has it, which is not a deletion.
@@ -295,5 +352,70 @@ private final class Drag: NSObject, @preconcurrency NSDraggingInfo {
     #expect(try drop(songs, on: "Mine"))
     #expect(dropped == ["songs:b,a mine"], "in the order they were dragged")
     #expect(try !drop(songs, on: "Mine"), "a drag is dropped once")
+}
+
+@Observable private final class ShownPage { var name = "songs" }
+
+/// Two pages of a stack, each with its own words typed into Find. The second hides its title, as an album does.
+private struct TwoPages: View {
+    struct Page: View {
+        let name: String
+        @State var typed = ""
+
+        @ViewBuilder var body: some View {
+            if name == "songs" { bar(Button(name, systemImage: "arrow.up.arrow.down") {}) } else { bar(Text(name)) }
+        }
+
+        private func bar(_ sort: some View) -> some View {
+            Color.clear
+                .dulcetDetailNavigationTitle(name, visible: name == "songs")
+                .dulcetPageBarItem(.sort) { sort }
+                .transformPreference(DulcetMacPageBar.self) { $0.find = .init(text: $typed, title: "Find in \(name)") }
+        }
+    }
+
+    let shown: ShownPage
+
+    var body: some View {
+        NavigationSplitView { Color.clear } detail: {
+            NavigationStack {
+                ZStack { Page(name: shown.name, typed: shown.name == "songs" ? "aria" : "").id(shown.name) }
+                    .modifier(DulcetMacShowsPageBar())
+            }
+        }
+    }
+}
+
+@MainActor
+@Test func theToolbarStaysWhenThePageChanges() async throws {
+    let shown = ShownPage()
+    let controller = NSHostingController(rootView: TwoPages(shown: shown))
+    controller.sceneBridgingOptions = [.toolbars, .title]
+    let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 600), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentViewController = controller
+    defer { window.close() }
+    func field(_ prompt: String) async -> NSSearchField? {
+        for _ in 0..<200 {
+            controller.view.layoutSubtreeIfNeeded()
+            if let found = window.toolbar?.items.lazy.compactMap(\.dulcetSearchField).first(where: { $0.placeholderString == prompt }) { return found }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return nil
+    }
+
+    let songs = try #require(await field("Find in songs"))
+    #expect(songs.stringValue == "aria")
+    let items = window.toolbar?.items ?? []
+
+    shown.name = "albums"
+    let albums = try #require(await field("Find in albums"))
+    #expect(albums === songs)
+    #expect(albums.stringValue.isEmpty)
+    #expect(window.toolbar?.items.elementsEqual(items, by: ===) == true)
+    #expect(window.titleVisibility == .hidden)
+    // The page's own items have a UUID for a name.
+    let first = try #require(items.firstIndex { UUID(uuidString: $0.itemIdentifier.rawValue) != nil })
+    #expect(items[max(0, first - 1)].itemIdentifier == .flexibleSpace, "without a title the buttons would go to the left edge")
 }
 #endif

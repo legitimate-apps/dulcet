@@ -80,6 +80,65 @@ class CoversAheadTest {
         assertEquals(4, all.length, all)
     }
 
+    /** Our apps ask for covers the OpenSubsonic way. */
+    @Test fun whatWasReadAheadAnswersGetCoverArtWithoutReadingTheSongAgain() = library {
+        val user = users.create("listener", "first-password", false)
+        val song = db.read { string("SELECT id FROM track WHERE title='Song 2'")!! }
+        val album = db.read { string("SELECT id FROM album WHERE name='Album 2'")!! }
+        db.write {
+            execute("INSERT INTO playlist(id,name,owner_id,created,changed) VALUES('list','List',?,0,0)", user.id)
+            execute("INSERT INTO playlist_track(playlist_id,position,track_id) VALUES('list',0,?)", song)
+        }
+        assertTrue(pass())
+        read()
+        val picture = Files.readAllBytes(root.resolve("picture.jpg"))
+        for (id in listOf("al-$album", "mf-$song", "pl-list", album, song)) {
+            assertContentEquals(picture, artwork.image(id, null, user)!!.bytes, id)
+            for (size in listOf(32, 300)) assertEquals("image/jpeg", artwork.image(id, size, user)!!.contentType, "$id $size")
+        }
+        assertEquals("", read(), "No song file was opened")
+        val copies = config.dataFolder.resolve("cache/art/embedded")
+        assertFalse(Files.exists(copies) && Files.walk(copies).use { files -> files.anyMatch(Files::isRegularFile) }, "No copy of its own for a song")
+        // The folder's picture and the song's own are both replaced, and no scan has seen it.
+        val other = root.resolve("other.jpg").also { Fixtures.jpeg(it, 48) }
+        Files.delete(music.resolve("2/1.mp3")); Fixtures.track(music.resolve("2/1.mp3"), 0.4, mapOf("title" to "Song 2", "album" to "Album 2", "artist" to "Artist"), other)
+        Files.copy(other, music.resolve("4/cover.jpg"), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        for (id in listOf("al-$album", "mf-$song", "pl-list", "al-" + db.read { string("SELECT id FROM album WHERE name='Album 4'")!! })) assertContentEquals(Files.readAllBytes(other), artwork.image(id, null, user)!!.bytes, id)
+    }
+
+    @Test fun aPictureThatCouldNotBeReadOrKeptIsNotTakenForNone() = library {
+        fun none() = db.read { long("SELECT COUNT(*) FROM api_artwork_none") }
+        val ffmpeg = root.resolve("ffmpeg")
+        ffmpeg.toFile().setExecutable(false)
+        assertFalse(pass(), "Songs are left to be read")
+        assertEquals(0L, none(), "It could not start")
+        ffmpeg.toFile().setExecutable(true)
+        val program = Files.readString(ffmpeg)
+        Files.writeString(ffmpeg, "#!/bin/sh\nexec sleep 60\n")
+        artwork.aheadLimitMillis = 300
+        assertFalse(pass())
+        assertEquals(0L, none(), "It was stopped")
+        Files.writeString(ffmpeg, program)
+        artwork.aheadLimitMillis = 60_000
+        val pictures = config.dataFolder.resolve("cache/api-artwork").toFile()
+        pictures.listFiles()!!.forEach { it.delete() }
+        pictures.setWritable(false)
+        try { assertFalse(pass()) } finally { pictures.setWritable(true) }
+        // Only the third has none, whatever became of the others.
+        assertTrue(none() <= 1, "They could not be kept")
+        assertTrue(pass())
+        assertEquals(1L, none())
+        assertEquals(3L, db.read { long("SELECT COUNT(*) FROM api_artwork_source WHERE key LIKE 'embedded|%'") })
+    }
+
+    @Test fun picturesWhoseFilesAreGoneAreReadAgain() = library {
+        assertTrue(pass())
+        read()
+        Files.list(config.dataFolder.resolve("cache/api-artwork")).use { it.toList() }.forEach(Files::delete)
+        assertTrue(pass())
+        assertEquals("124", read().toSortedSet().joinToString(""))
+    }
+
     @Test fun nothingIsReadWhileSomebodyWaits() = library {
         val busy = AtomicBoolean(true)
         val looked = CountDownLatch(3)
