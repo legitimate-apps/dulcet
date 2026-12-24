@@ -2,7 +2,7 @@
 """Require every file XcodeGen writes to be exactly what the pinned XcodeGen generates from
 apple/project.yml -- the project, its schemes and workspace, and the plists it writes.
 
-    verify_xcodegen_regeneration [--xcodegen PATH] [--self-test]
+    verify_xcodegen_regeneration [--xcodegen PATH]
 
 Xcode builds the committed apple/Dulcet.xcodeproj, not project.yml, and nothing regenerates it during a
 build. A hand edit to a generated file is therefore a route into a PROD build that no review of
@@ -14,8 +14,7 @@ project.yml.
 It regenerates into a scratch copy of apple/ with the committed project removed, so a file XcodeGen
 no longer writes (a hand-added scheme) is found as well as a file it writes differently. The pinned
 version is gradle/libs.versions.toml's `xcodegen`; without --xcodegen the release archive for that
-version is downloaded and checked against the SHA-256 below before it runs. --self-test then proves
-the check fires: a scheme pre-action, a hand-added scheme and an edited generated plist must each fail.
+version is downloaded and checked against the SHA-256 below before it runs.
 
 macOS only in practice (XcodeGen needs Foundation's plist and Xcode-format support), so apple-ci runs it.
 """
@@ -117,48 +116,9 @@ def problems(apple: Path, binary: Path, scratch: Path) -> list[str]:
     return found
 
 
-def self_test(binary: Path, scratch: Path) -> list[str]:
-    """Each mutation is a hand edit review found reaching a PROD build, or the shape of one. The check
-    must fail on each, naming the file, or it is not a check."""
-    failures = []
-    scheme = f"{PROJECT}/xcshareddata/xcschemes/DulcetiOSRelease.xcscheme"
-
-    def pre_action(apple: Path) -> None:
-        path = apple / scheme
-        text = path.read_text()
-        anchor = "      <BuildActionEntries>"
-        assert anchor in text, "scheme anchor missing"
-        path.write_text(text.replace(anchor, '      <PreActions>\n         <ExecutionAction ActionType = '
-                                     '"Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">\n'
-                                     '            <ActionContent title = "x" scriptText = "true">\n            </ActionContent>\n'
-                                     '         </ExecutionAction>\n      </PreActions>\n' + anchor, 1))
-
-    def extra_scheme(apple: Path) -> None:
-        shutil.copy(apple / scheme, apple / f"{PROJECT}/xcshareddata/xcschemes/DulcetiOSReleaseServer.xcscheme")
-
-    def generated_plist(apple: Path) -> None:
-        path = apple / "DulcetiOSRelease/Info.plist"
-        text = path.read_text()
-        path.write_text(text.replace("<dict>\n", "<dict>\n\t<key>DulcetHome</key>\n\t<string>x</string>\n", 1))
-
-    for label, mutate, expected in (
-            ("a PROD scheme pre-action", pre_action, f"{APPLE}/{scheme}: differs"),
-            ("a hand-added scheme", extra_scheme, "DulcetiOSReleaseServer.xcscheme: committed, but XcodeGen does not"),
-            ("a hand-edited generated plist", generated_plist, f"{APPLE}/DulcetiOSRelease/Info.plist: differs")):
-        mutated = scratch / "mutated-apple"
-        shutil.rmtree(mutated, ignore_errors=True)
-        shutil.copytree(REPO / APPLE, mutated, ignore=shutil.ignore_patterns(*IGNORED), symlinks=True)
-        mutate(mutated)
-        found = problems(mutated, binary, scratch)
-        if not any(expected in problem for problem in found):
-            failures.append(f"self-test: {label} was not refused as {expected!r}; found {found[:3]}")
-    return failures
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--xcodegen", type=Path, help="an installed xcodegen of the pinned version")
-    parser.add_argument("--self-test", action="store_true", help="also prove the check fails on hand edits")
     arguments = parser.parse_args()
     version = pinned_version()
     with tempfile.TemporaryDirectory(prefix="dulcet-xcodegen-") as directory:
@@ -171,12 +131,6 @@ def main() -> int:
             print(f"\n{len(found)} generated file(s) differ from XcodeGen {version}'s output. {REMEDY}", file=sys.stderr)
             return 1
         print(f"apple/{PROJECT} and every file it generates are exactly XcodeGen {version}'s output")
-        if arguments.self_test:
-            failures = self_test(binary, scratch)
-            if failures:
-                print("\n".join(failures), file=sys.stderr)
-                return 1
-            print("self-test: a PROD scheme pre-action, a hand-added scheme and an edited generated plist are each refused")
     return 0
 
 

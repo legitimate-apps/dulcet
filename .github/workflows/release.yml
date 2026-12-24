@@ -13,8 +13,9 @@ name: release
 # asks App Store Connect to validate the package when the app record exists, but uploads nothing.
 #
 # Dispatch:  gh workflow run release.yml --ref main -f channel=dev -f platform=macos -f dry_run=false
-# DEV needs the merge gate green on the commit (its push to main runs it); PROD needs a green full
-# run (a plain dispatch). A dry run of a commit that has neither can pass
+# DEV needs the merge gate green on the commit: its push to main runs it, or reuses the run of the
+# pull request that proved the same tree. PROD needs full runs of its own (plain dispatches of
+# apple-ci, core-ci and parity-gate). A dry run of a commit that has neither can pass
 # -f skip_full_run_gate=true; an upload never can.
 on:
   workflow_dispatch:
@@ -50,6 +51,7 @@ on:
 permissions:
   contents: read
   checks: read
+  pull-requests: read
 
 # One queue per channel, and a newer dispatch WAITS rather than cancelling the running one: a
 # cancelled upload may already have reached App Store Connect, and the next run would reuse its
@@ -86,8 +88,9 @@ jobs:
 
       # spec §21.6, maintainer decision 2026-11-16 ("Full suite for PROD only"): DEV needs the merge
       # gate green on this exact commit (every required check, with apple-platform green in an
-      # apple-ci run); PROD needs the full run (every apple-ci leg green in one check suite from a
-      # plain dispatch). Unconditional, and before any secret is read or anything
+      # apple-ci run, or on the pull request head whose identical tree this commit's run reused);
+      # PROD needs the full run (every apple-ci leg green in one check suite from a plain dispatch,
+      # and core-ci and parity-gate runs that reused nothing). Unconditional, and before any secret is read or anything
       # is archived; only a dry run may waive it, and only by the explicit input.
       - name: Require the channel's CI gate on this commit
         env:

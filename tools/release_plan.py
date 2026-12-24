@@ -22,6 +22,7 @@ import urllib.error
 import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from proved_tree import NotProved, merged_head  # noqa: E402
 from required_checks import load_required_checks  # noqa: E402
 
 
@@ -188,6 +189,12 @@ FULL_RUN_JOBS = {*PLATFORM_LEGS, "apple-conformance-core", "apple-conformance-ip
                  "apple-conformance-iphone", "apple-conformance-connections",
                  "apple-conformance-connections-iphone", "apple-conformance-connections-ipad",
                  "apple-conformance-connections-tvos"}
+# On a push to main these checks can be green because the pull request's run was (tools/proved_tree.py).
+# PROD ships only what ran on its own commit, so it also needs the jobs such a run skips.
+OWN_RUN_JOBS = {
+    "core-ci": {"core-build", "conformance-env-linux", "android-emulator (phone)", "android-emulator (tv)"},
+    "parity-gate": {"parity-checks"},
+}
 
 
 def latest_actions_checks(check_runs: list[dict]) -> dict[str, dict]:
@@ -231,13 +238,29 @@ def merge_gate_suite(check_runs: list[dict]) -> int | None:
                default=None)
 
 
+def reused_apple_run(check_runs: list[dict]) -> bool:
+    """Whether an apple-ci suite here has the shape of a push that reused its pull request's run.
+
+    It is green and ran nothing but its plan. A push that ran the legs and failed one is not that, and
+    neither is a conformance-only or Discover-only dispatch.
+    """
+    suites = {}
+    for run in check_runs:
+        if run.get("app") == "github-actions" and run.get("check_suite_id") and run.get("conclusion") != "skipped":
+            suites.setdefault(run["check_suite_id"], set()).add((run["name"], run.get("conclusion")))
+    return {("apple-plan", "success"), ("apple-ci", "success")} in suites.values()
+
+
 def full_run_gate(upload: str, waive: str, check_runs: list[dict] | None,
-                  required: set[str], channel: str) -> str:
+                  required: set[str], channel: str, pull_request_runs: list[dict] | None = None) -> str:
     """Refuse to archive a commit whose CI does not meet its channel's gate, unless a DRY run waives it.
 
     Maintainer decision 2026-11-16, "Full suite for PROD only": PROD needs the full run (every
     required check and every apple-ci leg green in one apple-ci check suite). DEV needs the merge
-    gate: every required check green, with an apple-ci suite in which apple-platform succeeded.
+    gate: every required check green, with an apple-ci suite in which every platform leg succeeded,
+    on this commit or -- when this commit's apple-ci reused it -- on the pull request head whose
+    identical tree main_full_run_gate established. `pull_request_runs` holds that head's check runs;
+    PROD never reads them.
     `upload` is the plan's upload decision and `waive` the dispatch's skip_full_run_gate input,
     both exact 'true'/'false' spellings; `channel` is the plan's exact 'dev' or 'prod'. Returns the
     line to print. `check_runs` is None only when the gate is waived, since a waived gate reads nothing.
@@ -256,12 +279,13 @@ def full_run_gate(upload: str, waive: str, check_runs: list[dict] | None,
         # apple-ci is judged per suite below, so a newer failed full run cannot hold DEV back.
         require_green(check_runs or [], required - {"apple-ci"},
                       "a DEV build needs every required check green on this commit (spec §21.6)")
-        if merge_gate_suite(check_runs or []) is None:
+        reused = reused_apple_run(check_runs or []) and merge_gate_suite(pull_request_runs or []) is not None
+        if merge_gate_suite(check_runs or []) is None and not reused:
             raise PlanError("a DEV build needs an apple-ci run on this commit with every platform "
                             "leg green (the merge gate, spec §21.6); a run that skipped the platform "
                             "legs does not prove the apps build here")
         return ("MERGE GATE passed for DEV: " + ", ".join(sorted(required | set(PLATFORM_LEGS)))
-                + " green on this commit")
+                + " green on this commit" + (" or its pull request's identical tree" if reused else ""))
     require_green(check_runs or [], required | FULL_RUN_JOBS,
                   "a PROD build needs the full CI run green on this commit (spec §21.6)")
     suite = latest_actions_checks(check_runs or []).get("apple-ci", {}).get("check_suite_id")
@@ -270,6 +294,10 @@ def full_run_gate(upload: str, waive: str, check_runs: list[dict] | None,
     require_green([run for run in check_runs or [] if run.get("check_suite_id") == suite],
                   FULL_RUN_JOBS | {"apple-ci"},
                   "a PROD build needs every Apple leg green in the latest apple-ci check suite")
+    for check, jobs in OWN_RUN_JOBS.items():
+        suite = latest_actions_checks(check_runs or []).get(check, {}).get("check_suite_id")
+        require_green([run for run in check_runs or [] if suite and run.get("check_suite_id") == suite],
+                      jobs | {check}, f"a PROD build needs {check} to have run on this commit; dispatch {check}.yml")
     return ("FULL RUN GATE passed for PROD: " + ", ".join(sorted(required | FULL_RUN_JOBS))
             + " green on this commit")
 
@@ -316,11 +344,19 @@ def main_full_run_gate() -> int:
         upload = os.environ.get("RELEASE_UPLOAD", "")
         waive = os.environ.get("RELEASE_SKIP_FULL_RUN_GATE", "")
         channel = os.environ.get("RELEASE_CHANNEL", "")
-        runs = None
+        runs = pull_request_runs = None
         if waive != "true":
-            runs = fetch_check_runs(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_SHA"],
-                                    os.environ["GITHUB_TOKEN"])
-        print(full_run_gate(upload, waive, runs, required, channel))
+            repository, sha, token = (os.environ[name] for name in
+                                      ("GITHUB_REPOSITORY", "GITHUB_SHA", "GITHUB_TOKEN"))
+            runs = fetch_check_runs(repository, sha, token)
+            if channel == "dev" and merge_gate_suite(runs) is None and reused_apple_run(runs):
+                try:
+                    head = merged_head(repository, sha)
+                except NotProved as error:
+                    raise PlanError(f"this commit's apple-ci ran no leg, and {error}") from None
+                print(f"This commit's apple-ci reused pull request head {head}, which has the same tree")
+                pull_request_runs = fetch_check_runs(repository, head, token)
+        print(full_run_gate(upload, waive, runs, required, channel, pull_request_runs))
     except (PlanError, ValueError, KeyError) as error:
         print(f"RELEASE CI GATE REFUSED: {error}", file=sys.stderr)
         return 1

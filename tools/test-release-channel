@@ -109,6 +109,10 @@ refused(lambda: plan.resolve("dev", "tvos", "true", "refs/heads/main", drifted_t
 green = [{"name": name, "conclusion": "success", "app": "github-actions"}
          for name in ("apple-ci", "core-ci", "parity-gate")]
 green[0].update(id=10, check_suite_id=1)
+green += [{"name": name, "conclusion": "success", "app": "github-actions"}
+          for jobs in plan.OWN_RUN_JOBS.values() for name in sorted(jobs)]
+for run in green[1:]:
+    run["check_suite_id"] = 100 if run["name"] in plan.OWN_RUN_JOBS["core-ci"] | {"core-ci"} else 101
 required = {"apple-ci", "core-ci", "parity-gate"}
 plan.prod_gate("0.1.0", ["v0.1.0"], green, required)
 passed += 1
@@ -1040,7 +1044,7 @@ MUTATIONS = [
      edit("tools/release_plan.py", '    if channel == "dev":\n', '    if channel == "never":\n'),
      "DEV must accept a commit whose merge gate is green"),
     ("DEV released without the platform leg",
-     edit("tools/release_plan.py", '        if merge_gate_suite(check_runs or []) is None:\n',
+     edit("tools/release_plan.py", '        if merge_gate_suite(check_runs or []) is None and not reused:\n',
           '        if False:\n'),
      "DEV must refuse a commit whose apple-ci run skipped a platform leg"),
     ("DEV released without the required checks",

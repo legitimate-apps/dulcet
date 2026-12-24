@@ -87,10 +87,7 @@ Additional nonce-protected control POSTs accept `routeId` and `endpoint`:
 `off` disables lost-reply or blackhole arming. `/reset` clears the current observation's
 receipts, outages and faults and releases held responses. The final receipt file retains history
 with an `observationEpoch` so each proof can be audited independently. Every normal response records delivered bytes and completion; no
-query, form-body or authorization values are recorded. `tools/test-multipath-fixture-faults`
-checks exact cut receipts, a healthy alternate, a lost reply after commit, and a cut armed after
-positive live delivery using only its own disposable loopback listeners. These harness checks
-are not native playback or download acceptance.
+query, form-body or authorization values are recorded.
 
 Phase-2 setup requires authenticated `transcodeOffset:1` and records that capability in the
 manifest. Stream receipts expose only a bounded numeric `timeOffsetSeconds`, never arbitrary

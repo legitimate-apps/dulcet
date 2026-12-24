@@ -145,8 +145,6 @@ with `xcresulttool export attachments` and `xcresulttool export diagnostics`.
 Inspect the replacement's resolution line alongside its CFNetwork session
 identifier; inspect `DULCET HANDOFF marker` / the Mac marker attachment and the
 reader's SQLite code. These diagnostics change no timeout or proof assertion.
-`tools/test-download-handoff-diagnostics` executes the real resolver, including
-marker recovery without defaults and canary checks for diagnostic privacy.
 
 ## os-initiated-background-session-delivery
 

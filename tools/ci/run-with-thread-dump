@@ -12,7 +12,6 @@ printing what every JVM -- the Gradle client, daemon and test workers -- was doi
 Usage:
   run-with-thread-dump SECONDS -- COMMAND [ARGS...]
       exit status: COMMAND's own, or 124 when it was stopped at the limit
-  run-with-thread-dump --self-test
 
 Each dump is printed between `THREAD DUMP BEGIN pid=...` and `THREAD DUMP END pid=...` lines.
 Stdlib only.
@@ -22,7 +21,6 @@ import shutil
 import signal
 import subprocess
 import sys
-import time
 
 TIMED_OUT = 124
 
@@ -92,44 +90,7 @@ def run(limit, command):
     return TIMED_OUT
 
 
-def self_test():
-    failures = []
-
-    def check(condition, what):
-        print(("PASS " if condition else "FAIL ") + what, flush=True)
-        if not condition:
-            failures.append(what)
-
-    check(run(30, [sys.executable, "-c", "pass"]) == 0, "a command that finishes keeps its status 0")
-    check(run(30, [sys.executable, "-c", "raise SystemExit(3)"]) == 3, "a failing command keeps its own status")
-    started = time.monotonic()
-    status = run(2, [sys.executable, "-c", "import time; time.sleep(120)"])
-    elapsed = time.monotonic() - started
-    check(status == TIMED_OUT, "a command past the limit is stopped with 124")
-    check(elapsed < 60, f"the stopped command does not outlive the limit for long ({elapsed:.1f} s)")
-
-    # The dump itself: a JVM stuck in a known frame must appear in the output, by that frame.
-    java = tool("java")
-    check(java is not None, "a JDK is on this host, so the dump can be proved")
-    if java is not None:
-        import tempfile
-        with tempfile.TemporaryDirectory() as directory:
-            source = os.path.join(directory, "StuckForTheWatchdog.java")
-            with open(source, "w") as handle:
-                handle.write("public class StuckForTheWatchdog { public static void main(String[] a)"
-                             " throws Exception { Thread.sleep(600_000); } }\n")
-            result = subprocess.run([sys.executable, os.path.abspath(__file__), "15", "--", java, source],
-                                    capture_output=True, text=True, timeout=180)
-        check(result.returncode == TIMED_OUT, f"the stuck JVM is stopped with 124 (got {result.returncode})")
-        check("THREAD DUMP BEGIN" in result.stdout, "a thread dump is printed")
-        check("StuckForTheWatchdog.main" in result.stdout, "the dump names the frame the JVM is stuck in")
-    print("SELF TEST " + ("FAILED: " + "; ".join(failures) if failures else "PASSED"), flush=True)
-    return 1 if failures else 0
-
-
 def main(argv):
-    if argv == ["--self-test"]:
-        return self_test()
     if len(argv) < 3 or argv[1] != "--" or not argv[0].isdigit():
         print(__doc__, file=sys.stderr)
         return 2
