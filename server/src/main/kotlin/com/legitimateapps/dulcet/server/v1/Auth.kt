@@ -231,7 +231,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
                 execute("INSERT OR IGNORE INTO api_profile(user_id) VALUES(?)",p.user.id)
                 if(b.containsKey("displayName")) {
                     execute("UPDATE api_profile SET display_name=? WHERE user_id=?",name,p.user.id)
-                    with(ctx.apiUsers) { makerRenamed(p.user.id) }
+                    with(ctx.apiUsers) { personRenamed(p.user.id) }
                 }
                 if(b.containsKey("settings")) {
                     val old=Json.parseToJsonElement(string("SELECT settings FROM api_profile WHERE user_id=?",p.user.id)!!).jsonObject.toMutableMap()

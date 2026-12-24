@@ -142,7 +142,7 @@ class PlaylistMakerTest {
             assertEquals(listOf("R1/1", "R3/1", "R4/1", "R5/5"), client.items(playlist, token))
             // One of the songs was added by somebody else, and stays theirs through an update that drops it and an undo that brings it back.
             val bob = ctx.users.create("bob", "password", false)
-            fun added() = ctx.apiUserData.adders(playlist).let { by -> ctx.apiUserData.lines(playlist).map { (entry, track) -> track + when (by[entry]) { alice.id -> " alice"; bob.id -> " bob"; else -> " nobody" } } }
+            fun added(list: String = playlist) = ctx.apiUserData.adders(list).let { by -> ctx.apiUserData.lines(list).map { (entry, track) -> track + when (by[entry]) { alice.id -> " alice"; bob.id -> " bob"; else -> " nobody" } } }
             ctx.db.write { execute("UPDATE api_playlist_adder SET user_id=? WHERE playlist_id=? AND entry_id=?", bob.id, playlist, ctx.apiUserData.lines(playlist).first { it.second == "R3/1" }.first) }
             assertEquals(listOf("R1/1 alice", "R3/1 bob", "R4/1 alice", "R5/5 alice"), added())
             // New music by an artist in the list, and by one that isn't.
@@ -164,6 +164,8 @@ class PlaylistMakerTest {
             val undone = client.post("/me/playlist-recipes/$id/undo", token)
             assertEquals(200, undone.status); assertEquals(listOf("R1/1", "R3/1", "R4/1", "R5/5"), client.items(playlist, token)); assertEquals(JsonPrimitive(false), undone.body["canUndo"])
             assertEquals(listOf("R1/1 alice", "R3/1 bob", "R4/1 alice", "R5/5 alice"), added())
+            ctx.apiUserData.put("back", alice, "Put back", "", listOf("R1/1", "R3/1", "R4/1"), adders = listOf(bob.id, null, "an account that is gone"))
+            assertEquals(listOf("R1/1 bob", "R3/1 nobody", "R4/1 nobody"), added("back"), "nobody known stays nobody")
             assertEquals(409, client.post("/me/playlist-recipes/$id/undo", token).status)
             // Taken out once stays out, also after an undo and another update.
             client.post("/me/playlist-recipes/$id/make", token)
