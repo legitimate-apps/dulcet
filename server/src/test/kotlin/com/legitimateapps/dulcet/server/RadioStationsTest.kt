@@ -77,6 +77,8 @@ class RadioStationsTest {
         ready()
         ctx.db.write { execute("INSERT OR REPLACE INTO api_user_access(user_id,source_ids) VALUES(?,'[\"1\"]')", bob.id) }
         val heard = "R3/1"
+        assertEquals(emptyList(), ctx.radio.following(alice.id, mapOf("ar-A3" to 1.0), setOf(heard), 30), "nobody waits for the library to be read")
+        listOf(alice, bob).forEach { ctx.radio.page(it.id, december) }
         fun after(user: User) = List(4) { ctx.radio.following(user.id, mapOf("ar-A3" to 1.0), setOf(heard), 30) }
         for (songs in after(alice)) {
             val artists = songs.map { it.substringBefore('/') }

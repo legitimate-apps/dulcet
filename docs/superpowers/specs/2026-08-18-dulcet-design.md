@@ -8805,6 +8805,9 @@ argue against the recorded rationale — not as filling in a blank.
 `getSimilarSongs` and `getSimilarSongs2` drew other artists at random from everybody sharing any one genre. They
 now follow the measure of Radio's artist stations, nearest first with variety (§29.1), and `getArtistInfo` and
 `getArtistInfo2` answer with the similar artists held here instead of nothing.
+Nobody waits for the measure: the stations' library is read in the background after a start and after a scan, and until
+then the earlier way answers, or the last library. Discovery no longer ends when few new songs are left: the library's
+songs come between them. A new song whose service has no stream free is asked for once more and then skipped.
 
 **2026-12-24 — The Discover page is gone; New and Home have its shelves (§18.1).** Where requests go somewhere, New shows
 Top Songs Today, Top Albums Today and Popular Playlists (new shelf ids `topSongs`, `topAlbums`, `topPlaylists`), and what

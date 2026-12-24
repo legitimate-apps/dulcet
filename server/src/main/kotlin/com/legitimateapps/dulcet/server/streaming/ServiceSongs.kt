@@ -100,6 +100,8 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
     private val failures = java.util.concurrent.ConcurrentHashMap<String, Set<String>>()
     /** By person, the song that last came from another account than theirs. */
     private val elsewhere = java.util.concurrent.ConcurrentHashMap<String, String>()
+    /** By person, the song that last found every stream of its account taken. */
+    private val crowded = java.util.concurrent.ConcurrentHashMap<String, String>()
     private fun quiet(userId: String) = quietUntil[userId]?.let { System.nanoTime() < it } ?: false
 
     /** Signs on at Music Assistant. It fetches the players' descriptions at once, so this server has to be listening. */
@@ -223,7 +225,7 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
      * it, [artists] with those an artist's or a genre's station is about. It opens with a song of the
      * library's, so nobody waits for a service when they press play. The first page of a station whose
      * songs are still being looked for is short, so the app soon asks for the next one. While there
-     * are no new songs to have, Discovery too goes on with the library's.
+     * are too few new songs to have, Discovery too goes on with the library's between them.
      */
     fun station(userId: String, station: String, session: String, seed: Long, offset: Int, size: Int, artists: () -> List<TasteArtist>, mine: (Int) -> List<String>): List<String> {
         if (finder == null || !connected(userId)) return mine(offset + size).drop(offset)
@@ -239,10 +241,12 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
                 val by = found.associate { it.id to it.artist }
                 val given = songs.filterTo(HashSet(), ::isId)
                 val lately = songs.takeLast(8).mapNotNullTo(HashSet(), by::get)
-                val new = DailyTurn.spread(DailyTurn(seed).order(found.filter { it.id !in given }, { it.id }, { it.weight }).asSequence(), found.size, if (all) 4 else 2, { it.artist })
+                val fresh = found.filter { it.id !in given }
+                val new = DailyTurn.spread(DailyTurn(seed).order(fresh, { it.id }, { it.weight }).asSequence(), found.size, if (all) 4 else 2, { it.artist })
                     .partition { it.artist !in lately }.let { (first, later) -> first + later }.iterator()
                 val held = songs.size - given.size
-                val own = if (all && found.isNotEmpty()) emptyList<String>().iterator() else mine(held + end - songs.size).drop(held).iterator()
+                // Discovery never ends: when too few new ones are left to fill the page, they share it with the library's.
+                val own = if (all && fresh.size >= end - songs.size) emptyList<String>().iterator() else mine(held + end - songs.size).drop(held).iterator()
                 val order = DailyTurn(seed + 1)
                 while (songs.size < end) {
                     val before = songs.size
@@ -400,8 +404,13 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
             return missed(user, id, error).let { if (again) it else TranscodeBusyException() }
         }
         val open = try { open(song)!! } catch (error: java.io.IOException) { throw if (error is OtherAccount) onceMore(error) else missed(user, id, error) } catch (error: MusicAssistantFailure) {
-            // Its one stream is taken by another song that is still arriving.
-            if (error.status == 409) throw TranscodeBusyException()
+            // All the streams the account may have are taken by songs that are still arriving. The person's others
+            // make room for the one they want to hear; if that didn't help either, the app goes on to the next song.
+            if (error.status == 409) {
+                if (crowded.put(user, id) == id) { crowded.remove(user); throw SubsonicError.notFound("Song") }
+                opening.withLock { playing.values.filter { it.song.userId == user && it.song.id != id }.forEach(::close) }
+                throw TranscodeBusyException()
+            }
             throw missed(user, id, error)
         }
         ahead(call.user.id, id)
@@ -425,6 +434,7 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         }
         failures.remove(user)
         elsewhere.remove(user, id)
+        crowded.remove(user, id)
         call.ktor.respond(object : OutgoingContent.WriteChannelContent() {
             override val contentType = ContentType.parse("audio/mpeg")
             override val contentLength = end - start + 1
