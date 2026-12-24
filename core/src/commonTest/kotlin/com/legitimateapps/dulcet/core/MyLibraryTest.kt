@@ -296,7 +296,7 @@ class MyLibraryTest {
     fun capabilitySetReportsTheVersionOnlyWhenAdvertised() {
         val v1 = CapabilitySet(extensions = mapOf("dulcetLibrary" to setOf(1)), permissions = UserPermissions(download = true, playlist = true, share = false, jukebox = false, admin = false), legacySubsonic = false)
         val v2 = CapabilitySet(extensions = mapOf("dulcetLibrary" to setOf(1, 2)), permissions = UserPermissions(download = true, playlist = true, share = false, jukebox = false, admin = false), legacySubsonic = false)
-        val newer = CapabilitySet(extensions = mapOf("dulcetLibrary" to setOf(4)), permissions = UserPermissions(download = true, playlist = true, share = false, jukebox = false, admin = false), legacySubsonic = false)
+        val newer = CapabilitySet(extensions = mapOf("dulcetLibrary" to setOf(99)), permissions = UserPermissions(download = true, playlist = true, share = false, jukebox = false, admin = false), legacySubsonic = false)
         val off = CapabilitySet(extensions = mapOf("songLyrics" to setOf(1)), permissions = UserPermissions(download = true, playlist = true, share = false, jukebox = false, admin = false), legacySubsonic = false)
         assertEquals(1, v1.dulcetLibraryVersion())
         assertEquals(2, v2.dulcetLibraryVersion())

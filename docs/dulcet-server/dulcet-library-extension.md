@@ -171,6 +171,8 @@ What the calling user may do with a playlist is part of every `playlist` element
 | `dulcetInLibrary` | `true` when it belongs in the caller's My Library: their own, shared with them by name, or kept with `addToDulcetLibrary`. |
 | `dulcetShared` | `true` when somebody else made it and shared it with the caller by name. |
 | `dulcetPeople` | How many people are in it, the maker included. Only from 2 up, and only for the maker and those people. |
+| `dulcetPeopleNames` | The first five of them as `{id, name, me}`, the maker first, then in the order they were added. Present when `dulcetPeople` is; `me` is `true` for the caller and otherwise absent. |
+| `dulcetNew` | `true` for a person it is shared with who has not opened it yet: see `seenDulcetPlaylist`. |
 | `dulcetMayRename` | `true` when the caller may change its name and description now. |
 | `dulcetMayPublish` | `true` when the caller may flip `public` from what it is now: put a private playlist in for everyone, or take a public one out. |
 | `dulcetMayDelete` | `true` when the caller may delete it. |
@@ -215,10 +217,49 @@ know; a client reads them from `getPlaylists` by `dulcetInLibrary`. The library 
 everyone whose playlists in My Library change: kept or let go, made or deleted, shared with them or no longer,
 or taken back from everyone.
 
+`getDulcetLibrary` carries `playlistSet`, a figure over the playlists the caller can see as they are now. It is
+another one after a playlist came, went, was changed or changed library, after the people in one or their names
+changed, and after the caller's own rights did. A client reads `getPlaylists` again then, and not for every album
+added. The figure says nothing else; compare it only with the last one.
+
 `getDulcetLibrary` carries `publishesPlaylists: true` when the calling account has the right to publish.
 Administrators always have it. For everyone else it is off until an administrator turns it on, over Dulcet
 API only (`permissions.publishPlaylists` on `PATCH /dulcet/v1/users/{userId}`). An account that already had a
 public playlist, and may share, got it when the server was upgraded to this.
+
+### The people in a playlist
+
+| Call | Parameters | Answer |
+|---|---|---|
+| `getDulcetPlaylistPeople` | `id` | `dulcetPlaylistPeople`, below. |
+| `updateDulcetPlaylistPeople` | `id`; `add` and `remove`, both repeatable, with account ids | The same, as it is after the change. |
+| `seenDulcetPlaylist` | `id` | An empty `ok`. |
+
+```json
+"dulcetPlaylistPeople": {
+  "people": [
+    { "id": "u1", "name": "Robin", "maker": true, "me": true, "songs": 12 },
+    { "id": "u2", "name": "Sam", "songs": 3 }
+  ],
+  "others": [ { "id": "u3", "name": "Kim (kim)" }, { "id": "u4", "name": "Kim (kim2)" } ]
+}
+```
+
+- `people` has the maker first, then the others in the order they were added. `maker` and `me` are absent when
+  they are not so. `songs` counts the songs that person added, of those the caller is shown.
+- `others` has every other account on the server by name, for a maker whose account may share
+  (`permissions.share` in Dulcet API). For everyone else it is absent. It is `[]` when nobody is left to add.
+- `name` is the display name, or the account name when there is none. Where two people in one answer have the same
+  name, the account name follows in brackets.
+- Only the people in a playlist may ask. For everyone else, also while it is public, it answers `70`.
+- Only its maker adds and removes people; adding also takes the right to share. A person it is shared with may
+  `remove` their own id and nothing else: that is leaving, and `people` is then empty. Otherwise the call answers `50`.
+- The call is all or nothing. An account to add that does not exist answers `70`; the same id in `add` and `remove`
+  answers `0`. Adding somebody who is in it and removing somebody who is not change nothing.
+- The songs a person added stay when they are no longer in the playlist, and so does who added them.
+- `seenDulcetPlaylist` says that the caller has opened the playlist, which takes `dulcetNew` away on all their devices.
+  A client sends it when the person opens the page, not when it reads ahead. For the maker and for other readers it
+  changes nothing. Somebody who is removed and added again has it as new again.
 
 ## Why an extension, not stars or a playlist
 

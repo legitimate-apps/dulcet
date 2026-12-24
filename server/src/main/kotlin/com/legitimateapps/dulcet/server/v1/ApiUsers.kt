@@ -125,7 +125,7 @@ class ApiUsers(private val ctx: ServerContext) {
         if ("displayName" in body) {
             execute("INSERT OR IGNORE INTO api_profile(user_id) VALUES(?)", id)
             execute("UPDATE api_profile SET display_name=? WHERE user_id=?", display, id)
-            makerRenamed(id)
+            personRenamed(id)
         }
         if (newRole != null && newRole != user.isAdmin) {
             execute("UPDATE user SET is_admin=? WHERE id=?", newRole, id)
@@ -152,8 +152,8 @@ class ApiUsers(private val ctx: ServerContext) {
         resource(id)!!
     }
 
-    /** The name somebody goes by is part of how the playlists they made and the songs they added are shown. */
-    internal fun Db.Session.makerRenamed(id: String) = playlistsChanged("p.owner_id=${quoted(id)} OR ${addedTo(id)}")
+    /** The name somebody goes by is part of how the playlists they are in and the songs they added are shown. */
+    internal fun Db.Session.personRenamed(id: String) = playlistsChanged("p.owner_id=${quoted(id)} OR EXISTS(SELECT 1 FROM playlist_member t WHERE t.playlist_id=p.id AND t.user_id=${quoted(id)}) OR ${addedTo(id)}")
     private fun addedTo(id: String) = "p.id IN (SELECT playlist_id FROM api_playlist_adder WHERE user_id=${quoted(id)})"
     private fun Db.Session.playlistsChanged(which: String) =
         execute(com.legitimateapps.dulcet.server.db.Schema.playlistChanged(which, System.currentTimeMillis().toString()))
@@ -164,6 +164,8 @@ class ApiUsers(private val ctx: ServerContext) {
         val user = ctx.users.byId(id) ?: return@write
         if (user.isAdmin) protectLastAdmin(id)
         execute("DELETE FROM now_playing WHERE user_id=?", id)
+        // While they are still there: what leaves a library is noted with its time, for somebody who exists.
+        execute("DELETE FROM library_item WHERE user_id=?", id)
         // The songs they added to other people's playlists stay, and nobody is named for them any more.
         playlistsChanged("p.owner_id<>${quoted(id)} AND ${addedTo(id)}")
         execute("DELETE FROM user WHERE id=?", id)

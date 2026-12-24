@@ -1445,6 +1445,13 @@ def main() -> None:
     song_genre_controls = (("song_genre_erased", "UPDATE cache_track SET genre = NULL;",
                             ("cache_track: compared cache rows changed",)),)
     prove_negative_controls(fixtures[22], 22, current, song_genre_controls)
+    playlist_library_controls = (
+        ("playlist_library_erased", "UPDATE cache_playlist SET owner_name = NULL, in_library = NULL, shared = NULL, "
+         "may_rename = NULL, may_publish = NULL, may_delete = NULL, people = NULL, added_by = NULL;", ("cache_playlist: compared cache rows changed",)),
+        ("playlist_right_erased", "UPDATE my_library_state SET playlist_libraries = 0, publishes_playlists = 0;",
+         ("my_library_state: compared cache rows changed",)),
+    )
+    prove_negative_controls(fixtures[23], 23, current, playlist_library_controls)
     context_controls = (("playlist_context_erased", "UPDATE scrobble_outbox SET playlist_raw_id = NULL;",
                          ("scrobble_outbox: protected rows changed",)),)
     prove_negative_controls(fixtures[current], current, current, context_controls)
@@ -1460,6 +1467,7 @@ def main() -> None:
     control_count = (
         len(context_controls) + len(queue_controls) + len(loudness_controls)
         + len(library_shows_controls) + len(download_format_controls) + len(library_added_controls) + len(song_genre_controls)
+        + len(playlist_library_controls)
         +         len(NEGATIVE_CONTROLS)
         + len(PIN_NEGATIVE_CONTROLS)
         + len(PROTECTED_PIN_NEGATIVE_CONTROLS)

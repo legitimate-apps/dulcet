@@ -165,7 +165,7 @@ class PlaylistAccessTest {
             "getTranscodeDecision", "getTranscodeStream", "getLyricsBySongId", "getLyrics", "getDulcetLibrary", "searchDulcetLyrics", "getDulcetRadio", "getDulcetStation",
             "searchDulcetDiscover", "getDulcetDiscoverShelf", "getDulcetDiscoverArtist", "getDulcetDiscoverArtistAlbums", "getDulcetDiscoverAlbum",
             "getDulcetDiscoverAlbumTracks", "searchDulcetDiscoverPlaylists", "getDulcetDiscoverPlaylist", "getDulcetDiscoverCoverArt", "getDulcetWishlist", "getDulcetWish",
-            "getDulcetPlaylistMaker", "getDulcetPlaylistRecipes", "getDulcetPlaylistRecipe")
+            "getDulcetPlaylistMaker", "getDulcetPlaylistRecipes", "getDulcetPlaylistRecipe", "getDulcetPlaylistPeople")
         val quietApi = setOf("/capabilities", "/me/wishes", "/me/wishes/{wishId}", "/admin/wishes", "/discover/search", "/discover/shelves/{shelfId}", "/discover/artists/{mbid}",
             "/discover/artists/{mbid}/albums", "/discover/albums/{mbid}", "/discover/albums/{mbid}/tracks", "/discover/playlists", "/discover/playlists/{mbid}", "/discover/artwork/{artworkId}", "/openapi.yaml", "/me", "/me/tokens", "/me/plays", "/me/devices", "/me/queue", "/me/queue/entries", "/me/queue/playback",
             "/now-playing", "/users", "/users/{userId}", "/artists", "/artists/{id}", "/artists/{id}/albums", "/albums", "/albums/{id}", "/tracks", "/tracks/{id}",
@@ -277,7 +277,9 @@ class PlaylistAccessTest {
             Way("delete_playlist", Act.Delete) { role, id -> toolCode(role, "delete_playlist", j("playlistId" to id, "revision" to revision(role, id))) },
         )
         // Decided: these change something of the caller's own. The first set names a playlist and needs one they may read.
-        val aboutOne = setOf("scrobble", "addToDulcetLibrary", "removeFromDulcetLibrary", "PUT /me/library/{itemId}", "add_to_my_library", "PUT /me/favorites/{itemId}", "PUT /me/ratings/{itemId}", "POST /me/batch", "set_favorite", "set_rating", "POST /playlists/{playlistId}/copy")
+        val aboutOne = setOf("scrobble", "addToDulcetLibrary", "removeFromDulcetLibrary", "PUT /me/library/{itemId}", "add_to_my_library", "PUT /me/favorites/{itemId}", "PUT /me/ratings/{itemId}", "POST /me/batch", "set_favorite", "set_rating", "POST /playlists/{playlistId}/copy", "seenDulcetPlaylist",
+            // Who may name people, take them off and leave is in PlaylistPeopleTest.
+            "updateDulcetPlaylistPeople")
         val elsewhere = setOf("star", "unstar", "setRating", "setDulcetLibraryShows", "addToDulcetWishlist", "removeFromDulcetWishlist",
             "rejectDulcetDiscoverMatch", "startScan", "POST /playlists", "create_playlist", "PATCH /me", "POST /me/password", "DELETE /me", "POST /me/tokens", "DELETE /me/tokens/{tokenId}",
             "DELETE /me/library/{itemId}", "DELETE /me/favorites/{itemId}", "DELETE /me/ratings/{itemId}", "POST /me/plays", "DELETE /me/plays/{playId}",
@@ -356,6 +358,7 @@ class PlaylistAccessTest {
             assertEquals(expected, toolCode(role, "add_to_my_library", j("itemId" to id)), "$role, $state: kept")
             assertEquals("done", restCode(role, "removeFromDulcetLibrary", "playlistId" to id), "$role, $state: let go")
             assertEquals(expected, apiCode(role, HttpMethod.Post, "/playlists/$id/copy", j("name" to "Copy")), "$role, $state: copied")
+            assertEquals(expected, restCode(role, "seenDulcetPlaylist", "id" to id), "$role, $state: seen")
             // Letting go is always possible, and says nothing about whether there is such a playlist.
             assertEquals("done", apiCode(role, HttpMethod.Delete, "/me/favorites/$id"), "$role, $state: unfavourite")
             val person = world.people.getValue(role).id
@@ -378,6 +381,7 @@ class PlaylistAccessTest {
         private val MEMBERS = setOf(Role.MemberWithRight, Role.MemberWithout)
         private val WRITING_REST = setOf("star", "unstar", "setRating", "scrobble", "createPlaylist", "updatePlaylist", "deletePlaylist", "setDulcetLibraryShows",
             "addToDulcetLibrary", "removeFromDulcetLibrary", "addToDulcetWishlist", "removeFromDulcetWishlist", "rejectDulcetDiscoverMatch", "startScan",
-            "setDulcetPlaylistMaker", "saveDulcetPlaylistRecipe", "removeDulcetPlaylistRecipe", "askDulcetPlaylistQuestions", "makeDulcetPlaylist", "cancelDulcetPlaylist", "undoDulcetPlaylist")
+            "setDulcetPlaylistMaker", "saveDulcetPlaylistRecipe", "removeDulcetPlaylistRecipe", "askDulcetPlaylistQuestions", "makeDulcetPlaylist", "cancelDulcetPlaylist", "undoDulcetPlaylist",
+            "updateDulcetPlaylistPeople", "seenDulcetPlaylist")
     }
 }

@@ -257,6 +257,7 @@ struct DulcetSearchView: View {
         .onChange(of: store.searchKeyboardDismissals) { _, _ in searchFieldFocused = false }
 #endif
 #if os(macOS)
+        .modifier(DulcetMacSearchList(results: listedMatches, text: searchQuery, open: activate))
         // A page opened from a result was worth remembering, however it was opened.
         .onChange(of: store.readerPath.count) { before, now in
             guard before == 0, now > 0, !allResults.isEmpty || !foundPlaylists.isEmpty else { return }
@@ -664,7 +665,12 @@ struct DulcetSearchView: View {
     /// The core's best match and what it ranks after it, when more than one kind matches: with only
     /// one, its own section says the same.
     private var bestMatches: [DulcetSearchResult] {
-        guard let publication = reader?.publication, Set(allResults.map(\.kind)).count > 1 else { return [] }
+        Set(allResults.map(\.kind)).count > 1 ? listedMatches : []
+    }
+
+    /// The same order for the list under the field, whatever kinds match.
+    private var listedMatches: [DulcetSearchResult] {
+        guard let publication = reader?.publication else { return [] }
         return [publication.topResult?.result].compactMap { $0 } + publication.mixedResults
     }
 

@@ -86,16 +86,21 @@ class FirstReleases(
     }
 
     /**
-     * Deezer dates an album by the edition it sells, so one put up again in 2023 says 2023. The first date for the albums of its
-     * catalogue that have one here: from the library's own copy, or from MusicBrainz since somebody opened the page.
+     * Deezer dates an album by the edition it sells, so one put up again in 2023 says 2023. In a list, the albums of its
+     * catalogue have their first date where it is known, and none otherwise.
      */
-    fun ofOpen(items: List<DiscoverItem>): List<DiscoverItem> = if (items.isEmpty()) items else db.read {
-        items.map { item ->
-            val target = item.externalIds[DEEZER_ALBUM] ?: return@map item
+    fun ofOpen(items: List<DiscoverItem>): List<DiscoverItem> = items.map { item ->
+        if (DEEZER_ALBUM !in item.externalIds) item else known(item)?.let(item::firstOut) ?: item.undated()
+    }
+
+    /** From the library's own copy, or from MusicBrainz since somebody opened the page. */
+    private fun known(item: DiscoverItem): String? {
+        val target = item.externalIds[DEEZER_ALBUM] ?: return null
+        return db.read {
             val copies = item.availability.libraryItems.filter { it.type == "album" }.mapNotNull {
                 string("SELECT f.released FROM album al JOIN album_first_release f ON f.mbz_album_id=lower(al.mbz_album_id) WHERE al.id=? AND al.mbz_album_id<>''", it.id)
             }
-            (copies.minOrNull() ?: string("SELECT released FROM discover_open_released WHERE target=?", target))?.let(item::firstOut) ?: item
+            copies.minOrNull() ?: string("SELECT released FROM discover_open_released WHERE target=?", target)
         }
     }
 
@@ -105,9 +110,9 @@ class FirstReleases(
      */
     suspend fun find(item: DiscoverItem): DiscoverItem {
         val target = item.externalIds[DEEZER_ALBUM] ?: return item
-        val known = ofOpen(listOf(item)).single()
-        if (known !== item || identity == null || !client.enabled) return known
-        val undated = item.copy(releaseDate = null, year = null)
+        known(item)?.let { return item.firstOut(it) }
+        val undated = item.undated()
+        if (identity == null || !client.enabled) return undated
         val answer = scope.async {
             try {
                 // Deezer's own date stands only for an album MusicBrainz doesn't have.
@@ -141,4 +146,5 @@ class FirstReleases(
     }
 }
 
+private fun DiscoverItem.undated() = copy(releaseDate = null, year = null)
 private fun DiscoverItem.firstOut(date: String) = copy(releaseDate = date, year = date.take(4).toIntOrNull())

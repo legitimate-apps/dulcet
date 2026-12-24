@@ -31,8 +31,9 @@ class PlaylistColumnsMigrationTest {
     fun anUpgradedTableAndAFreshOneAreTheSameTable() {
         val fresh = withFresh { it.strings(COLUMNS) }
         val upgraded = withUpgraded { it.strings(COLUMNS) }
-        // The control: the three columns are in the fresh install, so "equal" is not two empty lists.
-        assertTrue(fresh.takeLast(3).map { it.substringBefore('|') } == listOf("comment", "is_public", "readonly"), "fresh: $fresh")
+        // The control: the columns that came later are in the fresh install, so "equal" is not two empty lists.
+        val names = fresh.map { it.substringBefore('|') }
+        assertTrue(names.containsAll(listOf("comment", "is_public", "readonly", "in_library", "may_publish")), "fresh: $fresh")
         assertEquals(fresh, upgraded)
     }
 

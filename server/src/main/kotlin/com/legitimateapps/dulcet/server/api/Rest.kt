@@ -22,6 +22,7 @@ import io.ktor.server.routing.Route
 import io.ktor.server.routing.route
 import io.ktor.http.HttpMethod
 import com.legitimateapps.dulcet.server.db.Db
+import com.legitimateapps.dulcet.server.v1.hasBody
 import kotlinx.coroutines.runBlocking
 import org.slf4j.LoggerFactory
 
@@ -159,7 +160,7 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
         }
         merge(call.request.queryString())
         var body: String? = null
-        if (call.request.httpMethod == HttpMethod.Post) {
+        if (call.request.httpMethod == HttpMethod.Post && call.request.hasBody()) {
             val type = call.request.contentType()
             if (type.match(ContentType.Application.FormUrlEncoded)) {
                 val text = if (directory || lyricSearch) {

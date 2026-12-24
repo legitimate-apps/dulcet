@@ -391,6 +391,10 @@ public final class DulcetPresentationStore {
     public var myLibraryAvailable: Bool { librarySession?.myLibrary.availability == .available }
     /// There are two libraries, the person's own and the server's, so the server's music is named and added apart.
     public var libraryIsPicked: Bool { myLibraryAvailable }
+    /// Server Library has a list of playlists beside My Library's.
+    public var hasServerPlaylists: Bool { myLibraryAvailable && librarySession?.myLibrary.hasServerPlaylists == true }
+    /// The person may put playlists in the Server Library.
+    public var publishesPlaylists: Bool { hasServerPlaylists && librarySession?.myLibrary.publishesPlaylists == true }
 #if os(macOS) || os(iOS)
     /// What is folded in the sidebar and on the Library page, kept on this device.
     var foldedLists = DulcetFoldedLists.saved
