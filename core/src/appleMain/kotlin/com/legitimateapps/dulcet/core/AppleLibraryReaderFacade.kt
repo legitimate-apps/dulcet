@@ -666,7 +666,8 @@ public class AppleLibraryReaderClient internal constructor(
         field: MutationField,
         apply: (LibraryFavourites, LibraryEntityRef) -> Unit,
     ): Boolean {
-        val entity = LibraryEntityKind.fromWireName(kind) ?: return false
+        // A playlist can be kept in My Library, but no server takes a favourite or a rating of one.
+        val entity = LibraryEntityKind.fromWireName(kind)?.takeIf { it != LibraryEntityKind.Playlist } ?: return false
         if (rawId.isBlank()) return false
         val target = LibraryEntityRef(entity, rawId)
         return onReader {
