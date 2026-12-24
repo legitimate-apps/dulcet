@@ -346,8 +346,12 @@ public final class DulcetPlaylistMaker {
         if opened?.id == id { opened = recipe }
         if !id.hasPrefix("artist:"), !listed.contains(id) { listed.insert(id, at: 0) }
         guard before?.isActive == true, !recipe.isActive else { return }
-        // An update that was cancelled leaves the list, and when it was made, as they were.
-        if recipe.failed { say(Self.notMade(recipe), of: id) } else if recipe.state == .made, recipe.madeAt != before?.madeAt { finished = recipe }
+        if recipe.failed {
+            say(Self.notMade(recipe), of: id)
+        } else if recipe.state == .made {
+            // An update that was cancelled leaves the list, and when it was made, as they were, so there is nothing more to ask here.
+            if recipe.madeAt != before?.madeAt { finished = recipe } else if opened?.id == id { opened = nil }
+        }
     }
 }
 
