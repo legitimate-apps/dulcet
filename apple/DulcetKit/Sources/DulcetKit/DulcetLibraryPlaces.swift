@@ -53,6 +53,12 @@ extension DulcetPresentationStore {
         return DulcetStrings.libraryLine(place.title, DulcetStrings.readerCount(kind, count))
     }
 
+    /// What Up Next says music from one of the server's lists plays from: the library, or the list itself
+    /// where the server keeps no library of the person's own.
+    func serverSourceName(orList title: String) -> String {
+        myLibraryAvailable ? DulcetLibraryPlace.server.title : title
+    }
+
 #if !os(tvOS)
     /// Whether the person has asked for music the server lacks.
     var hasRequests: Bool {

@@ -593,6 +593,7 @@ enum DulcetStrings {
     static let dolbyAtmos = text("settings.dolbyAtmos.title", "Dolby Atmos")
     static let dolbyAtmosSwitchTitle = text("player.dolbyAtmosSwitch", "Songs with a Dolby Atmos mix")
     static let stereo = text("player.stereo", "Stereo")
+    static let lossless = text("player.lossless", "Lossless")
     static let dolbyAtmosAutomatic = text("settings.dolbyAtmos.automatic", "Automatic")
     static let dolbyAtmosAlwaysOn = text("settings.dolbyAtmos.alwaysOn", "Always On")
     static let dolbyAtmosOff = text("settings.dolbyAtmos.off", "Off")
@@ -726,13 +727,6 @@ enum DulcetStrings {
 
     static func volumeValue(_ volume: Double) -> String {
         volume.formatted(.percent.precision(.fractionLength(0)))
-    }
-
-    static func audioFormat(codec: String, sampleRateKilohertz: Double) -> String {
-        let rate = sampleRateKilohertz.formatted(
-            .number.precision(.fractionLength(0...1))
-        )
-        return formatted("player.audioFormat", "%1$@ · %2$@ kHz", codec, rate)
     }
 
     static func playingOn(_ outputName: String) -> String {

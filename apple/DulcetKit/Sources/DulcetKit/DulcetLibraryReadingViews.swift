@@ -596,8 +596,31 @@ extension DulcetPresentationStore {
 
     /// A song tapped in Songs, of the server or of a picked library: it plays with those around it,
     /// never the whole list (spec §14.1).
-    func playSong(_ track: DulcetTrack, inSongs songs: [DulcetTrack], sourceName: String) {
-        playReaderTracks(songs.songsRun(around: track), startingAt: track, sourceKind: .library, sourceID: nil, sourceName: sourceName)
+    /// The songs after those follow as the queue runs low.
+    func playSong(_ track: DulcetTrack, in window: DulcetLibraryWindow, of list: DulcetLibraryQuery, sourceName: String) {
+        let rows = window.items.map(\.id.rawID)
+        playSong(track, inSongs: window.playableTracks, from: .songs(list), sourceName: sourceName) { last in
+            let end = rows.lastIndex(of: last.id.rawID).map { $0 + 1 } ?? rows.count
+            return (Array(rows[..<end]), window.leadingOffset + end)
+        }
+    }
+
+    /// The same in My Library, whose songs are all here.
+    func playSong(_ track: DulcetTrack, inMyLibrary songs: [DulcetTrack], sourceName: String) {
+        playSong(track, inSongs: songs, from: .myLibrary, sourceName: sourceName) { last in
+            (songs.map(\.id.rawID).prefix { $0 != last.id.rawID } + [last.id.rawID], 0)
+        }
+    }
+
+    private func playSong(_ track: DulcetTrack, inSongs songs: [DulcetTrack], from source: DulcetQueueFeeder.Source, sourceName: String,
+                          endingAt place: (DulcetTrack) -> (passed: [String], offset: Int)) {
+        let run = songs.songsRun(around: track)
+        playReaderTracks(run, startingAt: track, sourceKind: .library, sourceID: nil, sourceName: sourceName)
+        guard let session = librarySession, let last = run.last else { return }
+        let (passed, offset) = place(last)
+        let list: DulcetLibraryQuery? = if case let .songs(query) = source { query } else { nil }
+        queueFeeder.begin(source, named: sourceName, queued: run,
+                          endingAt: .init(passed: passed, offset: offset, of: list, in: session), in: session)
     }
 
     /// An album's or a playlist's tracks, read from the reader, then played or queued.
@@ -687,24 +710,34 @@ extension DulcetPresentationStore {
     /// The albums of a list one after another, from its first, wherever the list has been moved to.
     func playAlbums(from model: DulcetLibraryWindowModel, sourceName: String) {
         guard let window = model.window else { return }
-        if window.leadingOffset == 0 {
-            playAlbums(window.items, sourceName: sourceName)
-        } else {
-            librarySession?.resolveTracks(of: model.query) { [weak self] _, first in
-                self?.playAlbums(first.items, sourceName: sourceName)
-            }
+        readTop(of: model.query, shown: window, count: Self.playedAlbumsLimit) { [weak self] top in
+            self?.playAlbums(top, of: model.query, sourceName: sourceName)
         }
     }
 
-    private func playAlbums(_ albums: [DulcetReaderItem], sourceName: String) {
-        let queries = albums.prefix(Self.playedAlbumsLimit).compactMap(\.trackListQuery)
+    /// The first rows of a list whose page may show another stretch of it, which stays as it is.
+    /// Offline that stretch may be all there is.
+    private func readTop(of list: DulcetLibraryQuery, shown window: DulcetLibraryWindow, count: Int,
+                         completion: @escaping @MainActor (DulcetListRun) -> Void) {
+        let shown = window.items.prefix(count)
+        let here = DulcetListRun(items: Array(shown), passed: shown.map(\.id.rawID), nextOffset: window.leadingOffset + shown.count, ends: false)
+        guard window.leadingOffset > 0, let session = librarySession, let reader = session.reader else { return completion(here) }
+        let place = DulcetQueueFeeder.Place(of: list, in: session)
+        reader.readOn(list, after: [], offset: 0, count: count, sort: place.sort, filter: place.filter) { completion($0 ?? here) }
+    }
+
+    private func playAlbums(_ top: DulcetListRun, of list: DulcetLibraryQuery, sourceName: String) {
+        let queries = top.items.compactMap(\.trackListQuery)
         var read: [Int: [DulcetTrack]] = [:]
         for (position, query) in queries.enumerated() {
             librarySession?.resolveTracks(of: query) { [weak self] tracks, _ in
                 read[position] = tracks
-                guard read.count == queries.count else { return }
-                self?.playReaderTracks(queries.indices.flatMap { read[$0] ?? [] },
-                    sourceKind: .library, sourceID: nil, sourceName: sourceName)
+                guard read.count == queries.count, let self else { return }
+                let queued = queries.indices.flatMap { read[$0] ?? [] }
+                self.playReaderTracks(queued, sourceKind: .library, sourceID: nil, sourceName: sourceName)
+                guard let session = self.librarySession else { return }
+                self.queueFeeder.begin(.albums(list), named: sourceName, queued: queued,
+                                       endingAt: .init(passed: top.passed, offset: top.nextOffset, of: list, in: session), in: session)
             }
         }
     }
@@ -712,14 +745,10 @@ extension DulcetPresentationStore {
     /// Songs from its first, wherever the list has been moved to.
     func playSongs(from model: DulcetLibraryWindowModel, sourceName: String) {
         guard let window = model.window else { return }
-        let play: @MainActor ([DulcetTrack]) -> Void = { [weak self] tracks in
+        readTop(of: model.query, shown: window, count: 500) { [weak self] top in
+            let tracks = top.items.compactMap(\.playableTrack).filter { $0.availability == .playable }
             guard let first = tracks.first else { return }
-            self?.playSong(first, inSongs: tracks, sourceName: sourceName)
-        }
-        if window.leadingOffset == 0 {
-            play(window.playableTracks)
-        } else {
-            librarySession?.resolveTracks(of: model.query) { tracks, _ in play(tracks) }
+            self?.playSong(first, inSongs: tracks, from: .songs(model.query), sourceName: sourceName) { _ in (top.passed, top.nextOffset) }
         }
     }
 
@@ -1963,9 +1992,15 @@ struct DulcetAlbumDownloadStatus: View {
     var body: some View {
         if !tracks.isEmpty {
             let states = tracks.map { store.downloadState(for: $0) }
-            let downloadedCount = states.filter { $0 == .downloaded || $0 == .stale }.count
             let waitingCount = states.filter { $0 == .waitingForWiFi }.count
             let activeCount = states.filter { $0 == .queued || $0 == .downloading }.count
+#if os(iOS)
+            // The circle after Play says the rest.
+            if waitingCount > 0 && activeCount == 0 {
+                statusLabel(DulcetStrings.downloadWaitingForWiFi, systemImage: "arrow.down.circle.dotted")
+            }
+#else
+            let downloadedCount = states.filter { $0 == .downloaded || $0 == .stale }.count
             if downloadedCount == tracks.count {
                 statusLabel(DulcetStrings.downloaded, systemImage: "arrow.down.circle.fill")
             } else if waitingCount > 0 && activeCount == 0 {
@@ -1976,6 +2011,7 @@ struct DulcetAlbumDownloadStatus: View {
                     systemImage: "arrow.down.circle"
                 )
             }
+#endif
         }
     }
 
@@ -2023,6 +2059,24 @@ struct DulcetReaderEmptyState {
     var action: DulcetStateAction? = nil
 }
 
+/// On the Mac a page that is there within a moment shows no spinner first.
+struct DulcetLateProgress: ViewModifier {
+#if os(macOS)
+    @State private var late = false
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(late ? 1 : 0)
+            .task {
+                guard (try? await Task.sleep(for: .milliseconds(400))) != nil else { return }
+                late = true
+            }
+    }
+#else
+    func body(content: Content) -> some View { content }
+#endif
+}
+
 /// The body of a list screen: its status, then its rows, or the statement in their place.
 struct DulcetReaderListBody<Rows: View>: View {
     let model: DulcetLibraryWindowModel
@@ -2064,6 +2118,7 @@ struct DulcetReaderListBody<Rows: View>: View {
                     rows(window)
                     if window.freshness == .loading || window.itemsState == .loading {
                         ProgressView()
+                            .modifier(DulcetLateProgress())
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, DulcetSpacing.sm)
                             .accessibilityLabel(DulcetStrings.loadingMore)
@@ -2196,6 +2251,8 @@ struct DulcetReaderListPage<Content: View>: View {
     var freshness: DulcetReaderFreshness? = nil
     /// The window this page scrolls, when it can be asked to move.
     var windowModel: DulcetLibraryWindowModel? = nil
+    /// The order and filter the rows are in. On iPhone and iPad a new one opens at the top.
+    var order: String? = nil
     var catalogIndexModel: DulcetLibraryWindowModel? = nil
     var albumArtwork: DulcetArtwork? = nil
     /// The songs in order, on a page whose rows are identified by position.
@@ -2231,6 +2288,7 @@ struct DulcetReaderListPage<Content: View>: View {
                     }
                 }
                 .modifier(DulcetListAnchoring(model: windowModel, proxy: proxy))
+                .id(order)
                 .dulcetReaderFreshness(freshness)
             }
             .overlay(alignment: .trailing) {
@@ -2283,6 +2341,8 @@ struct DulcetReaderPage<Content: View>: View {
     var sectionSpacing: CGFloat = DulcetSpacing.md
     /// The window this page scrolls, when it can be asked to move.
     var windowModel: DulcetLibraryWindowModel? = nil
+    /// The order and filter the rows are in. On iPhone and iPad a new one opens at the top.
+    var order: String? = nil
     var catalogIndexModel: DulcetLibraryWindowModel? = nil
     var songOrder: [DulcetProviderItemID] = []
     /// On the Mac the title stands large in the page and leaves with it, as in Music's Home; the toolbar has none.
@@ -2340,6 +2400,9 @@ struct DulcetReaderPage<Content: View>: View {
                     titleAboveViewport = bottom < 0
                 }
                 .modifier(DulcetListAnchoring(model: windowModel, proxy: proxy))
+#if os(iOS)
+                .id(order)
+#endif
 #if os(macOS)
                 .modifier(DulcetMacSongReveal(proxy: proxy, songOrder: songOrder))
 #endif
@@ -2710,6 +2773,7 @@ struct DulcetReaderAlbumGridView: View {
                 title: title,
                 keepsTVNavigationBar: keepsTVNavigationBar,
                 windowModel: model,
+                order: category.map { store.listOrder($0) },
                 catalogIndexModel: DulcetCatalogIndex.isAvailable(for: .albums(type)) ? model : nil
             ) { width in
 #if os(tvOS)
@@ -2727,7 +2791,7 @@ struct DulcetReaderAlbumGridView: View {
 #if os(iOS)
                 if category != nil, model.window?.hasContent == true {
                     DulcetListPlayActions(identifier: "dulcet.albums") {
-                        store.playAlbums(from: model, sourceName: title)
+                        store.playAlbums(from: model, sourceName: store.serverSourceName(orList: title))
                     } shuffle: {
                         store.librarySession?.shuffleLibrarySongs(using: store)
                     }
@@ -2825,6 +2889,7 @@ struct DulcetReaderSimpleListView: View {
         return DulcetReaderPage(
             title: title,
             windowModel: model,
+            order: query == .artists ? store.listOrder("artists") : nil,
             catalogIndexModel: showsIndex ? model : nil
         ) { _ in
 #if os(tvOS)
@@ -3107,7 +3172,7 @@ struct DulcetReaderTrackListPage: View {
                 }
 #endif
             } else {
-                ProgressView().frame(maxWidth: .infinity, minHeight: 120)
+                ProgressView().modifier(DulcetLateProgress()).frame(maxWidth: .infinity, minHeight: 120)
             }
         }
 #if os(iOS)
@@ -3260,7 +3325,7 @@ struct DulcetReaderTrackListPage: View {
         DulcetDetailHeader(
             title: kind == .genre && Self.namesGenreInBar ? nil : (genreName ?? item?.displayTitle ?? String()),
             titleIdentifier: "dulcet.\(kind.rawValue).title",
-            metadata: detailLine(item, window: window),
+            metadata: headerLine(item, window: window),
             arrangement: arrangement,
             artworkSize: kind == .genre ? 0 : arrangement.artworkSize(width: width, accessibilitySize: accessibilitySize)
         ) { size in
@@ -3303,6 +3368,13 @@ struct DulcetReaderTrackListPage: View {
                     DulcetMyLibraryButton(target: target, style: .glyph, itemTitle: item.displayTitle)
                 }
             }
+#elseif os(macOS)
+            if kind == .album, store.libraryIsPicked, let target = item.favouriteTarget {
+                ToolbarItem(placement: .primaryAction) {
+                    DulcetMyLibraryButton(target: target, style: .toolbar, itemTitle: item.displayTitle)
+                        .dulcetToolbarMenuTint()
+                }
+            }
 #endif
             ToolbarItem(placement: .primaryAction) {
                 Menu {
@@ -3319,7 +3391,26 @@ struct DulcetReaderTrackListPage: View {
     }
 #endif
 
+    @ViewBuilder
     private func playbackActions(_ window: DulcetLibraryWindow) -> some View {
+#if os(iOS)
+        if kind == .album {
+            DulcetSongListActions {
+                shuffleButton(window)
+            } play: {
+                playButton(window)
+            } download: {
+                if store.downloadsEnabled, let item = window.header { albumDownload(item, window: window) }
+            }
+        } else {
+            pairedActions(window)
+        }
+#else
+        pairedActions(window)
+#endif
+    }
+
+    private func pairedActions(_ window: DulcetLibraryWindow) -> some View {
         DulcetCollectionActions {
             playButton(window)
         } secondary: {
@@ -3327,9 +3418,35 @@ struct DulcetReaderTrackListPage: View {
         }
     }
 
+#if os(iOS)
+    @ViewBuilder
+    private func albumDownload(_ item: DulcetReaderItem, window: DulcetLibraryWindow) -> some View {
+        let tracks = window.items.compactMap(\.downloadableTrack)
+        let isAdded = item.favouriteTarget.map { store.librarySession?.myLibraryMembership($0) == .added } ?? false
+        let comesByItself = isAdded && store.offlineLibraryStorage?.automaticDownloadsEnabled == true
+        if let state = DulcetCollectionDownloadState(albumTracks: tracks, comesByItself: comesByItself, state: { store.downloadState(for: $0) }) {
+            DulcetCollectionDownloadAction(state: state, identifier: "dulcet.album.downloadAction") { now in
+                store.resolveAndDownload(item, knownTracks: tracks, downloadNow: now)
+            } remove: {
+                store.resolveAndRemoveDownload(item, knownTracks: tracks)
+            }
+        }
+    }
+#endif
+
+    /// Between two circles Play is as wide as Music's.
+    private var fillsPlay: Bool {
+#if os(iOS)
+        kind == .album
+#else
+        false
+#endif
+    }
+
     private func playButton(_ window: DulcetLibraryWindow) -> some View {
         let playable = window.playableTracks
-        return DulcetHeaderPlayAction(isEnabled: !playable.isEmpty, isCollectionAction: true, isPlaying: store.playsTarget(playTarget)) {
+        return DulcetHeaderPlayAction(isEnabled: !playable.isEmpty, fillsWidth: fillsPlay, isCollectionAction: true,
+                                      isPlaying: store.playsTarget(playTarget)) {
             store.pressPlay(playTarget) {
                 store.playReaderTracks(playable, sourceKind: sourceKind, sourceID: id, sourceName: title(window))
             }
@@ -3344,6 +3461,15 @@ struct DulcetReaderTrackListPage: View {
             store.playReaderTracks(playable, shuffle: true, sourceKind: sourceKind, sourceID: id, sourceName: title(window))
         }
         .accessibilityIdentifier("dulcet.\(kind.rawValue).shuffle")
+    }
+
+    /// The line under the name. On the Mac it keeps its room while the page is read, so the name above it stays put.
+    private func headerLine(_ item: DulcetReaderItem?, window: DulcetLibraryWindow) -> String? {
+        let line = detailLine(item, window: window)
+#if os(macOS)
+        if window.itemsState == .loading, (line ?? "").isEmpty { return "\u{00A0}" }
+#endif
+        return line
     }
 
     private func detailLine(_ item: DulcetReaderItem?, window: DulcetLibraryWindow) -> String? {

@@ -1082,6 +1082,14 @@ internal class LibraryReader(
         return handle
     }
 
+    /** [ListWindow.readOn], without opening a screen. */
+    suspend fun readOn(
+        query: LibraryQuery, after: List<String>, offset: Int, count: Int, choice: Pair<String, String>? = null,
+    ): LibraryListRun? {
+        checkConfined()
+        return ListWindow(this, query, ListRequestSpec.of(query)) {}.readOn(after, offset, count, choice)
+    }
+
     /**
      * A home screen: N independent single-page windows, one per row (§16.9). Each row paints from
      * its own cache at once and is replaced when its own read lands; a failing row keeps its cached
@@ -2185,6 +2193,12 @@ internal class ReaderDownloads(private val source: DownloadedTrackSource) : Down
     override fun localTrackRawIds(serverId: String): Set<String> =
         if (reading) trackSets(serverId).local else source.localTrackRawIds(serverId)
 
+    override fun localTracks(serverId: String, among: Set<String>): Set<String> = when {
+        among.isEmpty() -> emptySet()
+        reading -> trackSets(serverId).local.intersect(among)
+        else -> source.localTracks(serverId, among)
+    }
+
     override fun downloadedTrackRawIds(serverId: String): Set<String> =
         if (reading) trackSets(serverId).downloaded else source.downloadedTrackRawIds(serverId)
 }
@@ -2194,6 +2208,10 @@ internal fun interface DownloadedTrackSource {
     fun downloadedTrackRawIds(serverId: String): Set<String>
 
     fun localTrackRawIds(serverId: String): Set<String> = downloadedTrackRawIds(serverId)
+
+    /** [localTrackRawIds] for the songs of one page, without checking every other downloaded file. */
+    fun localTracks(serverId: String, among: Set<String>): Set<String> =
+        if (among.isEmpty()) emptySet() else localTrackRawIds(serverId).intersect(among)
 
     /**
      * Both sets from ONE read of the download table and one file check per row. Callers that need
@@ -2229,6 +2247,9 @@ internal fun interface DownloadedTrackSource {
 
             // The rule lives in one place (OnDeviceMedia); this source is its reader-side view.
             override fun localTrackRawIds(serverId: String): Set<String> = trackSets(serverId).local
+
+            override fun localTracks(serverId: String, among: Set<String>): Set<String> =
+                OnDeviceMedia.localTracks(database, serverId, fileSystem, root, among)
 
             override fun downloadedTrackRawIds(serverId: String): Set<String> =
                 trackSets(serverId).downloaded
