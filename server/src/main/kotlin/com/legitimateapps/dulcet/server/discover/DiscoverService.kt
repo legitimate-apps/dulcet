@@ -116,7 +116,7 @@ class DiscoverService(private val ctx:ServerContext) {
     suspend fun completeAlbum(userId:String,albumId:String):DiscoverPage<DiscoverItem> {
         enabled()
         val item=if(ctx.wishJobs.delivery().to==WishJobs.OFF)null else try { complete.find(userId,albumId) } catch(_:UpstreamUnavailable) { null } catch(_:UpstreamNotFound) { null }
-        return DiscoverPage(listOfNotNull(item),null,CacheAge(System.currentTimeMillis(),0,false))
+        return DiscoverPage(asked(userId,listOfNotNull(item)),null,CacheAge(System.currentTimeMillis(),0,false))
     }
     /** What an item shown earlier stands for in its catalogue; null for an unknown id. */
     fun albumShown(id:String):String?=ids.item(id)?.takeIf { it.first==DiscoverKind.Album }?.second
