@@ -388,17 +388,6 @@ internal fun TvSearchScreen(
                     Text(stringResource(SharedR.string.library_depth_save_failed),
                         Modifier.tvInkColumn().testTag("search.recents.error"))
                 }
-                if (state.query.isBlank() && recents.isEmpty() && rows.isEmpty()) {
-                    item {
-                        TvEmptyState(
-                            title = stringResource(R.string.tv_search_landing_title),
-                            hint = stringResource(R.string.tv_search_landing_hint),
-                            tag = "search.landing",
-                            topPadding = TvSpacing.xxl,
-                            icon = DulcetIcons.Search,
-                        )
-                    }
-                }
                 if (state.query.isBlank() && recents.isNotEmpty()) {
                     item {
                         Row(Modifier.tvInkColumn(), horizontalArrangement = Arrangement.spacedBy(TvSpacing.l),

@@ -69,16 +69,6 @@ class TvSearchResultsArrivalTest {
         compose.onNodeWithTag("search.result.0").assertTextContains("Echo 0")
     }
 
-    @Test fun noRecentSearchesShowsTheSharedLandingState() {
-        val account = SearchAccount("provider::opaque", "https://music.example.invalid", "listener", "pw", false)
-        val presenter = SearchPresenter(account, ManualSource())
-        compose.setContent { TvTheme { TvSearchScreen(presenter, account) {} } }
-
-        compose.onNodeWithTag("search.landing.icon").assertIsDisplayed()
-        compose.onNodeWithText("Search your library").assertIsDisplayed()
-        compose.onNodeWithText("Select the search field to open the keyboard.").assertIsDisplayed()
-    }
-
     @Test fun headingsShareTheRowInkColumnAndTheRemoteReachesTheLastResultAboveTheFade() {
         val source = ManualSource()
         val presenter = SearchPresenter(SearchAccount("provider::opaque", "https://music.example.invalid", "listener", "pw", false), source)
