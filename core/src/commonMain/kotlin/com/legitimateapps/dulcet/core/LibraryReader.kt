@@ -2185,6 +2185,12 @@ internal class ReaderDownloads(private val source: DownloadedTrackSource) : Down
     override fun localTrackRawIds(serverId: String): Set<String> =
         if (reading) trackSets(serverId).local else source.localTrackRawIds(serverId)
 
+    override fun localTracks(serverId: String, among: Set<String>): Set<String> = when {
+        among.isEmpty() -> emptySet()
+        reading -> trackSets(serverId).local.intersect(among)
+        else -> source.localTracks(serverId, among)
+    }
+
     override fun downloadedTrackRawIds(serverId: String): Set<String> =
         if (reading) trackSets(serverId).downloaded else source.downloadedTrackRawIds(serverId)
 }
@@ -2194,6 +2200,10 @@ internal fun interface DownloadedTrackSource {
     fun downloadedTrackRawIds(serverId: String): Set<String>
 
     fun localTrackRawIds(serverId: String): Set<String> = downloadedTrackRawIds(serverId)
+
+    /** [localTrackRawIds] for the songs of one page, without checking every other downloaded file. */
+    fun localTracks(serverId: String, among: Set<String>): Set<String> =
+        if (among.isEmpty()) emptySet() else localTrackRawIds(serverId).intersect(among)
 
     /**
      * Both sets from ONE read of the download table and one file check per row. Callers that need
@@ -2229,6 +2239,9 @@ internal fun interface DownloadedTrackSource {
 
             // The rule lives in one place (OnDeviceMedia); this source is its reader-side view.
             override fun localTrackRawIds(serverId: String): Set<String> = trackSets(serverId).local
+
+            override fun localTracks(serverId: String, among: Set<String>): Set<String> =
+                OnDeviceMedia.localTracks(database, serverId, fileSystem, root, among)
 
             override fun downloadedTrackRawIds(serverId: String): Set<String> =
                 trackSets(serverId).downloaded
