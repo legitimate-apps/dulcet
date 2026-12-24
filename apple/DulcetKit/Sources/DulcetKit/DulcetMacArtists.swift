@@ -7,6 +7,8 @@ struct DulcetMacArtistColumns: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let artists: [DulcetReaderItem]
     let title: String
+    /// My Library's artists open on what the person has of them; the server's on everything there is.
+    var isMyLibrary = false
     @State private var chosen: DulcetProviderItemID?
     /// The artist whose page is open. It follows the choice once the arrow keys come to rest: every page
     /// passed on the way would be read from the server.
@@ -58,7 +60,9 @@ struct DulcetMacArtistColumns: View {
     }
 
     @ViewBuilder private var page: some View {
-        if let shown {
+        if let shown, isMyLibrary, let artist = artists.first(where: { $0.id == shown }) {
+            DulcetMacLibraryArtistPage(artist: artist).id(shown)
+        } else if let shown {
             DulcetReaderArtistPage(id: shown, listTitle: title).id(shown)
         } else {
             DulcetStateMessage(symbol: "music.mic", title: DulcetStrings.artistsChooseOne)

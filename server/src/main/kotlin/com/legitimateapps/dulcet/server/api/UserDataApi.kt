@@ -205,7 +205,7 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
             }
             ok()
         },
-        // ---- dulcetLibrary v1 & v2 (docs/dulcet-server/dulcet-library-extension.md) ----
+        // ---- dulcetLibrary v1 to v3 (docs/dulcet-server/dulcet-library-extension.md) ----
         "getDulcetLibrary" to { call ->
             val type = call.param("type")
             if (type != null && type !in setOf("artist", "album", "song")) throw SubsonicError(0, "Invalid type: $type")
@@ -213,26 +213,61 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
             val offset = call.int("offset", 0)
             val userId = call.user.id
             val since = call.long("since")
+            // Version 3: the songs of added albums belong to the library's songs.
+            val albumSongs = call.bool("albumSongs", false)
             // API offline additions retain action time in `added`; receipt time keeps them visible
             // to legacy readers even after journal pruning, so equal totals cannot hide a replacement.
             val sinceClause = if (since != null) " AND (li.added > ? OR EXISTS (SELECT 1 FROM api_library_receipt r WHERE r.user_id=li.user_id AND r.item_id=li.item_id AND r.at > ?))" else ""
             val sinceArgs = if(since!=null) listOf(since,since) else emptyList()
-            val (counts, shows, changed) = db.read {
-                val c = query("SELECT item_type,item_id FROM library_item WHERE user_id=?", userId) { it.string("item_type") to it.string("item_id") }
-                    .filter { (t, id) -> ctx.access.canReadCatalog(userId, t, id) }.groupingBy { it.first }.eachCount()
-                Triple(c, libraryShows(userId), string("SELECT value FROM meta WHERE key = ?", "library_changed:$userId"))
-            }
-            ok {
-                child("dulcetLibrary") {
-                    this["artistCount"] = counts["artist"] ?: 0
-                    this["albumCount"] = counts["album"] ?: 0
-                    this["songCount"] = counts["song"] ?: 0
-                    this["shows"] = shows
-                    changed?.let { this["changed"] = Catalog.iso(it.toLong()) }
-                    if (ctx.access.publishPlaylists(userId)) this["publishesPlaylists"] = true
-                    if (type == null || type == "artist") catalog.artists(userId, "li.added IS NOT NULL$sinceClause", sinceArgs, order = "li.added DESC, ar.id", limit = size, offset = offset).forEach { add(it) }
-                    if (type == null || type == "album") catalog.albums(userId, "li.added IS NOT NULL$sinceClause", sinceArgs, order = "li.added DESC, al.id", limit = size, offset = offset).forEach { add(it) }
-                    if (type == null || type == "song") catalog.songs(userId, "li.added IS NOT NULL$sinceClause", sinceArgs, order = "li.added DESC, t.id", limit = size, offset = offset).forEach { add(it) }
+            // Everything on the server this person may see, for the app's sidebar.
+            val everything = ctx.catalogCounts.totals(userId)
+            val publicPlaylists = ctx.catalogCounts.publicPlaylists()
+            // One read, so the totals, the clock and the lists are of the same moment.
+            db.read {
+                val songs = if (albumSongs) librarySongs(ctx.access, userId) else null
+                val counts = listOf("artist", "album", "song").associateWith { if (it == "song" && songs != null) songs.size else countLibraryRows(ctx.access, userId, it) }
+                val shows = libraryShows(userId)
+                val changed = string("SELECT value FROM meta WHERE key = ?", "library_changed:$userId")
+                /** When each listed item came into the library, which only version 3 says. */
+                fun List<Node>.dated(itemType: String): List<Node> {
+                    if (songs == null || isEmpty()) return this
+                    val added = query("SELECT item_id, added FROM library_item WHERE user_id = ? AND item_type = ?", userId, itemType) { it.string("item_id") to it.long("added") }.toMap()
+                    return onEach { node -> node["dulcetAdded"] = Catalog.iso(added[node["id"] as String]) }
+                }
+                ok {
+                    child("dulcetLibrary") {
+                        this["artistCount"] = counts["artist"]
+                        this["albumCount"] = counts["album"]
+                        this["songCount"] = counts["song"]
+                        this["shows"] = shows
+                        changed?.let { this["changed"] = Catalog.iso(it.toLong()) }
+                        if (ctx.access.publishPlaylists(userId)) this["publishesPlaylists"] = true
+                        child("server") {
+                            this["artistCount"] = everything.artists
+                            this["albumCount"] = everything.albums
+                            this["songCount"] = everything.songs
+                            this["genreCount"] = everything.genres
+                            this["playlistCount"] = publicPlaylists
+                        }
+                        if (songs != null) this["songSet"] = songSet(songs.map { it.id })
+                        if (type == null || type == "artist") catalog.artists(userId, "li.added IS NOT NULL$sinceClause", sinceArgs, order = "li.added DESC, ar.id", limit = size, offset = offset).dated("artist").forEach { add(it) }
+                        if (type == null || type == "album") catalog.albums(userId, "li.added IS NOT NULL$sinceClause", sinceArgs, order = "li.added DESC, al.id", limit = size, offset = offset).dated("album").forEach { add(it) }
+                        if (type == null || type == "song") {
+                            if (songs == null) catalog.songs(userId, "li.added IS NOT NULL$sinceClause", sinceArgs, order = "li.added DESC, t.id", limit = size, offset = offset).forEach { add(it) }
+                            else {
+                                val received = if (since == null) emptySet() else query("SELECT item_id FROM api_library_receipt WHERE user_id = ? AND at > ?", userId, since) { it.string("item_id") }.toSet()
+                                val listed = if (since == null) songs else songs.filter {
+                                    (it.own != null && (it.own > since || it.id in received)) || (it.album != null && (it.album > since || it.albumId in received))
+                                }
+                                val page = listed.drop(offset).take(size)
+                                catalog.songsById(userId, page.map { it.id }, "song").zip(page).forEach { (node, song) ->
+                                    node["dulcetAdded"] = Catalog.iso(song.added)
+                                    if (song.own == null) node["dulcetInLibraryByAlbum"] = true
+                                    add(node)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         },
@@ -257,9 +292,13 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
             val items = call.params("id").map { (catalog.kindOf(it) ?: "") to it } +
                 call.params("albumId").map { "album" to it } + call.params("artistId").map { "artist" to it }
             if (items.isEmpty()) throw SubsonicError.missing("id")
+            // Version 3: a song leaves alone, also out of an added album; an album leaves with its songs.
+            val albumSongs = call.bool("albumSongs", false)
             db.write {
                 items.forEach { (type, id) ->
-                    if (type.isEmpty()) execute("DELETE FROM library_item WHERE user_id = ? AND item_id = ?", call.user.id, id)
+                    if (albumSongs && type == "song") removeLibrarySong(ctx.access, call.user.id, id)
+                    else if (albumSongs && type == "album") removeLibraryAlbum(call.user.id, id)
+                    else if (type.isEmpty()) execute("DELETE FROM library_item WHERE user_id = ? AND item_id = ?", call.user.id, id)
                     else execute("DELETE FROM library_item WHERE user_id = ? AND item_type = ? AND item_id = ?", call.user.id, type, id)
                 }
                 markLibraryChanged(call.user.id, System.currentTimeMillis())

@@ -19,7 +19,7 @@ class DiscoverSearchTest {
         search.close()
     }
 
-    @Test fun debounces350msAndPublishesArtistsBeforeAlbumsBeforeSongs() = discoverStoreTest { env ->
+    @Test fun debounces350msAndAsksForAlbumsBeforeArtistsBeforeSongs() = discoverStoreTest { env ->
         val wire=DiscoverTestTransport()
         val release=DiscoverKind.entries.associateWith { CompletableDeferred<Unit>() }
         wire.onSearch={kind,q,_ -> release.getValue(kind).await(); DiscoverResult.Value(sampleDiscoverPage(q))}
@@ -28,14 +28,14 @@ class DiscoverSearchTest {
         search.setQuery("  A & B  ")
         advanceTimeBy(349); assertTrue(wire.searches.isEmpty())
         advanceTimeBy(1); runCurrent()
-        assertEquals(listOf(DiscoverKind.Artist),wire.searches.map {it.first})
-        release.getValue(DiscoverKind.Artist).complete(Unit);runCurrent()
-        assertEquals("A & B",publications.last()[0].page?.items?.single()?.id)
-        assertEquals(listOf(DiscoverKind.Artist,DiscoverKind.Album),wire.searches.map {it.first})
+        assertEquals(listOf(DiscoverKind.Album),wire.searches.map {it.first})
         release.getValue(DiscoverKind.Album).complete(Unit);runCurrent()
-        assertNotNull(publications.last()[1].page)
+        assertEquals("A & B",publications.last()[1].page?.items?.single()?.id)
+        assertEquals(listOf(DiscoverKind.Album,DiscoverKind.Artist),wire.searches.map {it.first})
+        release.getValue(DiscoverKind.Artist).complete(Unit);runCurrent()
+        assertNotNull(publications.last()[0].page)
         release.getValue(DiscoverKind.Song).complete(Unit);advanceUntilIdle()
-        assertEquals(DiscoverKind.entries,wire.searches.map {it.first})
+        assertEquals(listOf(DiscoverKind.Album,DiscoverKind.Artist,DiscoverKind.Song),wire.searches.map {it.first})
         search.close()
     }
     @Test fun lateOldQueryCannotReplaceNewResults() = discoverStoreTest { env ->

@@ -259,7 +259,7 @@ class ReaderSessionReviewTest {
         )
         session.setOnline(false)
         val pubs = Recorder<LibrarySearchPublication>(env.server)
-        val search = session.openSearch(LibrarySearchConfig(debounceMillis = 0), pubs)
+        val search = session.openSearch(LibrarySearchConfig(debounceMillis = 0), listener = pubs)
 
         val mark = env.driver.statements.size
         search.updateQuery("H")
@@ -303,7 +303,7 @@ class ReaderSessionReviewTest {
             ),
         )
         val pubs = Recorder<LibrarySearchPublication>(env.server)
-        val search = session.openSearch(LibrarySearchConfig(debounceMillis = 0), pubs)
+        val search = session.openSearch(LibrarySearchConfig(debounceMillis = 0), listener = pubs)
         search.updateQuery("Song album-0001")
         advanceUntilIdle()
         assertEquals(SearchScope.ServerAndDevice, pubs.last.scope, "fixture: the server answered")
@@ -344,7 +344,7 @@ class ReaderSessionReviewTest {
             downloads = DownloadedTrackSource { downloaded }, formPost = false, foreground = false,
         ))
         val pubs = Recorder<LibrarySearchPublication>(env.server)
-        val search = session.openSearch(LibrarySearchConfig(debounceMillis = 0), pubs)
+        val search = session.openSearch(LibrarySearchConfig(debounceMillis = 0), listener = pubs)
         search.updateQuery("Song album-0001")
         advanceUntilIdle()
         session.setOnline(false)

@@ -466,7 +466,9 @@ means "this is mine to browse". People do one without the other. A playlist hold
 carries ordering semantics, and shows up as clutter in other apps. This carries over the semantics
 of the `dulcetLibrary` OpenSubsonic extension
 ([`../dulcet-server/dulcet-library-extension.md`](../dulcet-server/dulcet-library-extension.md))
-unchanged, except for the removal record.
+unchanged, except for the removal record. The extension's version 3 can also list an added album's
+songs (`albumSongs`); here the rows stay what they are, direct members, and a client that shows an
+album's tracks as part of My Library reads them from the album.
 
 ## 9. Media URLs and playback
 

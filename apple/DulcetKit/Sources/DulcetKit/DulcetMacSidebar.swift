@@ -1,16 +1,16 @@
-#if os(macOS)
 import SwiftUI
 
-/// The Mac window's sidebar: the places, then Library's pages, then the person's pins and playlists by
-/// name, in Music's order.
+#if os(macOS)
+/// The Mac window's sidebar: the places, then My Library with the person's pins and playlists by name,
+/// then Server Library.
 struct DulcetMacSidebar: View {
     @Bindable var store: DulcetPresentationStore
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .body) private var rowHeight = DulcetMetrics.macSidebarRowHeight
-    @ScaledMetric(relativeTo: .subheadline) private var headingHeight = DulcetMetrics.macSidebarHeadingHeight
+    @ScaledMetric(relativeTo: .headline) private var headingHeight = DulcetMetrics.macSidebarHeadingHeight
     @State private var playlists = DulcetLibraryWindowModel(query: .playlists)
     @State private var pinned = DulcetLibraryWindowModel(query: .pinned)
-    @State private var collapsed: Set<DulcetMacSidebarSection.ID> = []
+    @State private var room: CGFloat = 0
 
     /// The column takes more room at the accessibility text sizes: at the default width the rows'
     /// labels wrapped inside words ("Li-brary").
@@ -35,7 +35,7 @@ struct DulcetMacSidebar: View {
             DulcetMacSidebarOutline(
                 sections: content.sections,
                 selection: store.sidebarRow,
-                collapsed: collapsed,
+                collapsed: store.foldedLists,
                 rowHeight: rowHeight,
                 headingHeight: headingHeight,
                 onChoose: { row, byClick in
@@ -43,12 +43,12 @@ struct DulcetMacSidebar: View {
                     if byClick, row == .destination(.search) { store.askForSearchFocus() }
                     store.chooseSidebarRow(row)
                 },
-                onCollapse: collapse,
+                onCollapse: store.fold,
                 onDrop: { addition, playlist in store.playlistEditor?.perform(addition.edit(into: playlist.id.rawID)) }
             ) { section, entry, isLit in
                 Group {
                     if let entry {
-                        DulcetMacSidebarLabel(entry: entry, isLit: isLit)
+                        DulcetMacSidebarLabel(entry: entry, count: store.libraryCount(of: entry.id.row), isLit: isLit)
                     } else {
                         DulcetMacSidebarHeading(section: section)
                     }
@@ -56,17 +56,19 @@ struct DulcetMacSidebar: View {
                 .environment(store)
             }
             .ignoresSafeArea(.container, edges: .top)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { room = $0 }
             DulcetSidebarServerStatus(store: store)
         }
         .navigationSplitViewColumnWidth(min: columnWidth.min, ideal: columnWidth.ideal, max: columnWidth.max)
         .onAppear {
-            collapsed = store.sidebarMemory?.collapsed ?? []
             store.restoreSidebarRow()
         }
         .onChange(of: store.readerOwnsLibrary) { _, _ in store.restoreSidebarRow() }
         .onChange(of: store.sidebarRow) { _, row in store.rememberSidebarRow(row) }
         .onChange(of: Source(generation: store.librarySession?.readerGeneration,
                              pins: store.librarySession?.libraryDepthRevision), initial: true) { _, _ in read() }
+        .onChange(of: Fit(room: room, library: store.librarySession?.myLibrary.availability, hasPlaylists: playlists.window.map { !$0.items.isEmpty || $0.freshness == .live } ?? false),
+                  initial: true) { _, fit in foldToFit(fit) }
         .onChange(of: content.savedPlaylistRows) { before, now in
             store.leaveDeletedPlaylist(before: before, now: now)
         }
@@ -76,6 +78,24 @@ struct DulcetMacSidebar: View {
         }
     }
 
+    private struct Fit: Equatable {
+        let room: CGFloat
+        let library: DulcetMyLibraryAvailability?
+        let hasPlaylists: Bool
+    }
+
+    /// Until the person folds or opens a list, the playlists are open only where they leave the server's
+    /// library in sight. Settled once, when all of it is known.
+    private func foldToFit(_ fit: Fit) {
+        guard !store.hasFittedSidebar, !DulcetFoldedLists.isChosen else { return }
+        guard fit.hasPlaylists, fit.room > 0, let library = fit.library, library != .unknown else {
+            store.foldedLists = [.playlists]
+            return
+        }
+        store.hasFittedSidebar = true
+        store.foldedLists = content.foldedToFit(room: fit.room, rowHeight: rowHeight, headingHeight: headingHeight)
+    }
+
     private func read() {
         guard let session = store.librarySession else { return }
         playlists.open(in: session)
@@ -83,19 +103,18 @@ struct DulcetMacSidebar: View {
         pinned.close()
         if !session.libraryDepth.pins.isEmpty { pinned.open(in: session) }
     }
-
-    private func collapse(_ section: DulcetMacSidebarSection.ID, _ isCollapsed: Bool) {
-        if isCollapsed { collapsed.insert(section) } else { collapsed.remove(section) }
-        store.sidebarMemory?.collapsed = collapsed
-    }
 }
+
+#endif
 
 // MARK: - What it lists
 
+#if os(macOS) || os(iOS)
+/// What the Mac's and the iPad's sidebars list.
 struct DulcetMacSidebarContent {
     var hasLibrary = true
-    /// The Library holds what the person added: the server's genres are then in New.
-    var isPicked = false
+    /// The server keeps a library of the person's own, so there are two: theirs and all of the server's.
+    var hasMyLibrary = false
     var offersDownloads = false
     var offersWishlist = false
     var playlists: [DulcetReaderItem] = []
@@ -104,9 +123,9 @@ struct DulcetMacSidebarContent {
     @MainActor init(store: DulcetPresentationStore, playlists: [DulcetReaderItem], pinned: [DulcetReaderItem]) {
         let session = store.librarySession
         hasLibrary = store.readerOwnsLibrary
-        isPicked = store.libraryIsPicked
+        hasMyLibrary = store.myLibraryAvailable
         offersDownloads = store.downloadsEnabled
-        offersWishlist = session?.discoverPublication?.access.showsWishlistDestination == true
+        offersWishlist = store.hasRequests
         // A list read for one account is never shown under another.
         let account = session?.account?.providerInstanceID
         self.playlists = playlists.filter { $0.id.providerInstanceID == account }
@@ -114,10 +133,10 @@ struct DulcetMacSidebarContent {
             ? pinned.filter { $0.id.providerInstanceID == account } : []
     }
 
-    init(hasLibrary: Bool = true, isPicked: Bool = false, offersDownloads: Bool = false, offersWishlist: Bool = false,
+    init(hasLibrary: Bool = true, hasMyLibrary: Bool = false, offersDownloads: Bool = false, offersWishlist: Bool = false,
          playlists: [DulcetReaderItem] = [], pinned: [DulcetReaderItem] = []) {
         self.hasLibrary = hasLibrary
-        self.isPicked = isPicked
+        self.hasMyLibrary = hasMyLibrary
         self.offersDownloads = offersDownloads
         self.offersWishlist = offersWishlist
         self.playlists = playlists
@@ -131,27 +150,60 @@ struct DulcetMacSidebarContent {
         }
         var sections = [
             DulcetMacSidebarSection(id: .places, entries: places.map(Self.place)),
-            DulcetMacSidebarSection(id: .library, title: DulcetStrings.library, entries: libraryRoutes.map(Self.page)),
         ]
-        let pins = pinned.compactMap { Self.item($0, in: .pinned) }
-        if !pins.isEmpty { sections.append(.init(id: .pinned, title: DulcetStrings.libraryPinned, entries: pins)) }
+        var allPlaylists = Self.page(Self.playlistsRoute, in: .library)
+        allPlaylists.list = .init(id: .playlists,
+                                  entries: playlists.sorted(by: Self.isBefore).compactMap { Self.item($0, in: .playlists) })
         sections.append(.init(
-            id: .playlists, title: DulcetStrings.readerPlaylists,
-            entries: Self.playlistRoutes.map { Self.page($0, in: .playlists) }
-                + playlists.sorted(by: Self.isBefore).compactMap { Self.item($0, in: .playlists) }
+            id: .library, title: hasMyLibrary ? DulcetLibraryPlace.myLibrary.title : DulcetStrings.library,
+            entries: libraryRoutes.map { Self.page($0, in: .library) }
+                + pinned.compactMap { Self.item($0, in: .pinned) } + [allPlaylists]
         ))
+        if hasMyLibrary {
+            sections.append(.init(id: .server, title: DulcetLibraryPlace.server.title,
+                                  entries: serverRoutes.map { Self.page($0, in: .server) }))
+        }
         return sections
     }
 
-    /// The pages of the Library, in the order the sidebar and the Library menu list them.
+    /// The lists by name that would push a row of the libraries out of a sidebar of this height.
+    func foldedToFit(room: CGFloat, rowHeight: CGFloat, headingHeight: CGFloat) -> Set<DulcetMacSidebarSection.ID> {
+        // Nothing stands under the playlists of the only library.
+        guard hasMyLibrary else { return [] }
+        let sections = sections
+        var free = sections.reduce(room) { free, section in
+            free - CGFloat(section.entries.count) * rowHeight - (section.title == nil ? 0 : headingHeight + DulcetMetrics.macSidebarHeadingGap)
+        }
+        return Set(sections.flatMap(\.entries).compactMap(\.list).filter { list in
+            let height = CGFloat(list.entries.count) * rowHeight
+            guard height <= free else { return true }
+            free -= height
+            return false
+        }.map(\.id))
+    }
+
+    /// The pages of the person's own library, or of the only one, in the order the sidebar and the
+    /// Library menu list them. The pins and the playlists follow them.
     var libraryRoutes: [DulcetReaderRoute] {
         [.myLibrarySection(.recent), .myLibrarySection(.artists), .myLibrarySection(.albums), .myLibrarySection(.songs)]
-            + (isPicked ? [] : [.section(.genres)])
+            + (hasMyLibrary ? [] : [.section(.genres)])
             + (offersDownloads ? [.downloaded] : [])
+            + [.section(.favourites)]
             + (offersWishlist ? [.wishlist] : [])
     }
 
-    static let playlistRoutes: [DulcetReaderRoute] = [.myLibrarySection(.playlists), .section(.favourites)]
+    /// The pages of everything on the server, where the person has a library beside it.
+    var serverRoutes: [DulcetReaderRoute] {
+        hasMyLibrary ? [.serverSection(.artists), .serverSection(.albums), .serverSection(.songs), .section(.genres)] : []
+    }
+
+    /// The entry that stands for `row`. A pinned playlist is in two sections: the one it was chosen in keeps it.
+    func entry(for row: DulcetMacSidebarRow, chosen: DulcetMacSidebarEntry.ID?) -> DulcetMacSidebarEntry.ID? {
+        let entries = sections.flatMap(\.listedEntries).map(\.id).filter { $0.row == row }
+        return entries.first { $0 == chosen } ?? entries.last
+    }
+
+    static let playlistsRoute = DulcetReaderRoute.myLibrarySection(.playlists)
 
     /// The server's playlists. One not there yet only changes its id when it is.
     var savedPlaylistRows: [DulcetReaderRoute] { playlists.filter { !$0.local }.map { .playlist($0.id) } }
@@ -169,8 +221,6 @@ struct DulcetMacSidebarContent {
               symbol: destination.symbolName, identifier: "dulcet.sidebar.\(destination.rawValue)")
     }
 
-    private static func page(_ route: DulcetReaderRoute) -> DulcetMacSidebarEntry { page(route, in: .library) }
-
     private static func page(_ route: DulcetReaderRoute, in section: DulcetMacSidebarSection.ID) -> DulcetMacSidebarEntry {
         let name = name(of: route)
         return .init(id: .init(section: section, row: .page(route)), title: name.title, symbol: name.symbol, identifier: name.identifier)
@@ -179,9 +229,11 @@ struct DulcetMacSidebarContent {
     static func name(of route: DulcetReaderRoute) -> (title: String, symbol: String, identifier: String) {
         switch route {
         case .myLibrarySection(.playlists):
-            (DulcetStrings.playlistsAll, "square.grid.3x3", "dulcet.sidebar.myLibrary.playlists")
+            (DulcetStrings.readerPlaylists, "music.note.list", "dulcet.sidebar.myLibrary.playlists")
         case let .myLibrarySection(section):
             (section.title, section.symbolName, "dulcet.sidebar.myLibrary.\(section.rawValue)")
+        case let .serverSection(section):
+            (section.title, section.symbolName, "dulcet.sidebar.server.\(section.rawValue)")
         case let .section(section):
             (section.title, section.symbolName, "dulcet.sidebar.section.\(section.rawValue)")
         case .downloaded: (DulcetStrings.libraryDownloaded, "arrow.down.circle", "dulcet.sidebar.downloaded")
@@ -198,10 +250,15 @@ struct DulcetMacSidebarContent {
     }
 }
 
+#endif
+
 // MARK: - Its rows
 
+#if os(macOS)
 private struct DulcetMacSidebarLabel: View {
+    @Environment(DulcetPresentationStore.self) private var store
     let entry: DulcetMacSidebarEntry
+    let count: Int?
     let isLit: Bool
     @ScaledMetric(relativeTo: .body) private var iconColumnWidth = DulcetMetrics.macSidebarIconColumnWidth
     @ScaledMetric(relativeTo: .body) private var artworkSize = DulcetMetrics.macSidebarArtworkSize
@@ -219,23 +276,106 @@ private struct DulcetMacSidebarLabel: View {
             .accessibilityHidden(true)
             Text(entry.title).lineLimit(1)
             Spacer(minLength: 0)
+            if entry.list == nil, let count {
+                Text(DulcetStrings.groupedNumber(count))
+                    .font(.subheadline.monospacedDigit())
+                    .dulcetForeground(.secondaryTextOnWindow)
+                    .fixedSize()
+            }
         }
         .dulcetForeground(isLit ? .accentTextOnSidebarSelection : .primaryTextOnWindow)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(entry.title)
+        .accessibilityValue(count.map { DulcetStrings.groupedNumber($0) } ?? String())
         .accessibilityAddTraits(isLit ? [.isStaticText, .isSelected] : .isStaticText)
         .accessibilityIdentifier(entry.identifier)
+        // A playlist by name stands under the row that lists them all.
+        .padding(.leading, entry.id.section == .playlists ? DulcetSpacing.md : 0)
         if let item = entry.item {
             row.help(entry.title).contextMenu { DulcetMacSidebarItemMenu(item: item) }
+        } else if let list = entry.list {
+            HStack(spacing: 0) {
+                row
+                if store.librarySession?.playlists != nil {
+                    Button(DulcetStrings.playlistNew, systemImage: "plus") { store.playlistDialogs.namesNew = true }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .help(DulcetStrings.playlistNew)
+                        .accessibilityIdentifier("dulcet.sidebar.newPlaylist")
+                        .frame(width: DulcetMetrics.macSidebarControlWidth)
+                }
+                if list.entries.isEmpty {
+                    Color.clear.frame(width: DulcetMetrics.macSidebarControlWidth)
+                } else {
+                    DulcetMacSidebarFoldButton(list: list.id, title: entry.title)
+                }
+            }
+            .contextMenu {
+                if store.librarySession?.playlists != nil {
+                    Button(DulcetStrings.playlistNewEllipsis, systemImage: "plus") { store.playlistDialogs.namesNew = true }
+                }
+            }
         } else {
             row
         }
     }
 }
 
-private struct DulcetMacSidebarItemMenu: View {
+/// Folds a library or a list of playlists. It shows without the pointer over it.
+private struct DulcetMacSidebarFoldButton: View {
+    @Environment(DulcetPresentationStore.self) private var store
+    let list: DulcetMacSidebarSection.ID
+    let title: String
+
+    var body: some View {
+        let isFolded = store.foldedLists.contains(list)
+        Button {
+            store.fold(list, !isFolded)
+        } label: {
+            Image(systemName: "chevron.down")
+                .font(.caption.weight(.semibold))
+                .dulcetForeground(.secondaryTextOnWindow)
+                .rotationEffect(.degrees(isFolded ? -90 : 0))
+                .frame(width: DulcetMetrics.macSidebarControlWidth)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(isFolded ? DulcetStrings.unfold(title) : DulcetStrings.fold(title))
+        .accessibilityIdentifier("dulcet.sidebar.fold.\(list.rawValue)")
+    }
+}
+
+private struct DulcetMacSidebarHeading: View {
+    @Environment(DulcetPresentationStore.self) private var store
+    let section: DulcetMacSidebarSection
+
+    var body: some View {
+        if let title = section.title {
+            HStack(spacing: 0) {
+                Text(title)
+                    // Stronger than Music's: gray and small, the two libraries' names were looked straight past.
+                    .font(.headline)
+                    .dulcetForeground(.primaryTextOnWindow)
+                    .lineLimit(1)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("dulcet.sidebar.heading.\(section.id.rawValue)")
+                Spacer(minLength: 0)
+                DulcetMacSidebarFoldButton(list: section.id, title: title)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture { store.fold(section.id, !store.foldedLists.contains(section.id)) }
+        }
+    }
+}
+#endif
+
+#if os(macOS) || os(iOS)
+/// The menu of a playlist or pinned item in the sidebar.
+struct DulcetMacSidebarItemMenu: View {
     @Environment(DulcetPresentationStore.self) private var store
     let item: DulcetReaderItem
 
@@ -257,46 +397,6 @@ private struct DulcetMacSidebarItemMenu: View {
             DulcetLibraryPinControl(item: item, menu: true)
         default:
             DulcetReaderItemMenuItems(item: item)
-        }
-    }
-}
-
-private struct DulcetMacSidebarHeading: View {
-    @Environment(DulcetPresentationStore.self) private var store
-    let section: DulcetMacSidebarSection
-
-    var body: some View {
-        let heading = HStack(spacing: DulcetSpacing.xs) {
-            if let title = section.title {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .dulcetForeground(.secondaryTextOnWindow)
-                    .lineLimit(1)
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier("dulcet.sidebar.heading.\(section.id.rawValue)")
-            }
-            Spacer(minLength: 0)
-            if section.id == .playlists, store.librarySession?.playlists != nil {
-                Button(DulcetStrings.playlistNew, systemImage: "plus") { store.playlistDialogs.namesNew = true }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.borderless)
-                    .help(DulcetStrings.playlistNew)
-                    .accessibilityIdentifier("dulcet.sidebar.newPlaylist")
-                    // The outline shows the heading's own arrow at the trailing edge under the pointer.
-                    .padding(.trailing, DulcetSpacing.lg)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
-        switch section.id {
-        case .playlists where store.librarySession?.playlists != nil:
-            heading.contextMenu {
-                Button(DulcetStrings.playlistNewEllipsis, systemImage: "plus") { store.playlistDialogs.namesNew = true }
-            }
-        case .library where store.offersLibraryShows:
-            heading.contextMenu { DulcetLibraryShowsPicker() }
-        default:
-            heading
         }
     }
 }

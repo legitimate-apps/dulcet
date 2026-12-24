@@ -14,7 +14,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * A Dulcet Server's `dulcetLibrary` v1 in process (wire contract
+ * A Dulcet Server's `dulcetLibrary` in process (wire contract
  * `docs/dulcet-server/dulcet-library-extension.md`), over [SessionTestServer]'s catalog: detection,
  * `getDulcetLibrary` paging with `since`, add and remove (error 70 for an unknown id, all or
  * nothing), the `changed` clock, and the `dulcetInLibrary` flag on every catalog object it answers.
@@ -24,7 +24,13 @@ internal class DulcetLibraryTestServer(val inner: SessionTestServer = SessionTes
     var advertise = true
     var advertisedVersions: List<Int> = listOf(1, 2)
     var shows: String = "added"
+
+    /** The `server` object as the server writes it, or null for one that has none. */
+    var serverTotals: String? = null
     var atmosSongId: String? = null
+
+    /** `getArtists` names a picture for every artist; song and album credits never do. */
+    var artistPictures = false
 
     /** Overrides extension discovery only, leaving the supported library and writes intact. */
     var detectionResponse: LibraryEndpointResponse? = null
@@ -87,6 +93,10 @@ internal class DulcetLibraryTestServer(val inner: SessionTestServer = SessionTes
     override suspend fun request(endpoint: String, parameters: Map<String, String>): LibraryEndpointResponse {
         requests += SessionTestServer.Request(endpoint, parameters)
         return when (endpoint) {
+            "getArtists" -> inner.request(endpoint, parameters).let { answer ->
+                if (!artistPictures) return answer
+                answer.copy(body = answer.body.replace(Regex("\"id\":\"([^\"]+)\"")) { "${it.value},\"coverArt\":\"ar-${it.groupValues[1]}\"" })
+            }
             "getOpenSubsonicExtensions" -> when {
                 detectionResponse != null -> detectionResponse!!
                 else -> envelope(
@@ -130,7 +140,17 @@ internal class DulcetLibraryTestServer(val inner: SessionTestServer = SessionTes
                     if (targets.any { (kind, id) -> !known(kind, id) }) return envelope(""""error":{"code":70,"message":"not found"}""")
                     targets.forEach { (kind, id) -> if (members.none { it.kind == kind && it.id == id }) members += Member(kind, id, tick()) }
                 } else {
-                    targets.forEach { (kind, id) -> members.removeAll { it.kind == kind && it.id == id } }
+                    val albumSongs = 3 in advertisedVersions && parameters["albumSongs"] == "true"
+                    targets.forEach { (kind, id) ->
+                        val songs = if (kind == "song") base.albums.firstOrNull { id in it.songs }?.let { it.id to it.songs } else null
+                        val album = songs?.let { (album, _) -> members.firstOrNull { it.kind == "album" && it.id == album } }
+                        if (albumSongs && album != null) {
+                            songs.second.filter { song -> song != id && members.none { it.id == song } }.forEach { members += Member("song", it, album.addedAt) }
+                            members -= album
+                        }
+                        if (albumSongs && kind == "album") base.albums.firstOrNull { it.id == id }?.songs?.forEach { song -> members.removeAll { it.id == song } }
+                        members.removeAll { it.kind == kind && it.id == id }
+                    }
                 }
                 bump()
                 envelope(null)
@@ -143,26 +163,33 @@ internal class DulcetLibraryTestServer(val inner: SessionTestServer = SessionTes
         val size = p["size"]?.toInt() ?: 500
         val offset = p["offset"]?.toInt() ?: 0
         val since = p["since"]?.toLong()
+        val albumSongs = 3 in advertisedVersions && p["albumSongs"] == "true"
+        val inherited = if (!albumSongs) emptyList() else members.filter { it.kind == "album" }.flatMap { album ->
+            base.albums.firstOrNull { it.id == album.id }?.songs.orEmpty().filter { song -> members.none { it.id == song } }.map { Member("song", it, album.addedAt) }
+        }
+        val members = (if (albumSongs) trackIds().toSet().let { known -> members.filter { it.kind != "song" || it.id in known } } else members) + inherited
+        fun dated(member: Member) = if (albumSongs) ""","dulcetAdded":"${isoMillis(member.addedAt)}"""" else ""
         fun of(kind: String) = members.filter { it.kind == kind && (since == null || it.addedAt > since) }
             .sortedWith(compareByDescending<Member> { it.addedAt }.thenBy { it.id })
             .drop(offset).take(size)
         val artists = of("artist").joinToString(",") { m ->
             val name = base.artists.first { it.first == m.id }.second
-            """{"id":"${m.id}","name":"$name","albumCount":1,"dulcetInLibrary":true}"""
+            """{"id":"${m.id}","name":"$name","albumCount":1,"dulcetInLibrary":true${dated(m)}}"""
         }
         val albums = of("album").joinToString(",") { m ->
             val album = base.albums.first { it.id == m.id }
-            """{"id":"${album.id}","name":"${album.name}","artist":"Artist One","artistId":"artist-1","songCount":${album.songs.size},"dulcetInLibrary":true}"""
+            """{"id":"${album.id}","name":"${album.name}","artist":"Artist One","artistId":"artist-1","songCount":${album.songs.size},"dulcetInLibrary":true${dated(m)}}"""
         }
         val songs = of("song").joinToString(",") { m ->
             val album = base.albums.first { m.id in it.songs }
             val mix = if (m.id == atmosSongId) ""","atmos":true""" else ""
-            """{"id":"${m.id}","title":"Song ${m.id}","album":"${album.name}","albumId":"${album.id}","artist":"Artist One","artistId":"artist-1","duration":60,"dulcetInLibrary":true$mix}"""
+            """{"id":"${m.id}","title":"Song ${m.id}","album":"${album.name}","albumId":"${album.id}","artist":"Artist One","artistId":"artist-1","duration":60,"suffix":"flac","${if (m in inherited) "dulcetInLibraryByAlbum" else "dulcetInLibrary"}":true$mix${dated(m)}}"""
         }
         val counts = listOf("artist", "album", "song").map { kind -> members.count { it.kind == kind } }
-        val showsField = if (2 in advertisedVersions) ""","shows":"$shows"""" else ""
+        val showsField = (if (2 in advertisedVersions) ""","shows":"$shows"""" else "") + serverTotals?.let { ""","server":$it""" }.orEmpty()
         return envelope(
             """"dulcetLibrary":{"artistCount":${counts[0]},"albumCount":${counts[1]},"songCount":${counts[2]}$showsField""" +
+                (if (albumSongs) ""","songSet":"${librarySongSet(members.filter { it.kind == "song" }.map { it.id })}"""" else "") +
                 (clock?.let { ""","changed":"$it"""" } ?: "") +
                 ""","artist":[$artists],"album":[$albums],"song":[$songs]}""",
         )
@@ -266,7 +293,7 @@ class MyLibraryTest {
     fun capabilitySetReportsTheVersionOnlyWhenAdvertised() {
         val v1 = CapabilitySet(extensions = mapOf("dulcetLibrary" to setOf(1)), permissions = UserPermissions(download = true, playlist = true, share = false, jukebox = false, admin = false), legacySubsonic = false)
         val v2 = CapabilitySet(extensions = mapOf("dulcetLibrary" to setOf(1, 2)), permissions = UserPermissions(download = true, playlist = true, share = false, jukebox = false, admin = false), legacySubsonic = false)
-        val newer = CapabilitySet(extensions = mapOf("dulcetLibrary" to setOf(3)), permissions = UserPermissions(download = true, playlist = true, share = false, jukebox = false, admin = false), legacySubsonic = false)
+        val newer = CapabilitySet(extensions = mapOf("dulcetLibrary" to setOf(4)), permissions = UserPermissions(download = true, playlist = true, share = false, jukebox = false, admin = false), legacySubsonic = false)
         val off = CapabilitySet(extensions = mapOf("songLyrics" to setOf(1)), permissions = UserPermissions(download = true, playlist = true, share = false, jukebox = false, admin = false), legacySubsonic = false)
         assertEquals(1, v1.dulcetLibraryVersion())
         assertEquals(2, v2.dulcetLibraryVersion())
@@ -531,6 +558,35 @@ class MyLibraryTest {
     }
 
     @Test
+    fun recentlyAddedStaysNewestFirstWhateverTheAlbumsPageIsSortedBy() = sessionTest { env ->
+        val server = DulcetLibraryTestServer()
+        listOf(3, 5, 1).forEach { server.serverAdd("album", albumId(it)) }
+        val session = online(session(env, server))
+        session.myLibrary.refresh()
+        session.reader.cache.setLibraryCategory("myLibrary.albums", "title", "favorites")
+        assertEquals(listOf(albumId(1), albumId(5), albumId(3)), session.myLibrary.snapshot(MyLibrarySort.RecentlyAdded).albumIds())
+        assertEquals(emptyList(), session.myLibrary.snapshot(MyLibrarySort.Alphabetical).albumIds(), "control: the Albums page takes the filter")
+        session.reader.cache.setLibraryCategory("myLibrary.albums", "title", "all")
+        assertEquals(listOf(albumId(1), albumId(3), albumId(5)), session.myLibrary.snapshot(MyLibrarySort.Alphabetical).albumIds())
+    }
+
+    @Test
+    fun artistsKnownOnlyFromCreditsGetTheirPicturesInOneRead() = sessionTest { env ->
+        val server = DulcetLibraryTestServer().apply { artistPictures = true }
+        server.serverAdd("song", "${albumId(7)}-track-0")
+        val session = online(session(env, server))
+        val before = server.count("getArtists")
+        session.myLibrary.refresh()
+        assertEquals(listOf(null), session.myLibrary.snapshot(MyLibrarySort.Alphabetical).artists.map { it.record.artworkKey }, "control: credits carry none")
+        advanceUntilIdle()
+        val artist = session.myLibrary.snapshot(MyLibrarySort.Alphabetical).artists.single().record
+        assertEquals("ar-${artist.rawId}", artist.artworkKey)
+        session.myLibrary.refresh()
+        advanceUntilIdle()
+        assertEquals(before + 1, server.count("getArtists"), "asked for once")
+    }
+
+    @Test
     fun anUnchangedClockCostsOneProbe() = sessionTest { env ->
         val server = DulcetLibraryTestServer()
         server.serverAdd("album", albumId(3))
@@ -610,89 +666,118 @@ class MyLibraryTest {
 
     // ---- Writes -----------------------------------------------------------------------------------
 
-    // ---- Downloads are in My Library on this device (§29.9, §28 2026-11-26) ---------------------------
+    // ---- Downloaded music is under Downloaded (§29.9, §28 2026-12-23) ---------------------------
 
     /**
-     * An album downloaded on this device is in Library's albums, artists and songs, online and
-     * offline, without becoming a member on the server: nothing is sent, and membership stays the
-     * server's. Offline, the lists are the device's and no refresh failure is reported.
+     * My Library is what was added. An album that is only downloaded, as one of a playlist's is, is in none
+     * of its lists or counts, online and offline. Offline is no refresh failure, also with nothing added.
      */
     @Test
-    fun downloadedMusicIsInMyLibraryOnlineAndOfflineWithoutAServerWrite() = sessionTest { env ->
+    fun musicThatIsOnlyDownloadedIsNotInMyLibrary() = sessionTest { env ->
         val server = DulcetLibraryTestServer()
-        server.serverAdd("album", albumId(5))
         val downloaded = setOf("${albumId(3)}-track-0", "${albumId(3)}-track-1")
         val session = online(session(env, server, downloads = DownloadedTrackSource { downloaded }))
         // A download pins its tracks' metadata; opening the album is how this fixture caches it.
         session.reader.open(LibraryQuery.Album(albumId(3)), Recorder(server.inner))
         advanceUntilIdle()
         session.myLibrary.refresh()
+        assertTrue(session.myLibrary.snapshot(MyLibrarySort.RecentlyAdded).let { it.albums.isEmpty() && it.artists.isEmpty() && it.songs.isEmpty() })
 
-        val online = session.myLibrary.snapshot(MyLibrarySort.RecentlyAdded)
-        assertEquals(listOf(albumId(5), albumId(3)), online.albumIds(), "the member first, then the device's download")
-        val album3 = online.albums.single { it.record.rawId == albumId(3) }
-        assertTrue(album3.deviceOnly)
-        assertEquals(false, album3.explicitlyAdded)
-        assertEquals(0, album3.memberSongCount)
-        assertEquals(false, online.albums.single { it.record.rawId == albumId(5) }.deviceOnly)
-        assertEquals(downloaded, online.songs.map { it.record.rawId }.toSet())
-        assertTrue(online.songs.all { it.deviceOnly })
-        assertEquals(listOf("artist-1"), online.artists.map { it.record.rawId }, "the artist of the member and of the download")
-        assertEquals(false, online.artists.single().deviceOnly, "artist 1 is there for the member album too")
-        assertEquals(MyLibraryMembership.NotAdded, session.myLibrary.membership(LibraryEntityRef(LibraryEntityKind.Album, albumId(3))),
-            "a download is not a server membership")
-        assertEquals(0, server.count("addToDulcetLibrary"), "no server write")
-        assertEquals(MyLibrarySyncState.Current, online.syncState)
-
+        server.serverAdd("song", "${albumId(3)}-track-0")
+        session.myLibrary.refresh()
+        fun check(state: MyLibrarySyncState) {
+            val shown = session.myLibrary.snapshot(MyLibrarySort.RecentlyAdded)
+            assertEquals(listOf("${albumId(3)}-track-0"), shown.songs.map { it.record.rawId }, "the added song, not the other downloaded one")
+            assertEquals(mapOf(albumId(3) to 1), shown.memberSongCounts)
+            assertEquals(state, shown.syncState)
+            assertNull(shown.lastError)
+        }
+        check(MyLibrarySyncState.Current)
         session.setOnline(false)
-        val before = server.requests.size
         assertIs<MyLibraryRefreshOutcome.Failed>(session.myLibrary.refresh(), "fixture: a refresh offline fails")
-        val offline = session.myLibrary.snapshot(MyLibrarySort.RecentlyAdded)
-        assertEquals(listOf(albumId(5), albumId(3)), offline.albumIds())
-        assertEquals(downloaded, offline.songs.map { it.record.rawId }.toSet())
-        assertEquals(MyLibrarySyncState.Offline, offline.syncState, "offline is not a failure")
-        assertNull(offline.lastError, "offline shows no refresh failure")
-        assertEquals(before, server.requests.size, "offline reads nothing")
+        check(MyLibrarySyncState.Offline)
+        assertEquals(0, server.count("addToDulcetLibrary"), "a download writes nothing")
     }
 
-    /**
-     * A person who has added nothing but downloaded an album: offline, Library's lists show the
-     * download, never the empty invitation or a failure (use test 2026-11-26).
-     */
+    // ---- Searching My Library ---------------------------------------------------------------------
+
+    private fun LibrarySearchPublication.ids() = rows.map { it.item.id.rawId }.sorted()
+
     @Test
-    fun offlineWithOnlyDownloadsTheListsAreNeverEmpty() = sessionTest { env ->
+    fun aSearchOfMyLibraryFindsOnlyWhatWasAddedAndAsksTheServerNothing() = sessionTest { env ->
         val server = DulcetLibraryTestServer()
-        val downloaded = setOf("${albumId(3)}-track-0")
-        val first = online(session(env, server, downloads = DownloadedTrackSource { downloaded }))
-        first.reader.open(LibraryQuery.Album(albumId(3)), Recorder(server.inner))
+        server.serverAdd("album", albumId(5))
+        server.serverAdd("song", "${albumId(7)}-track-0")
+        val session = online(session(env, server))
+        session.reader.open(LibraryQuery.AlbumList(AlbumListType.AlphabeticalByName)) {}
+        listOf(5, 7, 9).forEach { session.reader.open(LibraryQuery.Album(albumId(it))) {} }
         advanceUntilIdle()
-        first.myLibrary.refresh()
-        assertEquals(listOf(albumId(3)), first.myLibrary.snapshot(MyLibrarySort.RecentlyAdded).albumIds())
+        session.myLibrary.refresh()
 
-        // Relaunch with no network.
-        val second = session(env, server, downloads = DownloadedTrackSource { downloaded })
-        second.setOnline(false)
-        second.myLibrary.refresh()
-        val offline = second.myLibrary.snapshot(MyLibrarySort.Alphabetical)
-        assertEquals(listOf(albumId(3)), offline.albumIds())
-        assertEquals(listOf("${albumId(3)}-track-0"), offline.songs.map { it.record.rawId })
-        assertTrue(offline.artists.isNotEmpty())
-        assertEquals(MyLibrarySyncState.Offline, offline.syncState)
-        assertNull(offline.lastError)
+        val everything = Recorder<LibrarySearchPublication>(server.inner)
+        session.openSearch(listener = everything).updateQuery("Album")
+        assertTrue(albumId(9) in everything.last.ids(), "control: this device knows music outside My Library")
+        advanceUntilIdle()
+
+        val before = server.requests.size
+        val mine = Recorder<LibrarySearchPublication>(server.inner)
+        val search = session.openSearch(inMyLibrary = true, listener = mine)
+        search.updateQuery("Album")
+        advanceUntilIdle()
+        val expected = listOf(albumId(5), "${albumId(5)}-track-0", "${albumId(5)}-track-1", albumId(7), "${albumId(7)}-track-0").sorted()
+        assertEquals(expected, mine.last.ids(), "an added album brings its songs, an added song its album but not that album's other songs")
+        assertEquals(SearchScope.ServerAndDevice, mine.last.scope, "the device holds all of it")
+        assertTrue(mine.last.rows.all { it.source == SearchResultSource.Server }, "no row is marked as merely on this device")
+        assertEquals(before, server.requests.size, "no request for a search of My Library")
+
+        search.updateQuery("Albun 0005")
+        assertEquals(listOf(albumId(5)), mine.last.rows.filter { it.item.type == SearchResultType.Album }.map { it.item.id.rawId }, "a typing mistake finds the added album")
+        search.updateQuery("Album 0009")
+        assertTrue(mine.last.rows.isEmpty(), "music that was not added is not found")
+    }
+
+    @Test
+    fun aSearchOfMyLibraryFollowsWhatIsAddedWhateverTheListsShow() = sessionTest { env ->
+        val server = DulcetLibraryTestServer()
+        val session = online(session(env, server))
+        session.reader.open(LibraryQuery.AlbumList(AlbumListType.AlphabeticalByName)) {}
+        advanceUntilIdle()
+        session.myLibrary.refresh()
+        val mine = Recorder<LibrarySearchPublication>(server.inner)
+        val search = session.openSearch(inMyLibrary = true, listener = mine)
+        search.updateQuery("Album 0009")
+        assertTrue(mine.last.rows.isEmpty())
+
+        val album = LibraryEntityRef(LibraryEntityKind.Album, albumId(9))
+        session.myLibrary.add(album)
+        assertEquals(listOf(albumId(9)), mine.last.ids(), "an added album appears in the open search at once")
+        advanceUntilIdle()
+        session.myLibrary.remove(album)
+        assertTrue(mine.last.rows.isEmpty(), "and leaves it when it is taken out")
+        advanceUntilIdle()
+
+        assertTrue(session.myLibrary.setShowsEverything(true))
+        advanceUntilIdle()
+        assertTrue(mine.last.rows.isEmpty(), "lists that show the whole server do not make it the person's own")
+
+        val published = mine.all.size
+        search.close()
+        session.myLibrary.add(album)
+        advanceUntilIdle()
+        assertEquals(published, mine.all.size, "a closed search hears nothing")
     }
 
     /**
-     * The server's artist record counts its whole discography; offline, or for an artist shown only
-     * for a download, an artist says what this device holds (use test 2026-11-26: "8 albums" for an
+     * The server's artist record counts its whole discography; offline an artist says what this device holds (use test 2026-11-26: "8 albums" for an
      * artist with one album downloaded).
      */
     @Test
     fun anArtistsAlbumCountIsWhatTheDeviceHoldsOfflineAndTheServersOnline() {
         fun album(id: String, artist: String) = MyLibraryAlbum(
             CacheAlbumRecord(id, "Title $id", credits = listOf(CacheCredit(CreditRole.AlbumArtist, artist, artist))),
-            explicitlyAdded = false, memberSongCount = 0, pending = false, rank = 0, deviceOnly = true)
-        fun artist(id: String, deviceOnly: Boolean = false) =
-            MyLibraryArtist(CacheArtistRecord(id, id, albumCount = 8), explicitlyAdded = false, pending = false, rank = 0, deviceOnly = deviceOnly)
+            explicitlyAdded = false, memberSongCount = 0, pending = false, rank = 0)
+        fun artist(id: String) =
+            MyLibraryArtist(CacheArtistRecord(id, id, albumCount = 8), explicitlyAdded = false, pending = false, rank = 0)
         val albums = listOf(album("a1", "peach"), album("a2", "other"), album("a3", "other"))
         fun snapshot(state: MyLibrarySyncState) = MyLibrarySnapshot(
             availability = MyLibraryAvailability.Available, syncState = state, lastError = null, lastReadAtWall = null,
@@ -702,8 +787,6 @@ class MyLibraryTest {
         assertEquals(8, snapshot(MyLibrarySyncState.Current).albumCountFor(peach), "online a member artist: the server's count")
         assertEquals(1, snapshot(MyLibrarySyncState.Offline).albumCountFor(peach), "offline: the one album on this device")
         assertEquals(2, snapshot(MyLibrarySyncState.Offline).albumCountFor(artist("other")))
-        assertEquals(1, snapshot(MyLibrarySyncState.Current).albumCountFor(artist("peach", deviceOnly = true)),
-            "an artist shown only for a download: what is downloaded, online too")
         assertEquals(0, snapshot(MyLibrarySyncState.Offline).albumCountFor(artist("nobody")))
     }
 
@@ -738,33 +821,7 @@ class MyLibraryTest {
         session.myLibrary.refresh()
         val snapshot = session.myLibrary.snapshot(MyLibrarySort.RecentlyAdded)
         assertEquals(listOf("${albumId(7)}-track-0"), snapshot.songs.map { it.record.rawId })
-        assertEquals(false, snapshot.songs.single().deviceOnly)
-        assertEquals(false, snapshot.albums.single().deviceOnly)
         assertEquals(1, snapshot.albums.single().memberSongCount)
-    }
-
-    /**
-     * "1 of 14 songs" on Home: an album downloaded whole with one song saved has one saved, and saving
-     * another changes the count although the list of songs stays as long (phone use, 2026-12-19).
-     */
-    @Test
-    fun savedSongsAreCountedApartFromDownloadedOnes() = sessionTest { env ->
-        val server = DulcetLibraryTestServer()
-        val album = albumId(3)
-        val downloaded = setOf("$album-track-0", "$album-track-1")
-        server.serverAdd("song", "$album-track-0")
-        val session = online(session(env, server, downloads = DownloadedTrackSource { downloaded }))
-        session.reader.open(LibraryQuery.Album(album), Recorder(server.inner))
-        advanceUntilIdle()
-        session.myLibrary.refresh()
-        val before = session.myLibrary.snapshot(MyLibrarySort.RecentlyAdded)
-        assertEquals(downloaded, before.songs.map { it.record.rawId }.toSet(), "fixture: both songs are listed")
-        assertEquals(mapOf(album to 1), before.memberSongCounts)
-
-        session.myLibrary.add(LibraryEntityRef(LibraryEntityKind.Track, "$album-track-1"))
-        val after = session.myLibrary.snapshot(MyLibrarySort.RecentlyAdded)
-        assertEquals(before.songs.size, after.songs.size)
-        assertEquals(mapOf(album to 2), after.memberSongCounts)
     }
 
     /**
@@ -1146,6 +1203,207 @@ class MyLibraryTest {
         assertEquals(emptySet(), parseOpenSubsonicExtensionVersions(body, "absent"))
     }
 
+    // ---- An added album's songs (dulcetLibrary v3) ------------------------------------------------
+
+    private fun albumSongsServer() = DulcetLibraryTestServer(SessionTestServer(FakeReaderServer(albumCount = 12, tracksPerAlbum = 3))).apply { advertisedVersions = listOf(1, 2, 3) }
+    private fun song(album: Int, n: Int) = "${albumId(album)}-track-$n"
+    private fun track(album: Int, n: Int) = LibraryEntityRef(LibraryEntityKind.Track, song(album, n))
+    private fun LibraryReaderSession.library() = myLibrary.snapshot(MyLibrarySort.RecentlyAdded)
+    private fun MyLibrarySnapshot.songIds() = songs.map { it.record.rawId }
+    private fun SessionEnv.downloadable() = OfflineLibraryProjection(database.database).members(SessionEnv.BINDING.serverId, true, 0, 0)
+        .first.mapTo(mutableSetOf()) { it.request.identity.rawId }
+
+    @Test
+    fun anAddedAlbumBringsItsSongsOnceInOrderAndToDownloads() = sessionTest { env ->
+        val server = albumSongsServer()
+        server.serverAdd("song", song(7, 0))
+        server.serverAdd("album", albumId(3))
+        server.serverAdd("song", song(3, 1))
+        val session = online(session(env, server))
+        assertEquals(MyLibraryRefreshOutcome.Full(3, stable = true), session.myLibrary.refresh())
+
+        val shown = session.library()
+        assertEquals(listOf(song(3, 1), song(3, 0), song(3, 2), song(7, 0)), shown.songIds(), "newest first, an album's songs with the album's time")
+        assertEquals(mapOf(albumId(3) to 3, albumId(7) to 1), shown.memberSongCounts)
+        assertEquals(MyLibraryMembership.Added, session.myLibrary.membership(track(3, 0)))
+        assertFalse(shown.trackHasOnlyAlbumMembership(song(3, 0), albumId(3)), "removing it no longer removes the album")
+        assertEquals(shown.songIds().toSet(), env.downloadable())
+
+        // Added here without its page ever opened: its songs are read as soon as the add is through.
+        session.myLibrary.add(album5)
+        advanceUntilIdle()
+        assertEquals(listOf(song(5, 0), song(5, 1), song(5, 2)), session.library().songIds().take(3))
+        assertEquals(7, session.library().songs.size)
+        assertEquals(0, server.requests.count { it.endpoint == "getDulcetLibrary" && "since" !in it.parameters && it.parameters["size"] != "1" } - 1, "the added album is read as an addition, not by reading everything again")
+        val requests = server.requests.size
+        assertEquals(MyLibraryRefreshOutcome.Unchanged, session.myLibrary.refresh())
+        assertEquals(1, server.requests.size - requests, "an unchanged library costs one probe")
+    }
+
+    @Test
+    fun takingOneSongOutLeavesTheRestOfItsAlbumOfflineAndAfterReconnect() = sessionTest { env ->
+        val server = albumSongsServer()
+        server.serverAdd("album", albumId(3))
+        server.serverAdd("song", song(3, 2))
+        val first = online(session(env, server))
+        first.myLibrary.refresh()
+        first.setOnline(false)
+        assertEquals(MutationRecord.Pending, first.myLibrary.remove(track(3, 1), albumRawId = albumId(3)))
+
+        fun check(session: LibraryReaderSession, whenever: String) {
+            assertEquals(setOf(song(3, 0), song(3, 2)), session.library().songIds().toSet(), whenever)
+            assertEquals(setOf(song(3, 0), song(3, 2)), env.downloadable(), whenever)
+            assertEquals(MyLibraryMembership.NotAdded, session.myLibrary.membership(track(3, 1), albumId(3)), whenever)
+            assertEquals(MyLibraryMembership.Partial, session.myLibrary.membership(album3), whenever)
+            assertEquals(listOf(albumId(3)), session.library().albumIds(), whenever)
+        }
+        check(first, "at once, offline")
+        val second = session(env, server).also { it.setOnline(false) }
+        check(second, "after an offline relaunch")
+        assertEquals(0, server.count("removeFromDulcetLibrary"))
+
+        second.setOnline(true)
+        second.reader.connect()
+        second.reader.reconnect()
+        advanceUntilIdle()
+        assertEquals(listOf(mapOf("id" to song(3, 1), "albumSongs" to "true")), server.requests.filter { it.endpoint == "removeFromDulcetLibrary" }.map { it.parameters })
+        assertEquals(setOf("song" to song(3, 0), "song" to song(3, 2)), server.members.map { it.kind to it.id }.toSet())
+        check(second, "after the reconnect")
+        assertEquals(0L, second.favourites.pendingCount())
+
+        // A song in by itself AND through its album leaves as well.
+        server.serverAdd("album", albumId(5))
+        server.serverAdd("song", song(5, 0))
+        second.myLibrary.refresh()
+        second.myLibrary.remove(track(5, 0))
+        advanceUntilIdle()
+        assertFalse(song(5, 0) in second.library().songIds())
+        assertTrue(song(5, 1) in second.library().songIds())
+    }
+
+    @Test
+    fun changesToAnAlbumAndItsSongsWaitingTogetherEndAsTheyLook() = sessionTest { env ->
+        val server = albumSongsServer()
+        server.serverAdd("album", albumId(3))
+        val session = online(session(env, server))
+        session.myLibrary.refresh()
+        session.reader.open(LibraryQuery.Album(album5.rawId), Recorder(server.inner))
+        advanceUntilIdle()
+        suspend fun offline(change: MyLibrary.() -> Unit): Set<String> {
+            session.setOnline(false)
+            session.myLibrary.change()
+            val shown = session.library().songIds().toSet()
+            session.setOnline(true)
+            session.reader.reconnect()
+            testScheduler.advanceUntilIdle()
+            assertEquals(0L, session.favourites.pendingCount())
+            assertEquals(shown, session.library().songIds().toSet())
+            val held = server.members.flatMap { m -> if (m.kind == "album") server.inner.base.albums.first { it.id == m.id }.songs else listOf(m.id) }.toSet()
+            assertEquals(shown, held, "the server ends where the device was")
+            return shown
+        }
+        val three = setOf(song(3, 0), song(3, 1), song(3, 2))
+        assertEquals(three, offline { remove(track(3, 0)); add(album3) }, "adding the album again takes the song's removal back")
+        assertEquals(three + song(5, 1) + song(5, 2), offline { add(album5); remove(track(5, 0)) }, "an album added without one song")
+        assertEquals(setOf(song(3, 2), song(5, 1), song(5, 2)), offline { remove(album3); add(track(3, 2)) }, "one song kept of an album removed")
+        assertEquals(emptySet(), offline { remove(track(5, 1)); remove(album5); remove(album3) }, "an album leaves with what was left of it")
+    }
+
+    @Test
+    fun aScanThatAddsOrSwapsASongOfAnAddedAlbumIsNoticed() = sessionTest { env ->
+        val server = albumSongsServer()
+        server.serverAdd("album", albumId(3))
+        val session = online(session(env, server))
+        session.myLibrary.refresh()
+        val clock = server.clock
+        val songs = server.inner.base.albums.first { it.id == albumId(3) }.songs
+
+        songs += "scanned-1"
+        assertIs<MyLibraryRefreshOutcome.Full>(session.myLibrary.refresh())
+        assertEquals(setOf(song(3, 0), song(3, 1), song(3, 2), "scanned-1"), session.library().songIds().toSet())
+
+        songs[0] = "scanned-2"
+        assertIs<MyLibraryRefreshOutcome.Full>(session.myLibrary.refresh())
+        assertEquals(setOf("scanned-1", "scanned-2", song(3, 1), song(3, 2)), session.library().songIds().toSet(), "as many as before, but another one")
+        assertEquals(clock, server.clock, "the scans moved no clock")
+        assertEquals(MyLibraryRefreshOutcome.Unchanged, session.myLibrary.refresh())
+
+        // An addition elsewhere in the same breath as a swap must not hide the swap.
+        songs[1] = "scanned-3"
+        server.serverAdd("song", song(7, 0))
+        session.myLibrary.refresh()
+        assertEquals(setOf("scanned-1", "scanned-2", "scanned-3", song(3, 2), song(7, 0)), session.library().songIds().toSet())
+    }
+
+    @Test
+    fun everyItemSaysWhenItWasAddedAndRecentlyAddedFollowsIt() = sessionTest { env ->
+        val server = albumSongsServer()
+        fun at(kind: String, id: String, millis: Long) { server.serverAdd(kind, id); server.members[server.members.lastIndex] = server.members.last().copy(addedAt = millis) }
+        at("album", albumId(3), 5_000_000)
+        at("song", song(7, 0), 3_000_000)
+        val session = online(session(env, server))
+        session.myLibrary.refresh()
+        fun MyLibrarySnapshot.times() = albums.map { it.record.rawId to it.addedAt }
+        assertEquals(listOf<Pair<String, Long?>>(albumId(3) to 5_000_000, albumId(7) to 3_000_000), session.library().times())
+        assertEquals(listOf<Long?>(5_000_000, 5_000_000, 5_000_000, 3_000_000), session.library().songs.map { it.addedAt })
+        assertEquals(5_000_000L, session.library().artists.maxOf { it.addedAt!! })
+
+        // Read later, added earlier: it stands where its time says, not on top.
+        at("album", albumId(8), 4_000_000)
+        session.myLibrary.refresh()
+        assertEquals(listOf(albumId(3), albumId(8), albumId(7)), session.library().albumIds())
+
+        // Added offline: the device's time, through the relaunch, until a read brings the server's.
+        // The person adds it from its page, so the device has its details.
+        session.reader.open(LibraryQuery.Album(album5.rawId), Recorder(server.inner))
+        advanceUntilIdle()
+        session.setOnline(false)
+        env.clock.now = 6_000_000
+        session.myLibrary.add(album5)
+        env.clock.now = 7_000_000
+        val relaunched = session(env, server).also { it.setOnline(false) }
+        assertEquals(albumId(5) to 6_000_000L, relaunched.library().times().first())
+        relaunched.setOnline(true)
+        relaunched.reader.connect()
+        relaunched.reader.reconnect()
+        advanceUntilIdle()
+        relaunched.myLibrary.refresh()
+        val servers = server.members.first { it.id == albumId(5) }.addedAt
+        assertTrue(servers != 6_000_000L, "the server's clock is another one, so this can tell them apart")
+        assertEquals(servers, relaunched.library().times().toMap()[albumId(5)])
+        assertTrue(relaunched.library().songs.filter { it.record.albumRawId == albumId(5) }.let { rows -> rows.size == 3 && rows.all { it.addedAt == servers } })
+    }
+
+    @Test
+    fun anOlderServerGivesNoTimesAndNoneIsGuessed() = sessionTest { env ->
+        val server = DulcetLibraryTestServer(SessionTestServer())
+        server.serverAdd("album", albumId(3))
+        val session = online(session(env, server))
+        session.myLibrary.refresh()
+        // The person adds it from its page, so the device has its details.
+        session.reader.open(LibraryQuery.Album(album5.rawId), Recorder(server.inner))
+        advanceUntilIdle()
+        session.myLibrary.add(album5)
+        assertEquals(listOf(null, null), session.library().albums.map { it.addedAt }, "waiting")
+        advanceUntilIdle()
+        assertEquals(listOf(null, null), session.library().albums.map { it.addedAt }, "acknowledged")
+    }
+
+    @Test
+    fun aServerThatGainsVersionThreeIsReadOnceMoreAndOlderOnesStayAsTheyWere() = sessionTest { env ->
+        val server = albumSongsServer().apply { advertisedVersions = listOf(1, 2) }
+        server.serverAdd("album", albumId(3))
+        val before = online(session(env, server))
+        before.myLibrary.refresh()
+        assertEquals(emptyList(), before.library().songIds())
+        assertTrue(server.requests.none { "albumSongs" in it.parameters })
+
+        server.advertisedVersions = listOf(1, 2, 3)
+        val after = online(session(env, server))
+        assertIs<MyLibraryRefreshOutcome.Full>(after.myLibrary.refresh())
+        assertEquals(3, after.library().songs.size, "the clock stood still, and the songs are here")
+    }
+
     // ---- Library shows (dulcetLibrary v2) ---------------------------------------------------------
 
     @Test
@@ -1161,6 +1419,24 @@ class MyLibraryTest {
         assertEquals(listOf(albumId(3)), snap.albumIds())
         assertFalse(session.myLibrary.setShowsEverything(true))
         assertEquals(0, server.count("setDulcetLibraryShows"))
+    }
+
+    @Test
+    fun theServersNumbersComeWithTheLibraryAndWithEveryLaterLook() = sessionTest { env ->
+        val server = DulcetLibraryTestServer()
+        server.serverAdd("album", albumId(3))
+        val session = online(session(env, server))
+        session.myLibrary.refresh()
+        fun totals() = session.myLibrary.snapshot(MyLibrarySort.RecentlyAdded).serverTotals
+        assertNull(totals(), "a server that does not say")
+
+        server.serverTotals = """{"artistCount":789,"albumCount":4458,"songCount":44051,"genreCount":585,"playlistCount":3}"""
+        assertEquals(MyLibraryRefreshOutcome.Unchanged, session.myLibrary.refresh())
+        assertEquals(ServerLibraryTotals(789, 4458, 44051, 585, 3), totals(), "though nothing in the person's own library changed")
+
+        server.serverTotals = """{"artistCount":789,"albumCount":4458}"""
+        session.myLibrary.refresh()
+        assertNull(totals(), "half an answer is none")
     }
 
     @Test

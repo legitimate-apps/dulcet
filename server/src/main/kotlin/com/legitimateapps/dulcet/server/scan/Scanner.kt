@@ -894,7 +894,7 @@ class Scanner(
         // Keep format-specific baselines separate from keys an older scanner can overwrite
         // during an image rollback. Bump these versions when their identity format changes.
         private const val FOLDER_ART_STAMP = "folder_art_stamp_v3"
-        private const val FOLDER_ART_SOURCES = "folder_art_sources_v2"
+        internal const val FOLDER_ART_SOURCES = "folder_art_sources_v2"
         private const val EMBEDDED_ART_SOURCES = "embedded_art_sources_v2"
         private const val ARTIST_ART_SOURCES = "artist_art_sources_v2"
         /** Beyond this many files a scan is an import, and is not worked out before it is written. */

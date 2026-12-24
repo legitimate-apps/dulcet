@@ -568,9 +568,13 @@ public enum DulcetLibraryQuery: Sendable, Hashable {
     case downloaded
     /// Downloaded, browsed by album, artist or playlist (spec §14.5.2).
     case downloadedAlbums
+    /// The same albums, the latest download first.
+    case downloadedAlbumsRecent
     case downloadedArtists
     case downloadedPlaylists
     case pinned
+    /// What was opened from Search on this device, the latest first.
+    case recentlySearched
     case artistTopSongs(rawID: String)
     case artist(rawID: String)
     case album(rawID: String)
@@ -589,7 +593,7 @@ public enum DulcetLibraryQuery: Sendable, Hashable {
     /// What is on this device, whichever way it is browsed.
     public var isDownloaded: Bool {
         switch self {
-        case .downloaded, .downloadedAlbums, .downloadedArtists, .downloadedPlaylists, .downloadedAlbum: true
+        case .downloaded, .downloadedAlbums, .downloadedAlbumsRecent, .downloadedArtists, .downloadedPlaylists, .downloadedAlbum: true
         default: false
         }
     }
@@ -607,9 +611,11 @@ public enum DulcetLibraryQuery: Sendable, Hashable {
         case .shuffleSongs: ("shuffleSongs", nil, nil, nil)
         case .downloaded: ("downloaded", nil, nil, nil)
         case .downloadedAlbums: ("downloaded.albums", nil, nil, nil)
+        case .downloadedAlbumsRecent: ("downloaded.albums.recent", nil, nil, nil)
         case .downloadedArtists: ("downloaded.artists", nil, nil, nil)
         case .downloadedPlaylists: ("downloaded.playlists", nil, nil, nil)
         case .pinned: ("pinned", nil, nil, nil)
+        case .recentlySearched: ("searched", nil, nil, nil)
         case let .artistTopSongs(rawID): ("artistTopSongs", rawID, nil, nil)
         case let .artist(rawID): ("artist", rawID, nil, nil)
         case let .album(rawID): ("album", rawID, nil, nil)
