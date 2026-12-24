@@ -248,7 +248,7 @@ struct DulcetPlaylistPeopleSheet: View {
                         Button { people.make(.remove(member.person), in: id) } label: {
                             Image(systemName: "minus.circle.fill")
                                 .font(.title3)
-                                .dulcetForeground(.dangerIconOnWindow)
+                                .dulcetForeground(isOnline ? .dangerIconOnWindow : .secondaryTextOnWindow)
                                 .frame(minWidth: Self.removeSize, minHeight: Self.removeSize, alignment: Self.removeAlignment)
                                 .contentShape(.rect)
                         }
