@@ -198,6 +198,9 @@ public class AndroidMyLibraryPublication internal constructor(
     public val serverTotals: AndroidServerLibraryTotals? =
         snapshot.serverTotals?.let { AndroidServerLibraryTotals(it.artists, it.albums, it.songs, it.genres, it.playlists) }
 
+    /** This account may put playlists in the Server Library. */
+    public val publishesPlaylists: Boolean = snapshot.playlistLibraries?.publishes == true
+
     public fun membership(target: AndroidLibraryEntity): AndroidMyLibraryMembership =
         snapshot.membership(target.kind.toCore().cacheKind, target.rawId).toAndroid()
 

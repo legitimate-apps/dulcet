@@ -87,13 +87,15 @@ public fun Resources.playlistQuestionLine(question: PlaylistQuestion, name: Stri
     }
 }
 
-/** The line under a playlist's name: its owner when it is someone else's, and read-only then (§18.6). */
-public fun Resources.playlistOwnerLine(playlist: AndroidLibraryItem.Playlist): String? = when {
-    playlist.local -> getString(R.string.playlist_local)
-    playlist.smart -> getString(R.string.playlist_smart)
-    !playlist.editable && playlist.owner != null -> getString(R.string.playlist_read_only_owner, playlist.owner)
-    !playlist.editable -> getString(R.string.playlist_read_only)
-    else -> null
+/** The line under a playlist's name: whose it is when it is someone else's, or always with [everyMaker], and that rules choose its songs. */
+public fun Resources.playlistOwnerLine(playlist: AndroidLibraryItem.Playlist, everyMaker: Boolean = false): String? {
+    if (playlist.local) return getString(R.string.playlist_local)
+    val maker = (playlist.ownerName ?: playlist.owner).takeIf { everyMaker || !playlist.own }
+    return listOfNotNull(
+        if (playlist.smart) getString(R.string.playlist_smart) else null,
+        if (maker != null) getString(R.string.playlist_read_only_owner, maker)
+        else if (!playlist.editable && !playlist.own) getString(R.string.playlist_read_only) else null,
+    ).joinToString(" · ").takeIf { it.isNotEmpty() }
 }
 
 /** "Not saved to your server yet" while an edit made here is queued (§18.6). */

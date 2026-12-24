@@ -363,7 +363,7 @@ internal fun PhoneApp(
                 PlaylistFolderPage(account, library, route.removePrefix("playlistFolder:"), actions)
             }
             route?.startsWith("playlist:") == true ->
-                PlaylistScreen(account, library, route.removePrefix("playlist:"), playingRawId, actions)
+                PlaylistScreen(account, library, route.removePrefix("playlist:"), playingRawId, actions, myLibrarySession.takeIf { split })
             tab == PhoneTab.ListenNow -> saved.SaveableStateProvider("listenNow") { PhoneListenNow(account, library, actions, playbackState, playback, myLibrary = myLibrarySession.takeIf { split }) }
             tab == PhoneTab.Library && split -> saved.SaveableStateProvider("mylibrary") {
                 MyLibraryHome(account, library, myLibrarySession, actions,

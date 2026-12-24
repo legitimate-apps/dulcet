@@ -84,6 +84,8 @@ import com.legitimateapps.dulcet.library.PlaylistQuestion
 import com.legitimateapps.dulcet.library.PlaylistQuestions
 import com.legitimateapps.dulcet.library.LibrarySession
 import com.legitimateapps.dulcet.library.LibrarySubject
+import com.legitimateapps.dulcet.library.MyLibraryMembership
+import com.legitimateapps.dulcet.library.MyLibrarySession
 import com.legitimateapps.dulcet.library.PlaylistFolderRows
 import com.legitimateapps.dulcet.library.coverageLine
 import com.legitimateapps.dulcet.library.libraryResources
@@ -151,8 +153,10 @@ internal fun PlaylistsList(
     createOpen: Boolean,
     /** Which library's playlists; null where the server has one list. */
     ofServer: Boolean? = null,
+    myLibrary: MyLibrarySession? = null,
     onCreateOpenChange: (Boolean) -> Unit,
 ) {
+    val mayCreate = ofServer != true || myLibrary?.state?.collectAsState()?.value?.publishesPlaylists == true
     val category = if (ofServer == true) "server.playlists" else "playlists"
     val controls = rememberLibraryCategory(session, category)
     val surface = rememberSurface(session, "playlists:$ofServer") { if (ofServer == null) openPlaylistsPage() else openPlaylistsPage(ofServer) }
@@ -174,7 +178,7 @@ internal fun PlaylistsList(
                         icon = DulcetIcons.QueueMusic,
                         title = stringResource(R.string.playlists_empty_title),
                         body = if (ofServer == true) null else stringResource(R.string.playlists_empty_body),
-                        actionLabel = if (ofServer == true) null else stringResource(R.string.playlist_new),
+                        actionLabel = if (mayCreate) stringResource(R.string.playlist_new) else null,
                         onAction = { onCreateOpenChange(true) },
                         actionTag = "library.playlists.empty.new",
                         modifier = Modifier.testTag("library.playlists.empty"), fillsPage = true,
@@ -222,7 +226,7 @@ internal fun PlaylistsList(
                         }
                     }
                 }
-                playlistRows(account, current.playlistRows(typed = controls.filter.isNotBlank() && controls.filter != "all"), actions)
+                playlistRows(account, current.playlistRows(typed = controls.filter.isNotBlank() && controls.filter != "all"), actions, myLibrary, ofServer == true)
             }
             item { Spacer(Modifier.height(24.dp)) }
         }
@@ -231,7 +235,7 @@ internal fun PlaylistsList(
         PlaylistNameDialog(R.string.playlist_new, R.string.playlist_create, "", "library.playlists.name",
             requireChange = false, dismiss = { onCreateOpenChange(false) }) { name ->
             onCreateOpenChange(false)
-            session.playlists.create(name, emptyList()) { result ->
+            session.playlists.create(name, emptyList(), inServerLibrary = ofServer == true) { result ->
                 note = resources.playlistEditLine(result)
                 // Shown at once under its local id; the page follows it to the server's id when it is made.
                 if (result.record == AndroidPlaylistEditRecord.Pending) result.localId?.let(actions.openPlaylist)
@@ -258,7 +262,8 @@ internal fun PlaylistFolderPage(account: SearchAccount, session: LibrarySession,
     }
 }
 
-private fun LazyListScope.playlistRows(account: SearchAccount, rows: PlaylistFolderRows, actions: PhoneActions) {
+private fun LazyListScope.playlistRows(account: SearchAccount, rows: PlaylistFolderRows, actions: PhoneActions,
+    myLibrary: MyLibrarySession? = null, ofServer: Boolean = false) {
     items(rows.folders, key = { "folder" to it.id }) { folder ->
         ListItem(
             headlineContent = { Text(folder.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -270,24 +275,34 @@ private fun LazyListScope.playlistRows(account: SearchAccount, rows: PlaylistFol
         )
     }
     itemsIndexed(rows.playlists, key = { _, playlist -> playlist.rawId }) { position, playlist ->
-        PlaylistRow(account, playlist, Modifier.testTag("library.playlists.item.$position")) { actions.openPlaylist(playlist.rawId) }
+        PlaylistRow(account, playlist, myLibrary, ofServer, Modifier.testTag("library.playlists.item.$position")) { actions.openPlaylist(playlist.rawId) }
     }
 }
 
 @Composable
-private fun PlaylistRow(account: SearchAccount, playlist: AndroidLibraryItem.Playlist, modifier: Modifier, onClick: () -> Unit) {
+private fun PlaylistRow(account: SearchAccount, playlist: AndroidLibraryItem.Playlist, myLibrary: MyLibrarySession?, ofServer: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val resources = libraryResources()
     val details = listOfNotNull(
         playlist.songCount?.let { pluralStringResource(R.plurals.album_song_count, it, it) },
         // Ownership and pending never repeat each other: a local playlist's line already says it is not on the server.
-        resources.playlistOwnerLine(playlist) ?: resources.playlistPendingLine(playlist),
+        resources.playlistOwnerLine(playlist, everyMaker = ofServer) ?: resources.playlistPendingLine(playlist),
     ).metadataLine()
     ListItem(
         headlineContent = { Text(playlist.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         supportingContent = details.takeIf { it.isNotEmpty() }?.let { { MetadataText(it, maxLines = 2, overflow = TextOverflow.Ellipsis) } },
         leadingContent = { Artwork(account, playlist.artworkKey, playlist.name, DulcetSizes.rowArt, entity = ArtworkEntity.Playlist) },
+        trailingContent = if (playlist.keepable && myLibrary != null) ({ KeepPlaylistButton(playlist, myLibrary) }) else null,
         modifier = modifier.clickable(onClick = onClick),
     )
+}
+
+/** Somebody else's playlist is kept in My Library, or let go again. */
+@Composable
+private fun KeepPlaylistButton(playlist: AndroidLibraryItem.Playlist, myLibrary: MyLibrarySession) {
+    val target = AndroidLibraryEntity(AndroidLibraryEntityKind.Playlist, playlist.rawId)
+    MembershipButton(if (playlist.inMyLibrary) MyLibraryMembership.Added else MyLibraryMembership.NotAdded, "playlist.keep.${playlist.rawId}") {
+        if (playlist.inMyLibrary) myLibrary.remove(target) else myLibrary.add(target)
+    }
 }
 
 /** One playlist: plays and shuffles; editable ones rename, delete, reorder and remove. */
@@ -299,6 +314,7 @@ internal fun PlaylistScreen(
     rawId: String,
     playingRawId: String?,
     actions: PhoneActions,
+    myLibrary: MyLibrarySession? = null,
 ) {
     val created by session.createdPlaylists.collectAsState()
     LaunchedEffect(created[rawId]) { created[rawId]?.let { actions.followPlaylist(rawId, it) } }
@@ -369,15 +385,18 @@ internal fun PlaylistScreen(
                         modifier = Modifier.testTag("playlist.edit")) {
                         Icon(DulcetIcons.Edit, stringResource(R.string.playlist_edit))
                     }
+                }
+                if (playlist?.keepable == true && myLibrary != null) KeepPlaylistButton(playlist, myLibrary)
+                if (playlist != null && (playlist.mayRename || playlist.mayPublish || playlist.mayDelete || (playlist.keepable && playlist.inMyLibrary))) {
                     Box {
                         IconButton(onClick = { menu = true }, modifier = Modifier.testTag("playlist.menu")) {
                             Icon(DulcetIcons.MoreVert, stringResource(R.string.playlist_track_menu))
                         }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                            PhoneMenuItem(text = { Text(stringResource(R.string.playlist_rename)) },
+                            if (playlist.mayRename) PhoneMenuItem(text = { Text(stringResource(R.string.playlist_rename)) },
                                 leadingIcon = { Icon(DulcetIcons.Edit, null) },
                                 onClick = { menu = false; renaming = true }, modifier = Modifier.testTag("playlist.rename"))
-                            if (playlist != null && !playlist.local) {
+                            if (!playlist.local) {
                                 val pinned = depth?.let { session.isPinned(playlist) } == true
                                 PhoneMenuItem(
                                     text = { Text(stringResource(if (pinned) SharedR.string.library_unpin else SharedR.string.library_pin)) },
@@ -385,8 +404,13 @@ internal fun PlaylistScreen(
                                     onClick = { menu = false; session.togglePin(playlist) },
                                     modifier = Modifier.testTag("playlist.pin"))
                             }
-                            HorizontalDivider()
-                            PhoneMenuItem(text = { Text(stringResource(R.string.playlist_delete), color = MaterialTheme.colorScheme.error) },
+                            if (playlist.mayPublish) PhoneMenuItem(
+                                text = { Text(stringResource(if (playlist.inServerLibrary) SharedR.string.playlist_unpublish else SharedR.string.playlist_publish)) },
+                                leadingIcon = { Icon(if (playlist.inServerLibrary) DulcetIcons.Close else DulcetIcons.Add, null) },
+                                onClick = { menu = false; session.playlists.setInServerLibrary(rawId, !playlist.inServerLibrary, ::answered) },
+                                modifier = Modifier.testTag("playlist.publish"))
+                            if (playlist.mayDelete && (playlist.mayRename || playlist.mayPublish || !playlist.local)) HorizontalDivider()
+                            if (playlist.mayDelete) PhoneMenuItem(text = { Text(stringResource(R.string.playlist_delete), color = MaterialTheme.colorScheme.error) },
                                 leadingIcon = { Icon(DulcetIcons.Delete, null, tint = MaterialTheme.colorScheme.error) },
                                 onClick = { menu = false; deleting = true }, modifier = Modifier.testTag("playlist.delete"))
                         }
