@@ -170,7 +170,7 @@ class PlaylistAccessTest {
             "/discover/artists/{mbid}/albums", "/discover/albums/{mbid}", "/discover/albums/{mbid}/tracks", "/discover/playlists", "/discover/playlists/{mbid}", "/discover/artwork/{artworkId}", "/openapi.yaml", "/me", "/me/tokens", "/me/plays", "/me/devices", "/me/queue", "/me/queue/entries", "/me/queue/playback",
             "/now-playing", "/users", "/users/{userId}", "/artists", "/artists/{id}", "/artists/{id}/albums", "/albums", "/albums/{id}", "/tracks", "/tracks/{id}",
             "/tracks/{id}/lyrics", "/genres", "/sources", "/webhooks", "/webhooks/{webhookId}", "/admin/scans", "/admin/scans/{scanId}", "/mcp",
-            "/me/playlist-maker", "/me/playlist-recipes", "/me/playlist-recipes/{recipeId}", "/me/playlist-recipes/{recipeId}/ingredients", "/playlist-jobs/{jobId}/mcp", "/wish-jobs", "/wish-jobs/{jobId}", "/admin/wish-delivery", "/admin/connections/lidarr").map { "GET $it" }.toSet()
+            "/me/playlist-maker", "/me/playlist-recipes", "/me/playlist-recipes/{recipeId}", "/me/playlist-recipes/{recipeId}/ingredients", "/me/playlist-folders", "/playlist-jobs/{jobId}/mcp", "/wish-jobs", "/wish-jobs/{jobId}", "/admin/wish-delivery", "/admin/connections/lidarr").map { "GET $it" }.toSet()
         // Pictures, songs and one's own copy follow below; what reaches /events is in PlaylistMembershipTest.
         val apart = setOf("GET /playlists/{playlistId}/items", "GET /me/export", "GET /artwork/{artworkId}", "GET /media/{grant}", "GET /events")
         val quietTools = setOf("get_artist", "get_album", "get_track", "get_lyrics", "list_recent_plays", "get_listening_stats", "get_now_playing", "get_queue", "search_discover", "list_wishes")
@@ -291,6 +291,9 @@ class PlaylistAccessTest {
             "setDulcetPlaylistMaker", "saveDulcetPlaylistRecipe", "removeDulcetPlaylistRecipe", "askDulcetPlaylistQuestions", "makeDulcetPlaylist", "cancelDulcetPlaylist", "undoDulcetPlaylist",
             "PATCH /me/playlist-maker", "POST /me/playlist-maker/listening", "DELETE /me/playlist-maker/listening/{source}", "POST /me/playlist-recipes", "PATCH /me/playlist-recipes/{recipeId}", "DELETE /me/playlist-recipes/{recipeId}",
             "POST /me/playlist-recipes/{recipeId}/make", "POST /me/playlist-recipes/{recipeId}/questions", "POST /me/playlist-recipes/{recipeId}/cancel", "POST /me/playlist-recipes/{recipeId}/undo",
+            // Folders are the caller's own, and what may go into them is in PlaylistFoldersTest.
+            "createDulcetPlaylistFolder", "updateDulcetPlaylistFolder", "deleteDulcetPlaylistFolder", "moveDulcetPlaylists", "POST /me/playlist-folders", "PATCH /me/playlist-folders/{folderId}", "DELETE /me/playlist-folders/{folderId}",
+            "PUT /me/playlist-folders/{folderId}/playlists/{playlistId}", "DELETE /me/playlist-folders/{folderId}/playlists/{playlistId}",
             "POST /session", "POST /playlist-jobs/claim", "POST /playlist-jobs/{jobId}/alive", "POST /playlist-jobs/{jobId}/finish", "POST /playlist-jobs/{jobId}/mcp", "DELETE /playlist-jobs/{jobId}/mcp",
             "POST /wish-jobs/claim", "PATCH /wish-jobs/{jobId}", "POST /wish-jobs/{jobId}/alive", "POST /wish-jobs/{jobId}/finish", "claim_wish_job", "update_wish_job", "finish_wish_job", "list_wish_jobs",
             "PUT /admin/wish-delivery", "POST /admin/wishes/{wishId}/approve", "PUT /admin/connections/lidarr", "DELETE /admin/connections/lidarr", "POST /admin/connections/lidarr/test")
@@ -379,7 +382,7 @@ class PlaylistAccessTest {
         private const val PASSWORD = "playlist-access-password"
         private val MAKERS = setOf(Role.MakerWithRight, Role.MakerWithout)
         private val MEMBERS = setOf(Role.MemberWithRight, Role.MemberWithout)
-        private val WRITING_REST = setOf("star", "unstar", "setRating", "scrobble", "createPlaylist", "updatePlaylist", "deletePlaylist", "setDulcetLibraryShows",
+        private val WRITING_REST = setOf("createDulcetPlaylistFolder", "updateDulcetPlaylistFolder", "deleteDulcetPlaylistFolder", "moveDulcetPlaylists", "star", "unstar", "setRating", "scrobble", "createPlaylist", "updatePlaylist", "deletePlaylist", "setDulcetLibraryShows",
             "addToDulcetLibrary", "removeFromDulcetLibrary", "addToDulcetWishlist", "removeFromDulcetWishlist", "rejectDulcetDiscoverMatch", "startScan",
             "setDulcetPlaylistMaker", "saveDulcetPlaylistRecipe", "removeDulcetPlaylistRecipe", "askDulcetPlaylistQuestions", "makeDulcetPlaylist", "cancelDulcetPlaylist", "undoDulcetPlaylist",
             "updateDulcetPlaylistPeople", "seenDulcetPlaylist")
