@@ -76,7 +76,8 @@ internal class DiscoverSearch(
         emit()
         job=scope.launch {
             delay(350)
-            for (kind in DiscoverKind.entries) {
+            // One after another, and albums first: they are what people ask for.
+            for (kind in listOf(DiscoverKind.Album,DiscoverKind.Artist,DiscoverKind.Song)) {
                 if (!current(ticket)) return@launch
                 read(kind,null,ticket)
             }

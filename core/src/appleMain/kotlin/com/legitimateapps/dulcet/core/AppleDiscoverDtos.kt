@@ -177,6 +177,7 @@ public class AppleDiscoverFeatureAccess internal constructor(
     public val canAddWish: Boolean,
     public val canRemoveWish: Boolean,
     public val canRejectMatch: Boolean,
+    public val requestsAvailable: Boolean,
 ) {
 }
 
@@ -295,7 +296,7 @@ internal fun WishFilter.appleDiscover(): AppleWishFilter = AppleWishFilter(
 )
 
 internal fun DiscoverFeatureAccess.appleDiscover(): AppleDiscoverFeatureAccess = AppleDiscoverFeatureAccess(
-    detection, error?.appleDiscover(), discoverAvailable, wishlistAvailable, canSearch, canReadWishlist, canAddWish, canRemoveWish, canRejectMatch
+    detection, error?.appleDiscover(), discoverAvailable, wishlistAvailable, canSearch, canReadWishlist, canAddWish, canRemoveWish, canRejectMatch, requestsAvailable
 )
 
 internal fun DiscoverGroup.appleDiscover(): AppleDiscoverGroup = AppleDiscoverGroup(

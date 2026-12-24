@@ -78,7 +78,32 @@ internal fun BoundSeenCache.recordSearch(text: String) {
     }
 }
 
-internal fun BoundSeenCache.clearRecentSearches() = depthQueries.deleteCategory(serverId, "search")
+private const val SEARCHED = "searched"
+private const val SEARCHED_LIMIT = 20
+
+/** What was opened from Search: opened again, it moves to the front. Kept on this device only. */
+internal fun BoundSeenCache.recordSearched(kind: String, rawId: String) {
+    val canonical = if (kind == "song") "track" else kind
+    require(canonical in setOf("album", "artist", "track", "playlist") && rawId.isNotBlank())
+    depthPut(SEARCHED, "$canonical:$rawId", rawId)
+    depthQueries.selectUserEntries(serverId).executeAsList().filter { it.category == SEARCHED }.drop(SEARCHED_LIMIT).forEach {
+        depthQueries.deleteEntry(serverId, SEARCHED, it.raw_id)
+    }
+}
+
+internal fun BoundSeenCache.clearRecentSearches() {
+    depthQueries.deleteCategory(serverId, "search")
+    depthQueries.deleteCategory(serverId, SEARCHED)
+}
+
+/** The row for [rawId] if this device still knows it and the server still has it. */
+private fun BoundSeenCache.listRow(kind: String, rawId: String): CachedListRow? = when (kind) {
+    "album" -> album(rawId)?.takeUnless { it.row.gone }?.let { CachedListRow(0, CacheItemKind.Album, album = it) }
+    "artist" -> artist(rawId)?.takeUnless { it.row.gone }?.let { CachedListRow(0, CacheItemKind.Artist, artist = it) }
+    "track" -> track(rawId)?.takeUnless { it.row.gone }?.let { CachedListRow(0, CacheItemKind.Track, track = it) }
+    "playlist" -> playlist(rawId)?.takeUnless { it.row.gone }?.let { CachedListRow(0, CacheItemKind.Playlist, playlist = it) }
+    else -> null
+}
 
 internal fun encodeAlbumMetadata(album: CacheAlbumRecord): String = JsonObject(mapOf(
     "types" to JsonArray(album.releaseTypes.map(::JsonPrimitive)),
@@ -271,6 +296,8 @@ internal class LibraryDepthWindow(reader: LibraryReader, query: LibraryQuery, li
                     else -> null
                 }
             }
+            LibraryQuery.RecentlySearched -> cache.depthQueries.selectUserEntries(cache.serverId).executeAsList()
+                .filter { it.category == SEARCHED }.mapNotNull { cache.listRow(it.raw_id.substringBefore(':'), it.value_) }
             is LibraryQuery.ArtistTopSongs -> {
                 val name = cache.artist(current.rawId)?.record?.name
                 val tracks = serverTopSongs?.mapNotNull(cache::track) ?: cache.localTracks().filter { t ->

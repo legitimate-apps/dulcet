@@ -1,4 +1,3 @@
-#if os(macOS)
 import SwiftUI
 
 /// What was typed into a page's find field: a row is found by every word, anywhere in the names it shows.
@@ -32,6 +31,7 @@ struct DulcetMacTypedWords: Equatable {
     }
 }
 
+#if os(macOS)
 /// The names of a long list, made ready once and not again for every letter typed.
 @MainActor
 final class DulcetMacFoundSongs {

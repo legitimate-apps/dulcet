@@ -1053,7 +1053,7 @@ internal class LibraryReader(
         checkConfined()
         val handle: ReaderHandle = when (query) {
             LibraryQuery.Downloaded, LibraryQuery.DownloadedAlbums, LibraryQuery.DownloadedArtists,
-            LibraryQuery.DownloadedPlaylists, LibraryQuery.Pinned, is LibraryQuery.ArtistTopSongs ->
+            LibraryQuery.DownloadedPlaylists, LibraryQuery.Pinned, LibraryQuery.RecentlySearched, is LibraryQuery.ArtistTopSongs ->
                 LibraryDepthWindow(this, query, listener)
             is LibraryQuery.Album -> AlbumDetailWindow(this, query, listener)
             is LibraryQuery.Artist -> CollectionDetailWindow(this, query, listener)
@@ -1678,6 +1678,8 @@ internal sealed interface LibraryQuery {
     data object DownloadedArtists : LibraryQuery
     data object DownloadedPlaylists : LibraryQuery
     data object Pinned : LibraryQuery
+    /** What was opened from Search on this device, the latest first. */
+    data object RecentlySearched : LibraryQuery
     data class ArtistTopSongs(val rawId: String) : LibraryQuery
     data object Genres : LibraryQuery
     data class SongsByGenre(val genre: String, val musicFolderId: String? = null) : LibraryQuery

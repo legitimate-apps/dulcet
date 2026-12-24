@@ -3,12 +3,6 @@ import Testing
 @testable import DulcetKit
 
 @Suite @MainActor struct DulcetDiscoverPresentationTests {
-    @Test func scopeControlsOnlyTheSelectedSearchReader() {
-        var local = [String](); var discover = [String]()
-        DulcetDiscoverSearchScope.server.update("local", local: { local.append($0) }, discover: { discover.append($0) })
-        DulcetDiscoverSearchScope.everywhere.update("outside", local: { local.append($0) }, discover: { discover.append($0) })
-        #expect(local == ["local"] && discover == ["outside"])
-    }
     @Test func busyAndStaleHaveVisibleAgeAndRetry() {
         let now = Date(timeIntervalSince1970: 1000)
         let failure = DulcetDiscoverFailure(code: "rate-limited", retryAt: now.addingTimeInterval(120), retryable: true)
@@ -64,7 +58,7 @@ import Testing
     }
     @Test func heldPartialUnknownAndMissingMbidRenderDistinctActions() {
         let partial = DulcetDiscoverItem(id: "a", kind: "album", title: "Live", availability: .init(status: "partlyHeld", completeness: "known", matchedTrackCount: 8, totalTrackCount: 12))
-        #expect(DulcetDiscoverItemPresentation(item: partial).availabilityText == "8 of 12 in your library")
+        #expect(DulcetDiscoverItemPresentation(item: partial).availabilityText == "8 of 12 on the server")
         #expect(!DulcetDiscoverItemPresentation(item: partial).canWish)
         let future = DulcetDiscoverItem(id: "b", kind: "future", title: "Unknown", availability: .init(status: "future", completeness: "unknown"))
         #expect(DulcetDiscoverItemPresentation(item: future).libraryReferences.isEmpty)

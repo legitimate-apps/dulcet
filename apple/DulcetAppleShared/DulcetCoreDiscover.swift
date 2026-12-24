@@ -193,7 +193,8 @@ extension DulcetDiscoverFeatureAccess {
             canReadWishlist: v.canReadWishlist,
             canAddWish: v.canAddWish,
             canRemoveWish: v.canRemoveWish,
-            canRejectMatch: v.canRejectMatch
+            canRejectMatch: v.canRejectMatch,
+            requestsAvailable: v.requestsAvailable
         )
     }
 }

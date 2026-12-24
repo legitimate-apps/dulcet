@@ -7,6 +7,7 @@ struct DulcetSearchTopResultCard<MenuItems: View>: View {
     let row: DulcetReaderSearchRow
     let lyric: DulcetSearchLyric?
     let accessibilityLabel: String
+    var addTarget: DulcetFavouriteTarget?
     let marksOnDevice: Bool
     let onOpen: () -> Void
     let onPlay: () -> Void
@@ -57,6 +58,9 @@ struct DulcetSearchTopResultCard<MenuItems: View>: View {
             .accessibilityIdentifier("dulcet.search.topResult")
             .contextMenu(menuItems: menuItems)
             .modifier(DulcetSearchRowQueueDrag(result: result, isUnavailableOffline: unavailableOffline))
+            if let addTarget {
+                DulcetMyLibraryButton(target: addTarget, albumRawID: result.albumID?.rawID, style: .glyph, itemTitle: result.displayTitle)
+            }
             if hasPlay {
                 Button(action: onPlay) {
                     Image(systemName: isPlaying ? "pause.fill" : "play.fill")
