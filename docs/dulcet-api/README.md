@@ -1140,6 +1140,23 @@ most, so putting it into another takes it out of the first. The change feed does
 your view opens. An app that uses `/rest` finds the same in
 [dulcetPlaylistFolders](../dulcet-server/dulcet-playlist-folders-extension.md).
 
+## Optional smart playlists, version 1
+
+`dulcet.smartPlaylists` is playlists with rules, whose songs the server keeps to them. The playlist is a `Playlist` like
+any other, with `smart: true` and `readOnly: true`; `permissions.editRules` says whether the requesting user may change
+the rules. They are the maker's alone to read and to change.
+
+| Resource | Scope |
+|---|---|
+| POST `/me/smart-playlists` | user:write |
+| POST `/me/smart-playlists/preview` | user:read |
+| GET, PUT `/me/smart-playlists/{playlistId}` | user:read, user:write |
+
+The rules, what each field and operator means and when the songs change are described once, in
+[dulcetSmartPlaylists](../dulcet-server/dulcet-smart-playlists-extension.md#rules). Rules the server doesn't understand
+are `400 invalid-request`, and a playlist that would be made from itself is `409 conflict`. A change of the songs comes
+through the change feed as a change of the playlist.
+
 ## Optional playlist maker, version 1
 
 `dulcet.playlistMaker` lets a listener ask for a playlist in their own words and have a language

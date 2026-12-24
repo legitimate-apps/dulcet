@@ -6,6 +6,7 @@ The My Library extension is described in [`dulcet-library-extension.md`](dulcet-
 [Search by lyric](dulcet-lyrics-search-extension.md) describes the local index and its REST response.
 [List every song in another order](dulcet-song-sort-extension.md) describes sorting all songs on the server.
 [Playlist folders](dulcet-playlist-folders-extension.md) describes how a person sorts their playlists.
+[Smart playlists](dulcet-smart-playlists-extension.md) describes playlists that keep themselves to rules.
 
 ## Run it
 

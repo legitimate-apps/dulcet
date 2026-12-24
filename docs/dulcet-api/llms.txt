@@ -155,6 +155,12 @@ GET /me/playlist-folders (items: id, name, parentId, playlistIds), POST {name, p
 /me/playlist-folders/{id}, PUT|DELETE /me/playlist-folders/{id}/playlists/{playlistId}. A playlist is in one folder at
 most. Deleting a folder deletes no playlist; what was in it moves up.
 
+Optional smart playlists v1: check capability dulcet.smartPlaylists. A playlist with rules, kept to them by the server;
+items are read-only (Playlist.smart, readOnly). POST /me/smart-playlists {name, rules}, POST /me/smart-playlists/preview
+{rules} (itemCount, durationMs), GET|PUT /me/smart-playlists/{playlistId} {name?, rules}. Rules: {from: library|server,
+match: all|any, rules: [{field, operator, value, to?, unit?} or a group {match, rules}], limit: {count, unit, by}, live,
+zone}. Fields and operators: docs/dulcet-server/dulcet-smart-playlists-extension.md. Unknown ones are refused.
+
 Optional playlist maker v1: check capability dulcet.playlistMaker. A listener's request becomes a playlist
 made by a language model that runs outside the server. Client: GET /me/playlist-maker (makers seen, about,
 never, timeZone), GET|POST /me/playlist-recipes, GET|PATCH|DELETE /me/playlist-recipes/{id}, GET .../ingredients

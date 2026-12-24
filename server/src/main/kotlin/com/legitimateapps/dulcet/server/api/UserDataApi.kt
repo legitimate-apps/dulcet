@@ -130,8 +130,9 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
         },
         "getPlaylist" to { call ->
             val id = call.required("id")
+            requirePlaylist(ctx, call, id, PlaylistAction.Read)
+            ctx.smartPlaylists.bringUpToDate(id)
             db.read {
-                requirePlaylist(ctx, call, id, PlaylistAction.Read)
                 val row = playlistRows("p.id = ?", id).first()
                 ok { put(playlistWithEntries(ctx, call, row)) }
             }
@@ -418,6 +419,10 @@ internal fun playlistNode(row: PlaylistRow, viewerId: String, ctx: ServerContext
     if (PlaylistAction.ChangeDetails in may) this["dulcetMayRename"] = true
     if ((if (row.public) PlaylistAction.Withdraw else PlaylistAction.Publish) in may) this["dulcetMayPublish"] = true
     if (PlaylistAction.Delete in may) this["dulcetMayDelete"] = true
+    if (ctx.smartPlaylists.isSmart(row.id)) {
+        this["dulcetSmart"] = true
+        if (ctx.smartPlaylists.mayEditRules(viewerId, row.id)) this["dulcetMayEditRules"] = true
+    }
 }
 
 /** Error 70 for a playlist the caller may not know about, 50 for one they may only look at. */
@@ -470,7 +475,7 @@ internal fun replaceVisibleRows(rows: List<PlaylistTrackRow>, visibleTrackIds: L
     return leading + next.flatMap { listOf(it) + after[it.id].orEmpty() }
 }
 
-private fun playlistWithEntries(ctx: ServerContext, call: Call, row: PlaylistRow): Node = ctx.db.read {
+internal fun playlistWithEntries(ctx: ServerContext, call: Call, row: PlaylistRow): Node = ctx.db.read {
     val entries = currentEntries(row.id)
     // Who added what is between the people of the playlist, not for everyone who may read it.
     val names = if (!ctx.access.playlists.belongs(call.user.id, row.id)) emptyMap() else query(

@@ -295,6 +295,7 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
             "star", "unstar", "setRating", "scrobble", "createPlaylist", "updatePlaylist", "deletePlaylist", "setDulcetLibraryShows",
             "addToDulcetLibrary", "removeFromDulcetLibrary", "addToDulcetWishlist", "removeFromDulcetWishlist", "rejectDulcetDiscoverMatch", "getDulcetConnections",
             "createDulcetPlaylistFolder", "updateDulcetPlaylistFolder", "deleteDulcetPlaylistFolder", "moveDulcetPlaylists",
+            "createDulcetSmartPlaylist", "updateDulcetSmartPlaylist",
         )
     }
 }

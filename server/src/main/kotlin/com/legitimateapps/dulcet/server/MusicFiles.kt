@@ -8,3 +8,5 @@ fun musicFile(root: Path, file: Path): Path? = runCatching {
     val realRoot = root.toRealPath()
     file.toRealPath().takeIf { it.startsWith(realRoot) && Files.isRegularFile(it) }
 }.getOrNull()
+
+fun isLossless(codec: String?): Boolean = codec != null && (codec in setOf("flac", "alac", "wavpack", "ape") || codec.startsWith("pcm_"))

@@ -8801,6 +8801,17 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-24 — Playlists with rules (`dulcetSmartPlaylists` v1, §29.9).** A playlist can have rules, as Smart Playlists
+in Music on the Mac have, and Dulcet Server keeps its songs to them. The songs are stored like those of any playlist, so
+every client plays it, and a server one version back shows it as it was last. The rules are in tables of the server's
+own. Nobody changes the songs by hand: `PlaylistAccess` answers no to that for everyone, over every protocol. What a
+play, a favorite or a scan changes is gathered for a few seconds up to a minute, for the lists of that person whose
+rules go by it. Choosing the songs reads the whole library, a second or two of it, and is never part of a write: hearts
+and plays would wait for it. Saving a playlist writes only the rows that differ, so positions have gaps now; nothing
+reads them for more than the order. However many songs come and go, the journal gets one line for each account that
+reads the playlist: with one for every song, making a list of 10,000 held the server's one writer for 7 s (OBSERVED on a
+busy home server).
+
 **2026-12-24 — The Discover page is gone; New and Home have its shelves (§18.1).** Where requests go somewhere, New shows
 Top Songs Today, Top Albums Today and Popular Playlists (new shelf ids `topSongs`, `topAlbums`, `topPlaylists`), and what
 the person asked for with its state. The two charts are Apple Music's public lists of one country, looked up at Deezer by
@@ -18250,6 +18261,14 @@ refuses to put a folder into itself, which two devices can ask of it with a move
 one takes its move back and says so. A page of playlists shows folders first, by name, each with the pictures of four
 playlists in it, and typing there looks through all of them. Deleting a folder leaves its playlists, one level up.
 iPhone, iPad and Mac make and fill folders; Apple TV, CarPlay and Android open them.
+
+**Smart playlists** have rules instead of songs of their own ([`dulcetSmartPlaylists`](../../dulcet-server/dulcet-smart-playlists-extension.md)),
+with the fields, operators, groups and limits of Smart Playlists in Music on the Mac, and beside them whether the songs
+come from My Library or from everything on the server, Dolby Atmos, lossless, and the songs most people know. The server
+works them out (`SmartRules.kt`, `SmartPlaylists.kt`), so they are the same on every device and in every other app, and
+play without a connection as they were last. Plays, ratings and favorites are the maker's, for a shared one too. One
+that chooses at random keeps the songs that still fit and fills only the gaps: another choice each time would be a new
+download on every device.
 
 **One seam for the wire.** Detection, paging and add/remove go through `MyLibraryTransport`.
 `OpenSubsonicMyLibraryTransport` is the only implementation; another protocol can replace it

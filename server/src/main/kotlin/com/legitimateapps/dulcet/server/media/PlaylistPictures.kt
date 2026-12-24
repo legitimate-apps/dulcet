@@ -3,6 +3,7 @@ package com.legitimateapps.dulcet.server.media
 import com.legitimateapps.dulcet.server.auth.AccountAccess
 import com.legitimateapps.dulcet.server.db.Db
 import com.legitimateapps.dulcet.server.v1.hash
+import com.legitimateapps.dulcet.server.v1.json
 
 /** What a playlist's picture is put together from ([Artwork]). */
 internal class PlaylistPictures(private val db: Db, private val access: AccountAccess, private val own: SongPictures) {
@@ -12,32 +13,37 @@ internal class PlaylistPictures(private val db: Db, private val access: AccountA
      *
      * Asked for every playlist of a list, so it reads the songs in their order and only as far as the fourth album.
      */
-    fun covers(playlistId: String, userId: String): List<String> {
+    fun covers(playlistId: String, userId: String): List<String> =
+        firstFour("SELECT pt.position AS place,pt.track_id AS song FROM playlist_track pt WHERE pt.playlist_id=?", playlistId, access.catalogPredicate(userId, "track", "t"))
+
+    /** The same of [songs] that are no playlist yet, and that whoever asks may hear. */
+    fun covers(songs: List<String>): List<String> = firstFour("SELECT key AS place,value AS song FROM json_each(?)", json(songs).toString(), "1")
+
+    private fun firstFour(list: String, of: String, mayHear: String): List<String> {
         val own = own.albums()
-        val mayHear = access.catalogPredicate(userId, "track", "t")
         return db.read {
             val albums = HashSet<String>()
             val covers = ArrayList<String>()
             var place = -1
             do {
-                val songs = query("""SELECT pt.position, t.id, t.album_id, t.has_embedded_art, al.folder_art IS NOT NULL AS in_folder, al.art_track_id
-                    FROM playlist_track pt JOIN track t ON t.id = pt.track_id JOIN album al ON al.id = t.album_id
-                    WHERE pt.playlist_id = ? AND pt.position > ? AND (al.folder_art IS NOT NULL OR al.art_track_id IS NOT NULL) AND $mayHear
-                    ORDER BY pt.position LIMIT $AT_ONCE""", playlistId, place) {
+                val songs = query("""SELECT l.place, t.id, t.album_id, t.has_embedded_art, al.folder_art IS NOT NULL AS in_folder, al.art_track_id
+                    FROM ($list) l JOIN track t ON t.id = l.song JOIN album al ON al.id = t.album_id
+                    WHERE l.place > ? AND (al.folder_art IS NOT NULL OR al.art_track_id IS NOT NULL) AND $mayHear
+                    ORDER BY l.place LIMIT $AT_ONCE""", of, place) {
                     val song = it.string("id")
                     val album = it.string("album_id")
                     val cover = songCoverArt(song, album, it.bool("has_embedded_art"), own)
                     // With the song whose file it is in.
-                    Shown(it.int("position"), album, cover, if (cover == "mf-$song") song else if (it.bool("in_folder")) null else it.string("art_track_id"))
+                    Shown(it.int("place"), album, cover, if (cover == "mf-$song") song else if (it.bool("in_folder")) null else it.string("art_track_id"))
                 }
                 for (song in songs) if (covers.size < MOST && albums.add(song.album) && (song.file == null || !hasNone(song.file))) covers += song.cover
-                place = songs.lastOrNull()?.position ?: break
+                place = songs.lastOrNull()?.place ?: break
             } while (covers.size < MOST && songs.size == AT_ONCE)
             covers
         }
     }
 
-    private class Shown(val position: Int, val album: String, val cover: String, val file: String?)
+    private class Shown(val place: Int, val album: String, val cover: String, val file: String?)
 
     /** Its file was said to hold a picture, and gave none when it was read ahead. */
     private fun Db.Session.hasNone(song: String): Boolean =

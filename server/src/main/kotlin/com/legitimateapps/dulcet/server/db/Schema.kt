@@ -493,6 +493,7 @@ object Schema {
             if (current < 16) migratePlaylistMembers(this)
             installLyrics(this)
             installJournal(this)
+            com.legitimateapps.dulcet.server.playlists.SmartPlaylists.install(this)
             com.legitimateapps.dulcet.server.streaming.ServiceSongs.install(this)
             if (current < 16) {
                 publishersKeepTheirSay(this)
