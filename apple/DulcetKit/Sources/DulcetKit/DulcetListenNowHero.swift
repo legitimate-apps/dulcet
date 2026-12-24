@@ -136,9 +136,10 @@ private struct DulcetListenNowPickCard: View {
                     .padding(DulcetSpacing.sm)
             }
             .frame(width: width)
-#if os(macOS)
-            .contextMenu { menuItems }
+#if os(iOS)
+            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: DulcetListenNowHeroMetrics.cornerRadius, style: .continuous))
 #endif
+            .contextMenu { menuItems }
             .dulcetZoomSource(zoomID, in: zoom)
         }
     }
@@ -269,7 +270,6 @@ private struct DulcetListenNowPickCard: View {
         return .collection(item.playbackSourceKind, id)
     }
 
-#if os(macOS)
     /// An album's or playlist's own menu; a mix, which is on no server, plays and queues.
     @ViewBuilder private var menuItems: some View {
         switch pick.content {
@@ -289,7 +289,6 @@ private struct DulcetListenNowPickCard: View {
             }
         }
     }
-#endif
 
     private func play() {
         switch pick.content {
