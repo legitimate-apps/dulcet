@@ -134,6 +134,7 @@ class PlayBeforeBindTest {
         await("the held Play made once the service binds") { server.requests("getSong").isNotEmpty() }
         assertEquals("jazz-song-1", server.requests("getSong").first()["id"],
             "the genre's first song is requested first; Autoplay may also read its seed")
+        await("the queue on screen") { controller.state.value.currentIndex != null }
         assertEquals("jazz-song-1", controller.state.value.queue[checkNotNull(controller.state.value.currentIndex)].track.rawId)
     }
 
