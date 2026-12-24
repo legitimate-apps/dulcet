@@ -1,5 +1,11 @@
 package com.legitimateapps.dulcet
 
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import com.legitimateapps.dulcet.search.SearchWord
+import com.legitimateapps.dulcet.search.SearchWords
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -106,6 +112,16 @@ internal fun MobileSearchScreen(
     val recentError by presenter.recentSearchError.collectAsStateWithLifecycle()
     var expanded by remember(state.query) { mutableStateOf(setOf<SearchResultType>()) }
     val list = rememberLazyListState()
+    // The words last sent off with Search or picked from the offered ones. While the field holds others, the person is typing.
+    var searched by rememberSaveable { mutableStateOf("") }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val search = { words: String ->
+        if (words != state.query) presenter.updateQuery(words)
+        presenter.commitQuery()
+        searched = words
+        keyboard?.hide()
+        Unit
+    }
     // The query whose results were read to the end: what was looked for wasn't among them.
     var wentToEnd by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(list, state.query) {
@@ -123,7 +139,7 @@ internal fun MobileSearchScreen(
             modifier = Modifier.fillMaxSize().padding(vertical = DulcetSpacing.s),
             verticalArrangement = Arrangement.spacedBy(DulcetSpacing.m),
         ) {
-            PhoneSearchField(state.query, presenter::updateQuery, presenter::commitQuery, "search.query")
+            PhoneSearchField(state.query, presenter::updateQuery, { search(state.query) }, "search.query")
             if (myLibrary != null) PhoneSearchPlaces(state.place, presenter::show)
             // Where these results come from (§16.15): the core's scope, in the shared words. A server
             // that failed or cannot be reached leaves the device's rows showing, labelled.
@@ -172,6 +188,9 @@ internal fun MobileSearchScreen(
                     .semantics { this[SearchObservation] = state },
                 state = list,
             ) {
+                if (state.query != searched) itemsIndexed(SearchWords.offered(state.query, state.rows), key = { _, word -> "word." + word.text }) { index, word ->
+                    PhoneSearchWord(word, index, choose = { search(word.text) }, insert = { presenter.updateQuery(word.text) })
+                }
                 if (state.serverInstead) item("server-instead") {
                     Text(stringResource(SharedR.string.search_server_library), style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = DulcetSpacing.pageGutter)
@@ -212,7 +231,7 @@ internal fun MobileSearchScreen(
                                 }
                             },
                             modifier = Modifier.fillMaxWidth().centredSlots().testTag("search.recent.$index")
-                                .clickable { presenter.updateQuery(query); presenter.commitQuery() },
+                                .clickable { search(query) },
                         )
                     }
                 }
@@ -260,6 +279,30 @@ internal fun MobileSearchScreen(
             }
         }
     }
+}
+
+/** Words the typed ones could become: a tap searches for them, the arrow puts them in the field to go on typing. */
+@Composable
+private fun PhoneSearchWord(word: SearchWord, index: Int, choose: () -> Unit, insert: () -> Unit) {
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    val loud = MaterialTheme.colorScheme.onSurface
+    ListItem(
+        headlineContent = {
+            Text(buildAnnotatedString {
+                append(word.text)
+                word.typed?.let { addStyle(SpanStyle(color = loud), it.first, it.last + 1) }
+            }, color = quiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        },
+        leadingContent = { RecentSearchSlot(null) { Icon(DulcetIcons.Search, null) } },
+        trailingContent = {
+            RecentSearchSlot(null, Modifier.trailingOptical()) {
+                IconButton(insert, Modifier.testTag("search.word.insert.$index")) {
+                    Icon(PhoneSearchIcons.Insert, stringResource(R.string.restyle_search_insert))
+                }
+            }
+        },
+        modifier = Modifier.fillMaxWidth().centredSlots().testTag("search.word.$index").clickable(onClick = choose),
+    )
 }
 
 /** Center the slot in the row, or on the first line of a wrapped large-text query. */
