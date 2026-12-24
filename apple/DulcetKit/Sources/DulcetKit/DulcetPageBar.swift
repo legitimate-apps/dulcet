@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Where a library page's own control stands in the toolbar, in this order.
-enum DulcetPageBarPlace: Int, CaseIterable { case action, sort, more }
+enum DulcetPageBarPlace: Int, CaseIterable { case people, action, sort, more }
 
 extension View {
     /// A library page's own control in the toolbar.
@@ -84,6 +84,7 @@ struct DulcetMacShowsPageBar: ViewModifier {
                 Color.clear.toolbar {
                     // On the right on every page: where a page hides its title, its buttons went to the left edge.
                     ToolbarItem(placement: .primaryAction) { Spacer() }
+                    slot(bar.items[.people])
                     slot(bar.items[.action])
                     slot(bar.items[.sort])
                     slot(bar.items[.more])

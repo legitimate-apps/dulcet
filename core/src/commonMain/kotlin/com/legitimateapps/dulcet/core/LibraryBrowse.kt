@@ -1184,6 +1184,8 @@ private fun JsonObject.readerPlaylist(): CachePlaylistRecord = CachePlaylistReco
     mayPublish = readerBoolean("dulcetMayPublish"),
     mayDelete = readerBoolean("dulcetMayDelete"),
     people = int("dulcetPeople")?.takeIf { it > 1 },
+    peopleNames = playlistPeopleNames(),
+    isNew = readerBoolean("dulcetNew") == true,
 )
 
 /** A JSON boolean; a string or number spelling is not one (null: "not stated"). */

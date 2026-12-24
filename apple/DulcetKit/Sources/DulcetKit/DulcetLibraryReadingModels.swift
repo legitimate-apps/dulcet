@@ -206,9 +206,14 @@ public struct DulcetPlaylistStanding: Sendable, Hashable {
     public var mayDelete: Bool
     /// How many people are in it, the maker included; 0 for a playlist nobody shares.
     public var people: Int
+    /// The first of them by name, the maker first; empty where the server doesn't say.
+    public var named: [DulcetPerson]
+    /// Someone shared it with the person, who hasn't opened it yet.
+    public var isNew: Bool
 
     public init(ownerName: String? = nil, isOwn: Bool = false, inMyLibrary: Bool = true, inServerLibrary: Bool = false,
-                isKeepable: Bool = false, mayRename: Bool = false, mayPublish: Bool = false, mayDelete: Bool = false, people: Int = 0) {
+                isKeepable: Bool = false, mayRename: Bool = false, mayPublish: Bool = false, mayDelete: Bool = false, people: Int = 0,
+                named: [DulcetPerson] = [], isNew: Bool = false) {
         self.ownerName = ownerName
         self.isOwn = isOwn
         self.inMyLibrary = inMyLibrary
@@ -218,6 +223,8 @@ public struct DulcetPlaylistStanding: Sendable, Hashable {
         self.mayPublish = mayPublish
         self.mayDelete = mayDelete
         self.people = people
+        self.named = named
+        self.isNew = isNew
     }
 }
 

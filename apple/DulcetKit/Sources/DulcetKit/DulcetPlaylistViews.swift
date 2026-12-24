@@ -211,6 +211,7 @@ private struct DulcetPlaylistPageContent: View {
     @State private var renaming = false
     @State private var confirmingDelete = false
     @State private var addingSongs = false
+    @State private var showsPeople = false
 #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var editTitleUnderBar = false
@@ -247,7 +248,17 @@ private struct DulcetPlaylistPageContent: View {
                 DulcetPlaylistSongPicker(playlistID: id)
                     .environment(store)
             }
+            .sheet(isPresented: $showsPeople) {
+                if let item = model.window?.header, let people = store.librarySession?.playlistPeople {
+                    DulcetPlaylistPeopleSheet(people: people, item: item) {
+                        showsPeople = false
+                        store.popReader(to: Array(store.readerPath.dropLast()))
+                    }
+                    .environment(store)
+                }
+            }
 #endif
+            .dulcetReadsPeople(of: model.window?.header, in: store)
         }
     }
 
@@ -289,6 +300,7 @@ private struct DulcetPlaylistPageContent: View {
                     .dulcetForeground(.secondaryTextOnWindow)
                     .lineLimit(nil)
             }
+            if let item { DulcetPlaylistPeopleLine(standing: item.standing) }
             if let item, let status = DulcetPlaylistPresentation.status(of: item) {
                 Label(status, systemImage: item.hasPendingChanges || item.isLocalPlaylist ? "arrow.triangle.2.circlepath" : "person")
                     .font(.caption)
@@ -323,6 +335,7 @@ private struct DulcetPlaylistPageContent: View {
     private func stackedPage(_ model: DulcetLibraryWindowModel) -> some View {
         listing(model)
 #if os(macOS)
+            .dulcetPageBarItem(.people, isShown: store.offersPeople(of: model.window?.header)) { peopleButton }
             .dulcetPageBarItem(.action, isShown: showsEdit(model.window)) { if let window = model.window { editButton(window) } }
             .dulcetPageBarItem(.more, isShown: model.window?.header != nil) { if let window = model.window, let item = window.header { moreMenu(item, in: window) } }
 #elseif os(iOS)
@@ -424,6 +437,11 @@ private struct DulcetPlaylistPageContent: View {
         } credit: {
             EmptyView()
         } accessory: {
+#if os(tvOS)
+            if let item { DulcetPlaylistPeopleLine(standing: item.standing) }
+#else
+            if let item { DulcetPlaylistPeopleLine(standing: item.standing) { showsPeople = true } }
+#endif
             if let item, let status = DulcetPlaylistPresentation.status(of: item) {
                 Label(status, systemImage: item.hasPendingChanges || item.isLocalPlaylist ? "arrow.triangle.2.circlepath" : "person")
                     .font(.caption)
@@ -459,6 +477,7 @@ private struct DulcetPlaylistPageContent: View {
     @ToolbarContentBuilder
     private func pageToolbar(_ window: DulcetLibraryWindow) -> some ToolbarContent {
         if let item = window.header {
+            if store.offersPeople(of: item) { ToolbarItem(placement: .primaryAction) { peopleButton } }
             if showsEdit(window) { ToolbarItem(placement: .primaryAction) { editButton(window) } }
             if item.keepTarget != nil {
                 ToolbarItem(placement: .primaryAction) { DulcetPlaylistKeepButton(item: item, style: .glyph) }
@@ -469,6 +488,15 @@ private struct DulcetPlaylistPageContent: View {
 
     private func showsEdit(_ window: DulcetLibraryWindow?) -> Bool {
         window?.header?.isEditable == true && store.playlistEditor != nil
+    }
+
+    private var peopleButton: some View {
+        Button(DulcetStrings.playlistPeople, systemImage: "person.2.fill") { showsPeople = true }
+            .dulcetToolbarMenuTint()
+            .accessibilityIdentifier("dulcet.playlist.people.button")
+#if os(macOS)
+            .help(DulcetStrings.playlistPeople)
+#endif
     }
 
     private func editButton(_ window: DulcetLibraryWindow) -> some View {

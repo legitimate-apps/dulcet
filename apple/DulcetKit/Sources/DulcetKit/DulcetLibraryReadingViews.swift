@@ -1406,6 +1406,7 @@ struct DulcetReaderListRow: View {
                     }
                     }
                     Spacer(minLength: DulcetSpacing.xs)
+                    if item.standing.isNew { DulcetNewMark() }
                     if !offersKeeping {
                         Image(systemName: "chevron.forward")
                             .font(.caption.weight(.semibold))
@@ -1473,7 +1474,8 @@ struct DulcetReaderListRow: View {
         case .artist: showsCounts ? item.albumCount.map(DulcetStrings.artistReleaseCount) ?? "" : ""
         case .playlist:
             // Whose it is when not the person's, and what has yet to reach the server (§18.6).
-            [showsCounts ? item.songCount.map { DulcetStrings.readerCount(.tracks, $0) } : nil, DulcetPlaylistPresentation.status(of: item)]
+            [showsCounts ? item.songCount.map { DulcetStrings.readerCount(.tracks, $0) } : nil, DulcetPeopleLine.inList(item.standing)?.text,
+             DulcetPlaylistPresentation.status(of: item)]
                 .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " \u{00B7} ")
         case .genre: DulcetStrings.readerGenreSummary(albums: item.albumCount, songs: item.songCount)
         case .album: item.albumSubtitle
@@ -1483,7 +1485,8 @@ struct DulcetReaderListRow: View {
 
     private var accessibilityLabel: String {
         let title = rank.map { DulcetStrings.readerRowAccessibility($0.formatted(), item.displayTitle) } ?? item.displayTitle
-        return subtitle.isEmpty ? title : DulcetStrings.readerRowAccessibility(title, subtitle)
+        let said = subtitle.isEmpty ? title : DulcetStrings.readerRowAccessibility(title, subtitle)
+        return item.standing.isNew ? DulcetStrings.readerRowAccessibility(said, DulcetStrings.playlistIsNew) : said
     }
 }
 

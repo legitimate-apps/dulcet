@@ -962,6 +962,7 @@ internal class LibraryReaderSession(
     fun closeDiscoverClients(){discoverClosed=true;discoverAccountRef?.close()}
     private lateinit var favouritesRef: LibraryFavourites
     private lateinit var playlistsRef: PlaylistEditor
+    private lateinit var peopleRef: PlaylistPeople
 
     /**
      * Pending changes the bind that produced this session discarded because the account's USERNAME
@@ -984,11 +985,12 @@ internal class LibraryReaderSession(
         outboxes = ReconnectOutboxes {
             flushRecordingFailure { favouritesRef.flush() }
             flushRecordingFailure { playlistsRef.flush() }
+            flushRecordingFailure { peopleRef.sendOpened() }
             flushRecordingFailure { if(discoverAccountRef!=null || discoverStore.pendingCount()!=0L)discoverAccount().flush() }
             flushRecordingFailure { otherOutboxes.flush() }
         },
         playlistOverlay = object : LibraryPlaylistOverlay {
-            override fun item(cached: CachedPlaylist, pending: PendingUserState?) = playlistsRef.item(cached, pending)
+            override fun item(cached: CachedPlaylist, pending: PendingUserState?) = peopleRef.shown(playlistsRef.item(cached, pending))
             override fun resolve(rawId: String) = playlistsRef.resolve(rawId)
             override fun isLocal(rawId: String) = playlistsRef.isLocal(rawId)
             override fun overlayList(items: List<LibraryItem>) = playlistsRef.overlayList(items)
@@ -1003,6 +1005,9 @@ internal class LibraryReaderSession(
 
     /** Playlist editing (§18.6): create, rename, add, remove, reorder, delete — shown at once. */
     val playlists = PlaylistEditor(database, { reader }, formPost).also { playlistsRef = it }
+
+    /** Who is in a playlist, and which shared ones were opened (§29.9). */
+    val playlistPeople = PlaylistPeople(reader, discoverStore, formPost).also { peopleRef = it }
 
     /**
      * My Library (§29.9): offered only while the account's server advertises `dulcetLibrary`; on
