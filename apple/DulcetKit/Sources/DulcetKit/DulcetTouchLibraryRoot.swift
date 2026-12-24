@@ -191,6 +191,7 @@ private struct DulcetLibraryRowsList: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets(top: DulcetSpacing.xxs, leading: DulcetSpacing.md, bottom: DulcetSpacing.xxs, trailing: DulcetSpacing.md))
         .accessibilityLabel(name.title)
         .accessibilityAddTraits(id.isShown ? .isSelected : [])
     }
