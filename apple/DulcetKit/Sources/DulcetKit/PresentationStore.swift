@@ -140,6 +140,7 @@ public enum DulcetReaderRoute: Hashable, Sendable {
     case artist(DulcetProviderItemID)
     case artistTopSongs(DulcetProviderItemID)
     case playlist(DulcetProviderItemID)
+    case playlistFolder(DulcetProviderItemID)
     case genre(String)
     /// One album list in one order: a home row's "See All".
     case albumList(DulcetAlbumListType)
@@ -398,6 +399,7 @@ public final class DulcetPresentationStore {
 #if os(macOS) || os(iOS)
     /// What is folded in the sidebar and on the Library page, kept on this device.
     var foldedLists = DulcetFoldedLists.saved
+    var openFolders = DulcetFoldedLists.openFolders
 #if os(macOS)
     /// The Mac's sidebar has settled which lists start open, for a person who has not folded any.
     @ObservationIgnored var hasFittedSidebar = false

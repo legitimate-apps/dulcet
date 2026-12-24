@@ -254,8 +254,10 @@ internal abstract class ReaderHandle(
      * screen's or the reader's: it is dropped here, so it can never abort the step that published —
      * a reconnect, a revalidation, a page (the facade guards its own listeners the same way).
      */
-    private fun emit(publication: LibraryPublication) {
+    private fun emit(built: LibraryPublication) {
         if (closed) return
+        // Folders are the person's own, and only their library is sorted into them.
+        val publication = if (query is LibraryQuery.PlaylistList && query !is LibraryQuery.ServerPlaylists) built.copy(playlistFolders = reader.playlistOverlay.folders()) else built
         // While a reconnect completes, a frame identical to the last one says nothing new, so it is
         // not delivered: the sequence's end publishes each screen once more.
         if (reader.completingReconnect && publication == lastBuilt) return
@@ -459,7 +461,7 @@ internal data class ListRequestSpec(
             }
             is LibraryQuery.PlaylistList -> whole("getPlaylists", emptyMap()) {
                 val playlists = parseReaderPlaylists(it)
-                ParsedList(playlists.map { p -> CacheListMember(CacheItemKind.Playlist, p.rawId) }, CacheEntities(playlists = playlists))
+                ParsedList(playlists.map { p -> CacheListMember(CacheItemKind.Playlist, p.rawId) }, CacheEntities(playlists = playlists, playlistFolders = parseReaderPlaylistFolders(it)))
             }
             LibraryQuery.Starred -> whole("getStarred2", emptyMap()) {
                 val entities = parseReaderStarred(it)

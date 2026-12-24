@@ -213,6 +213,7 @@ class ApiUserData(private val ctx: ServerContext) {
                 val pl=resource("playlist",id,p)!!; val items=db.read { playlistEntries(id).map { j("entryId" to it.id,"itemId" to it.track,"addedAt" to stamp(it.added)) } }
                 records+=JsonObject(pl+mapOf("kind" to JsonPrimitive("playlist"),"items" to JsonArray(items)))
             }
+            ctx.apiPlaylistFolders.all(p.user.id).forEach { records+=JsonObject(it+j("kind" to "playlistFolder")) }
             ctx.apiUsers.resource(p.user.id)?.let { records+=JsonObject(it+j("kind" to "account")) }
             connection.prepareStatement("SELECT payload FROM api_play WHERE user_id=? AND payload IS NOT NULL ORDER BY started_at,id").use { statement ->
                 statement.setString(1,p.user.id)

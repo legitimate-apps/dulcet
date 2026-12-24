@@ -169,6 +169,7 @@ What the calling user may do with a playlist is part of every `playlist` element
 | `readonly` | `true` when the caller may not change the songs, otherwise `false`. |
 | `dulcetOwnerName` | The display name of the playlist's maker. Absent when there is none. |
 | `dulcetInLibrary` | `true` when it belongs in the caller's My Library: their own, shared with them by name, or kept with `addToDulcetLibrary`. |
+| `dulcetFolder` | The caller's own folder it is in: see [playlist folders](dulcet-playlist-folders-extension.md). |
 | `dulcetShared` | `true` when somebody else made it and shared it with the caller by name. |
 | `dulcetPeople` | How many people are in it, the maker included. Only from 2 up, and only for the maker and those people. |
 | `dulcetPeopleNames` | The first five of them as `{id, name, me}`, the maker first, then in the order they were added. Present when `dulcetPeople` is; `me` is `true` for the caller and otherwise absent. |

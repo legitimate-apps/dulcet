@@ -5,6 +5,7 @@ The authenticated HTTPS connection directory is described in [`connections.md`](
 The My Library extension is described in [`dulcet-library-extension.md`](dulcet-library-extension.md).
 [Search by lyric](dulcet-lyrics-search-extension.md) describes the local index and its REST response.
 [List every song in another order](dulcet-song-sort-extension.md) describes sorting all songs on the server.
+[Playlist folders](dulcet-playlist-folders-extension.md) describes how a person sorts their playlists.
 
 ## Run it
 
