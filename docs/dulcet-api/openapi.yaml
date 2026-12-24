@@ -5226,6 +5226,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         default:
           $ref: '#/components/responses/Default'
   /me/playlist-recipes/{recipeId}:
@@ -5355,7 +5357,8 @@ paths:
         list they have stays as it is until the new one is saved. With changed words it is made again in the
         same place. The body may change the request on the way. While a job is waiting or working, asking again
         changes nothing. A playlist in the Server Library is updated only for a listener who may change its songs
-        there, else the answer is 403 `permission-denied`.
+        there, else the answer is 403 `permission-denied`. Once an account's playlists for the day are used up, the
+        answer is 429.
       security:
         - oauth2: [user:write]
         - personalToken: [user:write]
@@ -5384,6 +5387,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         default:
           $ref: '#/components/responses/Default'
   /me/playlist-recipes/{recipeId}/questions:
@@ -5412,6 +5417,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         default:
           $ref: '#/components/responses/Default'
   /me/playlist-recipes/{recipeId}/cancel:
