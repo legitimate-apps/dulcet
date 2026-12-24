@@ -46,6 +46,15 @@ class PlaylistListener(val library: PlaylistLibrary, val about: String, val neve
     val known: List<Song> by lazy { heard.filter { (song, what) -> wanted(song) && (what.plays > 0 || what.favorite) }.keys.sortedBy { it.n } }
     fun daysSince(at: Long?): Long = if (at == null) 99_999 else ChronoUnit.DAYS.between(Instant.ofEpochMilli(at).atZone(now.zone).toLocalDate(), now.toLocalDate())
 
+    /** Artists named in typed words. A name that is one plain word counts only when it is written as a name, inside a sentence. */
+    fun named(request: String): List<PlaylistLibrary.Artist> {
+        val plain = " ${request.replace(apart, " ")} "; val low = plain.lowercase()
+        return library.artists.values.filter { it.songs.size >= 3 && it.name.length >= 2 && !refuses(it.name) }.filter { artist ->
+            val name = artist.name.replace(apart, " ").trim()
+            if (' ' in name) " ${name.lowercase()} " in low else Regex("(?<=[\\p{L}\\p{N},’'] )${Regex.escape(name)}(?= )").containsMatchIn(plain) && name.first().let { it.isUpperCase() || !it.isLetter() }
+        }.sortedByDescending { it.name.length }
+    }
+
     // ---- a song as one line ------------------------------------------------------------------------------------
 
     fun row(song: Song, album: Boolean = false, tags: Int = 2): String {
@@ -61,6 +70,7 @@ class PlaylistListener(val library: PlaylistLibrary, val about: String, val neve
 
     companion object {
         private val nothing = Heard()
+        private val apart = Regex("[^\\p{L}\\p{N}'’&!$+-]+")
         fun time(seconds: Int) = "${seconds / 60}:${"%02d".format(Locale.ROOT, seconds % 60)}"
         /** Roughly how many people know it; the number itself says nothing more exact than that. */
         fun people(listeners: Long): String = if (listeners <= 0) "?" else if (listeners >= 10_000) "${(listeners + 500) / 1000}k" else if (listeners >= 1000) "%.1fk".format(Locale.ROOT, listeners / 1000.0) else listeners.toString()

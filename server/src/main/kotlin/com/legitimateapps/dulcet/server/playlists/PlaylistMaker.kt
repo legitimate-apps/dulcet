@@ -396,22 +396,24 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
     }
     private fun answer(said: String): JsonObject = said.indexOf('{').let { from -> if (from < 0) throw IllegalArgumentException() else Json.parseToJsonElement(said.substring(from, said.lastIndexOf('}') + 1)).jsonObject }
     private fun JsonObject.said(name: String, most: Int): String? = (get(name) as? JsonPrimitive)?.contentOrNull?.trim()?.take(most)?.takeIf(String::isNotEmpty)
-    private class Idea(val title: String, val request: String, val because: String?, val songs: List<Song>)
-    /** The ideas in what was [said]. A song an idea names and that isn't here is left out. */
-    private fun ideas(user: User, said: String): List<Idea> = listener(user).library.let { library ->
+    private class Idea(val title: String, val request: String, val because: String?, val seeds: List<PlaylistSeed>)
+    /** The ideas in what was [said]. A song an idea names and that isn't here is left out; with none left it starts from the artists it names. */
+    private fun ideas(user: User, said: String): List<Idea> = listener(user).let { listener ->
         (answer(said)["ideas"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.mapNotNull { idea ->
             val songs = (idea["songs"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.take(8).mapNotNull { named ->
                 val at = named.lastIndexOf(" – ").takeIf { it > 0 } ?: named.lastIndexOf(" - ").takeIf { it > 0 } ?: return@mapNotNull null
-                library.recording(named.substring(at + 3), named.substring(0, at))
+                listener.library.recording(named.substring(at + 3), named.substring(0, at))
             }
-            Idea(idea.said("title", 80) ?: return@mapNotNull null, idea.said("request", 1000) ?: return@mapNotNull null, idea.said("because", 120), songs.distinct())
+            val request = idea.said("request", 1000) ?: return@mapNotNull null
+            val seeds = songs.distinct().map { PlaylistSeed("track", it.track) }.ifEmpty { listener.named(request).take(3).map { PlaylistSeed("artist", it.id) } }
+            Idea(idea.said("title", 80) ?: return@mapNotNull null, request, idea.said("because", 120), seeds)
         }
     }
     private fun Db.Session.keep(user: User, thought: List<Idea>): Boolean {
         val had = (query("SELECT name FROM playlist WHERE owner_id=?", user.id) { it.string("name") } + query("SELECT title FROM api_playlist_recipe WHERE user_id=? AND title IS NOT NULL", user.id) { it.string("title") }).map(::fold).toMutableSet()
         val ideas = thought.filter { had.add(fold(it.title)) }.take(MOST_OUTLINES)
         val now = clock()
-        ideas.forEachIndexed { i, idea -> execute("INSERT INTO api_playlist_recipe(user_id,id,origin,title,request,seeds,because,created,expires) VALUES(?,?,'$SUGGESTED',?,?,?,?,?,?)", user.id, UUID.randomUUID().toString(), idea.title, idea.request, json(idea.songs.map { j("type" to "track", "id" to it.track) }).toString(), idea.because, now - i, now + IDEAS_LAST) }
+        ideas.forEachIndexed { i, idea -> execute("INSERT INTO api_playlist_recipe(user_id,id,origin,title,request,seeds,because,created,expires) VALUES(?,?,'$SUGGESTED',?,?,?,?,?,?)", user.id, UUID.randomUUID().toString(), idea.title, idea.request, written(idea.seeds), idea.because, now - i, now + IDEAS_LAST) }
         // Passed ones are kept a while, so that they don't come back.
         execute("DELETE FROM api_playlist_recipe WHERE user_id=? AND origin='$SUGGESTED' AND playlist_id IS NULL AND created<? AND id NOT IN (SELECT recipe_id FROM api_playlist_job WHERE user_id=? AND recipe_id IS NOT NULL AND state IN ('waiting','working'))", user.id, now - 60 * DAY, user.id)
         if (ideas.isNotEmpty()) tell(user.id, null)

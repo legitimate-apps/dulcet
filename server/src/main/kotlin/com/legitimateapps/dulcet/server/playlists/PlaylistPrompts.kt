@@ -64,7 +64,7 @@ class PlaylistPrompts(private val listener: PlaylistListener, private val tools:
             "album" -> library.songs.filter { it.albumId == seed.id }.takeIf { it.isNotEmpty() }?.let { songs -> add(PlaylistFact("album", songs[0].album, songs.size, "The album ${songs[0].album} by ${songs[0].artist}:\n${songs.joinToString("\n") { listener.row(it, tags = 0) }}")) }
             "playlist" -> playlist(seed.id)?.let { (name, tracks) -> tracks.mapNotNull { library.songOf[it] }.distinct().takeIf { it.isNotEmpty() }?.let { songs -> add(PlaylistFact("playlist", name, songs.size, "The playlist “$name”:\n${songs.take(150).joinToString("\n") { listener.row(it) }}")) } }
         }
-        named(request).filter { it.id !in had }.take(3).forEach { add(artist(it)) }
+        listener.named(request).filter { it.id !in had }.take(3).forEach { add(artist(it)) }
         if (christmas.containsMatchIn(request)) library.songs.filter { it.christmas && it.kind == Kind.SONG && listener.wanted(it) }.sortedByDescending { it.listeners }.let { all ->
             val each = HashMap<String, Int>(); val told = all.filter { each.merge(it.artistId, 1, Int::plus)!! <= 5 }.take(200)
             if (told.isNotEmpty()) add(PlaylistFact("christmas", null, all.size, "The Christmas songs I have, best known first, five an artist:\n${told.joinToString("\n") { listener.row(it) }}"))
@@ -72,14 +72,6 @@ class PlaylistPrompts(private val listener: PlaylistListener, private val tools:
     }
     private fun artist(artist: Artist) = PlaylistFact("artist", artist.name, artist.credited.count { listener.wanted(it) && it.kind == Kind.SONG }, "Everything I have by ${artist.name}, with other takes marked. The number of listeners is a rough worldwide count that badly undercounts some later hits.\n${tools.byArtist(listOf(artist.name), versions = true, limit = 400)}")
     private fun song(song: Song) = PlaylistFact("track", song.title, null, "The song: ${listener.row(song, album = true, tags = 6)}, loudness ${song.loudness ?: "?"}, swing ${song.swing ?: "?"}\nIts words: ${tools.words(song)?.take(1500) ?: "not here"}\n\nMore by ${song.artist}:\n${tools.byArtist(listOf(song.artist), versions = false, limit = 60)}\n\n${tools.similar(listOf(song.n), listOf(song.artist), 90)}")
-    /** Artists named in typed words. A name that is one plain word counts only when it is written as a name, inside a sentence. */
-    private fun named(request: String): List<Artist> {
-        val plain = " ${request.replace(apart, " ")} "; val low = plain.lowercase()
-        return library.artists.values.filter { it.songs.size >= 3 && it.name.length >= 2 && !listener.refuses(it.name) }.filter { artist ->
-            val name = artist.name.replace(apart, " ").trim()
-            if (' ' in name) " ${name.lowercase()} " in low else Regex("(?<=[\\p{L}\\p{N},’'] )${Regex.escape(name)}(?= )").containsMatchIn(plain) && name.first().let { it.isUpperCase() || !it.isLetter() }
-        }.sortedByDescending { it.name.length }
-    }
 
     fun request(request: String, title: String?, facts: List<PlaylistFact>): String = (facts.map { it.text } + "$today\n\nMy request:\n$request" + listOfNotNull(title?.let { "Call it “$it”." })).joinToString("\n\n")
 
@@ -128,7 +120,6 @@ class PlaylistPrompts(private val listener: PlaylistListener, private val tools:
     companion object {
         private const val MOST_ARTISTS = 1000
         private val christmas = Regex("(?i)christmas|xmas|x-mas|holiday|navidad|noël|weihnacht|yule")
-        private val apart = Regex("[^\\p{L}\\p{N}'’&!$+-]+")
         fun text(name: String): String = requireNotNull(PlaylistPrompts::class.java.classLoader.getResourceAsStream("playlists/$name")) { "Missing playlists/$name" }.bufferedReader().use { it.readText() }.trim()
         /** The request behind "… Essentials". */
         fun essentials(artist: String) = "The one $artist playlist I'd need: what everybody knows, what fans would fight for, the ones I keep playing, and something from every era. About 25 songs."
