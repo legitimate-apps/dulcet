@@ -361,8 +361,8 @@ private final class DulcetCarPlayRadio: DulcetCarPlayPage {
             return store.snapshot.accountConnection == .connecting ? template.wait() : template.askToConnect()
         }
         let sections = model.sections, failed = model.hasFailed
-        // Stations are made on the server as they play.
-        guard session.isOnline, !failed else { shown = nil; return template.sayUnreachable() }
+        // Stations are made on the server as they play. A list that is open stays through a gap in the connection.
+        guard session.isOnline && !failed || shown != nil else { return template.sayUnreachable() }
         guard let sections else { return template.wait() }
         guard sections.contains(where: { !$0.stations.isEmpty }) else { shown = nil; return template.say("No Stations Yet") }
         guard sections != shown else { return }
@@ -475,7 +475,11 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
     private func localItems(_ session: DulcetLibrarySession) -> [DulcetReaderItem]? {
         guard let local, session.myLibrary.availability == .available else { return nil }
         let items = session.myLibrary[keyPath: local]
-        return items.isEmpty ? nil : items.sorted { $0.displayTitle.localizedStandardCompare($1.displayTitle) == .orderedAscending }
+        return items.isEmpty ? nil : Self.byName(items)
+    }
+
+    private static func byName(_ items: [DulcetReaderItem]) -> [DulcetReaderItem] {
+        items.sorted { $0.displayTitle.localizedStandardCompare($1.displayTitle) == .orderedAscending }
     }
 
     private func render(_ store: DulcetPresentationStore) {
@@ -485,13 +489,16 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         }
         let own = localItems(session)
         let window = own == nil ? model.window : nil
-        guard let items = own ?? window?.playlists(in: folder, on: session.account?.providerInstanceID), own != nil || window?.freshness != .loading,
+        guard var items = own ?? window?.playlists(in: folder, on: session.account?.providerInstanceID), own != nil || window?.freshness != .loading,
               !(window?.items.isEmpty == true && window?.itemsState == .loading) else { return template.wait() }
         guard !items.isEmpty else {
             shown = nil
             if case .unavailable = window?.freshness { return template.sayUnreachable() }
             return template.say("Nothing here yet")
         }
+        // Genres come all at once, so a letter is found among them here, as in the person's own lists.
+        let whole = own != nil || model.query == .genres
+        if model.query == .genres { items = Self.byName(items) }
         if let request = model.anchorRequest, request.isChosen, request.sequence != answeredLetter, own == nil {
             answeredLetter = request.sequence
             firstID = request.id
@@ -504,10 +511,10 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         let next = Shown(items: page, header: window?.header, first: first, more: more)
         guard next != shown else { return }
         shown = next
-        show(next, of: items, own: own != nil, playing: store.snapshot.nowPlaying?.current.id)
+        show(next, of: items, whole: whole, playing: store.snapshot.nowPlaying?.current.id)
     }
 
-    private func show(_ page: Shown, of items: [DulcetReaderItem], own: Bool, playing: DulcetProviderItemID?) {
+    private func show(_ page: Shown, of items: [DulcetReaderItem], whole: Bool, playing: DulcetProviderItemID?) {
         guard let owner else { return }
         tracks = [:]
         pictures = []
@@ -539,7 +546,7 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         var top: [CPListItem] = []
         if page.first == 0 { top = playRows(page, items: items, owner: owner) }
         if named, page.more || page.first > 0 {
-            top.append(owner.action("Go to a Letter", symbol: "textformat.abc") { [weak self] in self?.chooseLetter(own: own, items: items) })
+            top.append(owner.action("Go to a Letter", symbol: "textformat.abc") { [weak self] in self?.chooseLetter(among: whole ? items : nil) })
         }
         if page.first > 0 {
             top.append(owner.action("Previous", symbol: "chevron.up") { [weak self] in
@@ -603,7 +610,7 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
     /// Whether the rows are in name order, so a letter means a place in them.
     private var named: Bool {
         switch model.query {
-        case .artists, .albums(.alphabeticalByName): true
+        case .artists, .albums(.alphabeticalByName), .genres: true
         case .songs: DulcetCatalogIndex.isAvailable(for: .songs, songsSort: model.window?.songsOrder?.shown ?? "title")
         default: false
         }
@@ -617,7 +624,8 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
 
     private static func order(_ letter: String) -> String { letter == "#" ? "~" : letter }
 
-    private func chooseLetter(own: Bool, items: [DulcetReaderItem]) {
+    /// `items` where every row is here; otherwise the server knows where the letter starts.
+    private func chooseLetter(among items: [DulcetReaderItem]?) {
         guard let owner else { return }
         let letters = DulcetCatalogIndex.letters
         let template = CPListTemplate(title: "Go to a Letter", sections: [CPListSection(items: letters.map { letter in
@@ -625,7 +633,7 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
             item.handler = { [weak self, weak owner] _, completion in
                 completion()
                 guard let self else { return }
-                if own { self.firstID = items.first { Self.order(Self.letter(of: $0.displayTitle)) >= Self.order(letter) }?.id; self.observe() }
+                if let items { self.firstID = items.first { Self.order(Self.letter(of: $0.displayTitle)) >= Self.order(letter) }?.id; self.observe() }
                 else { self.model.jumpToLetter(letter) }
                 owner?.controller?.popTemplate(animated: true) { _, _ in }
             }
