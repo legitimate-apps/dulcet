@@ -175,8 +175,10 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
     /// The outline is being changed to match the store, so what it reports is not the person's.
     private var isMatching = false
     /// The row that was lit when the mouse button went down: only a click on that one is a second click.
-    private var rowLitBeforeClick = -1
+    private var litBeforeClick: DulcetMacSidebarEntry.ID?
     private var isClicking = false
+    /// The outline has said which row the click under way chose.
+    private var clickWasTaken = false
     /// A chosen row that is lit while its page has not been asked for yet.
     private var awaitedChoice: DispatchWorkItem?
 
@@ -189,6 +191,8 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
         self.rowHeight = rowHeight
         self.headingHeight = headingHeight
         let shape = { (sections: [DulcetMacSidebarSection]) in sections.map { ($0.id, $0.listedEntries.map(\.id)) } }
+        // A row being pressed is lit, but not yet the store's: putting the store's back would lose the click.
+        let pressed = isClicking || awaitedChoice != nil ? node(atRow: outline.selectedRow)?.entryID : nil
         let reshaped = !shape(sections).elementsEqual(shape(updated)) { $0.0 == $1.0 && $0.1 == $1.1 }
         sections = updated
         entries = Dictionary(updated.flatMap(\.listedEntries).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -210,8 +214,11 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
                 match(entryNode(entry.id), isOpen: !collapsed.contains(list.id), at: reshaped, in: outline)
             }
         }
-        // The store still has the row before the one just chosen.
-        if awaitedChoice == nil || reshaped { select(selection, in: outline) }
+        if let pressed, entries[pressed] != nil {
+            if reshaped { light(outline.row(forItem: entryNode(pressed)), in: outline) }
+        } else {
+            select(selection, in: outline)
+        }
         outline.enumerateAvailableRowViews { view, _ in
             (view.view(atColumn: 0) as? DulcetMacSidebarCell)?.redraw(isLit: view.isSelected)
         }
@@ -228,10 +235,15 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
         let rows = sections.lazy.flatMap(\.listedEntries).filter { $0.id.row == selection }
             .map { outline.row(forItem: self.entryNode($0.id)) }
         // Nothing is lit while the row is folded away, as in Music.
-        guard let row = rows.first(where: { $0 >= 0 }) else {
+        light(rows.first { $0 >= 0 } ?? -1, in: outline)
+    }
+
+    private func light(_ row: Int, in outline: NSOutlineView) {
+        guard row >= 0 else {
             outline.deselectAll(nil)
             return
         }
+        guard outline.selectedRow != row else { return }
         outline.selectRowIndexes([row], byExtendingSelection: false)
         outline.scrollRowToVisible(row)
     }
@@ -333,14 +345,26 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
     }
 
     fileprivate func clickBegins(in outline: NSOutlineView) {
-        rowLitBeforeClick = outline.selectedRow
+        litBeforeClick = node(atRow: outline.selectedRow)?.entryID
         isClicking = true
+        clickWasTaken = false
     }
 
-    fileprivate func clickEnded() { isClicking = false }
+    fileprivate func clickEnded() {
+        // When its rows were laid out anew under the press, the outline does not say what was chosen.
+        if !clickWasTaken, let entry = outline.flatMap({ node(atRow: $0.selectedRow)?.entryID }), entry != litBeforeClick {
+            choose(entry)
+        }
+        isClicking = false
+    }
 
     func outlineViewSelectionDidChange(_ notification: Notification) {
         guard !isMatching, let outline, let entry = node(atRow: outline.selectedRow)?.entryID else { return }
+        clickWasTaken = true
+        choose(entry)
+    }
+
+    private func choose(_ entry: DulcetMacSidebarEntry.ID) {
         // The row lights up at the press. Its page, which can take long to build, begins once that is on
         // the screen; through a held arrow key only the row it stops on gets one.
         awaitedChoice?.cancel()
@@ -355,7 +379,7 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
 
     /// The end of a click on any row. One on the row that was already lit returns it to its first page.
     @objc fileprivate func clicked(_ sender: NSOutlineView) {
-        guard sender.clickedRow == rowLitBeforeClick, let entry = node(atRow: sender.clickedRow)?.entryID else { return }
+        guard let entry = node(atRow: sender.clickedRow)?.entryID, entry == litBeforeClick else { return }
         awaitedChoice?.cancel()
         awaitedChoice = nil
         onChoose(entry.row, true)
