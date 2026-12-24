@@ -281,7 +281,8 @@ public final class DulcetLibrarySession {
     /// reconnect make one follow-up, not one each, and a request answered straight away never
     /// starts a follow-up. Keyed on the generation because a replaced reader's reconnect is never
     /// answered to this session: a plain flag would stay set and swallow every later reconnect.
-    @ObservationIgnored private var reconnectInFlightGeneration: Int?
+    /// Observed: the connection's message reads it.
+    private var reconnectInFlightGeneration: Int?
     @ObservationIgnored private var reconnectFollowUp = false
     @ObservationIgnored private var requestedInitialMyLibraryRefresh = false
     @ObservationIgnored private var serverAnswerRevision = 0
@@ -374,6 +375,8 @@ public final class DulcetLibrarySession {
     @ObservationIgnored public var onSavedReconnectRequested: (@MainActor () -> Void)?
     @ObservationIgnored public var onServerIdentityChanged: (@MainActor () -> Void)?
     @ObservationIgnored public var onServerConnectionChanged: (@MainActor (Bool) -> Void)?
+    /// The server was away and answers again.
+    @ObservationIgnored public var onServerAnswersAgain: (@MainActor () -> Void)?
     @ObservationIgnored public var wantsPlaybackConnectionRecovery: (@MainActor () -> Bool)?
     @ObservationIgnored public var onConnectionEnvironmentChanged: (@MainActor (Bool, Bool) -> Void)?
     /// Receives the playable tracks of every screen publication, for queue restoration.
@@ -482,6 +485,12 @@ public final class DulcetLibrarySession {
     /// Presentations keep any rows they have while the path changes and the reader reconnects.
     var isSettlingConnection: Bool { heldUnreachable != nil || recoveryGrace != nil }
 
+    /// A reconnect is under way and nothing has failed. A reader that was offline says so until the server's first
+    /// answers are in, which on a slow line takes seconds.
+    var isReconnecting: Bool {
+        mode == .connected && reconnectInFlightGeneration == readerGeneration && connectionFailure == nil && !serverIsAway
+    }
+
     /// The one connection indicator every screen draws, or nil when there is nothing to say.
     /// `connecting` is the account's own reconnect in flight (the store knows it, the session does
     /// not).
@@ -489,7 +498,9 @@ public final class DulcetLibrarySession {
         let indicator = DulcetConnectionIndicator.choose(
             mode: mode, deviceOffline: isDeviceOffline, connectionFailure: connectionFailure,
             connecting: connecting, serverReadFailed: serverReadFailed)
-        return isSettlingConnection && indicator?.cause == .serverUnreachable ? nil : indicator
+        guard indicator?.cause == .serverUnreachable else { return indicator }
+        if isSettlingConnection { return nil }
+        return isReconnecting ? .init(cause: .connecting) : indicator
     }
 
     /// Whether the reader may read the server now, as far as this session knows: connected, and
@@ -654,7 +665,10 @@ public final class DulcetLibrarySession {
         serverIsAway = false
         made.observeServerAway { [weak self] away in
             guard let self, self.readerGeneration == generation else { return }
+            let wasAway = self.serverIsAway
             self.serverIsAway = away
+            // On the way to the background, and without a network, it is taken back unanswered.
+            if wasAway, !away, self.foreground, self.lastReachable != false { self.onServerAnswersAgain?() }
         }
         if playbackIsLoading { made.songWaits(true) }
         let carried = carriedPlaylistQuestions?.account == account ? carriedPlaylistQuestions?.questions ?? [] : []
@@ -1760,7 +1774,7 @@ public final class DulcetLibraryWindowModel {
         // A list left at a letter is still stored from there on. A page opened again starts at the top,
         // which is being read; until then it is loading, not a list that begins at P.
         if self.window == nil, window.leadingOffset > 0, case .cached(.revalidating, _) = window.freshness { return }
-        if window.freshness.isConnectionFailure {
+        if window.freshness.isConnectionFailure, !(window.freshness.isOffline && session?.isReconnecting == true) {
             session?.noteSurfaceTransportFailure(from: DulcetReaderSurface(self))
         } else if window.freshness == .live, self.window?.freshness != .live {
             session?.noteFreshServerAnswer()

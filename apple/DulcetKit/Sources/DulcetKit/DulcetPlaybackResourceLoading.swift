@@ -90,12 +90,18 @@ public struct DulcetPlaybackTransportRetryPolicy: Equatable, Sendable {
     public let budget: TimeInterval
     public let slowAfter: TimeInterval?
     public let slowDelay: TimeInterval?
+    /// How long a read brings nothing before another goes out beside it, and before that one is made anew. What a dead
+    /// spot cut off goes on only with its connection's next resend, long after the line is back, or never. The first
+    /// to bring something goes on alone, and nobody hears of the others: they are no failure of the song or of the
+    /// address, and a server that is only slow still answers the first.
+    public let silence: TimeInterval?
 
     public init(
         delays: [TimeInterval],
         budget: TimeInterval,
         slowAfter: TimeInterval? = nil,
-        slowDelay: TimeInterval? = nil
+        slowDelay: TimeInterval? = nil,
+        silence: TimeInterval? = nil
     ) {
         precondition(delays.allSatisfy { $0.isFinite && $0 >= 0 } && budget.isFinite && budget >= 0)
         if let slowAfter, let slowDelay {
@@ -105,18 +111,21 @@ public struct DulcetPlaybackTransportRetryPolicy: Equatable, Sendable {
         self.budget = budget
         self.slowAfter = slowAfter
         self.slowDelay = slowDelay
+        self.silence = silence
     }
 
     /// Nothing is asked again.
     public static let none = DulcetPlaybackTransportRetryPolicy(delays: [], budget: 0)
-    /// What playback uses: quick at first so a handover is barely heard, 15 s probes through
-    /// 10 minutes, 60 s probes from 10 to 30 minutes, and a hard stop at 30 minutes (while a
-    /// network return or topology change wakes any waiting probe immediately).
+    /// What playback uses: quick at first so a handover is barely heard, 5 s probes for about two
+    /// minutes, as long as most dead spots on a drive, 15 s probes through 10 minutes, 60 s probes
+    /// from 10 to 30 minutes, and a hard stop at 30 minutes (while a network return or topology
+    /// change wakes any waiting probe immediately).
     public static let playback = DulcetPlaybackTransportRetryPolicy(
-        delays: [0.5, 1, 2, 4, 8, 15],
+        delays: [0.5, 1, 2, 4] + Array(repeating: 5, count: 15) + [15],
         budget: outageMaximumDuration,
         slowAfter: outageSlowProbeAfter,
-        slowDelay: outageSlowProbeInterval
+        slowDelay: outageSlowProbeInterval,
+        silence: 5
     )
 
     func delay(afterFailures failures: Int, elapsed: TimeInterval) -> TimeInterval? {
@@ -239,6 +248,12 @@ public struct DulcetPlaybackAuthorizedRequest: @unchecked Sendable,
 public protocol DulcetPlaybackRouteFailureReporting: AnyObject, Sendable {
     func reportTransportFailure(routeBaseURL: String, routeGeneration: Int64, routeAttemptGeneration: Int64,
         completion: @escaping @Sendable () -> Void)
+    /// Whether none of the server's addresses can be used for now, while the account may still read from it.
+    var waitsForAddress: Bool { get }
+}
+
+public extension DulcetPlaybackRouteFailureReporting {
+    var waitsForAddress: Bool { false }
 }
 
 public protocol DulcetPlaybackRequestAuthorizing: AnyObject, Sendable {
@@ -704,7 +719,23 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         activeRetries[retryID] = retrying
         lock.unlock()
         attempt(request, progressive: progressive, retrying: retrying)
+        if progressive == nil, let silence = transportRetry.silence { watch(request, retrying: retrying, silence: silence, after: silence) }
         return retrying
+    }
+
+    /// Has a read that brings nothing asked for once more beside it (``DulcetPlaybackTransportRetryPolicy/silence``).
+    private func watch(_ request: DulcetPlaybackResourceLoadRequest, retrying: RetryingPlaybackLoadOperation,
+                       silence: TimeInterval, after wait: TimeInterval) {
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + wait) { [weak self, weak retrying] in
+            guard let self, let retrying else { return }
+            let asks = lock.withLock { !holdsTransfers && !playbackPaused }
+            guard let look = retrying.look(for: silence, asks: asks) else { return }
+            if let beside = look.beside {
+                Self.rangeGuardLogger.notice("Playback byte-range read is silent; asking beside it")
+                ask(request, progressive: nil, retrying: retrying, generation: beside, isRetryAttempt: true)
+            }
+            watch(request, retrying: retrying, silence: silence, after: look.wait)
+        }
     }
 
     private var receivedBytes: UInt64 = 0
@@ -745,6 +776,11 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
             guard let self else { retrying.finish(.cancelled); return }
             self.attempt(request, progressive: progressive, retrying: retrying)
         }) else { return }
+        ask(request, progressive: progressive, retrying: retrying, generation: generation, isRetryAttempt: isRetryAttempt)
+    }
+
+    private func ask(_ request: DulcetPlaybackResourceLoadRequest, progressive: ProgressivePlaybackBuffer?,
+                     retrying: RetryingPlaybackLoadOperation, generation: UInt64, isRetryAttempt: Bool) {
         let inner = loadOnce(
             request,
             progressive: progressive,
@@ -820,7 +856,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         let refused = terminalFailure
         lock.unlock()
         if let refused { completion(refused); return operation }
-        begin(request, progressive: progressive, busy: busy, isRetryAttempt: isRetryAttempt, onProgress: onProgress,
+        begin(request, progressive: progressive, busy: busy, isRetryAttempt: isRetryAttempt, isCurrent: isCurrent, onProgress: onProgress,
               waited: waited, networkLoss: networkLoss, operation: operation, retire: retire, settle: settle)
         return operation
     }
@@ -832,6 +868,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         progressive: ProgressivePlaybackBuffer?,
         busy: (@Sendable (TimeInterval) -> Void)?,
         isRetryAttempt: Bool,
+        isCurrent: @escaping @Sendable () -> Bool,
         onProgress: (@Sendable () -> Void)?,
         waited: (@Sendable (TimeInterval) -> Void)?,
         networkLoss: (@Sendable () -> Bool)?,
@@ -843,7 +880,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         let cancellation: @Sendable () -> Void = { completion(.cancelled) }
         let again: @Sendable () -> Void = { [weak self, weak operation] in
             guard let self, let operation else { completion(.cancelled); return }
-            begin(request, progressive: progressive, busy: busy, isRetryAttempt: isRetryAttempt, onProgress: onProgress,
+            begin(request, progressive: progressive, busy: busy, isRetryAttempt: isRetryAttempt, isCurrent: isCurrent, onProgress: onProgress,
                   waited: waited, networkLoss: networkLoss, operation: operation, retire: retire, settle: settle)
         }
         guard !holds(operation, waited: waited, cancellation: cancellation, start: again) else { return }
@@ -857,6 +894,10 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
             guard !holds(operation, waited: waited, cancellation: cancellation, start: again) else { return }
             switch result {
             case let .failure(error):
+                // The server's only address rests after a failure, or doesn't answer yet: still the same outage.
+                if error == .transport, progressive == nil, self.lock.withLock({ self.hasDelivered }),
+                   (self.authorizer as? any DulcetPlaybackRouteFailureReporting)?.waitsForAddress == true,
+                   networkLoss?() == true { return }
                 completion(.failed(error: error, refreshReason: nil))
             case let .success(authorized):
                 let failTransport: @Sendable (DulcetPlaybackFailure, Error?) -> Void = { [weak self, weak operation] failure, error in
@@ -877,7 +918,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                         if ridesOut, networkLoss?() == true { return }
                         completion(.failed(error: failure, refreshReason: nil))
                     }
-                    if (failure == .transport || failure == .tlsUntrusted),
+                    if isCurrent(), (failure == .transport || failure == .tlsUntrusted),
                        let reporter = self?.authorizer as? any DulcetPlaybackRouteFailureReporting,
                        let base = authorized.routeBaseURL, let generation = authorized.routeGeneration,
                        let attempt = authorized.routeAttemptGeneration, attempt >= 0 {
@@ -1504,7 +1545,12 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
     private var cancelled = false
     private var losses = 0
     private var attemptGeneration: UInt64 = 0
+    private var lastGeneration: UInt64 = 0
     private var receivedProgress = false
+    /// When the current attempt last brought something, or began.
+    private var lastSign: TimeInterval = 0
+    /// The attempt beside the current one. It takes its place with the first thing it brings.
+    private var beside: (generation: UInt64, operation: (any DulcetPlaybackResourceLoadOperation)?)?
     /// Monotonic: the budget is a duration, never a wall-clock difference.
     private var firstLoss: TimeInterval?
     private var paused = false
@@ -1522,10 +1568,34 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
         lock.lock()
         defer { lock.unlock() }
         guard !cancelled, completion != nil else { return nil }
-        attemptGeneration &+= 1
+        attemptGeneration = nextGeneration()
         receivedProgress = false
+        lastSign = ProcessInfo.processInfo.systemUptime
         restartWork = restart
         return (attemptGeneration, losses > 0)
+    }
+
+    private func nextGeneration() -> UInt64 {
+        lastGeneration &+= 1
+        return lastGeneration
+    }
+
+    /// When to look again, and the number of an attempt to be made beside the current one if that has brought nothing
+    /// for `silence`. Nil once the read is over.
+    func look(for silence: TimeInterval, asks: Bool) -> (wait: TimeInterval, beside: UInt64?)? {
+        lock.lock()
+        guard !cancelled, completion != nil else { lock.unlock(); return nil }
+        let left = lastSign + silence - ProcessInfo.processInfo.systemUptime
+        guard asks, inner != nil, busyDeadline == nil, left <= 0 else {
+            lock.unlock()
+            return (left > 0 ? left : silence, nil)
+        }
+        let former = beside?.operation
+        let generation = nextGeneration()
+        beside = (generation, nil)
+        lock.unlock()
+        former?.cancel()
+        return (silence, generation)
     }
 
     func isCurrent(generation: UInt64) -> Bool {
@@ -1536,21 +1606,47 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
 
     /// Time a transfer was kept waiting on purpose is no part of an outage.
     func excuse(_ seconds: TimeInterval) {
-        lock.withLock { firstLoss? += seconds }
+        lock.withLock {
+            firstLoss? += seconds
+            lastSign = ProcessInfo.processInfo.systemUptime
+        }
     }
 
     func noteProgress(generation: UInt64) {
         lock.lock()
-        if attemptGeneration == generation { receivedProgress = true }
+        let overtakes = generation == beside?.generation
+        guard !cancelled, completion != nil, overtakes || generation == attemptGeneration else { lock.unlock(); return }
+        let slower = overtakes ? inner : beside?.operation
+        var waiting: DispatchWorkItem?
+        if overtakes {
+            inner = beside?.operation
+            attemptGeneration = generation
+            waiting = pending
+            pending = nil
+            retryWork = nil
+            busyDeadline = nil
+        }
+        beside = nil
+        receivedProgress = true
+        lastSign = ProcessInfo.processInfo.systemUptime
         lock.unlock()
+        waiting?.cancel()
+        slower?.cancel()
     }
 
     func install(_ operation: any DulcetPlaybackResourceLoadOperation, generation: UInt64) {
         lock.lock()
-        let shouldCancel = cancelled || completion == nil || attemptGeneration != generation
-        if !shouldCancel { inner = operation }
+        let isWanted = !cancelled && completion != nil
+        if isWanted, attemptGeneration == generation {
+            inner = operation
+        } else if isWanted, beside?.generation == generation {
+            beside?.operation = operation
+        } else {
+            lock.unlock()
+            operation.cancel()
+            return
+        }
         lock.unlock()
-        if shouldCancel { operation.cancel() }
     }
 
     enum RetryDecision {
@@ -1647,7 +1743,7 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
         if let pending, let work = retryWork {
             self.pending = nil
             self.retryWork = nil
-            self.attemptGeneration &+= 1
+            self.attemptGeneration = nextGeneration()
             lock.unlock()
             pending.cancel()
             DispatchQueue.global(qos: .userInitiated).async(execute: work)
@@ -1655,8 +1751,11 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
         }
         if cancelInFlight, busyDeadline == nil, let oldInner = inner, let work = restartWork, losses > 0 || !receivedProgress {
             self.inner = nil
-            self.attemptGeneration &+= 1
+            self.attemptGeneration = nextGeneration()
+            let beside = self.beside?.operation
+            self.beside = nil
             lock.unlock()
+            beside?.cancel()
             oldInner.cancel()
             DispatchQueue.global(qos: .userInitiated).async(execute: work)
             return
@@ -1678,9 +1777,12 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
         self.retryWork = nil
         self.restartWork = nil
         self.inner = nil
+        let beside = self.beside?.operation
+        self.beside = nil
         let pending = self.pending
         self.pending = nil
         lock.unlock()
+        beside?.cancel()
         pending?.cancel()
         onFinish?()
         completion?(outcome, admitted)
@@ -1689,7 +1791,7 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
     func cancel() {
         lock.lock()
         cancelled = true
-        attemptGeneration &+= 1
+        attemptGeneration = nextGeneration()
         let inner = inner
         self.inner = nil
         let pending = pending

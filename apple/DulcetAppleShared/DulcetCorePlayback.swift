@@ -395,6 +395,8 @@ private final class DulcetCorePlaybackRequestContext: DulcetPlaybackRequestAutho
             routeAttemptGeneration: routeAttemptGeneration, completion: completion)
     }
 
+    var waitsForAddress: Bool { source?.select()?.client.connectionsEnrolled == true }
+
     func isCurrent(routeBaseURL: String, routeGeneration: Int64) -> Bool {
         source?.select()?.client.isPreparedRequestCurrent(routeBaseUrl: routeBaseURL, routeGeneration: routeGeneration) == true
     }

@@ -1074,6 +1074,13 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         routeRecoveryTask = nil
         scheduleRouteRecovery(attemptID: attemptID, error: routeRecoveryError, immediately: true)
     }
+    /// The server answers after a silence without a change of the network, as at the end of a dead spot.
+    func serverAnswersAgain() {
+        guard hasIdentityAuthority else { return }
+        engine.wakeTransportRetries(topologyChanged: false)
+        retryRouteRecoveryNow()
+    }
+
     func setServerAvailable(_ available: Bool) {
         guard hasIdentityAuthority else { return }
         Self.log.notice("server available=\(available, privacy: .public)")
