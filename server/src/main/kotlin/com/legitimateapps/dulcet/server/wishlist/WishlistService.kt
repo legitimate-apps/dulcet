@@ -207,7 +207,11 @@ class WishlistService(private val ctx:ServerContext,private val clock:()->Long=S
             if(expectedRevision!=null && expectedRevision!=wish.revision)throw ApiProblem(412,"precondition-failed")
             if(wish.externalIds[key]!=mbid) {
                 if(wish.kind!=DiscoverKind.Album || wish.externalIds[key]!=null || wish.state=="fulfilled")throw ApiProblem(409,"wish-matched")
-                ctx.wishJobs.found(this,wish,DiscoverItem(kind=DiscoverKind.Album,title=wish.snapshot.title,artist=wish.snapshot.artist,year=wish.snapshot.year,externalIds=mapOf(key to mbid)))
+                // Everyone who asked for the same album has waited for the same answer.
+                val same=wish.externalIds[DEEZER_ALBUM]?.let { album -> query("SELECT * FROM wishlist_wish WHERE kind=? AND state<>'fulfilled'",DiscoverKind.Album.wire,map=store::row)
+                    .filter { it.id!=wish.id && it.externalIds[DEEZER_ALBUM]==album && it.externalIds[key]==null } }.orEmpty()
+                for(one in listOf(wish)+same)
+                    ctx.wishJobs.found(this,one,DiscoverItem(kind=DiscoverKind.Album,title=one.snapshot.title,artist=one.snapshot.artist,year=one.snapshot.year,externalIds=mapOf(key to mbid)))
             }
             store.read(this,wish.userId,wishId)!!
         }

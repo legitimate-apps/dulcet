@@ -5474,6 +5474,11 @@ paths:
         schema:
           type: boolean
           default: false
+      - name: match
+        in: query
+        description: Only wishes with this match. `none` lists what an administrator has to give an album.
+        schema:
+          type: string
       - name: userId
         in: query
         schema:

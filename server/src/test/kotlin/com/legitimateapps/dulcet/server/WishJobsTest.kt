@@ -215,12 +215,15 @@ class WishJobsTest {
         lidarr.refuse = 500; assertFalse("secret words" in test().toString()); assertEquals(0, lidarr.writes().size)
     } } }
 
-    @Test fun anArtistLidarrOnlyKeepsIsSwitchedOnForThisAlbumAlone() = runBlocking<Unit> { FakeLidarr().use { lidarr -> F().use { f ->
+    @Test fun anArtistLidarrDoesNotMonitorStaysSoAndTheAlbumIsLookedForAgainEachDay() = runBlocking<Unit> { FakeLidarr().use { lidarr -> F().use { f ->
         f.connect(lidarr); lidarr.artists[9] = false; lidarr.albums += j("id" to 5, "foreignAlbumId" to otherAlbum, "artistId" to 9, "monitored" to true)
-        lidarr.knows(album, "Kid A Mnesia", "Radiohead", artistId = 9); f.wish(f.ann); f.ctx.lidarrWishes.work()
-        assertEquals(listOf("album/monitor", "artist/editor", "album"), lidarr.writes().map { it.path })
-        assertEquals("false", lidarr.albums.single { it.str("foreignAlbumId") == otherAlbum }.str("monitored"), "off before its artist is on")
-        assertEquals("none", lidarr.writes()[1].body!!.str("monitorNewItems")); assertEquals(true, lidarr.artists[9]); assertEquals("taken", f.stateOfJob())
+        lidarr.knows(album, "Kid A Mnesia", "Radiohead", artistId = 9); val wish = f.wish(f.ann); f.ctx.lidarrWishes.work()
+        assertEquals(listOf("album"), lidarr.writes().map { it.path }, "nothing the household set there is touched"); assertEquals("taken", f.stateOfJob())
+        f.ctx.lidarrWishes.work(); assertEquals(emptyList(), lidarr.searched.toList())
+        fun aDay() = f.ctx.db.write { execute("UPDATE api_wish_job SET next_attempt=next_attempt-?", 25 * 3_600_000L) }
+        aDay(); f.ctx.lidarrWishes.work(); f.ctx.lidarrWishes.work(); assertEquals(listOf(101), lidarr.searched.toList())
+        lidarr.artists[9] = true; aDay(); f.ctx.lidarrWishes.work(); assertEquals(1, lidarr.searched.size, "Lidarr takes what turns up by itself now")
+        lidarr.artists[9] = false; aDay(); f.unwish(wish); f.ctx.lidarrWishes.work(); assertEquals(1, lidarr.searched.size)
     } } }
 
     private fun deezerRow(id: Int, title: String, by: String = "Radiohead", type: String = "album", tracks: Int = 10) = j("id" to id, "title" to title, "md5_image" to "5bbfab8ae2def08b9d58932b5e6121a4", "nb_tracks" to tracks, "record_type" to type, "artist" to j("name" to by))
