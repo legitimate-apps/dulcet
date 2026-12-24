@@ -2,6 +2,8 @@ package com.legitimateapps.dulcet.server.api
 
 import com.legitimateapps.dulcet.server.Ids
 import com.legitimateapps.dulcet.server.ServerContext
+import com.legitimateapps.dulcet.server.auth.PlaylistAction
+import com.legitimateapps.dulcet.server.auth.PlaylistAnswer
 import com.legitimateapps.dulcet.server.db.Db
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -86,8 +88,8 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
                         // context, preserving ordinary REST scrobble delivery and its response.
                         val playlist = playlistContext?.let { context ->
                             string("""SELECT p.id FROM playlist p JOIN playlist_track pt ON pt.playlist_id=p.id
-                                WHERE p.id=? AND pt.track_id=? AND (p.owner_id=? OR p.public=1) LIMIT 1""",
-                                context, id, call.user.id)
+                                WHERE p.id=? AND pt.track_id=? AND ${ctx.access.playlists.readable(call.user.id, "p")} LIMIT 1""",
+                                context, id)
                         }
                         if (playlist != null) {
                             ensureAnnotation(call.user.id, "playlist", playlist)
@@ -111,31 +113,33 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
                 if (!name.equals(call.user.name, true) && !call.user.isAdmin) throw SubsonicError.notAuthorized()
                 ctx.users.find(name) ?: throw SubsonicError.notFound("User")
             }
-            val rows = db.read {
-                if (owner != null) playlistRows("p.owner_id = ?", owner.id)
-                // An admin sees every user's playlists, read-only unless they own them.
-                else if (call.user.isAdmin) playlistRows("1 = 1")
-                else playlistRows("p.owner_id = ? OR p.public = 1", call.user.id)
-            }
+            val readable = ctx.access.playlists.readable(call.user.id, "p")
+            val rows = db.read { if (owner != null) playlistRows("p.owner_id = ? AND $readable", owner.id) else playlistRows(readable) }
             ok { child("playlists") { rows.forEach { add(playlistNode(it, call.user.id,ctx)) } } }
         },
         "getPlaylist" to { call ->
             val id = call.required("id")
-            val row = db.read { playlistRows("p.id = ?", id).firstOrNull() } ?: throw SubsonicError.notFound("Playlist")
-            if (row.ownerId != call.user.id && !row.public && !call.user.isAdmin) throw SubsonicError.notFound("Playlist")
-            ok { put(playlistWithEntries(ctx, call, row)) }
+            db.read {
+                requirePlaylist(ctx, call, id, PlaylistAction.Read)
+                val row = playlistRows("p.id = ?", id).first()
+                ok { put(playlistWithEntries(ctx, call, row)) }
+            }
         },
         "createPlaylist" to { call ->
             val songIds = call.params("songId").filter(String::isNotEmpty)
             val existingId = call.param("playlistId")?.takeIf(String::isNotEmpty)
             val now = System.currentTimeMillis()
-            val id = if (existingId != null) {
-                val row = db.read { playlistRows("p.id = ?", existingId).firstOrNull() } ?: throw SubsonicError.notFound("Playlist")
-                if (row.ownerId != call.user.id) throw SubsonicError.notAuthorized()
-                db.write {
+            // Who may and what they do are one transaction: a right taken away in between lets nothing through.
+            db.write {
+                val id = if (existingId != null) {
+                    requirePlaylist(ctx, call, existingId, PlaylistAction.Read)
+                    val row = playlistRows("p.id = ?", existingId).first()
+                    val name = call.param("name")?.takeIf { it.isNotEmpty() && it != row.name }
+                    if (name != null) requirePlaylist(ctx, call, existingId, PlaylistAction.ChangeDetails)
+                    if (songIds.isNotEmpty() || name == null) requirePlaylist(ctx, call, existingId, PlaylistAction.ChangeSongs)
                     // Drop unknown or unreadable song ids silently (spec §18.6); never reveal which were dropped.
                     val readableSongIds = songIds.filter { ctx.access.canReadCatalog(call.user.id, "track", it) }
-                    call.param("name")?.takeIf(String::isNotEmpty)?.let { execute("UPDATE playlist SET name = ? WHERE id = ?", it, existingId) }
+                    name?.let { execute("UPDATE playlist SET name = ? WHERE id = ?", it, existingId) }
                     // A replace with no songId leaves the entries alone. A replace names only the entries
                     // getPlaylist showed this caller; rows it hid keep their place (spec §18.6).
                     if (songIds.isNotEmpty()) {
@@ -143,35 +147,44 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
                         storePlaylistTracks(existingId, replaceVisibleRows(rows, readableSongIds))
                     }
                     execute("UPDATE playlist SET changed = ? WHERE id = ?", now, existingId)
-                }
-                existingId
-            } else {
-                val name = call.required("name")
-                val newId = Ids.of("playlist", call.user.id, name, now.toString(), System.nanoTime().toString())
-                db.write {
+                    existingId
+                } else {
+                    val name = call.required("name")
+                    val newId = Ids.of("playlist", call.user.id, name, now.toString(), System.nanoTime().toString())
                     // Drop unknown or unreadable song ids silently (spec §18.6); never reveal which were dropped.
                     val readableSongIds = songIds.filter { ctx.access.canReadCatalog(call.user.id, "track", it) }
                     execute("INSERT INTO playlist(id, owner_id, name, comment, public, created, changed) VALUES (?,?,?,?,?,?,?)", newId, call.user.id, name, "", false, now, now)
                     readableSongIds.forEachIndexed { index, songId -> execute("INSERT INTO playlist_track VALUES (?,?,?)", newId, index, songId) }
+                    newId
                 }
-                newId
+                val row = playlistRows("p.id = ?", id).first()
+                ok { put(playlistWithEntries(ctx, call, row)) }
             }
-            val row = db.read { playlistRows("p.id = ?", id).first() }
-            ok { put(playlistWithEntries(ctx, call, row)) }
         },
         "updatePlaylist" to { call ->
             val id = call.required("playlistId")
-            val row = db.read { playlistRows("p.id = ?", id).firstOrNull() } ?: throw SubsonicError.notFound("Playlist")
-            if (row.ownerId != call.user.id) throw SubsonicError.notAuthorized()
-            val add = call.params("songIdToAdd").filter(String::isNotEmpty)
-            val remove = call.params("songIndexToRemove").mapNotNull { it.toIntOrNull() }.toSet()
+            // Who may and what they do are one transaction, as in createPlaylist.
             db.write {
-                if(call.bool("public",false) && !ctx.access.share(call.user.id)) throw SubsonicError.notAuthorized()
+                requirePlaylist(ctx, call, id, PlaylistAction.Read)
+                val row = playlistRows("p.id = ?", id).first()
+                // A client may send back what it was shown: only a value that differs is a change, and needs the say over it.
+                val name = call.param("name")?.takeIf { it.isNotEmpty() && it != row.name }
+                val comment = call.param("comment")?.takeIf { it != row.comment.orEmpty() }
+                val public = call.bool("public", row.public).takeIf { it != row.public }
+                val add = call.params("songIdToAdd").filter(String::isNotEmpty)
+                val remove = call.params("songIndexToRemove").mapNotNull { it.toIntOrNull() }.toSet()
+                val asked = buildSet {
+                    if (add.isNotEmpty() || remove.isNotEmpty()) add(PlaylistAction.ChangeSongs)
+                    if (name != null || comment != null) add(PlaylistAction.ChangeDetails)
+                    if (public != null) add(if (public) PlaylistAction.Publish else PlaylistAction.Withdraw)
+                }
+                asked.forEach { requirePlaylist(ctx, call, id, it) }
+                if (asked.isEmpty() && !ctx.access.playlists.may(call.user.id, id, PlaylistAction.ChangeSongs)) return@write ok()
                 // Drop unknown or unreadable song ids silently (spec §18.6); never reveal which were dropped.
                 val readableAdd = add.filter { ctx.access.canReadCatalog(call.user.id, "track", it) }
-                call.param("name")?.takeIf(String::isNotEmpty)?.let { execute("UPDATE playlist SET name = ? WHERE id = ?", it, id) }
-                call.param("comment")?.let { execute("UPDATE playlist SET comment = ? WHERE id = ?", it, id) }
-                call.param("public")?.let { execute("UPDATE playlist SET public = ? WHERE id = ?", it.equals("true", true), id) }
+                name?.let { execute("UPDATE playlist SET name = ? WHERE id = ?", it, id) }
+                comment?.let { execute("UPDATE playlist SET comment = ? WHERE id = ?", it, id) }
+                public?.let { execute("UPDATE playlist SET public = ? WHERE id = ?", it, id) }
                 if (readableAdd.isNotEmpty() || remove.isNotEmpty()) {
                     // songIndexToRemove counts the entries getPlaylist showed this caller, in that order.
                     // Rows it hid (a track no longer in the catalog, or one outside the caller's folders)
@@ -181,14 +194,15 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
                     storePlaylistTracks(id, kept.map { it.trackId } + readableAdd)
                 }
                 execute("UPDATE playlist SET changed = ? WHERE id = ?", System.currentTimeMillis(), id)
+                ok()
             }
-            ok()
         },
         "deletePlaylist" to { call ->
             val id = call.required("id")
-            val row = db.read { playlistRows("p.id = ?", id).firstOrNull() } ?: throw SubsonicError.notFound("Playlist")
-            if (row.ownerId != call.user.id) throw SubsonicError.notAuthorized()
-            db.write { execute("DELETE FROM playlist WHERE id = ?", id) }
+            db.write {
+                requirePlaylist(ctx, call, id, PlaylistAction.Delete)
+                execute("DELETE FROM playlist WHERE id = ?", id)
+            }
             ok()
         },
         // ---- dulcetLibrary v1 & v2 (docs/dulcet-server/dulcet-library-extension.md) ----
@@ -215,6 +229,7 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
                     this["songCount"] = counts["song"] ?: 0
                     this["shows"] = shows
                     changed?.let { this["changed"] = Catalog.iso(it.toLong()) }
+                    if (ctx.access.publishPlaylists(userId)) this["publishesPlaylists"] = true
                     if (type == null || type == "artist") catalog.artists(userId, "li.added IS NOT NULL$sinceClause", sinceArgs, order = "li.added DESC, ar.id", limit = size, offset = offset).forEach { add(it) }
                     if (type == null || type == "album") catalog.albums(userId, "li.added IS NOT NULL$sinceClause", sinceArgs, order = "li.added DESC, al.id", limit = size, offset = offset).forEach { add(it) }
                     if (type == null || type == "song") catalog.songs(userId, "li.added IS NOT NULL$sinceClause", sinceArgs, order = "li.added DESC, t.id", limit = size, offset = offset).forEach { add(it) }
@@ -324,7 +339,20 @@ internal fun playlistNode(row: PlaylistRow, viewerId: String, ctx: ServerContext
     this["created"] = Catalog.iso(row.created)
     this["changed"] = Catalog.iso(row.changed)
     this["coverArt"] = "pl-${row.id}"
-    this["readonly"] = row.ownerId != viewerId
+    val may = ctx.access.playlists.allowed(viewerId, row.id)
+    this["readonly"] = PlaylistAction.ChangeSongs !in may
+    ctx.db.read { string("SELECT display_name FROM api_profile WHERE user_id = ?", row.ownerId) }?.let { this["dulcetOwnerName"] = it }
+    if (PlaylistAction.Leave in may) this["dulcetShared"] = true
+    if (PlaylistAction.ChangeDetails in may) this["dulcetMayRename"] = true
+    if ((if (row.public) PlaylistAction.Withdraw else PlaylistAction.Publish) in may) this["dulcetMayPublish"] = true
+    if (PlaylistAction.Delete in may) this["dulcetMayDelete"] = true
+}
+
+/** Error 70 for a playlist the caller may not know about, 50 for one they may only look at. */
+private fun requirePlaylist(ctx: ServerContext, call: Call, id: String, action: PlaylistAction) = when (ctx.access.playlists.answer(call.user.id, id, action)) {
+    PlaylistAnswer.Yes -> Unit
+    PlaylistAnswer.Unknown -> throw SubsonicError.notFound("Playlist")
+    PlaylistAnswer.No, PlaylistAnswer.NeedsRight -> throw SubsonicError.notAuthorized()
 }
 
 /** One stored `playlist_track` row and whether `getPlaylist` shows it to the caller. */

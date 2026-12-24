@@ -63,7 +63,7 @@ private struct DulcetReaderScreenBody<Content: View>: View {
             .environment(\.dulcetAccountMessageShown, accountMessageShown ||
                 (showsDestinationStatus && !model.query.isDownloaded &&
                     store.readerConnectionIndicator(serverReadFailed: model.window?.freshness.isConnectionFailure == true) != nil))
-            .safeAreaInset(edge: .top, spacing: 0) {
+            .dulcetPageStatus(keepsRoom: showsDestinationStatus) {
                 if showsDestinationStatus {
                     DulcetReaderStatusView(window: model.window, localCollection: model.query.isDownloaded)
 #if os(tvOS)
@@ -193,23 +193,21 @@ struct DulcetReaderStatusView: View {
             reconnectAvailable: reconnectAvailable)
         if let indicator = plan.indicator {
             DulcetConnectionStatus(indicator: indicator, identifier: "dulcet.reader.status.connection",
-                retry: { dulcetReaderRetry(store) }, accountBannerStyle: .opaque)
+                retry: { dulcetReaderRetry(store) }, accountBannerStyle: .page)
         } else if !plan.isEmpty {
             VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
                 ForEach(plan.lines, id: \.self) { line in
                     Text(line)
                         .font(.footnote)
-                        .dulcetForeground(.secondaryTextOnWindow)
+                        .dulcetForeground(DulcetAccountBannerStyle.page == .floating ? .primaryTextOnRegularMaterial : .secondaryTextOnWindow)
                         .lineLimit(nil)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if plan.offersRetry { DulcetReaderRetryButton() }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: DulcetAccountBannerStyle.page == .floating ? nil : .infinity, alignment: .leading)
             .accessibilityElement(children: .contain)
-            .padding(.vertical, 8)
-            .padding(.horizontal, 16)
-            .background(.background, ignoresSafeAreaEdges: [])
+            .modifier(DulcetAccountBannerFrame(style: .page))
             .accessibilityIdentifier("dulcet.reader.status")
         }
     }
@@ -345,11 +343,19 @@ struct DulcetReaderServerFailure: PreferenceKey {
     static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
 }
 
-enum DulcetAccountBannerStyle { case opaque, clear, floating }
+enum DulcetAccountBannerStyle {
+    case opaque, clear, floating
+#if os(tvOS)
+    static let page = Self.opaque
+#else
+    /// Where a page states what comes and goes by itself (`dulcetPageStatus`).
+    static let page = Self.floating
+#endif
+}
 
 /// The account banner's place over the page: on the content margin, `DulcetSpacing.xs` above and
 /// below, so the page's own top inset brings the first row `DulcetSpacing.lg` under the status.
-private struct DulcetAccountBannerFrame: ViewModifier {
+struct DulcetAccountBannerFrame: ViewModifier {
     let style: DulcetAccountBannerStyle
     @ViewBuilder func body(content: Content) -> some View {
         if style == .floating {
@@ -771,7 +777,7 @@ extension DulcetPresentationStore {
                 librarySession?.post(DulcetStrings.readerPlaysOnReconnect)
                 return
             }
-            let tracks = (publication?.rows ?? [row])
+            let tracks = (publication?.rankedRows ?? [row])
                 .filter { !$0.isUnavailableOffline }
                 .compactMap(\.result.playableTrack)
             playReaderTracks(
@@ -2293,7 +2299,7 @@ struct DulcetReaderHomeView: View {
 #endif
         }
         .onPreferenceChange(DulcetReaderServerFailure.self) { serverReadFailed = $0 }
-        .dulcetAccountStatusBar(serverReadFailed: serverReadFailed)
+        .dulcetPageStatus { DulcetReaderAccountBanner(style: .page, serverReadFailed: serverReadFailed) }
         .dulcetNavigationTitle(DulcetStrings.browseSection, keepsTVNavigationBar: true)
 #if !os(tvOS)
         .refreshable { store.librarySession?.reconnect() }
@@ -2506,16 +2512,14 @@ struct DulcetReaderAlbumGridView: View {
             .modifier(DulcetMacAlbumTyping(model: model))
 #endif
 #if !os(tvOS)
-            .toolbar {
+            .dulcetPageBarItem(.sort, isShown: category != nil || sort != nil) {
                 if let category {
-                    ToolbarItem(placement: .primaryAction) {
-                        Menu { DulcetLibraryCategoryControls(category: category, albumSort: true, menuPresentation: true) }
-                        label: { Label(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") }
-                        .dulcetToolbarMenuTint()
-                        .accessibilityIdentifier("dulcet.library.\(category).options")
-                    }
+                    Menu { DulcetLibraryCategoryControls(category: category, albumSort: true, menuPresentation: true) }
+                    label: { Label(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") }
+                    .dulcetToolbarMenuTint()
+                    .accessibilityIdentifier("dulcet.library.\(category).options")
                 } else if let sort {
-                    ToolbarItem(placement: .primaryAction) { sortPicker(sort).dulcetToolbarMenuTint() }
+                    sortPicker(sort).dulcetToolbarMenuTint()
                 }
             }
 #endif
@@ -2553,15 +2557,11 @@ struct DulcetReaderSimpleListView: View {
         DulcetReaderScreen(query: query, showsDestinationStatus: true) { model in
             page(model)
 #if !os(tvOS)
-            .toolbar {
-                if query == .artists {
-                    ToolbarItem(placement: .primaryAction) {
-                        Menu { DulcetLibraryCategoryControls(category: "artists", offersArtist: false, menuPresentation: true) }
-                        label: { Label(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") }
-                        .dulcetToolbarMenuTint()
-                        .accessibilityIdentifier("dulcet.library.artists.sort")
-                    }
-                }
+            .dulcetPageBarItem(.sort, isShown: query == .artists) {
+                Menu { DulcetLibraryCategoryControls(category: "artists", offersArtist: false, menuPresentation: true) }
+                label: { Label(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") }
+                .dulcetToolbarMenuTint()
+                .accessibilityIdentifier("dulcet.library.artists.sort")
             }
 #endif
         }
@@ -3366,15 +3366,13 @@ struct DulcetReaderArtistPage: View {
 #endif
         }
 #if !os(tvOS)
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                // Built from a title, as the playlist page's is: a Mac menu with a custom label
-                // reached accessibility as no element at all.
-                Menu(DulcetStrings.more, systemImage: "ellipsis") { DulcetReaderItemMenuItems(item: header) }
-                    .dulcetToolbarMenuTint()
-                    .accessibilityLabel(DulcetStrings.more)
-                    .accessibilityIdentifier("dulcet.artist.more")
-            }
+        .dulcetPageBarItem(.more) {
+            // Built from a title, as the playlist page's is: a Mac menu with a custom label
+            // reached accessibility as no element at all.
+            Menu(DulcetStrings.more, systemImage: "ellipsis") { DulcetReaderItemMenuItems(item: header) }
+                .dulcetToolbarMenuTint()
+                .accessibilityLabel(DulcetStrings.more)
+                .accessibilityIdentifier("dulcet.artist.more")
         }
 #endif
     }
@@ -3639,14 +3637,14 @@ struct DulcetReaderSearchScreen: View {
                 onActivate: { row in store.activateReaderSearchRow(row, in: model.current) }
             )
         )
-        .safeAreaInset(edge: .top, spacing: 0) {
+        .dulcetPageStatus {
             if !store.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 let deviceOnly = store.librarySession?.mode == .deviceOnly
                 DulcetConnectionStatus(
                     indicator: store.readerConnectionIndicator(serverReadFailed: model.current?.scope.isConnectionFailure == true),
                     identifier: "dulcet.search.connection",
                     retryIdentifier: deviceOnly ? "dulcet.reader.reconnect" : "dulcet.reader.retry",
-                    retry: { model.retry { dulcetReaderRetry(store) } }, accountBannerStyle: .opaque,
+                    retry: { model.retry { dulcetReaderRetry(store) } }, accountBannerStyle: .page,
                     offlineTitle: DulcetStrings.readerSearchServerOffline)
             }
         }

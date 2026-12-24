@@ -2,6 +2,7 @@ package com.legitimateapps.dulcet.server
 
 import com.legitimateapps.dulcet.server.api.parseRange
 import com.legitimateapps.dulcet.server.auth.Users
+import com.legitimateapps.dulcet.server.v1.j
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsBytes
@@ -24,7 +25,6 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
-
 class RestTest {
     private val ctx = Fixtures.context(createTempDirectory("dulcet-rest")).also { ctx ->
         val album = ctx.config.musicFolder.resolve("A/Record")
@@ -123,7 +123,7 @@ class RestTest {
         val entries = client.rest("getPlaylist", "alice", "alice-pw", "id" to playlistId)["playlist"]!!.jsonObject["entry"]!!.jsonArray
         assertEquals(listOf(songIds[1], songIds[0]), entries.map { it.jsonObject["id"]!!.jsonPrimitive.content })
         assertEquals(70, client.rest("getPlaylist", "bob", "bob-pw", "id" to playlistId).code(), "a private playlist is invisible to others")
-        assertEquals(50, client.rest("deletePlaylist", "bob", "bob-pw", "id" to playlistId).code())
+        assertEquals(70, client.rest("deletePlaylist", "bob", "bob-pw", "id" to playlistId).code())
     }
 
     @Test fun updatePlaylistDropsAnUnknownSongIdAndAppendsTheKnownOne() = testApplication {
@@ -274,27 +274,35 @@ class RestTest {
         assertEquals(listOf(first, second), rawPlaylistRows(playlistId), "rows the owner can't read are neither removed nor replaced")
     }
 
-    @Test fun adminCanReadButCannotEditAnotherUsersPlaylist() = testApplication {
+    @Test fun anotherUsersPrivatePlaylistDoesNotExistForAnAdmin() = testApplication {
         application { dulcetModule(ctx) }
         val pl = client.rest("createPlaylist", "bob", "bob-pw", "name" to "Bob", "songId" to songIds[0])["playlist"]!!.jsonObject["id"]!!.jsonPrimitive.content
-        assertEquals(JsonPrimitive(true), client.rest("getPlaylist", "alice", "alice-pw", "id" to pl)["playlist"]!!.jsonObject["readonly"])
-        assertEquals(50, client.rest("updatePlaylist", "alice", "alice-pw", "playlistId" to pl, "name" to "Erased").code())
-        assertEquals(50, client.rest("deletePlaylist", "alice", "alice-pw", "id" to pl).code())
+        suspend fun listed(vararg params: Pair<String, String>) = client.rest("getPlaylists", "alice", "alice-pw", *params)["playlists"]!!.jsonObject["playlist"]?.jsonArray.orEmpty().map { it.jsonObject["id"]!!.jsonPrimitive.content }
+        assertEquals(emptyList(), listed())
+        assertEquals(emptyList(), listed("username" to "bob"))
+        assertEquals(70, client.rest("getPlaylist", "alice", "alice-pw", "id" to pl).code())
+        assertEquals(70, client.rest("updatePlaylist", "alice", "alice-pw", "playlistId" to pl, "name" to "Erased").code())
+        assertEquals(70, client.rest("deletePlaylist", "alice", "alice-pw", "id" to pl).code())
         assertEquals("Bob", client.rest("getPlaylist", "bob", "bob-pw", "id" to pl)["playlist"]!!.jsonObject["name"]!!.jsonPrimitive.content)
+
+        ctx.apiUsers.update(ctx.users.find("bob")!!.id, j("permissions" to j("publishPlaylists" to true)))
+        client.rest("updatePlaylist", "bob", "bob-pw", "playlistId" to pl, "public" to "true")
+        assertEquals(listOf(pl), listed())
+        assertEquals(listOf(pl), listed("username" to "bob"))
+        assertEquals("ok", client.rest("updatePlaylist", "alice", "alice-pw", "playlistId" to pl, "name" to "For everyone").status())
+        assertEquals(50, client.rest("deletePlaylist", "alice", "alice-pw", "id" to pl).code())
     }
 
     @Test fun playlistArtUsesTheSameVisibilityAsPlaylistContents() = testApplication {
         application { dulcetModule(ctx) }
         val pl = client.rest("createPlaylist", "bob", "bob-pw", "name" to "Bob", "songId" to songIds[0])["playlist"]!!.jsonObject["id"]!!.jsonPrimitive.content
         ctx.users.create("charlie", "pw", false)
-        for (artId in listOf(pl, "pl-$pl")) {
-            val body = client.get("/rest/getCoverArt?u=charlie&p=pw&v=1&c=t&f=json&id=$artId").bodyAsText()
+        for ((user, pw) in listOf("charlie" to "pw", "alice" to "alice-pw")) for (artId in listOf(pl, "pl-$pl")) {
+            val body = client.get("/rest/getCoverArt?u=$user&p=$pw&v=1&c=t&f=json&id=$artId").bodyAsText()
             assertTrue("\"code\":70" in body, body)
         }
-        for ((user, pw) in listOf("alice" to "alice-pw", "bob" to "bob-pw")) {
-            val bytes = client.get("/rest/getCoverArt?u=$user&p=$pw&v=1&c=t&id=pl-$pl").bodyAsBytes()
-            assertEquals(0x89.toByte(), bytes[0])
-        }
+        assertEquals(0x89.toByte(), client.get("/rest/getCoverArt?u=bob&p=bob-pw&v=1&c=t&id=pl-$pl").bodyAsBytes()[0])
+        ctx.apiUsers.update(ctx.users.find("bob")!!.id, j("permissions" to j("publishPlaylists" to true)))
         client.rest("updatePlaylist", "bob", "bob-pw", "playlistId" to pl, "public" to "true")
         assertEquals(HttpStatusCode.OK, client.get("/rest/getCoverArt?u=charlie&p=pw&v=1&c=t&id=pl-$pl").status)
     }

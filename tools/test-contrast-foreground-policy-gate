@@ -57,6 +57,13 @@ def main() -> None:
             "    }\n"
             "}\n"
         )
+        prominent_probe = source_root / "SystemProminentStyle.swift"
+        prominent_probe.write_text(
+            "import SwiftUI\n"
+            "struct SystemProminentStyle: View {\n"
+            "    var body: some View { Button(\"probe\") {}.buttonStyle(.glassProminent) }\n"
+            "}\n"
+        )
         try:
             verifier.verify_source_root(source_root)
         except verifier.ContrastForegroundPolicyError as error:
@@ -64,6 +71,7 @@ def main() -> None:
             expected = (
                 "UncatalogedForeground.swift:3",
                 "UnapprovedContrastWaiver.swift:4: unapproved contrast waiver: convenient",
+                "SystemProminentStyle.swift:3: a system prominent button style",
             )
             if any(fragment not in observed for fragment in expected):
                 raise SystemExit(
@@ -74,7 +82,8 @@ def main() -> None:
 
     print(
         "CONTRAST FOREGROUND POLICY NEGATIVE CONTROL PASS "
-        "direct-uncataloged-foreground-rejected=true unapproved-waiver-rejected=true"
+        "direct-uncataloged-foreground-rejected=true unapproved-waiver-rejected=true "
+        "system-prominent-style-rejected=true"
     )
 
 

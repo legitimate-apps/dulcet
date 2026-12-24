@@ -167,21 +167,19 @@ struct DulcetStorefrontView: View {
                                 accessibilityText: dynamicTypeSize.isAccessibilitySize)
         DulcetShelfPageTop(page: page)
         DulcetShelfPagePictures(page: page, next: store.librarySession?.homePage, width: width)
-        if page.isReady {
-            DulcetShelfPagePart(page: page, slot: .cards, width: width) { DulcetStorefrontCards(page: page, width: width) }
-            DulcetShelfPageState(page: page, shelves: DulcetListenNowShelf.storefront + [.random]) { EmptyView() }
-            ForEach(DulcetListenNowShelf.storefront) { DulcetListenNowShelfView(page: page, shelf: $0, width: width) }
-            DulcetShelfPagePart(page: page, slot: .notOnServer, width: width) {
-                if let model = page.discover, let releases = page.releases {
-                    DulcetStorefrontNotOnServer(model: model, page: releases, width: width)
-                }
+        DulcetShelfPagePart(page: page, slot: .cards, width: width) { DulcetStorefrontCards(page: page, width: width) }
+        DulcetShelfPageState(page: page, shelves: DulcetListenNowShelf.storefront + [.random]) { EmptyView() }
+        ForEach(DulcetListenNowShelf.storefront) { DulcetListenNowShelfView(page: page, shelf: $0, width: width) }
+        DulcetShelfPagePart(page: page, slot: .notOnServer, width: width) {
+            if let model = page.discover, let releases = page.releases {
+                DulcetStorefrontNotOnServer(model: model, page: releases, width: width)
             }
-            DulcetListenNowShelfView(page: page, shelf: .random, width: width)
-            // Where the page's shelves end. Until every one has been decided they may still go on.
-            Color.clear.frame(height: 0).accessibilityHidden(true).dulcetShelfPagePlace(nil, in: page)
-            if page.layout.isComplete { explore }
-            DulcetShelfPageFoot()
         }
+        DulcetListenNowShelfView(page: page, shelf: .random, width: width)
+        // Where the page's shelves end. Until every one has been decided they may still go on.
+        Color.clear.frame(height: 0).accessibilityHidden(true).dulcetShelfPagePlace(nil, in: page)
+        if page.layout.isComplete { explore }
+        DulcetShelfPageFoot()
     }
 
     private var explore: some View {

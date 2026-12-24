@@ -1,6 +1,7 @@
 package com.legitimateapps.dulcet.server.playlists
 
 import com.legitimateapps.dulcet.server.ServerContext
+import com.legitimateapps.dulcet.server.auth.PlaylistAction
 import com.legitimateapps.dulcet.server.auth.User
 import com.legitimateapps.dulcet.server.db.Db
 import com.legitimateapps.dulcet.server.fold
@@ -142,7 +143,10 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
     /** Puts a request in line: a new playlist, or, for one that is made and asked for in the same words, an update. */
     fun make(user: User, id: String, change: Change): JsonObject = db.write {
         // Asked again while it is under way, it goes on as it was asked for.
-        if (latest(user.id, id)?.state !in ACTIVE) edit(user, id, change).let { queue(user, it, if (it.playlist != null && it.made?.request == it.request) "update" else "make") }
+        if (latest(user.id, id)?.state !in ACTIVE) edit(user, id, change).let {
+            if (it.playlist != null && !ctx.access.playlists.may(user.id, it.playlist, PlaylistAction.ChangeSongs)) throw ApiProblem(403, "permission-denied")
+            queue(user, it, if (it.playlist != null && it.made?.request == it.request) "update" else "make")
+        }
         get(user, id)
     }
     /** Has a model ask back about a few typed words before anything is made. */
@@ -327,7 +331,7 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
                     "questions" -> if (keepQuestions(user, job.recipe!!, said)) null else "no-answer"
                     else -> session.tools?.draft.let { draft -> if (draft != null && place(user, job.recipe!!, draft)) null else if (worked) "no-playlist" else "maker-failed" }
                 }
-            } catch (_: IllegalArgumentException) { "no-answer" }
+            } catch (_: IllegalArgumentException) { "no-answer" } catch (_: ApiProblem) { "not-allowed" }
             execute("UPDATE api_playlist_job SET state=?,problem=?,finished=? WHERE id=?", if (problem == null) "done" else "failed", problem, clock(), id)
             sessions.remove(id); job.recipe?.let { tell(user.id, it) }
             if (problem == null) "done" else "failed"

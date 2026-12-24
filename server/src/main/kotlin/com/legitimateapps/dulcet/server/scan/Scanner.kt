@@ -636,8 +636,7 @@ class Scanner(
         // The song's own return is journalled by the catalog. A playlist or queue read while it was away
         // listed the row without a song, under a revision that would still be current.
         live {
-        execute("""INSERT INTO api_journal(type,id,user_id,op,at) SELECT 'playlist',id,CASE WHEN public=1 THEN NULL ELSE owner_id END,'upsert',? FROM playlist
-            WHERE id IN (SELECT playlist_id FROM playlist_track WHERE track_id IN (SELECT id FROM track_vanished_v1 WHERE id IN (SELECT id FROM track)))""", now)
+        execute(com.legitimateapps.dulcet.server.db.Schema.playlistChanged("p.id IN (SELECT playlist_id FROM playlist_track WHERE track_id IN (SELECT id FROM track_vanished_v1 WHERE id IN (SELECT id FROM track)))", "$now"))
         if (long("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='api_queue_entry'") > 0)
             execute("""INSERT INTO api_journal(type,id,user_id,op,at) SELECT DISTINCT 'queue','queue',user_id,'upsert',? FROM api_queue_entry
                 WHERE item_id IN (SELECT id FROM track_vanished_v1 WHERE id IN (SELECT id FROM track))""", now)

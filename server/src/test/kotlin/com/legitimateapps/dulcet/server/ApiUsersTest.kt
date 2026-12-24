@@ -100,4 +100,76 @@ class ApiUsersTest {
         assertEquals(HttpStatusCode.NotFound, client.get("/dulcet/v1/users/$id") { auth() }.status)
         ctx.db.close()
     }
+
+    @Test fun onlyAnAdministratorGivesTheRightToPublishPlaylists() = testApplication {
+        val ctx = Fixtures.context(createTempDirectory("dulcet-publish-right"))
+        val admin = ctx.users.create("administrator", "test-admin-password", true)
+        val listener = ctx.users.create("listener", "test-listener-password", false)
+        val adminToken = ctx.apiAuth.bootstrapPersonal(admin, setOf("admin", "account"))
+        val listenerToken = ctx.apiAuth.bootstrapPersonal(listener, API_SCOPES - "admin")
+        application { dulcetModule(ctx) }
+        suspend fun send(method: HttpMethod, path: String, token: String, body: JsonObject? = null) = client.request("/dulcet/v1$path") {
+            this.method = method; header(HttpHeaders.Authorization, "Bearer $token")
+            if (body != null) { contentType(ContentType.Application.Json); setBody(body.toString()) }
+        }
+        suspend fun reported(path: String, token: String) = Json.parseToJsonElement(send(HttpMethod.Get, path, token).bodyAsText()).jsonObject["permissions"]!!.jsonObject["publishPlaylists"]!!.jsonPrimitive.boolean
+        suspend fun inLibrary(user: String, password: String) = client.rest("getDulcetLibrary", user, password)["dulcetLibrary"]!!.jsonObject["publishesPlaylists"]
+        val grant = j("permissions" to j("publishPlaylists" to true))
+        assertFalse(reported("/me", listenerToken)); assertFalse(reported("/users/${listener.id}", adminToken)); assertFalse(reported("/capabilities", listenerToken))
+        assertNull(inLibrary("listener", "test-listener-password"))
+        assertTrue(reported("/me", adminToken)); assertTrue(reported("/users/${admin.id}", adminToken))
+        assertEquals(JsonPrimitive(true), inLibrary("administrator", "test-admin-password"))
+
+        val head = ctx.journal.head()
+        for (id in listOf(listener.id, admin.id)) assertEquals(HttpStatusCode.Forbidden, send(HttpMethod.Patch, "/users/$id", listenerToken, grant).status)
+        assertEquals(HttpStatusCode.Forbidden, send(HttpMethod.Post, "/users", listenerToken, JsonObject(grant + j("username" to "friend", "password" to "test-friend-password"))).status)
+        assertNull(ctx.users.find("friend"))
+        assertEquals(head, ctx.journal.head())
+        // One's own account has no such field to send; what it does not know, it ignores.
+        send(HttpMethod.Patch, "/me", listenerToken, JsonObject(grant + j("settings" to j("publishPlaylists" to true))))
+        assertFalse(reported("/me", listenerToken))
+        assertTrue(ctx.apiMcp.definitions.none { "publishPlaylists" in it.toString() || "permissions" in it["inputSchema"].toString() })
+
+        val granted = send(HttpMethod.Patch, "/users/${listener.id}", adminToken, grant)
+        assertEquals(j("download" to true, "share" to true, "publishPlaylists" to true), Json.parseToJsonElement(granted.bodyAsText()).jsonObject["permissions"])
+        assertTrue(reported("/me", listenerToken)); assertTrue(reported("/capabilities", listenerToken))
+        assertEquals(JsonPrimitive(true), inLibrary("listener", "test-listener-password"))
+        send(HttpMethod.Patch, "/users/${listener.id}", adminToken, j("permissions" to j("download" to false)))
+        assertTrue(reported("/me", listenerToken), "Fields not named stay as they are")
+        val friend = Json.parseToJsonElement(send(HttpMethod.Post, "/users", adminToken, JsonObject(grant + j("username" to "friend", "password" to "test-friend-password"))).bodyAsText()).jsonObject
+        assertEquals(JsonPrimitive(true), friend["permissions"]!!.jsonObject["publishPlaylists"])
+        assertEquals(422, send(HttpMethod.Post, "/users", adminToken, j("username" to "second", "password" to "test-second-password", "roles" to listOf("admin"), "permissions" to j("publishPlaylists" to false))).status.value)
+        assertNull(ctx.users.find("second"))
+        ctx.db.close()
+    }
+
+    @Test fun theRightToPublishEndsWithTheRoleItCameFrom() {
+        val ctx = Fixtures.context(createTempDirectory("dulcet-publish-role"))
+        ctx.db.use {
+            ctx.users.create("other-admin", "other-admin-password", true)
+            val user = ctx.users.create("changing-admin", "initial-password", true)
+            fun right() = ctx.apiUsers.permissions(user.id)["publishPlaylists"] == JsonPrimitive(true)
+            ctx.apiUsers.update(user.id, j("permissions" to j("download" to false)))
+            assertTrue(right())
+            ctx.apiUsers.update(user.id, j("roles" to emptyList<String>()))
+            assertFalse(right(), "Changing something else has not written the right into the account")
+            assertFalse(ctx.apiUsers.download(user.id))
+            val refused = { body: JsonObject ->
+                val head = ctx.journal.head()
+                val before = ctx.apiUsers.resource(user.id)
+                val problem = assertFailsWith<ApiProblem> { ctx.apiUsers.update(user.id, body) }
+                assertEquals(422 to "invalid-request", problem.status to problem.code)
+                assertEquals(before, ctx.apiUsers.resource(user.id)); assertEquals(head, ctx.journal.head())
+            }
+            refused(j("displayName" to "New", "roles" to listOf("admin"), "permissions" to j("publishPlaylists" to false)))
+            ctx.apiUsers.update(user.id, j("roles" to listOf("admin")))
+            refused(j("displayName" to "New", "permissions" to j("publishPlaylists" to false, "download" to true)))
+            ctx.apiUsers.update(user.id, j("roles" to emptyList<String>(), "permissions" to j("publishPlaylists" to false)))
+            assertFalse(right())
+            ctx.apiUsers.update(user.id, j("permissions" to j("publishPlaylists" to true)))
+            ctx.apiUsers.update(user.id, j("roles" to listOf("admin")))
+            ctx.apiUsers.update(user.id, j("roles" to emptyList<String>()))
+            assertTrue(right(), "What an administrator set stays")
+        }
+    }
 }

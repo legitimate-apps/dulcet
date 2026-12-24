@@ -242,7 +242,9 @@ struct DulcetRadioView: View {
         }
 #endif
         .accessibilityIdentifier("dulcet.radio")
-        .dulcetAccountStatusBar(serverReadFailed: failure != nil && store.librarySession?.isOnline == true)
+        .dulcetPageStatus {
+            DulcetReaderAccountBanner(style: .page, serverReadFailed: failure != nil && store.librarySession?.isOnline == true)
+        }
         .environment(\.dulcetAccountMessageShown, store.readerConnectionIndicator(serverReadFailed: false) != nil)
     }
 

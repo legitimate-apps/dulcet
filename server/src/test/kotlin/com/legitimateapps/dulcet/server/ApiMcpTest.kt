@@ -165,7 +165,8 @@ class ApiMcpTest {
             val shared=ctx.apiUserData.mcp(p,"get_now_playing",j())["items"]!!.jsonArray.single().jsonObject
             assertEquals(JsonPrimitive("other-listener"),shared["userName"])
             assertEquals(JsonPrimitive("Published playback"),shared["track"]!!.jsonObject["title"])
-            assertEquals(403,assertFailsWith<ApiProblem> { ctx.apiUserData.mcp(p,"add_to_playlist",j("playlistId" to playlist["id"],"itemIds" to listOf("missing"))) }.status)
+            // An administrator may change what everyone sees; it is the track that is not there.
+            assertEquals(404,assertFailsWith<ApiProblem> { ctx.apiUserData.mcp(p,"add_to_playlist",j("playlistId" to playlist["id"],"itemIds" to listOf("missing"))) }.status)
         }
     }
 

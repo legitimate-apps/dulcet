@@ -102,14 +102,17 @@ class ApiEvents(private val ctx: ServerContext, private val clock: () -> Long = 
             }
         }
         rows.distinctBy { Triple(it.type,it.id,it.user) }.forEach { row ->
-            val resourceOwner=row.user ?: if(row.type=="playlist") ctx.db.read { string("SELECT owner_id FROM playlist WHERE id=?",row.id) } else null
-            val user=resourceOwner?.let { id -> ctx.db.read { single("SELECT id,name,is_admin FROM user WHERE id=?",id) { User(it.string("id"),it.string("name"),it.bool("is_admin")) } } }
+            // A change to a public playlist is journalled for everyone; its maker and the people they named are told by name.
+            val people=row.user?.let(::listOf) ?: if(row.type=="playlist") ctx.db.read { query("SELECT owner_id AS id FROM playlist WHERE id=? UNION SELECT user_id FROM playlist_member WHERE playlist_id=?",row.id,row.id) { it.string("id") } } else emptyList()
+            people.forEach { person ->
+            val user=person.let { id -> ctx.db.read { single("SELECT id,name,is_admin FROM user WHERE id=?",id) { User(it.string("id"),it.string("name"),it.bool("is_admin")) } } }
             val p=user?.let { Principal(it,"",null,API_SCOPES) }
             if(p!=null && row.type in setOf("itemState","play","playlist") && row.op=="upsert") {
                 ctx.apiUserData.resource(row.type,row.id,p)?.let { value ->
                     val name=when(row.type) { "play"->"play.recorded";"itemState"->"itemState.changed";else->"playlist.changed" }
-                    publish(resourceOwner,name,value,setOf("user:read"))
+                    publish(person,name,value,setOf("user:read"))
                 }
+            }
             }
             if(row.type=="nowPlaying" && row.user!=null) {
                 val payload=ctx.db.read {

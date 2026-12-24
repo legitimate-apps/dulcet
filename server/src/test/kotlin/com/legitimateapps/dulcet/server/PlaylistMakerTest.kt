@@ -114,6 +114,22 @@ class PlaylistMakerTest {
         }
     }
 
+    @Test fun `a made playlist in the Server Library is updated only with the right to change it there`() = world {
+        val alice = ctx.users.create("alice", "password", false); music(); val token = token(alice); val worker = worker(alice)
+        fun right(given: Boolean) = ctx.apiUsers.update(alice.id, j("permissions" to j("publishPlaylists" to given)))
+        testApplication {
+            application { dulcetModule(ctx) }
+            val id = client.post("/me/playlist-recipes", token, j("request" to "Two songs", "make" to true)).body.said("id")
+            client.serve(worker) { job, tool -> tool("save_playlist", list(client.numbers(job, "A1 – R1 song 1", "A2 – R2 song 1"))) }
+            val playlist = client.get("/me/playlist-recipes/$id", token).body.said("playlistId"); right(true)
+            assertEquals(200, client.ask(HttpMethod.Patch, "/playlists/$playlist", token, j("visibility" to "public")).status)
+            assertEquals(202, client.post("/me/playlist-recipes/$id/make", token).status)
+            val state = client.serve(worker) { job, tool -> assertContains(tool("save_playlist", list(client.numbers(job, "A3 – R3 song 1"))), "Saved"); right(false) }
+            assertEquals("failed", state); assertEquals("not-allowed", client.get("/me/playlist-recipes/$id", token).body.said("problem")); assertEquals(listOf("R1/1", "R2/1"), client.items(playlist, token))
+            assertEquals(403, client.post("/me/playlist-recipes/$id/make", token).status); assertEquals("made", client.get("/me/playlist-recipes/$id", token).body.said("state"))
+        }
+    }
+
     @Test fun `an update keeps what was put in by hand, leaves out what was taken out, and can be undone once`() = world {
         val alice = ctx.users.create("alice", "password", false); music(); val token = token(alice); val worker = worker(alice)
         testApplication {

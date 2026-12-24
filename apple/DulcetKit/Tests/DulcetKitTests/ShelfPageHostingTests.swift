@@ -64,16 +64,52 @@ struct ShelfPageHostingTests {
         }
     }
 
+    /// A tap aimed at a row of the Library reaches that row, whatever the connection says meanwhile.
+    @Test(arguments: ["library", "browse"])
+    func theConnectionMessageMovesNoRow(_ name: String) async throws {
+        let source = ShelfPageSource()
+        let store = DulcetPresentationStore(source: source)
+        let page = name == "library" ? AnyView(DulcetMyLibraryView()) : AnyView(DulcetReaderHomeView())
+        let (window, hosting) = host(page.environment(store), height: 900)
+        defer { window.close(); source.librarySession?.close() }
+        for _ in 0..<15 { try await settle(hosting) }
+        let before = try rows(of: hosting)
+        // An empty page would hold still too.
+        #expect(Set(before).count > 20, "the page drew nothing")
+        source.reader.refusesConnections = true
+        source.librarySession?.reconnect()
+        for _ in 0..<15 { try await settle(hosting) }
+        #expect(source.librarySession?.connectionIndicator()?.cause == .connectionFailed)
+        let after = try rows(of: hosting)
+        #expect(after != before, "the message is not on the page")
+        #expect(after.prefix(before.count * 3 / 4) == before.prefix(before.count * 3 / 4))
+    }
+
+    /// What each line of the page's pixels adds up to.
+    private func rows(of view: NSView) throws -> [Int] {
+        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        let pixels = try #require(bitmap.bitmapData)
+        return (0..<bitmap.pixelsHigh).map { row in
+            (0..<bitmap.bytesPerRow).reduce(0) { ($0 &* 31 &+ Int(pixels[row * bitmap.bytesPerRow + $1])) & 0xffff_ffff }
+        }
+    }
+
+    private func host(_ view: some View, height: CGFloat) -> (NSWindow, NSView) {
+        let hosting = NSHostingView(rootView: view)
+        let size = NSSize(width: 420, height: height)
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        window.setContentSize(size)
+        window.orderFront(nil)
+        return (window, hosting)
+    }
+
     private func withPage(_ body: (ShelfPageSource, NSView) async throws -> Void) async throws {
         let source = ShelfPageSource()
         let store = DulcetPresentationStore(source: source)
-        let hosting = NSHostingView(rootView: DulcetStorefrontView().environment(store))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 1300),
-                              styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = hosting
-        window.setContentSize(NSSize(width: 420, height: 1300))
-        window.orderFront(nil)
+        let (window, hosting) = host(DulcetStorefrontView().environment(store), height: 1300)
         defer { window.close(); source.librarySession?.close() }
         for _ in 0..<100 where source.reader.windows.count < 8 { try await settle(hosting) }
         try #require(source.reader.windows[.random] != nil)

@@ -58,6 +58,7 @@ test mode:
 ```sh
 ./gradlew :dulcet-api-conformance:fatJar
 export DULCET_TOKEN=...          # user A: catalog:read media:read user:read user:write user:delete plays:write account
+                                 # DA-PL-3 publishes a playlist: on a server with permissions.publishPlaylists, turn it on for user A
 export DULCET_TOKEN_B=...        # user B, a second ordinary user
 export DULCET_ADMIN_TOKEN=...    # an admin, for scans, source visibility and the test hooks
 java -jar dulcet-api-conformance/build/dist/dulcet-api-conformance.jar \

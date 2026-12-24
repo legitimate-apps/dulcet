@@ -887,8 +887,8 @@ internal fun parseReaderSearch3(body: String): CacheEntities {
 /**
  * The `dulcetListens` figure of each song in a `search3` answer: its worldwide listens, written by Dulcet Server from the
  * artist's stored popularity (spec §28, 2026-11-26). Songs without the field, and every other server, are absent from the
- * map, never zero. It is never stored in the seen-cache: it only orders one search's Top Result, so a malformed figure
- * is skipped rather than failing the search.
+ * map, never zero. It only orders search results ([BoundSeenCache.rememberListens] keeps it for the next search), so a
+ * malformed figure is skipped rather than failing the search.
  */
 internal fun parseReaderSearch3Listens(body: String): Map<String, Long> {
     val result = parseLibraryEnvelope(body)?.payload?.get("searchResult3") as? JsonObject ?: return emptyMap()

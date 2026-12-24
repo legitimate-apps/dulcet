@@ -116,32 +116,30 @@ struct DulcetListenNowView: View {
         DulcetShelfPageTop(page: page)
         DulcetShelfPagePictures(page: page, next: store.librarySession?.newPage, width: width)
 #endif
-        if page.isReady {
 #if !os(tvOS)
-            // Apple TV keeps its shelves first: its remote arrives on the first shelf's first tile.
-            DulcetShelfPagePart(page: page, slot: .cards, width: width) { DulcetListenNowHero(picks: page.picks, width: width) }
-            DulcetShelfPageState(page: page, shelves: DulcetListenNowShelf.home) {
-                DulcetStateMessage(
-                    symbol: "music.note.house",
-                    title: DulcetStrings.homeEmptyTitle,
-                    message: DulcetStrings.homeEmptyBody,
-                    action: DulcetStateAction(DulcetStrings.findMusic, isDefaultAction: false,
-                        accessibilityIdentifier: "dulcet.listenNow.findMusic") { store.navigate(to: .browse) }
-                )
-                .embeddedInScrollingPage()
-            }
-#endif
-            ForEach(DulcetListenNowShelf.home) { shelf in
-                DulcetListenNowShelfView(page: page, shelf: shelf, width: width,
-                    takesArrivalFocus: shelf == arrivalShelf(page),
-                    zoomedElsewhere: { zoomOwners[$0].map { $0 != shelf } ?? false },
-                    savedSongs: savedSongs)
-            }
-#if !os(tvOS)
-            Color.clear.frame(height: 0).accessibilityHidden(true).dulcetShelfPagePlace(nil, in: page)
-            DulcetShelfPageFoot()
-#endif
+        // Apple TV keeps its shelves first: its remote arrives on the first shelf's first tile.
+        DulcetShelfPagePart(page: page, slot: .cards, width: width) { DulcetListenNowHero(picks: page.picks, width: width) }
+        DulcetShelfPageState(page: page, shelves: DulcetListenNowShelf.home) {
+            DulcetStateMessage(
+                symbol: "music.note.house",
+                title: DulcetStrings.homeEmptyTitle,
+                message: DulcetStrings.homeEmptyBody,
+                action: DulcetStateAction(DulcetStrings.findMusic, isDefaultAction: false,
+                    accessibilityIdentifier: "dulcet.listenNow.findMusic") { store.navigate(to: .browse) }
+            )
+            .embeddedInScrollingPage()
         }
+#endif
+        ForEach(DulcetListenNowShelf.home) { shelf in
+            DulcetListenNowShelfView(page: page, shelf: shelf, width: width,
+                takesArrivalFocus: shelf == arrivalShelf(page),
+                zoomedElsewhere: { zoomOwners[$0].map { $0 != shelf } ?? false },
+                savedSongs: savedSongs)
+        }
+#if !os(tvOS)
+        Color.clear.frame(height: 0).accessibilityHidden(true).dulcetShelfPagePlace(nil, in: page)
+        DulcetShelfPageFoot()
+#endif
     }
 
     /// How many songs of each album are in the Library, by the album's id. A Library that shows

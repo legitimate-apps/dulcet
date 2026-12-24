@@ -230,7 +230,10 @@ Fixed during bring-up, each found by a suite:
 - `getTranscodeStream` error shapes were wrong.
 - songLyrics v2 was missing.
 - `X-Total-Count` was missing.
-- Playlist `readonly`, the admin view and empty-edit semantics were wrong.
+- Playlist `readonly`, the admin view and empty-edit semantics were wrong. The admin view was made to match
+  Navidrome then and differs on purpose since 2026-12-23: an admin does not see another user's private playlist
+  (not listed, error 70), so CONF-91's record of the admin override is Navidrome's alone. While a playlist is
+  public, an admin can change it (spec §29.4).
 - Scrobbles of unknown ids were rejected.
 - A 2400-entry playlist replace was cut to 999 entries by Ktor's 1000-parameter limit.
 

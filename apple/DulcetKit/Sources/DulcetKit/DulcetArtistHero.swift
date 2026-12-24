@@ -358,40 +358,51 @@ struct DulcetArtistHeroActions: View {
     var body: some View {
         HStack(spacing: DulcetSpacing.sm) {
             Button(action: shuffle) {
-                Image(systemName: "shuffle")
-                    .font(.title3.weight(.semibold))
-                    .dulcetForeground(.primaryTextOnArtworkTint)
-                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                    .frame(width: DulcetMetrics.heroSecondaryGlyphFrame, height: DulcetMetrics.heroSecondaryGlyphFrame)
+                DulcetHeroGlyph("shuffle", style: .title3, frame: DulcetMetrics.heroSecondaryGlyphFrame,
+                    pair: .primaryTextOnArtworkTint)
             }
             .modifier(DulcetHeroButtonStyle(prominent: false))
-            .accessibilityShowsLargeContentViewer()
             .accessibilityLabel(DulcetStrings.shuffle)
             .accessibilityIdentifier("dulcet.artist.shuffle")
             .accessibilitySortPriority(0)
-            Button(action: play) { playGlyph }
+            Button(action: play) {
+                DulcetHeroGlyph(isPlaying ? "pause.fill" : "play.fill", style: .title2,
+                    frame: DulcetMetrics.heroPlayGlyphFrame,
+                    pair: DulcetArtistHeroLayout.prominentGlyphPair(isEnabled: isEnabled))
+            }
             .modifier(DulcetHeroButtonStyle(prominent: true))
-            .accessibilityShowsLargeContentViewer()
             .accessibilityLabel(isPlaying ? DulcetStrings.pause : DulcetStrings.play)
             .accessibilityIdentifier("dulcet.artist.play")
             // VoiceOver reaches Play before Shuffle, as it reads every other page's pair.
             .accessibilitySortPriority(1)
         }
+        // Past this size the circles would stand out more than the name. Here Play is about as tall as an
+        // album page's Play at the largest text.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility3)
         .disabled(!isEnabled)
     }
+}
 
-    private var playGlyph: some View {
-        let glyph = Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-            .font(.title2.weight(.semibold))
-            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-        return Group {
-            if let pair = DulcetArtistHeroLayout.prominentGlyphPair(isEnabled: isEnabled) {
-                glyph.dulcetForeground(pair)
-            } else {
-                glyph
-            }
+/// A symbol in a frame that grows with the text as the symbol does, so its circle keeps its shape.
+private struct DulcetHeroGlyph: View {
+    let symbol: String
+    let style: Font.TextStyle
+    @ScaledMetric private var frame: CGFloat
+    let pair: DulcetRegisteredContrastPair?
+
+    init(_ symbol: String, style: Font.TextStyle, frame: CGFloat, pair: DulcetRegisteredContrastPair?) {
+        self.symbol = symbol
+        self.style = style
+        _frame = ScaledMetric(wrappedValue: frame, relativeTo: style)
+        self.pair = pair
+    }
+
+    var body: some View {
+        let glyph = Image(systemName: symbol).font(.system(style).weight(.semibold))
+        Group {
+            if let pair { glyph.dulcetForeground(pair) } else { glyph }
         }
-        .frame(width: DulcetMetrics.heroPlayGlyphFrame, height: DulcetMetrics.heroPlayGlyphFrame)
+        .frame(width: frame, height: frame)
     }
 }
 
@@ -405,12 +416,12 @@ struct DulcetHeroButtonStyle: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 26.0, macOS 26.0, *) {
             if prominent {
-                content.buttonStyle(.glassProminent).buttonBorderShape(shape)
+                content.buttonStyle(.dulcetProminentGlass).buttonBorderShape(shape)
             } else {
                 content.buttonStyle(.glass).buttonBorderShape(shape).environment(\.colorScheme, .dark)
             }
         } else if prominent {
-            content.buttonStyle(.dulcetProminent).buttonBorderShape(shape)
+            content.buttonStyle(.dulcetProminentGlass).buttonBorderShape(shape)
         } else {
             content.buttonStyle(.bordered).buttonBorderShape(shape).tint(.white).environment(\.colorScheme, .dark)
         }

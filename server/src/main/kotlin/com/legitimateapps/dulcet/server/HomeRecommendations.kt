@@ -113,9 +113,9 @@ class HomeRecommendations(private val ctx: ServerContext) {
                         WHERE user_id=? AND payload IS NOT NULL AND json_extract(payload,'$.context.type')='playlist'
                         UNION ALL SELECT item_id,played FROM annotation WHERE user_id=? AND item_type='playlist' AND played>0
                         ) h JOIN playlist p ON p.id=h.playlist_id
-                        WHERE (p.owner_id=? OR p.public=1)
+                        WHERE ${ctx.access.playlists.readable(user,"p")}
                         AND EXISTS (SELECT 1 FROM playlist_track pt JOIN track t ON t.id=pt.track_id WHERE pt.playlist_id=p.id AND $visible)
-                        GROUP BY p.id ORDER BY MAX(h.played) DESC,p.id LIMIT ?""", user,user,user,limit) { it.string("id") }
+                        GROUP BY p.id ORDER BY MAX(h.played) DESC,p.id LIMIT ?""", user,user,limit) { it.string("id") }
                 }
             }
             pick("frequent", "Heavy Rotation", "Albums with the most plays", "album") { albumIds("plays>0", "plays DESC, played DESC") }

@@ -3859,7 +3859,7 @@ paths:
                 $ref: '#/components/schemas/UserPage'
               example:
                 items:
-                  - {id: usr_01, username: robin, displayName: Robin, roles: [admin], permissions: {download: true, share: true}, sourceIds: [src_main], createdAt: '2026-10-01T09:00:00.000Z'}
+                  - {id: usr_01, username: robin, displayName: Robin, roles: [admin], permissions: {download: true, share: true, publishPlaylists: true}, sourceIds: [src_main], createdAt: '2026-10-01T09:00:00.000Z'}
                 nextCursor: null
         '401':
           $ref: '#/components/responses/Unauthorized'
@@ -5351,7 +5351,8 @@ paths:
         from the same words is updated: what the listener put in stays, what they took out stays out, and the
         list they have stays as it is until the new one is saved. With changed words it is made again in the
         same place. The body may change the request on the way. While a job is waiting or working, asking again
-        changes nothing.
+        changes nothing. A playlist in the Server Library is updated only for a listener who may change its songs
+        there, else the answer is 403 `permission-denied`.
       security:
         - oauth2: [user:write]
         - personalToken: [user:write]
@@ -6759,6 +6760,7 @@ components:
               items: {type: string}
             download: {type: boolean}
             share: {type: boolean}
+            publishPlaylists: {type: boolean, description: 'As in `UserPermissions`, and the token holds `user:write`.'}
             admin: {type: boolean}
 
     Capability:
@@ -6951,7 +6953,15 @@ components:
       type: object
       properties:
         download: {type: boolean, description: May download original files.}
-        share: {type: boolean, description: May make playlists visible to others and share now playing.}
+        share: {type: boolean, description: May share now playing.}
+        publishPlaylists:
+          type: boolean
+          description: |
+            May make their own playlists public, and change public ones that they made or that are shared with
+            them. False until an administrator turns it on, always true for an administrator. A user cannot change it
+            for themselves. `false` for an account that is an administrator after the change answers 422
+            `invalid-request`. The right that comes with the role ends with it. Playlists that are already public
+            stay public when it is turned off. A server without this field is older.
       additionalProperties: {type: boolean}
 
     Me:
@@ -7149,6 +7159,7 @@ components:
       properties:
         id: {type: string}
         name: {type: string}
+        displayName: {type: string, description: Left out when the user has none.}
 
     AlbumRef:
       type: object
@@ -7829,7 +7840,16 @@ components:
         owner:
           $ref: '#/components/schemas/UserRef'
         visibility: {type: string, description: 'Known values: `private`, `public`.'}
-        readOnly: {type: boolean, description: True when the requesting user cannot edit it.}
+        readOnly: {type: boolean, description: True when the requesting user cannot change its items.}
+        sharedWithMe: {type: boolean, description: True when somebody else made it and shared it with the requesting user by name.}
+        permissions:
+          type: object
+          description: What else the requesting user may do with it now. The same rule decides the writes.
+          properties:
+            editDetails: {type: boolean, description: Change its name and description.}
+            changeVisibility: {type: boolean, description: 'Change `visibility` from what it is now: make a private playlist public, or a public one private.'}
+            delete: {type: boolean}
+          additionalProperties: {type: boolean}
         itemCount: {type: integer}
         durationMs: {type: integer}
         artwork:
@@ -8728,7 +8748,7 @@ components:
                 names: {type: array, items: {type: string}}
             considered: {type: integer, description: Songs looked at so far.}
             trackIds: {type: array, items: {type: string}, description: The last of them.}
-        problem: {type: [string, 'null'], description: 'What went wrong the last time. Known values: `maker-failed`, `maker-stopped`, `no-playlist`, `no-answer`, `server-error`.'}
+        problem: {type: [string, 'null'], description: 'What went wrong the last time. Known values: `maker-failed`, `maker-stopped`, `no-playlist`, `no-answer`, `not-allowed`, `server-error`.'}
         questions:
           type: [object, 'null']
           properties:

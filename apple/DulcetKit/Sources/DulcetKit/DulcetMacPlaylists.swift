@@ -22,16 +22,12 @@ struct DulcetMacPlaylistsPage: View {
                 }
             }
             .dulcetMacFind($text, title: DulcetStrings.findInPlaylists)
-            .toolbar {
-                if store.playlistEditor != nil {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button(DulcetStrings.playlistNewEllipsis, systemImage: "plus") { naming = true }
-                            .help(DulcetStrings.playlistNewEllipsis)
-                            .accessibilityIdentifier("dulcet.playlists.new")
-                    }
-                }
-                ToolbarItem(placement: .primaryAction) { sortMenu.disabled(model.window?.items.isEmpty != false) }
+            .dulcetPageBarItem(.action, isShown: store.playlistEditor != nil) {
+                Button(DulcetStrings.playlistNewEllipsis, systemImage: "plus") { naming = true }
+                    .help(DulcetStrings.playlistNewEllipsis)
+                    .accessibilityIdentifier("dulcet.playlists.new")
             }
+            .dulcetPageBarItem(.sort) { sortMenu.disabled(model.window?.items.isEmpty != false) }
         }
         .dulcetPlaylistNamePrompt(isPresented: $naming, title: DulcetStrings.playlistNew, initial: "",
                                   confirm: DulcetStrings.playlistCreate) { name in

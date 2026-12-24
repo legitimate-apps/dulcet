@@ -207,6 +207,7 @@ private struct DulcetPlaylistPageContent: View {
     @State private var confirmingDelete = false
     @State private var addingSongs = false
 #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var editTitleUnderBar = false
     @State private var editTitleRowShown = true
     @State private var editListTop: CGFloat = 0
@@ -316,7 +317,10 @@ private struct DulcetPlaylistPageContent: View {
 
     private func stackedPage(_ model: DulcetLibraryWindowModel) -> some View {
         listing(model)
-#if !os(tvOS)
+#if os(macOS)
+            .dulcetPageBarItem(.action, isShown: showsEdit(model.window)) { if let window = model.window { editButton(window) } }
+            .dulcetPageBarItem(.more, isShown: model.window?.header != nil) { if let item = model.window?.header { moreMenu(item) } }
+#elseif os(iOS)
             .toolbar {
                 if let window = model.window { pageToolbar(window) }
             }
@@ -446,30 +450,35 @@ private struct DulcetPlaylistPageContent: View {
     /// toolbar items with it, so the page carries them instead of the header.
     @ToolbarContentBuilder
     private func pageToolbar(_ window: DulcetLibraryWindow) -> some ToolbarContent {
-        let item = window.header
-        if let item {
-            if item.isEditable, store.playlistEditor != nil {
-                ToolbarItem(placement: .primaryAction) {
-                    Button(DulcetStrings.playlistEdit) { editing = true }
-                        .disabled(DulcetPlaylistEditContext(window: window, id: id) == nil)
-                        .accessibilityIdentifier("dulcet.playlist.edit")
-#if os(iOS)
-                        // In the label colour the header's content gave it when it carried the toolbar.
-                        .dulcetForeground(.primaryTextOnWindow)
-#endif
-                }
-            }
-            ToolbarItem(placement: .primaryAction) {
-                // Built from a title: a Mac menu with a custom label reached accessibility as
-                // no element at all. This one is a menu button named More.
-                Menu(DulcetStrings.more, systemImage: "ellipsis") {
-                    playlistMenuItems(item)
-                }
-                .dulcetToolbarMenuTint()
-                .accessibilityLabel(DulcetStrings.more)
-                .accessibilityIdentifier("dulcet.playlist.more")
-            }
+        if let item = window.header {
+            if showsEdit(window) { ToolbarItem(placement: .primaryAction) { editButton(window) } }
+            ToolbarItem(placement: .primaryAction) { moreMenu(item) }
         }
+    }
+
+    private func showsEdit(_ window: DulcetLibraryWindow?) -> Bool {
+        window?.header?.isEditable == true && store.playlistEditor != nil
+    }
+
+    private func editButton(_ window: DulcetLibraryWindow) -> some View {
+        Button(DulcetStrings.playlistEdit) { editing = true }
+            .disabled(DulcetPlaylistEditContext(window: window, id: id) == nil)
+            .accessibilityIdentifier("dulcet.playlist.edit")
+#if os(iOS)
+            // In the label colour the header's content gave it when it carried the toolbar.
+            .dulcetForeground(.primaryTextOnWindow)
+#endif
+    }
+
+    private func moreMenu(_ item: DulcetReaderItem) -> some View {
+        // Built from a title: a Mac menu with a custom label reached accessibility as
+        // no element at all. This one is a menu button named More.
+        Menu(DulcetStrings.more, systemImage: "ellipsis") {
+            playlistMenuItems(item)
+        }
+        .dulcetToolbarMenuTint()
+        .accessibilityLabel(DulcetStrings.more)
+        .accessibilityIdentifier("dulcet.playlist.more")
     }
 #endif
 
@@ -645,7 +654,7 @@ private struct DulcetPlaylistPageContent: View {
                     // A quick flick takes the row away before it reports its last place.
                     .onAppear { editTitleRowShown = true }
                     .onDisappear { editTitleRowShown = false }
-                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
             }
 #endif
@@ -685,8 +694,12 @@ private struct DulcetPlaylistPageContent: View {
         }
 #if os(iOS)
         .environment(\.editMode, .constant(.active))
-        .listSectionSpacing(DulcetSpacing.xs)
+        // Rows across the page, as on the playlist's own page. The system draws a held row square and
+        // as wide as the list, which stuck out past the rounded corners of a grouped list.
+        .listStyle(.plain)
         .contentMargins(.top, 0, for: .scrollContent)
+        // A list that touches the sidebar runs on beneath it, and a held row covered the sidebar.
+        .padding(.leading, horizontalSizeClass == .regular ? DulcetMetrics.listSidebarGap : 0)
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { editListTop = $0 }
         .navigationTitle(barTitle)
         .toolbarTitleDisplayMode(.inline)
