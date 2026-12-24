@@ -161,11 +161,11 @@ class HomeStorefrontTest {
         artist("Few fans", mbid(1)); artist("Many people", mbid(2))
         album("Loop", "Few fans", titles = { "Loop $it" }); album("Known", "Many people", titles = { "Known $it" })
         val store = SongPopularity(ctx.db)
-        store.store(mbid(1), (1..8).map { PopularRecording(null, "Loop $it", 1_000_000, if (it == 1) 5_000 else 10) })
-        store.store(mbid(2), (1..8).map { PopularRecording(null, "Known $it", 900, 300) })
+        store.store("ar-Few fans", (1..8).map { PopularRecording(null, "Loop $it", 1_000_000, if (it == 1) 5_000 else 10) })
+        store.store("ar-Many people", (1..8).map { PopularRecording(null, "Known $it", 900, 300) })
         assertEquals(listOf("Known", "Loop"), ctx.db.read { query("SELECT album_id FROM album_popularity ORDER BY listeners DESC") { it.string("album_id") } })
         assertEquals(listOf("Loop/1", "Known/1", "Known/2"), ids(alice, "topSongs", december, 3), "at most two songs per artist")
-        store.store(mbid(2), emptyList())
+        store.store("ar-Many people", emptyList())
         assertEquals(listOf("Loop"), ids(alice, "essentials", december), "an answer that no longer names a song withdraws its figure")
     }
 

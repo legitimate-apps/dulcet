@@ -20,18 +20,35 @@ class DeezerClient(private val http: PoliteHttp, private val cache: DiscoverCach
     @Volatile private var quietUntil = 0L
 
     private suspend fun <T> load(path: String, query: Map<String, String>, ttl: Long, decode: (JsonObject) -> T): Cached<T> =
-        cache.read(CacheKey(settings.deezerUrl, path, query), ttl, { decode(Json.parseToJsonElement(it.decodeToString()).obj()) }) {
-            if (!settings.enabled) throw UpstreamUnavailable(reason = UpstreamFailure.CacheOnly)
-            val wait = quietUntil - clock(); if (wait > 0) throw UpstreamUnavailable(wait, UpstreamFailure.Backoff)
-            val answer = http.get(settings.deezerUrl, path, query)
-            // A refusal comes as a 200 that holds an error.
-            val refused = if (answer.status == 200) runCatching { Json.parseToJsonElement(answer.body.decodeToString()).jsonObject["error"] as? JsonObject }.getOrNull()?.takeIf { it.isNotEmpty() } else null
-            when {
-                refused == null -> answer
-                refused.text("code") == NO_SUCH_THING -> UpstreamResponse(404, emptyMap(), ByteArray(0))
-                else -> { quietUntil = clock() + QUIET; throw UpstreamUnavailable(QUIET, UpstreamFailure.HttpStatus) }
-            }
+        cache.read(CacheKey(settings.deezerUrl, path, query), ttl, { decode(Json.parseToJsonElement(it.decodeToString()).obj()) }) { ask(path, query) }
+
+    private suspend fun ask(path: String, query: Map<String, String>): UpstreamResponse {
+        if (!settings.enabled) throw UpstreamUnavailable(reason = UpstreamFailure.CacheOnly)
+        val wait = quietUntil - clock(); if (wait > 0) throw UpstreamUnavailable(wait, UpstreamFailure.Backoff)
+        val answer = http.get(settings.deezerUrl, path, query)
+        // A refusal comes as a 200 that holds an error.
+        val refused = if (answer.status == 200) runCatching { Json.parseToJsonElement(answer.body.decodeToString()).jsonObject["error"] as? JsonObject }.getOrNull()?.takeIf { it.isNotEmpty() } else null
+        return when {
+            refused == null -> answer
+            refused.text("code") == NO_SUCH_THING -> UpstreamResponse(404, emptyMap(), ByteArray(0))
+            else -> { quietUntil = clock() + QUIET; throw UpstreamUnavailable(QUIET, UpstreamFailure.HttpStatus) }
         }
+    }
+
+    /** What [KnownSongs] asks for. It keeps the few names it needs itself, so the answers don't crowd the shared cache. */
+    private suspend fun rows(path: String, query: Map<String, String>): List<JsonObject> {
+        val answer = ask(path, query)
+        if (answer.status == 404) return emptyList()
+        if (answer.status != 200) throw UpstreamUnavailable(reason = UpstreamFailure.HttpStatus)
+        return try { Json.parseToJsonElement(answer.body.decodeToString()).obj().rows("data").map { it.obj() } } catch (_: Exception) { throw UpstreamUnavailable(reason = UpstreamFailure.Parse) }
+    }
+    /** The ids of the artists of exactly that name, the one with the most followers first. */
+    internal suspend fun artistsCalled(name: String): List<String> = rows("/search/artist", mapOf("q" to name, "limit" to "25"))
+        .filter { SongTitles.artist(it.text("name").orEmpty()) == SongTitles.artist(name) }.sortedByDescending { it.text("nb_fan")?.toLongOrNull() ?: 0 }
+        .mapNotNull { it.text("id")?.takeIf(ID::matches) }
+    /** Titles of the songs an artist is known for, best known first. */
+    internal suspend fun knownSongs(artistId: String): List<String> = rows("/artist/$artistId/top", mapOf("limit" to "100")).mapNotNull { it.text("title")?.take(500) }
+    internal suspend fun albumNames(artistId: String): List<String> = rows("/artist/$artistId/albums", mapOf("limit" to "100")).mapNotNull { it.text("title")?.take(500) }
 
     /** Albums of that name, and an artist's own when it is an artist that was typed; otherwise the albums a song of that name is on. Every album once, whatever its editions. */
     suspend fun albums(query: String): Cached<List<OpenAlbum>> {
@@ -151,7 +168,7 @@ class DeezerClient(private val http: PoliteHttp, private val cache: DiscoverCach
         private val ID = Regex("\\d{1,20}")
         val COVER = Regex("[0-9a-f]{32}")
         private val ARTIST_PICTURE = Regex("/images/artist/([0-9a-f]{32})/")
-        private val DATE = Regex("(?!0000)\\d{4}-\\d{2}-\\d{2}")
+        private val DATE = Regex("(?!0)\\d{4}-\\d{2}-\\d{2}")
         /** "Various Artists". */
         private const val SEVERAL_ARTISTS = "5080"
         private val COPY = Regex("\\b(karaoke|tribute|originally performed|made famous|instrumental versions?|lullaby)\\b", RegexOption.IGNORE_CASE)

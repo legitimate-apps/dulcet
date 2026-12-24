@@ -8804,6 +8804,22 @@ however often one tried, and nothing was kept for the next time. Now the source 
 person gets an answer after 4 s. The server also reads the albums of a shelf that are not here ahead of the first tap,
 one after another.
 
+**2026-12-24 — An artist's songs lead with the ones most people know (§18.1, §29.4.1).** The order came from ListenBrainz
+alone, whose listeners prefer other songs than most people do. OBSERVED on a library of 44,434 songs (2026-12-24): of the
+first five Top Songs of 12 well-known artists, 41 of 60 were among the first ten held songs of Deezer's list for the
+artist, and for Tyler, The Creator none. Deezer's list now counts two and a half times ListenBrainz's place (`SongOrder`).
+It doesn't decide alone: OBSERVED the same day, it lacked "drivers license" for Olivia Rodrigo and "Supalonely" for BENEE
+and led with Christmas songs for Glen Campbell. With both, the same comparison gives 60 of 60. A Christmas song, or any
+song on a Christmas record, goes by ListenBrainz's place, and a song less than a year old stands at most ten places above
+it: Deezer's list had a four-month-old record of Phoebe Bridgers before "Kyoto" and "Motion Sickness". A limit for every
+song, whatever its age, brought the 60 down to 53 to 57. An artist of the same name at
+Deezer counts only when enough of the songs and albums held here are theirs (`KnownSongs`); otherwise ListenBrainz's order
+stays. Copies such as "(Album Version)" are one song, and another version such as "(Extended Version)" comes after the
+ordinary one where that is held. The number of listeners behind Home and Radio stays ListenBrainz's: an artist's songs
+exchange their figures. Top Songs, search, Home, Radio and the playlist maker follow the one order. `dulcetListens` is
+now the number of listeners times 100, so that a figure an app remembers from an earlier answer, which counted plays,
+doesn't stand above a new one; only comparing two of them means anything.
+
 **2026-12-24 — An update keeps the server's `instanceId`, and nobody waits for a picture from outside (§29.10, §30).**
 Schema 16 writes to the journal while it migrates, before the server compares the journal with its marker. So the
 update looked like a break in the history, the server took a new `instanceId`, and apps that knew it asked to remove
@@ -8813,7 +8829,6 @@ to 88 s). The server held the request until it was there, and an app has four to
 all, so a page opened after New stood empty for 25 s. At most two of a person's requests now wait for such a picture,
 a second at most; the others are told to come back at once, and the fetching goes on. The server fetches a shelf's
 pictures when it hands out the shelf. The app sends at most two such requests at a time.
-
 **2026-12-24 — A damaged song that plays gets a loudness, and the log says why one has none (§29.2).** One bad
 frame used to leave a song without a level for good, and the log named only the track. The strict decode still
 comes first, because a share that falters must not leave a wrong value. After three refusals and six hours the
@@ -17880,8 +17895,8 @@ The core's public shelf ids are available to shells and future system surfaces.
 | `hearTheRest` | album | some but not all songs in the caller's library and the album itself not added; most recently played or added first |
 | `because1` `because2` `because3` | album | from each artist similar to one the caller plays most, their most popular album the caller does not know; most similar first |
 
-Popularity is the number of ListenBrainz listeners of a song, from the stored answers `getTopSongs` uses, matched by
-the same rule; an album's is the median over its songs, with an unmatched song as zero. The figures live in
+Popularity is a number of ListenBrainz listeners. Which of an artist's songs carries which of the artist's figures
+follows the order `getTopSongs` uses, for which Deezer is told the artist's name (§28, 2026-12-24); an album's is the median over its songs, with an unmatched song as zero. The figures live in
 `track_popularity` and `album_popularity`, updated in the background when an artist's answer arrives, after a scan and at
 startup. The first release date behind `newReleases` is the MusicBrainz release group's, found from the album's release id through
 the shared polite queue after a scan and at startup, albums in the window first and one at a time, then every other album

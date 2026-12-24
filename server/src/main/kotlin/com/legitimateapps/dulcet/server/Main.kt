@@ -178,8 +178,8 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
         // /rest artist coverArt ids carry the photo's version, so clients that cache by id see a new photo.
         if (chain.configured) catalog.artistImageVersion = { mbid -> chain.artistImageVersion(com.legitimateapps.dulcet.server.integrations.ArtistRef(mbid, "")) }
     }
-    /** An artist's popular songs for getTopSongs; behind one small interface so it can move to Connections. */
-    val artistPopularity = com.legitimateapps.dulcet.server.discover.ListenBrainzArtistPopularity(listenBrainz, com.legitimateapps.dulcet.server.discover.SongPopularity(db))
+    /** Which of an artist's songs people know, for everything that ranks songs. */
+    val artistPopularity = com.legitimateapps.dulcet.server.discover.ArtistPopularity(listenBrainz, com.legitimateapps.dulcet.server.discover.KnownSongs(db, deezer), com.legitimateapps.dulcet.server.discover.SongPopularity(db))
     val similarArtists = com.legitimateapps.dulcet.server.discover.SimilarArtists(listenBrainz)
     val firstReleases = com.legitimateapps.dulcet.server.discover.FirstReleases(db, musicBrainz, identity = albumIdentity)
     val discoverArtwork = com.legitimateapps.dulcet.server.discover.CoverArtClient(discoverHttp,discoverCache,config.discover,testingOverride={config.testMode && testing.discoverArtworkAllowLoopback})
