@@ -229,43 +229,4 @@ private struct DulcetSearchMissingRow: View {
         .modifier(DulcetSongRowHeight(artwork: true))
     }
 }
-
-/// Asks for music the server doesn't have, and then says what became of it.
-struct DulcetRequestButton: View {
-    let item: DulcetDiscoverItem
-    let model: DulcetDiscoverModel
-
-    var body: some View {
-        if let row = model.row(for: item) {
-            Menu {
-                Button(DulcetStrings.discoverRemoveWish, systemImage: "xmark", role: .destructive) { model.remove(row.key) }
-                    .disabled(model.publication?.access.canRemoveWish != true)
-            } label: {
-                Label(DulcetWishlistRowPresentation(row: row).stateTitle, systemImage: row.wish?.state == "unavailable" ? "xmark" : "checkmark")
-                    .labelStyle(.titleAndIcon)
-                    .font(.subheadline)
-                    .dulcetForeground(.secondaryTextOnWindow)
-                    .frame(minHeight: DulcetMetrics.minimumTouchTarget)
-                    .contentShape(Rectangle())
-            }
-            .menuStyle(.button)
-            .menuIndicator(.hidden)
-            .buttonStyle(.plain)
-            .fixedSize()
-            .accessibilityIdentifier("dulcet.request.\(item.id)")
-        } else if DulcetDiscoverItemPresentation(item: item).canWish, model.publication?.access.canAddWish == true {
-            Button(DulcetStrings.discoverAddWish) {
-                DulcetHaptic.library.play()
-                model.add(item, source: .init(type: "search", id: item.id))
-            }
-            .font(.subheadline.weight(.semibold))
-            .buttonStyle(.borderedProminent)
-            .buttonBorderShape(.capsule)
-            .fixedSize()
-            .frame(minHeight: DulcetMetrics.minimumTouchTarget)
-            .accessibilityLabel(DulcetStrings.readerRowAccessibility(DulcetStrings.discoverAddWish, item.title))
-            .accessibilityIdentifier("dulcet.request.\(item.id)")
-        }
-    }
-}
 #endif

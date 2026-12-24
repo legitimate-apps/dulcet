@@ -902,7 +902,9 @@ private struct DulcetCompactShell: View {
                         .modifier(DulcetTabSidebarProbe(store: store))
                         // The search field belongs to this stack. A searchable ancestor
                         // also installs an inactive field on restored content tabs.
+                        // Left to the system, a wide page folds the field into a magnifying glass at the edge of the bar.
                         .searchable(text: searchText, isPresented: $searchPresented,
+                            placement: horizontalSizeClass == .regular ? .navigationBarDrawer(displayMode: .always) : .automatic,
                             prompt: DulcetStrings.searchPrompt)
                         .searchFocused($searchFieldFocused)
                         .searchPresentationToolbarBehavior(horizontalSizeClass == .regular ? .avoidHidingContent : .automatic)

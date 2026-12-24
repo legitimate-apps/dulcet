@@ -12,9 +12,12 @@ data class DiscoverSettings(
     val listenBrainzLabsUrl: String = "https://labs.api.listenbrainz.org",
     private val listenBrainzToken: String? = null,
     val musicBrainzMinGapMillis: Long = 1000,
+    val deezerUrl: String = "https://api.deezer.com",
+    val deezerImagesUrl: String = "https://cdn-images.dzcdn.net",
+    val deezerMinGapMillis: Long = 120,
 ) {
     init {
-        listOf(musicBrainzUrl, coverArtArchiveUrl, listenBrainzUrl, listenBrainzLabsUrl).forEach(::validateBase)
+        listOf(musicBrainzUrl, coverArtArchiveUrl, listenBrainzUrl, listenBrainzLabsUrl, deezerUrl, deezerImagesUrl).forEach(::validateBase)
         require(musicBrainzMinGapMillis >= 0)
         if (URI(musicBrainzUrl).host.equals("musicbrainz.org", true) || URI(musicBrainzUrl).host.endsWith(".musicbrainz.org", true))
             require(musicBrainzMinGapMillis >= 1000) { "Public MusicBrainz requires at least 1000 ms between requests" }
@@ -35,6 +38,8 @@ data class DiscoverSettings(
         fun load(value: (String, String?) -> String?): DiscoverSettings = DiscoverSettings(
             enabled = value("discover", "on") != "off", wishlistEnabled = value("wishlist", "on") != "off",
             musicBrainzUrl = value("musicbrainz-url", "https://musicbrainz.org")!!,
+            deezerUrl = value("deezer-url", "https://api.deezer.com")!!,
+            deezerImagesUrl = value("deezer-images-url", "https://cdn-images.dzcdn.net")!!,
             coverArtArchiveUrl = value("cover-art-archive-url", "https://coverartarchive.org")!!,
             listenBrainzUrl = value("listenbrainz-url", "https://api.listenbrainz.org")!!,
             listenBrainzLabsUrl = value("listenbrainz-labs-url", "https://labs.api.listenbrainz.org")!!,
