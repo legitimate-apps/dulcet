@@ -13,7 +13,11 @@ public enum DulcetDiscoverDestination: Hashable, Sendable {
         switch item.target?.kind {
         case "artist": self = .artist(mbid: item.target!.mbid, known: item)
         case "album": self = .album(mbid: item.target!.mbid, releaseId: nil, known: item)
-        default: self = .item(item, source: source ?? .init(type: "search", id: item.id))
+        default:
+            // A song from Search opens the album it was found on.
+            if let album = item.albumTarget, source == nil { self = .album(mbid: album.mbid, releaseId: nil) } else {
+                self = .item(item, source: source ?? .init(type: "search", id: item.id))
+            }
         }
     }
 }

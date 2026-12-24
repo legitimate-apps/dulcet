@@ -37,7 +37,7 @@ internal fun Call.discoverPage()=PageRequest(param("size")?.let {it.toIntOrNull(
 fun discoverHandlers(ctx:ServerContext):Map<String,Handler> {
     fun handler(block:suspend(Call)->Reply):Handler={call -> extensionCall {if(!ctx.config.discover.enabled)throw SubsonicError.notFound("Discover");withContext(SomebodyWaits()) { block(call) }}}
     return mapOf(
-        "searchDulcetDiscover" to handler {c -> extensionReply("dulcetDiscover",pageJson(ctx.discover.search(c.user.id,DiscoverKind.parse(c.required("kind")),c.required("query"),c.discoverPage()),::itemJson))},
+        "searchDulcetDiscover" to handler {c -> extensionReply("dulcetDiscover",pageJson(ctx.discover.search(c.user.id,DiscoverKind.parse(c.required("kind")),c.required("query"),c.discoverPage(),c.param("withSongs")=="true"),::itemJson))},
         "getDulcetDiscoverShelf" to handler {c -> val id=c.required("id");if(id=="publicPlaylists")extensionReply("dulcetDiscoverPlaylists",pageJson(ctx.discover.playlists(c.user.id,"",c.discoverPage()),::summaryJson),"playlist") else extensionReply("dulcetDiscover",pageJson(ctx.discover.shelf(c.user.id,id,c.discoverPage()),::itemJson))},
         "getDulcetDiscoverArtist" to handler {c -> extensionReply("dulcetDiscoverArtist",artistJson(ctx.discover.artist(c.user.id,c.required("mbid"))))},
         "getDulcetDiscoverArtistAlbums" to handler {c -> extensionReply("dulcetDiscover",pageJson(ctx.discover.albums(c.user.id,c.required("mbid"),c.discoverPage()),::itemJson),"album")},

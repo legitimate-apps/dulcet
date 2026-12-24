@@ -245,7 +245,7 @@ class WishJobsTest {
         f.ctx.db.write { execute("""INSERT INTO track(id,path,folder_id,parent_dir,mtime,size,title,album,album_id,artist,artist_id,album_artist,album_artist_id,duration,bitrate,suffix,content_type,created,updated,search)
             VALUES('t1','a.flac',1,'',0,100,'15 Step','In Rainbows','al1','Radiohead','ar1','Radiohead','ar1',300,100000,'flac','audio/flac',1,1,'x')""") }
         net.json("/search/album", j("data" to listOf(deezerRow(1, "Kid A Mnesia (Deluxe Edition)"), deezerRow(2, "Kid A Mnesia"), deezerRow(3, "Amnesiac", type = "single"), deezerRow(4, "Hail to the Thief"), deezerRow(6, "In Rainbows (Expanded Edition)", tracks = 1), deezerRow(9, "In Rainbows", tracks = 1))).toString())
-        net.json("/search/track", j("data" to listOf(j("title" to "There There", "artist" to j("name" to "Radiohead"), "album" to j("id" to 5, "title" to "The Best Of")))).toString())
+        net.json("/search/track", j("data" to listOf(j("id" to 77, "title" to "There There", "artist" to j("name" to "Radiohead"), "album" to j("id" to 5, "title" to "The Best Of")))).toString())
         val items = f.search("there there")
         assertEquals(listOf("The Best Of", "Kid A Mnesia", "Hail to the Thief", "In Rainbows", "Amnesiac"), items.map { it.title }); assertEquals(listOf("In Rainbows"), items.filter { it.availability.status == "held" }.map { it.title })
         assertEquals(album, items[1].externalIds.target(DiscoverKind.Album), "the earlier wish"); assertEquals("deezer:4", items[2].externalIds.target(DiscoverKind.Album))

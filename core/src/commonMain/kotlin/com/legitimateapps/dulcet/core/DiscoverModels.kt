@@ -36,7 +36,9 @@ data class DiscoverItem(val id: String, val kind: String, val target: DiscoverTa
     /** The server holds one of this item's artists. False when it did not say. */
     val artistHeld: Boolean = false,
     /** Where an album's artist is: in the library, and in the catalogue the album comes from. */
-    val artistItem: DiscoverLibraryRef? = null, val artistTarget: DiscoverTarget? = null)
+    val artistItem: DiscoverLibraryRef? = null, val artistTarget: DiscoverTarget? = null,
+    /** The album a song was found on, where that is known. */
+    val albumTarget: DiscoverTarget? = null)
 @HiddenFromObjC
 @Serializable
 data class DiscoverPage(val items: List<DiscoverItem>, val nextCursor: String?, val age: DiscoverAge)

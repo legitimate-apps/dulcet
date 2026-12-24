@@ -76,7 +76,8 @@ extension DulcetDiscoverItem {
             availability: DulcetDiscoverAvailability(copy: v.availability),
             artistHeld: v.artistHeld,
             artistItem: v.artistItem.map { DulcetDiscoverLibraryRef(copy: $0) },
-            artistTarget: v.artistTarget.map { DulcetDiscoverTarget(copy: $0) }
+            artistTarget: v.artistTarget.map { DulcetDiscoverTarget(copy: $0) },
+            albumTarget: v.albumTarget.map { DulcetDiscoverTarget(copy: $0) }
         )
     }
 }

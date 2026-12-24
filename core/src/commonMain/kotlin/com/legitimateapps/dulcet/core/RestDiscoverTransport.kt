@@ -14,7 +14,7 @@ internal class RestDiscoverTransport(
 ) : DiscoverTransport {
     private val wire = DiscoverRestWire(reader, wall)
     override suspend fun search(kind: DiscoverKind, query: String, cursor: String?, limit: Int) = wire.result {
-        page(wire.read("searchDulcetDiscover", pageParameters(cursor, limit) + mapOf("kind" to kind.wire, "query" to query)).discoverObj("dulcetDiscover"), "item")
+        page(wire.read("searchDulcetDiscover", pageParameters(cursor, limit) + mapOf("kind" to kind.wire, "query" to query) + if (kind == DiscoverKind.Album) mapOf("withSongs" to "true") else emptyMap()).discoverObj("dulcetDiscover"), "item")
     }
     override suspend fun artist(mbid: String) = wire.result {
         val body = wire.read("getDulcetDiscoverArtist", mapOf("mbid" to mbid)).discoverObj("dulcetDiscoverArtist")
@@ -199,5 +199,6 @@ internal fun parseDiscoverItem(body: JsonObject, provider: String): DiscoverItem
         body.discoverText("artworkId"),body.discoverInteger("disc"),body.discoverInteger("position"),body.discoverLong("listenCount"),body.discoverText("primaryType"),discoverLinks(body),
         body.discoverFlag("wishable") == true && target != null,parseDiscoverAvailability(body.discoverObj("availability"),provider),
         body.discoverFlag("artistHeld") == true,(body["artistItem"] as? JsonObject)?.let { parseDiscoverRef(it,provider) },
-        if (kind == DiscoverKind.Album.wire) parseDiscoverTarget(body,DiscoverKind.Artist.wire) else null)
+        if (kind == DiscoverKind.Album.wire) parseDiscoverTarget(body,DiscoverKind.Artist.wire) else null,
+        if (kind == DiscoverKind.Song.wire) parseDiscoverTarget(body,DiscoverKind.Album.wire) else null)
 }

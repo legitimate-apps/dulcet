@@ -84,7 +84,7 @@ public class AppleDiscoverClient(private val reader:AppleLibraryReaderClient) {
     /** A song known only by its recording code, as Radio plays one from a streaming service. */
     public fun song(isrc:String,title:String,artist:String?):AppleDiscoverItem = "isrc:$isrc".let {id ->
         AppleDiscoverItem(id,"song",AppleDiscoverTarget("song",id),title,artist,null,null,null,null,null,null,null,emptyList(),true,
-            AppleDiscoverAvailability("notHeld","unknown",null,null,null,null,emptyList()),false,null,null)
+            AppleDiscoverAvailability("notHeld","unknown",null,null,null,null,emptyList()),false,null,null,null)
     }
     public fun add(item:AppleDiscoverItem,source:AppleWishSource,completion:(AppleWishEnqueueResult)->Unit):AppleLibraryReaderOperation =
         operation(completion,{it.appleWishEnqueueResult()}) {target,done ->target.add(item.common(),source.common(),done)}

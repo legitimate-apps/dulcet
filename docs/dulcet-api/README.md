@@ -1234,7 +1234,11 @@ monitors. It is looked for all the same, and says `searching` again once a downl
 Deezer's open catalogue, which is there at once, and from MusicBrainz only when that doesn't answer. Such an
 album has `externalIds.deezerAlbumId`; `deezer:` and that number stand for it in `/discover/albums/{mbid}`. What
 the server has of it is judged by artist and title, whatever the edition. A wish takes that id as it is and is
-there at once. Its `match` is `pending` until the server has found the album at MusicBrainz, then `found`, and
+there at once. The list is in the order of what was most likely meant: a well-known album of exactly that name, the
+songs of that name people know with the albums they are on, then the other albums, imitations last. With
+`withSongs=true` those songs are items of their own (`kind` is `song`), with `externalIds.isrc` for a wish and
+`externalIds.deezerAlbumId` for the album they were found on. The `match` of an album's wish is `pending` until the
+server has found the album at MusicBrainz, then `found`, and
 the wish has both ids; only then is there a job. When it can't be certain, `match` is `none`: nothing is fetched,
 the wish stays `wanted`, and the server looks again after a week. An administrator can say which album it is, with
 PATCH `/admin/wishes/{wishId}` and `{"externalIds": {"musicbrainzReleaseGroupId": "..."}}`; once an album is

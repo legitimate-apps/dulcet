@@ -85,7 +85,9 @@ public struct DulcetDiscoverItem: Sendable, Hashable {
     /// Where an album's artist is: in the library, and in the catalogue the album comes from.
     public var artistItem: DulcetDiscoverLibraryRef?
     public var artistTarget: DulcetDiscoverTarget?
-    public init(id: String, kind: String, target: DulcetDiscoverTarget? = nil, title: String, artist: String? = nil, year: Int? = nil, releaseDate: String? = nil, artworkId: String? = nil, disc: Int? = nil, position: Int? = nil, listenCount: Int64? = nil, primaryType: String? = nil, links: [DulcetDiscoverLink] = [], wishable: Bool = false, availability: DulcetDiscoverAvailability, artistHeld: Bool = false, artistItem: DulcetDiscoverLibraryRef? = nil, artistTarget: DulcetDiscoverTarget? = nil) {
+    /// The album a song was found on.
+    public var albumTarget: DulcetDiscoverTarget?
+    public init(id: String, kind: String, target: DulcetDiscoverTarget? = nil, title: String, artist: String? = nil, year: Int? = nil, releaseDate: String? = nil, artworkId: String? = nil, disc: Int? = nil, position: Int? = nil, listenCount: Int64? = nil, primaryType: String? = nil, links: [DulcetDiscoverLink] = [], wishable: Bool = false, availability: DulcetDiscoverAvailability, artistHeld: Bool = false, artistItem: DulcetDiscoverLibraryRef? = nil, artistTarget: DulcetDiscoverTarget? = nil, albumTarget: DulcetDiscoverTarget? = nil) {
         self.id = id
         self.kind = kind
         self.target = target
@@ -104,6 +106,7 @@ public struct DulcetDiscoverItem: Sendable, Hashable {
         self.artistHeld = artistHeld
         self.artistItem = artistItem
         self.artistTarget = artistTarget
+        self.albumTarget = albumTarget
     }
 
     /// A song from anywhere that names its ISRC, to ask for with `DulcetRequestButton`.

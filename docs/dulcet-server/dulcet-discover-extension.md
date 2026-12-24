@@ -20,7 +20,7 @@ is optional on the first page and opaque thereafter. `mbid` is a canonical Music
 
 | Method | Parameters beyond auth and format | Response child |
 |---|---|---|
-| `searchDulcetDiscover` | required `kind=artist\|album\|song`, `query` (1..500 Unicode code points); `size`, `cursor` | `dulcetDiscover`, `item[]` |
+| `searchDulcetDiscover` | required `kind=artist\|album\|song`, `query` (1..500 Unicode code points); `size`, `cursor`; `withSongs=true` with `kind=album` also names the songs most likely meant, among the albums | `dulcetDiscover`, `item[]` |
 | `getDulcetDiscoverShelf` | required `id`; `size`, `cursor` | `dulcetDiscover`, `item[]`, or `dulcetDiscoverPlaylists`, `playlist[]` |
 | `getDulcetDiscoverArtist` | required `mbid` | `dulcetDiscoverArtist` |
 | `getDulcetDiscoverArtistAlbums` | required `mbid`; `size`, `cursor` | `dulcetDiscover`, `album[]` |

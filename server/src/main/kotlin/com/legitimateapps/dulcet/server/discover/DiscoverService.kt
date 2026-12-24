@@ -74,11 +74,12 @@ class DiscoverService(private val ctx:ServerContext) {
         val metadata=if(item.kind==DiscoverKind.Album && editions==null)try { item.externalIds[item.kind.registryKey]?.let { cacheOnly.editions(it).value } } catch(_:UpstreamUnavailable){null} catch(_:UpstreamNotFound){null} else editions
         return ids.register(item).copy(availability=matching.match(item,metadata))
     }
-    suspend fun search(userId:String,kind:DiscoverKind,query:String,page:PageRequest):DiscoverPage<DiscoverItem> {
+    /** With [withSongs], a search for albums that a catalogue with songs answers names the songs meant too, where they belong among the albums. */
+    suspend fun search(userId:String,kind:DiscoverKind,query:String,page:PageRequest,withSongs:Boolean=false):DiscoverPage<DiscoverItem> {
         enabled();require(query.isNotBlank() && query.codePointCount(0,query.length)<=500)
         val binding="search:${kind.wire}:$query"
         val prior=page.cursor?.let { continuation(userId,binding,it) }
-        if(kind==DiscoverKind.Album && prior==null && ctx.wishJobs.delivery().to!=WishJobs.OFF)openAlbums(userId,query,page.limit)?.let { return it }
+        if(kind==DiscoverKind.Album && prior==null && ctx.wishJobs.delivery().to!=WishJobs.OFF)openAlbums(userId,query,page.limit,withSongs)?.let { return it }
         val head=ctx.musicBrainz.search(kind,query,0,100)
         if(prior!=null && prior.first.generation!=head.generation)throw ApiProblem(410,"cursor-expired")
         var snapshot=prior?.first ?: store(userId,binding,head,JsonArray(head.value.items.map(::itemJson)))
@@ -98,19 +99,31 @@ class DiscoverService(private val ctx:ServerContext) {
         return DiscoverPage(result.map { project(userId,it,matching=matching) },if(offset<head.value.total)cursor(userId,binding,snapshot,offset) else null,combineCached(parts,Unit).age)
     }
     /** Where what someone asks for goes to a program that can get it, the list comes from a catalogue that answers at once. Null when it doesn't: MusicBrainz does then. */
-    private suspend fun openAlbums(userId:String,query:String,limit:Int):DiscoverPage<DiscoverItem>? {
-        val found=try { withTimeoutOrNull(OPEN_PATIENCE) { ctx.deezer.albums(query) } } catch(_:UpstreamUnavailable) { null } catch(_:UpstreamNotFound) { null } ?: return null
-        val items=openItems(userId,found.value)
+    private suspend fun openAlbums(userId:String,query:String,limit:Int,withSongs:Boolean):DiscoverPage<DiscoverItem>? {
+        val found=try { withTimeoutOrNull(OPEN_PATIENCE) { ctx.deezer.search(query,ctx.discoverMatcher.heldArtists(userId)) } } catch(_:UpstreamUnavailable) { null } catch(_:UpstreamNotFound) { null } ?: return null
+        val albums=openItems(userId,found.value.albums)
+        val songs=if(withSongs)openSongs(userId,found.value.songs) else emptyList()
+        val lead=if(found.value.wellKnown==null)0 else 1
+        val items=albums.take(lead)+songs+albums.drop(lead)
         // Of an artist with more albums than fit, the ones the server lacks are what was asked for.
         val fitting=if(items.size<=limit)items else items.sortedBy { it.availability.status=="held" }.take(limit)
         return DiscoverPage(asked(userId,fitting),null,found.age)
     }
     private fun openItems(userId:String,albums:List<OpenAlbum>)=ids.registerOpen(albums).zip(ctx.discoverMatcher.openAlbums(userId,albums)) { item,held -> item.copy(availability=held) }.let(ctx.firstReleases::ofOpen)
+    /** Songs found by name, each with the album it was found on. */
+    private fun openSongs(userId:String,hits:List<OpenHit>):List<DiscoverItem> {
+        val albums=ids.registerOpen(hits.map { it.on });val here=ctx.discoverMatcher.openSongs(userId,hits)
+        return hits.indices.map { index -> val song=hits[index].song;val held=here[index]
+            DiscoverItem(id=unknown("deezer-song:${song.id}"),kind=DiscoverKind.Song,title=song.title,artist=song.artist,
+                externalIds=listOfNotNull(isrcOrNull(song.isrc)?.let { SONG_ISRC to it },hits[index].on.item.externalIds[DEEZER_ALBUM]?.let { DEEZER_ALBUM to it }).toMap(),
+                artworkId=albums[index].artworkId,wishable=isrcOrNull(song.isrc)!=null,availability=if(held==null)Availability() else Availability("held",listOf(held),"name")) }
+    }
     /** An album this person asked for goes by the ids of that wish, so the app knows it again whichever catalogue it came from then. */
     private fun asked(userId:String,items:List<DiscoverItem>):List<DiscoverItem> {
         val wishes=ctx.wishlist.list(userId,WishFilter(DiscoverKind.Album)).filter { it.state!="fulfilled" }
         if(wishes.isEmpty())return items
         return items.map { item ->
+            if(item.kind!=DiscoverKind.Album)return@map item
             val open=item.externalIds[DEEZER_ALBUM]
             val wish=wishes.firstOrNull { open!=null && it.externalIds[DEEZER_ALBUM]==open } ?: wishes.firstOrNull { SongTitles.album(it.snapshot.title)==SongTitles.album(item.title) && SongTitles.sameArtist(it.snapshot.artist.orEmpty(),item.artist.orEmpty()) }
             if(wish==null)item else item.copy(externalIds=item.externalIds.filterKeys { it==DEEZER_ARTIST }+wish.externalIds)

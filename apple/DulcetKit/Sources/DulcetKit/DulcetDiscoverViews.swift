@@ -178,7 +178,6 @@ struct DulcetDiscoverDetailView: View {
                     }
                     .frame(maxWidth: .infinity)
                 }
-                Text(DulcetStrings.discoverCredit).font(.caption).dulcetForeground(.secondaryTextOnWindow)
             }
             .padding(.horizontal, horizontalInset).padding(.vertical, DulcetSpacing.md).frame(maxWidth: .infinity, alignment: .leading)
         }
