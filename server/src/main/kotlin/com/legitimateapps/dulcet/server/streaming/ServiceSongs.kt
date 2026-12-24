@@ -49,7 +49,10 @@ class ServiceSong(
     val seconds: Double, val isrc: String?, val cover: String?, val year: Int?, val explicit: Boolean, val gain: Double?,
     /** Its id in the catalogue it was found through. */
     val source: String? = null,
-)
+) {
+    /** The connection it comes from, by its name at Music Assistant. */
+    val instance get() = uri.substringBefore("://")
+}
 
 /**
  * Songs from streaming services. They have a table and ids of their own, so search, counts, sync and
@@ -62,8 +65,10 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
     private val log = LoggerFactory.getLogger("dulcet-streaming")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val http: HttpClient = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).followRedirects(HttpClient.Redirect.NEVER).connectTimeout(Duration.ofSeconds(5)).build()
-    internal val assistant = settings?.let { MusicAssistant(it.endpoint) }
-    private val finder = assistant?.let { NewSongs(ctx, this, it, scope) }
+    internal val assistant = settings?.let { MusicAssistant(it.url, it.apiKey) }
+    /** Which services each person has connected; null where Music Assistant is not set up. */
+    val services = settings?.let { StreamingServices(ctx, it, assistant!!, scope) }
+    private val finder = services?.let { NewSongs(ctx, this, it, scope) }
     internal val players = settings?.let { Players(assistant!!, it, ctx.streamingSecret, PLAYERS, scope) }
 
     /** A song in use, from the moment somebody asks for it. */
@@ -84,9 +89,9 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
     /** Players that Music Assistant is being told to clear; the next song would be cleared with them. */
     private val leaving = java.util.concurrent.ConcurrentHashMap.newKeySet<Players.Player>()
 
-    /** Whether [userId] gets songs from the services. */
-    private fun connected(userId: String) = settings != null && settings.users.isNotEmpty() && ctx.users.byId(userId)?.name.let { name -> settings.users.any { it.equals(name, ignoreCase = true) } }
-    /** Whether a single account uses the connection, so that what was played on it was played by them. */
+    /** Whether [userId] gets songs from a service. */
+    private fun connected(userId: String) = !services?.of(userId).isNullOrEmpty()
+    /** Whether a single account uses what belongs to nobody at Music Assistant, so that what was played there was played by them. */
     internal val onlyOne = settings?.users?.size == 1
 
     /** Until when somebody gets no more new songs, after several in a row did not start. */
@@ -98,11 +103,18 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
     /** Signs on at Music Assistant. It fetches the players' descriptions at once, so this server has to be listening. */
     fun start() {
         val players = players ?: return
+        services!!.changed = { userId -> finder!!.again(userId) }
+        scope.launch {
+            while (isActive) {
+                try { services.begin(); services.look() } catch (error: CancellationException) { throw error } catch (error: Exception) { log.warn("the services were not read: {}", reason(error)) }
+                delay(60_000)
+            }
+        }
         scope.launch {
             // Ahead of the first song, and again every minute: either side may have started anew.
             var said = ""
             while (isActive) {
-                val now = try { players.signOn(); "${players.ready.size} players signed on" } catch (error: CancellationException) { throw error } catch (error: Exception) { "not signed on: ${reason(error)}" }
+                val now = try { services.begin(); players.signOn(); "${players.ready.size} players signed on" } catch (error: CancellationException) { throw error } catch (error: Exception) { "not signed on: ${reason(error)}" }
                 if (now != said) log.info(now)
                 said = now
                 delay(60_000)
@@ -142,7 +154,7 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
     /** Those of [ids] that are [userId]'s songs; none once the account no longer gets any. */
     fun byId(userId: String, ids: List<String>): Map<String, ServiceSong> = ids.filter(::isId).distinct().takeIf { it.isNotEmpty() && connected(userId) }.orEmpty().chunked(500).flatMap { chunk ->
         ctx.db.read { query("SELECT * FROM service_song WHERE user_id=? AND id IN (${chunk.joinToString(",") { "?" }})", userId, *chunk.toTypedArray(), map = ::song) }
-    }.associateBy { it.id }
+    }.filter { song -> services!!.of(userId).any { it.instance == song.instance } }.associateBy { it.id }
 
     private fun song(row: Db.Row) = ServiceSong(
         row.string("id"), row.string("user_id"), row.string("service"), row.string("uri"), row.string("title"), row.string("artist"), row.string("album"),
@@ -327,11 +339,13 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
 
     private suspend fun start(players: Players, player: Players.Player, song: ServiceSong): OpenSong {
         val asked = System.nanoTime()
-        val size = size(song, players.play(player, song.uri).address)
+        // As the person it is for, so it comes from their account.
+        suspend fun play() = players.play(player, song.uri) { command, timeout, arguments -> services!!.ask(song.userId, command, timeout, arguments) }.address
+        val size = size(song, play())
         log.info("{} ready after {} ms", song.service, (System.nanoTime() - asked) / 1_000_000)
         return OpenSong(size, http, scope) { broken ->
             // An address stops working when Music Assistant restarts or has let go of the song.
-            player.address?.takeIf { broken == null } ?: players.play(player, song.uri).address
+            player.address?.takeIf { broken == null } ?: play()
         }
     }
 
@@ -472,6 +486,7 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
             execute("""CREATE TABLE IF NOT EXISTS service_order(user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE, station TEXT NOT NULL, session TEXT NOT NULL,
                 songs TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(user_id,station,session))""")
             NewSongs.install(this)
+            StreamingServices.install(this)
         }
     }
 }

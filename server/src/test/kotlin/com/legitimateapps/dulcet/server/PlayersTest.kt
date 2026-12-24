@@ -1,6 +1,5 @@
 package com.legitimateapps.dulcet.server
 
-import com.legitimateapps.dulcet.server.integrations.ServiceEndpoint
 import com.legitimateapps.dulcet.server.streaming.MusicAssistant
 import com.legitimateapps.dulcet.server.streaming.MusicAssistantSettings
 import com.legitimateapps.dulcet.server.streaming.Players
@@ -34,8 +33,8 @@ class PlayersTest {
             start()
         }
         try {
-            val endpoint = ServiceEndpoint("http://127.0.0.1:${server.address.port}", "key")
-            val players = Players(MusicAssistant(endpoint), MusicAssistantSettings(endpoint, "http://127.0.0.1"), "secret", 1, scope)
+            val url = "http://127.0.0.1:${server.address.port}"
+            val players = Players(MusicAssistant(url, "key"), MusicAssistantSettings(url, "http://127.0.0.1"), "secret", 1, scope)
             player = players.all.single().also { it.queue = "queue" }
             runBlocking {
                 val slow = launch(Dispatchers.IO) { players.play(player, "slow") }
