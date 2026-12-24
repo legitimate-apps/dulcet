@@ -133,7 +133,7 @@ to find the complete one, and keeps the answer until the album's songs change. I
 album somebody opens in New when MusicBrainz takes longer than a second to name the songs. Top Songs Today and
 Top Albums Today in New are Apple Music's public charts: the server fetches two lists by **the country in
 `charts-country`** from `rss.marketingtools.apple.com` every six hours, and asks Deezer for each entry by title and
-artist. Popular Playlists and their songs are Deezer's own. Nothing
+artist. Popular Playlists and their songs are Deezer's own. The names of the artists under Artists You Might Like go to Deezer too, for their pictures. Nothing
 else goes with any of it: no account, no device, nothing else of the library. The server doesn't log the words.
 It keeps the answers for a while so the same search isn't asked twice. With `wish-delivery=off` the words go to
 MusicBrainz only; with `discover=off` they go nowhere.

@@ -5,7 +5,7 @@ import kotlinx.serialization.json.*
 /** An album found in Deezer's open catalogue. [cover] names its picture there. */
 data class OpenAlbum(val item: DiscoverItem, val cover: String?, val tracks: Int?)
 /** An artist and a song in Deezer's open catalogue. [preview] is the half minute of the song anyone may hear, [rank] how much it is played, up to about a million. */
-data class OpenArtistRow(val id: String, val name: String, val fans: Long)
+data class OpenArtistRow(val id: String, val name: String, val fans: Long, val picture: String? = null)
 data class OpenSongRow(val id: String, val title: String, val artist: String, val seconds: Int, val isrc: String?, val explicit: Boolean, val preview: String?, val rank: Int)
 data class OpenAlbumPage(val album: OpenAlbum, val barcode: String?, val songs: List<EditionTrack>, val fans: Long = 0)
 /** A song found by its name, and the album it was found on. */
@@ -191,7 +191,8 @@ class DeezerClient(private val http: PoliteHttp, private val cache: DiscoverCach
     ).takeIf { it.id.isNotEmpty() && it.title.isNotEmpty() && it.artist.isNotEmpty() }
     private fun artistRows(root: JsonObject) = root.rows("data").mapNotNull { element ->
         val artist = element.obj()
-        OpenArtistRow(artist.text("id")?.takeIf(ID::matches) ?: return@mapNotNull null, artist.text("name") ?: return@mapNotNull null, artist.text("nb_fan")?.toLongOrNull() ?: 0)
+        OpenArtistRow(artist.text("id")?.takeIf(ID::matches) ?: return@mapNotNull null, artist.text("name") ?: return@mapNotNull null, artist.text("nb_fan")?.toLongOrNull() ?: 0,
+            artist.text("picture_small")?.let { ARTIST_PICTURE.find(it) }?.groupValues?.get(1))
     }
     /** The half minute of a song anyone may hear, or null. Only from Deezer's own hosts. */
     internal suspend fun preview(address: String): ByteArray? {

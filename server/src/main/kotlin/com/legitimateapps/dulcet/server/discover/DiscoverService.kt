@@ -194,7 +194,16 @@ class DiscoverService(private val ctx:ServerContext) {
         return page(userId,"shelf:$id",page,{shelves.shelf(userId,id)},::itemJson,{readItem(it.obj())},{ item ->
             // A row ListenBrainz couldn't tie to MusicBrainz still needs an id of its own: two without one leave a hole in the list.
             project(userId,item,matching=matching).let { if(it.id.isEmpty())it.copy(id=unknown("shelf:$id:"+"${it.artist}: ${it.title}".lowercase())) else it }
-        }).also { page -> page.items.let { fetchAhead(it);openAhead(it) } }
+        }).let { if(id=="similarArtists")withPictures(it) else it }.also { page -> page.items.let { fetchAhead(it);openAhead(it) } }
+    }
+    /** Artists without a picture take the one the open catalogue has under exactly their name. What it hasn't said soon is there at the next reading. */
+    private suspend fun withPictures(page:DiscoverPage<DiscoverItem>):DiscoverPage<DiscoverItem> {
+        if(ctx.wishJobs.delivery().to==WishJobs.OFF)return page
+        val found=page.items.map { item -> background.async { if(item.artworkId!=null)null else try {
+            ctx.deezer.artists(item.title).value.firstOrNull { it.name.equals(item.title,ignoreCase=true) }?.let { ids.registerOpenArtist(it.id,it.picture).second }
+        } catch(_:UpstreamUnavailable) { null } catch(_:UpstreamNotFound) { null } } }
+        withTimeoutOrNull(OPEN_PATIENCE) { found.awaitAll() }
+        return page.copy(items=page.items.zip(found) { item,picture -> if(!picture.isCompleted)item else picture.await()?.let { item.copy(artworkId=it) } ?: item })
     }
     /** A chart in one page, however long. Nothing where nobody could fetch what isn't here. */
     private suspend fun chart(userId:String,id:String,page:PageRequest):DiscoverPage<DiscoverItem> {

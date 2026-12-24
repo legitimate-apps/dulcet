@@ -596,6 +596,7 @@ public final class DulcetLibrarySession {
                       self.account?.providerInstanceID == publication.providerInstanceId else { return }
                 guard publication.generation > (self.discoverPublication?.generation ?? -1) else { return }
                 self.discoverPublication = publication
+                self.homePage?.update()
                 self.newPage?.update()
                 // A publication repeats the failure it still shows; only a new one is news.
                 guard let home = publication.home else { return }
