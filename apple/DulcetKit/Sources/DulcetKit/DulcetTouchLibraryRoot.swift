@@ -8,6 +8,8 @@ struct DulcetTouchLibraryRoot: View {
     /// Nothing was theirs when the page opened. The server's newest albums then stay for as long as the page
     /// does, so adding the first one doesn't take the others away.
     @State private var startedEmpty = false
+    @State private var rows = DulcetLibraryRows()
+    @State private var isChoosingRows = false
 
     private var library: DulcetMyLibrarySnapshot { store.librarySession?.myLibrary ?? .init() }
 
@@ -21,12 +23,26 @@ struct DulcetTouchLibraryRoot: View {
         DulcetReaderScreen(query: .playlists) { playlists in
             DulcetReaderScreen(query: .homeRow(.recentlyAdded)) { newest in
                 GeometryReader { geometry in
-                    list(playlistCount: playlists.window?.items.count, newest: newest.window, width: geometry.size.width)
+                    if isChoosingRows {
+                        DulcetLibraryRowsList(rows: $rows, offered: { offered($0) })
+                    } else {
+                        list(playlistCount: playlists.window?.items.count, newest: newest.window, width: geometry.size.width)
+                    }
                 }
             }
         }
         .dulcetForeground(.primaryTextOnWindow)
         .dulcetNavigationTitle(DulcetStrings.library)
+        .toolbar {
+            if #available(iOS 26.0, *) {
+                ToolbarItem(placement: .topBarTrailing) { chooseRows }
+                ToolbarSpacer(.fixed, placement: .topBarTrailing)
+                ToolbarItem(placement: .topBarTrailing) { DulcetAccountButton() }
+            } else {
+                ToolbarItem(placement: .topBarTrailing) { chooseRows }
+                ToolbarItem(placement: .topBarTrailing) { DulcetAccountButton() }
+            }
+        }
         .accessibilityIdentifier("dulcet.myLibrary")
         .dulcetPageStatus { DulcetMyLibraryStatusLines(library: library, onRetry: refresh) }
         .onAppear(perform: open)
@@ -35,7 +51,18 @@ struct DulcetTouchLibraryRoot: View {
             open()
         }
         .onChange(of: isKnownEmpty, initial: true) { _, empty in if empty { startedEmpty = true } }
-        .onDisappear { startedEmpty = false }
+        .onChange(of: rows) { _, rows in rows.save() }
+        .onDisappear {
+            startedEmpty = false
+            isChoosingRows = false
+        }
+    }
+
+    private var chooseRows: some View {
+        Button(isChoosingRows ? DulcetStrings.playlistDone : DulcetStrings.playlistEdit, systemImage: isChoosingRows ? "checkmark" : "checklist") {
+            withAnimation(.snappy) { isChoosingRows.toggle() }
+        }
+        .accessibilityIdentifier("dulcet.library.rows.edit")
     }
 
     private func list(playlistCount: Int?, newest: DulcetLibraryWindow?, width: CGFloat) -> some View {
@@ -43,13 +70,9 @@ struct DulcetTouchLibraryRoot: View {
             Section {
                 heading(.myLibrary, folds: .library)
                 if !store.foldedLists.contains(.library) {
-                    row(.myLibrarySection(.playlists), count: playlistCount == 0 ? nil : playlistCount)
-                    row(.myLibrarySection(.artists))
-                    row(.myLibrarySection(.albums))
-                    row(.myLibrarySection(.songs))
-                    if store.downloadsEnabled { row(.downloaded) }
-                    row(.section(.favourites))
-                    if store.hasRequests { row(.wishlist) }
+                    ForEach(shown(.myLibrary), id: \.self) { page in
+                        row(page.route(in: .myLibrary), count: page == .playlists && playlistCount != 0 ? playlistCount : nil)
+                    }
                     if !(store.librarySession?.libraryDepth.pins.isEmpty ?? true) {
                         DulcetPinnedLibraryItems()
                             .padding(.top, DulcetSpacing.sm)
@@ -60,10 +83,7 @@ struct DulcetTouchLibraryRoot: View {
             Section {
                 heading(.server, folds: .server)
                 if !store.foldedLists.contains(.server) {
-                    row(.serverSection(.artists))
-                    row(.serverSection(.albums))
-                    row(.serverSection(.songs))
-                    row(.section(.genres))
+                    ForEach(shown(.server), id: \.self) { row($0.route(in: .server)) }
                 }
             }
             if startedEmpty, let newest, newest.hasContent {
@@ -80,6 +100,21 @@ struct DulcetTouchLibraryRoot: View {
         .listStyle(.plain)
         .modifier(DulcetSystemScrollChrome())
         .dulcetRefreshable(store) { refresh() }
+    }
+
+    /// The pages there are right now, in the person's order.
+    private func offered(_ place: DulcetLibraryPlace) -> [DulcetLibraryRows.Entry] {
+        rows[place].filter { entry in
+            switch entry.row {
+            case .downloaded: store.downloadsEnabled
+            case .requests: store.hasRequests
+            default: true
+            }
+        }
+    }
+
+    private func shown(_ place: DulcetLibraryPlace) -> [DulcetLibraryRows.Row] {
+        offered(place).filter(\.isShown).map(\.row)
     }
 
     /// How many of the person's newest albums stand on the page; the rest are behind the heading.
@@ -106,6 +141,78 @@ struct DulcetTouchLibraryRoot: View {
     private func refresh() {
         guard let session = store.librarySession else { return }
         (session.reader as? any DulcetMyLibraryReading)?.refreshMyLibrary()
+    }
+}
+
+/// The Library tab's pages as a list to choose from and to order, as Music's Library has it.
+private struct DulcetLibraryRowsList: View {
+    private struct ID: Identifiable {
+        let place: DulcetLibraryPlace
+        let row: DulcetLibraryRows.Row
+        let isShown: Bool
+        var id: String { "\(place.rawValue).\(row.rawValue)" }
+    }
+
+    @Binding var rows: DulcetLibraryRows
+    let offered: (DulcetLibraryPlace) -> [DulcetLibraryRows.Entry]
+
+    var body: some View {
+        List {
+            ForEach(DulcetLibraryPlace.allCases, id: \.self) { place in
+                Section {
+                    let entries = offered(place)
+                    ForEach(entries.map { ID(place: place, row: $0.row, isShown: $0.isShown) }) { row($0) }
+                    .onMove { from, to in
+                        var order = entries.map(\.row)
+                        order.move(fromOffsets: from, toOffset: to)
+                        rows.order(order, in: place)
+                    }
+                } header: {
+                    Text(place.title).font(.title2.bold()).dulcetForeground(.primaryTextOnWindow).textCase(nil)
+                }
+            }
+        }
+        .listStyle(.plain)
+        .environment(\.editMode, .constant(.active))
+        .modifier(DulcetSystemScrollChrome())
+    }
+
+    /// A check of its own, not the list's selection: iOS drags all selected rows at once.
+    private func row(_ id: ID) -> some View {
+        let name = DulcetLibraryRowName(id.row.route(in: id.place))
+        return Button { rows.show(!id.isShown, id.row, in: id.place) } label: {
+            HStack(spacing: DulcetSpacing.md) {
+                Image(systemName: id.isShown ? "checkmark.circle.fill" : "circle").font(.title3)
+                    .dulcetForeground(id.isShown ? .primaryTextOnWindow : .secondaryTextOnWindow)
+                Label(name.title, systemImage: name.symbol).dulcetForeground(.primaryTextOnWindow)
+                Spacer(minLength: 0)
+            }
+            .frame(minHeight: DulcetMetrics.minimumTouchTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets(top: DulcetSpacing.xxs, leading: DulcetSpacing.md, bottom: DulcetSpacing.xxs, trailing: DulcetSpacing.md))
+        .accessibilityLabel(name.title)
+        .accessibilityAddTraits(id.isShown ? .isSelected : [])
+    }
+}
+
+private extension DulcetLibraryRows.Row {
+    func route(in place: DulcetLibraryPlace) -> DulcetReaderRoute {
+        switch self {
+        case .playlists: section(.playlists, in: place)
+        case .artists: section(.artists, in: place)
+        case .albums: section(.albums, in: place)
+        case .songs: section(.songs, in: place)
+        case .genres: .section(.genres)
+        case .downloaded: .downloaded
+        case .favorites: .section(.favourites)
+        case .requests: .wishlist
+        }
+    }
+
+    private func section(_ section: DulcetMyLibrarySection, in place: DulcetLibraryPlace) -> DulcetReaderRoute {
+        place == .server ? .serverSection(section) : .myLibrarySection(section)
     }
 }
 
