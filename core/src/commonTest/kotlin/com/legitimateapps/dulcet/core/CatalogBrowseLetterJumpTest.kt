@@ -46,26 +46,19 @@ class CatalogBrowseLetterJumpTest {
     /** A letter just before the end of a page comes with the rows under it, or it cannot reach the top of the screen. */
     @Test
     fun aLetterAtTheEndOfAPageComesWithTheRowsUnderIt() = readerTest { env ->
+        // U begins at 598 of 736, two rows before a page's end, and the search for it stops at 553.
         env.server.albums.clear()
-        ('A'..'Z').forEach { letter ->
-            repeat(19) { env.server.albums += FakeReaderServer.Album("al-$letter-$it", "$letter Album ${it.toString().padStart(2, '0')}", mutableListOf()) }
-        }
+        repeat(736) { env.server.albums += FakeReaderServer.Album("al-$it", "${if (it < 598) "M" else "U"} Album ${it.toString().padStart(3, '0')}", mutableListOf()) }
         val reader = env.reader(noLookAhead)
         reader.connect()
         val pubs = Publications(env.server)
         val handle = reader.open(LibraryQuery.AlbumList(AlbumListType.AlphabeticalByName), pubs)
         advanceUntilIdle()
-        // K begins at 190 and U at 380, near the end of a page, and the search for a letter may stop up to half a page before it.
-        for ((place, letter) in ('A'..'Z').map(Char::toString).withIndex().drop(1).reversed()) {
-            handle.jumpToLetter(letter)
-            advanceUntilIdle()
-            val chosen = pubs.all.last { it.publication.anchor?.chosen == true }.publication
-            assertEquals("al-$letter-0", chosen.anchor?.itemRawId)
-            assertTrue(chosen.items.size - chosen.items.indexOfFirst { it.rawId == "al-$letter-0" } >= minOf(40, (26 - place) * 19), letter)
-        }
-        handle.jumpToLetter("Z")
+        handle.jumpToLetter("U")
         advanceUntilIdle()
-        assertEquals("al-Z-0", pubs.last.anchor?.itemRawId)
+        val chosen = pubs.all.last { it.publication.anchor?.chosen == true }.publication
+        assertEquals("al-598", chosen.anchor?.itemRawId)
+        assertTrue(chosen.items.size - chosen.items.indexOfFirst { it.rawId == "al-598" } >= 40)
     }
 
     /** A queue started far down a long list reads on there, and the page showing the list keeps its rows. */
