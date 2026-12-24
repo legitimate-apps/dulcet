@@ -20,11 +20,13 @@ fun playlistMakerHandlers(ctx: ServerContext): Map<String, Handler> {
         "seeds" to list("seed")?.map { j("type" to it.substringBefore(':'), "id" to it.substringAfter(':', "")) }))
     /** The request a call names, or a new one made of what it says. */
     fun Call.recipe() = param("id") ?: maker.create(user, change()).getValue("id").jsonPrimitive.content
-    fun answer(recipe: JsonObject) = extensionReply("dulcetPlaylistRecipe", recipe)
+    /** With what `getCoverArt` can picture it with. */
+    fun pictured(recipe: JsonObject) = JsonObject(recipe + j("covers" to maker.covers(recipe)))
+    fun answer(recipe: JsonObject) = extensionReply("dulcetPlaylistRecipe", pictured(recipe))
     return mapOf(
         "getDulcetPlaylistMaker" to handler { c -> extensionReply("dulcetPlaylistMaker", maker.taste(c.user)) },
         "setDulcetPlaylistMaker" to handler { c -> extensionReply("dulcetPlaylistMaker", ctx.apiPlaylistMaker.describe(c.user, j("about" to c.param("about"), "never" to c.list("never"), "timeZone" to c.param("timeZone")))) },
-        "getDulcetPlaylistRecipes" to handler { c -> extensionReply("dulcetPlaylistRecipes", j("items" to maker.list(c.user)), "recipe") },
+        "getDulcetPlaylistRecipes" to handler { c -> extensionReply("dulcetPlaylistRecipes", j("items" to maker.list(c.user).map(::pictured)), "recipe") },
         "getDulcetPlaylistRecipe" to handler { c -> answer(maker.get(c.user, c.required("id"))) },
         "getDulcetPlaylistIngredients" to handler { c -> extensionReply("dulcetPlaylistIngredients", maker.ingredients(c.user, c.param("id"), c.change())) },
         "saveDulcetPlaylistRecipe" to handler { c -> answer(if (c.param("id") == null) maker.create(c.user, c.change()) else maker.change(c.user, c.required("id"), c.change())) },

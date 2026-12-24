@@ -91,6 +91,14 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
             "playlistId" to recipe.playlist, "madeAt" to recipe.made?.let { iso(it.at) }, "newSongs" to recipe.newSongs, "canUndo" to (recipe.previous != null && recipe.playlist != null && ctx.apiUserData.lines(recipe.playlist).map { it.second } == recipe.made?.songs?.map { it.track }),
             "createdAt" to iso(recipe.created), "expiresAt" to if (state == "open") recipe.expires?.let(::iso) else null)
     }
+    /** What a request can be pictured with, as `coverArt` ids: the albums of its playlist or, while that is being made, of the songs looked at last, and before that what it starts from. */
+    fun covers(recipe: JsonObject): List<String> = db.read {
+        fun albums(tracks: List<String>) = tracks.mapNotNull { string("SELECT album_id FROM track WHERE id=?", it) }.map { "al-$it" }
+        val looked = ((recipe["progress"] as? JsonObject)?.get("trackIds") as? JsonArray).orEmpty().map { it.jsonPrimitive.content }.asReversed()
+        val songs = looked.ifEmpty { (recipe["playlistId"] as? JsonPrimitive)?.contentOrNull?.let { id -> ctx.apiUserData.lines(id).take(16).map { it.second } }.orEmpty() }
+        val seeds = seeds(recipe["seeds"] ?: JsonArray(emptyList())).groupBy({ it.type }, { it.id })
+        albums(songs).ifEmpty { albums(seeds["track"].orEmpty()) + seeds["album"].orEmpty().map { "al-$it" } + seeds["artist"].orEmpty().map { "ar-$it" } + seeds["playlist"].orEmpty().map { "pl-$it" } }.distinct().take(8)
+    }
     private fun progress(going: Session?, job: Job) = j("startedAt" to iso(job.started ?: job.created), "step" to (going?.tools?.step ?: j("kind" to "thinking")), "considered" to (going?.tools?.seen?.size ?: 0), "trackIds" to going?.tools?.seen.orEmpty().takeLast(30).map { it.track })
 
     /** The outline on an artist's own page needs no model: it is there for everyone with enough songs, and stored once it is used. */
@@ -254,7 +262,7 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
 
     private fun begin(user: User, job: Job): JsonObject {
         val listener = listener(user); val recipe = job.recipe?.let { id -> db.read { recipe(user.id, id) } }
-        val request = recipe?.request?.let(PlaylistPrompts::plain).orEmpty(); val seed = job.id.hashCode().toLong()
+        val request = recipe?.request.orEmpty(); val seed = job.id.hashCode().toLong()
         lateinit var system: String; lateinit var prompt: String; var tools: PlaylistTools? = null
         when (job.kind) {
             "ideas" -> {
@@ -272,7 +280,7 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
     /** Everything a playlist is made from. Asked for in the words it was made with, that includes the list as it is now and what has come since. */
     private fun prepare(user: User, listener: PlaylistListener, recipe: Recipe, seed: Long): Ready {
         fun playlist(id: String) = db.read { ctx.apiUserData.resource("playlist", id, Principal(user, "", null, emptySet()))?.let { it.getValue("name").jsonPrimitive.content to ctx.apiUserData.lines(id).map { line -> line.second } } }
-        val request = PlaylistPrompts.plain(recipe.request); val made = recipe.made?.takeIf { it.request == recipe.request }
+        val request = recipe.request; val made = recipe.made?.takeIf { it.request == recipe.request }
         if (recipe.playlist == null || made == null) {
             val tools = PlaylistTools(db, listener, seed); val prompts = PlaylistPrompts(listener, tools); val facts = prompts.facts(request, recipe.seeds, ::playlist)
             return Ready(tools, prompts, facts, prompts.request(request, recipe.title, facts))
@@ -310,11 +318,12 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
         val job = db.read { single("SELECT * FROM api_playlist_job WHERE id=? AND user_id=?", id, user.id, map = ::job) } ?: throw ApiProblem(404, "not-found")
         val session = sessions[id]
         if (job.state != "working" || session == null) { sessions.remove(id); return job.state }
+        val ideas = if (job.kind == "ideas") try { ideas(user, said) } catch (_: IllegalArgumentException) { emptyList() } else emptyList()
         return db.write {
             if (string("SELECT state FROM api_playlist_job WHERE id=?", id) != "working") return@write string("SELECT state FROM api_playlist_job WHERE id=?", id) ?: "cancelled"
             val problem = try {
                 when (job.kind) {
-                    "ideas" -> if (keepIdeas(user, said)) null else "no-answer"
+                    "ideas" -> if (keep(user, ideas)) null else "no-answer"
                     "questions" -> if (keepQuestions(user, job.recipe!!, said)) null else "no-answer"
                     else -> session.tools?.draft.let { draft -> if (draft != null && place(user, job.recipe!!, draft)) null else if (worked) "no-playlist" else "maker-failed" }
                 }
@@ -344,11 +353,22 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
     }
     private fun answer(said: String): JsonObject = said.indexOf('{').let { from -> if (from < 0) throw IllegalArgumentException() else Json.parseToJsonElement(said.substring(from, said.lastIndexOf('}') + 1)).jsonObject }
     private fun JsonObject.said(name: String, most: Int): String? = (get(name) as? JsonPrimitive)?.contentOrNull?.trim()?.take(most)?.takeIf(String::isNotEmpty)
-    private fun Db.Session.keepIdeas(user: User, said: String): Boolean {
+    private class Idea(val title: String, val request: String, val because: String?, val songs: List<Song>)
+    /** The ideas in what was [said]. A song an idea names and that isn't here is left out. */
+    private fun ideas(user: User, said: String): List<Idea> = listener(user).library.let { library ->
+        (answer(said)["ideas"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.mapNotNull { idea ->
+            val songs = (idea["songs"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.take(8).mapNotNull { named ->
+                val at = named.lastIndexOf(" – ").takeIf { it > 0 } ?: named.lastIndexOf(" - ").takeIf { it > 0 } ?: return@mapNotNull null
+                library.recording(named.substring(at + 3), named.substring(0, at))
+            }
+            Idea(idea.said("title", 80) ?: return@mapNotNull null, idea.said("request", 1000) ?: return@mapNotNull null, idea.said("because", 120), songs.distinct())
+        }
+    }
+    private fun Db.Session.keep(user: User, thought: List<Idea>): Boolean {
         val had = (query("SELECT name FROM playlist WHERE owner_id=?", user.id) { it.string("name") } + query("SELECT title FROM api_playlist_recipe WHERE user_id=? AND title IS NOT NULL", user.id) { it.string("title") }).map(::fold).toMutableSet()
-        val ideas = (answer(said)["ideas"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.mapNotNull { idea -> Triple(idea.said("title", 80) ?: return@mapNotNull null, idea.said("request", 1000) ?: return@mapNotNull null, idea.said("because", 120)) }.filter { had.add(fold(it.first)) }.take(MOST_OUTLINES)
+        val ideas = thought.filter { had.add(fold(it.title)) }.take(MOST_OUTLINES)
         val now = clock()
-        ideas.forEachIndexed { i, (title, request, because) -> execute("INSERT INTO api_playlist_recipe(user_id,id,origin,title,request,seeds,because,created,expires) VALUES(?,?,'$SUGGESTED',?,?,'[]',?,?,?)", user.id, UUID.randomUUID().toString(), title, request, because, now - i, now + IDEAS_LAST) }
+        ideas.forEachIndexed { i, idea -> execute("INSERT INTO api_playlist_recipe(user_id,id,origin,title,request,seeds,because,created,expires) VALUES(?,?,'$SUGGESTED',?,?,?,?,?,?)", user.id, UUID.randomUUID().toString(), idea.title, idea.request, json(idea.songs.map { j("type" to "track", "id" to it.track) }).toString(), idea.because, now - i, now + IDEAS_LAST) }
         // Passed ones are kept a while, so that they don't come back.
         execute("DELETE FROM api_playlist_recipe WHERE user_id=? AND origin='$SUGGESTED' AND playlist_id IS NULL AND created<? AND id NOT IN (SELECT recipe_id FROM api_playlist_job WHERE user_id=? AND recipe_id IS NOT NULL AND state IN ('waiting','working'))", user.id, now - 60 * DAY, user.id)
         if (ideas.isNotEmpty()) tell(user.id, null)

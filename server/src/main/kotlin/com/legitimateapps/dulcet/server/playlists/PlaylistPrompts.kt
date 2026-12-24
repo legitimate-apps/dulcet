@@ -55,7 +55,10 @@ class PlaylistPrompts(private val listener: PlaylistListener, private val tools:
     /** What [request] needs looked up: what it points at, artists it names, and the Christmas songs when it asks for them. [playlist] is a playlist's name and tracks, if the person asking may see it. */
     fun facts(request: String, seeds: List<PlaylistSeed>, playlist: (String) -> Pair<String, List<String>>?): List<PlaylistFact> = buildList {
         val had = HashSet<String>()
-        for (seed in seeds.take(4)) when (seed.type) {
+        // A few songs are looked into one by one. More of them show where it goes.
+        val shown = seeds.filter { it.type == "track" }.mapNotNull { library.songOf[it.id] }.distinct().take(12).takeIf { it.size > 2 }
+        if (shown != null) add(PlaylistFact("songs", null, shown.size, "Songs that show where it goes:\n${shown.joinToString("\n") { listener.row(it) }}"))
+        for (seed in seeds.filter { shown == null || it.type != "track" }.take(4)) when (seed.type) {
             "artist" -> library.artists[seed.id]?.let { if (had.add(it.id)) add(artist(it)) }
             "track" -> library.songOf[seed.id]?.let { add(song(it)) }
             "album" -> library.songs.filter { it.albumId == seed.id }.takeIf { it.isNotEmpty() }?.let { songs -> add(PlaylistFact("album", songs[0].album, songs.size, "The album ${songs[0].album} by ${songs[0].artist}:\n${songs.joinToString("\n") { listener.row(it, tags = 0) }}")) }
@@ -126,11 +129,8 @@ class PlaylistPrompts(private val listener: PlaylistListener, private val tools:
         private const val MOST_ARTISTS = 1000
         private val christmas = Regex("(?i)christmas|xmas|x-mas|holiday|navidad|noël|weihnacht|yule")
         private val apart = Regex("[^\\p{L}\\p{N}'’&!$+-]+")
-        private val part = Regex("\\[([^\\[\\]]*)]")
         fun text(name: String): String = requireNotNull(PlaylistPrompts::class.java.classLoader.getResourceAsStream("playlists/$name")) { "Missing playlists/$name" }.bufferedReader().use { it.readText() }.trim()
-        /** A request as it is said: of every part with a choice, the first. */
-        fun plain(request: String): String = request.replace(part) { it.groupValues[1].substringBefore('|') }
         /** The request behind "… Essentials". */
-        fun essentials(artist: String) = "The one $artist playlist I'd need: [what everybody knows|only the deep cuts|only the early years], [what fans would fight for|the best lyrics|the loudest ones], [the ones I keep playing|ones I've never played|nothing I've worn out], and [something from every era|the best of each album|the newest songs too]. [About 25 songs|About 15 songs|An hour|Everything worth hearing]."
+        fun essentials(artist: String) = "The one $artist playlist I'd need: what everybody knows, what fans would fight for, the ones I keep playing, and something from every era. About 25 songs."
     }
 }

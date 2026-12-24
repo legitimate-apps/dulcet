@@ -8688,7 +8688,7 @@ components:
             What the listener asks for, in plain words. A part in square brackets is one they may want
             different: the choice that counts, then others, split by `|`. A maker reads the first of each.
           example: Songs [to cook to|for the drive] with [a groove|big choruses], [about an hour|two hours].
-        seeds: {type: array, maxItems: 4, items: {$ref: '#/components/schemas/PlaylistSeed'}}
+        seeds: {type: array, maxItems: 12, items: {$ref: '#/components/schemas/PlaylistSeed'}}
         maker: {type: string, description: The id of the maker that should do it. Default any.}
     PlaylistRecipeCreate:
       allOf:

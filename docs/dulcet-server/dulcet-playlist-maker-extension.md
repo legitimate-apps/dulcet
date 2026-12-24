@@ -19,11 +19,14 @@ JSON/XML/JSONP and error envelopes follow [Discover](dulcet-discover-extension.m
 | `cancelDulcetPlaylist`, `undoDulcetPlaylist` | `id` | `dulcetPlaylistRecipe` |
 | `removeDulcetPlaylistRecipe` | `id` | none |
 
-**A request** is `title`, `request`, up to four `seed`s and `maker`, each optional except that a new one has
+**A request** is `title`, `request`, up to twelve `seed`s and `maker`, each optional except that a new one has
 `request`. A seed is `artist:`, `album:`, `track:` or `playlist:` and an id. Of a stored request, what a call
 leaves out stays as it was. `never` and `seed` given once and empty mean none. Without `id`, a method that
 takes a request stores a new one, except `getDulcetPlaylistIngredients`, which stores nothing: what goes to a
 model can be read while the words are still being typed.
+
+A request has `covers[]`, up to eight ids for `getCoverArt`: of the albums on its playlist; while that is being made,
+of the songs the maker looked at last, the latest first; and before that, of what the request starts from.
 
 An artist with enough songs has an outline of their own at the id `artist:` and the artist's id; for others the
 answer is `70`. Offer playlists only while `makers` is not empty. Read a request again every two seconds while a

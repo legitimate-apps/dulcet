@@ -116,7 +116,7 @@ class ApiPlaylistMaker(private val ctx: ServerContext) {
         val zone = body.text("timeZone", 80)?.also { if (runCatching { ZoneId.of(it) }.isFailure) refuse("Unknown time zone") }
         return maker.describe(user, body.text("about", 10_000, empty = true), body.list("never", 500)?.map { (it as? JsonPrimitive)?.takeIf { name -> name.isString }?.content?.trim()?.takeIf { name -> name.length in 1..200 } ?: refuse("never holds names of artists") }, zone)
     }
-    internal fun change(body: JsonObject) = PlaylistMaker.Change(body.text("title", 200), body.text("request", 2000), body.list("seeds", 4)?.map { seed ->
+    internal fun change(body: JsonObject) = PlaylistMaker.Change(body.text("title", 200), body.text("request", 2000), body.list("seeds", 12)?.map { seed ->
         PlaylistSeed((seed as? JsonObject)?.text("type", 10)?.takeIf { it in setOf("artist", "album", "track", "playlist") } ?: refuse("A seed is an artist, an album, a track or a playlist"), seed.text("id", 200) ?: refuse("A seed needs an id"))
     }, id(body.text("maker", 40)))
 

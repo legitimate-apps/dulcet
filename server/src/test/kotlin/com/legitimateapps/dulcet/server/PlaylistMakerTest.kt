@@ -61,7 +61,7 @@ class PlaylistMakerTest {
         testApplication {
             application { dulcetModule(ctx) }
             assertEquals(emptyList(), client.get("/me/playlist-maker", token).body.each("makers"), "nobody has offered to make playlists yet")
-            val created = client.post("/me/playlist-recipes", token, j("request" to "Songs [to cook to|for the drive] by A3, [an hour|two hours].", "make" to true))
+            val created = client.post("/me/playlist-recipes", token, j("request" to "Songs to cook to by A3, an hour.", "make" to true))
             assertEquals(201, created.status); assertEquals("waiting", created.body.said("state")); val id = created.body.said("id")
             assertEquals("waiting", client.post("/me/playlist-recipes/$id/make", token, j("request" to "Something else")).body.said("state"), "asking again while it waits adds nothing")
             assertEquals(409, client.ask(HttpMethod.Patch, "/me/playlist-recipes/$id", token, j("request" to "Something else")).status)
@@ -69,7 +69,7 @@ class PlaylistMakerTest {
             val state = client.serve(worker) { given, _ ->
                 job = given
                 assertEquals("make", given.said("kind"))
-                assertContains(given.said("prompt"), "Songs to cook to by A3, an hour."); assertFalse("for the drive" in given.said("prompt"), "only the choice that counts goes in")
+                assertContains(given.said("prompt"), "Songs to cook to by A3, an hour.")
                 assertContains(given.said("prompt"), "Everything I have by A3"); assertContains(given.said("system"), "R1 song 1 (40)")
                 val names = client.post("/playlist-jobs/${given.said("id")}/mcp", given.getValue("tools").jsonObject.said("token"), j("jsonrpc" to "2.0", "id" to 1, "method" to "tools/list")).body.getValue("result").jsonObject.each("tools").map { it.said("name") }
                 assertEquals(setOf("look_up", "songs_by_artist", "find_songs", "similar", "lyrics", "my_listening", "check_order", "save_playlist"), names.toSet())
@@ -209,11 +209,11 @@ class PlaylistMakerTest {
 
     @Test fun `ideas come once a day to somebody who listens, and what was passed on stays away`() = world {
         val alice = ctx.users.create("alice", "password", false); music(); var now = System.currentTimeMillis(); val maker = PlaylistMaker(ctx) { now }; val makers = listOf(PlaylistMaker.MakerName("test", "Test maker"))
-        fun ideas(vararg titles: String) = "Here:\n" + j("ideas" to titles.map { j("title" to it, "request" to "Songs [to cook to|to sleep to]", "because" to "it's evening") })
+        fun ideas(vararg titles: String) = "Here:\n" + j("ideas" to titles.map { j("title" to it, "request" to "Songs to cook to", "because" to "R1 song 1 keeps returning", "songs" to listOf("R1 song 1 – A1", "R2 song 1 - A2", "Nowhere To Be Found – A1")) })
         fun titles() = maker.list(alice).map { it.said("title") }
         try {
             val job = maker.claim(alice, makers)!!; assertEquals("ideas", job.said("kind")); assertEquals(JsonNull, job["tools"]); assertContains(job.said("prompt"), "Artists here with the most songs")
-            assertEquals("done", maker.finish(alice, job.said("id"), true, ideas("Kitchen Soul", "Night Drive"))); assertEquals(listOf("Kitchen Soul", "Night Drive"), titles())
+            assertEquals("done", maker.finish(alice, job.said("id"), true, ideas("Kitchen Soul", "Night Drive"))); assertEquals(listOf("Kitchen Soul", "Night Drive"), titles()); assertEquals(listOf("R1/1", "R2/1"), maker.list(alice)[0].each("seeds").map { it.said("id") }, "the songs it names that are here")
             assertNull(maker.claim(alice, makers), "nothing is due"); now += 21 * 3_600_000L; assertNull(maker.claim(alice, makers), "they haven't listened since")
             ctx.db.write { execute("INSERT INTO annotation(user_id,item_type,item_id,play_count,played) VALUES(?,'song','R1/1',1,?)", alice.id, now - 1000) }
             maker.pass(alice, maker.list(alice)[0].said("id")); assertEquals(listOf("Night Drive"), titles())
@@ -297,7 +297,7 @@ class PlaylistMakerTest {
             assertEquals("ok", app("removeDulcetPlaylistRecipe", "id" to open.said("id")).said("status")); assertEquals(emptyList(), recipes())
             val id = recipe("makeDulcetPlaylist", "request" to "Slow ones", "seed" to "artist:ar-A3", "maker" to "test").also { assertEquals("waiting", it.said("state")) }.said("id")
             client.serve(worker) { job, tool -> assertContains(job.said("prompt"), "Slow ones"); tool("save_playlist", list(client.numbers(job, "A3 – R3 song 1", "A3 – R3 song 2"), "Slow A3")) }
-            val made = recipe("getDulcetPlaylistRecipe", "id" to id); assertEquals("made", made.said("state")); assertEquals(said(client.get("/me/playlist-recipes/$id", token).body), made); assertEquals(listOf(id), recipes().map { it.said("id") })
+            val made = recipe("getDulcetPlaylistRecipe", "id" to id); assertEquals("made", made.said("state")); assertEquals(said(client.get("/me/playlist-recipes/$id", token).body), JsonObject(made - "covers")); assertTrue(made.getValue("covers").jsonArray.isNotEmpty()); assertEquals(listOf(id), recipes().map { it.said("id") })
             assertEquals(listOf("Slow A3"), app("getPlaylists").getValue("playlists").jsonObject.each("playlist").map { it.said("name") })
             assertEquals("update", recipe("makeDulcetPlaylist", "id" to id).said("kind")); assertEquals("made", recipe("cancelDulcetPlaylist", "id" to id).said("state"))
             assertEquals("conflict", app("undoDulcetPlaylist", "id" to id).getValue("error").jsonObject.said("reason"))
