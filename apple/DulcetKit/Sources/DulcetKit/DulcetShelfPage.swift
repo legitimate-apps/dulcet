@@ -466,6 +466,10 @@ final class DulcetShelfPageModel {
 #endif
         if offline && [.random, .rediscover].contains(shelf) { return false }
         let items = windows[shelf]?.window?.items ?? []
+#if !os(tvOS)
+        // A mix of one song is none, on a card or here, and it left most of its place blank.
+        if [.dailyMix, .artistStation, .genreStation].contains(shelf), items.count < DulcetListenNowPicks.minimumMixTracks { return false }
+#endif
         // Hear the Rest with nothing on it that the page has not already shown higher up.
         if shelf == .hearTheRest {
             let above = shownAbove(shelf)
