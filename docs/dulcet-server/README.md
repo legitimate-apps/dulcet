@@ -95,8 +95,9 @@ docker run -d --name dulcet --network dulcet -p 4533:4533 -v /path/to/music:/mus
 ```
 
 Dulcet Server turns off Music Assistant's copying of a connected account's library right after it is connected. A
-deleted account's services are removed from Music Assistant. If the address leads to another Music Assistant than
-before, everyone connects their services anew; the password for the one before is kept, in case it comes back.
+deleted account's services are removed from Music Assistant. If another Music Assistant answers at the
+address, say because its data folder is empty, people connect their services there; what they had at the one before is
+used again when that one is back. A new address with another Music Assistant starts anew.
 
 Music Assistant calls the players at an address with a secret in it. Calls from outside the home network or through
 a proxy get a 404, and a song is fetched only from where Music Assistant itself says it serves them. Which artists

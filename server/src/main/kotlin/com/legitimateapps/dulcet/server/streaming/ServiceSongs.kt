@@ -349,9 +349,10 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
             if (!services!!.works(song.instance)) throw SongFailure("its account is switched off or needs a new sign-in")
             services.ask(song.userId, command, timeout, arguments)
         }.address
-        val size = size(song, play())
+        suspend fun prove() { if (players.source(player) != song.instance) throw OtherAccount() }
+        val size = size(song, play(), ::prove)
         log.info("{} ready after {} ms", song.service, (System.nanoTime() - asked) / 1_000_000)
-        return OpenSong(size, http, scope) { broken ->
+        return OpenSong(size, http, scope, ::prove) { broken ->
             // An address stops working when Music Assistant restarts or has let go of the song.
             player.address?.takeIf { broken == null } ?: play()
         }
@@ -361,11 +362,12 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
      * How long the file is. The first answer stands: Music Assistant works the length out anew each
      * time a song is opened, and an app that comes back to one must find the file it left.
      */
-    private suspend fun size(song: ServiceSong, address: URI): Long {
+    private suspend fun size(song: ServiceSong, address: URI, prove: suspend () -> Unit): Long {
         ctx.db.read { single("SELECT size FROM service_song WHERE id=?", song.id) { it.longOrNull("size") } }?.let { return it }
         val response = http.sendAsync(HttpRequest.newBuilder(address).timeout(Duration.ofSeconds(20)).header("Range", "bytes=0-1").build(), HttpResponse.BodyHandlers.discarding()).await()
         val size = response.headers().firstValue("Content-Range").orElse("").substringAfterLast('/').toLongOrNull()
             ?.takeIf { response.statusCode() == 206 && it in 1..MAX_BYTES } ?: throw SongFailure("the song has no length, status ${response.statusCode()}")
+        prove()
         ctx.db.later("size ${song.id}") { execute("UPDATE service_song SET size=? WHERE id=?", size, song.id) }
         return size
     }
@@ -388,7 +390,9 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
     suspend fun serve(call: Call, id: String) {
         val user = call.user.id
         val song = find(user, id) ?: throw SubsonicError.notFound("Song")
-        val open = try { open(song)!! } catch (error: java.io.IOException) { throw missed(user, id, error) } catch (error: MusicAssistantFailure) {
+        // Once more from the beginning is worth a try; after that the app goes on to the next song.
+        fun onceMore(error: Exception): Exception { val again = failures[user]?.contains(id) == true; return missed(user, id, error).let { if (again) it else TranscodeBusyException() } }
+        val open = try { open(song)!! } catch (error: java.io.IOException) { throw if (error is OtherAccount) onceMore(error) else missed(user, id, error) } catch (error: MusicAssistantFailure) {
             // Its one stream is taken by another song that is still arriving.
             if (error.status == 409) throw TranscodeBusyException()
             throw missed(user, id, error)
@@ -409,10 +413,7 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         // Before the headers go out, so a song that never comes is an error and not half an answer.
         val first = try { open.read(start, minOf(PART.toLong(), end - start + 1).toInt()) } catch (error: java.io.IOException) {
             opening.withLock { playing[id]?.takeIf { it.plays(open) }?.let(::close) }
-            // Once more from the beginning is worth a try; after that the app goes on to the next song.
-            val again = failures[user]?.contains(id) == true
-            val missed = missed(user, id, error)
-            throw if (again) missed else TranscodeBusyException()
+            throw onceMore(error)
         }
         failures.remove(user)
         call.ktor.respond(object : OutgoingContent.WriteChannelContent() {

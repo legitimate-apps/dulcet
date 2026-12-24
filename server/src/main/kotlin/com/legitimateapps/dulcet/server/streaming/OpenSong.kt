@@ -19,7 +19,10 @@ import java.net.http.HttpResponse
 import java.time.Duration
 
 /** A song from a service that did not come or did not go on. Its text names nothing but the reason, so a log may have it. */
-internal class SongFailure(message: String) : IOException(message)
+internal open class SongFailure(message: String) : IOException(message)
+
+/** Music Assistant took the song from another account than the person's, because theirs was busy or had just gone. */
+internal class OtherAccount : SongFailure("it came from another account")
 
 /**
  * One song from a streaming service while somebody listens to it. It is held in memory only and
@@ -31,6 +34,8 @@ internal class SongFailure(message: String) : IOException(message)
  */
 internal class OpenSong(
     val size: Long, private val http: HttpClient, scope: CoroutineScope,
+    /** Asked at each request once sound arrives and before any of it is kept; throws where it is not from where it should be. */
+    private val prove: suspend () -> Unit = {},
     /** The song's address; given the one that has stopped working to get another. */
     private val address: suspend (broken: URI?) -> URI,
 ) {
@@ -88,7 +93,7 @@ internal class OpenSong(
         ((offset / BLOCK).toInt() until blocks.size).firstOrNull { filled[it] < length(it) }?.let { it.toLong() * BLOCK }
 
     /** Reads on from [start] until the song ends, a whole block follows or the request is moved. Whether anything came. */
-    private fun fetch(uri: URI, start: Long, mine: Int): Boolean {
+    private suspend fun fetch(uri: URI, start: Long, mine: Int): Boolean {
         val response = http.send(
             HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(20)).header("Range", "bytes=$start-").build(), HttpResponse.BodyHandlers.ofInputStream(),
         )
@@ -96,8 +101,10 @@ internal class OpenSong(
             if (response.statusCode() != 206) throw SongFailure("status ${response.statusCode()}")
             synchronized(lock) { if (move != mine) return true; body = input }
             val buffer = ByteArray(16 * 1024)
+            var proven = false
             while (true) {
                 val read = input.read(buffer)
+                if (!proven) prove().also { proven = true }
                 val more = synchronized(lock) {
                     if (move != mine) return true
                     // A song may end a little before the length it declared; the rest is silence. One that breaks off is asked for again.
