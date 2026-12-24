@@ -46,6 +46,8 @@ public struct DulcetUpNextSection: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     private let autoplay: DulcetAutoplayToggle?
     var showsEmptyState = true
+    /// False where the list has this header standing above its rows.
+    var showsHeader = true
 #if os(macOS)
     /// The rows chosen in the list that holds this section, and what a chosen row stands on.
     var chosen = DulcetMacQueueChoice()
@@ -90,7 +92,9 @@ public struct DulcetUpNextSection: View {
             } else {
                 rows
             }
-        } header: { header.dulcetQueueRowInsets(vertical: 0, isHeader: true) }
+        } header: {
+            if showsHeader { header.dulcetQueueRowInsets(vertical: 0, isHeader: true) }
+        }
 #if os(iOS)
         .onChange(of: model, initial: true) { _, model in
             displayedModel = model
@@ -548,29 +552,39 @@ struct DulcetAutoplaySection: View {
         self.onEdit = onEdit
     }
 
+    private var heading: some View {
+        Text(toggle.isActive ? DulcetStrings.autoplay : DulcetStrings.autoplayPaused)
+            // A section's heading at the rank of Up Next's above it.
+            .font(.headline)
+#if os(tvOS)
+            .padding(.top, DulcetSpacing.sm)
+#endif
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            .dulcetForeground(.primaryTextOnWindow)
+            .lineLimit(nil)
+    }
+
     var body: some View {
         if toggle.isOn && !model.autoplay.isEmpty && !model.isStation {
+            section
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("dulcet.upNext.autoplay")
+        }
+    }
+
+    @ViewBuilder private var section: some View {
+#if os(iOS)
+        // A row, so it scrolls away: as a pinned header it stood in a box over the songs under it.
         Section {
-            if toggle.isOn {
-                autoplayRows
-            }
-        } header: {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(toggle.isOn && !toggle.isActive ? DulcetStrings.autoplayPaused : DulcetStrings.autoplay)
-                    // A section's heading at the rank of Up Next's above it.
-                    .font(.headline)
-#if os(tvOS)
-                    .padding(.top, DulcetSpacing.sm)
+            heading
+                .padding(.top, DulcetSpacing.sm)
+                .listRowSeparator(.hidden)
+                .accessibilityAddTraits(.isHeader)
+            autoplayRows
+        }
+#else
+        Section { autoplayRows } header: { heading.dulcetQueueRowInsets(vertical: 0, isHeader: true) }
 #endif
-                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                    .dulcetForeground(.primaryTextOnWindow)
-                    .lineLimit(nil)
-            }
-            .dulcetQueueRowInsets(vertical: 0, isHeader: true)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("dulcet.upNext.autoplay")
-        }
     }
 
     @ViewBuilder
@@ -759,6 +773,15 @@ public struct DulcetUpNextList: View {
 #endif
     }
 
+    /// The room over the first row, which the fade under a phone's header takes at rest.
+    static var topMargin: CGFloat {
+#if os(iOS)
+        rowVerticalInset
+#else
+        0
+#endif
+    }
+
     public var body: some View {
         let model = DulcetUpNextModel(nowPlaying: nowPlaying)
         let hasAutoplay = autoplay?.isOn == true && !model.autoplay.isEmpty
@@ -818,18 +841,30 @@ public struct DulcetUpNextList: View {
     }
 #else
     private var list: some View {
-        List { sections }
-        // Rows on the player's own background, as the system player's queue: the default style
-        // drew an inset card in the dark appearance and bare rows in the light one.
-#if !os(tvOS)
-        .listStyle(.plain)
-#endif
 #if os(iOS)
+        VStack(spacing: 0) {
+            if !showsCurrentTrack { upcomingSection.header.padding(.horizontal, Self.rowInset) }
+            List { sections }
+                // Rows on the player's own background, as the system player's queue: the default style
+                // drew an inset card in the dark appearance and bare rows in the light one.
+                .listStyle(.plain)
+                // They leave through a fade under the header, which stands on nothing.
+                .mask {
+                    VStack(spacing: 0) {
+                        LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                            .frame(height: Self.rowVerticalInset * 2)
+                        Color.black
+                    }
+                }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { listFrame = $0 }
+                .overlay(alignment: .topLeading) { liftedRow }
+                .accessibilityIdentifier("dulcet.upNext")
+        }
         .environment(\.editMode, $editMode)
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { listFrame = $0 }
-        .overlay(alignment: .topLeading) { liftedRow }
+#else
+        List { sections }
+            .accessibilityIdentifier("dulcet.upNext")
 #endif
-        .accessibilityIdentifier("dulcet.upNext")
     }
 #endif
 
@@ -931,6 +966,7 @@ public struct DulcetUpNextList: View {
     private var upcomingSection: DulcetUpNextSection {
         var section = DulcetUpNextSection(nowPlaying: nowPlaying, onEdit: onEdit, autoplay: autoplay)
 #if os(iOS)
+        section.showsHeader = showsCurrentTrack
         section.lift = lift
         section.currentNowPlaying = currentNowPlaying
 #endif
