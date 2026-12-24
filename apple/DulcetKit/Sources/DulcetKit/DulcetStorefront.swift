@@ -16,6 +16,9 @@ enum DulcetStorefrontMetrics {
     static let photoWait: Duration = .milliseconds(2500)
     /// The album's cover over the corner of its artist's photo.
     static let cornerCoverSize: CGFloat = 48
+    /// The blur of a cover behind the cover itself, and the shade that keeps the caption readable on it.
+    static let coverGroundBlur: CGFloat = 36
+    static let coverGroundShade: CGFloat = 0.25
     /// The shade behind a card's caption: where it starts, and where it is full, at the caption's top.
     static let shadeStart: CGFloat = 0.5
     static let shadeFull: CGFloat = 0.8
@@ -378,8 +381,8 @@ private struct DulcetArtistPhotoLoad: View {
     }
 }
 
-/// The artist's photo with the album's cover in its corner, or the cover itself when the server has
-/// no real photo, cut to the same shape over one line of text. Quiet until that is known, for a moment;
+/// The artist's photo with the album's cover in its corner. When the server has no real photo, the cover
+/// stands whole on a blur of itself: cut to this shape, it would lose the words printed on it. Quiet until that is known, for a moment;
 /// what comes up then stays for the visit, so a card never changes its picture while someone looks at it.
 private struct DulcetStorefrontPicture: View {
     private enum Picture: Equatable { case cover, photo(DulcetArtwork) }
@@ -399,7 +402,10 @@ private struct DulcetStorefrontPicture: View {
             Group {
                 switch picture {
                 case let .photo(artist): DulcetArtworkView(artwork: artist, size: width, role: .artist, roundsCorners: false)
-                case .cover: DulcetArtworkView(artwork: card.item.artwork, size: width, role: .cover, roundsCorners: false)
+                case .cover:
+                    DulcetArtworkView(artwork: card.item.artwork, size: width, role: .cover, roundsCorners: false)
+                        .blur(radius: DulcetStorefrontMetrics.coverGroundBlur, opaque: true)
+                        .overlay(.black.opacity(DulcetStorefrontMetrics.coverGroundShade))
                 case nil: Rectangle().fill(.fill.tertiary).frame(width: width, height: width)
                 }
             }
@@ -414,9 +420,10 @@ private struct DulcetStorefrontPicture: View {
                     ], startPoint: .top, endPoint: .bottom)
                 }
             }
-            HStack(spacing: DulcetSpacing.sm) {
-                if case .photo = picture {
-                    DulcetArtworkView(artwork: card.item.artwork, size: DulcetStorefrontMetrics.cornerCoverSize, showsBorder: true)
+            HStack(alignment: picture == .cover ? .bottom : .center, spacing: DulcetSpacing.sm) {
+                if let picture {
+                    DulcetArtworkView(artwork: card.item.artwork, size: picture == .cover ? height - DulcetSpacing.sm * 2
+                        : DulcetStorefrontMetrics.cornerCoverSize, showsBorder: true)
                 }
                 if captioned, picture != nil { caption }
             }
