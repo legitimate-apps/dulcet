@@ -2105,15 +2105,18 @@ struct DulcetReaderListPage<Content: View>: View {
             let trailingInset = inset + (showsIndexBar ? DulcetCatalogIndexMetrics.trailingContentReserve : 0)
             ScrollViewReader { proxy in
                 List {
-                    content(geometry.size.width)
-                        .listRowInsets(EdgeInsets(top: 0, leading: inset, bottom: 0, trailing: trailingInset))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
+                    Group {
+                        if !titleInHeader { DulcetLibraryLineRow() }
+                        content(geometry.size.width)
+                    }
+                    .listRowInsets(EdgeInsets(top: 0, leading: inset, bottom: 0, trailing: trailingInset))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
                 .environment(\.defaultMinListRowHeight, 0)
-                .contentMargins(.vertical, DulcetSpacing.md, for: .scrollContent)
+                .modifier(DulcetListMargins())
                 .modifier(DulcetSystemScrollChrome())
                 .coordinateSpace(name: "dulcet.detail.scroll")
                 .onPreferenceChange(DulcetDetailTitleBottom.self) { bottom in
@@ -2200,6 +2203,8 @@ struct DulcetReaderPage<Content: View>: View {
                     VStack(alignment: .leading, spacing: sectionSpacing) {
 #if os(macOS)
                         if titleHeadsPage { DulcetMacPageHeading(title: title) }
+#elseif os(iOS)
+                        if !titleInHeader { DulcetLibraryLineRow().padding(.bottom, -sectionSpacing) }
 #endif
                         content(max(0, geometry.size.width - indexReserve))
                     }

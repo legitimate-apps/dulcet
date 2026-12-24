@@ -399,6 +399,7 @@ struct DulcetMyLibrarySectionPage: View {
                     let inset = DulcetSpacing.md
                     List {
                         Group {
+                            DulcetLibraryLineRow()
                             if let library = store.librarySession?.myLibrary {
                                 if section == .songs && !library.songs.isEmpty {
                                     let songs = library.songs.compactMap(\.playableTrack).filter { $0.availability == .playable }
@@ -420,7 +421,7 @@ struct DulcetMyLibrarySectionPage: View {
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
                     .environment(\.defaultMinListRowHeight, 0)
-                    .contentMargins(.vertical, DulcetSpacing.md, for: .scrollContent)
+                    .modifier(DulcetListMargins())
                     .modifier(DulcetSystemScrollChrome())
                     .refreshable { refresh() }
 #else
