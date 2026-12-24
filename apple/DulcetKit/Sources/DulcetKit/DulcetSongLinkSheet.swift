@@ -253,7 +253,7 @@ struct DulcetSongLinkSheet: View {
             case .missing:
                 message(DulcetStrings.songLinkMissing, detail: nil) {
                     if let catalogue = model.catalogue, let item = catalogue.album {
-                        DulcetRequestButton(item: item, model: catalogue.discover)
+                        request(item, model: catalogue.discover)
                     }
                 }
             case .unreachable:
@@ -309,6 +309,29 @@ struct DulcetSongLinkSheet: View {
             action()
         }
         .padding(.bottom, DulcetSpacing.sm)
+    }
+
+    /// What is asked for is the album, so its name stands beside the button, as in Search.
+    private func request(_ album: DulcetDiscoverItem, model: DulcetDiscoverModel) -> some View {
+        let isLarge = dynamicTypeSize.isAccessibilitySize
+        let layout = isLarge
+            ? AnyLayout(VStackLayout(spacing: DulcetSpacing.xs)) : AnyLayout(HStackLayout(spacing: DulcetSpacing.md))
+        return layout {
+            VStack(alignment: isLarge ? .center : .leading, spacing: 0) {
+                Text(verbatim: album.title)
+                    .font(DulcetSongRowMetrics.coverRowTitleFont)
+                    .dulcetForeground(.primaryTextOnWindow)
+                Text(DulcetStrings.album)
+                    .font(DulcetSongRowMetrics.coverRowDetailFont)
+                    .dulcetForeground(.secondaryTextOnWindow)
+            }
+            .multilineTextAlignment(isLarge ? .center : .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .combine)
+            DulcetRequestButton(item: album, model: model)
+                // A single is called like its song, and the button is often met on its own.
+                .accessibilityValue(DulcetStrings.album)
+        }
     }
 
     // MARK: The buttons, in their places before the song is found
