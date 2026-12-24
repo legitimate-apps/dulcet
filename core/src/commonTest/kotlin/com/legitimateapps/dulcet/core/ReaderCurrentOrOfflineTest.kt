@@ -968,9 +968,15 @@ class ReaderCurrentOrOfflineTest {
             handle.close()
         }
 
-        // Reconnect failure republishes open detail screen so undownloaded tracks are marked UnavailableOffline.
+        // Behind a locked phone nobody asks again, so a failed reconnect holds nothing back there.
         session.reader.reconnect()
         advanceUntilIdle()
+        assertEquals(setOf(LibraryPlayability.Streamable), detailPubs.last.undownloadedPlayability())
+
+        // In front, it republishes the open detail screen so undownloaded tracks are marked UnavailableOffline.
+        session.reader.setForeground(true)
+        session.reader.reconnect()
+        runCurrent()
         val tracks = detailPubs.last.items.filterIsInstance<LibraryItem.Track>()
         assertEquals(LibraryPlayability.Downloaded, tracks.first { it.rawId == "album-0003-track-0" }.playability)
         assertTrue(tracks.filter { it.rawId != "album-0003-track-0" }.all { it.playability == LibraryPlayability.UnavailableOffline })
@@ -978,10 +984,11 @@ class ReaderCurrentOrOfflineTest {
         // Returning home onto Wi-Fi (newPath = true) probes and restores Streamable playability.
         env.server.failWithError.clear()
         session.reader.setOnline(reachable = true, newPath = true)
-        advanceUntilIdle()
+        runCurrent()
         val recoveredTracks = detailPubs.last.items.filterIsInstance<LibraryItem.Track>()
         assertTrue(recoveredTracks.filter { it.rawId != "album-0003-track-0" }.all { it.playability == LibraryPlayability.Streamable })
 
+        session.reader.setForeground(false)
         artistHandle.close()
         detailHandle.close()
         gridHandle.close()
@@ -1108,6 +1115,19 @@ class ReaderCurrentOrOfflineTest {
         session.reader.songWaits(true)
         advanceTimeBy(13_000)
         assertEquals(listOf(true, false, true), away)
+
+        // The phone locks and songs play on. Nobody asks for the server there, so it isn't held to be away there either.
+        var collectionsTold = 0
+        session.reader.localCollectionsChanged = { collectionsTold += 1 }
+        env.server.holdBeforeApply += "getScanStatus"
+        session.reader.setForeground(false)
+        assertEquals(listOf(true, false, true, false), away)
+        assertEquals(1, collectionsTold, "My Library's songs are offered again too")
+        advanceTimeBy(60_000)
+        assertEquals(4, away.size)
+        session.reader.setForeground(true)
+        advanceTimeBy(9_500)
+        assertEquals(listOf(true, false, true, false, true), away, "the return asks at once")
         session.reader.setForeground(false)
     }
 

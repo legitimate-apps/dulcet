@@ -5251,11 +5251,19 @@ fails and nothing comes, and a request alone takes 30 s to say so. An online rea
 therefore watches its own requests: with one out and not a byte from the server for 3 s, on any
 connection, it sends a `ping` on a connection of its own, and another 3 s later. Both failing, or 6 s
 without an answer each, the server is away; an ordinary read that fails with a transport error asks the
-same two. Bytes of anything from the server answer for a ping, a song's, a cover's and a download's
-included: on a slow line they are why it waits. One lost ping changes nothing. While the server is away,
-songs that aren't downloaded read as unavailable, every screen says `failed(unreachable)` over what it
-has, one with nothing to show is `unavailable` although its read is still out, covers are looked for on
-the device only, and a `ping` goes out every 4 s, so that the screens are back seconds after the line.
+same two. Bytes of anything from the server answer for a ping, every piece of a list, a cover, a song or
+a download: on a slow line they are why it waits (Android's player doesn't report its pieces yet). One
+lost ping changes nothing, and a request still out after an answer is asked for again after 6, 12 and
+24 s. While the server is away, songs that aren't downloaded read as unavailable, every screen says
+`failed(unreachable)` over what it has, one with nothing to show is `unavailable` although its read is
+still out, covers are looked for on the device only, and a `ping` goes out every 4 s. The first answer
+ends all of it; where the way back leads through a reconnect, or the address in use has just failed and
+is being rested, it takes as long as those do.
+
+Nothing watches or asks in the background, and a server held to be away is not held so there: songs play
+on behind a locked phone, and what isn't on the device would stay unplayable long after the line is back.
+A phone locked with the car's screen in front counts as the background. The return to the foreground asks
+at once, and so does a new network path, which drops the pings that went out over the old one.
 The figures are ASSUMED. OBSERVED by `aSilentLineIsNoticedAndASlowOneIsNot` (core, virtual time) and on
 an iPhone simulator behind a proxy that holds every byte back.
 
@@ -8819,8 +8827,8 @@ argue against the recorded rationale — not as filling in a blank.
 OBSERVED on an iPhone simulator with a connection that opens and carries nothing: an album never opened kept its
 spinner for 30 s and then said "Nothing Here Yet" under "6 songs", New stayed empty without a word, and 30 to 60 s
 went by before the app said that nothing gets through. The reader now asks the server itself after 3 s without a byte.
-The album says why it has no songs, New says it too, and both are back about 4 s after the line. A list only partly on
-the device says so at its end in this case as well, a song waiting for its sound says why where its artist stands, and a
+The album says why it has no songs, New says it too, and both were back about 4 s after the line. Behind a locked phone
+nothing is noticed and nothing held back. A list only partly on the device says so at its end in this case as well, a song waiting for its sound says why where its artist stands, and a
 playlist's picture is made of the covers the device has.
 
 **2026-12-24 — A station passes songs that are gone (§12.12).** On Apple a "not found" that was a song's very first
