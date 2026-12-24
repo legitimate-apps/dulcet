@@ -110,10 +110,13 @@ struct DulcetDiscoverDetailView: View {
         _detail = State(initialValue: DulcetDiscoverDetailModel(reader: reader))
         self.destination = destination; self.openLibrary = openLibrary; self.openMetadata = openMetadata; self.wishSourceOverride = wishSourceOverride
     }
+    private var known: DulcetDiscoverItem? {
+        switch destination { case let .artist(_, known), let .album(_, _, known): known; case .item: nil }
+    }
     private var item: DulcetDiscoverItem? {
         switch destination {
-        case let .artist(_, known): detail.artist?.item ?? known
-        case let .album(_, _, known): detail.album?.item ?? known
+        case .artist: detail.artist?.item ?? known
+        case .album: detail.album?.item ?? known
         case let .item(item, _): item
         }
     }
@@ -134,6 +137,14 @@ struct DulcetDiscoverDetailView: View {
                 if !couldNotLoad { DulcetDiscoverStatusView(status: status) { detail.load(destination) } }
                 if let item {
                     header(item)
+                        .background {
+                            if item.kind == "album", let ref = albumReferences.first {
+                                DulcetReaderScreen(query: .album(rawID: ref.id)) { window in
+                                    Color.clear.onChange(of: window.window, initial: true) { _, window in library = window }
+                                }
+                                .id(ref.id)
+                            }
+                        }
                     if let error = model.mutationError, error.code != "cancelled" { Text(DulcetStrings.discoverNotSaved).accessibilityIdentifier("discover.save-error") }
                 }
                 if let artist = detail.artist {
@@ -154,14 +165,6 @@ struct DulcetDiscoverDetailView: View {
                     }
                     if detail.requestedReleaseId == nil || album.selectedReleaseId == detail.requestedReleaseId {
                         songs(album)
-                            .background {
-                                if let ref = albumReferences.first {
-                                    DulcetReaderScreen(query: .album(rawID: ref.id)) { window in
-                                        Color.clear.onChange(of: window.window, initial: true) { _, window in library = window }
-                                    }
-                                    .id(ref.id)
-                                }
-                            }
                     }
                 }
                 if detail.loading {
@@ -225,7 +228,9 @@ struct DulcetDiscoverDetailView: View {
     private func header(_ item: DulcetDiscoverItem) -> some View {
         let accessibilitySize = dynamicTypeSize.isAccessibilitySize
         let arrangement = DulcetDetailHeaderArrangement.forWidth(pageWidth, accessibilitySize: accessibilitySize)
+        // The page's own answer can leave the date out where what led here had it.
         let year = DulcetReleaseDatePresentation.year(item.year, originalReleaseDate: item.releaseDate)
+            ?? known.flatMap { DulcetReleaseDatePresentation.year($0.year, originalReleaseDate: $0.releaseDate) }
         let count = detail.album.flatMap { album in
             album.editions.first { $0.releaseId == album.selectedReleaseId }?.trackCount
                 ?? (album.tracks.nextCursor == nil && !album.tracks.items.isEmpty ? album.tracks.items.count : nil)
@@ -241,8 +246,12 @@ struct DulcetDiscoverDetailView: View {
             arrangement: arrangement,
             artworkSize: arrangement.artworkSize(width: pageWidth, accessibilitySize: accessibilitySize)
         ) { size in
-            DulcetDiscoverArtworkView(reader: model.reader, artworkId: item.artworkId, size: size,
-                                      shape: item.kind == "artist" ? .circle : .rounded, title: item.title)
+            if item.kind == "album", let own = library?.header {
+                DulcetArtworkView(artwork: own.artwork, size: size)
+            } else {
+                DulcetDiscoverArtworkView(reader: model.reader, artworkId: item.artworkId, size: size,
+                                          shape: item.kind == "artist" ? .circle : .rounded, title: item.title)
+            }
         } credit: {
             credit(item)
         } accessory: {
