@@ -207,7 +207,7 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
     fun discovery(userId: String, least: Int): String? {
         if (finder == null || !connected(userId)) return null
         finder.refresh(userId)
-        return finder.picks(userId).takeIf { it.size >= least }?.maxBy { it.weight }?.id
+        return finder.picks(userId).takeIf { it.size >= if (finder.searching(userId, "")) FIRST else least }?.maxBy { it.weight }?.id
     }
 
     /** What each station was given so far. An order once given out stays as it is, whatever is found, heard or forgotten later. */
