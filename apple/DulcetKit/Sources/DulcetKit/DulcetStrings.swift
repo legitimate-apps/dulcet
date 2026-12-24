@@ -68,6 +68,7 @@ enum DulcetStrings {
         formatted("offline.clear.bodySized", "This removes %@ of cached music. Downloaded music stays on this device.", size)
     }
     static func offlineDownloadProgress(completed: Int, remaining: Int) -> String {
+        if remaining == 0 { return formatted("album.downloadedCount", "%@ downloaded", readerCount(.tracks, completed)) }
         formatted("offline.downloadProgress", "%1$@ downloaded · %2$@ remaining", groupedNumber(completed), groupedNumber(remaining))
     }
     static func offlineDownloadWaitingForWiFi(completed: Int, waiting: Int) -> String {
