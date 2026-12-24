@@ -170,6 +170,22 @@ class LoudnessRecoveryTest {
         assertContains(error.cause?.message.orEmpty(), "FLAC frame exceeds declared total")
     }
 
+    @Test fun cleanFileIsWholeWhateverLengthWasDeclaredOrGuessed() = audio {
+        val data = generate("anoisesrc=r=44100:seed=1")
+        val reference = measure(data)
+        val header = java.nio.ByteBuffer.wrap(data)
+        header.putLong(18, (header.getLong(18) and 0xfffffffffL.inv()) or (3L * 44100 - 3000))
+        assertEquals(reference, measure(data, 3.0 - 3000 / 44100.0))
+
+        val mp3 = file.resolveSibling("song.mp3")
+        tool(config.ffmpeg, "-v", "error", "-f", "lavfi", "-i", "anoisesrc=r=44100:seed=1:d=3", "-q:a", "2",
+            "-write_xing", "0", "-id3v2_version", "0", mp3.toString())
+        LoudnessDecoder(config, { false }).use {
+            val result = it.decode("song.mp3", 6.0, Files.size(mp3), Files.getLastModifiedTime(mp3).toMillis())
+            assertEquals(reference.gain, result.gain, 0.5)
+        }
+    }
+
     @Test fun junkCannotEraseLoudFinalFrame() = audio {
         val clean = generate("""aevalsrc=if(lt(n\,129024)\,0.01\,0.9)*sin(2*PI*440*t):s=44100""")
         val last = packets().last()

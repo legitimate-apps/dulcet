@@ -97,6 +97,45 @@ class LoudnessPassTest {
         }
     }
 
+    @Test fun damagedSongsGetTheirLevelAfterTheStrictTriesAndHalfSongsNever() {
+        Fixtures.context(Files.createTempDirectory("damaged")).use { ctx ->
+            for (suffix in listOf("flac", "mp3")) {
+                val clean = ctx.config.musicFolder.resolve("clean.$suffix")
+                Fixtures.track(clean, seconds = 20.0)
+                val data = Files.readAllBytes(clean)
+                Files.write(clean.resolveSibling("half.$suffix"), data.copyOf(data.size / 2))
+                data.fill(0, data.size / 2, data.size / 2 + 3000)
+                Files.write(clean.resolveSibling("damaged.$suffix"), data)
+            }
+            ctx.scanner.scan()
+            var now = 1000L
+            fun measured() = ctx.db.read {
+                query("SELECT path,measured_track_gain,measured_track_peak FROM track WHERE measured_track_gain IS NOT NULL") {
+                    it.string("path") to (it.double("measured_track_gain") to it.double("measured_track_peak"))
+                }
+            }.toMap()
+            Loudness(ctx.db, ctx.config, clock = { now }).use { pass ->
+                repeat(3) {
+                    pass.runPass()
+                    assertEquals(setOf("clean.flac", "clean.mp3"), measured().keys)
+                    now += 120_000
+                }
+                assertEquals(0, pass.runPass())
+                now += 8 * 3_600_000L
+                assertEquals(2, pass.runPass())
+            }
+            val levels = measured()
+            assertEquals(setOf("clean.flac", "clean.mp3", "damaged.flac", "damaged.mp3"), levels.keys)
+            for (suffix in listOf("flac", "mp3")) {
+                val clean = levels.getValue("clean.$suffix")
+                val damaged = levels.getValue("damaged.$suffix")
+                assertEquals(clean.first, damaged.first, 0.2)
+                // The seam in the tone may click. Noise from a damaged frame would peak near 1.
+                assertTrue(damaged.second < clean.second * 2)
+            }
+        }
+    }
+
     @Test fun unavailableExecutorDoesNotPenalizeUnattemptedSongs() {
         Fixtures.context(Files.createTempDirectory("rejected")).use { ctx ->
             Fixtures.track(ctx.config.musicFolder.resolve("song.flac"))
