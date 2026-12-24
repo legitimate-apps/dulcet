@@ -148,7 +148,7 @@ private fun MissingRow(missing: PhoneSearchMissing, item: DiscoverItem, index: I
     val session = missing.session
     val publication by session.publication.collectAsState()
     val access = publication?.access
-    val wish = publication?.wishes?.firstOrNull { it.isFor(item.target) }
+    val wish = publication?.wishes?.firstOrNull { it.isFor(item.target) && !it.isRefused }
     var refused by remember(session, item.id) { mutableStateOf(false) }
     PhoneMediaRow(
         title = item.title,

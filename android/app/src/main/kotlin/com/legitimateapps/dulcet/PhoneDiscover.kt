@@ -61,7 +61,7 @@ internal fun DiscoverItemRow(session: DiscoverWishlistSession, item: DiscoverIte
         item.kind == "album" -> ({ openAlbum(knownTarget.mbid) })
         else -> null
     }
-    val wish = publication?.wishes?.firstOrNull { it.isFor(knownTarget) }
+    val wish = publication?.wishes?.firstOrNull { it.isFor(knownTarget) && !it.isRefused }
     var saveError by remember(session, item.id) { mutableStateOf<DiscoverFailure?>(null) }
     val largeText = isLargeText()
     val hasActions = item.canChangeWish(wish, access) || item.availability.libraryItems.isNotEmpty()
@@ -212,11 +212,6 @@ internal fun DiscoverItemActions(session: DiscoverWishlistSession, item: Discove
             Icon(DulcetIcons.MoreVert, stringResource(R.string.discover_item_actions, item.title))
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            item.availability.libraryItems.firstOrNull()?.let { ref ->
-                PhoneMenuItem(text = { Text(stringResource(R.string.discover_open_library)) },
-                    leadingIcon = { Icon(DulcetIcons.LibraryMusic, null) },
-                    onClick = { open = false; openLibrary(ref) }, modifier = Modifier.testTag("discover.openLibrary.${item.kind}.$index"))
-            }
             if (canWish) PhoneMenuItem(
                 text = { Text(stringResource(if (canRemove) R.string.discover_remove_wish else R.string.discover_add_wish)) },
                 leadingIcon = { Icon(if (canRemove) DulcetIcons.Requested else DulcetIcons.Request, null) },
@@ -225,6 +220,11 @@ internal fun DiscoverItemActions(session: DiscoverWishlistSession, item: Discove
                     if (canRemove) session.remove(checkNotNull(wish).key) { failed((it as? DiscoverResult.Failed)?.error) }
                     else session.add(item, source) { failed((it as? DiscoverResult.Failed)?.error) }
                 }, modifier = Modifier.testTag("discover.wish.${item.kind}.$index").semantics { contentDescription = wishLabel })
+            item.availability.libraryItems.firstOrNull()?.let { ref ->
+                PhoneMenuItem(text = { Text(stringResource(R.string.discover_open_library)) },
+                    leadingIcon = { Icon(DulcetIcons.LibraryMusic, null) },
+                    onClick = { open = false; openLibrary(ref) }, modifier = Modifier.testTag("discover.openLibrary.${item.kind}.$index"))
+            }
             if (canReject) item.availability.libraryItems.forEachIndexed { refIndex, ref ->
                 PhoneMenuItem(text = { Text(stringResource(R.string.discover_reject)) }, leadingIcon = { Icon(DulcetIcons.Edit, null) },
                     onClick = { open = false; session.reject(item, ref, wish?.wish?.id) { failed((it as? DiscoverResult.Failed)?.error) } },
