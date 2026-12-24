@@ -30,9 +30,7 @@ public struct DulcetWishlistView: View {
                         DulcetStateMessage(symbol: "line.3.horizontal.decrease.circle", title: DulcetStrings.wishlistNoMatches,
                             action: .init(DulcetStrings.wishlistClearFilters) { filter = .init() })
                     } else {
-                        DulcetStateMessage(symbol: "arrow.down.to.line", title: DulcetStrings.wishlistEmpty,
-                                           message: publication.access.canAddWish && publication.access.discoverAvailable
-                                               ? DulcetStrings.wishlistEmptyBody : nil)
+                        DulcetStateMessage(symbol: "arrow.down.to.line", title: DulcetStrings.wishlistEmpty)
                     }
                 } else {
                     wishList(publication)

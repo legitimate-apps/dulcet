@@ -271,10 +271,6 @@ struct DulcetMyLibraryEmptyState: View {
             Text(DulcetStrings.myLibraryEmptyTitle)
                 .font(.headline)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(DulcetStrings.myLibraryEmptyBody)
-                .font(.subheadline)
-                .dulcetForeground(.secondaryTextOnWindow)
-                .fixedSize(horizontal: false, vertical: true)
             Button(DulcetStrings.findMusic, systemImage: DulcetSidebarDestination.browse.symbolName) { store.navigate(to: .browse) }
                 .buttonStyle(.bordered)
                 .padding(.top, DulcetSpacing.xs)
@@ -295,11 +291,6 @@ struct DulcetMyLibraryEmptyState: View {
         // bottom safe area before it can take focus.
         VStack(alignment: .center, spacing: DulcetSpacing.sm) {
             Text(DulcetStrings.myLibraryEmptyTitle).font(.title2.weight(.semibold))
-            Text(DulcetStrings.myLibraryEmptyBody)
-                .font(.callout)
-                .dulcetForeground(.secondaryTextOnWindow)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 1200)
             Button(DulcetStrings.browseSection) { store.navigate(to: .browse) }
                 .buttonStyle(DulcetTVActionButtonStyle())
                 .controlSize(.large)
@@ -310,15 +301,9 @@ struct DulcetMyLibraryEmptyState: View {
         // Keep its action inside the TV safe area even before it receives focus.
         .padding(.bottom, 80)
 #else
-#if os(macOS)
-        let message: String? = nil
-#else
-        let message: String? = DulcetStrings.myLibraryEmptyBody
-#endif
         DulcetStateMessage(
             symbol: "music.note.house",
             title: DulcetStrings.myLibraryEmptyTitle,
-            message: message,
             action: DulcetStateAction(
                 DulcetStrings.findMusic,
                 isDefaultAction: false,

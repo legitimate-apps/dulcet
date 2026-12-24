@@ -26,7 +26,6 @@ extension DulcetStrings {
     static let wishlistUpdated = dynamicText("discover.wishlistUpdated", fallback: "Updated")
     static let wishlistNoteUpdated = dynamicText("discover.wishlistNoteUpdated", fallback: "Note updated")
     static let wishlistEmpty = dynamicText("discover.wishlistEmpty", fallback: "No Requests")
-    static let wishlistEmptyBody = dynamicText("discover.wishlistEmptyBody", fallback: "Music you ask for shows up here.")
     static let wishlistFilters = dynamicText("discover.wishlistFilters", fallback: "Filter Requests")
     static let wishlistRefresh = dynamicText("discover.wishlistRefresh", fallback: "Refresh Requests")
     static let wishlistNoMatches = dynamicText("discover.wishlistNoMatches", fallback: "No Matching Requests")

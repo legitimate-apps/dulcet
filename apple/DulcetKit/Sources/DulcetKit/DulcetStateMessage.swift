@@ -10,8 +10,8 @@ import SwiftUI
 /// (the largest text sizes, a phone with the keyboard up), inside its own vertical scroll view.
 /// Give it the whole content area. Inside a page that already scrolls (a list's empty body under
 /// its header) call `.embeddedInScrollingPage()`: it then takes no scroll view of its own, and
-/// sits `DulcetSpacing.xxl` below what is above it, the same offset on every such page; on the Mac
-/// it stands in the middle of the window. The body wraps at `DulcetMetrics.stateMessageMaxWidth`.
+/// stands in the middle of the window, or `DulcetSpacing.xxl` below the header it `followsHeader`
+/// (always so on Apple TV). The body wraps at `DulcetMetrics.stateMessageMaxWidth`.
 ///
 /// Actions: at most one prominent action, which the `action:` initializer draws as a large
 /// `DulcetProminentAction`. A page with a second, lesser action (Skip beside Try Again) passes
@@ -65,7 +65,7 @@ struct DulcetStateMessage<Actions: View>: View {
     }
 
     /// For a message inside a page that already scrolls: no scroll view of its own, a fixed
-    /// offset from the content above it. The Mac centres it in the window, unless it `followsHeader`:
+    /// offset from the content above it. It is centred in the window, unless it `followsHeader`:
     /// under a cover the page would scroll for it.
     func embeddedInScrollingPage(followsHeader: Bool = false) -> Self {
         var copy = self
@@ -87,14 +87,14 @@ struct DulcetStateMessage<Actions: View>: View {
 
     var body: some View {
         if embedded {
-#if os(macOS)
+#if !os(tvOS)
             if followsHeader {
                 below
             } else {
                 // In the middle of the window, where the pages that do not scroll have theirs.
                 unavailableView
                     .frame(maxWidth: .infinity)
-                    .containerRelativeFrame(.vertical) { height, _ in height * DulcetMetrics.macStateMessageShare }
+                    .containerRelativeFrame(.vertical) { height, _ in height * DulcetMetrics.stateMessageShare }
             }
 #else
             below

@@ -11,7 +11,7 @@ struct DulcetEmptyLibraryView: View {
         DulcetStateMessage(
             symbol: "music.note",
             title: connected ? DulcetStrings.connectedEmptyTitle : DulcetStrings.noServerTitle,
-            message: connected ? DulcetStrings.connectedEmptyBody : DulcetStrings.noServerBody,
+            message: connected ? nil : DulcetStrings.noServerBody,
             action: connected ? nil : DulcetStateAction(
                 DulcetStrings.connectServer,
                 accessibilityIdentifier: "dulcet.account.connectServer",
