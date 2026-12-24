@@ -168,7 +168,7 @@ fun browseHandlers(ctx: ServerContext): Map<String, Handler> {
             }
         },
         "getGenres" to { call ->
-            val genres = ctx.genreCounts.of(call.user.id)
+            val genres = ctx.catalogCounts.genres(call.user.id)
             ok {
                 child("genres") {
                     genres.forEach { add("genre") { this["songCount"] = it.songs; this["albumCount"] = it.albums; value = it.name } }

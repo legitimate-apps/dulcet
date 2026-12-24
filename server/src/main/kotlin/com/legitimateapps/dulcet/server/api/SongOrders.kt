@@ -41,11 +41,18 @@ internal class SongOrders(
     /** Least recently used first. */
     private val kept = LinkedHashMap<Key, Kept>(16, 0.75f, true)
 
+    /** Who last looked at a list, and in which order. */
+    @Volatile private var lastAsked: Pair<String, Sort>? = null
+
     /** How many orders have been worked out. */
     @Volatile internal var made = 0
         private set
 
+    /** After a scan every kept order is out of date: works out the one asked for last, before it is asked for again. */
+    fun prepare() { lastAsked?.let { (userId, sort) -> page(userId, sort, 0, 0) } }
+
     fun page(userId: String, sort: Sort, offset: Int, limit: Int): Page {
+        lastAsked = userId to sort
         // A scan or a change of the account's folders can fall between working an order out and cutting from it.
         repeat(ATTEMPTS) { attempt ->
             val visible = access.catalogPredicate(userId, "track", "t")

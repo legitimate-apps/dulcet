@@ -145,7 +145,7 @@ class SongOrdersTest {
         try {
             val user = ctx.users.create("reader", "reader-password", false).id
             val other = ctx.users.create("other", "other-password", false).id
-            fun genres(id: String) = ctx.genreCounts.of(id).joinToString(" ") { "${it.name}:${it.songs}/${it.albums}" }
+            fun genres(id: String) = ctx.catalogCounts.genres(id).joinToString(" ") { "${it.name}:${it.songs}/${it.albums}" }
             ctx.db.write {
                 listOf("s1" to "Rock", "s4" to "Rock", "s2" to "Pop", "s5" to "Pop").forEach { (song, genre) ->
                     execute("INSERT INTO track_genre(track_id,genre) VALUES(?,?)", song, genre)
@@ -153,7 +153,7 @@ class SongOrdersTest {
             }
             assertEquals("Pop:2/2 Rock:2/1", genres(user))
             assertEquals("Pop:2/2 Rock:2/1", genres(other))
-            assertEquals(1, ctx.genreCounts.made, "both see the same songs")
+            assertEquals(1, ctx.catalogCounts.genreCountsMade, "both see the same songs")
 
             ctx.db.write { execute("INSERT INTO api_user_access(user_id,source_ids,permissions) VALUES(?,'[\"1\"]','{}')", other) }
             assertEquals("Pop:1/1 Rock:2/1", genres(other), "a folder taken away is out of the very next count")
@@ -161,7 +161,49 @@ class SongOrdersTest {
 
             ctx.db.write { execute("INSERT INTO track_genre(track_id,genre) VALUES('s3','Chanson')"); scanned("two") }
             assertEquals("Chanson:1/1 Pop:2/2 Rock:2/1", genres(user))
-            assertEquals(3, ctx.genreCounts.made)
+            assertEquals(3, ctx.catalogCounts.genreCountsMade)
+        } finally { ctx.close() }
+    }
+
+    @Test fun theLibraryAnswerSaysHowMuchIsOnTheServer() = testApplication {
+        val ctx = context(createTempDirectory("dulcet-server-counts"))
+        try {
+            val user = ctx.users.create("reader", "reader-password", false).id
+            application { dulcetModule(ctx) }
+            // What an account may see of an artist is asked of the songs they are credited on.
+            ctx.db.write { songs.forEach { execute("INSERT INTO track_artist(track_id,role,artist_id,name,position) VALUES(?,'artist',?,?,0)", it.id, "ar-${it.artist}", it.artist) } }
+            suspend fun counts() = client.rest("getDulcetLibrary", "reader", "reader-password", "size" to "1").getValue("dulcetLibrary").jsonObject
+                .getValue("server").jsonObject.let { all -> listOf("artist", "album", "song", "genre", "playlist").map { all.getValue("${it}Count").jsonPrimitive.int } }
+            ctx.db.write { listOf("s1" to "Rock", "s4" to "Rock", "s5" to "Pop").forEach { (song, genre) -> execute("INSERT INTO track_genre(track_id,genre) VALUES(?,?)", song, genre) } }
+            assertEquals(listOf(4, 3, 5, 2, 0), counts())
+            suspend fun list(method: String, container: String, vararg params: Pair<String, String>) = client.rest(method, "reader", "reader-password", *params).getValue(container).jsonObject
+            assertEquals(4, list("getArtists", "artists").getValue("index").jsonArray.sumOf { it.jsonObject.getValue("artist").jsonArray.size }, "as many as the list has")
+            assertEquals(3, list("getAlbumList2", "albumList2", "type" to "alphabeticalByName", "size" to "50").getValue("album").jsonArray.size)
+            assertEquals(2, list("getGenres", "genres").getValue("genre").jsonArray.size)
+
+            ctx.db.write {
+                listOf("p1" to 1, "p2" to 0).forEach { (id, public) -> execute("INSERT INTO playlist(id,owner_id,name,public,created,changed) VALUES(?,?,?,?,1,1)", id, user, id, public) }
+            }
+            assertEquals(listOf(4, 3, 5, 2, 1), counts(), "a shared playlist counts at once, a private one never")
+            assertEquals(1, ctx.catalogCounts.totalCountsMade)
+
+            ctx.db.write { execute("INSERT INTO api_user_access(user_id,source_ids,permissions) VALUES(?,'[\"1\"]','{}')", user) }
+            assertEquals(listOf(3, 2, 4, 1, 1), counts(), "only what this person may see")
+        } finally { ctx.close() }
+    }
+
+    @Test fun afterAScanTheOrderLastAskedForIsReadyBeforeAnyoneAsks() {
+        val ctx = context(createTempDirectory("dulcet-song-orders"))
+        try {
+            val user = ctx.users.create("reader", "reader-password", false).id
+            ctx.songOrders.prepare()
+            assertEquals(0, ctx.songOrders.made, "nobody has sorted anything")
+            ctx.order(user, Sort.Time)
+            ctx.db.write { add(Song("s6", "Between", "Beach House", "The Bloom", 10.0)); scanned("two") }
+            ctx.songOrders.prepare()
+            assertEquals(2, ctx.songOrders.made)
+            assertEquals("s6", ctx.order(user, Sort.Time).first())
+            assertEquals(2, ctx.songOrders.made, "the page found it ready")
         } finally { ctx.close() }
     }
 
