@@ -895,6 +895,10 @@ struct DulcetNowPlayingView: View {
 
     private var identityText: some View {
         VStack(alignment: .leading, spacing: 4) {
+#if os(iOS) || os(macOS)
+            // A row of its own: the cover gives way for it where there is no room to spare.
+            DulcetListeningLine()
+#endif
             Text(player.current.title)
                 .font(.title2.weight(.bold))
 #if os(macOS)
@@ -913,12 +917,6 @@ struct DulcetNowPlayingView: View {
 #endif
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-#if os(iOS) || os(macOS)
-        // In the gap below the cover, so nothing moves when a session begins.
-        .overlay(alignment: .topLeading) {
-            DulcetListeningLine().alignmentGuide(.top) { $0[.bottom] + DulcetSpacing.xs }
-        }
-#endif
     }
 
     private var identityActions: some View {

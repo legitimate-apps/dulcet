@@ -54,7 +54,9 @@ struct DulcetListeningLine: View {
                 }
             }
             .font(.footnote.weight(.medium))
-            .lineLimit(1)
+            .lineLimit(3)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
             .dulcetForeground(.secondaryTextOnWindow)
             .accessibilityIdentifier("dulcet.listen.line")
         }
