@@ -8798,6 +8798,12 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-24 — A slow source is answered for, not waited for (§29.10).** MusicBrainz took 8 to 11 s for an answer
+(**OBSERVED** 2026-12-24) and the server gave up on a connection after 5, so no album from Discover could be opened,
+however often one tried, and nothing was kept for the next time. Now the source gets its time in the background and a
+person gets an answer after 4 s. The server also reads the albums of a shelf that are not here ahead of the first tap,
+one after another.
+
 **2026-12-24 — An update keeps the server's `instanceId`, and nobody waits for a picture from outside (§29.10, §30).**
 Schema 16 writes to the journal while it migrates, before the server compares the journal with its marker. So the
 update looked like a break in the history, the server took a new `instanceId`, and apps that knew it asked to remove
@@ -18164,7 +18170,10 @@ Dulcet Server implements design step 1 in
 The independent `discover=on|off` and `wishlist=on|off` switches default on. All four upstream
 bases are settings. MusicBrainz, ListenBrainz and its labs, and Cover Art Archive requests stay
 server-side, use the Dulcet Server/repository User-Agent and obey Retry-After/rate headers.
-Requests serialize per origin, except pictures, of which six come from one origin at a time. No token, user credentials or account identity reaches an upstream.
+Requests to one origin start at least its gap apart. Four may be under way at MusicBrainz and at
+ListenBrainz, six for pictures, one everywhere else. An answer a person waits for goes out after 4 s
+in all: with the expired version of what is still on its way, or as `upstream-unavailable` with
+`retryAfterSeconds` 3. The source then has up to 30 s, and the next request finds what it said. No token, user credentials or account identity reaches an upstream.
 
 Metadata raw caches are shared across users; visibility, matches and rejected pairs are projected
 locally afterward. Valid stale data survives source failure for at most 90 days, with age/stale
