@@ -1452,6 +1452,9 @@ struct DulcetNowPlayingMoreMenu: View, Equatable {
 #endif
         .accessibilityLabel(DulcetStrings.more)
         .accessibilityIdentifier("dulcet.now-playing.more")
+#if !os(tvOS)
+        .dulcetSongShareHost()
+#endif
     }
 }
 

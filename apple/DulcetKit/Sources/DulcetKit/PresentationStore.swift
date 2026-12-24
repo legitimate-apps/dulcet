@@ -475,6 +475,8 @@ public final class DulcetPresentationStore {
     @ObservationIgnored var hasRestoredSidebar = false
 #endif
 #if os(macOS) || os(iOS)
+    /// The song whose share sheet is up.
+    var songShare: DulcetSongShare?
     /// What the menu bar and the sidebar ask for a playlist, answered by the window's dialogs.
     @ObservationIgnored let playlistDialogs = DulcetMacPlaylistDialogState()
 #endif

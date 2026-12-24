@@ -319,6 +319,11 @@
 "action.playNext" = "Play Next";
 "action.addToQueue" = "Add to Queue";
 "action.goToAlbum" = "Go to Album";
+"action.shareSong" = "Share Song";
+"song.share.title" = "%1$@ by %2$@";
+"song.link.looking" = "Looking for This Song";
+"song.link.missing" = "This song isn’t in your music";
+"song.link.looksAgain" = "Dulcet will look for this song when it’s back.";
 "action.goToArtist" = "Go to Artist";
 "player.upNext" = "Up Next";
 "player.upNext.show" = "Show Up Next";
