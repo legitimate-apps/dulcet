@@ -1,7 +1,9 @@
 package com.legitimateapps.dulcet.server.media
 
 import com.legitimateapps.dulcet.server.db.Db
+import com.legitimateapps.dulcet.server.v1.hash
 import java.awt.Color
+import java.awt.Rectangle
 import java.awt.RenderingHints
 import java.awt.image.BufferedImage
 import java.io.ByteArrayInputStream
@@ -21,11 +23,11 @@ class Image(val bytes: ByteArray, val contentType: String, val cacheSeconds: Lon
 }
 
 /**
- * The artist an `ar-` cover art id names, without its prefix: the id itself when an artist has it, otherwise the id
- * before a trailing `_<version>` (see Catalog.artistCoverArt). Any version is accepted, old or current, so an id a
- * client saved earlier keeps answering with the current picture. Artist ids stay opaque: this never parses them.
+ * The artist or playlist an `ar-` or `pl-` cover art id names, without its prefix: the id itself when there is one, otherwise
+ * the id before a trailing `_<version>` (see Catalog.artistCoverArt and [playlistCoverArt]). Any version is accepted, old or
+ * current, so an id a client saved earlier keeps answering with the current picture. Ids stay opaque: this never parses them.
  */
-fun artistArtworkTarget(id: String, exists: (String) -> Boolean): String =
+fun artworkTarget(id: String, exists: (String) -> Boolean): String =
     if (exists(id) || !id.contains('_')) id else id.substringBeforeLast('_').takeIf(exists) ?: id
 
 /**
@@ -36,6 +38,8 @@ fun artistArtworkTarget(id: String, exists: (String) -> Boolean): String =
  * generated placeholder, as other OpenSubsonic servers do, so a client never shows a broken image.
  */
 class Artwork(private val db: Db, private val musicFolder: Path, private val cacheFolder: Path, private val ffmpeg: String, private val access: com.legitimateapps.dulcet.server.auth.AccountAccess,
+              /** What the picture of a playlist is put together from for a user, as cover art ids. */
+              private val playlistCovers: (playlistId: String, userId: String) -> List<String>,
               /** An artist photo from the Connections layer, asked only after the library's own files. */
               private val artistImages: com.legitimateapps.dulcet.server.integrations.Integrations? = null) {
 
@@ -43,6 +47,8 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         data class FolderFile(val path: Path) : Source
         data class Embedded(val path: Path) : Source
         class Remote(val key: String, val image: Image) : Source
+        /** A playlist's picture, put together from these. */
+        class Several(val covers: List<Source>) : Source
     }
 
     /** Where a picture is, known without reading it. [key] changes when the picture may have. */
@@ -56,14 +62,18 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
     /** [image] without the reading, which can take a program or a slow disk and so belongs outside the database. */
     internal fun original(id: String, user: com.legitimateapps.dulcet.server.auth.User): Original? {
         val found = find(id, user) ?: return null
-        val nothing = Original("placeholder", { null }, { placeholder(null) })
-        val key = when (val source = found.source) {
-            null -> return nothing
-            is Source.Remote -> "remote|${source.key}"
-            is Source.FolderFile -> stamp(source.path) ?: return nothing
-            is Source.Embedded -> "embedded|" + (stamp(source.path) ?: return nothing)
-        }
-        return Original(key, { onPictureRead?.invoke(); load(found.source) }, { placeholder(null) })
+        val source = found.source
+        val key = source?.let(::key) ?: return Original("placeholder", { null }, { placeholder(null) })
+        return Original(key, { onPictureRead?.invoke(); load(source) }, { (source as? Source.Several)?.covers?.firstNotNullOfOrNull { picture(it, null) } ?: placeholder(null) })
+    }
+
+    /** Names the picture as it is now; null when its file is gone. */
+    private fun key(source: Source): String? = when (source) {
+        is Source.Remote -> "remote|${source.key}"
+        is Source.FolderFile -> stamp(source.path)
+        is Source.Embedded -> stamp(source.path)?.let { "embedded|$it" }
+        // All are asked for at once: a request waits for files a few times only.
+        is Source.Several -> source.covers.map { runCatching { key(it) } }.mapNotNull { it.getOrThrow() }.takeIf { it.isNotEmpty() }?.let { "several|" + hash(it.joinToString("\n")) }
     }
 
     /**
@@ -98,17 +108,22 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
     /** null means the id names nothing at all (error 70); a known item without art gets a placeholder. */
     fun image(id: String, size: Int?, user: com.legitimateapps.dulcet.server.auth.User? = null): Image? {
         val (source, cacheSeconds) = find(id, user) ?: return null
-        if (source == null) return placeholder(size).cachedFor(cacheSeconds)
-        val original = runCatching { load(source) }.getOrNull() ?: return placeholder(size).cachedFor(cacheSeconds)
-        if (size == null || size <= 0) return original.cachedFor(cacheSeconds)
-        return resized(source, original, size).cachedFor(cacheSeconds)
+        source?.let { picture(it, size) }?.let { return it.cachedFor(cacheSeconds) }
+        if (source !is Source.Several) return placeholder(size).cachedFor(cacheSeconds)
+        // Until all covers of a playlist have been read it shows the first that can be, and clients ask again soon.
+        return (source.covers.firstNotNullOfOrNull { picture(it, size) } ?: placeholder(size)).cachedFor(STAND_IN_CACHE_SECONDS)
+    }
+
+    private fun picture(source: Source, size: Int?): Image? {
+        val original = runCatching { load(source) }.getOrNull() ?: return null
+        return if (size == null || size <= 0) original else resized(source, original, size)
     }
 
     private data class Found(val source: Source?, val cacheSeconds: Long?)
 
     private fun find(id: String, user: com.legitimateapps.dulcet.server.auth.User?): Found? {
         if(user != null && !access.canReadArtwork(user,id)) return null
-        val playlistId = if (id.startsWith("pl-")) id.removePrefix("pl-") else id.takeIf { exists("playlist", it) }
+        val playlistId = if (id.startsWith("pl-")) artworkTarget(id.removePrefix("pl-")) { exists("playlist", it) } else id.takeIf { exists("playlist", it) }
         if (playlistId != null) {
             val visible = user != null && access.playlists.may(user.id, playlistId, com.legitimateapps.dulcet.server.auth.PlaylistAction.Read)
             if (!visible) return null
@@ -117,13 +132,16 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         val source = when {
             id.startsWith("al-") -> albumSource(id.removePrefix("al-"), user) ?: if (exists("album", id.removePrefix("al-"))) null else return null
             id.startsWith("mf-") -> trackSource(id.removePrefix("mf-"), user) ?: if (exists("track", id.removePrefix("mf-"))) null else return null
-            id.startsWith("ar-") -> artistArtworkTarget(id.removePrefix("ar-")) { exists("artist", it) }.let { artist ->
+            id.startsWith("ar-") -> artworkTarget(id.removePrefix("ar-")) { exists("artist", it) }.let { artist ->
                 artistSource(artist, user).also { cacheSeconds = it.second }.first ?: if (exists("artist", artist)) null else return null }
-            id.startsWith("pl-") -> playlistSource(id.removePrefix("pl-"), user!!) ?: if (exists("playlist", id.removePrefix("pl-"))) null else return null
+            playlistId != null -> playlistCovers(playlistId, user!!.id).let { covers ->
+                // An id without a version, or with an earlier one, may stand for another picture tomorrow.
+                if (id != playlistCoverArt(playlistId, covers)) cacheSeconds = STAND_IN_CACHE_SECONDS
+                covers.mapNotNull { find(it, user)?.source }.let { if (it.size > 1) Source.Several(it) else it.firstOrNull() }
+            }
             exists("album", id) -> albumSource(id, user)
             exists("track", id) -> trackSource(id, user)
             exists("artist", id) -> artistSource(id, user).also { cacheSeconds = it.second }.first
-            playlistId != null -> playlistSource(playlistId, user!!)
             else -> return null
         }
         return Found(source, cacheSeconds)
@@ -193,11 +211,6 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
     /** A sized copy of an image from outside the library, through the same resize cache as library art. */
     fun sized(key: String, image: Image, size: Int): Image = resized(Source.Remote(key, image), image, size)
 
-    private fun playlistSource(playlistId: String, user: com.legitimateapps.dulcet.server.auth.User): Source? {
-        val tracks = db.read { query("SELECT track_id FROM playlist_track WHERE playlist_id = ? ORDER BY position LIMIT 20", playlistId) { it.string("track_id") } }
-        return tracks.filter { access.canReadCatalog(user.id,"track",it) }.firstNotNullOfOrNull { trackSource(it,user) }
-    }
-
     private fun trackPath(trackId: String): Path? = db.read { string("SELECT path FROM track WHERE id = ?", trackId) }?.let(musicFolder::resolve)
 
     private fun load(source: Source): Image? = when (source) {
@@ -206,6 +219,38 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         }
         is Source.Embedded -> com.legitimateapps.dulcet.server.musicFile(musicFolder, source.path)?.let(::embeddedImage)
         is Source.Remote -> source.image
+        is Source.Several -> together(source)
+    }
+
+    /**
+     * Drawn once and kept until one of the covers changes. It opens no song file: a cover inside one counts once it has
+     * been read ahead ([com.legitimateapps.dulcet.server.v1.CoversAhead]), and until all have been this is null.
+     */
+    private fun together(source: Source.Several): Image? {
+        val covers = source.covers.mapNotNull { cover -> key(cover)?.let { it to cover } }
+        val drawn = cacheFolder.resolve("art/playlists").resolve(hash(covers.joinToString("\n") { it.first }) + ".jpg")
+        if (!Files.isRegularFile(drawn)) {
+            val images = covers.map { (key, cover) -> (if (cover is Source.Embedded) alreadyRead(key.removePrefix("embedded|")) else load(cover)) ?: return null }
+            // One at a time: a list of playlists asks for all of them at once.
+            synchronized(drawing) {
+                if (!Files.isRegularFile(drawn)) {
+                    val pictures = images.mapNotNull { image -> runCatching { ImageIO.read(ByteArrayInputStream(image.bytes)) }.getOrNull() }
+                    if (pictures.isEmpty()) return null
+                    write(drawn, encodeJpeg(square(pictures, TOGETHER_EDGE)))
+                }
+            }
+        }
+        return Image(Files.readAllBytes(drawn), "image/jpeg")
+    }
+    private val drawing = Any()
+
+    private fun write(file: Path, bytes: ByteArray) {
+        Files.createDirectories(file.parent)
+        val temporary = Files.createTempFile(file.parent, "art", ".tmp")
+        try {
+            Files.write(temporary, bytes)
+            Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        } finally { Files.deleteIfExists(temporary) }
     }
 
     // Fixed stripes avoid an unbounded path-to-lock map and duplicate concurrent extraction.
@@ -216,22 +261,16 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
     /** Source resolution and account access run before this cache is consulted. */
     private fun embeddedImage(file: Path): Image? = synchronized(embeddedLocks[(file.hashCode() and Int.MAX_VALUE) % embeddedLocks.size]) {
         val key = artworkFileIdentity(file)
-        val cached = cachedPicture(key)
-        if (Files.isRegularFile(cached)) return@synchronized Files.readAllBytes(cached).let { Image(it, sniff(it)) }
-        // Read ahead, or for the Dulcet API: that one is shared by all songs that hold the same picture.
-        keptImage("embedded|$key")?.let { return@synchronized it }
+        alreadyRead(key)?.let { return@synchronized it }
         val bytes = extractEmbedded(file) ?: return@synchronized null
         // Do not persist an extraction that raced a retag or file replacement.
-        if (key == artworkFileIdentity(file)) {
-            Files.createDirectories(cached.parent)
-            val temporary = Files.createTempFile(cached.parent, "embedded-", ".tmp")
-            try {
-                Files.write(temporary, bytes)
-                Files.move(temporary, cached, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-            } finally { Files.deleteIfExists(temporary) }
-        }
+        if (key == artworkFileIdentity(file)) write(cachedPicture(key), bytes)
         Image(bytes, sniff(bytes))
     }
+
+    /** The picture of a song file that somebody asked for earlier or that was read ahead; that one is shared by all songs that hold the same picture. */
+    private fun alreadyRead(stamp: String): Image? =
+        cachedPicture(stamp).takeIf { Files.isRegularFile(it) }?.let(Files::readAllBytes)?.let { Image(it, sniff(it)) } ?: keptImage("embedded|$stamp")
 
     /** Null only when ffmpeg went through the file and found none; not when it could not start or had to be stopped. */
     private fun extractAhead(file: Path): ByteArray? {
@@ -263,6 +302,7 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
             is Source.FolderFile -> "${source.path}|${runCatching { Files.getLastModifiedTime(source.path).toMillis() }.getOrDefault(0)}"
             is Source.Embedded -> "${source.path}|${runCatching { Files.getLastModifiedTime(source.path).toMillis() }.getOrDefault(0)}|embedded"
             is Source.Remote -> "remote|${source.key}"
+            is Source.Several -> "several"
         }
         val key = MessageDigest.getInstance("SHA-256").run { update(stamp.toByteArray()); digest(original.bytes) }.take(16).joinToString("") { "%02x".format(it) }
         val cached = cacheFolder.resolve("art").resolve(key.take(2)).resolve("${key}_$clamped.jpg")
@@ -270,10 +310,7 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         val decoded = runCatching { ImageIO.read(ByteArrayInputStream(original.bytes)) }.getOrNull() ?: return original
         if (decoded.width <= clamped && decoded.height <= clamped) return original
         val bytes = encodeJpeg(scale(decoded, clamped))
-        Files.createDirectories(cached.parent)
-        val temporary = Files.createTempFile(cached.parent, "art", ".tmp")
-        Files.write(temporary, bytes)
-        Files.move(temporary, cached, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        write(cached, bytes)
         return Image(bytes, "image/jpeg")
     }
 
@@ -304,6 +341,7 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
     companion object {
         const val REMOTE_CACHE_SECONDS = 86_400L
         const val STAND_IN_CACHE_SECONDS = 300L
+        private const val TOGETHER_EDGE = 1024
         /** Artist pictures in an artist folder, in preference order, matched in any letter case. Only `artist`: in a
          * multi-disc layout (Artist/Album/CD1) the folder above the tracks is the album, whose `folder`, `cover`,
          * `poster` or `thumb` picture is the album's own. */
@@ -340,6 +378,30 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
             g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC)
             g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY)
             g.drawImage(source, 0, 0, width, height, null)
+            g.dispose()
+            return target
+        }
+
+        /** Up to four [pictures] in a square, placed as the apps place them: two side by side, a third under them, each filling its part. */
+        private fun square(pictures: List<BufferedImage>, edge: Int): BufferedImage {
+            val half = edge / 2
+            val places = when (pictures.size) {
+                1 -> listOf(Rectangle(0, 0, edge, edge))
+                2 -> listOf(Rectangle(0, 0, half, edge), Rectangle(half, 0, half, edge))
+                3 -> listOf(Rectangle(0, 0, half, half), Rectangle(half, 0, half, half), Rectangle(0, half, edge, half))
+                else -> listOf(Rectangle(0, 0, half, half), Rectangle(half, 0, half, half), Rectangle(0, half, half, half), Rectangle(half, half, half, half))
+            }
+            val target = BufferedImage(edge, edge, BufferedImage.TYPE_INT_RGB)
+            val g = target.createGraphics()
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC)
+            g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY)
+            for ((picture, place) in pictures zip places) {
+                val ratio = maxOf(place.width.toDouble() / picture.width, place.height.toDouble() / picture.height)
+                val width = maxOf(place.width, (picture.width * ratio).toInt())
+                val height = maxOf(place.height, (picture.height * ratio).toInt())
+                g.clip = place
+                g.drawImage(picture, place.x + (place.width - width) / 2, place.y + (place.height - height) / 2, width, height, null)
+            }
             g.dispose()
             return target
         }

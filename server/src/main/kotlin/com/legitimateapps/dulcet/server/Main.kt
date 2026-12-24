@@ -156,6 +156,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     val apiMcp = com.legitimateapps.dulcet.server.v1.ApiMcp(this)
     val dulcetApi = com.legitimateapps.dulcet.server.v1.DulcetApi(this)
     internal val songPictures = com.legitimateapps.dulcet.server.media.SongPictures(db)
+    internal val playlistPictures = com.legitimateapps.dulcet.server.media.PlaylistPictures(db, access, songPictures)
     val catalog = Catalog(db, access).also { it.ownPictures = songPictures::albums }
     internal val songOrders = com.legitimateapps.dulcet.server.api.SongOrders(db, access)
     internal val catalogCounts = com.legitimateapps.dulcet.server.api.CatalogCounts(db, access, catalog)
@@ -192,7 +193,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     val playlistMaker = com.legitimateapps.dulcet.server.playlists.PlaylistMaker(this)
     val scanner = Scanner(db, config.musicFolder, Probe(config.ffprobe), atmosFolder = config.atmosFolder, afterLyricsScan = { lyricsSearch.request(); coversAhead?.request() }, afterCatalogCommit={ delta -> loudness?.request(); wishFulfilment.enqueue(delta); artistPopularity.refreshLibrary(); firstReleases.refresh(); home.prepare(); radio.prepare(); songOrders.prepare() })
     override fun close() { playlistMaker.close(); mp3Cache.close(); lyricsSearch.close(); loudness?.close(); coversAhead?.close(); integrations.close();wishFulfilment.close();wishJobs.close();lidarrWishes.close();artistPopularity.close();similarArtists.close();firstReleases.close();discoverHttp.close() }
-    val artwork = Artwork(db, config.musicFolder, config.dataFolder.resolve("cache"), config.ffmpeg, access, integrations.takeIf { it.configured }).also { it.kept = apiMedia::picture }
+    val artwork = Artwork(db, config.musicFolder, config.dataFolder.resolve("cache"), config.ffmpeg, access, playlistPictures::covers, integrations.takeIf { it.configured }).also { it.kept = apiMedia::picture }
     val transcoder = Transcoder(config.ffmpeg)
     internal val mp3Cache = com.legitimateapps.dulcet.server.media.Mp3Cache(transcoder)
     private var loudness: com.legitimateapps.dulcet.server.media.Loudness? = null

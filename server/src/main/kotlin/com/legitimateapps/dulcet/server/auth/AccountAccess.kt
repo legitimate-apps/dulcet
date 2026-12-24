@@ -82,7 +82,7 @@ class AccountAccess(private val db: Db) {
 
     fun canReadArtwork(user: User, id: String): Boolean = db.read {
         val typed = listOf("al-" to "album", "mf-" to "track", "ar-" to "artist", "pl-" to "playlist").firstOrNull { id.startsWith(it.first) }
-        val bare = typed?.let { id.removePrefix(it.first) }?.let { if (typed.second == "artist") com.legitimateapps.dulcet.server.media.artistArtworkTarget(it) { a -> long("SELECT COUNT(*) FROM artist WHERE id=?", a) > 0 } else it } ?: id
+        val bare = typed?.let { id.removePrefix(it.first) }?.let { if (typed.second == "artist" || typed.second == "playlist") com.legitimateapps.dulcet.server.media.artworkTarget(it) { a -> long("SELECT COUNT(*) FROM ${typed.second} WHERE id=?", a) > 0 } else it } ?: id
         val type = typed?.second ?: listOf("album", "track", "artist", "playlist").firstOrNull { long("SELECT COUNT(*) FROM $it WHERE id=?", bare)>0 } ?: return@read false
         if(type=="playlist") playlists.may(user.id,bare,PlaylistAction.Read)
         else canReadCatalog(user.id,type,bare)

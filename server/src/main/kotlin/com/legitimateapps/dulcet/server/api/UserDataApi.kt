@@ -399,7 +399,7 @@ internal fun playlistNode(row: PlaylistRow, viewerId: String, ctx: ServerContext
     this["owner"] = row.owner
     this["created"] = Catalog.iso(row.created)
     this["changed"] = Catalog.iso(row.changed)
-    this["coverArt"] = "pl-${row.id}"
+    this["coverArt"] = ctx.playlistPictures.coverArt(row.id, viewerId)
     val may = ctx.access.playlists.allowed(viewerId, row.id)
     this["readonly"] = PlaylistAction.ChangeSongs !in may
     ctx.db.read { string("SELECT display_name FROM api_profile WHERE user_id = ?", row.ownerId) }?.let { this["dulcetOwnerName"] = it }

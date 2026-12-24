@@ -445,10 +445,10 @@ class ArtistImagesTest {
 
     @Test fun aVersionedArtistIdNeverReachesAnotherArtistAndIdsStayOpaque() {
         val ids = setOf("plain", "has_underscore", "has")
-        assertEquals("plain", com.legitimateapps.dulcet.server.media.artistArtworkTarget("plain_1a2b3c4d5e") { it in ids })
-        assertEquals("has_underscore", com.legitimateapps.dulcet.server.media.artistArtworkTarget("has_underscore") { it in ids },
+        assertEquals("plain", com.legitimateapps.dulcet.server.media.artworkTarget("plain_1a2b3c4d5e") { it in ids })
+        assertEquals("has_underscore", com.legitimateapps.dulcet.server.media.artworkTarget("has_underscore") { it in ids },
             "an artist whose own id holds an underscore is that artist, not a versioned \"has\"")
-        assertEquals("has_underscore", com.legitimateapps.dulcet.server.media.artistArtworkTarget("has_underscore_ff00ff00ff") { it in ids })
-        assertEquals("nobody_ff", com.legitimateapps.dulcet.server.media.artistArtworkTarget("nobody_ff") { it in ids }, "an unknown id stays as given")
+        assertEquals("has_underscore", com.legitimateapps.dulcet.server.media.artworkTarget("has_underscore_ff00ff00ff") { it in ids })
+        assertEquals("nobody_ff", com.legitimateapps.dulcet.server.media.artworkTarget("nobody_ff") { it in ids }, "an unknown id stays as given")
     }
 }
