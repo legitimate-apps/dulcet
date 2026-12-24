@@ -2773,7 +2773,7 @@ struct DulcetReaderAlbumGridView: View {
                 title: title,
                 keepsTVNavigationBar: keepsTVNavigationBar,
                 windowModel: model,
-                order: category.map(store.listOrder),
+                order: category.map { store.listOrder($0) },
                 catalogIndexModel: DulcetCatalogIndex.isAvailable(for: .albums(type)) ? model : nil
             ) { width in
 #if os(tvOS)
