@@ -398,7 +398,6 @@ internal fun FavouritesList(account: SearchAccount, session: LibrarySession, act
                 current.freshness !is AndroidLibraryFreshness.Unavailable && current.freshness != AndroidLibraryFreshness.Loading) {
                 FreshnessLine(current.freshness, "library.favourites", session::retry)
                 EmptyState(DulcetIcons.FavouriteBorder, stringResource(R.string.library_empty_favorites),
-                    body = stringResource(R.string.library_empty_favorites_body),
                     actionLabel = stringResource(R.string.my_library_server_albums), onAction = { actions.openRoute("albums") }, actionTag = "library.favourites.browse", modifier = Modifier.testTag("library.favourites.empty"), fillsPage = true)
             } else {
                 ListStatus(current, "library.favourites", session::retry, showFailure = !hasLibraryConnectionFailure(session))

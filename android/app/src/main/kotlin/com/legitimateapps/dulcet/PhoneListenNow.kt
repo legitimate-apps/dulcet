@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet
 
+import com.legitimateapps.dulcet.ui.DulcetIcons
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material3.*
@@ -102,6 +103,11 @@ internal fun PhoneListenNow(account: SearchAccount, session: LibrarySession, act
                 resume?.let { HistoryResumeCard(account, actions, it) }
                 }
                 if (blank && failure != null) item("unreachable") { ListenNowUnreachable(failure.headline, session) }
+                if (home && blank && failure == null && !connection.hasConnectionNotice()) item("nothingPlayed") {
+                    EmptyState(DulcetIcons.MusicNote, stringResource(R.string.home_nothing_played),
+                        modifier = Modifier.testTag("listenNow.empty"), actionLabel = stringResource(R.string.home_find_music),
+                        onAction = { actions.openRoute("new") }, actionTag = "listenNow.findMusic", fillsPage = true)
+                }
                 if (!home) requestsShelf(session.discoverWishlist, outside, actions)
                 // Exploring at random is New's last word, below what comes from outside.
                 val last = visible.filter { !home && it == ListenNowShelf.Random }

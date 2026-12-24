@@ -42,7 +42,6 @@
     <string name="library_empty_downloads_body">Download albums and playlists to listen offline.</string>
     <string name="library_empty_downloads_action">@string/library_browse_music</string>
     <string name="library_empty_favorites">No favorites yet</string>
-    <string name="library_empty_favorites_body">Tap the heart on a song, album or artist to keep it here.</string>
     <string name="library_empty_most_played">No plays yet</string>
     <string name="library_empty_most_played_body">Your server doesn’t report play counts, or nothing has played yet.</string>
     <string name="library_empty_recently_played">Nothing played yet</string>

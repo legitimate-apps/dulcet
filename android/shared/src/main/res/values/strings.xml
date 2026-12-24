@@ -124,7 +124,6 @@
     <string name="library_favourites_songs">Songs</string>
     <string name="library_favourites_albums">Albums</string>
     <string name="library_favourites_artists">Artists</string>
-    <string name="library_favourites_empty">No favorites yet. Choose the heart on a song, album or artist to keep it here.</string>
 
     <!-- My library (the `dulcetLibrary` extension): what this account added, beside Browse. -->
     <string name="library_browse">Browse</string>
