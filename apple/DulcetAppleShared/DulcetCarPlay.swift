@@ -269,7 +269,7 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
     }
 
     /// CarPlay ends an app that puts a sixth page on the stack. A list keeps one free, since the system's own
-    /// button can open Now Playing over it, and what Now Playing opens at the end starts over from the tabs.
+    /// button can open Now Playing over it, and what is opened at the end goes on from the first list.
     private static let deepest = 5
 
     fileprivate func push(_ template: CPTemplate, done: @escaping (Bool, (any Error)?) -> Void) {
@@ -279,9 +279,9 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
         guard controller.templates.count >= (overPlaying || template === playing ? Self.deepest : Self.deepest - 1) else {
             return controller.pushTemplate(template, animated: true, completion: done)
         }
-        controller.popToRootTemplate(animated: false) { [weak self] succeeded, error in
-            // With tabs at the root this says that it failed although it went there, so the stack is asked.
-            guard let self, let controller = self.controller, succeeded || controller.templates.count < Self.deepest - 1 else { return done(false, error) }
+        // Going back to the tabs themselves fails: they "do not exist in the hierarchy".
+        controller.pop(to: controller.templates[1], animated: false) { [weak self] succeeded, error in
+            guard let self, succeeded, let controller = self.controller else { return done(false, error) }
             self.closeLists()
             guard overPlaying else { return controller.pushTemplate(template, animated: true, completion: done) }
             controller.pushTemplate(playing, animated: false) { succeeded, error in
