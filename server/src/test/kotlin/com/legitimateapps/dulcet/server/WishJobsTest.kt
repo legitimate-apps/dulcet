@@ -265,6 +265,30 @@ class WishJobsTest {
         assertEquals(otherAlbum, f.jobs.claim(me, "w", "W")!!["album"]!!.jsonObject.str("musicbrainzReleaseGroupId")); f.unwish(now(unsure)); assertNull(f.ctx.wishlist.get(f.ben.id, unsure.id))
     } } }
 
+    @Test fun aSongByItsIsrcFetchesOneAlbumAndOnlyTheSongIsKept() = runBlocking<Unit> { FixtureDiscoverUpstream().use { net -> F(net).use { f ->
+        f.jobs.setDelivery("worker", false, false); val me = f.worker(); val isrc = "GBAYE0000810"
+        fun release(id: String, title: String, extra: String = "") = """{"id":"$id","status":"Official","artist-credit":[{"name":"Radiohead"}],"release-group":{"id":"$id","title":"$title","primary-type":"Album"$extra}}"""
+        net.json("/ws/2/recording", """{"recordings":[{"id":"$song","title":"Idioteque","artist-credit":[{"name":"Radiohead"}],"releases":[${release(otherAlbum, "The Best Of", ""","secondary-types":["Compilation"]""")},${release(album, "Kid A")}]}]}""")
+        fun ask(user: User, source: WishSource) = f.ctx.wishlist.add(user.id, AddWish(DiscoverKind.Song, targetIds(DiscoverKind.Song, "isrc:$isrc"), WishSnapshot("Idioteque", "Radiohead"), source, UUID.randomUUID().toString())).wish!!
+        // From a service: the original, not the collection. A second person's makes no second order.
+        val ann = ask(f.ann, WishSource("api")); val ben = ask(f.ben, WishSource("api")); assertEquals(ann.id, ask(f.ann, WishSource("api")).id); f.jobs.drain()
+        val job = f.jobs.claim(me, "w", "W")!!; assertEquals(album, job["album"]!!.jsonObject.str("musicbrainzReleaseGroupId")); assertNull(f.jobs.claim(me, "w", "W"))
+        assertEquals(mapOf(SONG_ISRC to isrc, "musicbrainzRecordingId" to song, "musicbrainzReleaseGroupId" to album), f.ctx.wishlist.get(f.ann.id, ann.id)!!.externalIds)
+        f.jobs.finish(me, job.str("id")!!, "taken", null, null)
+        // The album comes tagged with another recording of the song, as remasters are.
+        for ((number, title) in listOf(1 to "Idioteque", 2 to "Optimistic")) Fixtures.track(f.config.musicFolder.resolve("$number.flac"), tags = mapOf("title" to title, "album" to "Kid A", "artist" to "Radiohead", "tracknumber" to "$number", "MUSICBRAINZ_RELEASEGROUPID" to album, "MUSICBRAINZ_TRACKID" to "66666666-6666-4666-8666-66666666666$number"))
+        f.ctx.scanner.scan(); f.ctx.wishFulfilment.drain()
+        assertEquals(listOf("fulfilled", "fulfilled"), listOf(ann, ben).map(f::state)); assertEquals("done", f.stateOfJob())
+        assertEquals(listOf("song Idioteque"), f.ctx.db.read { query("SELECT i.item_type,t.title FROM library_item i LEFT JOIN track t ON t.id=i.item_id WHERE i.user_id=?", f.ann.id) { it.string("item_type") + " " + it.stringOrNull("title") } })
+        // From the page of an album that has it: that album, even a collection.
+        net.json("/album/9", JsonObject(deezerRow(9, "The Best Of", tracks = 1) + j("upc" to "634904078164")).toString()); net.json("/album/9/tracks", """{"data":[{"title":"Idioteque","isrc":"GBAYE0000999","artist":{"name":"Radiohead"},"track_position":1,"disk_number":1}]}""")
+        net.json("/ws/2/release", """{"releases":[${release(otherAlbum, "The Best Of", ""","secondary-types":["Compilation"]""")}]}""")
+        val page = f.ctx.discover.album(f.ben.id, "deezer:9"); val shown = page.tracks.items.single(); assertEquals("isrc:GBAYE0000999", shown.externalIds.target(DiscoverKind.Song)); assertEquals("held", shown.availability.status)
+        val cat = f.ctx.users.create("cat", "password", false)
+        f.ctx.wishlist.add(cat.id, AddWish(DiscoverKind.Song, shown.externalIds, WishSnapshot("Idioteque", "Radiohead"), WishSource("album", page.item.id), UUID.randomUUID().toString())); f.jobs.drain()
+        assertEquals(otherAlbum, f.jobs.claim(me, "w", "W")!!["album"]!!.jsonObject.str("musicbrainzReleaseGroupId"))
+    } } }
+
     @Test fun theRoutesAskForTheirOwnPermission() = testApplication { F().use { f ->
         application { dulcetModule(f.ctx) }
         val worker = f.token(f.admin, "wish:fulfil"); val admin = f.token(f.admin, "admin"); val person = f.token(f.ann, "user:read", "user:write")

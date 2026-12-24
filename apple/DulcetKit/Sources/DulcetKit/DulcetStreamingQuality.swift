@@ -396,8 +396,9 @@ public struct DulcetSettingsView: View {
                 .tabItem { Label(DulcetStrings.downloadsStorage, systemImage: "arrow.down.circle") }
                 .tag(DulcetSettingsPane.downloadsStorage)
             if let admin = store.serverAdmin, admin.isAvailable {
-                DulcetServerAdminPage(model: admin)
-                    .frame(width: Self.paneWidth, height: Self.accountPaneHeight(on: NSScreen.main))
+                DulcetSettingsPaneFit(width: Self.paneWidth, least: DulcetMetrics.macServerPaneMinHeight, most: Self.accountPaneHeight(on: NSScreen.main)) {
+                    DulcetServerAdminPage(model: admin)
+                }
                     .tabItem { Label(DulcetStrings.serverSettings, systemImage: "server.rack") }
                     .tag(DulcetSettingsPane.server)
             }

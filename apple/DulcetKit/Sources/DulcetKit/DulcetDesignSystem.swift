@@ -153,6 +153,8 @@ extension DulcetMetrics {
     /// The Mac's player bar, as wide and tall as Music's. Its song area keeps room for a few words.
     static let macPlayerBarMaxWidth: CGFloat = 700
     static let macPlayerBarButtonSize: CGFloat = 32
+    /// The Settings window's Server pane: room for "Sign In" or a failed connection with its button.
+    static let macServerPaneMinHeight: CGFloat = 200
     static let macPlayerBarArtworkSize: CGFloat = 36
     /// The least room for the song's words before the bar leaves something out, and once nothing is left to leave out.
     static let macPlayerBarWordsWidth: CGFloat = 110

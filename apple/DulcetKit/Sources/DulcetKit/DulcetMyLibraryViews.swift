@@ -1143,7 +1143,7 @@ struct DulcetPersonalLibraryLinks: View {
             route: .section(.favourites), identifier: "dulcet.reader.section.favourites")
 #if !os(tvOS)
         if store.librarySession?.discoverPublication?.access.showsWishlistDestination == true {
-            DulcetReaderNavigationLink(title: DulcetStrings.wishlist, symbol: "bookmark",
+            DulcetReaderNavigationLink(title: DulcetStrings.wishlist, symbol: "arrow.down.to.line",
                 route: .wishlist, identifier: "wishlist.destination")
         }
 #endif

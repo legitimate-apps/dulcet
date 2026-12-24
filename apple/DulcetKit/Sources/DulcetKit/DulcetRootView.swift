@@ -939,7 +939,7 @@ private struct DulcetCompactShell: View {
 #if DEBUG
             DulcetSearchAnimationCensus.recordIfRequested(submitted: true)
 #endif
-            store.librarySession?.rememberSearch(store.searchQuery)
+            store.finishTypingSearch()
             // Submission ends text input, while the search interface keeps its results.
             // Match the fallback field's explicit resignation with the native search API.
             searchFieldFocused = false
@@ -1595,7 +1595,7 @@ struct DulcetSidebar: View {
                         sidebarRow(DulcetStrings.library, symbol: DulcetSidebarDestination.library.symbolName, destination: .library)
                     }
                     if destinations.contains(.library), store.librarySession?.discoverPublication?.access.showsWishlistDestination == true {
-                        sidebarChoice(.wishlist) { Label(DulcetStrings.wishlist, systemImage: "bookmark") }
+                        sidebarChoice(.wishlist) { Label(DulcetStrings.wishlist, systemImage: "arrow.down.to.line") }
                             .accessibilityLabel(DulcetStrings.wishlist)
                             .accessibilityIdentifier("wishlist.destination")
                     }

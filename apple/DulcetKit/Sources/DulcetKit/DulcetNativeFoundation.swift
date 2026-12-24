@@ -376,6 +376,56 @@ extension View {
     }
 }
 
+extension View {
+    /// On a Mac an alert with a field opens with the keyboard in the field, as it does elsewhere by itself.
+    @ViewBuilder func dulcetAlertTakesTyping(_ isPresented: Bool) -> some View {
+#if os(macOS)
+        task(id: isPresented) { if isPresented { await DulcetAlertField.focus() } }
+#else
+        self
+#endif
+    }
+}
+
+#if os(macOS)
+@MainActor private enum DulcetAlertField {
+    /// With keyboard navigation on, the alert gives the keyboard to Cancel, and a focus binding on its
+    /// field changes nothing (OBSERVED on macOS 27.3).
+    static func focus() async {
+        for _ in 0..<50 where !Task.isCancelled {
+            for sheet in NSApp.windows.compactMap(\.attachedSheet) {
+                guard let field = field(in: sheet.contentView) else { continue }
+                sheet.makeFirstResponder(field)
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    private static func field(in view: NSView?) -> NSTextField? {
+        guard let view else { return nil }
+        if let field = view as? NSTextField, field.isEditable { return field }
+        return view.subviews.lazy.compactMap { field(in: $0) }.first
+    }
+}
+
+/// A Settings pane as tall as what is in it, between `least` and `most`; past that it scrolls.
+struct DulcetSettingsPaneFit: Layout {
+    let width: CGFloat
+    let least: CGFloat
+    let most: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Void) -> CGSize {
+        let height = subviews.first?.sizeThatFits(ProposedViewSize(width: width, height: nil)).height ?? least
+        return CGSize(width: width, height: min(most, max(least, height)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Void) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    }
+}
+#endif
+
 struct DulcetAccountSheetClose: ViewModifier {
     @Environment(\.dulcetCloseAccount) private var close
     /// A page pushed inside the Account sheet: Back holds the leading edge alone, so Close moves

@@ -18,8 +18,11 @@ class WishlistStore(val db:Db,private val journal:Journal) {
     } }
     internal fun read(s:Db.Session,user:String,id:String):Wish?=s.single("SELECT * FROM wishlist_wish WHERE user_id=? AND id=?",user,id, map=::row)
     internal fun target(s:Db.Session,user:String,kind:DiscoverKind,mbid:String):Wish?=s.single("SELECT * FROM wishlist_wish WHERE user_id=? AND kind=? AND canonical_mbid=?",user,kind.wire,mbid,map=::row)
-    /** A wish made by an album's id in another catalogue, which it keeps after its MusicBrainz id is known. */
-    internal fun open(s:Db.Session,user:String,deezer:String):Wish?=s.single("SELECT * FROM wishlist_wish WHERE user_id=? AND kind='album' AND json_extract(external_ids,'$.$DEEZER_ALBUM')=?",user,deezer,map=::row)
+    /** A wish made by an album's id in another catalogue or a song's ISRC, which it keeps after its MusicBrainz id is known. */
+    internal fun open(s:Db.Session,user:String,kind:DiscoverKind,ids:ExternalIds):Wish? {
+        val key=kind.openKey ?: return null;val id=ids[key] ?: return null
+        return s.single("SELECT * FROM wishlist_wish WHERE user_id=? AND kind=? AND json_extract(external_ids,'$.$key')=?",user,kind.wire,id,map=::row)
+    }
     internal fun row(r:Db.Row):Wish {
         val ids=Json.parseToJsonElement(r.string("external_ids")).jsonObject.mapValues { it.value.jsonPrimitive.content }
         val availability=decodeAvailability(r.string("availability"))
