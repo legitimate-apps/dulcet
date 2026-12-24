@@ -390,7 +390,7 @@ struct DulcetPlaylistMadeMenuItems: View {
     let songs: [String]
 
     var body: some View {
-        if let maker = store.playlistMaker, let recipe = maker.recipe(ofPlaylist: item.id) {
+        if item.isEditable, let maker = store.playlistMaker, let recipe = maker.recipe(ofPlaylist: item.id) {
             Section {
                 Button(DulcetStrings.playlistUpdateEllipsis, systemImage: "sparkles") { maker.opened = recipe }
                     .accessibilityIdentifier("dulcet.playlist.update.menu")
