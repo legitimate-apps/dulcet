@@ -700,7 +700,7 @@ public final class DulcetLibrarySession {
 #endif
         // A reader waiting for the previous one to close is never made.
         awaitingOpen = nil
-#if os(macOS)
+#if !os(tvOS)
         leftContent = DulcetLeftContent()
 #endif
         guard let reader else {
@@ -1149,7 +1149,7 @@ public final class DulcetLibrarySession {
 
     // MARK: Windows
 
-#if os(macOS)
+#if !os(tvOS)
     /// What the pages left last showed, so that opening one again does not start with an empty page.
     @ObservationIgnored var leftContent = DulcetLeftContent()
 #endif
@@ -1166,7 +1166,7 @@ public final class DulcetLibrarySession {
 
     /// Records the favourite state of every entity a screen was shown, so surfaces that hold an
     /// older copy of a track -- Now Playing, the lock screen -- say what the screens say.
-#if os(macOS)
+#if !os(tvOS)
     /// Albums the pages have shown, so that one opened from there has its name and cover in its first picture.
     @ObservationIgnored private var albumsSeen: [DulcetProviderItemID: DulcetReaderItem] = [:]
     private static let albumsSeenLimit = 1_000
@@ -1188,7 +1188,7 @@ public final class DulcetLibrarySession {
 #endif
 
     func observe(_ items: [DulcetReaderItem]) {
-#if os(macOS)
+#if !os(tvOS)
         for item in items where item.kind == .album { noteSeen(item) }
 #endif
         var tracks: [DulcetTrack] = []
@@ -1204,7 +1204,7 @@ public final class DulcetLibrarySession {
     }
 
     func observe(_ rows: [DulcetReaderSearchRow]) {
-#if os(macOS)
+#if !os(tvOS)
         for row in rows where row.result.kind == .album {
             if let album = DulcetReaderItem(found: row.result, row: row) { noteSeen(album) }
         }
@@ -1590,7 +1590,7 @@ public final class DulcetLibraryWindowModel {
             self.session = session
         }
         session.register(self)
-#if os(macOS)
+#if !os(tvOS)
         startWhereLeft(in: session)
 #endif
         subscribe()
@@ -1606,14 +1606,18 @@ public final class DulcetLibraryWindowModel {
         onPublication?()
     }
 
-#if os(macOS)
+#if !os(tvOS)
     /// The rows shown are the page's last ones, and the reader has not answered yet.
     @ObservationIgnored private var showsLeftContent = false
     /// Whose rows these are. The session names a new account before the page has let go of the old one's rows.
     @ObservationIgnored private var rowsOwner: String?
 
-    /// Gives a window that has no rows yet what the page last showed, or an album's name and cover.
+    /// Gives a window that has no rows yet what the page last showed, or an album's name and cover. The
+    /// iPhone and iPad open a list at its top, so only their albums start so.
     func startWhereLeft(in session: DulcetLibrarySession) {
+#if os(iOS)
+        guard case .album = query else { return }
+#endif
         guard window == nil,
               let left = session.leftContent.window(for: query, of: session.account?.providerInstanceID)
                   ?? session.pageBeforeItIsRead(query) else { return }
@@ -1624,7 +1628,7 @@ public final class DulcetLibraryWindowModel {
 
     /// Closes the subscription and keeps the last publication.
     public func close() {
-#if os(macOS)
+#if !os(tvOS)
         if let window, let session, let rowsOwner, rowsOwner == session.account?.providerInstanceID {
             session.leftContent.keep(window, for: query, of: rowsOwner)
         }
@@ -1662,7 +1666,7 @@ public final class DulcetLibraryWindowModel {
         let generation = session.readerGeneration
         let revision = subscriptionRevision
         subscribedGeneration = generation
-#if os(macOS)
+#if !os(tvOS)
         rowsOwner = session.account?.providerInstanceID
 #endif
         subscription = reader.subscribeWindow(query) { [weak self] window in
@@ -1676,7 +1680,7 @@ public final class DulcetLibraryWindowModel {
         var window = published
         if let lastWindowSequence, window.sequence < lastWindowSequence { return }
         lastWindowSequence = window.sequence
-#if os(macOS)
+#if !os(tvOS)
         // A reader that is still looking has nothing better to show than the page's last rows.
         if showsLeftContent, window.items.isEmpty, window.freshness == .loading || window.itemsState == .loading { return }
         showsLeftContent = false

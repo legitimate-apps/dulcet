@@ -1120,7 +1120,13 @@ public final class DulcetPresentationStore {
 #endif
 
     /// Pushes a page on top of the showing destination's stack.
-    public func pushReaderPage(_ route: DulcetReaderRoute) {
+    public func pushReaderPage(_ route: DulcetReaderRoute) { pushReaderPage(route, from: nil) }
+
+    /// The tile the last page opened from, and that page: it grows out of the tile and closes into it.
+    @ObservationIgnored private(set) var zoomOrigin: (route: DulcetReaderRoute, tile: UUID)?
+
+    func pushReaderPage(_ route: DulcetReaderRoute, from tile: UUID?) {
+        zoomOrigin = isReaderDestination ? tile.map { (route, $0) } : nil
         let previousWriter = navigationWriter
         navigationWriter = "pushReaderPage"
         defer { navigationWriter = previousWriter }

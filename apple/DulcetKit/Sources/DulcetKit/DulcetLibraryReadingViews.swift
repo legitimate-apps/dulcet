@@ -50,7 +50,7 @@ private struct DulcetReaderScreenBody<Content: View>: View {
 
     init(query: DulcetLibraryQuery, session: DulcetLibrarySession?, showsDestinationStatus: Bool, content: @escaping (DulcetLibraryWindowModel) -> Content) {
         let model = DulcetLibraryWindowModel(query: query)
-#if os(macOS)
+#if !os(tvOS)
         if let session { model.startWhereLeft(in: session) }
 #endif
         _model = State(initialValue: model)
@@ -1136,6 +1136,9 @@ struct DulcetReaderTile: View {
     private var destination: DulcetReaderRoute? { opens ?? item.route }
 
     @State private var menuOpen = false
+    /// Which tile this is, for the page that grows out of it: the same album can stand in several places.
+    @State private var zoomID = UUID()
+    @Environment(\.dulcetZoom) private var zoom
 
     private var compactAccessibilityAlbum: Bool {
 #if os(iOS)
@@ -1186,6 +1189,7 @@ struct DulcetReaderTile: View {
                     DulcetMyLibraryButton(target: target, style: .glyph, itemTitle: item.displayTitle)
                 }
             }
+            .dulcetZoomSource(zoomID, in: zoom)
 #endif
 #endif
     }
@@ -1215,7 +1219,7 @@ struct DulcetReaderTile: View {
 
     private var tileButton: some View {
         Button {
-            if let destination { store.pushReaderPage(destination) }
+            if let destination { store.pushReaderPage(destination, from: zoomID) }
         } label: { tileContent }
     }
 
@@ -2085,9 +2089,9 @@ struct DulcetReaderEmptyState {
     var action: DulcetStateAction? = nil
 }
 
-/// On the Mac a page that is there within a moment shows no spinner first.
+/// A page that is there within a moment shows no spinner first.
 struct DulcetLateProgress: ViewModifier {
-#if os(macOS)
+#if !os(tvOS)
     @State private var late = false
 
     func body(content: Content) -> some View {
@@ -2220,6 +2224,7 @@ struct DulcetReaderListRows<Rows: View>: View {
                 if window.lacksRows(.below), displayLimit == nil { DulcetMissingRowsLine() }
                 if window.freshness == .loading || window.itemsState == .loading {
                     ProgressView()
+                        .modifier(DulcetLateProgress())
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, DulcetSpacing.sm)
                         .accessibilityLabel(DulcetStrings.loadingMore)
