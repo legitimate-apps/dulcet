@@ -37,7 +37,6 @@ import kotlinx.coroutines.withContext
 internal actual fun createAccountHttpClient(
     transport: AccountClientTransport,
     strictMediaFraming: Boolean,
-    keepsResponses: Boolean,
     configure: HttpClientConfig<*>.() -> Unit,
 ): HttpClient = run {
     val pool = ConnectionPool()

@@ -17,7 +17,6 @@ import java.net.Proxy
 internal actual fun createAccountHttpClient(
     transport: AccountClientTransport,
     strictMediaFraming: Boolean,
-    keepsResponses: Boolean,
     configure: HttpClientConfig<*>.() -> Unit,
 ): HttpClient = run {
     require(transport is AccountClientTransport.Default) {

@@ -23,9 +23,10 @@ import kotlinx.coroutines.sync.withLock
  * - [MyLibrary] — detection, refresh, membership and the presentation snapshot the shells draw.
  *
  * **The reader traps hold here too (§16.1, TRAPS 18–19).** There is no change token: `changed` is a
- * clock compared for equality only, and a scan does not move it. Offset paging is not a snapshot: a full read is accepted only
- * when the clock and the totals are the same on its first and last page. `lastScan` never covers
- * user state, and nothing here reads it.
+ * clock compared for equality only. A scan moves it only for a person whose library rows it had to
+ * rewrite, not for songs it brings to an added album. Offset paging is not a snapshot: a full read is
+ * accepted only when the clock and the totals are the same on its first and last page. `lastScan`
+ * never covers user state, and nothing here reads it.
  */
 internal const val DULCET_LIBRARY_EXTENSION = "dulcetLibrary"
 internal const val DULCET_IN_LIBRARY_ATTRIBUTE = "dulcetInLibrary"

@@ -329,7 +329,7 @@ internal class HttpServerAdminExchange(
     private val rest = lazy {
         AuthenticatedEndpointClient(credentials, "server.admin", hostResolver = hostResolver, clientTransport = clientTransport)
     }
-    private val client = createAccountHttpClient(clientTransport, keepsResponses = false) {
+    private val client = createAccountHttpClient(clientTransport) {
         expectSuccess = false
         followRedirects = false
         install(HttpTimeout) {

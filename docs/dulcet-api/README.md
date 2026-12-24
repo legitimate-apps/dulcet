@@ -236,7 +236,9 @@ every source that exists then; an empty list means none, so the user sees no cat
   client already holds for something else.
 - **Merges are explicit.** When two items become one (duplicate albums merged), the old id answers
   `308 Permanent Redirect` to the survivor, and the change feed carries a tombstone with
-  `reason: merged` and `replacedBy`. A split lists every successor. Two albums that come to carry
+  `reason: merged` and `replacedBy`. A split lists every successor. Whoever
+  had added the split album keeps its songs as songs. Its favourite, rating and play count go to the
+  successor with most of them, of equal ones to the lowest id. Two albums that come to carry
   the same MusicBrainz release id after a scan are always merged, and the survivor is the id issued
   first; a server may merge in other cases it can justify, never across different release ids. The server keeps this mapping
   for as long as it runs, not only for the feed's retention, so a device offline for a year still
