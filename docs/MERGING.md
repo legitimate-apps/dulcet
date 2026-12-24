@@ -147,7 +147,7 @@ JDK/Gradle setup builds every target.
 **Type-check the XCUITest sources before pushing — it takes seconds, and it is not a gate.**
 
 ```sh
-tools/typecheck-xcuitest-sources --self-test
+tools/typecheck-xcuitest-sources
 ```
 
 `DulcetiOSUITests` and `DulcetTVUITests` import only system frameworks, so they type-check with no
@@ -156,8 +156,7 @@ Gradle build and no Xcode project. A one-character Swift mistake there otherwise
 **deliberately not an apple-ci step**: the real build already catches this class there, and the tool
 resolves XCTest's global assertion functions through a shim, so a shim that has fallen behind would
 block merges on a change the compiler accepts. That staleness is reported as `SHIM GAP` — a fault in
-the tool, never as an error in the sources — and `--self-test` proves both that gate and the
-type-check itself can fire. The shim does not retire itself: if a toolchain starts resolving those
+the tool, never as an error in the sources. The shim does not retire itself: if a toolchain starts resolving those
 functions standalone, a same-signature declaration in the checked files **shadows** the imported
 one with no ambiguity error (measured), so nothing fails and the stand-ins silently keep answering
 for XCTest. Delete the shim when that happens; nothing here will say so. It scans only the `*UITests` directories under `apple/`; every other

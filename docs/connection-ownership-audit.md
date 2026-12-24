@@ -7,16 +7,14 @@ changes a saved account, media binding, cache binding, provider ID or media epoc
 The strict equality guards below remain in force. A factory route change does not
 call a binding method, account replacement, account removal or namespace purge.
 
-`tools/verify_connection_ownership.py --self-test` checks a reviewed expression
+`tools/verify_connection_ownership.py` checks a reviewed expression
 inventory (`tools/connection_ownership_inventory.json`) against production Kotlin
 and Swift sources. The inventory contains **31 ownership constructions, 22
 transport snapshots and 16 equality call sites (the original 15 plus the enrollment ownership fence)**. It scans declarations,
 constructor arguments, named Swift/Kotlin arguments and URL-changing `copy` calls;
 comments and string literals are excluded. The one reviewed connected-result
 URL copy restores `request.serverUrl`, the original ownership anchor, after
-authenticating a selected transport route; it does not write a saved account. Five negative fixtures substitute a
-route or an intermediate address into account/cache/media constructors and a URL
-copy. Each is rejected; the anchor positive control passes. A new expression or a
+authenticating a selected transport route; it does not write a saved account. A new expression or a
 missing reviewed expression fails closed and requires a fresh source trace.
 
 This is a source regression guard, not a language type checker or complete taint

@@ -746,17 +746,12 @@ subsystem you are about to touch. Numbers are stable references, not an order of
     the named Settings Form after confirming Connection, at most three upward gestures within
     its existing readiness budget. It still requires the actual Sign Out control and preserves
     visible failure controls; no endpoint shortcut, extra connection retry or longer timeout
-    substitutes for that evidence. `tools/test-live-account-status-witness` extracts the real
-    helpers: the old implementation fails the lazy-status positive control, and disconnected,
-    failed, missing-Form and wrong-destination controls still refuse readiness. This is host
-    control evidence; actual simulator execution remains the conformance leg's responsibility.
+    substitutes for that evidence.
     **OBSERVED 2026-10-31:** conformance 41184138351 passed offline settings and every native
     AccountStates transition, then its saved-account favourite/relaunch proof queried Sign Out
     for 30 seconds without scrolling. Its hierarchy shows Connections and credentials at the
     top of the Form, with no realized status row. That independent relaunch checkpoint must
-    also reveal status. `tools/test-saved-account-reconnection` executes its actual guard:
-    the old source fails four of eleven controls; the bounded helper passes all eleven,
-    requiring Sign Out within the same 30 seconds, at most three Form gestures and no Connect,
+    also reveal status. The bounded helper requires Sign Out within the same 30 seconds, at most three Form gestures and no Connect,
     Try Again or Sign Out tap. Selection and a cached Library tile still cannot prove reconnect.
 
 
@@ -856,10 +851,7 @@ subsystem you are about to touch. Numbers are stable references, not an order of
     Sign Out and the reconnect heading, missed the saved account and skipped its cleanup.
     Recognize the selected saved-server row too, then require the existing real Sign Out,
     confirmation and relaunch. An inactive saved row or an unrelated selected control is not
-    that witness. `tools/test-account-state-precondition` extracts the actual setup expression
-    and helper: the unchanged source fails the selected-row/lazy-status positive, while the
-    fixed source passes it and the five empty, inactive, unrelated and visible-status controls.
-    These are host controls; the native conformance case still must pass without a changed
+    that witness. The native conformance case must pass without a changed
     assertion, timeout, account-store shortcut or authentication retry.
 
 
@@ -882,10 +874,8 @@ subsystem you are about to touch. Numbers are stable references, not an order of
     a navigation bar, tab bar or keyboard. A credential can fit those bounds while sitting
     behind the dock. Include the primary action's same-snapshot frame in the viewport for
     other targets, while preserving Connect and Cancel as valid targets themselves.
-    `tools/test-account-connect-idle-waits --dock-case all` rejects the old covered-field case
-    and retains above-dock, primary-action and Cancel positives. The per-tap archives still
-    lack a usable clipping tree, so these controls prove the source defect; final native
-    conformance decides whether that correction resolves the observed focus failure.
+    The per-tap archives still lack a usable clipping tree, so only native conformance decides
+    whether that correction resolves the observed focus failure.
 
 73. **Simulator isolation does not admit a newly rebooted compact iPhone.** OBSERVED in
     apple-ci 41114131492 attempt 2: the final compact-shell phase booted the iPhone after tvOS,
@@ -929,10 +919,7 @@ subsystem you are about to touch. Numbers are stable references, not an order of
     second online album opening now requires the actual Online footer, disappearance of the
     Reconnect control and the named link within the link's existing 30-second wait. Ordinary
     cached/offline openings keep their existing behavior. Native input, album assertions and
-    testcase deadlines stay intact. `tools/test-library-reconnect-readiness` executes the actual
-    second opening through link activation: old source fails six of thirteen controls, while
-    the corrected source passes all thirteen, including delayed/failed reconnect and unchanged
-    cached/phone flows. That host control does not replace the next simulator proof.
+    testcase deadlines stay intact.
 
 77. **Timestamp text order is not chronological order at a whole second.** OBSERVED
     2026-10-31: core CI 41210477217 failed the existing REST My Library change-clock

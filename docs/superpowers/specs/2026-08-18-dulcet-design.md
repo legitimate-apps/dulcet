@@ -7966,8 +7966,7 @@ the event name, so a merge cannot cancel a release's full dispatch.
    build files count wherever they are, and `apple-ci.yml` always counts. A new directory or tool
    therefore runs the platform leg until someone decides otherwise, and anything the planner cannot
    establish (a checkout that is not a two-parent merge, a failed or empty diff) plans the merge-gate
-   legs. `tools/test-plan-apple-legs` proves the classification in both directions, and that no
-   excluded tool is named in code by any Apple input.
+   legs. No excluded tool may be named in code by an Apple input.
 2. **The legs are skipped by a job condition, never by a workflow `paths:` filter.** **OBSERVED**
    (GitHub Docs, *Troubleshooting required status checks*, fetched 2026-09-29): a workflow skipped by
    path filtering leaves its checks "Pending" and blocks merging, while "a job is skipped by a
@@ -8011,8 +8010,8 @@ the event name, so a merge cannot cancel a release's full dispatch.
    and resolves Android `FEATURES.yml` parity evidence on that dispatch.
 
 **What this gives up, stated so it is not rediscovered as a defect.** A pull request can merge with
-a change that breaks Darwin conformance, an iPad layout, a conformance-only control
-(`tools/test-darwin-*` and the other steps in that leg), `discover-wishlist-android`, or a
+a change that breaks Darwin conformance, an iPad layout, a conformance-only
+step, `discover-wishlist-android`, or a
 `FEATURES.yml` citation. The main push does not catch it either: it runs the same merge gate, and
 there is no scheduled run to surface it between dispatches. No PROD release can ship without
 a full dispatch and full evidence resolution on its commit; a DEV build needs only the merge gate.
@@ -8348,7 +8347,7 @@ routes existed for `DulcetMacRelease`). `tools/verify_release_policy.py` now hol
   for the DEV plist value to reach PROD by accident. Closing the cheap ones is a follow-up.
 - **No per-user Xcode state is tracked.** Xcode reads schemes from `xcuserdata/`, which neither this
   policy nor the regeneration check inspects, so any tracked file under it is refused. `verify_ci_policy`
-  pins the regeneration step itself: exactly `python3 tools/verify_xcodegen_regeneration --self-test`,
+  pins the regeneration step itself: exactly `python3 tools/verify_xcodegen_regeneration`,
   unconditional, in a macOS leg the required `apple-ci` job needs, on pull requests. That leg may
   carry §21.6's plan condition and no other: every generated Xcode file and `project.yml` is an Apple
   input, so a pull request touching one plans the leg, and `release.yml`'s full-run gate means no
@@ -8783,6 +8782,13 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-24 — CI checks the project, not its own checks (§21.6).** The steps that fed made-up bad input to a
+gate, a CI helper, a resolver, a capture tool or a UI-test helper are gone, with their scripts and the
+`--self-test` modes behind them. Every check of real sources, builds, conformance runs and evidence stays. So do
+the controls that guard credentials, release signing and the PROD channel, self-hosted runner access and the
+migration fixtures, and the ones that run the apps' own download and account-removal code. Older entries name
+scripts that no longer exist.
 
 **2026-12-23 — The people of a playlist, in the app (`dulcetLibrary` v4, §29.9).** Whoever made a playlist and
 may share adds and removes people who have an account on the server, and each of them can leave. The playlist's

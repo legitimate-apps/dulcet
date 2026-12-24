@@ -151,8 +151,8 @@ python3 tools/verify_ci_policy.py
 python3 tools/verify_os_floors.py --configuration-only
 python3 tools/verify_release_policy.py
 python3 tools/verify_design_tokens.py                # view code names tokens; --update-baseline after removing literals
-tools/verify_xcodegen_regeneration --self-test       # macOS: generated Xcode files == pinned XcodeGen output
-tools/typecheck-xcuitest-sources --self-test         # seconds; not a gate
+tools/verify_xcodegen_regeneration                   # macOS: generated Xcode files == pinned XcodeGen output
+tools/typecheck-xcuitest-sources                     # seconds; not a gate
 ```
 
 - 🚨 **`BUILD SUCCESSFUL` is not evidence tests ran.** Read the count from
