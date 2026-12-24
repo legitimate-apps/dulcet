@@ -343,9 +343,12 @@ public class AndroidLibraryReader internal constructor(
 
     // ---- Search -------------------------------------------------------------------------------------------
 
-    /** Search as you type over what this device has seen and the server (§16.15, §18.1). */
-    public fun openSearch(listener: (AndroidLibrarySearchPublication) -> Unit): AndroidLibrarySearch {
-        val search = AndroidLibrarySearch(this, listener)
+    /**
+     * Search as you type over what this device has seen and the server (§16.15, §18.1). [inMyLibrary]
+     * finds only what the person's My Library holds, where the server keeps one.
+     */
+    public fun openSearch(inMyLibrary: Boolean = false, listener: (AndroidLibrarySearchPublication) -> Unit): AndroidLibrarySearch {
+        val search = AndroidLibrarySearch(this, listener, inMyLibrary)
         onReader(onDropped = search::emitClosed) { search.open(composed()) }
         return search
     }
@@ -1456,6 +1459,7 @@ public class AndroidLibraryWindow internal constructor(
 public class AndroidLibrarySearch internal constructor(
     private val owner: AndroidLibraryReader,
     listener: (AndroidLibrarySearchPublication) -> Unit,
+    private val inMyLibrary: Boolean = false,
 ) {
     private val listener = AtomicReference<((AndroidLibrarySearchPublication) -> Unit)?>(listener)
 
@@ -1547,7 +1551,7 @@ public class AndroidLibrarySearch internal constructor(
     private fun start(composition: AndroidLibraryReaderComposition) {
         try {
             minimumServerQueryLength = composition.searchConfig.minimumServerQueryLength
-            session = composition.session.openSearch(composition.searchConfig, ::publish)
+            session = composition.session.openSearch(composition.searchConfig, inMyLibrary, ::publish)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Throwable) {

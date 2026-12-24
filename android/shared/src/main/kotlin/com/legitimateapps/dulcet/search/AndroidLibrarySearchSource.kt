@@ -18,7 +18,7 @@ public class AndroidLibrarySearchSource(context: Context, account: SearchAccount
     private val reader = AndroidLibraryReader.forAccount(context, account.toReaderAccount(), foreground)
 
     override fun open(listener: (AndroidLibrarySearchPublication) -> Unit): SearchSourceHandle {
-        val search = reader.openSearch(listener)
+        val search = reader.openSearch(listener = listener)
         return object : SearchSourceHandle {
             override var recentSearchError: String? = null
                 private set

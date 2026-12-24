@@ -50,6 +50,7 @@ internal object OnDeviceMedia {
             .associateBy { it.raw_id to it.transcode_profile }
         val local = mutableSetOf<String>()
         val downloaded = mutableSetOf<String>()
+        val kept = mutableListOf<KeptDownload>()
         for (row in rows) {
             if (!stateIsPlayable(row.state)) continue
             if (!fileIsPlayable(fileSystem, root, row.file_relative_path, row.expected_byte_length)) continue
@@ -57,9 +58,37 @@ internal object OnDeviceMedia {
             val ownership = retentions[row.raw_id to row.transcode_profile]
             if (isKept(ownership?.explicit_download, ownership?.automatic_download, ownership != null)) {
                 downloaded += row.raw_id
+                val automatic = ownership != null && ownership.explicit_download == 0L
+                kept += KeptDownload(row.raw_id, ownership?.added_rank?.takeIf { automatic })
             }
         }
-        return DownloadedTrackSets(local, downloaded)
+        return DownloadedTrackSets(local, downloaded, newestFirst(kept))
+    }
+
+    /** A kept download; [automaticAddedAt] is when its song joined the library, for an automatic one. */
+    internal data class KeptDownload(val rawId: String, val automaticAddedAt: Long?)
+
+    /**
+     * Latest first, from [asked], which is in the order the downloads were asked for. Automatic ones are
+     * asked for the newest addition first, so neighbours among them go by when they were added.
+     */
+    internal fun newestFirst(asked: List<KeptDownload>): List<String> {
+        val ordered = mutableListOf<KeptDownload>()
+        var neighbours = mutableListOf<KeptDownload>()
+        fun settle() {
+            ordered += neighbours.sortedByDescending { it.automaticAddedAt }
+            neighbours = mutableListOf()
+        }
+        for (download in asked.asReversed()) {
+            if (download.automaticAddedAt == null) {
+                settle()
+                ordered += download
+            } else {
+                neighbours += download
+            }
+        }
+        settle()
+        return ordered.map { it.rawId }.distinct()
     }
 }
 

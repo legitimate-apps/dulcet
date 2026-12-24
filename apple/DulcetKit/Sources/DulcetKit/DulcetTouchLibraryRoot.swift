@@ -106,7 +106,6 @@ struct DulcetTouchLibraryRoot: View {
     private func refresh() {
         guard let session = store.librarySession else { return }
         (session.reader as? any DulcetMyLibraryReading)?.refreshMyLibrary()
-        store.serverCounts.read(from: session)
     }
 }
 

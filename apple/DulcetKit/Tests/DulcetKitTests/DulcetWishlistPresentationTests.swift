@@ -83,7 +83,7 @@ import Testing
         #expect(presentation.arrival == ref)
     }
     @Test func statesNotesAndThirtyDayHistoryUseServerTruth() {
-        for (wire, label) in [("wanted", "Wanted"), ("requested", "Requested"), ("searching", "Searching"), ("unavailable", "Not found"), ("fulfilled", "Arrived"), ("future", "future")] {
+        for (wire, label) in [("wanted", "Requested"), ("requested", "Accepted"), ("searching", "Searching"), ("unavailable", "Not Found"), ("fulfilled", "Arrived"), ("future", "future")] {
             let presentation = DulcetWishlistRowPresentation(row: .init(key: "key", wish: wish(wire, note: "<plain text>")))
             #expect(presentation.stateTitle == label)
             #expect(presentation.note == "<plain text>")

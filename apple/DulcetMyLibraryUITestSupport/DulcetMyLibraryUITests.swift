@@ -932,7 +932,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
     }
 
     /// Adding an album marks the album header and every track row as in My Library, keeps them
-    /// in agreement after an offline relaunch, names album removal on inherited tracks, exposes
+    /// in agreement after an offline relaunch, offers each track its own removal (version 3), exposes
     /// that action and Download in Now Playing, and links My Library's Artists to the server's.
     func testAlbumMembershipAgreesOnTracksOfflineNowPlayingAndArtistsBridge() throws {
         guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone membership consistency proof") }
@@ -982,7 +982,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
 
         activate(headerButton)
         awaitLabel(headerButton, "Remove from My Library, " + album.title)
-        for title in trackTitles { try awaitTrackLibraryAction("Remove Album from My Library", for: title) }
+        for title in trackTitles { try awaitTrackLibraryAction("Remove from My Library", for: title) }
         try capture("r10-02-album-added-tracks-agree")
         try awaitServerMembership(album.id, added: true)
 
@@ -998,7 +998,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
         let firstTrack = app.buttons.matching(NSPredicate(
             format: "identifier == 'dulcet.search.topResult' AND label BEGINSWITH %@", trackTitles[0])).firstMatch
         XCTAssertTrue(firstTrack.waitForExistence(timeout: 30), "Search must lead with \(trackTitles[0]): " + app.debugDescription)
-        try awaitLibraryAction("Remove Album from My Library", for: trackTitles[0], from: firstTrack) {
+        try awaitLibraryAction("Remove from My Library", for: trackTitles[0], from: firstTrack) {
             firstTrack.press(forDuration: 1)
         }
         XCTAssertFalse(app.buttons["dulcet.mini-player.open"].exists, "Opening the result's menu must not play it")
@@ -1018,7 +1018,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
         XCTAssertTrue(nowPlayingMore.waitForExistence(timeout: 20))
         activate(nowPlayingMore)
         let nowPlayingRemove = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier == %@ OR label == %@", "dulcet.membership.track.\(trackIDs[0])", "Remove Album from My Library")).firstMatch
+            .matching(NSPredicate(format: "identifier == %@ OR label == %@", "dulcet.membership.track.\(trackIDs[0])", "Remove from My Library")).firstMatch
         XCTAssertTrue(nowPlayingRemove.waitForExistence(timeout: 15), app.debugDescription)
         let nowPlayingDownload = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == 'dulcet.now-playing.download' OR label IN %@", ["Download", "Remove Download", "Retry Download", "Download Again"])).firstMatch
@@ -1040,7 +1040,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
         let offlineHeader = app.buttons["dulcet.membership.quick.album.\(album.id)"].firstMatch
         XCTAssertTrue(offlineHeader.waitForExistence(timeout: 20))
         awaitLabel(offlineHeader, "Remove from My Library, " + album.title)
-        for title in trackTitles { try awaitTrackLibraryAction("Remove Album from My Library", for: title) }
+        for title in trackTitles { try awaitTrackLibraryAction("Remove from My Library", for: title) }
         try capture("r10-04-offline-relaunch-album-agrees")
     }
 #endif
@@ -1276,11 +1276,11 @@ final class DulcetMyLibraryUITests: XCTestCase {
     }
 
 #if !os(tvOS)
-    /// An album downloaded on this device, never added to My Library, is in Library > Albums
-    /// online and after an offline relaunch, and the download writes nothing to the server
-    /// (spec §28, 2026-11-26). Offline, Library shows its offline line, never the empty poster.
+    /// An album downloaded on this device, never added to My Library, is under Downloaded online and
+    /// after an offline relaunch, and the download writes nothing to the server (spec §28, 2026-12-23).
+    /// Offline, Library shows its offline line, never the empty poster.
     @MainActor
-    func testDownloadedAlbumIsInLibraryOfflineWithoutAServerWrite() throws {
+    func testDownloadedAlbumIsUnderDownloadedOfflineWithoutAServerWrite() throws {
         continueAfterFailure = false
         try setOffline(false)
         let album = try fixtureAlbum()
@@ -1301,34 +1301,31 @@ final class DulcetMyLibraryUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [downloaded], timeout: 90), .completed, "The album's Download must store its songs")
         XCTAssertFalse(try serverContains(album.id), "A download is not a My Library write")
         try select("library")
-        let albums = app.buttons["dulcet.myLibrary.section.albums"].firstMatch
-        XCTAssertTrue(albums.waitForExistence(timeout: 20), "Library must open its sections, not the empty poster: " + app.debugDescription)
-        activate(albums)
-        XCTAssertTrue(albumTile(album.title).waitForExistence(timeout: 20), "Online, the downloaded album is in Library > Albums")
-        try capture("Downloads-Library-Albums-Online")
+        try openDownloaded(showing: album.title)
+        try capture("Downloads-Downloaded-Online")
         app.terminate()
         try setOffline(true)
         defer { try? setOffline(false) }
         try launch(connect: false)
         try select("library")
         XCTAssertFalse(app.staticTexts["Your Library Starts Here"].firstMatch.exists, "Offline with downloads, Library is never the empty poster")
-        XCTAssertTrue(app.buttons["dulcet.myLibrary.section.albums"].firstMatch.waitForExistence(timeout: 20), app.debugDescription)
         // A relaunch that has not reconnected states it once in the account banner; a session that
         // drops offline states it in My Library's own status line.
         XCTAssertTrue(libraryOfflineStatus.waitForExistence(timeout: 60), "Library must say it is offline: " + app.debugDescription)
         try capture("Downloads-Library-Offline")
-        activate(app.buttons["dulcet.myLibrary.section.albums"].firstMatch)
-        XCTAssertTrue(albumTile(album.title).waitForExistence(timeout: 20), "Offline, the downloaded album is in Library > Albums")
-        try capture("Downloads-Library-Albums-Offline")
-        try select("library")
-        let songs = app.buttons["dulcet.myLibrary.section.songs"].firstMatch
-        XCTAssertTrue(songs.waitForExistence(timeout: 20))
-        activate(songs)
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", songTitle)).firstMatch.waitForExistence(timeout: 20),
-                      "Offline, Library > Songs lists the downloaded songs: " + app.debugDescription)
-        XCTAssertFalse(app.staticTexts["Nothing here yet"].firstMatch.exists)
-        try capture("Downloads-Library-Songs-Offline")
+        try openDownloaded(showing: album.title)
+        try capture("Downloads-Downloaded-Offline")
         XCTAssertFalse(try serverContains(album.id), "Offline reading must not have queued a membership write")
+    }
+
+    /// Opens Downloaded from Library, from its row or from its shelf in a library with nothing added.
+    @MainActor private func openDownloaded(showing album: String) throws {
+        let entry = app.buttons.matching(NSPredicate(format: "identifier IN %@",
+            ["dulcet.library.downloaded", "dulcet.myLibrary.home.downloaded"])).firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 20), "Library must lead to Downloaded: " + app.debugDescription)
+        activate(entry)
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", album)).firstMatch
+            .waitForExistence(timeout: 20), "Downloaded lists the album: " + app.debugDescription)
     }
 
     /// Catalog order, durable category selection, shuffle queue, and artist depth through UI.
@@ -1598,7 +1595,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
 #endif
 
     @MainActor
-    func testLibrarySearchGroupsAndRecentQuerySurviveRelaunch() throws {
+    func testLibrarySearchGroupsAndWhatWasOpenedSurviveRelaunch() throws {
         continueAfterFailure = false
         try setOffline(false)
         try launch()
@@ -1646,14 +1643,21 @@ final class DulcetMyLibraryUITests: XCTestCase {
         XCTAssertEqual(resultCount.label, "1 result")
 #endif
         try capture("Library-Depth-Search-Groups")
-        activate(field)
-        field.typeText("\n")
+        let artistPage = app.descendants(matching: .any)["dulcet.artist.title"].firstMatch
+        activate(app.buttons["dulcet.search.result.0"].firstMatch)
+        XCTAssertTrue(artistPage.waitForExistence(timeout: 20))
         app.terminate()
         try launch(connect: false)
         try select("search")
-        XCTAssertTrue(app.buttons["dulcet.search.recent.Dulcet"].firstMatch.waitForExistence(timeout: 20), "Submitted query survives relaunch for this account")
-        activate(app.buttons["dulcet.search.recent.Dulcet"].firstMatch)
-        XCTAssertTrue(artists.waitForExistence(timeout: 20), "Recent query reruns the real reader search")
+#if os(iOS)
+        // Before anything is typed a phone shows the genres; what was opened comes with the keyboard.
+        let empty = dulcetSearchField(in: app)
+        XCTAssertTrue(empty.waitForExistence(timeout: 20)); activate(empty)
+#endif
+        let searched = app.buttons["dulcet.search.searched.0"].firstMatch
+        XCTAssertTrue(searched.waitForExistence(timeout: 20), "What was opened from Search survives relaunch for this account")
+        activate(searched)
+        XCTAssertTrue(artistPage.waitForExistence(timeout: 20), "A tap opens it again")
     }
 #endif
 

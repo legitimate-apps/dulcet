@@ -4,6 +4,7 @@ Dulcet's own music server serves OpenSubsonic and Dulcet API v1. The design is i
 The authenticated HTTPS connection directory is described in [`connections.md`](connections.md).
 The My Library extension is described in [`dulcet-library-extension.md`](dulcet-library-extension.md).
 [Search by lyric](dulcet-lyrics-search-extension.md) describes the local index and its REST response.
+[List every song in another order](dulcet-song-sort-extension.md) describes sorting all songs on the server.
 
 ## Run it
 
@@ -37,6 +38,7 @@ Each setting can be given as `--name=value` or in the environment as `DULCET_NAM
 | `lrclib-url` | `https://lrclib.net` | LRCLIB endpoint. |
 | `rescan-interval` | `0` (off) | Seconds between quiet change checks. |
 | `scan-on-start` | `true` | Scan once at start. |
+| `covers-ahead` | `on` | Read covers before a page asks for them; `off` turns it off. |
 | `public-url` | request origin | Legacy single-route server origin for metadata behind a proxy; configured routes take precedence. |
 | `routes` | empty | JSON array of exact client-facing HTTPS bases and publication policy; see [connections](connections.md). |
 | `legacy-ownership-anchors` | empty | JSON array attesting exact historical ownership URLs for preserving HTTPS upgrades; never routable alternatives. |
@@ -279,12 +281,21 @@ ctime later adopts the stronger baseline without a library-wide probe. Standalon
 keep their content-digest fallback; on-demand embedded artwork extraction also keeps its existing
 cache identity behavior.
 
+#### Covers are read ahead
+
+After a start and after a scan the server reads the covers it does not know yet, so that the first person
+to open an album does not wait for them: one for every album, then the pictures in all other songs, each
+time those of the newest and the most played albums first. It reads one file at a time and stops while a scan runs or somebody is being answered, so a large library takes
+hours the first time. It goes on after a restart. A file it could not read is tried again after an hour.
+The pictures are kept in the data folder, each different one once, and answer both the Dulcet API and
+`getCoverArt` under `/rest`; that one still makes the size an app asks for the first time. A file that
+changed is read anew. Below 2 GB of free space no more are read. `--covers-ahead=off` turns it off.
+
 #### What a scan holds up
 
 Requests that only read have connections of their own, up to eight at a time, and see the last
 committed state, so they do not wait for a write. Writes take turns, and so does a request that finds
-it has something to store: signing in or renewing a sign-in, the first signed address of a picture, a
-playlist's entries after an OpenSubsonic app changed the list. A scan works out its changes on a
+it has something to store: signing in or renewing a sign-in, a playlist's entries after an OpenSubsonic app changed the list. A scan works out its changes on a
 private copy of the catalog tables in memory first and then writes only the rows that differ, so
 play counts, favourites and playlist edits wait for that short write alone. When the files one scan
 could read the tags of and the ones it no longer finds are together more than 2,000, as in a first

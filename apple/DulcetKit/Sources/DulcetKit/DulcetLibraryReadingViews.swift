@@ -843,6 +843,19 @@ extension DulcetPresentationStore {
         }
     }
 
+    /// What was opened from Search before, opened again: a page, or a song that plays.
+    func openSearchedAgain(_ item: DulcetReaderItem) {
+        dismissSearchKeyboard()
+        librarySession?.rememberSearched(item.kind, rawID: item.id.rawID)
+        if let route = item.route {
+            showReaderPage(route)
+        } else if !item.isUnavailableOffline, let track = item.playableTrack {
+            playReaderTracks([track], startingAt: track, sourceKind: .search, sourceID: nil, sourceName: DulcetStrings.search)
+        } else {
+            librarySession?.post(DulcetStrings.readerPlaysOnReconnect)
+        }
+    }
+
     /// The Top Result card's Play: a song plays as a tap on its row does, and an album plays from
     /// its first track. An artist has no Play on the card; its tap opens the page.
     func playSearchTopResult(_ row: DulcetReaderSearchRow, in publication: DulcetReaderSearchPublication?) {
@@ -3757,59 +3770,110 @@ private struct DulcetReaderTVSectionBar: View {
 // MARK: - Search
 
 /// Search while the reader draws it: its own subscription, fed the field's text from the first
-/// character (§16.15).
+/// character (§16.15). Where the server keeps My Library, two tabs: the server's music and the person's own.
 struct DulcetReaderSearchScreen: View {
     @Bindable var store: DulcetPresentationStore
-    @State private var model = DulcetReaderSearchModel()
+    @State private var server = DulcetReaderSearchModel()
+    @State private var mine = DulcetReaderSearchModel(inMyLibrary: true)
+    /// My Library has nothing for these words, so what the server has stands there instead.
+    @State private var showsServerInstead = false
+    /// The words it does that for. While they stand it stays, so adding the first song doesn't take the others away.
+    @State private var serverInsteadFor: String?
 
-    private var discoverAvailable: Bool {
-        store.librarySession?.discoverPublication?.access.discoverAvailable == true
-    }
-    /// The chosen scope, or the server while Everywhere can't be asked.
-    private var scope: DulcetDiscoverSearchScope { discoverAvailable ? store.searchScope : .server }
-    var body: some View {
 #if os(iOS) || os(macOS)
-        VStack(spacing: 0) {
-#if os(iOS)
-            if discoverAvailable { scopePicker.padding(DulcetSpacing.sm) }
-#endif
-            if scope == .everywhere, let session = store.librarySession, let reader = session.discover {
-                DulcetDiscoverSearchView(reader: reader, openLibrary: store.openDiscoverLibrary,
-                    openMetadata: { store.pushReaderPage(.discover($0)) }, query: $store.searchQuery).id(session.readerGeneration)
-            } else { serverSearch }
-        }
-#if os(macOS)
-        // One field in the toolbar for both scopes, with the scopes beside it.
-        .environment(\.dulcetShellSearchField, true)
-        .modifier(DulcetMacSearchField(text: $store.searchQuery) { store.librarySession?.rememberSearch(store.searchQuery) })
-        .toolbar {
-            if discoverAvailable { ToolbarItem(placement: .primaryAction) { scopePicker.fixedSize() } }
-        }
-#endif
-        .onChange(of: scope) { _, scope in
-            if scope == .server { store.librarySession?.discover?.setQuery("") }
-        }
+    private var offersScopes: Bool { store.myLibraryAvailable }
 #else
-        serverSearch
+    private var offersScopes: Bool { false }
+#endif
+    private var scope: DulcetLibraryPlace { offersScopes ? store.searchScope : .server }
+    private var chosen: DulcetReaderSearchModel { scope == .myLibrary ? mine : server }
+    private var model: DulcetReaderSearchModel { showsServerInstead ? server : chosen }
+    private struct Found: Equatable { let words: String?; let any: Bool }
+    /// Whether My Library has anything; nil while that is still being found out.
+    private var mineFound: Found? {
+        guard scope == .myLibrary else { return nil }
+        return switch content(of: mine).presentation {
+        case .rows, .idle: Found(words: mine.current?.query, any: true)
+        case .noMatches: Found(words: mine.current?.query, any: false)
+        default: nil
+        }
+    }
+
+    var body: some View {
+        page
+            .onAppear(perform: open)
+            .onDisappear { server.close(); mine.close() }
+            .onChange(of: store.searchQuery) { _, query in
+                chosen.updateQuery(query)
+                if showsServerInstead { server.updateQuery(query) }
+            }
+            .onChange(of: mineFound) { _, found in
+                guard let found, scope == .myLibrary else { return }
+                if !found.any {
+                    serverInsteadFor = found.words
+                    guard !showsServerInstead, let session = store.librarySession else { return }
+                    showsServerInstead = true
+                    server.open(in: session, query: store.searchQuery)
+                } else if showsServerInstead, found.words != serverInsteadFor {
+                    showsServerInstead = false
+                    server.close()
+                }
+            }
+            .onChange(of: scope) { _, scope in
+                showsServerInstead = false
+                serverInsteadFor = nil
+                (scope == .myLibrary ? server : mine).close()
+                open()
+            }
+            .onChange(of: store.librarySession?.readerGeneration) { _, _ in open() }
+    }
+
+    @ViewBuilder private var page: some View {
+#if os(iOS)
+        VStack(spacing: 0) {
+            if offersScopes {
+                scopePicker.padding(.top, DulcetSpacing.xs).dulcetContentMarginPadding()
+            }
+            results
+        }
+#elseif os(macOS)
+        results
+            // One field in the toolbar for both tabs, with the tabs beside it.
+            .environment(\.dulcetShellSearchField, true)
+            .modifier(DulcetMacSearchField(text: $store.searchQuery) { store.librarySession?.rememberSearch(store.searchQuery) })
+            .toolbar {
+                if offersScopes { ToolbarItem(placement: .primaryAction) { scopePicker.fixedSize() } }
+            }
+#else
+        results
 #endif
     }
 
 #if os(iOS) || os(macOS)
     private var scopePicker: some View {
-        Picker(DulcetStrings.discoverScope, selection: $store.searchScope) {
-            Text(DulcetStrings.discoverYourServer).tag(DulcetDiscoverSearchScope.server)
-            Text(DulcetStrings.discoverEverywhere).tag(DulcetDiscoverSearchScope.everywhere)
+        Picker(DulcetStrings.search, selection: $store.searchScope) {
+            ForEach(DulcetLibraryPlace.allCases, id: \.self) { Text($0.title).tag($0) }
         }
         .pickerStyle(.segmented)
-        .accessibilityIdentifier("discover.scope")
+        .labelsHidden()
+        .accessibilityIdentifier("dulcet.search.tabs")
+    }
+
+    /// Music the server doesn't have, under what it does have.
+    private var missing: DulcetSearchMissingSource? {
+        guard scope == .server, let session = store.librarySession, let reader = session.discover,
+              session.discoverPublication?.access.requestsAvailable == true else { return nil }
+        return DulcetSearchMissingSource(reader: reader) { store.pushReaderPage(.discover($0)) }
     }
 #endif
 
-    private var serverSearch: some View {
-        DulcetSearchView(
+    private var results: some View {
+        var view = DulcetSearchView(
             recentSearches: store.librarySession?.libraryDepth.recentSearches ?? [],
             onRememberSearch: { store.librarySession?.rememberSearch($0) },
             onClearRecentSearches: { store.librarySession?.clearRecentSearches() },
+            onOpened: { store.librarySession?.rememberSearched($0, rawID: $1) },
+            onOpenAgain: store.openSearchedAgain,
             snapshot: store.snapshot,
             searchQuery: $store.searchQuery,
             onLoadMore: { _ in },
@@ -3817,14 +3881,15 @@ struct DulcetReaderSearchScreen: View {
             onActivateResult: { _ in },
             focusRequested: store.searchFocusRequested,
             onFocusRequestHandled: store.searchFocusRequestHandled,
-            reader: DulcetReaderSearchContent(
-                query: model.query,
-                publication: model.current,
-                isDeviceOnly: store.librarySession?.mode == .deviceOnly || store.librarySession?.isDeviceOffline == true,
-                isSettlingConnection: store.librarySession?.isSettlingConnection == true,
-                onActivate: { row in store.activateReaderSearchRow(row, in: model.current) }
-            )
+            reader: content(of: model)
         )
+#if os(iOS) || os(macOS)
+        view.missing = missing
+        view.offersAdd = offersScopes
+        view.offersGenres = scope == .server
+        view.heading = showsServerInstead ? DulcetLibraryPlace.server.title : nil
+#endif
+        return view
         .dulcetPageStatus {
             if !store.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 let deviceOnly = store.librarySession?.mode == .deviceOnly
@@ -3836,15 +3901,22 @@ struct DulcetReaderSearchScreen: View {
                     offlineTitle: DulcetStrings.readerSearchServerOffline)
             }
         }
-        .onAppear(perform: open)
-        .onDisappear { model.close() }
-        .onChange(of: store.searchQuery) { _, query in if scope == .server { model.updateQuery(query) } }
-        .onChange(of: store.librarySession?.readerGeneration) { _, _ in open() }
+    }
+
+    private func content(of model: DulcetReaderSearchModel) -> DulcetReaderSearchContent {
+        DulcetReaderSearchContent(
+            query: model.query,
+            publication: model.current,
+            isDeviceOnly: store.librarySession?.mode == .deviceOnly || store.librarySession?.isDeviceOffline == true,
+            isSettlingConnection: store.librarySession?.isSettlingConnection == true,
+            onActivate: { row in store.activateReaderSearchRow(row, in: model.current) }
+        )
     }
 
     private func open() {
         guard let session = store.librarySession else { return }
-        model.open(in: session, query: store.searchQuery)
+        chosen.open(in: session, query: store.searchQuery)
+        if showsServerInstead { server.open(in: session, query: store.searchQuery) }
     }
 }
 
