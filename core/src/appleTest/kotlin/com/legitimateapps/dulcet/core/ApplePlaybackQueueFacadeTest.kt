@@ -142,7 +142,7 @@ class ApplePlaybackQueueFacadeTest {
         fixture.client.recordReady(firstAttempt, 180_000, "seekable")
         assertEquals(true, fixture.client.acceptsCommand(firstSession, true))
 
-        val second = fixture.client.nextForSession(firstSession, shouldAutoPlay = true)
+        val second = fixture.client.nextForSession(firstSession, shouldAutoPlay = true, takesOverPreloaded = false)
         val secondSession = assertNotNull(second.startDirective?.playbackSessionId)
         val stale = fixture.client.previousForSession(firstSession, shouldAutoPlay = true)
         assertNull(stale.startDirective)

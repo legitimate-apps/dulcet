@@ -2039,7 +2039,8 @@ boundary forward. Low task priority alone let two active decoders split the link
 stall a 900 kb/s original at 1,500 kb/s. Discard a competing automatic preload on buffering.
 For a remote successor with unknown bitrate, ask getSong in the background before opening
 it. Apply §12.5 once. Change that choice at most once before handover, only if three fresh
-foreground windows since preparation all select the other quality.
+foreground windows since preparation all select the other quality. A wait at a place the listener has just jumped
+to is no such buffering: the preload stays until the song has been heard there.
 
 On Apple the audible song also comes first on the link: while it waits for bytes, at its opening, after a
 jump or when its buffer ran dry, the prepared song finishes the range it is reading and starts no
@@ -2095,8 +2096,21 @@ will. A preload's failure must never touch the current item: the engine does not
 player for a refresh the preloaded item needs. Nor does it move the queue: only the current
 session's current attempt speaks for an entry the person has reached, so a preload that fails skips
 nothing. When the queue reaches that entry it is started afresh, and a failure then is decided by
-§12.12 like any other. A manual Next, a jump, or a
+§12.12 like any other. A jump in the queue or a
 queue replacement is a fresh start and discards every preload.
+
+**Next goes on with the preloaded item** when its shell says that the engine holds it open and can go on to it
+(`takeOverPreloaded` on Apple; Android's never says so, and there Next is a fresh start), the item is the entry
+Next goes to, and the next entry is to play. Open means that its first bytes are here. `Ready` would be too much
+to ask: `AVQueuePlayer` reports it for the item behind the current one only shortly before its turn. The core
+moves the selection at once and ends the outgoing session as any other skip does, at its last position, with no
+natural end; it starts nothing. The engine then plays what it holds and reports `Skipped` for the old attempt and
+`AdvancedToPreloaded`, which the core has seen happen by then and drops. Any other Next is a fresh start and
+discards the preload: while paused, after an edit or a quality change that replaced the preload, when it isn't
+open, failed or waits for a new source, and when the sleep timer stops there. So is one the engine refuses after
+all. Pressed in the moment of the natural end, Next is the same single step. The new entry's crossfade is sent
+after the takeover, since the engine takes one only for its current item. A Pause before that entry is heard shows
+at once, though the engine has nothing to report yet, and what follows a failure then stays paused. (§28, 2026-12-23.)
 
 **On the Apple legacy path every plan is direct play**, so the budget never blocks a preload there.
 A preload that meets `Server.Busy` is discarded, the budget records it (which matters only once a
@@ -8772,6 +8786,26 @@ Servers without version 3 keep the one list. In the core (SQLDelight schema v22)
 `cache_playlist`, and `my_library_state` holds whether the server keeps two lists and whether the account may
 publish. **OBSERVED** in `PlaylistLibrariesTest`, against an in-process server that answers by the wire contract.
 
+**2026-12-23 — On Apple, Next plays the song that is prepared already (§12.8).** Every Next used to throw the
+preloaded item away and open the same song again, so on a slow link the listener waited for bytes that had just
+been there. Next now takes the item over when its first bytes are here and it is the entry Next goes to; the
+player calls it ready only shortly before its turn (OBSERVED in the log of an iPhone with iOS 27.2.1). The
+outgoing session ends as with any skip, so what counts as a play and which position is kept have not changed.
+Under Automatic quality a wait after a jump no longer discards the preload. OBSERVED:
+`nextGoesOnWithThePreloadAndStartsNothing` and `aSkipOntoThePreloadRecordsWhatAFreshStartRecords` (core),
+`theOpenSongTakesOverAsASkip` and `theOpenSongIsHeardWithoutBeingReadAgain` (engine),
+`testNextGoesOnWithThePreparedSong`, `testNextInTheMomentOfTheNaturalEndGoesOnByOneSong` and
+`testEveryOtherNextOpensTheEntryAfresh` (controller).
+
+**2026-12-23 — Dulcet Server lists every song in any order (§29.1).** Beyond 10,000 songs a client had only
+the server's title order. `dulcetSongSort` version 1 adds `dulcetSort` to the `search3` request that lists
+every song: title, time, artist, album, genre, plays and last played, each both ways. The server works an
+order out once, keeps the songs' row numbers in memory and cuts every page from them. An order is kept for
+one scan and for exactly the folders an account may see, and both are read again with every page. An
+unknown value is refused, not ignored, so a client never shows a list under the wrong heading. No index was
+added: each one would lengthen the write that ends a scan. The contract is in
+`docs/dulcet-server/dulcet-song-sort-extension.md`.
+
 **2026-12-23 — Home stands with held places from its first frame at a cold start (§16.9, §16.14).** Home's
 stored shelves are read first and by themselves; New's, and the artists of its cards, follow. OBSERVED on an
 iPhone 11 Pro Max, optimized builds, seconds from the launch command to the first screenshot that shows it
@@ -8879,6 +8913,15 @@ sync cursor describe one state. Answers that wait for a file, ffmpeg or another 
 pictures, lyrics, Discover, setting up a webhook) check again when that wait is over; audio already
 being sent is not cut off. A webhook asks a last time, after any revocation under way, before its body
 goes out.
+
+**2026-12-23 — Dulcet Server's search is ranked before it is cut, and forgives typing mistakes (§18.1).**
+Songs of a `search3` came in title order and were cut to the page asked for, so an artist's best-known
+songs further on in the alphabet never reached a client. Artists, albums and songs now come best match
+first by the ranking the apps use on the device; songs that only carry the name searched for go by
+worldwide listens, the listener's own plays and album order. A search that finds fewer than three names in
+all is filled in with names a typing mistake away, after what matched as typed. One table of cases tests
+the server and the apps. Pages follow on from each other. An empty query still walks the library in its own
+order. The ranking reads the stored names, stored popularity and memory only, never the network.
 
 **2026-12-23 — On the Mac, Space presses the control with the focus ring (§18.9).** As in Music (OBSERVED,
 macOS 26.7, with no song to play: the ring was on the player bar's Lyrics button and Space pressed it). A
@@ -9494,9 +9537,8 @@ is no transport to write, so a hand-over that stops before Ready (a Pause, a fai
 source, a call, a lost output) publishes its entry again at once as not playing; a failure never
 brings the Ready that would otherwise correct it. A hand-over interrupted before Ready resumes by
 itself when the interruption ends with the system's resume hint, as a playing track does. A start
-not asked to play and a resume at a saved position keep stop-then-prepare. No skip uses the preloaded item: every
-start, including Next, discards the preload and opens the next track afresh, so the wait to sound is
-still the new item's open and Ready; promoting the preload on Next is open work. OBSERVED:
+not asked to play and a resume at a saved position keep stop-then-prepare. No skip used the preloaded item then;
+Next does since 2026-12-23. OBSERVED:
 `testNextWhilePlayingNeverPublishesPausedBeforeTheNewTrackSounds` (production engine and controller;
 with the old sequence it recorded a paused transport and two paused publications of the new track);
 `testPauseWhileAPlayingSkipResolvesOpensTheNextTrackPaused`,
@@ -17307,7 +17349,7 @@ them.
 - Advertised extensions: `formPost` 1, `songLyrics` 1 and 2, `transcodeOffset` 1, `transcoding` 1
   and `dulcetLibrary` 1. Dulcet also advertises `dulcetAtmos` 1, `dulcetHome` 1 and 2,
   `dulcetMp3Ranges` 1,
-  `dulcetRadio` 1 and `dulcetLyricsSearch` 1. Routes, Discover and Wishlist depend on configuration.
+  `dulcetRadio` 1, `dulcetLyricsSearch` 1 and `dulcetSongSort` 1. Routes, Discover and Wishlist depend on configuration.
 - Authentication accepts token plus salt and plain or `enc:` passwords. Passwords are kept with
   AES-GCM under a key in the data folder, because token authentication needs the plaintext.
 - Client-address trust is opt-in: `trusted-proxies` / `DULCET_TRUSTED_PROXIES` is a comma-separated

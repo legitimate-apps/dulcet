@@ -15,6 +15,17 @@ struct DulcetCatalogIndexTests {
     }
 
     @Test
+    func headingsFollowTheOrderTheListIsSortedIn() {
+        let artists = ["Édith Piaf", "The Eagles", "Lé", "les Rita Mitsouko", "The", "Zed", "2Pac", "Кино"]
+        #expect(artists.map { DulcetCatalogIndex.letter(of: $0, skipsArticle: true) } == ["E", "E", "L", "R", "T", "Z", "#", "#"])
+        #expect(DulcetCatalogIndex.letter(of: "The End", skipsArticle: false) == "T", "a song keeps its article")
+
+        #expect(DulcetCatalogIndex.begins("A", after: nil) && DulcetCatalogIndex.begins("B", after: "A"))
+        #expect(DulcetCatalogIndex.begins("#", after: "Z") && DulcetCatalogIndex.begins("A", after: "#"))
+        #expect(!DulcetCatalogIndex.begins("A", after: "A") && !DulcetCatalogIndex.begins("A", after: "B"))
+    }
+
+    @Test
     func indexAvailabilityMatchesAlphabeticalCatalogSorts() {
         #expect(DulcetCatalogIndex.isAvailable(for: .songs, songsSort: "title"))
         #expect(!DulcetCatalogIndex.isAvailable(for: .songs, songsSort: "artist"))

@@ -28,5 +28,8 @@ extension DulcetCoreLibraryReader: DulcetLibraryDepthReading {
         client.setLibraryPin(kind: item.kind.rawValue, rawId: item.id.rawID, pinned: pinned)
     }
     func rememberSearch(_ text: String) -> Bool { client.recordSearch(text: text) }
+    func rememberSearched(_ kind: DulcetReaderItemKind, rawID: String) -> Bool {
+        client.recordSearched(kind: kind.rawValue, rawId: rawID)
+    }
     func clearRecentSearches() -> Bool { client.clearRecentSearches() }
 }

@@ -68,6 +68,7 @@ removed whatever its type.
       "artistCount": 1, "albumCount": 2, "songCount": 14,
       "shows": "added",
       "changed": "2026-10-12T18:04:11.532Z",
+      "server": { "artistCount": 310, "albumCount": 1204, "songCount": 14980, "genreCount": 96, "playlistCount": 3 },
       "artist": [ { "id": "…", "name": "…", "dulcetInLibrary": true } ],
       "album":  [ { "id": "…", "name": "…", "dulcetInLibrary": true } ],
       "song":   [ { "id": "…", "title": "…", "dulcetInLibrary": true } ]
@@ -77,6 +78,10 @@ removed whatever its type.
 ```
 
 - The counts are whole-library totals for the user, whatever `type`, `size` and `offset` say.
+- `server` says how much the server holds that this user may see, however much of it they have
+  added: `artistCount`, `albumCount`, `songCount` and `genreCount` as of the last finished scan, and
+  `playlistCount`, the playlists every user can see, as of now. A server that does not state it has
+  no such object, and a client then shows no numbers.
 - In version 2, `shows` is the calling user's Library preference: `"added"` (default, only what the
   user has added) or `"everything"` (all music on the server, new music included). Changing it adds
   no `library_item` rows and keeps what the user added intact; counts, lists and `dulcetInLibrary`

@@ -78,6 +78,7 @@ internal data class MyLibraryPage(
     val entities: CacheEntities,
     val showsEverything: Boolean? = null,
     val publishesPlaylists: Boolean = false,
+    val serverTotals: ServerLibraryTotals? = null,
 ) {
     val witness: MyLibraryWitness get() = MyLibraryWitness(libraryClock, artistCount, albumCount, songCount, showsEverything)
 }
@@ -122,7 +123,7 @@ internal class OpenSubsonicMyLibraryTransport(private val reader: LibraryReader)
         }
         val sent = reader.sendChecked("getDulcetLibrary", parameters)
         val body = parseReaderDulcetLibrary(sent.response.body)
-        return MyLibraryPage(sent.issueSeq, body.libraryClock, body.artistCount, body.albumCount, body.songCount, body.entities, body.showsEverything, body.publishesPlaylists)
+        return MyLibraryPage(sent.issueSeq, body.libraryClock, body.artistCount, body.albumCount, body.songCount, body.entities, body.showsEverything, body.publishesPlaylists, body.serverTotals)
     }
 
     override suspend fun setMembership(target: LibraryEntityRef, member: Boolean) {
@@ -395,6 +396,8 @@ internal data class MyLibrarySnapshot(
     /** True when the server advertises `dulcetLibrary` v2, so the person can choose what Library shows. */
     val canChooseShows: Boolean = false,
     val playlistLibraries: PlaylistLibraries? = null,
+    /** What the server last said it holds; null from a server that does not say, and before the first answer. */
+    val serverTotals: ServerLibraryTotals? = null,
 ) {
     /**
      * The albums to say an artist has. The server's count is of its whole discography; offline, or
@@ -462,6 +465,7 @@ internal class MyLibrary(
     private var refreshRequested = false
     private var syncing = false
     private var lastError: DomainError? = null
+    private var serverTotals: ServerLibraryTotals? = null
     private var refreshedThisSession = false
     private var publishedOnline = true
 
@@ -646,6 +650,47 @@ internal class MyLibrary(
         )
     }
 
+    private var searchable: MyLibrarySearchable? = null
+
+    /**
+     * What a search of My Library may find, or null when the server offers none: then the ordinary
+     * search answers. It is what was added or downloaded, whatever the Library's lists are set to show,
+     * and the songs of every added album. Kept until something changes.
+     */
+    fun searchable(): MyLibrarySearchable? {
+        reader.checkConfined()
+        val state = store.state()
+        if (availability() != MyLibraryAvailability.Available) return null
+        return (searchable ?: buildSearchable().also { searchable = it }).copy(
+            complete = state?.complete == true,
+            error = lastError.takeIf { state?.complete != true && !syncing },
+        )
+    }
+
+    private fun buildSearchable(): MyLibrarySearchable {
+        val cache = reader.cache
+        val members = mutableSetOf<Pair<CacheItemKind, String>>()
+        store.members().forEach { members += it.kind to it.rawId }
+        outbox.all().filter { it.field == MutationField.InLibrary }.forEach { change ->
+            val key = change.target.kind.cacheKind to change.target.rawId
+            if (change.value == 1) members += key else members -= key
+        }
+        fun ids(kind: CacheItemKind) = members.filter { it.first == kind }.mapTo(mutableSetOf()) { it.second }
+        val artists = ids(CacheItemKind.Artist)
+        val albums = ids(CacheItemKind.Album)
+        val addedAlbums = albums.toSet()
+        val songs = ids(CacheItemKind.Track)
+        songs += guarded(DownloadedTrackSets.Empty) { reader.downloads.trackSets(cache.serverId) }.downloaded
+        songs.forEach { id ->
+            val record = cache.track(id)?.record ?: return@forEach
+            record.albumRawId?.let(albums::add)
+            record.credits.mapNotNullTo(artists) { it.artistRawId }
+        }
+        albums.forEach { id -> cache.album(id)?.record?.credits?.mapNotNullTo(artists) { it.artistRawId } }
+        addedAlbums.forEach { songs += cache.trackIdsForAlbum(it) }
+        return MyLibrarySearchable(artists, albums, songs, addedAlbums)
+    }
+
     // ---- Internals --------------------------------------------------------------------------------
 
     private suspend fun refreshLocked(): MyLibraryRefreshOutcome {
@@ -760,6 +805,7 @@ internal class MyLibrary(
     }
 
     private fun writePage(page: MyLibraryPage) {
+        serverTotals = page.serverTotals
         reader.cache.writeEntities(CacheWriteStamp(page.issueSeq, reader.cache.now(), null), CacheEntitySource.ListPage, page.entities)
     }
 
@@ -812,6 +858,7 @@ internal class MyLibrary(
     }
 
     private fun changed() {
+        searchable = null
         listeners.toList().forEach { listener -> guarded(Unit) { listener() } }
     }
 
@@ -926,6 +973,7 @@ internal class MyLibrary(
             showsEverything = availability == MyLibraryAvailability.Available && state?.canChooseShows == true && state.showsEverything,
             canChooseShows = availability == MyLibraryAvailability.Available && state?.canChooseShows == true,
             playlistLibraries = state?.playlistLibraries,
+            serverTotals = serverTotals.takeIf { availability == MyLibraryAvailability.Available },
         )
     }
 
@@ -955,6 +1003,25 @@ internal class MyLibrary(
         } catch (failure: Throwable) {
             reader.uncaughtFailures += failure
         }
+    }
+}
+
+/** The items a search of My Library may find ([MyLibrary.searchable]). */
+internal data class MyLibrarySearchable(
+    val artists: Set<String>,
+    val albums: Set<String>,
+    val songs: Set<String>,
+    /** Added whole: a song read since then belongs through its album. */
+    val addedAlbums: Set<String>,
+    /** The device has read the whole library, so what is not found is not in it. */
+    val complete: Boolean = false,
+    /** Why it has not, when the read failed. */
+    val error: DomainError? = null,
+) {
+    fun holds(type: SearchResultType, rawId: String, albumRawId: String?): Boolean = when (type) {
+        SearchResultType.Artist -> rawId in artists
+        SearchResultType.Album -> rawId in albums
+        SearchResultType.Track -> rawId in songs || (albumRawId != null && albumRawId in addedAlbums)
     }
 }
 

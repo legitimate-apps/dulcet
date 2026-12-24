@@ -209,6 +209,12 @@ public class AppleMyLibraryPublication internal constructor(
     public val playlistLibraries: Boolean,
     /** This account may put playlists in the Server Library. */
     public val publishesPlaylists: Boolean,
+    /** What the server holds, each -1 while it has not said. */
+    public val serverArtistCount: Int,
+    public val serverAlbumCount: Int,
+    public val serverSongCount: Int,
+    public val serverGenreCount: Int,
+    public val serverPlaylistCount: Int,
     private val snapshot: MyLibrarySnapshot,
 ) {
     /**
@@ -362,6 +368,11 @@ internal fun MyLibrarySnapshot.toApple(sequence: Int, reader: LibraryReader? = n
     canChooseShows = if (availability == MyLibraryAvailability.Unavailable) false else canChooseShows,
     playlistLibraries = playlistLibraries != null,
     publishesPlaylists = playlistLibraries?.publishes == true,
+    serverArtistCount = serverTotals?.artists ?: -1,
+    serverAlbumCount = serverTotals?.albums ?: -1,
+    serverSongCount = serverTotals?.songs ?: -1,
+    serverGenreCount = serverTotals?.genres ?: -1,
+    serverPlaylistCount = serverTotals?.playlists ?: -1,
     snapshot = this,
 )
 }

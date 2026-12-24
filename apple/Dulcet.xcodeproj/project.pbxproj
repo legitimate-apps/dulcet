@@ -62,6 +62,7 @@
 		1DCE885C4B30D688E83DB695 /* SearchPresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C611A97101891D4073CD517 /* SearchPresentationTests.swift */; };
 		1DF0D7C03F7E2F0DD71CDF71 /* navidrome-reference.mp3 in Resources */ = {isa = PBXBuildFile; fileRef = 15F1FBE62418F9CA54452CFD /* navidrome-reference.mp3 */; };
 		1E40CAD1F413157EC16CBE3F /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = CB3B9619098523C87EAD03B6 /* PrivacyInfo.xcprivacy */; };
+		1E4A1E11D3B68B0BA3712F01 /* DulcetSearchMissingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EF986B18C96CB05BB0A86F6 /* DulcetSearchMissingTests.swift */; };
 		203A8B01B7E058CF9177F836 /* DulcetMyLibraryUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C37C669BFEF4D1BD18ACE848 /* DulcetMyLibraryUITests.swift */; };
 		20C40A8C5DC75C327A0E2CE8 /* libsqlite3.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = B3AFF0A0E1BC82DDA264BF84 /* libsqlite3.tbd */; };
 		20EC35250EA380543AFA1B18 /* DulcetSurfacePublisher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6FE5AD272B5AFEB98D094DA4 /* DulcetSurfacePublisher.swift */; };
@@ -205,6 +206,7 @@
 		7E83336E08B39BBE16A65082 /* DulcetCoreDownloads.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8028BF0FABA383220186FA62 /* DulcetCoreDownloads.swift */; };
 		7FD9EA98DD40D67C0B1A4DCF /* DulcetMacWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = EF8A08B4F7DFCE2C41118A60 /* DulcetMacWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		81F031DB835C0760BDBA709A /* DulcetCoreDownloads.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8028BF0FABA383220186FA62 /* DulcetCoreDownloads.swift */; };
+		822F12B9351DF8FBB0C9F3E1 /* DulcetSearchMissingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EF986B18C96CB05BB0A86F6 /* DulcetSearchMissingTests.swift */; };
 		8499B2CF213EB258EA555312 /* MacSongRowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B26DE0DD00A44D6369C0377 /* MacSongRowTests.swift */; };
 		8604A6F8228043129973C81D /* DulcetCorePlayback.swift in Sources */ = {isa = PBXBuildFile; fileRef = B945218F2D648F14255F44AE /* DulcetCorePlayback.swift */; };
 		87043D21885F6A6ED04ECC99 /* DulcetIOSWidgetsRelease.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 7502CF38B53E4396BEEC170D /* DulcetIOSWidgetsRelease.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -545,6 +547,7 @@
 		0B5E059C100C9BFC422776AC /* DulcetReaderCountedAppTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DulcetReaderCountedAppTests.swift; sourceTree = "<group>"; };
 		0C820D48959592E1591371E2 /* ArtistHeroTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtistHeroTests.swift; sourceTree = "<group>"; };
 		0D898239B34A82AF1CD2FC5C /* DulcetRestyleRound9Tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DulcetRestyleRound9Tests.swift; sourceTree = "<group>"; };
+		0EF986B18C96CB05BB0A86F6 /* DulcetSearchMissingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DulcetSearchMissingTests.swift; sourceTree = "<group>"; };
 		116988D686EC0EBE59D64078 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		15F1FBE62418F9CA54452CFD /* navidrome-reference.mp3 */ = {isa = PBXFileReference; lastKnownFileType = audio.mp3; name = "navidrome-reference.mp3"; path = "DulcetKit/Tests/DulcetKitTests/Fixtures/navidrome-reference.mp3"; sourceTree = "<group>"; };
 		16166A449E6BE2519AA58DCF /* ShelfPageHostingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShelfPageHostingTests.swift; sourceTree = "<group>"; };
@@ -1002,6 +1005,7 @@
 				AF6959971A3482757DD787F3 /* DulcetReaderStackPresentationTests.swift */,
 				0D898239B34A82AF1CD2FC5C /* DulcetRestyleRound9Tests.swift */,
 				FF80EBE14DFA3CDCC21E6136 /* DulcetRouteKeyTests.swift */,
+				0EF986B18C96CB05BB0A86F6 /* DulcetSearchMissingTests.swift */,
 				B042CBDB2740C52CC713EEDB /* DulcetSupportTests.swift */,
 				871F23CCA490495C6B549A40 /* DulcetUIProofMarkerTests.swift */,
 				4852B2B160B5D1C7AD4D5500 /* DulcetWishlistPresentationTests.swift */,
@@ -2360,6 +2364,7 @@
 				DA09384E3BA97FAA0945BB2F /* DulcetReaderStackPresentationTests.swift in Sources */,
 				63C1043FAA08FE6E157607A7 /* DulcetRestyleRound9Tests.swift in Sources */,
 				F05598F41F693EA0B1A446FE /* DulcetRouteKeyTests.swift in Sources */,
+				822F12B9351DF8FBB0C9F3E1 /* DulcetSearchMissingTests.swift in Sources */,
 				43D9E539E0E3A1E2A6A8DD5F /* DulcetSupportTests.swift in Sources */,
 				B70535432588E2EB426D2041 /* DulcetUIProofMarkerTests.swift in Sources */,
 				3B1386578BC8E966FD5070D1 /* DulcetWishlistPresentationTests.swift in Sources */,
@@ -2517,6 +2522,7 @@
 				0574BCD3BB9E3CBC3565394C /* DulcetReaderStackPresentationTests.swift in Sources */,
 				656B1F362494D1D26DE464DB /* DulcetRestyleRound9Tests.swift in Sources */,
 				FCE60FB12CBEB9E10EA39052 /* DulcetRouteKeyTests.swift in Sources */,
+				1E4A1E11D3B68B0BA3712F01 /* DulcetSearchMissingTests.swift in Sources */,
 				3A2F9B73AB88469BCD08EAF1 /* DulcetSupportTests.swift in Sources */,
 				E04AF5301797D9027BB1A13C /* DulcetUIProofMarkerTests.swift in Sources */,
 				FCD3AB8BA609F6800A9998EB /* DulcetWishlistPresentationTests.swift in Sources */,
