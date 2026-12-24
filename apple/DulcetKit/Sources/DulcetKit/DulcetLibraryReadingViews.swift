@@ -2216,7 +2216,11 @@ struct DulcetReaderPage<Content: View>: View {
                     }
                     .padding(.leading, horizontalInset)
                     .padding(.trailing, trailingInset)
+#if os(iOS)
+                    .modifier(DulcetListMargins(insidePage: true))
+#else
                     .padding(.vertical, DulcetSpacing.md)
+#endif
                     .frame(maxWidth: .infinity, alignment: .leading)
 #if os(tvOS)
                     // Down from a control in the navigation bar (Albums' Sort) found nothing in this
