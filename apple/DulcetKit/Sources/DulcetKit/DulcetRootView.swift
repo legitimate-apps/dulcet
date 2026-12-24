@@ -903,7 +903,9 @@ private struct DulcetCompactShell: View {
                         .modifier(DulcetTabSidebarProbe(store: store))
                         // The search field belongs to this stack. A searchable ancestor
                         // also installs an inactive field on restored content tabs.
+                        // Left to the system, a wide page folds the field into a magnifying glass at the edge of the bar.
                         .searchable(text: searchText, isPresented: $searchPresented,
+                            placement: horizontalSizeClass == .regular ? .navigationBarDrawer(displayMode: .always) : .automatic,
                             prompt: DulcetStrings.searchPrompt)
                         .searchFocused($searchFieldFocused)
                         .searchPresentationToolbarBehavior(horizontalSizeClass == .regular ? .avoidHidingContent : .automatic)
@@ -1650,8 +1652,14 @@ struct DulcetSidebarServerStatus: View {
     }
 
     private var showsServerStatus: Bool {
-        if case .unavailable = store.snapshot.connectivity { return false }
-        return true
+        switch store.snapshot.connectivity {
+        case .unavailable: return false
+#if os(macOS)
+        // Signed in once, it says Online even after the server went away, beside a page that can't reach it.
+        case .online: return false
+#endif
+        default: return true
+        }
     }
 
     @ViewBuilder

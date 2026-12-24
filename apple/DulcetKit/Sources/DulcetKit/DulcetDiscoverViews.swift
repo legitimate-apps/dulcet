@@ -299,7 +299,7 @@ struct DulcetDiscoverWishActions: View {
                     .disabled(model.publication?.access.canRemoveWish != true)
                     .accessibilityIdentifier("discover.wish")
             } else if DulcetDiscoverItemPresentation(item: item).canWish, model.publication?.access.canAddWish == true {
-                Button(DulcetStrings.discoverAddWish, systemImage: "bookmark") { model.add(item, source: source) }
+                Button(DulcetStrings.discoverAddWish, systemImage: "arrow.down.to.line") { model.add(item, source: source) }
                     .dulcetDimsWhenDisabled()
                     .accessibilityIdentifier("discover.wish")
             }

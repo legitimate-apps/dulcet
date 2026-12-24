@@ -12,6 +12,16 @@ fun canonicalMbid(value: String): String {
     require(id.equals(value, true)) { "Invalid MusicBrainz id" }
     return id
 }
+/** An album in Deezer's catalogue; it stands in for the MusicBrainz id until that is known. */
+const val DEEZER_ALBUM = "deezerAlbumId"
+private const val DEEZER = "deezer:"
+private val DEEZER_ID = Regex("\\d{1,20}")
+/** What names an item for wishes and pages: its MusicBrainz id, or `deezer:` and the album's number there. */
+fun ExternalIds.target(kind: DiscoverKind): String? = get(kind.registryKey) ?: if (kind == DiscoverKind.Album) get(DEEZER_ALBUM)?.let { DEEZER + it } else null
+fun targetIds(kind: DiscoverKind, target: String): ExternalIds =
+    if (kind == DiscoverKind.Album && target.startsWith(DEEZER)) mapOf(DEEZER_ALBUM to target.removePrefix(DEEZER)) else mapOf(kind.registryKey to target)
+/** The number of a `deezer:` target, null for any other. */
+fun deezerAlbum(target: String): String? = target.takeIf { it.startsWith(DEEZER) }?.removePrefix(DEEZER)?.also { require(DEEZER_ID.matches(it)) { "Invalid album id" } }
 data class LibraryRef(val id: String, val type: String)
 data class ExternalLink(val relation: String, val url: String)
 data class Availability(val status: String = "notHeld", val libraryItems: List<LibraryRef> = emptyList(), val matchedBy: String? = null, val matchedTrackCount: Int? = null, val totalTrackCount: Int? = null, val editionReleaseId: String? = null, val completeness: String = "unknown")

@@ -773,7 +773,7 @@ internal class LibraryFavourites(
                         // It is an outbox request because [flush] runs in [OutboxRequests].
                         if (change.field == MutationField.InLibrary) {
                             val delivery = membershipDelivery ?: throw ReaderSendRefused()
-                            delivery.setMembership(change.target, change.value == 1)
+                            delivery.setMembership(change.target, change.value == 1, change.wallClock)
                         } else {
                             reader.sendChecked(change.endpoint(), change.parameters())
                         }

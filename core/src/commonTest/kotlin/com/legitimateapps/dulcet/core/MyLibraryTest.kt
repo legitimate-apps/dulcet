@@ -32,6 +32,9 @@ internal class DulcetLibraryTestServer(val inner: SessionTestServer = SessionTes
     /** `getArtists` names a picture for every artist; song and album credits never do. */
     var artistPictures = false
 
+    /** False: a server whose lists and pages leave the flag out for what is in the library. */
+    var flagsLists = true
+
     /** Overrides extension discovery only, leaving the supported library and writes intact. */
     var detectionResponse: LibraryEndpointResponse? = null
 
@@ -196,7 +199,7 @@ internal class DulcetLibraryTestServer(val inner: SessionTestServer = SessionTes
     }
 
     private fun flag(response: LibraryEndpointResponse): LibraryEndpointResponse {
-        if (!advertise) return response
+        if (!advertise || !flagsLists) return response
         val root = LIBRARY_JSON.parseToJsonElement(response.body)
         return response.copy(body = walk(root).toString())
     }
@@ -1266,7 +1269,7 @@ class MyLibraryTest {
         second.reader.connect()
         second.reader.reconnect()
         advanceUntilIdle()
-        assertEquals(listOf(mapOf("id" to song(3, 1), "albumSongs" to "true")), server.requests.filter { it.endpoint == "removeFromDulcetLibrary" }.map { it.parameters })
+        assertEquals(listOf(mapOf("id" to song(3, 1), "albumSongs" to "true", "removedAgo" to "0")), server.requests.filter { it.endpoint == "removeFromDulcetLibrary" }.map { it.parameters })
         assertEquals(setOf("song" to song(3, 0), "song" to song(3, 2)), server.members.map { it.kind to it.id }.toSet())
         check(second, "after the reconnect")
         assertEquals(0L, second.favourites.pendingCount())
@@ -1279,6 +1282,62 @@ class MyLibraryTest {
         advanceUntilIdle()
         assertFalse(song(5, 0) in second.library().songIds())
         assertTrue(song(5, 1) in second.library().songIds())
+    }
+
+    /**
+     * Another device takes one song out, and a list or the album's page says so here before the library is
+     * read. The files of the album's other songs must stay, and only that one be released, after the read.
+     */
+    @Test
+    fun aSongTakenOutElsewhereReleasesNoDownloadOfTheOthers() = sessionTest { env ->
+        for ((album, look) in listOf(3 to LibraryQuery.AlbumList(AlbumListType.AlphabeticalByName), 5 to LibraryQuery.Album(albumId(5)))) {
+            val server = albumSongsServer()
+            server.inner.base.playlists = emptyList()
+            server.serverAdd("album", albumId(album))
+            val session = online(session(env, server))
+            session.myLibrary.refresh()
+            // Downloads are planned completely only once the playlists are known too.
+            session.reader.open(LibraryQuery.Playlists, Recorder(server.inner))
+            advanceUntilIdle()
+            val all = setOf(song(album, 0), song(album, 1), song(album, 2))
+            fun projected() = OfflineLibraryProjection(env.database.database).members(SessionEnv.BINDING.serverId, true, 0, 0)
+                .let { (members, complete) -> members.map { it.request.identity.rawId }.toSet() to complete }
+            assertEquals(all to true, projected())
+
+            server.request("removeFromDulcetLibrary", mapOf("id" to song(album, 1), "albumSongs" to "true"))
+            val seen = mutableListOf<Pair<Set<String>, Boolean>>()
+            session.myLibrary.addChangeListener { seen += projected() }
+            session.reader.open(look, Recorder(server.inner))
+            advanceUntilIdle()
+            assertEquals((all - song(album, 1)) to true, projected(), "the look alone brought the library up to date")
+            assertTrue(seen.none { (songs, complete) -> complete && !songs.containsAll(all - song(album, 1)) }, "never a complete library without them: $seen")
+
+            // An album page that no longer has a song releases nothing by itself either.
+            server.serverAdd("album", albumId(7))
+            session.myLibrary.refresh()
+            server.inner.base.albums.first { it.id == albumId(7) }.songs.removeAt(0)
+            session.reader.open(LibraryQuery.Album(albumId(7)), Recorder(server.inner))
+            advanceUntilIdle()
+            assertFalse(projected().second, "until the library itself was read")
+            session.myLibrary.refresh()
+            assertTrue(projected().second)
+        }
+    }
+
+    @Test
+    fun aListThatKeepsDenyingAHeldAlbumStartsOneRead() = sessionTest { env ->
+        val server = albumSongsServer()
+        server.serverAdd("album", albumId(3))
+        val session = online(session(env, server))
+        session.myLibrary.refresh()
+        server.flagsLists = false
+        val reads = server.count("getDulcetLibrary")
+        repeat(3) {
+            session.reader.open(LibraryQuery.Album(albumId(3)), Recorder(server.inner))
+            advanceUntilIdle()
+        }
+        assertEquals(1, server.count("getDulcetLibrary") - reads)
+        assertEquals(MyLibraryMembership.Added, session.myLibrary.membership(album3))
     }
 
     @Test
@@ -1306,7 +1365,8 @@ class MyLibraryTest {
         assertEquals(three, offline { remove(track(3, 0)); add(album3) }, "adding the album again takes the song's removal back")
         assertEquals(three + song(5, 1) + song(5, 2), offline { add(album5); remove(track(5, 0)) }, "an album added without one song")
         assertEquals(setOf(song(3, 2), song(5, 1), song(5, 2)), offline { remove(album3); add(track(3, 2)) }, "one song kept of an album removed")
-        assertEquals(emptySet(), offline { remove(track(5, 1)); remove(album5); remove(album3) }, "an album leaves with what was left of it")
+        assertEquals(setOf(song(3, 2)), offline { remove(album5); add(track(5, 1)); remove(album5) }, "a song put back leaves with its album after all")
+        assertEquals(emptySet(), offline { remove(album3) }, "an album leaves with what was left of it")
     }
 
     @Test
@@ -1333,6 +1393,14 @@ class MyLibraryTest {
         server.serverAdd("song", song(7, 0))
         session.myLibrary.refresh()
         assertEquals(setOf("scanned-1", "scanned-2", "scanned-3", song(3, 2), song(7, 0)), session.library().songIds().toSet())
+
+        // Retagged into an album nobody added: one read settles what is still cached under the added one.
+        songs -= "scanned-3"
+        server.inner.base.albums.first { it.id == albumId(8) }.songs += "scanned-3"
+        assertTrue("scanned-3" in env.downloadable())
+        assertIs<MyLibraryRefreshOutcome.Full>(session.myLibrary.refresh())
+        assertFalse("scanned-3" in env.downloadable())
+        assertEquals(MyLibraryRefreshOutcome.Unchanged, session.myLibrary.refresh(), "and the next one finds nothing to do")
     }
 
     @Test
