@@ -167,7 +167,8 @@ extension DulcetDiscoverWish {
             fulfilledAt: v.fulfilledAtMillis.map { Date(timeIntervalSince1970: Double($0.int64Value) / 1000) },
             libraryItem: v.libraryItem.map { DulcetDiscoverLibraryRef(copy: $0) },
             availability: DulcetDiscoverAvailability(copy: v.availability),
-            revision: v.revision
+            revision: v.revision,
+            matchedTarget: v.matchedTarget.map { DulcetDiscoverTarget(copy: $0) }
         )
     }
 }

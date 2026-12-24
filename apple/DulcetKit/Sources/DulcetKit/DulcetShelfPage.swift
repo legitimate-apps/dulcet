@@ -687,6 +687,11 @@ enum DulcetShelfPageMetrics {
     static let pictureLimit: Duration = .milliseconds(350)
     static let refreshCheck: Duration = .milliseconds(400)
     static let refreshLimit: Duration = .seconds(8)
+#if os(macOS)
+    /// What a window of ordinary height shows of a page, and the time from one part after it to the next.
+    static let partsBuiltAtOnce = 3
+    static let betweenParts: Duration = .milliseconds(40)
+#endif
     /// More shelves than any first screen shows.
     static let firstScreenShelves = 5
     /// How long a place on the screen takes to close, or an album to come to the front of its shelf.
@@ -821,6 +826,12 @@ struct DulcetShelfPagePart<Content: View>: View {
     let slot: DulcetShelfPageModel.Slot
     let width: CGFloat
     @ViewBuilder let content: () -> Content
+#if os(macOS)
+    /// The whole page in one turn held the first opening of New back for seconds (OBSERVED on macOS 27.3
+    /// on a busy MacBook). What stands below the window's edge is drawn in the turns after, in its place.
+    @State private var isBuilt = false
+    private var turn: Int { max(0, (page.layout.shown.firstIndex(of: slot) ?? 0) - DulcetShelfPageMetrics.partsBuiltAtOnce + 1) }
+#endif
 
     var body: some View {
 #if os(tvOS)
@@ -835,7 +846,21 @@ struct DulcetShelfPagePart<Content: View>: View {
                     // Shorter than its place, a shelf would pull up what already stands under it.
                     DulcetShelfPagePlaceholder(page: page, slot: slot, width: width).hidden()
                 }
+#if os(macOS)
+                if isUp, isBuilt || turn == 0 {
+                    content()
+                } else if isUp {
+                    DulcetShelfPagePlaceholder(page: page, slot: slot, width: width).hidden()
+                    // Not on the placeholder: the albums that are not on the server have none.
+                    Color.clear.frame(width: 0, height: 0)
+                        .task {
+                            try? await Task.sleep(for: DulcetShelfPageMetrics.betweenParts * turn)
+                            isBuilt = true
+                        }
+                }
+#else
                 if isUp { content() }
+#endif
             }
             .dulcetShelfPagePlace(slot, in: page)
         }

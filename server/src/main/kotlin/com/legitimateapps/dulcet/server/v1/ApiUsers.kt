@@ -91,7 +91,7 @@ class ApiUsers(private val ctx: ServerContext) {
         if (long("SELECT COUNT(*) FROM user WHERE name=?", username) > 0) throw ApiProblem(409, "conflict", "Username already exists")
         val user = ctx.users.create(username, password, role)
         execute("INSERT INTO api_profile(user_id,display_name) VALUES(?,?)", user.id, display)
-        execute("INSERT INTO api_user_access VALUES(?,?,?)", user.id, access?.let { jArray(it).toString() }, permission.toString())
+        execute("INSERT INTO api_user_access(user_id,source_ids,permissions) VALUES(?,?,?)", user.id, access?.let { jArray(it).toString() }, permission.toString())
         resource(user.id)!!
     }
 

@@ -54,13 +54,15 @@ internal fun Db.Session.countLibraryRows(access: AccountAccess, userId: String, 
 /**
  * Takes one song out and nothing else. When its album is in the library too, the album's row gives
  * way to a row for each other song of it the person can see, with the time the album was added.
+ * What was added after [until] stays.
  */
-internal fun Db.Session.removeLibrarySong(access: AccountAccess, userId: String, songId: String) {
-    execute("DELETE FROM library_item WHERE user_id = ? AND item_type = 'song' AND item_id = ?", userId, songId)
+internal fun Db.Session.removeLibrarySong(access: AccountAccess, userId: String, songId: String, until: Long) {
+    execute("DELETE FROM library_item WHERE user_id = ? AND item_type = 'song' AND item_id = ? AND added <= ?", userId, songId, until)
+    if (long("SELECT COUNT(*) FROM library_item WHERE user_id = ? AND item_type = 'song' AND item_id = ?", userId, songId) > 0) return
     val visible = access.catalogPredicate(userId, "track", "t")
     val (albumId, added) = single(
-        "SELECT t.album_id AS album_id, li.added AS added FROM track t JOIN library_item li ON li.user_id = ? AND li.item_type = 'album' AND li.item_id = t.album_id WHERE t.id = ? AND $visible",
-        userId, songId,
+        "SELECT t.album_id AS album_id, li.added AS added FROM track t JOIN library_item li ON li.user_id = ? AND li.item_type = 'album' AND li.item_id = t.album_id WHERE t.id = ? AND li.added <= ? AND $visible",
+        userId, songId, until,
     ) { it.string("album_id") to it.long("added") } ?: return
     execute(
         "INSERT OR IGNORE INTO library_item(user_id, item_type, item_id, added) SELECT ?, 'song', t.id, ? FROM track t WHERE t.album_id = ? AND t.id <> ? AND $visible",
@@ -69,8 +71,8 @@ internal fun Db.Session.removeLibrarySong(access: AccountAccess, userId: String,
     execute("DELETE FROM library_item WHERE user_id = ? AND item_type = 'album' AND item_id = ?", userId, albumId)
 }
 
-/** Takes an album out with every song of it, also the songs that were added by themselves. */
-internal fun Db.Session.removeLibraryAlbum(userId: String, albumId: String) {
-    execute("DELETE FROM library_item WHERE user_id = ? AND item_type = 'song' AND item_id IN (SELECT id FROM track WHERE album_id = ?)", userId, albumId)
-    execute("DELETE FROM library_item WHERE user_id = ? AND item_type = 'album' AND item_id = ?", userId, albumId)
+/** Takes an album out with every song of it, also the songs that were added by themselves. What was added after [until] stays. */
+internal fun Db.Session.removeLibraryAlbum(userId: String, albumId: String, until: Long) {
+    execute("DELETE FROM library_item WHERE user_id = ? AND item_type = 'song' AND item_id IN (SELECT id FROM track WHERE album_id = ?) AND added <= ?", userId, albumId, until)
+    execute("DELETE FROM library_item WHERE user_id = ? AND item_type = 'album' AND item_id = ? AND added <= ?", userId, albumId, until)
 }

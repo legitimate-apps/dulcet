@@ -200,13 +200,13 @@ struct DulcetCatalogIndexTests {
                     sequence += 1
                     switch (order, letter) {
                     case (.lettersFirst, "#"):
-                        publish(DulcetLibraryWindow(sequence: sequence, freshness: .live, coverage: "open", total: 500, leadingOffset: 480, header: nil, items: [hashItem], itemsState: "present", order: "server", anchorRawID: hashItem.id.rawID, anchorIndex: 0))
+                        publish(DulcetLibraryWindow(sequence: sequence, freshness: .live, coverage: "open", total: 500, leadingOffset: 480, header: nil, items: [hashItem], itemsState: "present", order: "server", anchorRawID: hashItem.id.rawID, anchorIndex: 0, anchorIsChosen: true))
                     case (.lettersFirst, "A"):
-                        publish(DulcetLibraryWindow(sequence: sequence, freshness: .live, coverage: "open", total: 500, leadingOffset: 0, header: nil, items: [alpha], itemsState: "present", order: "server", anchorRawID: alpha.id.rawID, anchorIndex: 0))
+                        publish(DulcetLibraryWindow(sequence: sequence, freshness: .live, coverage: "open", total: 500, leadingOffset: 0, header: nil, items: [alpha], itemsState: "present", order: "server", anchorRawID: alpha.id.rawID, anchorIndex: 0, anchorIsChosen: true))
                     case (.nonLettersFirst, "#"):
-                        publish(DulcetLibraryWindow(sequence: sequence, freshness: .live, coverage: "open", total: 500, leadingOffset: 0, header: nil, items: [hashItem, alpha], itemsState: "present", order: "server", anchorRawID: hashItem.id.rawID, anchorIndex: 0))
+                        publish(DulcetLibraryWindow(sequence: sequence, freshness: .live, coverage: "open", total: 500, leadingOffset: 0, header: nil, items: [hashItem, alpha], itemsState: "present", order: "server", anchorRawID: hashItem.id.rawID, anchorIndex: 0, anchorIsChosen: true))
                     case (.nonLettersFirst, "A"):
-                        publish(DulcetLibraryWindow(sequence: sequence, freshness: .live, coverage: "open", total: 500, leadingOffset: 0, header: nil, items: [hashItem, alpha], itemsState: "present", order: "server", anchorRawID: alpha.id.rawID, anchorIndex: 1))
+                        publish(DulcetLibraryWindow(sequence: sequence, freshness: .live, coverage: "open", total: 500, leadingOffset: 0, header: nil, items: [hashItem, alpha], itemsState: "present", order: "server", anchorRawID: alpha.id.rawID, anchorIndex: 1, anchorIsChosen: true))
                     default:
                         break
                     }

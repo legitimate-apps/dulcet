@@ -65,9 +65,9 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
     private fun scopes(value: String) = value.split(' ').filter { it.isNotBlank() }.toSet()
     private fun parseScopes(value: String): Set<String> = scopes(value).also { if (it.isEmpty() || !SCOPES.containsAll(it)) throw OAuthFailure("invalid_scope") }
     private fun clientScopes(client:ClientIdentity,value:String):Set<String> = parseScopes(value).let { requested ->
-        (if(client.verified) requested else requested-setOf("account","admin")).also { if(it.isEmpty()) throw OAuthFailure("invalid_scope") }
+        (if(client.verified) requested else requested-setOf("account")-ADMIN_SCOPES).also { if(it.isEmpty()) throw OAuthFailure("invalid_scope") }
     }
-    private fun allowed(user: User, requested: Set<String>) = requested.all { it != "admin" || user.isAdmin }
+    private fun allowed(user: User, requested: Set<String>) = requested.all { it !in ADMIN_SCOPES || user.isAdmin }
     private fun grant(session: Db.Session, id: String): Grant? = session.single("SELECT * FROM api_grant WHERE id=?", id) {
         Grant(it.string("id"),it.string("user_id"),it.string("kind"),it.string("name"),it.stringOrNull("client_id"),it.bool("verified"),scopes(it.string("scopes")),it.stringOrNull("parent_id"),it.long("created"),it.longOrNull("last_used"),it.longOrNull("expires"),it.bool("revoked"),it.string("password_stamp"),it.long("auth_time"),it.string("hint"))
     }
@@ -552,7 +552,9 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
     }
     private fun encode(value:String)=URLEncoder.encode(value,Charsets.UTF_8)
     companion object {
-        val SCOPES=setOf("catalog:read","media:read","user:read","user:write","user:delete","plays:write","account","admin","offline_access")
+        val SCOPES=setOf("catalog:read","media:read","user:read","user:write","user:delete","plays:write","playlist:make","account","admin","wish:fulfil","offline_access")
+        /** Only an administrator's account can grant these. */
+        val ADMIN_SCOPES=setOf("admin","wish:fulfil")
         private const val DAY=86_400_000L
         private const val REFRESH_TTL=90L*DAY
     }

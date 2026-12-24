@@ -301,12 +301,14 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
             if (items.isEmpty() && !onlyPlaylists(call)) throw SubsonicError.missing("id")
             // Version 3: a song leaves alone, also out of an added album; an album leaves with its songs.
             val albumSongs = call.bool("albumSongs", false)
+            // An age, not a time: the device's clock and this one need not agree.
+            val until = call.long("removedAgo")?.let { System.currentTimeMillis() - it.coerceAtLeast(0) } ?: Long.MAX_VALUE
             db.write {
                 letPlaylistsGo(ctx, call)
                 if (onlyPlaylists(call)) return@write
                 items.forEach { (type, id) ->
-                    if (albumSongs && type == "song") removeLibrarySong(ctx.access, call.user.id, id)
-                    else if (albumSongs && type == "album") removeLibraryAlbum(call.user.id, id)
+                    if (albumSongs && type == "song") removeLibrarySong(ctx.access, call.user.id, id, until)
+                    else if (albumSongs && type == "album") removeLibraryAlbum(call.user.id, id, until)
                     else if (type.isEmpty()) execute("DELETE FROM library_item WHERE user_id = ? AND item_id = ?", call.user.id, id)
                     else execute("DELETE FROM library_item WHERE user_id = ? AND item_type = ? AND item_id = ?", call.user.id, type, id)
                 }

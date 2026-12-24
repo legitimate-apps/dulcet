@@ -1,6 +1,7 @@
 package com.legitimateapps.dulcet.server.v1
 
 import com.legitimateapps.dulcet.server.ServerContext
+import com.legitimateapps.dulcet.server.auth.User
 import com.legitimateapps.dulcet.server.auth.PasswordVault
 import com.legitimateapps.dulcet.server.auth.PlaylistAction
 import com.legitimateapps.dulcet.server.auth.PlaylistAnswer
@@ -475,6 +476,30 @@ class ApiUserData(private val ctx: ServerContext) {
             }
             else -> null
         }
+    }
+    /** The entries of a playlist in order, each with its track. */
+    internal fun lines(id:String):List<Pair<String,String>> = db.read { playlistEntries(id).map { it.id to it.track } }
+    /** Who added each entry of a playlist, by entry; one that nobody is known for is left out. */
+    internal fun adders(id:String):Map<String,String> = db.read { playlistEntries(id).mapNotNull { entry -> entry.addedBy?.let { entry.id to it } }.toMap() }
+    /**
+     * Puts [tracks] in place as the whole list of [id], made for [owner] when it is new and else only where they may change it. A song given its
+     * former entry keeps it with the person who added it; another was added by the one named for it in [adders], or by [owner], who asked for the list.
+     */
+    internal fun put(id:String,owner:User,name:String,description:String,tracks:List<String>,former:List<String?> = tracks.map { null },adders:List<String?> = tracks.map { null }):List<String> = db.write {
+        val now=System.currentTimeMillis();val free=playlistEntries(id).associateBy { it.id }.toMutableMap();val caller=Principal(owner,"",null,emptySet())
+        val there=single("SELECT name,comment FROM playlist WHERE id=?",id) { it.string("name") to it.stringOrNull("comment").orEmpty() }
+        if(there!=null) { require(id,caller,PlaylistAction.ChangeSongs);if(there!=name to description) require(id,caller,PlaylistAction.ChangeDetails) }
+        validateTracks(tracks.filter { track -> free.values.none { it.track==track } },caller)
+        if(there==null) execute("INSERT INTO playlist(id,owner_id,name,comment,public,created,changed) VALUES (?,?,?,?,0,?,?)",id,owner.id,name,description,now,now)
+        else execute("UPDATE playlist SET name=?,comment=? WHERE id=?",name,description,id)
+        val next=tracks.mapIndexed { i,track -> former.getOrNull(i)?.let(free::remove)?.takeIf { it.track==track } ?: PlaylistEntry.new(track,adders.getOrNull(i)?.takeIf { ctx.users.byId(it)!=null } ?: owner.id,now) }
+        savePlaylistEntries(id,next);next.map { it.id }
+    }
+    /** A playlist of the caller's own with the same songs, those the caller may hear; it goes its own way from here. */
+    internal fun copy(p:Principal,id:String,name:String?):JsonObject = db.write {
+        val source=resource("playlist",id,p) ?: throw ApiProblem(404,"not-found");val copy=UUID.randomUUID().toString()
+        put(copy,p.user,name ?: source.getValue("name").jsonPrimitive.content,source["description"]?.jsonPrimitive?.contentOrNull ?: "",lines(id).map { it.second }.filter { ctx.access.canReadCatalog(p.user.id,"track",it) })
+        resource("playlist",copy,p)!!
     }
     private suspend fun mutateEntries(call:ApplicationCall,op:String) {
         val p=call.principal(ctx,if(op=="remove") "user:delete" else "user:write"); val id=call.parameters["playlistId"]!!

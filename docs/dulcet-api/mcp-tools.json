@@ -2596,6 +2596,519 @@
         "idempotentHint": true,
         "openWorldHint": false
       }
+    },
+    {
+      "name": "list_wish_jobs",
+      "title": "List requested albums",
+      "description": "List the open jobs and those this token took. Requires dulcet.wishJobs version 1 and wish:fulfil.",
+      "x-dulcet-scope": "wish:fulfil",
+      "x-dulcet-capability": "dulcet.wishJobs",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "type": "object",
+              "description": "One album to be found, whoever asked for it and however many did. It never says who.",
+              "required": [
+                "id",
+                "state",
+                "album",
+                "song",
+                "reference",
+                "note",
+                "createdAt",
+                "updatedAt",
+                "aliveEverySeconds"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string",
+                  "description": "Open set: `waiting`, `working`, `taken`, `unavailable`, `cancelled` (everyone withdrew it: stop, and delete nothing), `done` (it is on the server)."
+                },
+                "album": {
+                  "type": "object",
+                  "required": [
+                    "musicbrainzReleaseGroupId",
+                    "title"
+                  ],
+                  "properties": {
+                    "musicbrainzReleaseGroupId": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "artist": {
+                      "type": "string"
+                    },
+                    "musicbrainzArtistId": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "year": {
+                      "type": "integer"
+                    }
+                  }
+                },
+                "song": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "description": "The song that was asked for, when it wasn't the whole album.",
+                  "required": [
+                    "musicbrainzRecordingId",
+                    "title"
+                  ],
+                  "properties": {
+                    "musicbrainzRecordingId": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "title": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "reference": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The worker's own name for it."
+                },
+                "note": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "worker": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "description": "Who took it. Only for administrators.",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "createdAt": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "updatedAt": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "aliveEverySeconds": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "claim_wish_job",
+      "title": "Take the next requested album",
+      "description": "Take one job; job is null when there is none. Requires dulcet.wishJobs version 1 and wish:fulfil.",
+      "x-dulcet-scope": "wish:fulfil",
+      "x-dulcet-capability": "dulcet.wishJobs",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "worker": {
+            "type": "object",
+            "required": [
+              "id",
+              "name"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9.-]*$",
+                "maxLength": 40
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              }
+            }
+          }
+        },
+        "required": [
+          "worker"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "job"
+        ],
+        "properties": {
+          "job": {
+            "anyOf": [
+              {
+                "type": "object",
+                "description": "One album to be found, whoever asked for it and however many did. It never says who.",
+                "required": [
+                  "id",
+                  "state",
+                  "album",
+                  "song",
+                  "reference",
+                  "note",
+                  "createdAt",
+                  "updatedAt",
+                  "aliveEverySeconds"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "state": {
+                    "type": "string",
+                    "description": "Open set: `waiting`, `working`, `taken`, `unavailable`, `cancelled` (everyone withdrew it: stop, and delete nothing), `done` (it is on the server)."
+                  },
+                  "album": {
+                    "type": "object",
+                    "required": [
+                      "musicbrainzReleaseGroupId",
+                      "title"
+                    ],
+                    "properties": {
+                      "musicbrainzReleaseGroupId": {
+                        "type": "string",
+                        "format": "uuid"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "artist": {
+                        "type": "string"
+                      },
+                      "musicbrainzArtistId": {
+                        "type": "string",
+                        "format": "uuid"
+                      },
+                      "year": {
+                        "type": "integer"
+                      }
+                    }
+                  },
+                  "song": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "description": "The song that was asked for, when it wasn't the whole album.",
+                    "required": [
+                      "musicbrainzRecordingId",
+                      "title"
+                    ],
+                    "properties": {
+                      "musicbrainzRecordingId": {
+                        "type": "string",
+                        "format": "uuid"
+                      },
+                      "title": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "reference": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "The worker's own name for it."
+                  },
+                  "note": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "worker": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "description": "Who took it. Only for administrators.",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "createdAt": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "updatedAt": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "aliveEverySeconds": {
+                    "type": "integer"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "update_wish_job",
+      "title": "Say how an album is coming along",
+      "description": "Set the state and note of a job this token finished as taken. Requires dulcet.wishJobs version 1 and wish:fulfil.",
+      "x-dulcet-scope": "wish:fulfil",
+      "x-dulcet-capability": "dulcet.wishJobs",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "jobId": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "requested",
+              "searching",
+              "unavailable"
+            ]
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 1000,
+            "description": "Omit to keep the note."
+          }
+        },
+        "required": [
+          "jobId",
+          "state"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "description": "One album to be found, whoever asked for it and however many did. It never says who.",
+        "required": [
+          "id",
+          "state",
+          "album",
+          "song",
+          "reference",
+          "note",
+          "createdAt",
+          "updatedAt",
+          "aliveEverySeconds"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "description": "Open set: `waiting`, `working`, `taken`, `unavailable`, `cancelled` (everyone withdrew it: stop, and delete nothing), `done` (it is on the server)."
+          },
+          "album": {
+            "type": "object",
+            "required": [
+              "musicbrainzReleaseGroupId",
+              "title"
+            ],
+            "properties": {
+              "musicbrainzReleaseGroupId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "title": {
+                "type": "string"
+              },
+              "artist": {
+                "type": "string"
+              },
+              "musicbrainzArtistId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "year": {
+                "type": "integer"
+              }
+            }
+          },
+          "song": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The song that was asked for, when it wasn't the whole album.",
+            "required": [
+              "musicbrainzRecordingId",
+              "title"
+            ],
+            "properties": {
+              "musicbrainzRecordingId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "title": {
+                "type": "string"
+              }
+            }
+          },
+          "reference": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The worker's own name for it."
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "worker": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Who took it. Only for administrators.",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            }
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "aliveEverySeconds": {
+            "type": "integer"
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "finish_wish_job",
+      "title": "Hand a job back",
+      "description": "Finish a job as taken, unavailable or failed. Requires dulcet.wishJobs version 1 and wish:fulfil.",
+      "x-dulcet-scope": "wish:fulfil",
+      "x-dulcet-capability": "dulcet.wishJobs",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "jobId": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "taken",
+              "unavailable",
+              "failed"
+            ]
+          },
+          "reference": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 1000
+          }
+        },
+        "required": [
+          "jobId",
+          "outcome"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "state": {
+            "type": "string"
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
     }
   ]
 }

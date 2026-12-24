@@ -175,7 +175,10 @@ internal fun discoverLinks(body: JsonObject): List<DiscoverLink> = body.discover
 internal fun parseDiscoverTarget(body: JsonObject, kind: String): DiscoverTarget? {
     val type = DiscoverKind.entries.firstOrNull { it.wire == kind } ?: return null
     val key = when(type) { DiscoverKind.Artist -> "musicbrainzArtistId"; DiscoverKind.Album -> "musicbrainzReleaseGroupId"; DiscoverKind.Song -> "musicbrainzRecordingId" }
-    return (body["externalIds"] as? JsonObject)?.discoverText(key)?.takeIf { it.isNotBlank() }?.let { DiscoverTarget(type,it) }
+    val ids = body["externalIds"] as? JsonObject
+    // An album from the server's open catalogue goes by its number there, also after its MusicBrainz id is known, so a wish keeps its name.
+    if (type == DiscoverKind.Album) ids?.discoverText("deezerAlbumId")?.takeIf { it.isNotBlank() }?.let { return DiscoverTarget(type,"deezer:$it") }
+    return ids?.discoverText(key)?.takeIf { it.isNotBlank() }?.let { DiscoverTarget(type,it) }
 }
 internal fun parseDiscoverRef(body: JsonObject, provider: String) = DiscoverLibraryRef(provider,body.discoverRequired("type"),body.discoverRequired("id"))
 internal fun parseDiscoverAvailability(body: JsonObject, provider: String) = DiscoverAvailability(
