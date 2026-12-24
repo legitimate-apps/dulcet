@@ -8806,6 +8806,25 @@ visibility and who may delete is the server's answer per playlist and person, an
 Servers without version 4 keep the one list. In the core (SQLDelight schema v23) these facts stand on
 `cache_playlist`, and `my_library_state` holds whether the server keeps two lists and whether the account may
 publish. **OBSERVED** in `PlaylistLibrariesTest`, against an in-process server that answers by the wire contract.
+**2026-12-23 — Dulcet API v1 gains playlists made on request (§30.6).** An optional capability,
+`dulcet.playlistMaker` v1: a listener writes or picks a request, a language model outside the server makes
+the playlist from the music on it, and the result is an ordinary playlist that can be updated in place,
+undone once and copied. Nothing is made unasked. The model runs in a worker with a token of its own, for
+which the scope `playlist:make` is new; a job's tools open only to that job's token. Two event types,
+`playlistRecipe` and `playlistJob`, are new. `POST /playlists/{playlistId}/copy` works for every playlist and
+needs no worker. A client that uses `/rest` finds the listener's side there, as the extension `dulcetPlaylistMaker`
+v1. Additive: a client that knows none of it sees ordinary playlists, and the tables are separate, so the server
+version before this one runs on the same database.
+
+**2026-12-23 — Dulcet Server: a private playlist is private from admins too, and one rule decides who may read
+and change a playlist (§29.4).** The rule used to be written out at each place that needed it, and `/rest` treated
+an admin as a reader of everything, as Navidrome does. The rule now lives in one function, a playlist can have
+members beside its maker, and existing databases get new change triggers with schema 16. Naming members has no
+route yet. An admin can now change a public playlist of somebody else. Publishing takes the new account permission
+`publishPlaylists`, off by default and set by an admin, where `share` used to be enough; whoever had a public playlist and may share
+gets it once, in the upgrade. A readable playlist can be kept in My Library
+(`dulcetLibrary` version 4), and the server remembers who added each song of a playlist, for the people of that
+playlist only.
 
 **2026-12-23 — A scan takes nothing out of a library (§29).** When a scan divided an album, whoever had added
 it kept a row for an album that was gone, and so lost its songs, their favourite and their rating; a song that
@@ -17586,11 +17605,30 @@ Work already admitted can overlap a new scan or transcode.
 - Each user has their own stars, ratings, play counts and last-played times. A scrobble counts
   toward the song, the album and the artist. A scrobble of an id the server does not hold is
   accepted and dropped.
-- Playlists are per user:
-  - `readonly` is true when the requesting user is not the owner.
-  - An admin sees every user's playlists, read-only.
+- Who may see and change a playlist is one rule for every protocol (`auth/PlaylistAccess.kt`). A playlist is
+  in the Server Library when it is `public`; `playlist_member` holds the people its maker named.
+  - Its maker and members read it, and everyone does while it is public. An admin does not see somebody
+    else's private playlist: it is not listed and answers code 70. This differs from Navidrome 0.63.2 on
+    purpose (§18.6), which lists every user's playlists for an admin; who made a playlist private meant it.
+  - Songs: while it is private, the maker and members change them. While it is public, admins do, and those of
+    the maker and members who may publish.
+  - Name and description: the maker while it is private; while it is public, admins and a maker who may publish.
+  - Making it public takes its maker and that permission. Its maker and admins may always take it back.
+    Only its maker names people and deletes it. An admin always has the permission.
+  - The permission is `publishPlaylists`: off until an admin turns it on for an account (Dulcet API
+    `/users`), never by the account itself. What is stored is only what an admin set, so the right that
+    comes with the role ends with it. Playlists already public stay public. `share` is for now playing alone.
+  - Every playlist says what the requesting user may do with it, from the function that decides the writes
+    (`dulcet-library-extension.md`, Playlists; Dulcet API `readOnly`, `sharedWithMe` and `permissions`).
+  - `readonly` is true when the requesting user may not change its songs.
+  - A value sent back as it already is counts as no change. A refusal is code 50.
+  - A change is journalled for the maker and each member, or for everyone while it is public. Whoever is taken
+    off gets a `delete` with reason `hidden`. Making one private expires the sync cursors, as before.
   - An empty `name` on update is ignored, and an empty `comment` clears the comment.
   - A replace with no `songId` changes nothing.
+  - Playlists in My Library are one's own, those shared by name, and those kept from the Server Library, which
+    are rows of `library_item`. Triggers remove such a row as soon as its user can no longer read the
+    playlist, and move the library clock.
 - My Library is per user: the `dulcetLibrary` extension
   (`docs/dulcet-server/dulcet-library-extension.md`). The apps' split per account is My Library
   plus Browse. Browse is the whole catalog, which every server already offers. My Library is
@@ -18224,6 +18262,34 @@ MCP tools search_discover, list_wishes and add_wish require both scope and the a
 capability version. Existing tools retain scope-only gating. There is no admin Wishlist tool.
 The registry and existing MCP conformance check understand optional tools. Planned profiles
 DA-DISCOVER-1 and DA-WISHLIST-1 are documented, but are not runnable profile claims in this lane.
+
+### 30.6 Optional playlists made on request
+
+`dulcet.playlistMaker` v1. The [API guide](../../dulcet-api/README.md#optional-playlist-maker-version-1) has the
+routes, scopes and events, and [dulcetPlaylistMaker](../../dulcet-server/dulcet-playlist-maker-extension.md) the
+listener's side of it for clients that use `/rest`; this section has the reasons.
+
+**The server knows the library, the worker knows the model.** The server writes the prompts, holds the tools and
+checks the list, so that a worker is a few lines: fetch a job, run a model with its prompt and its MCP server, say
+that it is done. Whoever hosts the server chooses the model and pays for it, and a server without a worker offers
+nothing and loses nothing. The prompts and the words of the tools are resources of the server
+(`server/src/main/resources/playlists`), written in the listener's voice and about nobody in particular.
+
+**A model writes one thing.** Its only write hands over a list for the job it was given. The server refuses a
+song that doesn't exist, that the listener may not hear or never wants, or that is there twice, and says so in
+words the model can act on. For an update it also refuses a list that drops what the listener put in or brings
+back what they took out.
+
+**Numbers instead of ids.** The model names songs by a short number that holds for one job, over a view of the
+library with one entry for each recording; live takes, remixes and demos are entries of their own and marked, so
+that nobody gets one unasked. The view is read when it is first needed and let go half an hour after its last use.
+
+**A request goes with its playlist.** It is private to its owner and never part of what is shared: the words
+someone used to ask for a playlist, and what a model was told about them, are not the playlist. The playlist is
+ordinary in every way, also over `/rest`, and hand edits are found by comparing it with what was last made.
+
+**Out of date is counted, not judged.** After a scan has settled the server counts, for each made playlist, the
+songs by its artists that arrived since. No model runs until the listener asks.
 
 ### 30.7 Optional wish jobs
 

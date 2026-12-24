@@ -263,11 +263,14 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
     companion object {
         val anonymous = User(id = "", name = "", isAdmin = false)
 
-        /** Answered with files, ffmpeg or somebody else's server, which no transaction may wait for. */
+        /** Answered with files, ffmpeg, somebody else's server or work on another thread, which no transaction may wait for. */
         private val OUTSIDE = setOf(
             "stream", "download", "getCoverArt", "getTranscodeDecision", "getTranscodeStream", "getLyrics", "getLyricsBySongId",
             "searchDulcetDiscover", "getDulcetDiscoverShelf", "getDulcetDiscoverArtist", "getDulcetDiscoverArtistAlbums", "getDulcetDiscoverAlbum",
             "getDulcetDiscoverAlbumTracks", "searchDulcetDiscoverPlaylists", "getDulcetDiscoverPlaylist", "getDulcetDiscoverCoverArt",
+            // These may read the whole library, on another thread and in transactions of their own.
+            "getDulcetPlaylistMaker", "setDulcetPlaylistMaker", "getDulcetPlaylistRecipes", "getDulcetPlaylistRecipe", "getDulcetPlaylistIngredients",
+            "saveDulcetPlaylistRecipe", "removeDulcetPlaylistRecipe", "askDulcetPlaylistQuestions", "makeDulcetPlaylist", "cancelDulcetPlaylist", "undoDulcetPlaylist",
         )
         private val WRITING = setOf(
             "star", "unstar", "setRating", "scrobble", "createPlaylist", "updatePlaylist", "deletePlaylist", "setDulcetLibraryShows",

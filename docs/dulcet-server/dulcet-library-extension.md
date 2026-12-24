@@ -1,9 +1,9 @@
-# OpenSubsonic extension `dulcetLibrary`, versions 1 to 3
+# OpenSubsonic extension `dulcetLibrary`, versions 1 to 4
 
 Dulcet Server advertises this extension in `getOpenSubsonicExtensions`:
 
 ```json
-{ "name": "dulcetLibrary", "versions": [1, 2, 3] }
+{ "name": "dulcetLibrary", "versions": [1, 2, 3, 4] }
 ```
 
 It gives each user a personal **My Library**: the artists, albums and songs that user has added,
@@ -158,6 +158,67 @@ The server's owner can set it for a person with `dulcet-server user library <nam
 Errors:
 - `10` when `shows` is missing or empty.
 - `0` for any value other than `added` or `everything`.
+
+## Playlists (version 4)
+
+What the calling user may do with a playlist is part of every `playlist` element that `getPlaylists` and
+`getPlaylist` return, beside `public`, `owner` and `readonly`. A field that is absent is false or unknown.
+
+| Field | Meaning |
+|---|---|
+| `readonly` | `true` when the caller may not change the songs, otherwise `false`. |
+| `dulcetOwnerName` | The display name of the playlist's maker. Absent when there is none. |
+| `dulcetInLibrary` | `true` when it belongs in the caller's My Library: their own, shared with them by name, or kept with `addToDulcetLibrary`. |
+| `dulcetShared` | `true` when somebody else made it and shared it with the caller by name. |
+| `dulcetPeople` | How many people are in it, the maker included. Only from 2 up, and only for the maker and those people. |
+| `dulcetMayRename` | `true` when the caller may change its name and description now. |
+| `dulcetMayPublish` | `true` when the caller may flip `public` from what it is now: put a private playlist in for everyone, or take a public one out. |
+| `dulcetMayDelete` | `true` when the caller may delete it. |
+
+The server remembers who added each song. Every `entry` of `getPlaylist` says so to the playlist's maker and the
+people it is shared with, and to nobody else who may read it:
+
+| Field | Meaning |
+|---|---|
+| `dulcetAddedBy` | The display name of the person who added this song, or their user name when they have none. |
+| `dulcetAddedById` | That person's id, the one Dulcet API uses. |
+| `dulcetAddedByMe` | `true` when that person is the caller. |
+
+All are absent when nobody is known: for songs from before the server kept this, and once the person's account
+is gone. A song keeps its person when the list is reordered or other songs come and go. Of two equal songs, the
+one that is taken out goes with its person; `updatePlaylist` with `songIndexToRemove` says which one that is.
+
+The same rule decides the writes, so an absent field means that the call answers error `50`:
+
+- While a playlist is private, its maker and the people it is shared with change its songs, and its maker
+  changes the name and description.
+- While it is public, administrators change both, and so do its maker (both) and the people it is shared
+  with (the songs) when their account may publish playlists.
+- Its maker makes it public, with that same right. Its maker and administrators always take it back.
+- Only its maker deletes it.
+
+`updatePlaylist` with the `name`, `comment` or `public` that the playlist already has changes nothing and needs
+no right. A playlist the caller cannot read answers `70`, as an unknown id does.
+
+`addToDulcetLibrary` and `removeFromDulcetLibrary` also take `playlistId`, repeatable, alone or beside the
+other ids:
+
+- Adding takes a playlist the caller can read. Otherwise the call answers `70` and adds nothing.
+- The caller's own playlists and those shared with them belong to their library already. Adding or removing one
+  succeeds and changes nothing.
+- Removing also works for a playlist the caller can no longer read, and says nothing about whether it exists.
+- A kept playlist leaves the library by itself when its maker or an administrator takes it back from everyone,
+  unless it is shared with the caller, and when it is deleted. It does not return by itself.
+
+`getDulcetLibrary` does not list or count playlists, so a client of version 1 to 3 meets no type it does not
+know; a client reads them from `getPlaylists` by `dulcetInLibrary`. The library clock (`changed`) moves for
+everyone whose playlists in My Library change: kept or let go, made or deleted, shared with them or no longer,
+or taken back from everyone.
+
+`getDulcetLibrary` carries `publishesPlaylists: true` when the calling account has the right to publish.
+Administrators always have it. For everyone else it is off until an administrator turns it on, over Dulcet
+API only (`permissions.publishPlaylists` on `PATCH /dulcet/v1/users/{userId}`). An account that already had a
+public playlist, and may share, got it when the server was upgraded to this.
 
 ## Why an extension, not stars or a playlist
 

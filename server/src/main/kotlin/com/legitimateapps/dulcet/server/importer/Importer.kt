@@ -253,7 +253,7 @@ class Importer(private val ctx: ServerContext) {
                 for (remoteId in playlist.songIds) {
                     val match = songMatch[remoteId]
                     if (match == null) { report.playlistEntriesMissing++; continue }
-                    execute("INSERT INTO playlist_track VALUES (?,?,?)", id, position++, match.id)
+                    execute("INSERT INTO playlist_track(playlist_id,position,track_id) VALUES (?,?,?)", id, position++, match.id)
                     report.playlistEntries++
                 }
                 execute("UPDATE playlist SET changed = ? WHERE id = ?", now, id)

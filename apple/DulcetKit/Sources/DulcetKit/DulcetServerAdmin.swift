@@ -380,7 +380,7 @@ struct DulcetServerAdminPage: View {
         } message: {
             if model.isUnencrypted { Text(DulcetStrings.serverUnencrypted) }
         }
-        .alert(unmatched?.title ?? "", isPresented: Binding(get: { unmatched != nil }, set: { if !$0 { unmatched = nil } }), presenting: unmatched) { album in
+        .alert(unmatched?.title ?? DulcetStrings.serverAlbumLink, isPresented: Binding(get: { unmatched != nil }, set: { if !$0 { unmatched = nil } }), presenting: unmatched) { album in
             TextField(DulcetStrings.serverAlbumLink, text: $link).autocorrectionDisabled()
             Button(DulcetStrings.serverAlbumUse) {
                 if let id = DulcetServerUnmatchedAlbum.releaseGroup(in: link) { Task { await model.setAlbum(id, for: album) } }
