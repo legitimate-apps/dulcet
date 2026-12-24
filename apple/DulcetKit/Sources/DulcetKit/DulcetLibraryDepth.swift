@@ -327,7 +327,9 @@ struct DulcetLibraryCategoryControls: View {
             Text(titleChoiceLabel).tag("title")
             if offersArtist {
                 Text(DulcetStrings.readerSortArtist).tag("artist")
-                Text(DulcetStrings.libraryReleaseDate).tag("releaseDate")
+                if songsOrder?.byServer != true {
+                    Text(DulcetStrings.libraryReleaseDate).tag("releaseDate")
+                }
                 Text(DulcetStrings.readerSortMostPlayed).tag("mostPlayed")
 #if os(macOS)
                 // An order asked for from a heading of the table, so that the menu names it too.

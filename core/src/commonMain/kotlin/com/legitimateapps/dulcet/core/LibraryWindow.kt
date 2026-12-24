@@ -5,6 +5,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -283,6 +284,14 @@ internal abstract class ReaderHandle(
         }
     }
 
+    /** Ends every read of this screen but the one that is asking. */
+    protected suspend fun endOtherReads() = endReads(except = currentCoroutineContext()[Job])
+
+    protected fun endReads(except: Job? = null) {
+        jobs.toList().forEach { if (it !== except) it.cancel() }
+        downloadsToShow = false
+    }
+
     protected fun launchRead(block: suspend () -> Unit): Job? {
         if (closed) return null
         val job = reader.scope.launch { guarded { lock.withLock { block() } } }
@@ -435,6 +444,8 @@ internal data class ListRequestSpec(
     /** For a single-page list: the size asked for (none for one-response endpoints). */
     val singlePageSize: Int?,
     val offsetParameter: String = "offset",
+    /** Songs: the order the server is asked for by name; null for its own (§16.9). */
+    val songSort: ServerSongSort? = null,
     val parse: (String) -> ParsedList,
 ) {
     companion object {
@@ -488,13 +499,17 @@ internal data class ListRequestSpec(
         }
 
         /** Every song whose words hold [text]; with none, every song. */
-        private fun songsNamed(text: String): ListRequestSpec {
-            val parameters = mapOf("query" to text, "artistCount" to "0", "albumCount" to "0")
-            return ListRequestSpec("search3", parameters, canonicalListKey("search3", parameters), true, "songCount", null, offsetParameter = "songOffset", parse = {
+        private fun songsNamed(text: String, sort: ServerSongSort? = null): ListRequestSpec {
+            val parameters = mapOf("query" to text, "artistCount" to "0", "albumCount" to "0") +
+                listOfNotNull(sort?.let { "dulcetSort" to it.wireName })
+            return ListRequestSpec("search3", parameters, canonicalListKey("search3", parameters), true, "songCount", null, offsetParameter = "songOffset", songSort = sort, parse = {
                 val tracks = parseReaderAllSongs(it)
                 ParsedList(tracks.map { t -> CacheListMember(CacheItemKind.Track, t.rawId) }, CacheEntities(tracks = tracks))
             })
         }
+
+        /** Every song in an order of the server's making: a list of its own, kept beside the others. */
+        fun songsSorted(sort: ServerSongSort): ListRequestSpec = songsNamed("", sort)
 
         fun homeRow(row: LibraryHomeRow, homeRowSize: Int): ListRequestSpec = when (row) {
             is LibraryHomeRow.Albums -> albumList(LibraryQuery.AlbumList(row.type), homeRowSize)
@@ -574,10 +589,13 @@ private enum class ExtendResult { Made, NotNeeded, Discarded, NotMade }
 internal class ListWindow(
     reader: LibraryReader,
     query: LibraryQuery,
-    private val spec: ListRequestSpec,
+    private val listed: ListRequestSpec,
     listener: (LibraryPublication) -> Unit,
 ) : ReaderHandle(reader, query, listener) {
     private val pageSize = reader.config.pageSize
+
+    /** The list shown: [listed], or every song in the order chosen, where the server makes it ([chosenSpec]). */
+    private var spec: ListRequestSpec = chosenSpec()
 
     override val lock: Mutex get() = reader.listLock(spec.listKey)
 
@@ -629,6 +647,70 @@ internal class ListWindow(
     private val songsChoice: Pair<String, String>?
         get() = (query as? LibraryQuery.Songs)?.let { reader.categoryChoice("songs", it.sort, it.filter) }
 
+    /** There are more songs than are sorted here, as far as this device knows. */
+    private fun tooManySongs(sorted: ListRequestSpec? = null): Boolean =
+        reader.sessionEpoch?.let { it.key in reader.songsTooManyUnder } == true ||
+            listOfNotNull(sorted, listed).any { (cache.listState(it.listKey)?.total ?: 0) > reader.config.wholeSongsLimit }
+
+    /** The list the chosen order is read from. A filter is of songs held here, so it takes no order from the server. */
+    private fun chosenSpec(): ListRequestSpec {
+        val (sort, filter) = songsChoice ?: return listed
+        val order = ServerSongSort.named(sort) ?: return listed
+        if (!reader.serverSortsSongs || filter.lowercase() !in setOf("", "all")) return listed
+        return ListRequestSpec.songsSorted(order).takeIf(::tooManySongs) ?: listed
+    }
+
+    /** What stays on screen while the first page of another order is on its way: rows under a heading they are not in the order of would be wrong. */
+    private var shownMeanwhile: LibraryPublication? = null
+    private var lastList: LibraryPublication? = null
+
+    /** The list has not been read since this screen opened or changed to it. */
+    private var readAnew = true
+
+    /**
+     * Changes to the chosen order's list. Nothing of the one left lands in it: its generation is over,
+     * and the caller ends its reads. Returns false when the list is already the one chosen.
+     */
+    private fun followChoice(): Boolean {
+        val chosen = chosenSpec()
+        if (chosen.listKey == spec.listKey) return false
+        generation += 1
+        spec = chosen
+        viewport = 0..0
+        viewportFirstRawId = null
+        viewportSerial += 1
+        pendingAnchor = null
+        cachedLeadingPlacement = null
+        holdsPlaceInNewList = false
+        owedExtends.clear()
+        extendFailures.clear()
+        failure = null
+        readAnew = true
+        shownMeanwhile = (shownMeanwhile ?: lastList)?.takeIf { it.items.isNotEmpty() }?.copy(anchor = null)
+        return true
+    }
+
+    /** Inside a read that found the list must be another one: that one is read instead. */
+    private suspend fun followChoiceAndRead(): Boolean {
+        if (closed || !followChoice()) return false
+        endOtherReads()
+        // Said only of a read that comes: the read this is inside of publishes last when none does.
+        revalidationPending = reader.online && needsRevalidation()
+        if (revalidationPending) launchRead {
+            try {
+                performRevalidate(RevalidateCause.Open)
+            } finally {
+                revalidationPending = false
+            }
+        }
+        return true
+    }
+
+    /** Asks once a session whether the server sorts songs, when there are too many to sort here. */
+    private suspend fun learnServerSongSorts() {
+        if (query is LibraryQuery.Songs && reader.listsSongsByTitle && tooManySongs()) reader.learnServerSongSorts()
+    }
+
     /** Every song is in this window, and few enough to sort here. */
     private fun holdsAllSongs(state: CachedListState?): Boolean = query is LibraryQuery.Songs && state != null &&
         state.firstLoadedOffset == 0 && state.endLoadedOffset <= reader.config.wholeSongsLimit &&
@@ -642,7 +724,7 @@ internal class ListWindow(
      */
     private fun wantsAllSongs(epoch: CatalogEpoch): Boolean {
         val (sort, filter) = songsChoice ?: return false
-        if (epoch.key in reader.songsTooManyUnder) return false
+        if (spec.songSort != null || epoch.key in reader.songsTooManyUnder) return false
         if (!reader.listsSongsByTitle) return true
         // Not known before the first read, which then finds out: paged first, that read would answer in
         // title order whatever order was chosen, and nothing would read the rest.
@@ -660,15 +742,32 @@ internal class ListWindow(
             // Never read here: what is shown is this device's own view, sorted as chosen (§16.14).
             state == null -> LibrarySongsOrder(sort, choosable = true, whole = false)
             holdsAllSongs(state) -> LibrarySongsOrder(sort, choosable = true, whole = true)
-            reader.listsSongsByTitle ->
-                LibrarySongsOrder("title", choosable = state.total?.let { it <= reader.config.wholeSongsLimit } == true, whole = false)
+            spec.songSort != null -> LibrarySongsOrder(spec.songSort!!.wireName, choosable = true, whole = false, byServer = true)
+            reader.listsSongsByTitle -> {
+                val few = state.total?.let { it <= reader.config.wholeSongsLimit } == true
+                LibrarySongsOrder("title", choosable = few || reader.serverSortsSongs, whole = false, byServer = !few && reader.serverSortsSongs)
+            }
             else -> LibrarySongsOrder(LibrarySongsOrder.SERVER, choosable = false, whole = false)
         }
     }
 
     override fun orderChanged() {
+        if (closed || query !is LibraryQuery.Songs) return
+        if (followChoice()) {
+            endReads()
+            revalidationPending = reader.online && needsRevalidation()
+            emitSnapshot()
+            if (revalidationPending) launchRead {
+                try {
+                    performRevalidate(RevalidateCause.Open)
+                } finally {
+                    revalidationPending = false
+                }
+            }
+            return
+        }
         val epoch = reader.sessionEpoch ?: return
-        if (closed || !reader.online || query !is LibraryQuery.Songs) return
+        if (!reader.online) return
         if (needsMoreForSongs(epoch)) launchRead { performRevalidate(RevalidateCause.Open) }
     }
 
@@ -868,6 +967,12 @@ internal class ListWindow(
         return mustRebase(state, epoch) || !readRecently(state, epoch) || needsMoreForSongs(epoch)
     }
 
+    /**
+     * Plays change with every song heard. Such an order is read again each time it is opened, and as a
+     * whole: a new first page has no place before the old second one.
+     */
+    private fun ordersByPlays(): Boolean = spec.songSort?.byPlays == true
+
     /** A whole (unpaged) list is re-read by every revalidation; a paged one keeps the 60-second rule. */
     override fun readsOnReconnect(): Boolean = !spec.paged || needsRevalidation()
 
@@ -948,8 +1053,12 @@ internal class ListWindow(
                 readWhole(epoch)
                 return@live
             }
+            if (spec.songSort != null) {
+                learnServerSongSorts()
+                if (closed || followChoiceAndRead()) return@live
+            }
             val state = cache.listState(spec.listKey)
-            val torn = state == null || mustRebase(state, epoch)
+            val torn = state == null || mustRebase(state, epoch) || (ordersByPlays() && !readRecently(state, epoch))
             // The 60-second rule spares a fresh window a re-read; it never spares a torn one.
             val fresh = !hasUnansweredRead && !torn && state != null &&
                 cause != RevalidateCause.Refresh && readRecently(state, epoch)
@@ -961,6 +1070,8 @@ internal class ListWindow(
                 }
                 // Too many to hold: a place in the sorted list says nothing about the server's own.
                 if (held) viewport = 0..0
+                learnServerSongSorts()
+                if (closed || followChoiceAndRead()) return@live
                 rebase(reader.sessionEpoch ?: epoch, attempt = 0)
                 return@live
             }
@@ -974,6 +1085,9 @@ internal class ListWindow(
             } else {
                 revalidateViewport(epoch)
             }
+            // The list just read may say how many songs there are, and the server which orders it makes.
+            learnServerSongSorts()
+            followChoiceAndRead()
             Unit
         }
         if (extends.isNotEmpty()) makeOwedExtends(extends) else emitSnapshot()
@@ -1012,6 +1126,7 @@ internal class ListWindow(
      */
     private fun readRecently(state: CachedListState, epoch: CatalogEpoch): Boolean {
         val readAt = reader.liveListReads[spec.listKey] ?: return false
+        if (readAnew && ordersByPlays()) return false
         val whole = holdsAllSongs(state)
         if (epoch.key == null && !whole) return false
         val within = if (whole) reader.config.epochIntervalMillis else reader.config.revalidateWithinMillis
@@ -1192,7 +1307,12 @@ internal class ListWindow(
             throw cancelled
         } catch (thrown: Throwable) {
             val error = thrown.asReaderError()
-            if (thrown is ReaderSendRefused || error == DomainError.Transport.Cancelled) owe() else fail(error)
+            when {
+                thrown is ReaderSendRefused || error == DomainError.Transport.Cancelled -> owe()
+                // It said it sorts and refuses to: the list goes back to the order the server always has.
+                spec.songSort != null && (error as? DomainError.Server.Known)?.code == 0 -> reader.songSortsRefused = true
+                else -> fail(error)
+            }
             return null
         }
         val parsed = try {
@@ -1300,7 +1420,7 @@ internal class ListWindow(
      */
     override fun loadMore() {
         reader.checkConfined()
-        if (closed || !spec.paged) return
+        if (closed || !spec.paged || shownMeanwhile != null) return
         // A filter can hide every loaded row, leaving no rendered row to advance the viewport.
         // This explicit action moves its server cursor to the loaded end, admitting ONE more page.
         if (published.isEmpty()) {
@@ -1320,7 +1440,7 @@ internal class ListWindow(
     /** "Load before", as [loadMore]. */
     override fun loadBefore() {
         reader.checkConfined()
-        if (closed || !spec.paged) return
+        if (closed || !spec.paged || shownMeanwhile != null) return
         if (!reader.online) {
             owedExtends += PageMode.Prepend
             return
@@ -1351,6 +1471,7 @@ internal class ListWindow(
             }
             ExtendResult.Discarded, ExtendResult.NotMade -> owedExtends += mode
         }
+        followChoiceAndRead()
         emitSnapshot()
     }
 
@@ -1454,7 +1575,8 @@ internal class ListWindow(
      */
     override fun setViewport(firstIndex: Int, lastIndex: Int) {
         reader.checkConfined()
-        if (closed || publishedPositions.isEmpty()) return
+        // The rows still shown are of the order just left; a place among them is none in the new one.
+        if (closed || publishedPositions.isEmpty() || shownMeanwhile != null) return
         val from = firstIndex.coerceIn(0, publishedPositions.lastIndex)
         val to = lastIndex.coerceIn(from, publishedPositions.lastIndex)
         val visiblePositions = publishedPositions.subList(from, to + 1)
@@ -1683,13 +1805,21 @@ internal class ListWindow(
     private fun markLive(spec: ListRequestSpec = this.spec) {
         failure = null
         internalFailure = false
+        if (spec === this.spec) readAnew = false
         reader.liveListReads[spec.listKey] = cache.now()
     }
 
     /** The order the last publication said its songs are in: a letter means a place in those rows. */
     private var publishedSongsOrder: LibrarySongsOrder? = null
 
-    override fun snapshot(): LibraryPublication = listSnapshot().also { publishedSongsOrder = it.songsOrder }
+    override fun snapshot(): LibraryPublication {
+        shownMeanwhile?.let { if (reader.online && failure == null && cache.listState(spec.listKey) == null) return it }
+        shownMeanwhile = null
+        return listSnapshot().also {
+            publishedSongsOrder = it.songsOrder
+            if (query is LibraryQuery.Songs) lastList = it
+        }
+    }
 
     private fun listSnapshot(): LibraryPublication {
         val state = cache.listState(spec.listKey)
@@ -2521,6 +2651,7 @@ internal fun CachedTrack.toItem(pending: PendingUserState?, playability: Library
         sourceContainer = record?.sourceContainer,
         atmos = record?.atmos == true,
         trackGainDb = record?.trackGainDb, trackPeak = record?.trackPeak,
+        genre = record?.genre, played = userState.played,
         artworkKey = record?.artworkKey,
         starred = pending?.starred ?: userState.starred,
         userRating = pending?.userRating ?: userState.userRating,
