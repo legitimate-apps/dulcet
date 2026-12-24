@@ -608,7 +608,6 @@
 "libraryDepth.libraryNoReleaseTypes" = "With no server release types, one to six songs appear under Singles & EPs; larger releases appear under Albums.";
 "libraryDepth.libraryServerCatalog" = "Server Catalog";
 "libraryDepth.libraryBrowseHint" = "Browse all music on your server. Use Add to My Library to keep favorites in your personal collection.";
-"libraryDepth.libraryPersonalTitle" = "My Library";
 "libraryDepth.libraryPersonalHint" = "Your personal collection from the server catalog.";
 "libraryDepth.libraryPersonalEmpty" = "My Library is your personal collection. Browse the server catalog, open an album, artist or song, then choose Add to My Library. Adding an album also adds its songs. Downloads and pins are separate and stay on this device.";
 "libraryDepth.libraryShufflePersonal" = "Shuffle My Library";

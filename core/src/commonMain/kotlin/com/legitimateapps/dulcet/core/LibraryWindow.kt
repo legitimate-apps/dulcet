@@ -549,6 +549,14 @@ internal data class ListRequestSpec(
     }
 }
 
+/** What a queue goes on with: the [items] that can play, the rows [passed] to find them, and the place after those. */
+internal class LibraryListRun(val items: List<LibraryItem>, val passed: List<String>, val nextOffset: Int, val ends: Boolean)
+
+/** Rows read again before the place a queue ended at, and the most one request asks for ([ListWindow.readOn]). */
+private const val QUEUE_OVERLAP = 50
+private const val MAX_READ = 500
+private const val QUEUE_READS = 5
+
 internal data class ParsedList(val members: List<CacheListMember>, val entities: CacheEntities)
 
 /** A page read, bracketed by its two readings. */
@@ -648,8 +656,16 @@ internal class ListWindow(
 
     // ---- Songs, held whole (§16.9) ------------------------------------------------------------------
 
+    /** The sort and filter of Songs or Albums a queue was started with ([readOn]). The page's may have changed since. */
+    private var queuedChoice: Pair<String, String>? = null
+
     private val songsChoice: Pair<String, String>?
-        get() = (query as? LibraryQuery.Songs)?.let { reader.categoryChoice("songs", it.sort, it.filter) }
+        get() = (query as? LibraryQuery.Songs)?.let { queuedChoice ?: reader.categoryChoice("songs", it.sort, it.filter) }
+
+    private fun arrangeSongs(songs: List<LibraryItem>, keepsOrder: Boolean): List<LibraryItem> {
+        val (sort, filter) = songsChoice ?: return songs
+        return reader.arrangeCategory(songs, "songs", sort, filter, preserveServerTitleOrder = reader.listsSongsByTitle, keepsOrder = keepsOrder)
+    }
 
     /** There are more songs than are sorted here, as far as this device knows. */
     private fun tooManySongs(sorted: ListRequestSpec? = null): Boolean =
@@ -1878,7 +1894,7 @@ internal class ListWindow(
             val (sort, filter) = songsChoice ?: ("title" to "all")
             touchShown(spec.listKey)
             return allSongsPublication(
-                state, reader.applyCategory(songs, "songs", sort, filter),
+                state, reader.arrangeCategory(songs, "songs", sort, filter),
                 LibrarySongsOrder(sort, choosable = true, whole = true), sorted = true,
             )
         }
@@ -1897,11 +1913,8 @@ internal class ListWindow(
                 hidesNothing = query == LibraryQuery.Playlists,
             )
             is LibraryQuery.Artists -> reader.applyCategory(read, "artists", preserveServerTitleOrder = true)
-            is LibraryQuery.AlbumList -> reader.applyCategory(read, "albums", preserveServerTitleOrder = true)
-            is LibraryQuery.Songs -> reader.applyCategory(
-                read, "songs", current.sort, current.filter,
-                preserveServerTitleOrder = reader.listsSongsByTitle, keepsOrder = songsOrder?.whole != true,
-            )
+            is LibraryQuery.AlbumList -> arrangeAlbums(read)
+            is LibraryQuery.Songs -> arrangeSongs(read, keepsOrder = songsOrder?.whole != true)
             else -> read
         }
         if (songsOrder?.whole == true) return allSongsPublication(state, items, songsOrder, sorted = items !== read)
@@ -2028,8 +2041,8 @@ internal class ListWindow(
             emptyList()
         }
         val local = when (val current = query) {
-            is LibraryQuery.Songs -> reader.applyCategory(rawLocal, "songs", current.sort, current.filter)
-            is LibraryQuery.AlbumList -> reader.applyCategory(rawLocal, "albums")
+            is LibraryQuery.Songs -> songsChoice?.let { (sort, filter) -> reader.arrangeCategory(rawLocal, "songs", sort, filter) } ?: rawLocal
+            is LibraryQuery.AlbumList -> arrangeAlbums(rawLocal)
             is LibraryQuery.Artists -> reader.applyCategory(rawLocal, "artists")
             LibraryQuery.Playlists, LibraryQuery.PlaylistsPage -> reader.applyCategory(
                 rawLocal, "playlists", fallbackSort = "title", hidesNothing = current == LibraryQuery.Playlists,
@@ -2065,6 +2078,96 @@ internal class ListWindow(
         val first = (viewport.first / pageSize) * pageSize
         val last = (viewport.last / pageSize) * pageSize
         return (first..last step pageSize).toList().ifEmpty { listOf(0) }
+    }
+
+    /** The server orders albums; only the filter applies. */
+    private fun arrangeAlbums(albums: List<LibraryItem>): List<LibraryItem> =
+        queuedChoice?.let { (sort, filter) -> reader.arrangeCategory(albums, "albums", sort, filter) }
+            ?: reader.applyCategory(albums, "albums", preserveServerTitleOrder = true)
+
+    // ---- Going on with a queue ------------------------------------------------------------------------
+
+    /**
+     * The next songs or albums of this list for a queue that was started from it: those after the row the
+     * queue ends with, until [count] of them can play now. [after] names the rows it holds, the last one
+     * first; where none of them is found, [offset] is the place after them, as last known.
+     *
+     * Nothing of the list's own window is written: a screen that shows another stretch of it keeps that
+     * stretch. Called on a handle that was never started.
+     *
+     * Null when that can't be said now: offline with nothing further here, or a read that failed.
+     */
+    suspend fun readOn(after: List<String>, offset: Int, count: Int, choice: Pair<String, String>?): LibraryListRun? {
+        queuedChoice = choice
+        val epoch = reader.sessionEpoch
+        val shown = listSnapshot()
+        val state = cache.listState(spec.listKey)
+        val isAllHere = shown.songsOrder?.whole == true ||
+            (state != null && state.coverage == CacheCoverage.Complete && state.firstLoadedOffset == 0)
+        if (isAllHere || !reader.online || !spec.paged) {
+            val from = placeAfter(after, shown.items) ?: if (after.isEmpty() && shown.leadingOffset == 0) 0 else return null
+            if (from == shown.items.size && !isAllHere) return null
+            return run(shown.items.drop(from), count, shown.leadingOffset + from, endsHere = isAllHere)
+        }
+        // A server that lists no songs by title is asked for them all by the page, not from here.
+        if (epoch == null || (wantsAllSongs(epoch) && !reader.listsSongsByTitle)) return null
+        val sizeParameter = spec.sizeParameter ?: return null
+        // The list may have moved a little since: begin before the place, so the row itself is in the answer.
+        val start = if (after.isEmpty()) 0 else (offset - QUEUE_OVERLAP).coerceAtLeast(0)
+        val rows = mutableListOf<CacheListMember>()
+        var found: LibraryListRun? = null
+        // Under a filter few rows count. What is not found by then is looked for from there the next time.
+        repeat(QUEUE_READS) {
+            val size = (offset - start + count + QUEUE_OVERLAP - rows.size).coerceIn(count.coerceAtMost(MAX_READ), MAX_READ)
+            val page = try {
+                val parameters = spec.parameters + (sizeParameter to size.toString()) + (spec.offsetParameter to (start + rows.size).toString())
+                val sent = reader.sendChecked(spec.endpoint, parameters)
+                val parsed = spec.parse(sent.response.body)
+                cache.writeEntities(CacheWriteStamp(sent.issueSeq, cache.now(), epoch.key), CacheEntitySource.ListPage, parsed.entities)
+                parsed.members to sent.response.totalCount
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                return null
+            }
+            rows += page.first
+            val ends = page.first.isEmpty() || page.second?.let { start + rows.size >= it } == true
+            val items = itemsOf(rows.mapIndexedNotNull { index, row -> cachedRow(index, row) }, dedupe = true).first
+            val from = placeAfter(after, items) ?: (offset - start).coerceAtMost(items.size)
+            val run = run(items.drop(from), count, start + from, endsHere = ends)
+            if (ends || run.items.size == count) return run
+            found = run
+        }
+        return found
+    }
+
+    private fun cachedRow(index: Int, row: CacheListMember): CachedListRow? = when (row.kind) {
+        CacheItemKind.Track -> cache.track(row.rawId)?.let { CachedListRow(index, row.kind, track = it) }
+        CacheItemKind.Album -> cache.album(row.rawId)?.let { CachedListRow(index, row.kind, album = it) }
+        else -> null
+    }
+
+    private fun placeAfter(after: List<String>, items: List<LibraryItem>): Int? {
+        val places = items.withIndex().associate { it.value.rawId to it.index }
+        return after.firstNotNullOfOrNull(places::get)?.plus(1)
+    }
+
+    private fun run(rows: List<LibraryItem>, count: Int, place: Int, endsHere: Boolean): LibraryListRun {
+        val wanted = when {
+            queuedChoice == null -> null
+            query is LibraryQuery.Songs -> arrangeSongs(rows, keepsOrder = true)
+            query is LibraryQuery.AlbumList -> arrangeAlbums(rows)
+            else -> null
+        }?.mapTo(mutableSetOf()) { it.rawId }
+        val plays = mutableListOf<LibraryItem>()
+        var passed = 0
+        for (row in rows) {
+            if (plays.size == count) break
+            passed += 1
+            val playsNow = row !is LibraryItem.Track || row.playability != LibraryPlayability.UnavailableOffline
+            if (playsNow && wanted?.contains(row.rawId) != false) plays += row
+        }
+        return LibraryListRun(plays, rows.take(passed).map { it.rawId }, place + passed, endsHere && passed == rows.size)
     }
 
     private data class AnchorSource(val firstVisibleIndex: Int, val firstVisiblePosition: Int, val order: List<String>)

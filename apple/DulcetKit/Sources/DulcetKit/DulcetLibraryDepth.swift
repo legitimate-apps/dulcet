@@ -99,7 +99,9 @@ public extension DulcetLibrarySession {
                 self.post(DulcetStrings.readerPlaysOnReconnect)
                 return
             }
-            store.playReaderTracks(tracks, shuffle: true, sourceKind: .library, sourceID: nil, sourceName: DulcetStrings.librarySongs)
+            let name = query == .downloaded ? DulcetStrings.libraryDownloaded : store.serverSourceName(orList: DulcetStrings.librarySongs)
+            store.playReaderTracks(tracks, shuffle: true, sourceKind: .library, sourceID: nil, sourceName: name)
+            if query == .shuffleSongs { store.queueFeeder.begin(.shuffle, named: name, queued: tracks, in: self) }
         }
     }
 
@@ -410,6 +412,9 @@ struct DulcetLibrarySongsPage: View {
     let downloaded: Bool
     /// Downloaded opens its songs from its own page; both lists are of songs.
     private var title: String { DulcetStrings.librarySongs }
+    private var sourceName: String {
+        downloaded ? DulcetStrings.libraryDownloaded : store.serverSourceName(orList: title)
+    }
 
     private var scrollsStatus: Bool {
 #if os(macOS)
@@ -443,7 +448,7 @@ struct DulcetLibrarySongsPage: View {
 
     private func shuffle(_ model: DulcetLibraryWindowModel) {
         if downloaded {
-            store.playReaderTracks(model.window?.playableTracks ?? [], shuffle: true, sourceKind: .library, sourceID: nil, sourceName: title)
+            store.playReaderTracks(model.window?.playableTracks ?? [], shuffle: true, sourceKind: .library, sourceID: nil, sourceName: sourceName)
         } else { store.librarySession?.shuffleLibrarySongs(using: store) }
     }
 
@@ -480,7 +485,7 @@ struct DulcetLibrarySongsPage: View {
 #if os(iOS)
                     if !downloaded || model.window?.hasContent == true {
                         DulcetListPlayActions(identifier: "dulcet.songs") {
-                            store.playSongs(from: model, sourceName: title)
+                            store.playSongs(from: model, sourceName: sourceName)
                         } shuffle: { shuffle(model) }
                     }
 #else
@@ -534,9 +539,9 @@ struct DulcetLibrarySongsPage: View {
                          isSeparated: Bool) -> some View {
         DulcetReaderTrackRow(item: item, index: window.leadingOffset + index + 1, showsAlbum: false, showsLibraryQuickAction: !downloaded) { track in
             if downloaded {
-                store.playReaderTracks(window.playableTracks, startingAt: track, sourceKind: .library, sourceID: nil, sourceName: title)
+                store.playReaderTracks(window.playableTracks, startingAt: track, sourceKind: .library, sourceID: nil, sourceName: sourceName)
             } else {
-                store.playSong(track, inSongs: window.playableTracks, sourceName: title)
+                store.playSong(track, in: window, of: model.query, sourceName: sourceName)
             }
         }
         .id(item.id)

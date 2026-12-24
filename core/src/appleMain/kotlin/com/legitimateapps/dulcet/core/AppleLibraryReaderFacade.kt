@@ -298,6 +298,26 @@ public class AppleLibraryReaderClient internal constructor(
     }
 
     /**
+     * The next rows of [request]'s list for a queue started from it ([ListWindow.readOn]); [sort] and [filter]
+     * are Songs' when it was started. A page showing the list is not touched. Null: ask again later.
+     */
+    public fun readOn(
+        request: AppleLibraryWindowRequest,
+        after: List<String>,
+        offset: Int,
+        count: Int,
+        sort: String?,
+        filter: String?,
+        completion: (AppleLibraryListRun?) -> Unit,
+    ): AppleLibraryReaderOperation = operation(completion, failed = { null }) { session ->
+        val query = (request.toTarget() as AppleLibraryWindowTarget.Screen).query
+        val choice = if (sort != null && filter != null) sort to filter else null
+        session.reader.readOn(query, after, offset, count, choice)?.let { run ->
+            AppleLibraryListRun(run.items.map { it.toApple(session.reader.cache.serverId) }, run.passed, run.nextOffset, run.ends)
+        }
+    }
+
+    /**
      * What the device has for one screen now: a single [AppleLibraryWindowListener.prepareWindowPublication]
      * on the reader's thread. No window stays open, so nothing is read again when the server is
      * expected or answers, and whatever is asked next waits for this one read only.
@@ -856,6 +876,15 @@ public class AppleLibraryWindowRequest(
     /** `byYear` only; zero or negative means none. */
     public val toYear: Int,
     public val musicFolderId: String?,
+)
+
+/** What [AppleLibraryReaderClient.readOn] found: the rows that can play, all rows passed, and the place after them. */
+public class AppleLibraryListRun internal constructor(
+    public val items: List<AppleLibraryReaderItem>,
+    public val passed: List<String>,
+    public val nextOffset: Int,
+    /** The list has nothing after these. */
+    public val ends: Boolean,
 )
 
 /** What a request opens: one screen, or one home-screen row. */
