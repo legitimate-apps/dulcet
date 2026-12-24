@@ -42,5 +42,10 @@ with a weight above 0, as an app counted them in the music library on the device
 the person's own station starts from. Each call replaces the one before, no other account and no administrator can read
 them, and disconnecting Apple Music deletes them.
 
+**Safely.** `answerDulcetStreamingStep` takes `values` only in the body of a POST. Connecting works from the home
+network, and from elsewhere once the server knows its https address (`public-url` or `routes`); until then the
+first step is `failed` with the `reason` `https-required`. A browser that comes back from a service is asked whether to connect it to the named
+account, so a sign-in link sent to somebody else can't take their service unnoticed.
+
 Somebody else's connection or service is `70`. When Music Assistant doesn't answer, the error is `0` with the reason
 `upstream-unavailable`.

@@ -2,9 +2,12 @@ package com.legitimateapps.dulcet.server.api
 
 import com.legitimateapps.dulcet.server.ServerContext
 import com.legitimateapps.dulcet.server.streaming.MusicAssistantFailure
+import com.legitimateapps.dulcet.server.streaming.Players
 import com.legitimateapps.dulcet.server.streaming.StreamingServices
 import com.legitimateapps.dulcet.server.v1.j
 import com.legitimateapps.dulcet.server.v1.origin
+import io.ktor.http.HttpMethod
+import io.ktor.server.request.httpMethod
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -24,15 +27,27 @@ fun streamingHandlers(ctx: ServerContext): Map<String, Handler> {
         "available" to StreamingServices.OFFERED,
     ))
     fun step(value: JsonObject) = extensionReply("dulcetStreamingStep", value)
+    /** This server as the person's device reaches it. A sign-in never crosses the internet unprotected. */
+    fun origin(call: Call) = call.ktor.origin().also {
+        if (!it.startsWith("https://") && !Players.fromHome(call.ktor)) throw SubsonicError(0, "A service is connected from the home network, or once public-url gives this server's https address", "https-required")
+    }
     return mapOf(
         "getDulcetStreaming" to handler { c -> answer(c) },
         "orderDulcetStreaming" to handler { c -> services.order(c.user.id, c.params("id")); answer(c) },
         "disconnectDulcetStreaming" to handler { c -> services.disconnect(c.user.id, c.required("id")); answer(c) },
-        "connectDulcetStreaming" to handler { c -> step(services.connect(c.user.id, c.required("service"), c.ktor.origin())) },
-        "getDulcetStreamingStep" to handler { c -> step(services.step(c.user.id, c.required("id"), c.ktor.origin())) },
+        "connectDulcetStreaming" to handler { c ->
+            val service = c.required("service")
+            // Said as a step that failed, so the person reads why where they tapped.
+            step(try { services.connect(c.user.id, service, origin(c)) } catch (error: SubsonicError) {
+                if (error.reason != "https-required") throw error
+                j("id" to "", "service" to service, "type" to "failed", "error" to "Only at home: this server has no https address yet", "reason" to error.reason)
+            })
+        },
+        "getDulcetStreamingStep" to handler { c -> step(services.step(c.user.id, c.required("id"), origin(c))) },
         "answerDulcetStreamingStep" to handler { c ->
+            if (c.ktor.request.httpMethod != HttpMethod.Post || c.ktor.request.queryParameters["values"] != null) throw SubsonicError(0, "values belong in the body of a POST", "invalid-request")
             val values = runCatching { Json.parseToJsonElement(c.required("values")) as JsonObject }.getOrElse { throw SubsonicError(0, "values is a JSON object", "invalid-request") }
-            step(services.answer(c.user.id, c.required("id"), values, c.ktor.origin()))
+            step(services.answer(c.user.id, c.required("id"), values, origin(c)))
         },
         "setDulcetStreamingTaste" to handler { c ->
             val said = runCatching { Json.parseToJsonElement(c.required("artists")) as JsonObject }.getOrNull()?.takeIf { it.size <= 200 } ?: throw SubsonicError(0, "artists is a JSON object of up to 200 names", "invalid-request")

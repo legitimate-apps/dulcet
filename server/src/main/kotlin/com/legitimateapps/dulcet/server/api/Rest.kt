@@ -271,6 +271,9 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
             // These may read the whole library, on another thread and in transactions of their own.
             "getDulcetPlaylistMaker", "setDulcetPlaylistMaker", "getDulcetPlaylistRecipes", "getDulcetPlaylistRecipe", "getDulcetPlaylistIngredients",
             "saveDulcetPlaylistRecipe", "removeDulcetPlaylistRecipe", "askDulcetPlaylistQuestions", "makeDulcetPlaylist", "cancelDulcetPlaylist", "undoDulcetPlaylist",
+            // Music Assistant answers these, and may take a minute.
+            "getDulcetStreaming", "orderDulcetStreaming", "disconnectDulcetStreaming", "connectDulcetStreaming", "getDulcetStreamingStep", "answerDulcetStreamingStep",
+            "cancelDulcetStreamingStep", "setDulcetStreamingTaste",
         )
         private val WRITING = setOf(
             "star", "unstar", "setRating", "scrobble", "createPlaylist", "updatePlaylist", "deletePlaylist", "setDulcetLibraryShows",

@@ -53,11 +53,22 @@ internal class MusicAssistantFailure(val status: Int, message: String, val detai
 
 /** Music Assistant's command interface: every command is a POST to `/api`, the token rides in a header. */
 internal class MusicAssistant(private val url: String, @Volatile var token: String?) {
+    /** Gets another token once this one is refused; null where none can be got. A token lasts a year. */
+    @Volatile var renew: (suspend (old: String) -> String?)? = null
     private val http: HttpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()
     private val json = Json { ignoreUnknownKeys = true }
 
     suspend fun call(command: String, timeout: Duration = Duration.ofSeconds(30), arguments: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit = {}): JsonElement {
-        val token = token ?: throw MusicAssistantFailure(0, "Music Assistant is not set up yet")
+        val used = token ?: throw MusicAssistantFailure(0, "Music Assistant is not set up yet")
+        return try { send(used, command, timeout, arguments) } catch (error: MusicAssistantFailure) {
+            if (error.status != 401) throw error
+            val next = token.takeIf { it != used } ?: renew?.invoke(used) ?: throw error
+            token = next
+            send(next, command, timeout, arguments)
+        }
+    }
+
+    private suspend fun send(token: String, command: String, timeout: Duration, arguments: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit): JsonElement {
         val body = buildJsonObject { put("message_id", "1"); put("command", command); put("args", buildJsonObject(arguments)) }
         val request = HttpRequest.newBuilder(URI("$url/api")).timeout(timeout)
             .header("Content-Type", "application/json").header("Authorization", "Bearer $token")
