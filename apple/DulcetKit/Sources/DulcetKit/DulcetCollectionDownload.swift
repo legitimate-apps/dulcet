@@ -34,8 +34,9 @@ enum DulcetCollectionDownloadState: Equatable {
     case arriving(Int, of: Int)
     case here
 
-    /// Nil where there is nothing to download.
-    init?(albumTracks tracks: [DulcetTrack], state: (DulcetTrack) -> DulcetDownloadState) {
+    /// Nil where there is nothing to download. An album that comes by itself is not offered: it is on its way
+    /// until it is here, unless one of its songs failed.
+    init?(albumTracks tracks: [DulcetTrack], comesByItself: Bool, state: (DulcetTrack) -> DulcetDownloadState) {
         guard !tracks.isEmpty else { return nil }
         let states = tracks.map(state)
         let here = states.filter { $0 == .downloaded || $0 == .stale }.count
@@ -43,8 +44,11 @@ enum DulcetCollectionDownloadState: Equatable {
             self = .here
         } else if states.contains(where: { $0 == .queued || $0 == .downloading }) {
             self = .arriving(here, of: tracks.count)
+        } else if states.contains(.waitingForWiFi) {
+            self = .waitingForWiFi
         } else {
-            self = states.contains(.waitingForWiFi) ? .waitingForWiFi : .offered
+            let failed = states.contains { $0 == .failed || $0 == .interrupted || $0 == .missingFile }
+            self = comesByItself && !failed ? .arriving(here, of: tracks.count) : .offered
         }
     }
 
