@@ -214,7 +214,11 @@ class WishJobs(private val ctx: ServerContext, private val clock: () -> Long = S
                 if (delivery(this).to != (worker.inside ?: WORKER)) null
                 else query("SELECT * FROM api_wish_job WHERE (state='waiting' AND next_attempt<=?) OR (state='working' AND alive<?) ORDER BY created,id", now, now - SILENT_AFTER, map = ::job).firstOrNull { it.id !in passed }
             } ?: return null
-            try { if (arrived(next)) continue } catch (_: UpstreamUnavailable) { passed += next.id; continue }
+            try {
+                if (arrived(next)) continue
+                // A second copy of what is here could only take its place, whoever may see it.
+                if (db.read { wishes(this, next.id) }.any { ctx.wishFulfilment.isInTheHouse(it) }) { passed += next.id; continue }
+            } catch (_: UpstreamUnavailable) { passed += next.id; continue }
             val taken = db.write {
                 val worker = asking.live(ctx)
                 if (delivery(this).to != (worker.inside ?: WORKER)) return@write null

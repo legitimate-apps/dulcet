@@ -58,7 +58,7 @@ internal data class ServerLidarrConnection(
 
 internal data class ServerLidarrProfile(val id: Int, val name: String)
 
-/** [problem] is `unreachable`, `refused-key`, `not-lidarr`, `too-old`, one a later server adds, or null when it works. */
+/** [problem] is `unreachable`, `refused-key`, `not-lidarr`, `too-old`, `no-recycle-bin`, one a later server adds, or null when it works. */
 internal data class ServerLidarrTest(
     val problem: String?,
     val rootFolders: List<String>,
