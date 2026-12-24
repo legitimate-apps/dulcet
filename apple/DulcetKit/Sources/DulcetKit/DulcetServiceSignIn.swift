@@ -15,6 +15,7 @@ struct DulcetServiceSignIn {
         private let page: DulcetServiceSignIn
         private var ending: Task<Void, Never>?
         private var popups: [WKWebView] = []
+        private weak var view: WKWebView?
 
         init(_ page: DulcetServiceSignIn) { self.page = page }
 
@@ -25,6 +26,7 @@ struct DulcetServiceSignIn {
             configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
             let view = WKWebView(frame: .zero, configuration: configuration)
             view.uiDelegate = self
+            self.view = view
             view.load(URLRequest(url: page.url))
             return view
         }
@@ -33,11 +35,13 @@ struct DulcetServiceSignIn {
             guard ending == nil else { return }
             Task {
                 guard ending == nil, isWhole(await values(in: store)) else { return }
+                // Signed in: what the service shows next, its home page or an advertisement, is nothing anybody came for.
+                view?.isHidden = true
                 ending = Task {
                     // The ones it can do without come with the next answer, if at all.
                     try? await Task.sleep(for: .seconds(1.5))
                     let found = await values(in: store)
-                    guard !Task.isCancelled, isWhole(found) else { ending = nil; return }
+                    guard !Task.isCancelled, isWhole(found) else { ending = nil; view?.isHidden = false; return }
                     store.remove(self)
                     page.finished(found)
                 }

@@ -195,6 +195,7 @@ private struct DulcetStreamingStepSheet: View {
                         services.answer(found.map { .init(key: $0.key, value: $0.value, isSwitch: false) })
                     }
                     .ignoresSafeArea(edges: .bottom)
+                    .background { ProgressView() } // Seen once the page is done.
                 }
             }
         }
