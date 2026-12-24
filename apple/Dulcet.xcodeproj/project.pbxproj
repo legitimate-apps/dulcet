@@ -2925,7 +2925,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
-				CODE_SIGN_ENTITLEMENTS = "DulcetWidgets/dev-ios.entitlements";
+				CODE_SIGN_ENTITLEMENTS = "DulcetWidgets/dev-ios-widgets.entitlements";
 				INFOPLIST_FILE = DulcetIOSWidgets/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -3456,7 +3456,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
-				CODE_SIGN_ENTITLEMENTS = "DulcetWidgets/dev-ios.entitlements";
+				CODE_SIGN_ENTITLEMENTS = "DulcetWidgets/dev-ios-widgets.entitlements";
 				CODE_SIGN_IDENTITY = "Apple Distribution";
 				CODE_SIGN_STYLE = Manual;
 				INFOPLIST_FILE = DulcetIOSWidgets/Info.plist;
@@ -3494,7 +3494,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
-				CODE_SIGN_ENTITLEMENTS = "DulcetWidgets/prod-ios.entitlements";
+				CODE_SIGN_ENTITLEMENTS = "DulcetWidgets/prod-ios-widgets.entitlements";
 				CODE_SIGN_IDENTITY = "Apple Distribution";
 				CODE_SIGN_STYLE = Manual;
 				INFOPLIST_FILE = DulcetIOSWidgetsRelease/Info.plist;
@@ -3702,7 +3702,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
-				CODE_SIGN_ENTITLEMENTS = "DulcetWidgets/prod-ios.entitlements";
+				CODE_SIGN_ENTITLEMENTS = "DulcetWidgets/prod-ios-widgets.entitlements";
 				INFOPLIST_FILE = DulcetIOSWidgetsRelease/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
