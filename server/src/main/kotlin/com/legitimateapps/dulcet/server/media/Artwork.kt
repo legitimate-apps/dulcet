@@ -230,11 +230,14 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         val covers = source.covers.mapNotNull { cover -> key(cover)?.let { it to cover } }
         val drawn = cacheFolder.resolve("art/playlists").resolve(hash(covers.joinToString("\n") { it.first }) + ".jpg")
         if (!Files.isRegularFile(drawn)) {
-            val images = covers.map { (key, cover) -> (if (cover is Source.Embedded) alreadyRead(key.removePrefix("embedded|")) else load(cover)) ?: return null }
-            // One at a time: a list of playlists asks for all of them at once.
+            val images = covers.map { (key, cover) -> cover to ((if (cover is Source.Embedded) alreadyRead(key.removePrefix("embedded|")) else load(cover)) ?: return null) }
+            // One at a time: a list of playlists asks for all of them at once. And from the copies the apps ask for, since
+            // reading four whole covers can take a second.
             synchronized(drawing) {
                 if (!Files.isRegularFile(drawn)) {
-                    val pictures = images.mapNotNull { image -> runCatching { ImageIO.read(ByteArrayInputStream(image.bytes)) }.getOrNull() }
+                    val pictures = (images zip places(images.size, TOGETHER_EDGE)).mapNotNull { (image, place) ->
+                        runCatching { ImageIO.read(ByteArrayInputStream(resized(image.first, image.second, maxOf(place.width, place.height)).bytes)) }.getOrNull()
+                    }
                     if (pictures.isEmpty()) return null
                     write(drawn, encodeJpeg(square(pictures, TOGETHER_EDGE)))
                 }
@@ -305,12 +308,18 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
             is Source.Several -> "several"
         }
         val key = MessageDigest.getInstance("SHA-256").run { update(stamp.toByteArray()); digest(original.bytes) }.take(16).joinToString("") { "%02x".format(it) }
-        val cached = cacheFolder.resolve("art").resolve(key.take(2)).resolve("${key}_$clamped.jpg")
+        val folder = cacheFolder.resolve("art").resolve(key.take(2))
+        // A copy for rows is made from the one for tiles instead of reading the whole cover again. Its name ends in s:
+        // those without it are from before 2026-12-24 and speckled.
+        val small = 2 * clamped <= TILE_EDGE
+        val cached = folder.resolve(if (small) "${key}_${clamped}s.jpg" else "${key}_$clamped.jpg")
         if (Files.isRegularFile(cached)) return Image(Files.readAllBytes(cached), "image/jpeg")
-        val decoded = runCatching { ImageIO.read(ByteArrayInputStream(original.bytes)) }.getOrNull() ?: return original
+        val larger = if (small) resized(source, original, TILE_EDGE) else original
+        val decoded = runCatching { ImageIO.read(ByteArrayInputStream(larger.bytes)) }.getOrNull() ?: return original
         if (decoded.width <= clamped && decoded.height <= clamped) return original
         val bytes = encodeJpeg(scale(decoded, clamped))
         write(cached, bytes)
+        if (small) Files.deleteIfExists(folder.resolve("${key}_$clamped.jpg"))
         return Image(bytes, "image/jpeg")
     }
 
@@ -341,7 +350,9 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
     companion object {
         const val REMOTE_CACHE_SECONDS = 86_400L
         const val STAND_IN_CACHE_SECONDS = 300L
-        private const val TOGETHER_EDGE = 1024
+        /** The size the apps ask for in a grid of albums. */
+        private const val TILE_EDGE = 512
+        private const val TOGETHER_EDGE = 2 * TILE_EDGE
         /** Artist pictures in an artist folder, in preference order, matched in any letter case. Only `artist`: in a
          * multi-disc layout (Artist/Album/CD1) the folder above the tracks is the album, whose `folder`, `cover`,
          * `poster` or `thumb` picture is the album's own. */
@@ -369,33 +380,44 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
             else -> "application/octet-stream"
         }
 
+        /** In halves as far as that goes: in one big step most of the picture is left out, which breaks thin lines and letters. */
         fun scale(source: BufferedImage, edge: Int): BufferedImage {
             val ratio = minOf(edge.toDouble() / source.width, edge.toDouble() / source.height)
             val width = maxOf(1, (source.width * ratio).toInt())
             val height = maxOf(1, (source.height * ratio).toInt())
+            var picture = source
+            while (picture.width >= 2 * width && picture.height >= 2 * height) picture = drawn(picture, picture.width / 2, picture.height / 2, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+            return drawn(picture, width, height, RenderingHints.VALUE_INTERPOLATION_BICUBIC)
+        }
+
+        private fun drawn(source: BufferedImage, width: Int, height: Int, interpolation: Any): BufferedImage {
             val target = BufferedImage(width, height, BufferedImage.TYPE_INT_RGB)
             val g = target.createGraphics()
-            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC)
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, interpolation)
             g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY)
             g.drawImage(source, 0, 0, width, height, null)
             g.dispose()
             return target
         }
 
-        /** Up to four [pictures] in a square, placed as the apps place them: two side by side, a third under them, each filling its part. */
-        private fun square(pictures: List<BufferedImage>, edge: Int): BufferedImage {
+        /** Where up to four covers stand in a square, as in the apps: two side by side, a third under them. */
+        private fun places(count: Int, edge: Int): List<Rectangle> {
             val half = edge / 2
-            val places = when (pictures.size) {
+            return when (count) {
                 1 -> listOf(Rectangle(0, 0, edge, edge))
                 2 -> listOf(Rectangle(0, 0, half, edge), Rectangle(half, 0, half, edge))
                 3 -> listOf(Rectangle(0, 0, half, half), Rectangle(half, 0, half, half), Rectangle(0, half, edge, half))
                 else -> listOf(Rectangle(0, 0, half, half), Rectangle(half, 0, half, half), Rectangle(0, half, half, half), Rectangle(half, half, half, half))
             }
+        }
+
+        /** Each of [pictures] fills its place. */
+        private fun square(pictures: List<BufferedImage>, edge: Int): BufferedImage {
             val target = BufferedImage(edge, edge, BufferedImage.TYPE_INT_RGB)
             val g = target.createGraphics()
             g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC)
             g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY)
-            for ((picture, place) in pictures zip places) {
+            for ((picture, place) in pictures zip places(pictures.size, edge)) {
                 val ratio = maxOf(place.width.toDouble() / picture.width, place.height.toDouble() / picture.height)
                 val width = maxOf(place.width, (picture.width * ratio).toInt())
                 val height = maxOf(place.height, (picture.height * ratio).toInt())

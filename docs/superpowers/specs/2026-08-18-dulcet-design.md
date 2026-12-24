@@ -17632,7 +17632,8 @@ Work already admitted can overlap a new scan or transcode.
   - Sources, in order: the folder image, then embedded art (extracted with ffmpeg). An artist
     (`ar-`) takes an image file in its artist folder first, then the configured Connections
     (§28, 2026-11-26), then its first album's cover.
-  - Resized with ImageIO and cached as JPEG.
+  - Resized with ImageIO, halving until the size is near, and cached as JPEG. Sizes up to 256 are made from the
+    512 copy.
   - A known item with no art gets a generated placeholder. An unknown id is error 70.
 
 ### 29.4 Users and per-user data
