@@ -931,7 +931,7 @@ struct DulcetServerSectionPage: View {
         switch section {
         case .recent:
 #if os(macOS)
-            DulcetMacAlbumsPage(type: .newest, title: DulcetStrings.newOnServer, category: nil, find: DulcetStrings.findInRecentlyAdded)
+            DulcetMacAlbumsPage(type: .newest, title: DulcetStrings.newOnServer, category: nil)
 #else
             DulcetReaderAlbumGridView(type: .newest, title: DulcetStrings.newOnServer)
 #endif
