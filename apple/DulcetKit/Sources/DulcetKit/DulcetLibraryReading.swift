@@ -1589,7 +1589,7 @@ public final class DulcetLibraryWindowModel {
         if let header = window.header { session?.observe([header]) }
         let atStart = self.window?.leadingOffset == 0 && window.leadingOffset == 0
             && visible.values.contains { $0.index == 0 }
-        let rowsMoved = placeVisibleRows(in: window) || visible.isEmpty
+        let rowsMoved = placeVisibleRows(in: window) || visible.isEmpty && anchoredRowMoved(in: window)
         // A page with no rows yet has no place to hold.
         if self.window != nil || window.anchorIsChosen, let request = anchorRequest(for: window, holdsPlace: rowsMoved && !atStart) {
             anchorRequest = request
@@ -1703,6 +1703,13 @@ public final class DulcetLibraryWindowModel {
             rowFrames[id] = nil
         }
         return true
+    }
+
+    /// Whether the row the reader holds stands elsewhere in the window about to be shown. Behind another
+    /// tab no row is on screen, and the list keeps its own place unless rows arrived above it.
+    private func anchoredRowMoved(in next: DulcetLibraryWindow) -> Bool {
+        guard let held = next.anchorID, let window else { return true }
+        return window.items.firstIndex { $0.id.rawID == held } != next.items.firstIndex { $0.id.rawID == held }
     }
 
     private func anchorRequest(for window: DulcetLibraryWindow, holdsPlace: Bool) -> DulcetListAnchorRequest? {
