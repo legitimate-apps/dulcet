@@ -12,6 +12,7 @@ import io.ktor.server.cio.CIO
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.testing.testApplication
 import java.nio.file.Files
+import java.util.UUID
 import kotlin.io.path.writeText
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
@@ -134,7 +135,7 @@ class PlaylistMakerTest {
         val alice = ctx.users.create("alice", "password", false); music(); val token = token(alice); val worker = worker(alice)
         testApplication {
             application { dulcetModule(ctx) }
-            val id = client.post("/me/playlist-recipes", token, j("request" to "Four songs", "make" to true)).body.said("id")
+            val id = client.post("/me/playlist-recipes", token, j("title" to "Four", "request" to "Four songs", "make" to true)).body.said("id")
             client.serve(worker) { job, tool -> tool("save_playlist", list(client.numbers(job, "A1 – R1 song 1", "A2 – R2 song 1", "A3 – R3 song 1", "A4 – R4 song 1"), "Four")) }
             val playlist = client.get("/me/playlist-recipes/$id", token).body.said("playlistId")
             // By hand, and over /rest as another app would: the second song goes, one of their own comes.
@@ -161,6 +162,7 @@ class PlaylistMakerTest {
             val updated = client.get("/me/playlist-recipes/$id", token).body
             assertEquals("My name for it", client.get("/playlists/$playlist", token).body.said("name"), "their own name stays"); assertEquals(JsonPrimitive(true), updated["canUndo"])
             assertEquals(mapOf("R1/10" to "new here", "R4/1" to updated.each("notes").first { it.said("trackId") == "R4/1" }.said("note")), updated.each("notes").associate { it.said("trackId") to it.said("note") }.filterKeys { it != "R1/1" }, "a song that stays keeps its note")
+            client.rest("updatePlaylist", "alice", "password", "playlistId" to playlist, "name" to "Since then")
             val undone = client.post("/me/playlist-recipes/$id/undo", token)
             assertEquals(200, undone.status); assertEquals(listOf("R1/1", "R3/1", "R4/1", "R5/5"), client.items(playlist, token)); assertEquals(JsonPrimitive(false), undone.body["canUndo"])
             assertEquals(listOf("R1/1 alice", "R3/1 bob", "R4/1 alice", "R5/5 alice"), added())
@@ -168,6 +170,7 @@ class PlaylistMakerTest {
             // Taken out once stays out, also after an undo and another update.
             client.post("/me/playlist-recipes/$id/make", token)
             client.serve(worker) { job, tool -> assertContains(job.said("prompt"), "I took out: A2 – R2 song 1"); assertContains(job.said("prompt"), "· I put this in myself"); tool("save_playlist", list(client.numbers(job, "A1 – R1 song 1", "A5 – R5 song 5", "A6 – R6 song 1"))) }
+            assertEquals("Since then", client.get("/playlists/$playlist", token).body.said("name"), "a name of theirs stays through an undo and every update after")
             client.rest("updatePlaylist", "alice", "password", "playlistId" to playlist, "songIdToAdd" to "R2/2")
             assertEquals(JsonPrimitive(false), client.get("/me/playlist-recipes/$id", token).body["canUndo"], "an update they have worked on since is not thrown away"); assertEquals(409, client.post("/me/playlist-recipes/$id/undo", token).status)
         }
@@ -344,7 +347,9 @@ class PlaylistMakerTest {
             assertEquals("A1 Essentials", recipe("getDulcetPlaylistRecipe", "id" to "artist:ar-A1").said("title"))
             val open = recipe("saveDulcetPlaylistRecipe", "request" to "For later"); assertEquals("For now", recipe("saveDulcetPlaylistRecipe", "id" to open.said("id"), "request" to "For now").said("request"))
             assertEquals("ok", app("removeDulcetPlaylistRecipe", "id" to open.said("id")).said("status")); assertEquals(emptyList(), recipes())
-            val id = recipe("makeDulcetPlaylist", "request" to "Slow ones", "seed" to "artist:ar-A3", "maker" to "test").also { assertEquals("waiting", it.said("state")) }.said("id")
+            // Under an id the app made, so that it can ask again when the answer was lost on the way.
+            val id = UUID.randomUUID().toString(); repeat(2) { assertEquals("waiting", recipe("makeDulcetPlaylist", "id" to id, "request" to "Slow ones", "seed" to "artist:ar-A3", "maker" to "test").said("state")) }
+            assertEquals(JsonPrimitive(70), app("makeDulcetPlaylist", "id" to "one", "request" to "Slow ones").getValue("error").jsonObject["code"])
             client.serve(worker) { job, tool -> assertContains(job.said("prompt"), "Slow ones"); tool("save_playlist", list(client.numbers(job, "A3 – R3 song 1", "A3 – R3 song 2"), "Slow A3")) }
             val made = recipe("getDulcetPlaylistRecipe", "id" to id); assertEquals("made", made.said("state")); assertEquals(said(client.get("/me/playlist-recipes/$id", token).body), JsonObject(made - "covers")); assertTrue(made.getValue("covers").jsonArray.isNotEmpty()); assertEquals(listOf(id), recipes().map { it.said("id") })
             assertEquals(listOf("Slow A3"), app("getPlaylists").getValue("playlists").jsonObject.each("playlist").map { it.said("name") })

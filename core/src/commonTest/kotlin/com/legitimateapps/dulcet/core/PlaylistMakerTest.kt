@@ -36,47 +36,52 @@ class PlaylistMakerTest {
     private fun recipe(id: String, more: String = "") = """"dulcetPlaylistRecipe":{"id":"$id","type":"playlistRecipe","origin":"asked","request":"Slow ones","state":"open"$more}"""
 
     @Test
-    fun aRequestIsReadWithEverythingTheMakerSaid() = runTest {
-        val server = Server(FakePlaylistServer { 0 }) { _, _ -> recipe("r1", ""","state":"working","kind":"update","seeds":[{"type":"artist","id":"ar:1"}],
-            "progress":{"startedAt":"2026-12-23T18:00:00.000Z","step":{"kind":"artists","names":["Blur"]},"considered":41,"trackIds":["s1"]},"madeAt":"1970-01-01T00:00:02.000Z",
-            "questions":{"questions":[{"question":"Slow how?","answers":["Sad"]}],"request":"Slow, sad ones"},"newSongs":3,"canUndo":true,"later":{"a":1},
+    fun whatTheMakerSaidIsReadAndWhatThisVersionDoesNotKnowIsLeftOut() = runTest {
+        val server = Server(FakePlaylistServer { 0 }) { _, _ -> recipe("r1", ""","state":"working","progress":{"step":{"kind":"artists"},"considered":41},"later":{"a":1},
             "notes":[{"entryId":"e1","trackId":"s1","note":"It opens softly"}],"missing":[{"artist":"Blur","title":"Tender"}]""") }
-        val read = server.source().recipe("r1")
-        assertEquals(true, read.active)
-        assertEquals("update", read.doing)
-        assertEquals(listOf(PlaylistSeed("artist", "ar:1")), read.seeds)
-        assertEquals(PlaylistRecipe.Progress("2026-12-23T18:00:00.000Z", PlaylistRecipe.Step("artists", listOf("Blur")), 41, listOf("s1")), read.progress)
-        assertEquals("Slow, sad ones", read.questions?.request)
-        assertEquals(listOf("Sad"), read.questions?.questions?.single()?.answers)
-        assertEquals(2_000L, read.madeAtMilliseconds)
-        assertEquals("It opens softly", read.notes.single().note)
+        val read = server.source().recipe("r1")!!
+        assertEquals(41, read.progress?.considered)
+        assertEquals(listOf(PlaylistRecipe.Note("s1", "It opens softly")), read.notes)
         assertEquals(listOf(PlaylistRecipe.Missing("Blur", "Tender")), read.missing)
     }
 
+    /** The answer to Make can be lost while the server has the request. Asked again, it must not become two playlists and two of the day's. */
     @Test
-    fun aNewRequestIsKeptBeforeItIsMade() = runTest {
-        val server = Server(FakePlaylistServer { 0 }) { endpoint, _ -> recipe("r1", if (endpoint.startsWith("make")) ""","state":"waiting","kind":"make"""" else "") }
-        val source = server.source()
-        val asked = PlaylistRequest("Slow", "Slow ones", listOf(PlaylistSeed("artist", "a1"), PlaylistSeed("album", "b1")), "opus")
-        assertEquals("waiting", source.make(null, asked).state)
-        assertEquals(listOf("saveDulcetPlaylistRecipe", "makeDulcetPlaylist"), server.asked.map { it.first })
-        assertEquals(listOf("title" to "Slow", "request" to "Slow ones", "maker" to "opus", "seed" to "artist:a1", "seed" to "album:b1"), server.asked[0].second)
-        assertEquals(listOf("id" to "r1"), server.asked[1].second)
-        source.make("r1", PlaylistRequest(seeds = emptyList()))
-        assertEquals("makeDulcetPlaylist" to listOf("id" to "r1", "seed" to ""), server.asked.last(), "no seeds is something else than no change of them")
-        source.ask(null, asked)
-        assertEquals(listOf("saveDulcetPlaylistRecipe", "askDulcetPlaylistQuestions"), server.asked.takeLast(2).map { it.first })
+    fun aRequestWhoseAnswerWasLostIsLookedForBeforeItIsMadeAgain() {
+        val made = mutableSetOf<String>()
+        var arrives = false
+        val server = Server(FakePlaylistServer { 0 }) { endpoint, parameters ->
+            val id = parameters.getValue("id")
+            if (endpoint == "makeDulcetPlaylist") {
+                if (arrives) made += id
+                throw LibraryRequestFailure(DomainError.Transport.Timeout)
+            }
+            if (id in made) recipe(id, ""","state":"waiting"""") else null
+        }
+        session(server) { session ->
+            val asked = PlaylistRequest("Slow ones")
+            fun makes() = server.asked.filter { it.first == "makeDulcetPlaylist" }.map { it.second.toMap()["id"] }
+
+            assertFailsWith<LibraryRequestFailure> { session.playlistMaker.make(null, asked) }
+            arrives = true
+            assertFailsWith<LibraryRequestFailure> { session.playlistMaker.make(null, asked) }
+            assertEquals(listOf(made.single(), made.single()), makes(), "it never arrived: made under the same id")
+            assertEquals(made.single(), session.playlistMaker.make(null, asked).id)
+            assertEquals(2, makes().size, "it had arrived: found, and not asked for again")
+
+            assertFailsWith<LibraryRequestFailure> { session.playlistMaker.make(null, asked) }
+            assertEquals(2, made.size, "after an answer the same words are a new one")
+        }
     }
 
     @Test
     fun aRequestThisVersionCannotReadIsLeftOutAndTheOthersStay() = runTest {
         val server = Server(FakePlaylistServer { 0 }) { endpoint, _ -> when (endpoint) {
-            "getDulcetPlaylistMaker" -> """"dulcetPlaylistMaker":{"makers":[{"id":"opus","name":"Opus 5.6","seenAt":"x","here":false}],"about":"","never":["A2"],"listening":[]}"""
-            else -> """"dulcetPlaylistRecipes":{"recipe":[{"id":"r1","request":"One"},{"request":"no id"},{"id":"r2","request":"Two","seeds":7}]}"""
+            "getDulcetPlaylistMaker" -> """"dulcetPlaylistMaker":{"makers":[{"id":"opus","name":"Opus 5.6","seenAt":"x","here":false}],"about":"","listening":[]}"""
+            else -> """"dulcetPlaylistRecipes":{"recipe":[{"id":"r1","request":"One"},{"request":"no id"},{"id":"r2","request":"Two","covers":7}]}"""
         } }
         val page = server.source().page()
         assertEquals(listOf(PlaylistMakerPage.Maker("opus", "Opus 5.6", here = false)), page.makers)
-        assertEquals(listOf("A2"), page.never)
         assertEquals(listOf("r1"), page.recipes.map { it.id })
         assertFailsWith<LibraryRequestFailure> { Server(FakePlaylistServer { 0 }) { _, _ -> """"other":{}""" }.source().recipe("r1") }
     }
@@ -112,7 +117,7 @@ class PlaylistMakerTest {
     @Test
     fun theOutlinesAreThereBeforeAnyRequestAndAnArtistWithFewSongsHasNone() {
         val server = Server(FakePlaylistServer { 0 }) { endpoint, parameters -> when (endpoint) {
-            "getDulcetPlaylistMaker" -> """"dulcetPlaylistMaker":{"makers":[{"id":"opus","name":"Opus 5.6","here":true}],"about":"I cook late.","never":[],"listening":[]}"""
+            "getDulcetPlaylistMaker" -> """"dulcetPlaylistMaker":{"makers":[{"id":"opus","name":"Opus 5.6","here":true}]}"""
             "getDulcetPlaylistRecipes" -> """"dulcetPlaylistRecipes":{"recipe":[{"id":"r1","request":"One","title":"An idea"}]}"""
             else -> if (parameters["id"] == "artist:a1") recipe("artist:a1", ""","title":"A1 Essentials"""") else null
         } }
@@ -138,7 +143,7 @@ class PlaylistMakerTest {
             session.playlistMaker.recipe("r1")
             assertEquals(emptyList(), shown.last().items)
             made = inner.add("Slow ones", listOf("song-1")).id
-            assertEquals(made, session.playlistMaker.recipe("r1").playlistId)
+            assertEquals(made, session.playlistMaker.recipe("r1")?.playlistId)
             assertEquals(listOf("Slow ones"), shown.last().items.map { (it as LibraryItem.Playlist).name })
             val requests = inner.log.size
             session.playlistMaker.recipe("r1")

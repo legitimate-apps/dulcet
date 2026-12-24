@@ -23,7 +23,9 @@ JSON/XML/JSONP and error envelopes follow [Discover](dulcet-discover-extension.m
 `request`. A seed is `artist:`, `album:`, `track:` or `playlist:` and an id. Of a stored request, what a call
 leaves out stays as it was. `never` and `seed` given once and empty mean none. Without `id`, a method that
 takes a request stores a new one, except `getDulcetPlaylistIngredients`, which stores nothing: what goes to a
-model can be read while the words are still being typed.
+model can be read while the words are still being typed. `makeDulcetPlaylist` also takes a new request under an
+`id` its client made, a UUID: asked for again with the same one, because the answer was lost on the way, it is
+still one playlist.
 
 A request has `covers[]`, up to eight ids for `getCoverArt`: of the albums on its playlist; while that is being made,
 of the songs the maker looked at last, the latest first; and before that, of what the request starts from.

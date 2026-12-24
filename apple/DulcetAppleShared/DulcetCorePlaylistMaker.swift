@@ -38,7 +38,7 @@ extension DulcetCoreLibraryReader: DulcetPlaylistMaking {
         }
     }
 
-    func readPlaylistIngredients(id: String?, asked: DulcetPlaylistRequest,
+    func readPlaylistIngredients(id: String, asked: DulcetPlaylistRequest,
                                  completion: @escaping @MainActor ([DulcetPlaylistIngredient]?) -> Void) {
         _ = maker.ingredients(id: id, asked: asked.core) { outcome in
             let copy = outcome.items?.map {
@@ -50,9 +50,7 @@ extension DulcetCoreLibraryReader: DulcetPlaylistMaking {
 }
 
 private extension DulcetPlaylistRequest {
-    var core: PlaylistRequest {
-        PlaylistRequest(title: title, request: request, seeds: seeds?.map { PlaylistSeed(type: $0.kind, id: $0.rawID) }, maker: makerID)
-    }
+    var core: PlaylistRequest { PlaylistRequest(request: request, maker: makerID) }
 }
 
 private extension DulcetPlaylistRecipe {

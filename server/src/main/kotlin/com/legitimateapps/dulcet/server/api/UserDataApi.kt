@@ -233,6 +233,8 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
                 val counts = listOf("artist", "album", "song").associateWith { if (it == "song" && songs != null) songs.size else countLibraryRows(ctx.access, userId, it) }
                 val shows = libraryShows(userId)
                 val changed = string("SELECT value FROM meta WHERE key = ?", "library_changed:$userId")
+                val playlists = query("""SELECT p.id||' '||p.changed||' '||p.public||' '||(${ctx.access.playlists.collected(userId, "p")})||' '||(SELECT COUNT(*) FROM playlist_member m WHERE m.playlist_id = p.id) AS state
+                    FROM playlist p WHERE ${ctx.access.playlists.readable(userId, "p")}""") { it.string("state") }
                 /** When each listed item came into the library, which only version 3 says. */
                 fun List<Node>.dated(itemType: String): List<Node> {
                     if (songs == null || isEmpty()) return this
@@ -247,6 +249,7 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
                         this["shows"] = shows
                         changed?.let { this["changed"] = Catalog.iso(it.toLong()) }
                         if (ctx.access.publishPlaylists(userId)) this["publishesPlaylists"] = true
+                        this["playlistSet"] = songSet(playlists)
                         child("server") {
                             this["artistCount"] = everything.artists
                             this["albumCount"] = everything.albums
