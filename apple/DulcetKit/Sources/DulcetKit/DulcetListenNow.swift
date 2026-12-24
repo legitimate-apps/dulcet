@@ -123,6 +123,9 @@ struct DulcetListenNowView: View {
         }
 #if !os(tvOS)
         DulcetOutsideShelf(page: page, shelf: .similarArtists, width: width)
+#if os(iOS)
+        DulcetListenNowServerShelf(page: page, width: width)
+#endif
         Color.clear.frame(height: 0).accessibilityHidden(true).dulcetShelfPagePlace(nil, in: page)
         DulcetShelfPageFoot()
 #endif
@@ -142,6 +145,46 @@ struct DulcetListenNowView: View {
         DulcetListenNowShelf.home.first { page.layout.shown.contains(.shelf($0)) }
     }
 }
+
+#if os(iOS)
+/// The server's newest albums, at the foot of a Home that has little of the listener's own yet. It
+/// waits until every shelf has answered: it is the last thing on the page, so nothing moves for it.
+private struct DulcetListenNowServerShelf: View {
+    /// With this many shelves of their own a Home is full.
+    private static let enoughShelves = 3
+    @Environment(DulcetPresentationStore.self) private var store
+    @State private var model = DulcetLibraryWindowModel(query: .listenNow(.newest))
+    let page: DulcetShelfPageModel
+    let width: CGFloat
+
+    private var isWanted: Bool {
+        let shelves = page.layout.shown.filter { $0 != .cards }.count
+        return page.layout.isComplete && !page.layout.shown.isEmpty && shelves < Self.enoughShelves
+            && store.librarySession?.isSettledOffline != true
+    }
+
+    var body: some View {
+        if isWanted {
+            VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
+                if let window = model.window, window.hasContent {
+                    DulcetLibraryShelf(title: DulcetStrings.newOnServer, identifier: "dulcet.listenNow.server.all",
+                        items: window.items, width: width, offersAdd: true) {
+                        store.pushReaderPage(.listenNowShelf(.newest))
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .onAppear(perform: open)
+            .onDisappear { model.close() }
+            .onChange(of: store.librarySession?.readerGeneration) { _, _ in open() }
+        }
+    }
+
+    private func open() {
+        if let session = store.librarySession { model.open(in: session) }
+    }
+}
+#endif
 
 /// What one shelf came to, so a page of shelves that can each be empty knows when it has nothing.
 enum DulcetShelfOutcome: Hashable, Sendable {
