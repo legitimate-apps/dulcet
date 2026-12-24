@@ -1199,7 +1199,8 @@ makes a copy that no update touches.
 
 **A worker** creates its token through the ordinary sign-in with `playlist:make` alone. It says which
 makers it offers, takes one job at a time and gives the model `system`, `prompt` and, for a playlist,
-the MCP server in `tools`. While the model runs it calls `alive`; then it calls `finish`. The list is
+the MCP server in `tools`. While the model runs it calls `alive`; then it calls `finish`, with `full` when the model's
+plan has no room for now, so that the listener can pick another maker (`problem` is then `maker-full`). The list is
 the one the model saved with its tools, never text from the worker. A worker that goes silent for three
 minutes loses the job, which counts if a list was saved and otherwise goes back in line, three times at
 most. No job lasts longer than an hour. One account can ask for as many playlists a day as the server

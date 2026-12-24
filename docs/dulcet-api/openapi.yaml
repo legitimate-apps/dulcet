@@ -9586,7 +9586,7 @@ components:
                 names: {type: array, items: {type: string}}
             considered: {type: integer, description: Songs looked at so far.}
             trackIds: {type: array, items: {type: string}, description: The last of them.}
-        problem: {type: [string, 'null'], description: 'What went wrong the last time. Known values: `maker-failed`, `maker-stopped`, `no-playlist`, `no-answer`, `not-allowed`, `server-error`.'}
+        problem: {type: [string, 'null'], description: 'What went wrong the last time. Known values: `maker-failed`, `maker-full` (its plan has no room for now), `maker-stopped`, `no-playlist`, `no-answer`, `not-allowed`, `server-error`.'}
         questions:
           type: [object, 'null']
           properties:
@@ -9762,7 +9762,7 @@ components:
       type: object
       required: [outcome]
       properties:
-        outcome: {type: string, enum: [done, failed]}
+        outcome: {type: string, enum: [done, failed, full], description: '`full`: the maker''s plan has no room for now.'}
         text: {type: string, maxLength: 100000}
     PlaylistJobState:
       type: object
