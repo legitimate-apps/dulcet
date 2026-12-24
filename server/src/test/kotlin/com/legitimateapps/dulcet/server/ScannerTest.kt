@@ -880,7 +880,8 @@ class ScannerTest {
      */
     @Test fun aReissueReadEarlierGetsTheYearItFirstCameOutIn() {
         Fixtures.track(music.resolve("a/1.flac"), tags = mapOf("title" to "A", "album" to "A", "date" to "2013-04-16", "originaldate" to "1977-02-04"))
-        Fixtures.track(music.resolve("b/1.flac"), tags = mapOf("title" to "B", "album" to "B", "date" to "1999-05-04"))
+        // Its original date is wrong: nothing comes out again before it came out.
+        Fixtures.track(music.resolve("b/1.flac"), tags = mapOf("title" to "B", "album" to "B", "date" to "1999-05-04", "originaldate" to "2008-01-01"))
         ctx.scanner.scan()
         fun years(table: String) = ctx.db.read { query("SELECT year FROM $table ORDER BY search") { it.intOrNull("year") } }
         fun rest() = ctx.db.read { query("SELECT * FROM track ORDER BY id") { row -> listOf("id", "path", "album_id", "release_date", "created", "updated", "mtime").map(row::stringOrNull) } }
