@@ -4845,7 +4845,8 @@ extension DulcetReaderItem {
             releaseDate: item.releaseDate,
             hasAtmosMix: item.atmos,
             trackGainDb: item.trackGainDb?.doubleValue,
-            trackPeak: item.trackPeak?.doubleValue
+            trackPeak: item.trackPeak?.doubleValue,
+            lastPlayed: item.playedAtMilliseconds.map { Date(timeIntervalSince1970: $0.doubleValue / 1_000) }
         )
     }
 

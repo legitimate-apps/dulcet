@@ -4,7 +4,7 @@ import SwiftUI
 
 /// A column of the Mac's Songs, and the sorts its heading asks the reader for.
 enum DulcetMacSongColumn: String, CaseIterable {
-    case title, time, artist, album, plays
+    case title, time, artist, album, genre, plays, lastPlayed
 
     /// The reader's names for this column's order, smallest first and largest first (§16.9).
     private var sorts: (ascending: String, descending: String) {
@@ -13,12 +13,14 @@ enum DulcetMacSongColumn: String, CaseIterable {
         case .time: ("time", "timeDescending")
         case .artist: ("artist", "artistDescending")
         case .album: ("album", "albumDescending")
+        case .genre: ("genre", "genreDescending")
         case .plays: ("leastPlayed", "mostPlayed")
+        case .lastPlayed: ("lastPlayedAscending", "lastPlayed")
         }
     }
 
-    /// The first press on a heading: A to Z, but the most played song first.
-    private var startsAscending: Bool { self != .plays }
+    /// The first press on a heading: A to Z, but the song played most or last first.
+    private var startsAscending: Bool { self != .plays && self != .lastPlayed }
 
     var descriptor: NSSortDescriptor { NSSortDescriptor(key: rawValue, ascending: startsAscending) }
 
@@ -52,15 +54,20 @@ enum DulcetMacSongColumn: String, CaseIterable {
         case .time: DulcetStrings.songColumnTime
         case .artist: DulcetStrings.artist
         case .album: DulcetStrings.album
+        case .genre: DulcetStrings.songColumnGenre
         case .plays: DulcetStrings.songColumnPlays
+        case .lastPlayed: DulcetStrings.songColumnLastPlayed
         }
     }
 
     fileprivate var widths: (min: CGFloat, ideal: CGFloat, max: CGFloat) {
         switch self {
-        case .title: (100, 300, 2_000)
-        case .artist, .album: (60, 190, 2_000)
+        // Never so narrow that names are a few letters: a page with less room scrolls sideways, as Music's does.
+        case .title: (170, 300, 2_000)
+        case .artist, .album: (110, 180, 2_000)
+        case .genre: (80, 110, 600)
         case .time, .plays: (44, 56, 80)
+        case .lastPlayed: (110, 130, 220)
         }
     }
 
@@ -72,7 +79,9 @@ enum DulcetMacSongColumn: String, CaseIterable {
         case .time: item.duration.dulcetDuration
         case .artist: item.artistName ?? String()
         case .album: item.albumTitle ?? String()
+        case .genre: item.genre ?? String()
         case .plays: item.playCount.flatMap { $0 > 0 ? $0.formatted() : nil } ?? String()
+        case .lastPlayed: item.lastPlayed?.formatted(date: .numeric, time: .shortened) ?? String()
         }
     }
 }
@@ -205,9 +214,12 @@ private struct DulcetMacSongTableView: NSViewRepresentable {
             if column.isNumber { tableColumn.resizingMask = .userResizingMask }
             table.addTableColumn(tableColumn)
         }
-        // The columns keep the widths and the order the person gives them.
-        table.autosaveName = "dulcet.mac.songs"
+        // The columns keep the widths and the order the person gives them, and which ones are shown.
+        table.autosaveName = "dulcet.mac.songs.columns"
         table.autosaveTableColumns = true
+        let columns = NSMenu()
+        columns.delegate = context.coordinator
+        table.headerView?.menu = columns
         table.setAccessibilityIdentifier("dulcet.songs.table")
         table.setAccessibilityLabel(DulcetStrings.librarySongs)
 
@@ -241,7 +253,7 @@ private struct DulcetMacSongTableView: NSViewRepresentable {
 }
 
 @MainActor
-final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
     private let model: DulcetLibraryWindowModel?
     private let store: DulcetPresentationStore
     fileprivate var sourceName = String()
@@ -412,10 +424,30 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
         // AppKit leaves the columns half a point wider than the page, which keeps a sideways scroller
         // (macOS 27.3): whole points, and what is left goes to the first column.
         for column in table.tableColumns { column.width = column.width.rounded(.down) }
-        let left = scroll.contentView.bounds.width - table.rect(ofColumn: table.numberOfColumns - 1).maxX
+        let last = table.tableColumns.lastIndex { !$0.isHidden } ?? 0
+        let left = scroll.contentView.bounds.width - table.rect(ofColumn: last).maxX
         if left > 0, left < CGFloat(table.numberOfColumns) { table.tableColumns.first?.width += left }
         scroll.tile()
         scrolled()
+    }
+
+    /// The menu on the headings: which columns the table has. Every song keeps its title.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        guard let table else { return }
+        for column in table.tableColumns where column.identifier.rawValue != DulcetMacSongColumn.title.rawValue {
+            let item = NSMenuItem(title: column.title, action: #selector(showOrHideColumn), keyEquivalent: String())
+            item.target = self
+            item.representedObject = column
+            item.state = column.isHidden ? .off : .on
+            menu.addItem(item)
+        }
+    }
+
+    @objc private func showOrHideColumn(_ item: NSMenuItem) {
+        guard let column = item.representedObject as? NSTableColumn else { return }
+        column.isHidden.toggle()
+        fitColumns()
     }
 
     /// Goes to a letter the reader found. Holding a place is this table's own work.
@@ -821,6 +853,8 @@ private final class DulcetMacSongCell: NSTableCellView {
         playing?.contentTintColor = isLit ? .windowBackgroundColor : DulcetContrastColor.accent
         download?.contentTintColor = isLit ? .windowBackgroundColor : secondary
         library?.contentTintColor = isLit ? .windowBackgroundColor : isAdded ? DulcetContrastColor.accent : secondary
+        // Left to the selected row, AppKit draws a symbol white whatever its tint.
+        for symbol in [playing, download, library] as [NSControl?] { symbol?.cell?.backgroundStyle = .normal }
     }
 
     override func layout() {

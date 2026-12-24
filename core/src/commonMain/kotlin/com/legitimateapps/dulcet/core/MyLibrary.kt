@@ -23,9 +23,10 @@ import kotlinx.coroutines.sync.withLock
  * - [MyLibrary] — detection, refresh, membership and the presentation snapshot the shells draw.
  *
  * **The reader traps hold here too (§16.1, TRAPS 18–19).** There is no change token: `changed` is a
- * clock compared for equality only, and a scan does not move it. Offset paging is not a snapshot: a full read is accepted only
- * when the clock and the totals are the same on its first and last page. `lastScan` never covers
- * user state, and nothing here reads it.
+ * clock compared for equality only. A scan moves it only for a person whose library rows it had to
+ * rewrite, not for songs it brings to an added album. Offset paging is not a snapshot: a full read is
+ * accepted only when the clock and the totals are the same on its first and last page. `lastScan`
+ * never covers user state, and nothing here reads it.
  */
 internal const val DULCET_LIBRARY_EXTENSION = "dulcetLibrary"
 internal const val DULCET_IN_LIBRARY_ATTRIBUTE = "dulcetInLibrary"
@@ -39,6 +40,14 @@ private const val SONGS_IN_CLOCK = " songs="
 
 /** Whether a stored library clock is of a read that listed the songs of added albums (version 3). */
 internal fun libraryClockCoversAlbumSongs(clock: String?): Boolean = clock?.contains(SONGS_IN_CLOCK) == true
+
+/**
+ * Whether [songs] are the songs the complete read behind [clock] named; true for a read before version 3,
+ * which names none. What the device holds can drift from that read in between: a list or an album page
+ * says otherwise, or a change made here was saved.
+ */
+internal fun libraryClockNamesSongs(clock: String?, songs: () -> Set<String>): Boolean =
+    clock == null || !libraryClockCoversAlbumSongs(clock) || clock.substringAfterLast(':') == librarySongSet(songs())
 
 /**
  * `songSet` of `dulcetLibrary` version 3 over [ids], in any order: the 64-bit FNV-1a hash of each
@@ -140,9 +149,10 @@ internal interface MyLibraryTransport {
     /**
      * Adds [target] to, or removes it from, this account's library. Idempotent on the server. With
      * [albumSongs] (version 3) a removed song leaves alone, also out of an added album, and a removed
-     * album takes its songs along.
+     * album takes its songs along. [removedAgoMillis]: how long ago the person removed it, so what was
+     * added since then on another device stays.
      */
-    suspend fun setMembership(target: LibraryEntityRef, member: Boolean, albumSongs: Boolean)
+    suspend fun setMembership(target: LibraryEntityRef, member: Boolean, albumSongs: Boolean, removedAgoMillis: Long)
 
     /** Sets whether this account's Library shows everything on the server (`dulcetLibrary` v2). */
     suspend fun setShowsEverything(showsEverything: Boolean)
@@ -166,7 +176,7 @@ internal class OpenSubsonicMyLibraryTransport(private val reader: LibraryReader)
             serverTotals = body.serverTotals, songSet = body.songSet, songsByAlbum = body.songsByAlbum, addedAt = body.addedAt)
     }
 
-    override suspend fun setMembership(target: LibraryEntityRef, member: Boolean, albumSongs: Boolean) {
+    override suspend fun setMembership(target: LibraryEntityRef, member: Boolean, albumSongs: Boolean, removedAgoMillis: Long) {
         val parameter = when (target.kind) {
             LibraryEntityKind.Track -> "id"
             LibraryEntityKind.Album -> "albumId"
@@ -174,7 +184,7 @@ internal class OpenSubsonicMyLibraryTransport(private val reader: LibraryReader)
         }
         val parameters = mapOf(parameter to target.rawId)
         if (member) reader.sendChecked("addToDulcetLibrary", parameters)
-        else reader.sendChecked("removeFromDulcetLibrary", if (albumSongs) parameters + ("albumSongs" to "true") else parameters)
+        else reader.sendChecked("removeFromDulcetLibrary", if (albumSongs) parameters + ("albumSongs" to "true") + ("removedAgo" to removedAgoMillis.toString()) else parameters)
     }
 
     override suspend fun setShowsEverything(showsEverything: Boolean) {
@@ -652,8 +662,20 @@ internal class MyLibrary(
         }
     }
 
-    override suspend fun setMembership(target: LibraryEntityRef, member: Boolean) =
-        transport.setMembership(target, member, store.albumSongs())
+    /** When this session's own adds reached the server: a removal tapped before that still means them. */
+    private val addsSent = mutableMapOf<String, Long>()
+
+    override suspend fun setMembership(target: LibraryEntityRef, member: Boolean, madeAt: Long) {
+        val cache = reader.cache
+        val meant = when (target.kind) {
+            LibraryEntityKind.Artist -> emptyList()
+            LibraryEntityKind.Album -> cache.trackIdsForAlbum(target.rawId)
+            LibraryEntityKind.Track -> listOfNotNull(cache.albumRawIdOf(target.rawId))
+        } + target.rawId
+        val since = maxOf(madeAt, meant.maxOf { addsSent[it] ?: madeAt })
+        transport.setMembership(target, member, store.albumSongs(), (cache.now() - since).coerceAtLeast(0))
+        if (member) addsSent[target.rawId] = cache.now()
+    }
 
     // ---- Entry points -----------------------------------------------------------------------------
 
@@ -700,9 +722,13 @@ internal class MyLibrary(
     fun remove(target: LibraryEntityRef, albumRawId: String? = null): MutationRecord {
         reader.checkConfined()
         if (store.albumSongs()) {
+            // A song of the album still waiting to come in goes with it.
+            if (target.kind == LibraryEntityKind.Album) pendingChanges()
+                .filter { it.target.kind == LibraryEntityKind.Track && it.value == 1 && reader.cache.albumRawIdOf(it.target.rawId) == target.rawId }
+                .forEach { favourites.setInLibrary(it.target, false, serverHolds = false) }
             val held = when (target.kind) {
                 LibraryEntityKind.Artist -> null
-                LibraryEntityKind.Album -> true.takeIf { store.holdsSongsOf(target) || pendingChanges().any { it.target.kind == LibraryEntityKind.Track && it.value == 1 && reader.cache.albumRawIdOf(it.target.rawId) == target.rawId } }
+                LibraryEntityKind.Album -> true.takeIf { store.holdsSongsOf(target) }
                 LibraryEntityKind.Track -> (albumRawId ?: reader.cache.albumRawIdOf(target.rawId))
                     ?.let { album -> true.takeIf { pendingAlbum(album) ?: (store.isMember(CacheItemKind.Album, album) == true) } }
             }
@@ -888,7 +914,9 @@ internal class MyLibrary(
         val probe = transport.page(0, 1, null, store.albumSongs())
         writePage(probe)
         probe.showsEverything?.let { store.setShowsEverything(it) }
-        if (state?.complete == true && state.libraryClock != null && probe.libraryClock == state.libraryClock) {
+        if (state?.complete == true && state.libraryClock != null && probe.libraryClock == state.libraryClock &&
+            libraryClockNamesSongs(state.libraryClock, store::songIds)
+        ) {
             return MyLibraryRefreshOutcome.Unchanged
         }
         // Where `changed` stands still a scan changed the songs, or this is the first read that lists
@@ -917,9 +945,13 @@ internal class MyLibrary(
         fun union(kind: CacheItemKind) = (held[kind].orEmpty() + listed[kind].orEmpty().map { it.first }).size
         // N ⊆ held ∪ added-since and N ⊇ added-since; equal sizes make them equal (§29.9).
         // A scan also takes songs away, which the sizes cannot prove: the songs are compared themselves.
-        // The pages read are in the cache by now, so an added album's songs are already among them.
+        // The pages read are in the cache by now, and with them the songs of an album just added. Only what
+        // the device would then hold counts: a listed song it has under another album needs the full read.
         val sameSongs = if (songSet == null) union(CacheItemKind.Track) == last.songCount
-            else librarySongSet(store.songIds() + read.albumBySong.keys) == songSet
+            else librarySongSet(
+                store.songIds() + listed[CacheItemKind.Track].orEmpty().map { it.first } +
+                    listed[CacheItemKind.Album].orEmpty().flatMap { reader.cache.trackIdsForAlbum(it.first) },
+            ) == songSet
         if (union(CacheItemKind.Artist) != last.artistCount || union(CacheItemKind.Album) != last.albumCount || !sameSongs) return null
         store.applyAdditions(listed, pages.first().issueSeq, last.libraryClock, reader.cache.now(), last.showsEverything, read.addedAt)
         return MyLibraryRefreshOutcome.Incremental(listed.values.sumOf { it.size })
@@ -995,8 +1027,15 @@ internal class MyLibrary(
 
     private fun writePage(page: MyLibraryPage) {
         serverTotals = page.serverTotals
-        reader.cache.writeEntities(CacheWriteStamp(page.issueSeq, reader.cache.now(), null), CacheEntitySource.ListPage, page.entities)
+        writingLibraryPage = true
+        try {
+            reader.cache.writeEntities(CacheWriteStamp(page.issueSeq, reader.cache.now(), null), CacheEntitySource.ListPage, page.entities)
+        } finally {
+            writingLibraryPage = false
+        }
     }
+
+    private var writingLibraryPage = false
 
     private var songsToRead = false
     private var readScheduled = false
@@ -1004,12 +1043,18 @@ internal class MyLibrary(
     /**
      * An added album's songs, and what is left of an album one song was taken out of, are the
      * server's to say (version 3), so they are read once the last of a run of changes is through.
+     * Until that read no download is released ([OfflineLibraryProjection.members]).
      */
     private fun readAfterWrite(saved: MutationOutcome.Saved) {
         if (!store.albumSongs()) return
-        if (saved.target.kind == LibraryEntityKind.Album && saved.value == 1 || saved.target.kind == LibraryEntityKind.Track && saved.value == 0) songsToRead = true
-        if (!songsToRead || readScheduled || guarded(true) { pendingChanges().any { it.failures == 0 } }) return
+        if (saved.target.kind != LibraryEntityKind.Artist) songsToRead = true
+        if (!songsToRead || guarded(true) { pendingChanges().any { it.failures == 0 } }) return
         songsToRead = false
+        readSoon()
+    }
+
+    private fun readSoon() {
+        if (readScheduled) return
         readScheduled = true
         reader.scope.launch {
             readScheduled = false
@@ -1017,12 +1062,27 @@ internal class MyLibrary(
         }
     }
 
+    /** Held items an answer said are none, each with the library clock held when a read was started for it. */
+    private val doubted = mutableMapOf<Pair<CacheItemKind, String>, String?>()
     private var publishedAlbumTrackIds = emptySet<String>()
 
     private fun installSink() {
-        reader.cache.membershipSink = { kind, rawId, member, issueSeq, albumRawId ->
+        reader.cache.membershipSink = sink@{ kind, rawId, member, issueSeq, albumRawId ->
             if (kind != CacheItemKind.Playlist && kind != CacheItemKind.Genre) {
                 val before = store.isMember(kind, rawId)
+                if (before == true && !member && store.albumSongs()) {
+                    // Not a removal yet: when one song leaves an added album, the server puts rows for the
+                    // others in the album's place, and only a read of the library names them. Until then
+                    // the item stays, or its songs would be gone from here and their downloads deleted.
+                    // One read per item and state of the library, so a list that keeps saying so reads nothing more.
+                    val clock = store.state()?.libraryClock
+                    if (!writingLibraryPage && (kind to rawId !in doubted || doubted[kind to rawId] != clock)) {
+                        doubted[kind to rawId] = clock
+                        readSoon()
+                    }
+                    return@sink
+                }
+                if (member) doubted -= kind to rawId
                 store.noteFlag(kind, rawId, member, issueSeq)
                 if (before != member) {
                     scheduleChanged()
@@ -1179,7 +1239,7 @@ internal class MyLibrary(
             songs = ordered(sort, songs.sortedWith(order(sort, { it.rank }, { it.record.title }, { it.record.rawId }, stripArticles = false)), "myLibrary.songs", { it.record.rawId }, { it.rank }) { entry ->
                 val r = entry.record
                 LibraryItem.Track(r.rawId, r.title, r.albumRawId, r.albumTitle, r.credits.firstOrNull()?.name, r.credits.firstOrNull()?.artistRawId, r.discNumber, r.trackNumber, r.durationMilliseconds, r.sourceContainer, r.artworkKey, r.userState.starred, r.userState.userRating, r.userState.playCount, reader.trackPlayability(r.rawId, downloads.local), false, atmos = r.atmos,
-                trackGainDb = r.trackGainDb, trackPeak = r.trackPeak)
+                trackGainDb = r.trackGainDb, trackPeak = r.trackPeak, genre = r.genre, played = r.userState.played)
             },
             memberIds = members,
             albumsWithMemberSongs = memberTrackAlbums,
@@ -1254,7 +1314,8 @@ internal data class MyLibraryConfig(
 /** Where a My Library change is sent, and whether it can be (spec §29.9). */
 internal interface MembershipDelivery {
     fun availability(): MyLibraryAvailability
-    suspend fun setMembership(target: LibraryEntityRef, member: Boolean)
+    /** [madeAt]: when the person made the change, on this device's clock. */
+    suspend fun setMembership(target: LibraryEntityRef, member: Boolean, madeAt: Long)
 }
 
 /**

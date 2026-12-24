@@ -50,6 +50,8 @@ internal class DiscoverSearch(
     private val backoff: DiscoverBackoff,
     private val online: () -> Boolean,
     private val active: () -> Boolean = {true},
+    /** Which kinds are asked for. */
+    private val kinds: () -> List<DiscoverKind> = {DiscoverKind.entries},
     private val publish: (String,List<DiscoverGroup>) -> Unit = {_,_ ->},
 ) {
     private var query=""
@@ -67,17 +69,18 @@ internal class DiscoverSearch(
         this.query=next
         val ticket=++generation
         job?.cancel();more.values.forEach {it.cancel()};more.clear()
-        if (changed || groups.isEmpty()) groups=DiscoverKind.entries.map { kind -> try { DiscoverGroup(kind.wire,cached(kind,next),false,null) }
+        val kinds=kinds()
+        if (changed || groups.map {it.kind} != kinds.map {it.wire}) groups=kinds.map { kind -> try { DiscoverGroup(kind.wire,cached(kind,next),false,null) }
             catch (_: Exception) { DiscoverGroup(kind.wire,null,false,DiscoverFailure("storage",null,true)) } }
         if (next.isEmpty()) { groups=emptyList();emit();return }
         if (discoverCodePoints(next) !in 1..500) {
-            groups=DiscoverKind.entries.map { DiscoverGroup(it.wire,null,false,DiscoverFailure("invalid-response",null,false)) };emit();return
+            groups=kinds.map { DiscoverGroup(it.wire,null,false,DiscoverFailure("invalid-response",null,false)) };emit();return
         }
         emit()
         job=scope.launch {
             delay(350)
             // One after another, and albums first: they are what people ask for.
-            for (kind in listOf(DiscoverKind.Album,DiscoverKind.Artist,DiscoverKind.Song)) {
+            for (kind in listOf(DiscoverKind.Album,DiscoverKind.Artist,DiscoverKind.Song).filter {it in kinds}) {
                 if (!current(ticket)) return@launch
                 read(kind,null,ticket)
             }

@@ -22,7 +22,12 @@ internal class OfflineLibraryProjection(private val database: DulcetDatabase) {
         // With Automatic Downloads off, only downloaded playlists are projected.
         val members = if (automatic) memberRanks(serverId) else emptyMap()
         val state = library.selectState(serverId).executeAsOneOrNull()
-        var complete = !automatic || state?.complete == 1L
+        // A download is released only while the songs held here are those of the last complete read: a list,
+        // an album page or a saved change may have moved them since (§29.9).
+        var complete = !automatic || state?.complete == 1L && libraryClockNamesSongs(state.library_clock) {
+            library.selectMemberIds(serverId, CacheItemKind.Track.wireName).executeAsList().toSet() +
+                database.seenCacheQueries.selectLibraryAlbumSongs(serverId).executeAsList().map { it.raw_id }
+        }
         val albumSongs = libraryClockCoversAlbumSongs(state?.library_clock)
         val tracks = mutableMapOf<String, Long>()
         members.forEach { (key, rank) ->

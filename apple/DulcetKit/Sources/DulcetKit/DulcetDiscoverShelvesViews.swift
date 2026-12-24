@@ -266,7 +266,7 @@ struct DulcetDiscoverShelfItem: View {
         }
         .contextMenu {
             if canWish && !wished {
-                Button(DulcetStrings.discoverWishFor(item.title), systemImage: "bookmark") { model.add(item, source: source) }
+                Button(DulcetStrings.discoverWishFor(item.title), systemImage: "arrow.down.to.line") { model.add(item, source: source) }
             }
             if let libraryReference {
                 Button(DulcetStrings.discoverOpenLibrary, systemImage: "music.note.list") { openLibrary(libraryReference) }
@@ -311,13 +311,8 @@ struct DulcetDiscoverShelfItem: View {
     }
     /// A wish already made, a held item, or the one quiet control to make a wish. Never a sentence.
     @ViewBuilder private var marks: some View {
-        if wished {
-            badge("bookmark.fill").accessibilityLabel(DulcetStrings.discoverWishedFor(item.title))
-                .accessibilityIdentifier(identifier + ".wished").allowsHitTesting(false)
-        } else if canWish {
-            Button { model.add(item, source: source) } label: { badge("bookmark") }
-                .buttonStyle(.plain).accessibilityLabel(DulcetStrings.discoverWishFor(item.title))
-                .accessibilityIdentifier(identifier + ".wish")
+        if canWish || (wished && !held) {
+            DulcetRequestButton(item: item, model: model, source: source, identifiers: (identifier + ".wish", identifier + ".wished"))
         } else if held {
             badge("checkmark").accessibilityHidden(true).allowsHitTesting(false)
         }

@@ -215,7 +215,9 @@ internal class DiscoverAccount(
         private var refreshing:Job?=null
         private fun newWishlist()=WishlistReader(store,wishlistTransport,outbox,::gates,{!closed&&active()},
             onFulfilled={fulfilled()},changed=::publish)
-        private fun newSearch()=DiscoverSearch(scope,discoverTransport,store,backoff,{reader.online},{!closed&&active()}) {text,value ->query=text;groups=value;publish()}
+        // What is asked for comes as albums, and the server's list has the albums of songs and artists too.
+        private fun newSearch()=DiscoverSearch(scope,discoverTransport,store,backoff,{reader.online},{!closed&&active()},
+            {if(access.requestsAvailable) listOf(DiscoverKind.Album) else DiscoverKind.entries}) {text,value ->query=text;groups=value;publish()}
         private fun newPages()=DiscoverPages(scope,discoverTransport,store,{reader.online},{!closed&&active()},backoff)
         private var wishlist=newWishlist()
         private var search=newSearch()
