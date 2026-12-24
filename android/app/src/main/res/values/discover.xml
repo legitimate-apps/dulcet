@@ -1,6 +1,8 @@
 <resources>
-    <string name="discover_scope_server">Your server</string>
-    <string name="discover_scope_everywhere">Everywhere</string>
+    <string name="search_not_on_server">Not on the Server</string>
+    <string name="search_request">Request</string>
+    <string name="search_request_named">Request %1$s</string>
+    <string name="search_elsewhere_failed">Couldn\u2019t look further</string>
     <string name="discover_search_hint">Search all music</string>
     <string name="discover_credit">Data from MusicBrainz and ListenBrainz</string>
     <string name="discover_artists">Artists</string>

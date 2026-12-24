@@ -45,6 +45,10 @@ public data class SearchUiState(
     val answered: String = "",
     /** The core's word that the server's answer to [answered] is still coming. */
     val serverPending: Boolean = false,
+    /** Which library the person chose to search. */
+    val place: SearchPlace = SearchPlace.ServerLibrary,
+    /** My Library was asked and has nothing, so [rows] are the server's. */
+    val serverInstead: Boolean = false,
 ) {
     val results: List<SearchResultItem> get() = rows.map { it.item }
 
@@ -56,6 +60,9 @@ public data class SearchUiState(
     override fun toString(): String =
         "SearchUiState(query=<redacted>, results=${rows.size}, scope=${scope?.let { it::class.simpleName }})"
 }
+
+/** The two libraries a search looks in, where the server keeps a library for each person. */
+public enum class SearchPlace { MyLibrary, ServerLibrary }
 
 /**
  * What a search screen says when it has no row to draw and is not waiting (§16.15), the same on the
@@ -105,6 +112,9 @@ public val SearchObservation: androidx.compose.ui.semantics.SemanticsPropertyKey
  */
 public fun interface SearchSource {
     public fun open(listener: (AndroidLibrarySearchPublication) -> Unit): SearchSourceHandle
+
+    /** The same search of My Library alone, or null from a source that has none. */
+    public fun openMyLibrary(listener: (AndroidLibrarySearchPublication) -> Unit): SearchSourceHandle? = null
 }
 
 public interface SearchSourceHandle {
@@ -117,10 +127,13 @@ public interface SearchSourceHandle {
     public fun clearRecentSearches() {}
 }
 
-/** Shared phone/TV search state over one [SearchSource]. */
+/**
+ * Shared phone/TV search state over one [SearchSource]. The server's search always runs, so that My Library can
+ * show what the server has when it has nothing itself; My Library's is opened when the person first turns to it.
+ */
 public class SearchPresenter(
     private val account: SearchAccount,
-    source: SearchSource,
+    private val source: SearchSource,
 ) : AutoCloseable {
     private val mutableState = MutableStateFlow(SearchUiState())
     public val state: StateFlow<SearchUiState> = mutableState.asStateFlow()
@@ -131,13 +144,40 @@ public class SearchPresenter(
     public val recentSearchError: StateFlow<String?> = mutableRecentError.asStateFlow()
     private var historyRead = 0L
 
+    private var ofServer: AndroidLibrarySearchPublication? = null
+    private var ofMine: AndroidLibrarySearchPublication? = null
+    private var mine: SearchSourceHandle? = null
+
     private val handle: SearchSourceHandle = source.open { publication ->
-        if (!closed) {
-            mutableState.update {
-                it.copy(rows = publication.rows, scope = publication.scope, answered = publication.query,
-                    serverPending = publication.serverPending)
-            }
+        ofServer = publication
+        show()
+    }
+
+    private fun show() {
+        if (closed) return
+        mutableState.update { state ->
+            val own = ofMine.takeIf { state.place == SearchPlace.MyLibrary }
+            // Only an answer to what is in the field now says that My Library has nothing.
+            val nothing = own != null && own.rows.isEmpty() && !own.serverPending && own.query.trim() == state.query.trim()
+            val shown = (if (state.place == SearchPlace.ServerLibrary || nothing) ofServer else own)
+                ?: return@update state.copy(rows = emptyList(), scope = null, answered = "", serverPending = false, serverInstead = false)
+            state.copy(rows = shown.rows, scope = shown.scope, answered = shown.query, serverPending = shown.serverPending,
+                serverInstead = nothing && shown.rows.isNotEmpty())
         }
+    }
+
+    /** Turns to the other library with the same text. */
+    public fun show(place: SearchPlace) {
+        if (closed || place == mutableState.value.place) return
+        if (place == SearchPlace.MyLibrary && mine == null) {
+            mine = source.openMyLibrary { publication ->
+                ofMine = publication
+                show()
+            } ?: return
+            mine?.updateQuery(mutableState.value.query)
+        }
+        mutableState.update { it.copy(place = place) }
+        show()
     }
 
     init { refreshRecents() }
@@ -169,17 +209,21 @@ public class SearchPresenter(
         if (closed) return
         mutableState.update { it.copy(query = value) }
         handle.updateQuery(value)
+        mine?.updateQuery(value)
     }
 
     /** Runs the current query again. */
     public fun refresh() {
-        if (!closed) handle.refresh()
+        if (closed) return
+        handle.refresh()
+        mine?.refresh()
     }
 
     override fun close() {
         if (closed) return
         closed = true
         handle.close()
+        mine?.close()
     }
 }
 

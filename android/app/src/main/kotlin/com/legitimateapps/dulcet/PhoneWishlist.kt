@@ -406,7 +406,7 @@ private fun wishArtworkEntity(kind: String): ArtworkEntity = when (kind) {
 
 /** Use the group header’s state label. Pending wishes show “Not synced yet” until they sync. */
 @Composable
-private fun wishStateName(row: WishRow, state: String): String =
+internal fun wishStateName(row: WishRow, state: String): String =
     if (row.pending) stringResource(R.string.wishlist_row_not_synced) else wishlistStateTitle(state)
 
 @Composable

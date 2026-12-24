@@ -372,13 +372,14 @@ internal fun PhoneApp(
                 LibraryHome(account, library, actions, playingRawId,
                     title = SharedR.string.library_browse, myLibrary = myLibrarySession)
             }
-            else -> saved.SaveableStateProvider("search") { PhoneSearchScopes(discoverSession, server = {
+            else -> saved.SaveableStateProvider("search") { 
                 MobileSearchScreen(searchPresenter, searchActivation::activate, account, { result ->
                 plays.play { it.playSong(result.id.providerInstanceId, result.id.rawId, result.title) }
             }, (if (playback != null) { result, insertion ->
                 if (!queueSearchResult(playback, provider, result, insertion, libraryName)) queueEditRefused(context)
-            } else null), embedded = true)
-            }, openLibrary = openDiscoverLibrary, openArtist = openDiscoverArtist, openAlbum = openDiscoverAlbum) }
+            } else null), myLibrary = myLibrarySession.takeIf { split }, elsewhere = remember(discoverSession) {
+                    PhoneSearchElsewhere(discoverSession, openDiscoverArtist, openDiscoverAlbum)
+                }.takeIf { discoverPublication?.access?.requestsAvailable == true }) }
         }
         }
     }
