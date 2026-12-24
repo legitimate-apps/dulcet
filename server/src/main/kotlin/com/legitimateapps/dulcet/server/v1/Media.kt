@@ -1,5 +1,7 @@
 package com.legitimateapps.dulcet.server.v1
 
+import com.legitimateapps.dulcet.server.media.RequestFiles
+import com.legitimateapps.dulcet.server.media.RequestFiles.Art
 import com.legitimateapps.dulcet.server.ServerContext
 import com.legitimateapps.dulcet.server.auth.PasswordVault
 import com.legitimateapps.dulcet.server.media.Artwork
@@ -11,11 +13,6 @@ import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import io.ktor.utils.io.*
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
@@ -25,59 +22,103 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
 import java.util.Base64
+import com.legitimateapps.dulcet.server.db.Db
 import java.util.UUID
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import javax.imageio.ImageIO
 
 class ApiMedia(private val ctx:ServerContext) {
+    private companion object { const val RETRY_NANOS=60_000_000_000L }
     private val key=PasswordVault.keyFromDataFolder(ctx.config.dataFolder)
     private val artRoot=ctx.config.dataFolder.resolve("cache/api-artwork")
     init {
         Files.createDirectories(artRoot)
         ctx.db.write {
             execute("CREATE TABLE IF NOT EXISTS api_artwork(id TEXT PRIMARY KEY,mime TEXT NOT NULL)")
+            execute("CREATE TABLE IF NOT EXISTS api_artwork_source(key TEXT PRIMARY KEY,artwork_id TEXT NOT NULL REFERENCES api_artwork(id) ON DELETE CASCADE,mime TEXT NOT NULL)")
+            execute("CREATE INDEX IF NOT EXISTS api_artwork_source_id ON api_artwork_source(artwork_id)")
             execute("CREATE TABLE IF NOT EXISTS api_artwork_item(artwork_id TEXT NOT NULL REFERENCES api_artwork(id) ON DELETE CASCADE,type TEXT NOT NULL,item_id TEXT NOT NULL,PRIMARY KEY(artwork_id,type,item_id))")
             execute("CREATE TABLE IF NOT EXISTS api_artwork_grant(parent TEXT NOT NULL,user_id TEXT NOT NULL,id TEXT NOT NULL,size INTEGER NOT NULL,expires INTEGER NOT NULL,PRIMARY KEY(parent,user_id,id,size))")
         }
     }
-    private val artworkWarmup = Semaphore(4)
-
-    /** Resolve cold originals outside catalog transactions, before serial resource rendering.
-     * Each lookup still checks this user's current access; only successful source bytes are cached.
-     * The shared permits bound all concurrent home requests, not just a single response.
-     */
-    suspend fun warmArtwork(ids: List<String>, p: Principal) = coroutineScope {
-        ids.distinct().map { id -> async {
-            artworkWarmup.withPermit { withContext(Dispatchers.IO) { ctx.artwork.image(id,null,p.user); Unit } }
-        } }.awaitAll()
-        Unit
+    private class Bounded<K,V>(private val limit:Int):LinkedHashMap<K,V>(16,0.75f,true) { override fun removeEldestEntry(eldest:Map.Entry<K,V>)=size>limit }
+    private val known:MutableMap<String,Art> = java.util.Collections.synchronizedMap(Bounded(50_000))
+    /** The placeholder for a picture that could not be read just now, so that the next few answers do not each try. */
+    private val unreadable:MutableMap<String,Pair<Art,Long>> = java.util.Collections.synchronizedMap(Bounded(10_000))
+    private fun ready(key:String):Art? = (known[key] ?: unreadable[key]?.takeIf { System.nanoTime()<it.second }?.first)?.takeIf(::kept)
+    private fun remembered(key: String): Art? {
+        ready(key)?.let { return it }
+        val art = ctx.db.read {
+            single("SELECT artwork_id,mime FROM api_artwork_source WHERE key=?", key) {
+                Art(it.string("artwork_id"), it.string("mime"))
+            }
+        } ?: return null
+        if (kept(art)) {
+            known[key] = art
+            return art
+        }
+        ctx.db.later("missing-art" to art.id) {
+            if (!kept(art)) execute("DELETE FROM api_artwork_source WHERE artwork_id=?", art.id)
+        }
+        return null
     }
 
-    fun artworkRef(id:String,p:Principal):JsonObject? {
-        val image=ctx.artwork.image(id,null,p.user) ?: return null
-        if(!image.contentType.startsWith("image/")) return null
-        val artId="img_${hash(image.bytes)}"
-        val path=artRoot.resolve(artId)
-        if(!Files.exists(path)) {
+    private fun remember(key: String, art: Art) {
+        known[key] = art
+        ctx.db.later("art-source" to key) {
+            execute("INSERT OR IGNORE INTO api_artwork VALUES(?,?)", art.id, art.mime)
+            execute("INSERT OR REPLACE INTO api_artwork_source VALUES(?,?,?)", key, art.id, art.mime)
+            val excess = long("SELECT COUNT(*) FROM api_artwork_source") - 100_000
+            if (excess > 0) execute("DELETE FROM api_artwork_source WHERE rowid IN (SELECT rowid FROM api_artwork_source ORDER BY rowid LIMIT ?)", excess)
+        }
+    }
+
+    /** What each picture was given out for that the database does not say yet: that waits until nobody is writing. */
+    private val given:MutableMap<String,java.util.concurrent.ConcurrentHashMap<Pair<String,String>,String>> = java.util.Collections.synchronizedMap(Bounded(20_000))
+    suspend fun <T> withCovers(answer:()->T):T = RequestFiles.answer(answer)
+
+    private fun kept(art:Art)=Files.exists(artRoot.resolve(art.id))
+    private fun keep(original:Artwork.Original):Art {
+        val (image,found)=original.load()
+        val art=Art("img_${hash(image.bytes)}",image.contentType)
+        val path=artRoot.resolve(art.id)
+        if(image.contentType.startsWith("image/") && !Files.exists(path)) {
             val tmp=Files.createTempFile(artRoot,"art-",".tmp")
             try { Files.write(tmp,image.bytes);Files.move(tmp,path,java.nio.file.StandardCopyOption.REPLACE_EXISTING,java.nio.file.StandardCopyOption.ATOMIC_MOVE) } finally { Files.deleteIfExists(tmp) }
         }
+        if(found && image.contentType.startsWith("image/")) remember(original.key,art) else unreadable[original.key]=art to System.nanoTime()+RETRY_NANOS
+        return art
+    }
+
+    fun artworkRef(id:String,p:Principal):JsonObject? {
+        val files=RequestFiles.current
+        if(files==null && ctx.db.heldByCurrentThread()) return null
+        val art=try {
+            val original=ctx.artwork.original(id,p.user) ?: return null
+            remembered(original.key) ?: files?.pictures?.get(original.key) { ready(original.key) ?: keep(original) } ?: keep(original)
+        } catch (_:RequestFiles.Missing) { return null }
+        if(!art.mime.startsWith("image/")) return null
         val type=ctx.apiCatalog.kind(id) ?: return null
-        ctx.db.write {
-            // Cache files can outlive a rolled-back transaction; restore their database metadata.
-            execute("INSERT OR IGNORE INTO api_artwork VALUES(?,?)",artId,image.contentType)
-            execute("INSERT OR IGNORE INTO api_artwork_item VALUES(?,?,?)",artId,type,id)
+        val item=type to id
+        if(ctx.db.read { long("SELECT COUNT(*) FROM api_artwork_item WHERE artwork_id=? AND type=? AND item_id=?",art.id,type,id) }>0) given[art.id]?.remove(item)
+        else {
+            given.computeIfAbsent(art.id) { java.util.concurrent.ConcurrentHashMap() }[item]=art.mime
+            ctx.db.later("artwork" to (art.id to item)) {
+                // Cache files can outlive a rolled-back transaction; restore their database metadata.
+                execute("INSERT OR IGNORE INTO api_artwork VALUES(?,?)",art.id,art.mime)
+                execute("INSERT OR IGNORE INTO api_artwork_item VALUES(?,?,?)",art.id,type,id)
+            }
         }
-        return j("id" to artId)
+        return j("id" to art.id)
     }
     private fun sign(bytes:ByteArray)=Mac.getInstance("HmacSHA256").run { init(SecretKeySpec(key,"HmacSHA256"));doFinal(bytes) }
     private fun grant(p:Principal,kind:String,id:String,size:Int=0):Pair<String,Long> {
         val now=System.currentTimeMillis()
         val maximum=ctx.db.read { single("WITH RECURSIVE parents(id,parent_id,expires) AS (SELECT id,parent_id,expires FROM api_grant WHERE id=? UNION ALL SELECT g.id,g.parent_id,g.expires FROM api_grant g JOIN parents p ON g.id=p.parent_id) SELECT MIN(expires) AS deadline FROM parents",p.tokenId) { it.longOrNull("deadline") } } ?: Long.MAX_VALUE
-        val expires=if(kind=="artwork") ctx.db.write {
-            val saved=long("SELECT expires FROM api_artwork_grant WHERE parent=? AND user_id=? AND id=? AND size=?",p.tokenId,p.user.id,id,size)
-            if(saved>now) saved else minOf(now+ctx.testing.artworkTtlSeconds*1000,maximum).also { execute("INSERT OR REPLACE INTO api_artwork_grant VALUES(?,?,?,?,?)",p.tokenId,p.user.id,id,size,it) }
+        fun Db.Session.saved()=long("SELECT expires FROM api_artwork_grant WHERE parent=? AND user_id=? AND id=? AND size=?",p.tokenId,p.user.id,id,size).takeIf { it>now }
+        val expires=if(kind=="artwork") ctx.db.read { saved() } ?: ctx.db.write {
+            saved() ?: minOf(now+ctx.testing.artworkTtlSeconds*1000,maximum).also { execute("INSERT OR REPLACE INTO api_artwork_grant VALUES(?,?,?,?,?)",p.tokenId,p.user.id,id,size,it) }
         } else minOf(now+ctx.testing.mediaTtlSeconds*1000,maximum)
         val payload=j("instance" to ctx.journal.instanceId,"parent" to p.tokenId,"user" to p.user.id,"kind" to kind,"id" to id,"size" to size,"expires" to expires)
         val encoded=Base64.getUrlEncoder().withoutPadding().encodeToString(payload.toString().toByteArray())
@@ -92,19 +133,32 @@ class ApiMedia(private val ctx:ServerContext) {
             return value
         } catch(e:ApiProblem) {throw e} catch(_:Exception) {throw ApiProblem(403,"media-grant-expired")}
     }
-    private fun source(id:String,userId:String):Triple<Path,String,JsonObject> = ctx.db.read {
+    private data class Audio(val path:Path,val mime:String,val format:JsonObject,val size:Long)
+    private fun source(id:String,userId:String):Audio = ctx.db.read {
         if(!ctx.access.canReadCatalog(userId,"track",id)) throw ApiProblem(404,"not-found")
         single("SELECT * FROM track WHERE id=?",id) { row -> Triple(row.string("path"),row.string("content_type"),j("codec" to row.string("codec"),"container" to container(row.string("suffix")),"bitrate" to row.long("bitrate")*1000,"size" to row.long("size"),"duration" to (row.double("duration")*1000).toLong(),"sampleRate" to row.intOrNull("sample_rate"),"bitDepth" to row.intOrNull("bit_depth"),"channels" to row.intOrNull("channels"))) }
-    }?.let { Triple(musicFile(ctx.config.musicFolder,ctx.config.musicFolder.resolve(it.first)) ?: throw ApiProblem(404,"not-found"),it.second,it.third) } ?: throw ApiProblem(404,"not-found")
-    fun install(route:Route) {
-        route.get("/artwork/{artworkId}") {
+    }?.let { row ->
+        val path=ctx.config.musicFolder.resolve(row.first)
+        val file=try {
+            checkNotNull(RequestFiles.current).audio.get(path) {
+                musicFile(ctx.config.musicFolder,path)?.let { it to Files.size(it) }
+            }
+        } catch (missing:RequestFiles.Missing) {
+            if (RequestFiles.current?.lastRound == true) throw ApiProblem(404,"not-found")
+            throw missing
+        }
+        file?.let { Audio(it.first,row.second,row.third,it.second) }
+    } ?: throw ApiProblem(404,"not-found")
+    fun install(plain:Route) {
+        val route=plain.whole(ctx)
+        plain.get("/artwork/{artworkId}") {
             val p=call.principal(ctx,"catalog:read")
             val id=call.parameters["artworkId"]!!
             val size=call.request.queryParameters["size"]?.let { it.toIntOrNull() ?: throw ApiProblem(400,"invalid-request","Invalid artwork size") } ?: 0
             if(size!=0 && size !in 16..3000) throw ApiProblem(400,"invalid-request","Invalid artwork size")
-            serveArt(call,id,size,p.user.id)
+            serveArt(call,id,size,ctx.db.read { artwork(ctx.apiAuth.live(p,"catalog:read").user.id,id) })
         }
-        route.post("/media/urls") {
+        route.post("/media/urls",write=false) {
             val p=call.principal(ctx);val requests=call.body()["requests"] as? JsonArray ?: throw ApiProblem(400,"invalid-request")
             if(requests.size !in 1..500) throw ApiProblem(400,"invalid-request")
             val urls=requests.map { request ->
@@ -114,13 +168,13 @@ class ApiMedia(private val ctx:ServerContext) {
                 if(scope !in p.scopes) throw ApiProblem(403,"insufficient-scope",extra=j("requiredScopes" to listOf(scope)))
                 val size=obj["size"]?.jsonPrimitive?.intOrNull ?: 0
                 if(size!=0 && size !in 16..3000) throw ApiProblem(400,"invalid-request")
-                    if(kind=="original") { if(!ctx.access.download(p.user.id)) throw ApiProblem(403,"permission-denied");source(id,p.user.id) } else if(!visibleArtwork(p.user.id,id)) throw ApiProblem(404,"not-found")
+                    if(kind=="original") { if(!ctx.access.download(p.user.id)) throw ApiProblem(403,"permission-denied");try { source(id,p.user.id) } catch (_:RequestFiles.Missing) { return@map JsonNull } } else if(!visibleArtwork(p.user.id,id)) throw ApiProblem(404,"not-found")
                 val (token,expires)=grant(p,kind,id,size)
                 j("kind" to kind,"id" to id,"url" to "dulcet/v1/media/$token","expiresAt" to iso(expires))
             }
-            call.response.headers.append(HttpHeaders.CacheControl,"no-store");call.send(j("urls" to urls))
+            call.header(HttpHeaders.CacheControl,"no-store");call.send(j("urls" to urls))
         }
-        route.post("/playback/decisions") {
+        route.post("/playback/decisions",write=false) {
             val p=call.principal(ctx,"media:read");val body=call.body()
             if(body["purpose"]?.jsonPrimitive?.contentOrNull=="download" && !ctx.access.download(p.user.id)) throw ApiProblem(403,"permission-denied")
             val id=body["trackId"]?.jsonPrimitive?.content ?: throw ApiProblem(400,"invalid-request")
@@ -128,29 +182,34 @@ class ApiMedia(private val ctx:ServerContext) {
             val start=body["startMs"]?.let { it.jsonPrimitive.longOrNull ?: throw ApiProblem(400,"invalid-request") } ?: 0
             if(start<0) throw ApiProblem(400,"invalid-request")
             val direct=profile["directPlay"] as? JsonArray ?: throw ApiProblem(400,"invalid-request")
-            val source=source(id,p.user.id);val audio=source.third
+            val source=source(id,p.user.id);val audio=source.format
             val compatible=direct.any { raw -> val fmt=raw.jsonObject;fmt["container"]?.jsonPrimitive?.content==audio["container"]!!.jsonPrimitive.content && fmt["codec"]?.jsonPrimitive?.content==audio["codec"]!!.jsonPrimitive.content && listOf("maxSampleRate" to "sampleRate","maxBitDepth" to "bitDepth","maxChannels" to "channels").all { (max,source) -> val cap=fmt[max]?.jsonPrimitive?.intOrNull;val value=audio[source]?.jsonPrimitive?.intOrNull;cap==null || value==null || value<=cap } }
             val cap=profile["maxBitrate"]?.jsonPrimitive?.longOrNull
             if(!compatible || (cap!=null && audio["bitrate"]!!.jsonPrimitive.long>cap) || start>0) throw ApiProblem(422,"no-compatible-format","No compatible direct-play format; transcoding is not enabled for this API profile")
             val (token,expires)=grant(p,"original",id)
-            call.response.headers.append(HttpHeaders.CacheControl,"no-store")
-            call.send(j("id" to UUID.randomUUID().toString(),"trackId" to id,"mode" to "direct","url" to "dulcet/v1/media/$token","expiresAt" to iso(expires),"mimeType" to source.second,"container" to audio["container"],"codec" to audio["codec"],"bitrate" to audio["bitrate"],"offsetMs" to 0,"durationMs" to audio["duration"],"streamDurationMs" to audio["duration"],"contentLength" to Files.size(source.first),"lengthExact" to true,"byteRanges" to true))
+            call.header(HttpHeaders.CacheControl,"no-store")
+            call.send(j("id" to UUID.randomUUID().toString(),"trackId" to id,"mode" to "direct","url" to "dulcet/v1/media/$token","expiresAt" to iso(expires),"mimeType" to source.mime,"container" to audio["container"],"codec" to audio["codec"],"bitrate" to audio["bitrate"],"offsetMs" to 0,"durationMs" to audio["duration"],"streamDurationMs" to audio["duration"],"contentLength" to source.size,"lengthExact" to true,"byteRanges" to true))
         }
-        route.get("/media/{grant}") { serveGrant(call) }
-        route.head("/media/{grant}") { serveGrant(call) }
+        plain.get("/media/{grant}") { serveGrant(call) }
+        plain.head("/media/{grant}") { serveGrant(call) }
     }
     private suspend fun serveGrant(call:ApplicationCall) {
-        val value=decode(call.parameters["grant"]!!)
-        if(value["kind"]!!.jsonPrimitive.content=="artwork") serveArt(call,value["id"]!!.jsonPrimitive.content,value["size"]!!.jsonPrimitive.int,value["user"]!!.jsonPrimitive.content)
-        else { val source=source(value["id"]!!.jsonPrimitive.content,value["user"]!!.jsonPrimitive.content);serveFile(call,source.first,ContentType.parse(source.second)) }
+        val (value,file)=withCovers { ctx.db.read {
+            val value=decode(call.parameters["grant"]!!);val id=value["id"]!!.jsonPrimitive.content;val user=value["user"]!!.jsonPrimitive.content
+            value to if(value["kind"]!!.jsonPrimitive.content=="artwork") artwork(user,id) to null else null to source(id,user)
+        } }
+        file.second?.let { serveFile(call,it.path,ContentType.parse(it.mime)) } ?: serveArt(call,value["id"]!!.jsonPrimitive.content,value["size"]!!.jsonPrimitive.int,file.first!!)
     }
     private fun visibleArtwork(userId:String,id:String):Boolean = ctx.db.read {
-        query("SELECT type,item_id FROM api_artwork_item WHERE artwork_id=?",id) { it.string("type") to it.string("item_id") }
+        (query("SELECT type,item_id FROM api_artwork_item WHERE artwork_id=?",id) { it.string("type") to it.string("item_id") }+given[id].orEmpty().keys).distinct()
             .any { (type,item) -> if(type=="playlist") long("SELECT COUNT(*) FROM playlist WHERE id=? AND (owner_id=? OR public=1)",item,userId)>0 else ctx.access.canReadCatalog(userId,type,item) }
     }
-    private suspend fun serveArt(call:ApplicationCall,id:String,size:Int,userId:String) {
+    /** The type of a picture [userId] may see. */
+    private fun artwork(userId:String,id:String):String = ctx.db.read {
         if(!visibleArtwork(userId,id)) throw ApiProblem(404,"not-found")
-        val mime=ctx.db.read { string("SELECT mime FROM api_artwork WHERE id=?",id) } ?: throw ApiProblem(404,"not-found")
+        string("SELECT mime FROM api_artwork WHERE id=?",id) ?: given[id]?.values?.firstOrNull() ?: throw ApiProblem(404,"not-found")
+    }
+    private suspend fun serveArt(call:ApplicationCall,id:String,size:Int,mime:String) {
         val source=artRoot.resolve(id)
         if(!Files.isRegularFile(source)) throw ApiProblem(404,"not-found")
         var bytes=Files.readAllBytes(source)

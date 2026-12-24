@@ -37,7 +37,7 @@ class ArtistImagesTest {
     }
 
     @Test fun libraryArtistComesFromLidarrMediaCoverWithKeyOnlyInHeader() = runBlocking<Unit> {
-        FixtureDiscoverUpstream().use { l -> Db.inMemory().use { db -> http().use { h ->
+        FixtureDiscoverUpstream().use { l -> Db.temporary().use { db -> http().use { h ->
             l.json("/api/v1/artist", libraryArtist(7)); l.respond("/MediaCover/7/poster.jpg", body = png)
             val chain = Integrations.from(IntegrationSettings(lidarr = lidarr(l)), h, DiscoverCache(db))
             val image = assertNotNull(chain.artistImage(ArtistRef(mbid.uppercase(), "Artist"), Reach.Library))
@@ -51,7 +51,7 @@ class ArtistImagesTest {
     }
 
     @Test fun libraryReachNeverAsksLidarrsOutsideFeed() = runBlocking<Unit> {
-        FixtureDiscoverUpstream().use { l -> Db.inMemory().use { db -> http().use { h ->
+        FixtureDiscoverUpstream().use { l -> Db.temporary().use { db -> http().use { h ->
             l.json("/api/v1/artist", "[]"); l.json("/api/v1/artist/lookup", lookupArtist(mbid, "https://images.lidarr.audio/cache/a.jpg"))
             val chain = Integrations.from(IntegrationSettings(lidarr = lidarr(l)), h, DiscoverCache(db))
             assertNull(chain.artistImage(ArtistRef(mbid, "Artist"), Reach.Library))
@@ -61,7 +61,7 @@ class ArtistImagesTest {
     }
 
     @Test fun discoverArtistComesFromLookupThroughLidarrsProxyThenAnAllowlistedHost() = runBlocking<Unit> {
-        FixtureDiscoverUpstream().use { l -> FixtureDiscoverUpstream().use { remote -> Db.inMemory().use { db -> http().use { h ->
+        FixtureDiscoverUpstream().use { l -> FixtureDiscoverUpstream().use { remote -> Db.temporary().use { db -> http().use { h ->
             h.configureOrigin(remote.baseUrl, 0)
             l.json("/api/v1/artist", "[]")
             l.respond("/api/v1/artist/lookup", query = mapOf("term" to "lidarr:$mbid"), body = lookupArtist(mbid, "${remote.baseUrl}/cache/a.jpg").toByteArray())
@@ -84,13 +84,13 @@ class ArtistImagesTest {
     }
 
     @Test fun aRemoteHostOffTheAllowlistOrOverPlainHttpIsNeverContacted() = runBlocking<Unit> {
-        FixtureDiscoverUpstream().use { l -> FixtureDiscoverUpstream().use { remote -> Db.inMemory().use { db -> http().use { h ->
+        FixtureDiscoverUpstream().use { l -> FixtureDiscoverUpstream().use { remote -> Db.temporary().use { db -> http().use { h ->
             l.json("/api/v1/artist", "[]"); remote.respond("/cache/a.jpg", body = png)
             l.respond("/api/v1/artist/lookup", query = mapOf("term" to "lidarr:$mbid"), body = lookupArtist(mbid, "${remote.baseUrl}/cache/a.jpg", proxy = false).toByteArray())
             // Default allowlist (images.lidarr.audio only).
             assertNull(Integrations.from(IntegrationSettings(lidarr = lidarr(l)), h, DiscoverCache(db), testingOverride = { true }).artistImage(ArtistRef(mbid, ""), Reach.Catalogue))
             // Allowlisted by name, but plain HTTP and loopback outside the Testing profile.
-            Db.inMemory().use { fresh ->
+            Db.temporary().use { fresh ->
                 assertNull(Integrations.from(IntegrationSettings(lidarr = lidarr(l), lidarrImageHosts = setOf("127.0.0.1")), h, DiscoverCache(fresh)).artistImage(ArtistRef(mbid, ""), Reach.Catalogue))
             }
             // An answer naming a proxy path on another host is not followed either.
@@ -103,7 +103,7 @@ class ArtistImagesTest {
     }
 
     @Test fun jellyfinAnswersWhenLidarrHasNothingAndAFailingLidarrIsSkippedForAMinute() = runBlocking<Unit> {
-        FixtureDiscoverUpstream().use { l -> FixtureDiscoverUpstream().use { j -> Db.inMemory().use { db -> http().use { h ->
+        FixtureDiscoverUpstream().use { l -> FixtureDiscoverUpstream().use { j -> Db.temporary().use { db -> http().use { h ->
             val item = "0123456789abcdef0123456789abcdef"
             j.json("/Artists/AlbumArtists", """{"Items":[{"Name":"Artist","Id":"$item","ProviderIds":{"MusicBrainzArtist":"${mbid.uppercase()}"},"ImageTags":{"Primary":"f00d"}},{"Name":"Bare","Id":"fedcba9876543210fedcba9876543210","ProviderIds":{"MusicBrainzArtist":"$other"},"ImageTags":{}}]}""")
             j.respond("/Items/$item/Images/Primary", body = png)
@@ -118,7 +118,7 @@ class ArtistImagesTest {
             assertEquals(2, j.requests.size, "the artist list is read once and held")
 
             // A Lidarr that refuses the key is skipped rather than asked once per artist.
-            Db.inMemory().use { fresh -> FixtureDiscoverUpstream().use { refused ->
+            Db.temporary().use { fresh -> FixtureDiscoverUpstream().use { refused ->
                 refused.json("/api/v1/artist", """{"message":"Unauthorized"}""", 401)
                 val second = Integrations.from(IntegrationSettings(lidarr = lidarr(refused), jellyfin = jellyfin(j)), h, DiscoverCache(fresh))
                 assertNotNull(second.artistImage(ArtistRef(mbid, ""), Reach.Library)); assertNull(second.artistImage(ArtistRef(other, ""), Reach.Library))
@@ -128,7 +128,7 @@ class ArtistImagesTest {
     }
 
     @Test fun artistImageOrderIsChosenPerCapability() = runBlocking<Unit> {
-        FixtureDiscoverUpstream().use { l -> FixtureDiscoverUpstream().use { j -> Db.inMemory().use { db -> http().use { h ->
+        FixtureDiscoverUpstream().use { l -> FixtureDiscoverUpstream().use { j -> Db.temporary().use { db -> http().use { h ->
             val item = "0123456789abcdef0123456789abcdef"
             j.json("/Artists/AlbumArtists", """{"Items":[{"Id":"$item","ProviderIds":{"MusicBrainzArtist":"$mbid"},"ImageTags":{"Primary":"f00d"}}]}""")
             j.respond("/Items/$item/Images/Primary", body = png)
@@ -145,7 +145,7 @@ class ArtistImagesTest {
     }
 
     @Test fun bytesThatAreNotAWholeImageAreRefusedAndNotCached() = runBlocking<Unit> {
-        FixtureDiscoverUpstream().use { l -> Db.inMemory().use { db -> http().use { h ->
+        FixtureDiscoverUpstream().use { l -> Db.temporary().use { db -> http().use { h ->
             l.json("/api/v1/artist", libraryArtist(7))
             l.respond("/MediaCover/7/poster.jpg", body = "<html>login</html>".toByteArray()); l.respond("/MediaCover/7/poster-500.jpg", body = png.copyOf(png.size - 4))
             val chain = Integrations.from(IntegrationSettings(lidarr = lidarr(l)), h, DiscoverCache(db))
@@ -157,7 +157,7 @@ class ArtistImagesTest {
     }
 
     @Test fun apiKeysNeverReachLogsErrorsDiagnosticsOrSettingsText() = runBlocking<Unit> {
-        FixtureDiscoverUpstream().use { l -> FixtureDiscoverUpstream().use { j -> Db.inMemory().use { db -> http().use { h ->
+        FixtureDiscoverUpstream().use { l -> FixtureDiscoverUpstream().use { j -> Db.temporary().use { db -> http().use { h ->
             l.json("/api/v1/artist", "[]", 401); j.json("/Artists/AlbumArtists", "boom", 500)
             val args = mapOf("integration-lidarr-url" to l.baseUrl, "integration-lidarr-api-key" to lidarrKey, "integration-jellyfin-url" to j.baseUrl, "integration-jellyfin-api-key" to jellyfinKey)
             val config = Config.load(args, emptyMap())
@@ -184,7 +184,7 @@ class ArtistImagesTest {
         val config = Config(testMode = true, port = 0, bind = "127.0.0.1", musicFolder = root.resolve("music").also(Files::createDirectories), dataFolder = root.resolve("data"),
             ffmpeg = Fixtures.ffmpeg, ffprobe = Fixtures.ffprobe, scanOnStart = false, lrclibUrl = null, discover = DiscoverSettings(enabled = false), integrations = settings)
         tracks.forEach { (path, tags) -> Fixtures.track(config.musicFolder.resolve(path), tags = tags) }
-        return ServerContext(config, Db.inMemory()).also { it.scanner.scan() }
+        return ServerContext(config, Db.temporary()).also { it.scanner.scan() }
     }
     private fun ServerContext.artistId(name: String) = db.read { string("SELECT id FROM artist WHERE name=?", name) } ?: error("no artist $name")
     private fun ServerContext.artistMbid(name: String) = db.read { string("SELECT mbz_artist_id FROM artist WHERE name=?", name) }
@@ -342,7 +342,7 @@ class ArtistImagesTest {
     }
 
     @Test fun everySourceInAnOutageIsUnavailableNotNoPhoto() = runBlocking<Unit> {
-        FixtureDiscoverUpstream().use { l -> Db.inMemory().use { db -> http().use { h ->
+        FixtureDiscoverUpstream().use { l -> Db.temporary().use { db -> http().use { h ->
             l.json("/api/v1/artist", "{}", 500)
             val chain = Integrations.from(IntegrationSettings(lidarr = lidarr(l)), h, DiscoverCache(db))
             assertFailsWith<UpstreamUnavailable> { chain.artistImage(ArtistRef(mbid, ""), Reach.Library) }

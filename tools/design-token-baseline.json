@@ -146,10 +146,9 @@
       "corner-radius": 2,
       "font-size": 1,
       "frame": 7,
-      "local-metric": 7,
+      "local-metric": 6,
       "offset": 2,
-      "padding": 2,
-      "scaled-metric": 2
+      "scaled-metric": 1
     },
     "apple/DulcetKit/Sources/DulcetKit/DulcetLibraryViews.swift": {
       "artwork-size": 1,

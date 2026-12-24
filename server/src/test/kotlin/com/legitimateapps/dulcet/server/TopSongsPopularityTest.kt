@@ -65,7 +65,7 @@ class TopSongsPopularityTest {
                             listenBrainzUrl = lb.baseUrl, listenBrainzLabsUrl = lb.baseUrl, listenBrainzToken = token,
                         ),
                     ),
-                    Db.inMemory(),
+                    Db.temporary(),
                 )
                 ctx.discoverHttp.configureOrigin(lb.baseUrl, 0)
                 lb.json(popularityPath, answer.second, status = answer.first)

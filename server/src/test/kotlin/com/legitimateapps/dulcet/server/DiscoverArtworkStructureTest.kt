@@ -15,7 +15,7 @@ class DiscoverArtworkStructureTest {
     private val png = artworkFixture("png")
 
     private fun rejectedAndRetried(body: ByteArray) = runBlocking<Unit> {
-        FixtureDiscoverUpstream().use { upstream -> Db.inMemory().use { db -> PoliteHttp().use { http ->
+        FixtureDiscoverUpstream().use { upstream -> Db.temporary().use { db -> PoliteHttp().use { http ->
             http.configureOrigin(upstream.baseUrl, 0)
             val client = CoverArtClient(http, DiscoverCache(db), DiscoverSettings(coverArtArchiveUrl = upstream.baseUrl), testingOverride = { true })
             upstream.respond(path, body = body)
@@ -32,7 +32,7 @@ class DiscoverArtworkStructureTest {
 
     private fun wholeImage(extension: String, type: String) = runBlocking<Unit> {
         val bytes = artworkFixture(extension)
-        FixtureDiscoverUpstream().use { upstream -> Db.inMemory().use { db -> PoliteHttp().use { http ->
+        FixtureDiscoverUpstream().use { upstream -> Db.temporary().use { db -> PoliteHttp().use { http ->
             http.configureOrigin(upstream.baseUrl, 0)
             val client = CoverArtClient(http, DiscoverCache(db), DiscoverSettings(coverArtArchiveUrl = upstream.baseUrl), testingOverride = { true })
             upstream.respond(path, body = bytes, headers = mapOf("Content-Type" to "text/plain"))
@@ -75,7 +75,7 @@ class DiscoverArtworkStructureTest {
     @Test fun pngMustContainImageData() = rejectedAndRetried(png.copyOf(33) + png.takeLast(12).toByteArray())
 
     @Test fun oldPrefixOnlyCacheEntryIsRevalidatedBeforeServing() = runBlocking<Unit> {
-        FixtureDiscoverUpstream().use { upstream -> Db.inMemory().use { db -> PoliteHttp().use { http ->
+        FixtureDiscoverUpstream().use { upstream -> Db.temporary().use { db -> PoliteHttp().use { http ->
             val cache = DiscoverCache(db)
             // Simulate a fresh 30-day entry written by the old signature-only validator.
             cache.read(CacheKey(upstream.baseUrl, path, emptyMap()), 30 * DiscoverCache.DAY, { it }) {

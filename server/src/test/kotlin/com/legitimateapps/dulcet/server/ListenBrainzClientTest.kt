@@ -9,7 +9,7 @@ class ListenBrainzClientTest {
     private val id="11111111-1111-4111-8111-111111111111"
     private fun resource(name:String)=javaClass.getResource("/discover/$name.json")!!.readText()
     @Test fun parsesObservedPayloadShapes() = runBlocking {
-        FixtureDiscoverUpstream().use { f -> Db.inMemory().use { db -> PoliteHttp().use { h ->
+        FixtureDiscoverUpstream().use { f -> Db.temporary().use { db -> PoliteHttp().use { h ->
             h.configureOrigin(f.baseUrl,0)
             val c=ListenBrainzClient(h,DiscoverCache(db),DiscoverSettings(listenBrainzUrl=f.baseUrl,listenBrainzLabsUrl=f.baseUrl))
             for((kind,entity) in listOf(DiscoverKind.Artist to "artists",DiscoverKind.Album to "release-groups",DiscoverKind.Song to "recordings")) {
@@ -27,7 +27,7 @@ class ListenBrainzClientTest {
         } } }
     }
     @Test fun playlistPreservesDuplicatesAndUnknownRecording() = runBlocking {
-        FixtureDiscoverUpstream().use { f -> Db.inMemory().use { db -> PoliteHttp().use { h ->
+        FixtureDiscoverUpstream().use { f -> Db.temporary().use { db -> PoliteHttp().use { h ->
             h.configureOrigin(f.baseUrl,0)
             val c=ListenBrainzClient(h,DiscoverCache(db),DiscoverSettings(listenBrainzUrl=f.baseUrl))
             f.json("/1/playlist/$id",resource("listenbrainz/playlist"))
@@ -37,7 +37,7 @@ class ListenBrainzClientTest {
         } } }
     }
     @Test fun ttlsAreSixHoursSevenDaysAndOneHour() = runBlocking {
-        FixtureDiscoverUpstream().use { f -> Db.inMemory().use { db -> PoliteHttp().use { h ->
+        FixtureDiscoverUpstream().use { f -> Db.temporary().use { db -> PoliteHttp().use { h ->
             val clock=object:DiscoverClock {
                 var now=1_000_000L
                 override fun wallMillis()=now
@@ -62,7 +62,7 @@ class ListenBrainzClientTest {
     }
     /** The gateway's "Verifying your browser" page comes with status 200 (seen 2026-12-19): the stored answer stays and it is not counted as a parse failure. */
     @Test fun aBrowserCheckPageIsARefusalNotAnAnswer() = runBlocking {
-        FixtureDiscoverUpstream().use { f -> Db.inMemory().use { db -> PoliteHttp().use { h ->
+        FixtureDiscoverUpstream().use { f -> Db.temporary().use { db -> PoliteHttp().use { h ->
             h.configureOrigin(f.baseUrl,0)
             val clock=object:DiscoverClock { var now=0L; override fun wallMillis()=now; override fun monotonicNanos()=now*1_000_000; override suspend fun sleepMillis(millis:Long) {} }; val lines=mutableListOf<String>()
             val c=ListenBrainzClient(h,DiscoverCache(db,clock,diagnostics=DiscoverDiagnostics { lines+=it }),DiscoverSettings(listenBrainzUrl=f.baseUrl,listenBrainzToken="t"))
@@ -78,7 +78,7 @@ class ListenBrainzClientTest {
         } } }
     }
     @Test fun similarUsesOneSeedAndNoIdentity() = runBlocking {
-        FixtureDiscoverUpstream().use { f -> Db.inMemory().use { db -> PoliteHttp().use { h ->
+        FixtureDiscoverUpstream().use { f -> Db.temporary().use { db -> PoliteHttp().use { h ->
             h.configureOrigin(f.baseUrl,0)
             val c=ListenBrainzClient(h,DiscoverCache(db),DiscoverSettings(listenBrainzLabsUrl=f.baseUrl,listenBrainzToken="reserved-canary"))
             f.json("/similar-artists/json",resource("labs/similar-artists"))
@@ -92,7 +92,7 @@ class ListenBrainzClientTest {
     /** ListenBrainz's weekly stats listed BTS's ARIRANG twice, once per release counted (household server, 2026-11-26);
      * the trending shelf shows each release group once, the most-listened row first, and keeps id-less rows. */
     @Test fun trendingShelvesShowEachReleaseGroupOnce() = runBlocking {
-        FixtureDiscoverUpstream().use { f -> Db.inMemory().use { db -> PoliteHttp().use { h ->
+        FixtureDiscoverUpstream().use { f -> Db.temporary().use { db -> PoliteHttp().use { h ->
             h.configureOrigin(f.baseUrl,0)
             val c=ListenBrainzClient(h,DiscoverCache(db),DiscoverSettings(listenBrainzUrl=f.baseUrl,listenBrainzLabsUrl=f.baseUrl))
             val group="21159e3f-172e-43f6-aa7d-8e06a81fea49"; val other="ddbf733c-1182-42a2-9bae-059afcbc3b93"

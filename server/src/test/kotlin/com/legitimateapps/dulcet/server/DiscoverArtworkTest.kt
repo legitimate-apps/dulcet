@@ -18,7 +18,7 @@ class DiscoverArtworkTest {
         override suspend fun sleepMillis(millis:Long){now+=millis}
     }
     @Test fun configuredArtworkOriginStillRefusesLoopbackBeforeConnecting() = runBlocking<Unit> {
-        FixtureDiscoverUpstream().use { f -> Db.inMemory().use { db -> PoliteHttp().use { h ->
+        FixtureDiscoverUpstream().use { f -> Db.temporary().use { db -> PoliteHttp().use { h ->
             f.respond(path,body=png)
             val c=CoverArtClient(h,DiscoverCache(db),DiscoverSettings(coverArtArchiveUrl=f.baseUrl))
             assertFailsWith<UpstreamUnavailable> { c.thumbnail(id) }
@@ -26,7 +26,7 @@ class DiscoverArtworkTest {
         } } }
     }
     @Test fun canonicalDefaultPortCannotBypassDnsPolicyAndRebindingIsCheckedOnEveryHop() = runBlocking<Unit> {
-        Db.inMemory().use { db -> PoliteHttp().use { h ->
+        Db.temporary().use { db -> PoliteHttp().use { h ->
             var connections=0;h.onRequest={connections++}
             for(base in listOf("https://coverartarchive.org","https://coverartarchive.org:443","https://COVERARTARCHIVE.ORG:443")) {
                 for(address in listOf("127.0.0.1","10.0.0.1","169.254.169.254","100.100.100.200","::1","fd00::1")) {
@@ -36,7 +36,7 @@ class DiscoverArtworkTest {
             }
             assertEquals(0,connections)
         } }
-        FixtureDiscoverUpstream().use { f -> Db.inMemory().use { db -> PoliteHttp().use { h ->
+        FixtureDiscoverUpstream().use { f -> Db.temporary().use { db -> PoliteHttp().use { h ->
             f.json(path,"",307,mapOf("Location" to "/rebound"));f.respond("/rebound",body=png)
             var resolutions=0
             val c=CoverArtClient(h,DiscoverCache(db),DiscoverSettings(coverArtArchiveUrl=f.baseUrl),testingOverride={true},resolver={
@@ -53,7 +53,7 @@ class DiscoverArtworkTest {
         assertNotEquals(UpstreamOrigin.of(URI("https://example.test")),UpstreamOrigin.of(URI("https://example.test:444")))
     }
     @Test fun redirectImageStaysOnServerAndCachesThirtyDays() = runBlocking<Unit> {
-        FixtureDiscoverUpstream().use { f -> Db.inMemory().use { db -> PoliteHttp().use { h ->
+        FixtureDiscoverUpstream().use { f -> Db.temporary().use { db -> PoliteHttp().use { h ->
             h.configureOrigin(f.baseUrl,0); val clock=Clock()
             val c=CoverArtClient(h,DiscoverCache(db,clock),DiscoverSettings(coverArtArchiveUrl=f.baseUrl),testingOverride={true})
             f.json(path,"",307,mapOf("Location" to "/storage")); f.respond("/storage",body=png,headers=mapOf("Content-Type" to "text/plain"))
@@ -65,7 +65,7 @@ class DiscoverArtworkTest {
         } } }
     }
     @Test fun fiveRedirectHopsWorkButSixAndPrivateTargetsFail() = runBlocking<Unit> {
-        FixtureDiscoverUpstream().use { f -> Db.inMemory().use { db -> PoliteHttp().use { h ->
+        FixtureDiscoverUpstream().use { f -> Db.temporary().use { db -> PoliteHttp().use { h ->
             h.configureOrigin(f.baseUrl,0)
             val c=CoverArtClient(h,DiscoverCache(db),DiscoverSettings(coverArtArchiveUrl=f.baseUrl),testingOverride={true})
             f.json(path,"",307,mapOf("Location" to "/hop1"))
@@ -87,7 +87,7 @@ class DiscoverArtworkTest {
         } } }
     }
     @Test fun missingArtGetsPlaceholderButOutageRetainsCachedBytes() = runBlocking<Unit> {
-        FixtureDiscoverUpstream().use { f -> Db.inMemory().use { db -> PoliteHttp().use { h ->
+        FixtureDiscoverUpstream().use { f -> Db.temporary().use { db -> PoliteHttp().use { h ->
             h.configureOrigin(f.baseUrl,0); val clock=Clock()
             val c=CoverArtClient(h,DiscoverCache(db,clock),DiscoverSettings(coverArtArchiveUrl=f.baseUrl),testingOverride={true})
             f.respond(path,body=png); val first=c.thumbnail(id)
@@ -98,7 +98,7 @@ class DiscoverArtworkTest {
         } } }
     }
     @Test fun signatureAndByteCapAreRequired() = runBlocking<Unit> {
-        FixtureDiscoverUpstream().use { f -> Db.inMemory().use { db -> PoliteHttp().use { h ->
+        FixtureDiscoverUpstream().use { f -> Db.temporary().use { db -> PoliteHttp().use { h ->
             h.configureOrigin(f.baseUrl,0)
             val c=CoverArtClient(h,DiscoverCache(db),DiscoverSettings(coverArtArchiveUrl=f.baseUrl),testingOverride={true})
             for(body in listOf("{}".toByteArray(),byteArrayOf(0),png+ByteArray(5*1024*1024))) {

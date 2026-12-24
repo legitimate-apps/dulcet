@@ -60,7 +60,7 @@ class AtmosTest {
             ffmpeg = Fixtures.ffmpeg, ffprobe = ffprobe.toString(), lrclibUrl = null, scanOnStart = false,
             discover = com.legitimateapps.dulcet.server.discover.DiscoverSettings(enabled = false), atmosFolder = folder,
         ),
-        com.legitimateapps.dulcet.server.db.Db.inMemory(), null,
+        com.legitimateapps.dulcet.server.db.Db.temporary(), null,
     ).also {
         it.scanner.scan()
         it.users.create("alice", "pw", isAdmin = true)

@@ -22,7 +22,7 @@ class ConnectionsMountConformanceTest {
             root.resolve("music").also(Files::createDirectories), root.resolve("data").also(Files::createDirectories),
             4533, "127.0.0.1", Fixtures.ffmpeg, Fixtures.ffprobe, null, scanOnStart = false,
             routes = routes, discover = DiscoverSettings(enabled = false),
-        ), Db.inMemory())
+        ), Db.temporary())
     }
 
     private fun checkMounts(firstBase: String, secondBase: String, reverse: Boolean) = testApplication {

@@ -126,7 +126,7 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
     }
     private func wishlist(_ app: HostedApp) async throws {
         try await app.selectSidebarRow(identifiedBy: "wishlist.destination")
-        _ = try await app.windowElement(identifiedBy: "wishlist.refresh", timeout: .seconds(15))
+        _ = try await app.windowElement(identifiedBy: "wishlist.filters", timeout: .seconds(15))
     }
     private func wishes(other: Bool = false) async throws -> [[String: Any]] {
         try await rest("getDulcetWishlist", ["size": "100"], other: other)["dulcetWishlist"]
@@ -237,11 +237,11 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
             try app.press(album, named: "Album")
             // The album exposes membership in its native toolbar More menu.
             // Finding a menu item in the closed window hierarchy can never witness it.
-            let offered = try await app.chooseMenuItem("Add to Library", described: "album membership") {
+            let offered = try await app.chooseMenuItem("Add to My Library", described: "album membership") {
                 let more = try await app.windowElement(identifiedBy: "dulcet.album.more", timeout: .seconds(20))
                 try app.press(more, named: "Album More")
             }
-            XCTAssertTrue(offered.contains("Add to Library"), "The album menu must offer the membership action")
+            XCTAssertTrue(offered.contains("Add to My Library"), "The album menu must offer the membership action")
             try await waitUntil(timeout: .seconds(20), "album added") { !app.session.myLibrary.albums.isEmpty }
             let personalSeed = try await control("populate-personal", [:])
             XCTAssertEqual(personalSeed["populated"] as? Bool, true)
@@ -269,7 +269,7 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
             try await wishlist(app)
             _ = try await app.element(identifiedBy: "wishlist.pending", timeout: .seconds(15)); try await photo("wishlist")
             try await scenario("normal")
-            let held = try await scenario("held-wishlist"); try await press("wishlist.refresh", in: app)
+            let held = try await scenario("held-wishlist"); try await app.refreshPage()
             try await effect("held-wishlist", revision: held, flag: "held")
             _ = try await app.element(identifiedBy: "wishlist.loading", timeout: .seconds(15)); try await photo("wishlist-loading")
             _ = try await control("release-read", [:]); try await effect("held-wishlist", revision: held, flag: "released")
@@ -321,7 +321,7 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         let bRows = try await awaitWish(title, count: 1)
         let generationB = try XCTUnwrap(bRows.first?["id"] as? String)
         let secondScan = try await scenario("scan-arrival"); try await effect("scan-arrival", revision: secondScan, flag: "completed")
-        try await wishlist(app); try await press("wishlist.refresh", in: app)
+        try await wishlist(app); try await app.refreshPage()
         let arrival = try await app.element(identifiedBy: "wishlist.arrival", timeout: .seconds(30))
         try await capture("Arrived", app); try app.press(arrival, named: "Arrived")
         let currentRows = try await awaitWish(title, count: 1)
@@ -433,7 +433,7 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         _ = try await awaitWish("Fixture Song 01", count: 0)
         app.window.setContentSize(NSSize(width: 900, height: 600))
         XCTAssertEqual(app.contentWidth, 900, accuracy: 1, "The production root's minimum Mac width")
-        _ = try await app.windowElement(identifiedBy: "wishlist.refresh", timeout: .seconds(10))
+        _ = try await app.windowElement(identifiedBy: "wishlist.filters", timeout: .seconds(10))
         try await capture("Mac-Minimum-Wishlist", app)
         app.close()
         for variant in ["light", "dark", "largest"] {
@@ -455,7 +455,7 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
             try await wishlist(variantApp)
             _ = try await variantApp.element(identifiedBy: "wishlist.pending", timeout: .seconds(10))
             let loading = try await scenario("held-wishlist")
-            try await press("wishlist.refresh", in: variantApp)
+            try await variantApp.refreshPage()
             try await effect("held-wishlist", revision: loading, flag: "held")
             _ = try await variantApp.element(identifiedBy: "wishlist.loading", timeout: .seconds(10))
             try await capture("Wishlist-" + variant, variantApp)

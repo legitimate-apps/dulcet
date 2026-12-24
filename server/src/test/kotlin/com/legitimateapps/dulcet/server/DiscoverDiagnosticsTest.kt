@@ -59,7 +59,7 @@ class DiscoverDiagnosticsTest {
         }
     }
     @Test fun cancelledRefreshAndCachedDecodeNeverServeStaleOrLogFailure() = runBlocking {
-        Db.inMemory().use { db ->
+        Db.temporary().use { db ->
             val clock=Clock(); val diagnostics=DiscoverDiagnostics { error("Cancellation must not be logged as an upstream failure") }
             val cache=DiscoverCache(db,clock,diagnostics=diagnostics)
             val key=CacheKey("http://localhost:1234","/search",emptyMap())
@@ -72,7 +72,7 @@ class DiscoverDiagnosticsTest {
     }
     @Test fun intentionalCacheOnlyMissAndStaleReadAreNotUpstreamRefreshFailures() = runBlocking {
         FixtureDiscoverUpstream().use { f ->
-            Db.inMemory().use { db ->
+            Db.temporary().use { db ->
                 val clock=Clock(); val lines=mutableListOf<String>(); val diagnostics=DiscoverDiagnostics { lines+=it }
                 val cache=DiscoverCache(db,clock,diagnostics=diagnostics)
                 PoliteHttp(clock,diagnostics=diagnostics).use { http ->
@@ -97,7 +97,7 @@ class DiscoverDiagnosticsTest {
         }
     }
     @Test fun disabledArtworkAndListenBrainzDoNotInventUpstreamFailures() = runBlocking {
-        Db.inMemory().use { db ->
+        Db.temporary().use { db ->
             val lines=mutableListOf<String>(); val diagnostics=DiscoverDiagnostics { lines+=it }
             val cache=DiscoverCache(db,diagnostics=diagnostics)
             PoliteHttp(diagnostics=diagnostics).use { http ->
@@ -115,7 +115,7 @@ class DiscoverDiagnosticsTest {
         }
     }
     @Test fun resolverTimeoutWithoutCachedValueIsObservable() = runBlocking {
-        Db.inMemory().use { db ->
+        Db.temporary().use { db ->
             val lines=mutableListOf<String>(); val diagnostics=DiscoverDiagnostics { lines+=it }
             val cache=DiscoverCache(db,diagnostics=diagnostics); var attempted=false
             PoliteHttp(diagnostics=diagnostics).use { http ->

@@ -146,6 +146,7 @@ struct DulcetMacPanelContent: View {
                     track: player.current,
                     elapsed: elapsed,
                     isPlaying: player.isPlaying,
+                    lineColor: .primaryTextOnWindow,
                     canSeek: player.seekability == .seekable,
                     onSeek: { store.sendPlaybackControl(.seek($0)) }
                 )
@@ -200,6 +201,8 @@ private struct DulcetMacSidePanelMenuItems: View {
     var body: some View {
         item(.queue).keyboardShortcut("u", modifiers: [.command, .option])
         item(.lyrics).keyboardShortcut("u", modifiers: [.command, .control])
+        Divider()
+        DulcetMacRefreshMenuItem(store: store)
         Divider()
     }
 
