@@ -1216,6 +1216,15 @@ struct DulcetDestinationStack: View {
         return libraryPath.wrappedValue.isEmpty
     }
 
+    /// The Library page puts its own button before the account's, which only the page that draws both can do.
+    private var rootDrawsAccount: Bool {
+#if os(iOS)
+        usesReader && sidebarRow == nil && destination == .library && store.myLibraryAvailable
+#else
+        false
+#endif
+    }
+
     var body: some View {
         // One concrete root and one destination registration survive reader/snapshot changes.
         // Group distributes a registration into its changing children; a split column or a
@@ -1242,7 +1251,7 @@ struct DulcetDestinationStack: View {
                     Color.dulcetWindow.ignoresSafeArea()
                 }
             }
-            .modifier(DulcetAccountToolbar(isEnabled: showsRoot))
+            .modifier(DulcetAccountToolbar(isEnabled: showsRoot && !rootDrawsAccount))
 #if os(macOS)
             .modifier(DulcetMacShowsPageBar())
             .modifier(DulcetMacPlayerBackButton(store: store))

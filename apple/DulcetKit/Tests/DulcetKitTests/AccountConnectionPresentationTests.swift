@@ -448,7 +448,7 @@ func playbackSurfaceIntentsReachTheSinglePlaybackControllerBoundary() throws {
         DulcetTrack(id: .init(providerInstanceID: "server", rawID: "s\(index)"), title: "Song", credits: [], albumTitle: nil,
             duration: .seconds(1), mediaSourceID: nil, artwork: DulcetArtwork(seed: "s", palette: .indigoCoral))
     }
-    store.playSong(songs[1_000], inSongs: songs, sourceName: "Songs")
+    store.playSong(songs[1_000], inMyLibrary: songs, sourceName: "Songs")
     let songIntent = try #require(playback.queueIntents.last)
     #expect(songIntent.tracks.map(\.id) == songs[900 ..< 1_500].map(\.id))
     #expect(songIntent.startIndex == 100)

@@ -365,6 +365,18 @@ internal fun LibraryReader.applyCategory(
         saved != null -> state.filter(category)
         else -> fallbackFilter
     }
+    return arrangeCategory(items, category, sort, chosen, preserveServerTitleOrder, keepsOrder)
+}
+
+/** [items] in the order [sort], and only those [chosen] lets through. */
+internal fun LibraryReader.arrangeCategory(
+    items: List<LibraryItem>,
+    category: String,
+    sort: String,
+    chosen: String,
+    preserveServerTitleOrder: Boolean = false,
+    keepsOrder: Boolean = false,
+): List<LibraryItem> {
     // Playlists are filtered by typed text alone: "favorites" there is part of a name.
     val filter = if (category.lowercase().endsWith("playlists") && chosen.lowercase() !in setOf("", "all")) {
         "text:" + chosen.removePrefix("text:")
