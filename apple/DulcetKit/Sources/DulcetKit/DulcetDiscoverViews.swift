@@ -506,8 +506,9 @@ private struct DulcetDiscoverHeldSong<Plain: View>: View {
                     item: item, index: number, showsAlbum: false, showsArtwork: false,
                     showsDuration: DulcetReaderTrackListPage.showsTrackDuration(.album),
                     albumArtists: albumArtist.map { [$0] } ?? [],
-                    showsLibraryQuickAction: DulcetReaderTrackListPage.showsLibraryQuickAction(.album)
+                    showsLibraryQuickAction: true
                 ) { _ in play() }
+                .environment(\.dulcetNumberOnPage, own == nil ? number : nil)
             } else {
                 Button(action: play) { plain }.buttonStyle(.plain)
             }

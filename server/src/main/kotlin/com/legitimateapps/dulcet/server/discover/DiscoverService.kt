@@ -127,10 +127,26 @@ class DiscoverService(private val ctx:ServerContext) {
         val page=ctx.deezer.album(id);val target="deezer:$id"
         val (availability,here)=ctx.discoverMatcher.openAlbum(userId,page.value)
         val shown=asked(userId,listOf(ctx.firstReleases.find(ids.registerOpen(listOf(page.value.album)).single().copy(availability=availability)))).single()
-        val songs=page.value.songs.zip(here) { song,held -> DiscoverItem(id=unknown("$target:${song.disc}:${song.position}"),kind=DiscoverKind.Song,title=song.title,artist=song.artist,
+        return DiscoverAlbumPage(withArtist(userId,shown).forPage(),emptyList(),null,openSongs(page,here,target,shown))
+    }
+    private fun openSongs(page:Cached<OpenAlbumPage>,here:List<LibraryRef?>,target:String,shown:DiscoverItem)=
+        DiscoverPage(page.value.songs.zip(here) { song,held -> DiscoverItem(id=unknown("$target:${song.disc}:${song.position}"),kind=DiscoverKind.Song,title=song.title,artist=song.artist,
             externalIds=song.isrc?.let { mapOf(SONG_ISRC to it) }.orEmpty(),artworkId=shown.artworkId,wishable=song.isrc!=null,disc=song.disc,position=song.position,
-            availability=if(held==null)Availability() else Availability("held",listOf(held),"name")) }
-        return DiscoverAlbumPage(withArtist(userId,shown).forPage(),emptyList(),null,DiscoverPage(songs,null,page.age))
+            availability=if(held==null)Availability() else Availability("held",listOf(held),"name")) },null,page.age)
+    /** The songs of a MusicBrainz album from the open catalogue, for when MusicBrainz isn't there in time. The page keeps the album's own id, so
+     * a request, its answer and the tile that led here still mean the same album. Null when requests are off or the album isn't found there by name. */
+    private suspend fun openStandIn(userId:String,group:String):DiscoverAlbumPage? {
+        if(ctx.wishJobs.delivery().to==WishJobs.OFF)return null
+        val named=ids.shownAlbum(group) ?: return null
+        val page=try { withTimeoutOrNull(OPEN_PATIENCE) {
+            ctx.deezer.editions(named.title,named.artist.orEmpty())
+                .filter { named.primaryType==null || it.item.primaryType==null || it.item.primaryType==named.primaryType }
+                .minWithOrNull(compareBy({ !it.item.title.equals(named.title,ignoreCase=true) },{ !SongTitles.plain(it.item.title) },{ it.item.releaseDate?.take(4)!=named.releaseDate?.take(4) },{ it.tracks }))
+                ?.let { ctx.deezer.album(it.item.externalIds.getValue(DEEZER_ALBUM)) }
+        } } catch(_:UpstreamUnavailable) { null } catch(_:UpstreamNotFound) { null } ?: return null
+        val (byName,here)=ctx.discoverMatcher.openAlbum(userId,page.value)
+        val own=project(userId,named).let { if(byName.libraryItems.isEmpty())it else it.copy(availability=byName) }
+        return DiscoverAlbumPage(withArtist(userId,own).forPage(),emptyList(),null,openSongs(page,here,"deezer:${page.value.album.item.externalIds.getValue(DEEZER_ALBUM)}",own))
     }
     /** An album's page leads to its artist: in the library, or else where the album comes from. */
     private fun withArtist(userId:String,item:DiscoverItem)=ctx.discoverMatcher.artist(userId,item.artist,item.externalIds[DiscoverKind.Artist.registryKey]).let { item.copy(artistHeld=it!=null,artistItem=it) }
@@ -159,7 +175,8 @@ class DiscoverService(private val ctx:ServerContext) {
         return DiscoverArtistPage(project(userId,item.value,matching=matching),albums(userId,mbid,PageRequest(),matching))
     }
     suspend fun album(userId:String,mbid:String,releaseId:String?=null):DiscoverAlbumPage {
-        enabled();deezerId(mbid)?.let { return openAlbum(userId,it) };val group=canonicalMbid(mbid);val (item,metadata)=albumOf(group)
+        enabled();deezerId(mbid)?.let { return openAlbum(userId,it) };val group=canonicalMbid(mbid)
+        val (item,metadata)=try { albumOf(group) } catch(e:UpstreamUnavailable) { return (if(releaseId==null)openStandIn(userId,group) else null) ?: throw e }
         val editions=metadata.value.sortedWith(compareBy<Edition> { it.releaseDate ?: "9999" }.thenBy { it.releaseMbid })
         val selected=if(releaseId==null)editions.firstOrNull() else editions.firstOrNull { it.releaseMbid==canonicalMbid(releaseId) } ?: throw ApiProblem(404,"not-found")
         val matching=ctx.discoverMatcher.session(userId)
