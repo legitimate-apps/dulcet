@@ -54,7 +54,7 @@ class PlaylistMembershipTest {
         Schema.migrate(db)
         db.read {
             assertEquals(Schema.VERSION.toLong(), long("PRAGMA user_version"))
-            assertEquals(rows, long("SELECT COUNT(*) FROM api_journal"), "Upgrading is no change to any playlist")
+            assertEquals(rows + 1, long("SELECT COUNT(*) FROM api_journal"), "Upgrading only has the public playlist read again, for who may change it now")
             assertEquals(listOf("private track", "public track"), query("SELECT p.id,t.track_id FROM playlist p JOIN playlist_track t ON t.playlist_id=p.id ORDER BY p.id") { it.string("id") + " " + it.string("track_id") })
         }
         return ServerContext(config, db)

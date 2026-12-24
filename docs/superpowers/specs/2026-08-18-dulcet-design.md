@@ -8765,7 +8765,8 @@ argue against the recorded rationale — not as filling in a blank.
 and change a playlist (§29.4).** The rule used to be written out at each place that needed it, and `/rest` treated
 an admin as a reader of everything, as Navidrome does. The rule now lives in one function, a playlist can have
 members beside its maker, and existing databases get new change triggers with schema 16. Naming members has no
-route yet. An admin can now change a public playlist of somebody else.
+route yet. An admin can now change a public playlist of somebody else. Publishing takes the new account permission
+`publishPlaylists`, off by default and set by an admin, where `share` used to be enough.
 
 **2026-12-23 — Home stands with held places from its first frame at a cold start (§16.9, §16.14).** Home's
 stored shelves are read first and by themselves; New's, and the artists of its cards, follow. OBSERVED on an
@@ -17463,6 +17464,11 @@ Work already admitted can overlap a new scan or transcode.
   - Name and description: the maker while it is private; while it is public, admins and a maker who may publish.
   - Making it public takes its maker and that permission. Its maker and admins may always take it back.
     Only its maker names people and deletes it. An admin always has the permission.
+  - The permission is `publishPlaylists`: off until an admin turns it on for an account (Dulcet API
+    `/users`), never by the account itself. What is stored is only what an admin set, so the right that
+    comes with the role ends with it. Playlists already public stay public. `share` is for now playing alone.
+  - Every playlist says what the requesting user may do with it, from the function that decides the writes
+    (`dulcet-library-extension.md`, Playlists; Dulcet API `readOnly`, `sharedWithMe` and `permissions`).
   - `readonly` is true when the requesting user may not change its songs.
   - A value sent back as it already is counts as no change. A refusal is code 50.
   - A change is journalled for the maker and each member, or for everyone while it is public. Whoever is taken

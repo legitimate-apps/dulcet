@@ -23,22 +23,34 @@ class PlaylistAccess(private val db: Db, private val mayPublish: (String) -> Boo
 
     fun may(userId: String, playlistId: String, action: PlaylistAction): Boolean = answer(userId, playlistId, action) == PlaylistAnswer.Yes
 
-    fun answer(userId: String, playlistId: String, action: PlaylistAction): PlaylistAnswer = db.read {
-        val (public, maker, member) = single(
-            """SELECT p.public,p.owner_id,EXISTS(SELECT 1 FROM playlist_member m WHERE m.playlist_id=p.id AND m.user_id=?) AS member
-               FROM playlist p WHERE p.id=? AND ${readable(userId, "p")}""", userId, playlistId,
-        ) { Triple(it.bool("public"), it.string("owner_id") == userId, it.bool("member")) } ?: return@read PlaylistAnswer.Unknown
-        fun only(allowed: Boolean) = if (allowed) PlaylistAnswer.Yes else PlaylistAnswer.No
-        fun withRight(allowed: Boolean) = if (!allowed) PlaylistAnswer.No else if (mayPublish(userId)) PlaylistAnswer.Yes else PlaylistAnswer.NeedsRight
-        val admin by lazy { long("SELECT COUNT(*) FROM user WHERE id=? AND is_admin=1", userId) > 0 }
-        when (action) {
+    fun answer(userId: String, playlistId: String, action: PlaylistAction): PlaylistAnswer =
+        db.read { standing(userId, playlistId)?.answer(action) } ?: PlaylistAnswer.Unknown
+
+    /** Everything [userId] may do with the playlist now, for telling them; a write asks [answer] again. */
+    fun allowed(userId: String, playlistId: String): Set<PlaylistAction> = db.read {
+        standing(userId, playlistId)?.let { standing -> PlaylistAction.entries.filter { standing.answer(it) == PlaylistAnswer.Yes }.toSet() }.orEmpty()
+    }
+
+    private fun Db.Session.standing(userId: String, playlistId: String): Standing? = single(
+        """SELECT p.public,p.owner_id,EXISTS(SELECT 1 FROM playlist_member m WHERE m.playlist_id=p.id AND m.user_id=?) AS member
+           FROM playlist p WHERE p.id=? AND ${readable(userId, "p")}""", userId, playlistId,
+    ) {
+        Standing(it.bool("public"), it.string("owner_id") == userId, it.bool("member"),
+            long("SELECT COUNT(*) FROM user WHERE id=? AND is_admin=1", userId) > 0, mayPublish(userId))
+    }
+
+    /** One person before one playlist that they can read. */
+    private class Standing(val public: Boolean, val maker: Boolean, val member: Boolean, val admin: Boolean, val right: Boolean) {
+        private fun only(allowed: Boolean) = if (allowed) PlaylistAnswer.Yes else PlaylistAnswer.No
+        private fun withRight(allowed: Boolean) = if (!allowed) PlaylistAnswer.No else if (right) PlaylistAnswer.Yes else PlaylistAnswer.NeedsRight
+        fun answer(action: PlaylistAction): PlaylistAnswer = when (action) {
             PlaylistAction.Read -> PlaylistAnswer.Yes
             PlaylistAction.ChangeSongs -> if (public) withRight(maker || member || admin) else only(maker || member)
             PlaylistAction.ChangeDetails -> if (public) withRight(maker || admin) else only(maker)
             PlaylistAction.Publish -> withRight(maker)
             PlaylistAction.Withdraw -> only(maker || admin)
             PlaylistAction.ChangePeople, PlaylistAction.Delete -> only(maker)
-            PlaylistAction.Leave -> only(member)
+            PlaylistAction.Leave -> only(member && !maker)
         }
     }
 }

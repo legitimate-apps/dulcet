@@ -3856,7 +3856,7 @@ paths:
                 $ref: '#/components/schemas/UserPage'
               example:
                 items:
-                  - {id: usr_01, username: robin, displayName: Robin, roles: [admin], permissions: {download: true, share: true}, sourceIds: [src_main], createdAt: '2026-10-01T09:00:00.000Z'}
+                  - {id: usr_01, username: robin, displayName: Robin, roles: [admin], permissions: {download: true, share: true, publishPlaylists: true}, sourceIds: [src_main], createdAt: '2026-10-01T09:00:00.000Z'}
                 nextCursor: null
         '401':
           $ref: '#/components/responses/Unauthorized'
@@ -6158,6 +6158,7 @@ components:
               items: {type: string}
             download: {type: boolean}
             share: {type: boolean}
+            publishPlaylists: {type: boolean, description: 'As in `UserPermissions`, and the token holds `user:write`.'}
             admin: {type: boolean}
 
     Capability:
@@ -6350,7 +6351,15 @@ components:
       type: object
       properties:
         download: {type: boolean, description: May download original files.}
-        share: {type: boolean, description: May make playlists visible to others and share now playing.}
+        share: {type: boolean, description: May share now playing.}
+        publishPlaylists:
+          type: boolean
+          description: |
+            May make their own playlists public, and change public ones that they made or that are shared with
+            them. False until an administrator turns it on, always true for an administrator. A user cannot change it
+            for themselves. `false` for an account that is an administrator after the change answers 422
+            `invalid-request`. The right that comes with the role ends with it. Playlists that are already public
+            stay public when it is turned off. A server without this field is older.
       additionalProperties: {type: boolean}
 
     Me:
@@ -6548,6 +6557,7 @@ components:
       properties:
         id: {type: string}
         name: {type: string}
+        displayName: {type: string, description: Left out when the user has none.}
 
     AlbumRef:
       type: object
@@ -7228,7 +7238,16 @@ components:
         owner:
           $ref: '#/components/schemas/UserRef'
         visibility: {type: string, description: 'Known values: `private`, `public`.'}
-        readOnly: {type: boolean, description: True when the requesting user cannot edit it.}
+        readOnly: {type: boolean, description: True when the requesting user cannot change its items.}
+        sharedWithMe: {type: boolean, description: True when somebody else made it and shared it with the requesting user by name.}
+        permissions:
+          type: object
+          description: What else the requesting user may do with it now. The same rule decides the writes.
+          properties:
+            editDetails: {type: boolean, description: Change its name and description.}
+            changeVisibility: {type: boolean, description: 'Change `visibility` from what it is now: make a private playlist public, or a public one private.'}
+            delete: {type: boolean}
+          additionalProperties: {type: boolean}
         itemCount: {type: integer}
         durationMs: {type: integer}
         artwork:

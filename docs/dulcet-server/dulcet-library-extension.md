@@ -112,6 +112,36 @@ Errors:
 - `10` when `shows` is missing or empty.
 - `0` for any value other than `added` or `everything`.
 
+## Playlists (version 3)
+
+What the calling user may do with a playlist is part of every `playlist` element that `getPlaylists` and
+`getPlaylist` return, beside `public`, `owner` and `readonly`. A field that is absent is false or unknown.
+
+| Field | Meaning |
+|---|---|
+| `readonly` | `true` when the caller may not change the songs, otherwise `false`. |
+| `dulcetOwnerName` | The display name of the playlist's maker. Absent when there is none. |
+| `dulcetShared` | `true` when somebody else made it and shared it with the caller by name. |
+| `dulcetMayRename` | `true` when the caller may change its name and description now. |
+| `dulcetMayPublish` | `true` when the caller may flip `public` from what it is now: put a private playlist in for everyone, or take a public one out. |
+| `dulcetMayDelete` | `true` when the caller may delete it. |
+
+The same rule decides the writes, so an absent field means that the call answers error `50`:
+
+- While a playlist is private, its maker and the people it is shared with change its songs, and its maker
+  changes the name and description.
+- While it is public, administrators change both, and so do its maker (both) and the people it is shared
+  with (the songs) when their account may publish playlists.
+- Its maker makes it public, with that same right. Its maker and administrators always take it back.
+- Only its maker deletes it.
+
+`updatePlaylist` with the `name`, `comment` or `public` that the playlist already has changes nothing and needs
+no right. A playlist the caller cannot read answers `70`, as an unknown id does.
+
+`getDulcetLibrary` carries `publishesPlaylists: true` when the calling account has the right to publish.
+Administrators always have it. For everyone else it is off until an administrator turns it on, over Dulcet
+API only (`permissions.publishPlaylists` on `PATCH /dulcet/v1/users/{userId}`).
+
 ## Why an extension, not stars or a playlist
 
 Stars already mean "favourite" in every Subsonic client, and a user can favourite something without

@@ -2,6 +2,7 @@ package com.legitimateapps.dulcet.server
 
 import com.legitimateapps.dulcet.server.api.parseRange
 import com.legitimateapps.dulcet.server.auth.Users
+import com.legitimateapps.dulcet.server.v1.j
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsBytes
@@ -24,7 +25,6 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
-
 class RestTest {
     private val ctx = Fixtures.context(createTempDirectory("dulcet-rest")).also { ctx ->
         val album = ctx.config.musicFolder.resolve("A/Record")
@@ -285,6 +285,7 @@ class RestTest {
         assertEquals(70, client.rest("deletePlaylist", "alice", "alice-pw", "id" to pl).code())
         assertEquals("Bob", client.rest("getPlaylist", "bob", "bob-pw", "id" to pl)["playlist"]!!.jsonObject["name"]!!.jsonPrimitive.content)
 
+        ctx.apiUsers.update(ctx.users.find("bob")!!.id, j("permissions" to j("publishPlaylists" to true)))
         client.rest("updatePlaylist", "bob", "bob-pw", "playlistId" to pl, "public" to "true")
         assertEquals(listOf(pl), listed())
         assertEquals(listOf(pl), listed("username" to "bob"))
@@ -301,6 +302,7 @@ class RestTest {
             assertTrue("\"code\":70" in body, body)
         }
         assertEquals(0x89.toByte(), client.get("/rest/getCoverArt?u=bob&p=bob-pw&v=1&c=t&id=pl-$pl").bodyAsBytes()[0])
+        ctx.apiUsers.update(ctx.users.find("bob")!!.id, j("permissions" to j("publishPlaylists" to true)))
         client.rest("updatePlaylist", "bob", "bob-pw", "playlistId" to pl, "public" to "true")
         assertEquals(HttpStatusCode.OK, client.get("/rest/getCoverArt?u=charlie&p=pw&v=1&c=t&id=pl-$pl").status)
     }

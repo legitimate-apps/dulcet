@@ -425,9 +425,11 @@ object Schema {
             }
             if (current < 15) migrateCatalogOrder(this)
             if (current < 16) migratePlaylistMembers(this)
-            if (current < VERSION) execute("PRAGMA user_version = $VERSION")
             installLyrics(this)
             installJournal(this)
+            // Who may change a playlist that everyone sees is decided anew with v16, so clients read those again.
+            if (current < 16) execute(playlistChanged("p.public=1", System.currentTimeMillis().toString()))
+            if (current < VERSION) execute("PRAGMA user_version = $VERSION")
         }
     }
 }

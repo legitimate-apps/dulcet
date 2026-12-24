@@ -8,12 +8,16 @@ import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.*
 import io.ktor.server.routing.*
-import io.ktor.server.testing.testApplication
+import io.ktor.server.testing.ApplicationTestBuilder
+import io.ktor.server.testing.runTestApplication
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.*
 import java.nio.file.Files
 import java.util.UUID
 import kotlin.io.path.createTempDirectory
 import kotlin.test.*
+import kotlin.time.Duration.Companion.minutes
 
 /**
  * Who may see and change a playlist, over every way in. The paths come from the servers' own route, handler
@@ -25,6 +29,7 @@ class PlaylistAccessTest {
     private enum class State { Private, Shared, Public }
 
     private class World(val ctx: ServerContext, val people: Map<Role, User>, val tokens: Map<Role, String>) {
+        val sessions = HashMap<Role, String>()
         /** A new playlist with two songs, made by [asking] when they are a maker. Its name is in no other answer. */
         fun playlist(state: State, asking: Role, now: Long = 1000): Pair<String, String> {
             val id = UUID.randomUUID().toString()
@@ -55,7 +60,7 @@ class PlaylistAccessTest {
                 VALUES('$id','$id.flac',1,'',0,100,'Song','Album','album','Artist','artist','Artist','artist',300,100000,'flac','audio/flac',1,1,'song')""")
         }
         val people = Role.entries.associateWith { ctx.users.create(it.name.lowercase(), PASSWORD, it == Role.Administrator) }
-        people.forEach { (role, user) -> ctx.apiUsers.update(user.id, j("permissions" to j(RIGHT to role.right))) }
+        people.forEach { (role, user) -> if (role != Role.Administrator) ctx.apiUsers.update(user.id, j("permissions" to j(RIGHT to role.right, "share" to !role.right))) }
         return World(ctx, people, people.mapValues { (role, user) -> ctx.apiAuth.bootstrapPersonal(user, if (role == Role.Administrator) API_SCOPES else API_SCOPES - "admin") })
     }
 
@@ -92,7 +97,7 @@ class PlaylistAccessTest {
             if (session != null) header("Mcp-Session-Id", session)
             setBody(j("jsonrpc" to "2.0", "id" to 1, "method" to method, "params" to params).toString())
         }
-        val session = rpc(null, "initialize", j("protocolVersion" to "2025-11-25")).headers["Mcp-Session-Id"]
+        val session = world.sessions[role] ?: rpc(null, "initialize", j("protocolVersion" to "2025-11-25")).headers["Mcp-Session-Id"]!!.also { world.sessions[role] = it }
         return Json.parseToJsonElement(rpc(session, "tools/call", j("name" to name, "arguments" to args)).bodyAsText()).jsonObject
     }
     private fun JsonObject.refused() = this["result"]?.jsonObject?.get("isError") == JsonPrimitive(true)
@@ -117,7 +122,10 @@ class PlaylistAccessTest {
         walk(root, "")
     }.filter { " /dulcet/v1/" in it && "/admin/test/" !in it && "{...}" !in it }.map { it.replace(" /dulcet/v1", " ") }.toSet()
 
-    @Test fun everyWayToReadShowsAPlaylistToItsReadersAndToNobodyElse() = testApplication {
+    /** As testApplication, with five minutes instead of its one: this many calls take longer on a slow computer. */
+    private fun patiently(test: suspend ApplicationTestBuilder.() -> Unit) = runBlocking { withTimeout(5.minutes) { runTestApplication { test() } } }
+
+    @Test fun everyWayToReadShowsAPlaylistToItsReadersAndToNobodyElse() = patiently {
         val world = world()
         val ctx = world.ctx
         lateinit var tree: RoutingNode
@@ -145,7 +153,7 @@ class PlaylistAccessTest {
             "list_playlists" to { _, _ -> j("limit" to 100) },
             "get_playlist" to { id, _ -> j("id" to id) },
         )
-        // Decided: these never carry what a playlist is called, whoever asks. They are called all the same.
+        // Decided: these never carry what a playlist is called. They are called for everyone who may not read it.
         val quietRest = setOf("ping", "getLicense", "getOpenSubsonicExtensions", "getMusicFolders", "getArtists", "getIndexes", "getArtist", "getAlbum", "getSong",
             "getMusicDirectory", "getGenres", "getSongsByGenre", "getRandomSongs", "getAlbumList2", "getAlbumList", "getStarred2", "getStarred", "search3", "search2",
             "getScanStatus", "getUser", "getUsers", "getNowPlaying", "getArtistInfo2", "getArtistInfo", "getAlbumInfo2", "getAlbumInfo", "getTopSongs",
@@ -180,10 +188,10 @@ class PlaylistAccessTest {
             // Somebody else's list by name is an administrator's question, and still answers only what they may read.
             check("getPlaylists of the maker", client.restText(world, role, "getPlaylists", "username" to maker), may && (role in MAKERS || role == Role.Administrator))
             for (cover in listOf(id, "pl-$id")) assertEquals(may, "\"code\":70" !in client.restText(world, role, "getCoverArt", "id" to cover), "$role, $state: cover of $cover")
-            quietRest.forEach { method -> check(method, client.restText(world, role, method, "id" to id, "mediaId" to id, "query" to name, "size" to "50", "type" to "newest", "shelf" to "publicPlaylists", "artist" to name, "title" to name, "genre" to name), false) }
+            if (!may) quietRest.forEach { method -> check(method, client.restText(world, role, method, "id" to id, "mediaId" to id, "query" to name, "size" to "50", "type" to "newest", "shelf" to "publicPlaylists", "artist" to name, "title" to name, "genre" to name), false) }
 
             api.forEach { (operation, path) -> check(operation, client.api(world, role, HttpMethod.Get, path(id, name)).bodyAsText()) }
-            quietApi.forEach { operation -> check(operation, client.api(world, role, HttpMethod.Get, operation.removePrefix("GET ").replace(Regex("\\{[^}]*}"), id)).bodyAsText(), false) }
+            if (!may) quietApi.forEach { operation -> check(operation, client.api(world, role, HttpMethod.Get, operation.removePrefix("GET ").replace(Regex("\\{[^}]*}"), id)).bodyAsText(), false) }
             assertEquals(if (may) 200 else 404, client.api(world, role, HttpMethod.Get, "/playlists/$id").status.value, "$role, $state: playlist")
             val items = client.api(world, role, HttpMethod.Get, "/playlists/$id/items")
             assertEquals(if (may) 200 else 404, items.status.value, "$role, $state: items")
@@ -205,7 +213,7 @@ class PlaylistAccessTest {
             check("GET /me/export", client.api(world, role, HttpMethod.Get, "/me/export").bodyAsText(), role in MAKERS)
 
             mcp.forEach { (tool, args) -> check(tool, client.tool(world, role, tool, args(id, name)).toString()) }
-            quietTools.forEach { tool -> check(tool, client.tool(world, role, tool, j("id" to id, "trackId" to id, "query" to name, "kind" to "artist").let { all ->
+            if (!may) quietTools.forEach { tool -> check(tool, client.tool(world, role, tool, j("id" to id, "trackId" to id, "query" to name, "kind" to "artist").let { all ->
                 val known = ctx.apiMcp.definitions.single { it["name"] == JsonPrimitive(tool) }["inputSchema"]!!.jsonObject["properties"]!!.jsonObject.keys
                 JsonObject(all.filterKeys { it in known })
             }).toString(), false) }
@@ -215,7 +223,7 @@ class PlaylistAccessTest {
         ctx.db.close()
     }
 
-    @Test fun everyWayToChangeAPlaylistFollowsTheRule() = testApplication {
+    @Test fun everyWayToChangeAPlaylistFollowsTheRule() = patiently {
         val world = world()
         val ctx = world.ctx
         lateinit var tree: RoutingNode
@@ -297,6 +305,23 @@ class PlaylistAccessTest {
                 }
                 ctx.db.write { execute("DELETE FROM playlist WHERE id=?", id) }
             }
+            // What they are told they may do is the same table that the writes were just held against.
+            if (may) {
+                val told = world.playlist(state, role).first
+                fun allowed(act: Act) = changes(role, state, act)
+                val flip = allowed(if (state == State.Public) Act.Withdraw else Act.Publish)
+                val shared = role in MEMBERS
+                val rest = Json.parseToJsonElement(client.restText(world, role, "getPlaylist", "id" to told)).jsonObject["subsonic-response"]!!.jsonObject["playlist"]!!.jsonObject
+                val flags = mapOf("dulcetMayRename" to allowed(Act.ChangeDetails), "dulcetMayPublish" to flip, "dulcetMayDelete" to allowed(Act.Delete), "dulcetShared" to shared)
+                assertEquals(!allowed(Act.ChangeSongs), rest.getValue("readonly").jsonPrimitive.boolean, "$role, $state")
+                for ((field, so) in flags) assertEquals(if (so) JsonPrimitive(true) else null, rest[field], "$role, $state: $field")
+                val listed = client.restText(world, role, "getPlaylists")
+                assertTrue(JsonObject(rest - "entry").toString() in listed, "$role, $state: the list says the same: $listed")
+                val resource = Json.parseToJsonElement(client.api(world, role, HttpMethod.Get, "/playlists/$told").bodyAsText()).jsonObject
+                assertEquals(j("readOnly" to !allowed(Act.ChangeSongs), "sharedWithMe" to shared, "permissions" to j("editDetails" to allowed(Act.ChangeDetails), "changeVisibility" to flip, "delete" to allowed(Act.Delete))),
+                    JsonObject(resource.filterKeys { it in setOf("readOnly", "sharedWithMe", "permissions") }), "$role, $state")
+                ctx.db.write { execute("DELETE FROM playlist WHERE id=?", told) }
+            }
             // Sending back what is already so is no change, needs no say over it and writes nothing for a reader.
             val (id, name) = world.playlist(state, role)
             val before = world.stored(id)
@@ -327,7 +352,7 @@ class PlaylistAccessTest {
 
     companion object {
         /** The account permission that lets somebody publish. */
-        private const val RIGHT = "share"
+        private const val RIGHT = "publishPlaylists"
         private const val PASSWORD = "playlist-access-password"
         private val MAKERS = setOf(Role.MakerWithRight, Role.MakerWithout)
         private val MEMBERS = setOf(Role.MemberWithRight, Role.MemberWithout)

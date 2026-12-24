@@ -240,9 +240,11 @@ class ApiUserData(private val ctx: ServerContext) {
     }
 
     /** As [p] is shown it; whoever calls has made sure that they may see it. */
-    private fun playlist(id:String,p:Principal):JsonObject? = db.read { single("""SELECT p.*,u.name AS owner_name,(SELECT COUNT(*) FROM playlist_track WHERE playlist_id=p.id) AS item_count,
+    private fun playlist(id:String,p:Principal):JsonObject? = db.read { single("""SELECT p.*,u.name AS owner_name,(SELECT display_name FROM api_profile WHERE user_id=p.owner_id) AS owner_display,(SELECT COUNT(*) FROM playlist_track WHERE playlist_id=p.id) AS item_count,
             (SELECT COALESCE(SUM(t.duration),0) FROM playlist_track pt JOIN track t ON t.id=pt.track_id WHERE pt.playlist_id=p.id) AS duration FROM playlist p JOIN user u ON u.id=p.owner_id WHERE p.id=?""",id) { r ->
-            j("id" to id,"type" to "playlist","name" to r.string("name"),"description" to r.stringOrNull("comment"),"owner" to j("id" to r.string("owner_id"),"name" to r.string("owner_name")),"visibility" to if(r.bool("public")) "public" else "private","readOnly" to !ctx.access.playlists.may(p.user.id,id,PlaylistAction.ChangeSongs),"itemCount" to r.long("item_count"),"durationMs" to (r.double("duration")*1000).toLong(),"createdAt" to stamp(r.long("created")),"updatedAt" to stamp(r.long("changed")),"revision" to ctx.journal.revision("playlist",id))
+            val may=ctx.access.playlists.allowed(p.user.id,id); val public=r.bool("public")
+            j("id" to id,"type" to "playlist","name" to r.string("name"),"description" to r.stringOrNull("comment"),"owner" to JsonObject(j("id" to r.string("owner_id"),"name" to r.string("owner_name"))+(r.stringOrNull("owner_display")?.let { j("displayName" to it) } ?: j())),"visibility" to if(public) "public" else "private","readOnly" to (PlaylistAction.ChangeSongs !in may),
+                "sharedWithMe" to (PlaylistAction.Leave in may),"permissions" to j("editDetails" to (PlaylistAction.ChangeDetails in may),"changeVisibility" to ((if(public) PlaylistAction.Withdraw else PlaylistAction.Publish) in may),"delete" to (PlaylistAction.Delete in may)),"itemCount" to r.long("item_count"),"durationMs" to (r.double("duration")*1000).toLong(),"createdAt" to stamp(r.long("created")),"updatedAt" to stamp(r.long("changed")),"revision" to ctx.journal.revision("playlist",id))
         } }
 
     internal fun change(p:Principal,id:String,op:String,rating:Int?,at:String?):JsonObject {

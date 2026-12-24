@@ -119,21 +119,24 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
         },
         "getPlaylist" to { call ->
             val id = call.required("id")
-            requirePlaylist(ctx, call, id, PlaylistAction.Read)
-            val row = db.read { playlistRows("p.id = ?", id).first() }
-            ok { put(playlistWithEntries(ctx, call, row)) }
+            db.read {
+                requirePlaylist(ctx, call, id, PlaylistAction.Read)
+                val row = playlistRows("p.id = ?", id).first()
+                ok { put(playlistWithEntries(ctx, call, row)) }
+            }
         },
         "createPlaylist" to { call ->
             val songIds = call.params("songId").filter(String::isNotEmpty)
             val existingId = call.param("playlistId")?.takeIf(String::isNotEmpty)
             val now = System.currentTimeMillis()
-            val id = if (existingId != null) {
-                requirePlaylist(ctx, call, existingId, PlaylistAction.Read)
-                val row = db.read { playlistRows("p.id = ?", existingId).first() }
-                val name = call.param("name")?.takeIf { it.isNotEmpty() && it != row.name }
-                if (name != null) requirePlaylist(ctx, call, existingId, PlaylistAction.ChangeDetails)
-                if (songIds.isNotEmpty() || name == null) requirePlaylist(ctx, call, existingId, PlaylistAction.ChangeSongs)
-                db.write {
+            // Who may and what they do are one transaction: a right taken away in between lets nothing through.
+            db.write {
+                val id = if (existingId != null) {
+                    requirePlaylist(ctx, call, existingId, PlaylistAction.Read)
+                    val row = playlistRows("p.id = ?", existingId).first()
+                    val name = call.param("name")?.takeIf { it.isNotEmpty() && it != row.name }
+                    if (name != null) requirePlaylist(ctx, call, existingId, PlaylistAction.ChangeDetails)
+                    if (songIds.isNotEmpty() || name == null) requirePlaylist(ctx, call, existingId, PlaylistAction.ChangeSongs)
                     // Drop unknown or unreadable song ids silently (spec §18.6); never reveal which were dropped.
                     val readableSongIds = songIds.filter { ctx.access.canReadCatalog(call.user.id, "track", it) }
                     name?.let { execute("UPDATE playlist SET name = ? WHERE id = ?", it, existingId) }
@@ -144,40 +147,39 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
                         storePlaylistTracks(existingId, replaceVisibleRows(rows, readableSongIds))
                     }
                     execute("UPDATE playlist SET changed = ? WHERE id = ?", now, existingId)
-                }
-                existingId
-            } else {
-                val name = call.required("name")
-                val newId = Ids.of("playlist", call.user.id, name, now.toString(), System.nanoTime().toString())
-                db.write {
+                    existingId
+                } else {
+                    val name = call.required("name")
+                    val newId = Ids.of("playlist", call.user.id, name, now.toString(), System.nanoTime().toString())
                     // Drop unknown or unreadable song ids silently (spec §18.6); never reveal which were dropped.
                     val readableSongIds = songIds.filter { ctx.access.canReadCatalog(call.user.id, "track", it) }
                     execute("INSERT INTO playlist(id, owner_id, name, comment, public, created, changed) VALUES (?,?,?,?,?,?,?)", newId, call.user.id, name, "", false, now, now)
                     readableSongIds.forEachIndexed { index, songId -> execute("INSERT INTO playlist_track VALUES (?,?,?)", newId, index, songId) }
+                    newId
                 }
-                newId
+                val row = playlistRows("p.id = ?", id).first()
+                ok { put(playlistWithEntries(ctx, call, row)) }
             }
-            val row = db.read { playlistRows("p.id = ?", id).first() }
-            ok { put(playlistWithEntries(ctx, call, row)) }
         },
         "updatePlaylist" to { call ->
             val id = call.required("playlistId")
-            requirePlaylist(ctx, call, id, PlaylistAction.Read)
-            val row = db.read { playlistRows("p.id = ?", id).first() }
-            // A client may send back what it was shown: only a value that differs is a change, and needs the say over it.
-            val name = call.param("name")?.takeIf { it.isNotEmpty() && it != row.name }
-            val comment = call.param("comment")?.takeIf { it != row.comment.orEmpty() }
-            val public = call.bool("public", row.public).takeIf { it != row.public }
-            val add = call.params("songIdToAdd").filter(String::isNotEmpty)
-            val remove = call.params("songIndexToRemove").mapNotNull { it.toIntOrNull() }.toSet()
-            val asked = buildSet {
-                if (add.isNotEmpty() || remove.isNotEmpty()) add(PlaylistAction.ChangeSongs)
-                if (name != null || comment != null) add(PlaylistAction.ChangeDetails)
-                if (public != null) add(if (public) PlaylistAction.Publish else PlaylistAction.Withdraw)
-            }
-            asked.forEach { requirePlaylist(ctx, call, id, it) }
-            if (asked.isEmpty() && !ctx.access.playlists.may(call.user.id, id, PlaylistAction.ChangeSongs)) return@to ok()
+            // Who may and what they do are one transaction, as in createPlaylist.
             db.write {
+                requirePlaylist(ctx, call, id, PlaylistAction.Read)
+                val row = playlistRows("p.id = ?", id).first()
+                // A client may send back what it was shown: only a value that differs is a change, and needs the say over it.
+                val name = call.param("name")?.takeIf { it.isNotEmpty() && it != row.name }
+                val comment = call.param("comment")?.takeIf { it != row.comment.orEmpty() }
+                val public = call.bool("public", row.public).takeIf { it != row.public }
+                val add = call.params("songIdToAdd").filter(String::isNotEmpty)
+                val remove = call.params("songIndexToRemove").mapNotNull { it.toIntOrNull() }.toSet()
+                val asked = buildSet {
+                    if (add.isNotEmpty() || remove.isNotEmpty()) add(PlaylistAction.ChangeSongs)
+                    if (name != null || comment != null) add(PlaylistAction.ChangeDetails)
+                    if (public != null) add(if (public) PlaylistAction.Publish else PlaylistAction.Withdraw)
+                }
+                asked.forEach { requirePlaylist(ctx, call, id, it) }
+                if (asked.isEmpty() && !ctx.access.playlists.may(call.user.id, id, PlaylistAction.ChangeSongs)) return@write ok()
                 // Drop unknown or unreadable song ids silently (spec §18.6); never reveal which were dropped.
                 val readableAdd = add.filter { ctx.access.canReadCatalog(call.user.id, "track", it) }
                 name?.let { execute("UPDATE playlist SET name = ? WHERE id = ?", it, id) }
@@ -192,13 +194,15 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
                     storePlaylistTracks(id, kept.map { it.trackId } + readableAdd)
                 }
                 execute("UPDATE playlist SET changed = ? WHERE id = ?", System.currentTimeMillis(), id)
+                ok()
             }
-            ok()
         },
         "deletePlaylist" to { call ->
             val id = call.required("id")
-            requirePlaylist(ctx, call, id, PlaylistAction.Delete)
-            db.write { execute("DELETE FROM playlist WHERE id = ?", id) }
+            db.write {
+                requirePlaylist(ctx, call, id, PlaylistAction.Delete)
+                execute("DELETE FROM playlist WHERE id = ?", id)
+            }
             ok()
         },
         // ---- dulcetLibrary v1 & v2 (docs/dulcet-server/dulcet-library-extension.md) ----
@@ -225,6 +229,7 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
                     this["songCount"] = counts["song"] ?: 0
                     this["shows"] = shows
                     changed?.let { this["changed"] = Catalog.iso(it.toLong()) }
+                    if (ctx.access.publishPlaylists(userId)) this["publishesPlaylists"] = true
                     if (type == null || type == "artist") catalog.artists(userId, "li.added IS NOT NULL$sinceClause", sinceArgs, order = "li.added DESC, ar.id", limit = size, offset = offset).forEach { add(it) }
                     if (type == null || type == "album") catalog.albums(userId, "li.added IS NOT NULL$sinceClause", sinceArgs, order = "li.added DESC, al.id", limit = size, offset = offset).forEach { add(it) }
                     if (type == null || type == "song") catalog.songs(userId, "li.added IS NOT NULL$sinceClause", sinceArgs, order = "li.added DESC, t.id", limit = size, offset = offset).forEach { add(it) }
@@ -334,7 +339,13 @@ internal fun playlistNode(row: PlaylistRow, viewerId: String, ctx: ServerContext
     this["created"] = Catalog.iso(row.created)
     this["changed"] = Catalog.iso(row.changed)
     this["coverArt"] = "pl-${row.id}"
-    this["readonly"] = !ctx.access.playlists.may(viewerId, row.id, PlaylistAction.ChangeSongs)
+    val may = ctx.access.playlists.allowed(viewerId, row.id)
+    this["readonly"] = PlaylistAction.ChangeSongs !in may
+    ctx.db.read { string("SELECT display_name FROM api_profile WHERE user_id = ?", row.ownerId) }?.let { this["dulcetOwnerName"] = it }
+    if (PlaylistAction.Leave in may) this["dulcetShared"] = true
+    if (PlaylistAction.ChangeDetails in may) this["dulcetMayRename"] = true
+    if ((if (row.public) PlaylistAction.Withdraw else PlaylistAction.Publish) in may) this["dulcetMayPublish"] = true
+    if (PlaylistAction.Delete in may) this["dulcetMayDelete"] = true
 }
 
 /** Error 70 for a playlist the caller may not know about, 50 for one they may only look at. */
