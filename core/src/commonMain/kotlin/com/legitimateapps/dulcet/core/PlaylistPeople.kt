@@ -2,6 +2,7 @@ package com.legitimateapps.dulcet.core
 
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
@@ -104,13 +105,14 @@ internal class PlaylistPeople(private val reader: LibraryReader, private val sto
         sendOpened()
     }
 
-    suspend fun sendOpened() {
+    /** Goes out in a reconnect too, whose requests a reader that is still offline sends only for an outbox. */
+    suspend fun sendOpened() = withContext(OutboxRequests) {
         for (id in reader.cache.playlistsOpened()) {
             val issue = try {
                 reader.sendRepeatedChecked("seenDulcetPlaylist", listOf("id" to id), formPost).issueSeq
             } catch (failure: LibraryRequestFailure) {
                 // One that can't be read any more has nothing left to say. Anything else is sent at the next connection.
-                if ((failure.error as? DomainError.Server.Known)?.code != NOT_FOUND) return
+                if ((failure.error as? DomainError.Server.Known)?.code != NOT_FOUND) return@withContext
                 0L
             }
             reader.cache.adoptPlaylistSeen(id, issue)

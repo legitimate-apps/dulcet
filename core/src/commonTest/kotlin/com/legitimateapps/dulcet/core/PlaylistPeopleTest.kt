@@ -29,20 +29,20 @@ class PlaylistPeopleTest {
             "getOpenSubsonicExtensions" -> answer(""","openSubsonicExtensions":[{"name":"dulcetLibrary","versions":[1,2,3,4]}]""")
             "getDulcetLibrary" -> answer(""","dulcetLibrary":{"artistCount":0,"albumCount":0,"songCount":0,"shows":"added","changed":"2026-12-23T18:04:10.000Z"}""")
             "getPlaylists" -> {
-                val names = listOf("""{"id":"me","name":"Alex","me":true}""") + inMine.map { """{"id":"$it","name":"Kim"}""" }
+                val names = listOf("""{"id":"me","name":"Nora","me":true}""") + inMine.map { """{"id":"$it","name":"Kim"}""" }
                 val people = if (inMine.isEmpty()) "" else ""","dulcetPeople":${names.size},"dulcetPeopleNames":$names"""
                 val new = if (seen.isEmpty()) ""","dulcetNew":true""" else ""
                 answer(""","playlists":{"playlist":[
                     {"id":"mine","name":"Mine","owner":"listener","songCount":1,"dulcetInLibrary":true$people},
                     {"id":"trip","name":"Trip","owner":"sam","songCount":1,"dulcetInLibrary":true,"dulcetShared":true,"dulcetPeople":2,
-                     "dulcetPeopleNames":[{"id":"sam","name":"Sam"},{"id":"me","name":"Alex","me":true}]$new}]}""")
+                     "dulcetPeopleNames":[{"id":"sam","name":"Sam"},{"id":"me","name":"Nora","me":true}]$new}]}""")
             }
             "getDulcetPlaylistPeople", "updateDulcetPlaylistPeople" -> if (refuses) LibraryEndpointResponse(
                 200, """{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":50,"message":"no"}}}""", "http://fixture.invalid/rest",
             ) else {
                 inMine += parameters.filter { it.first == "add" }.map { it.second }
                 val kim = """{"id":"kim","name":"Kim (kim)","songs":0}"""
-                answer(""","dulcetPlaylistPeople":{"people":[{"id":"me","name":"Alex","maker":true,"me":true,"songs":1}${if ("kim" in inMine) ",$kim" else ""}],
+                answer(""","dulcetPlaylistPeople":{"people":[{"id":"me","name":"Nora","maker":true,"me":true,"songs":1}${if ("kim" in inMine) ",$kim" else ""}],
                     "others":[${if ("kim" in inMine) "" else kim}]}""")
             }
             "seenDulcetPlaylist" -> { seen += parameters.single().second; answer("") }
@@ -79,7 +79,7 @@ class PlaylistPeopleTest {
             assertFailsWith<LibraryRequestFailure> { people.change("mine", listOf("kim"), emptyList()) { pages += it } }
             val listed = shown.first().playlist("mine").peopleNames.map { it.name }
             assertEquals(listOf("me", "kim"), pages.single().people.map { it.id }, "on the page before the server is asked")
-            assertEquals(listOf("Alex", "Kim (kim)"), listed, "and in the list")
+            assertEquals(listOf("Nora", "Kim (kim)"), listed, "and in the list")
             assertEquals(before, people.cached("mine"))
             assertEquals(emptyList(), names())
 

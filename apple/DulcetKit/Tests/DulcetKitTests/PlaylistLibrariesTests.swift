@@ -38,7 +38,7 @@ private let mine = DulcetPlaylistStanding(ownerName: "Alex", isOwn: true, inServ
 }
 
 @Test func thePeopleOfAPlaylistAreNamedInOneLine() {
-    let me = DulcetPerson(id: "me", name: "Alex", isMe: true)
+    let me = DulcetPerson(id: "me", name: "Nora", isMe: true)
     let others = ["Sam", "Robin", "Kim", "Jo", "Max"].map { DulcetPerson(id: $0, name: $0, isMe: false) }
     func shared(_ named: [DulcetPerson], of people: Int? = nil) -> DulcetPlaylistStanding { .init(people: people ?? named.count, named: named) }
 
