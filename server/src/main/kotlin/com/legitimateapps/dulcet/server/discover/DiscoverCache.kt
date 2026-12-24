@@ -23,8 +23,9 @@ class DiscoverCache(private val db:Db,private val clock:DiscoverClock=SystemDisc
         const val MAX_AGE=90*DAY
         private const val ACCESS_TOUCH_INTERVAL=60_000L
     }
-    // Fixed stripes bound memory even under arbitrarily many search strings.
-    private val locks=Array(64) { Mutex() }
+    // Fixed stripes bound memory even under arbitrarily many search strings. So many of them that a page
+    // hardly ever shares one with a picture that is slow to come.
+    private val locks=Array(4096) { Mutex() }
     init {
         require(byteBudget>0)
         db.write {
