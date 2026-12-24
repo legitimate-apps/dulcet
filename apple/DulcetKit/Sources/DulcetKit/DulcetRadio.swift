@@ -376,7 +376,7 @@ private struct DulcetRadioTile: View {
                 picture
                     .frame(width: width, height: width)
                     .clipShape(RoundedRectangle(cornerRadius: DulcetRadioMetrics.cornerRadius, style: .continuous))
-                    .overlay(alignment: .bottomTrailing) { badge.padding(DulcetSpacing.xs) }
+                    .overlay(alignment: .topLeading) { badge.padding(DulcetSpacing.xs) }
                 // "Gorillaz Station" under "Gorillaz", as Music does; nothing under a name it would only repeat.
                 if station.queueTitle != station.title {
                     Text(station.queueTitle)
