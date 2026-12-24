@@ -111,7 +111,18 @@ struct DulcetDiscoverDetailView: View {
         self.destination = destination; self.openLibrary = openLibrary; self.openMetadata = openMetadata; self.wishSourceOverride = wishSourceOverride
     }
     private var item: DulcetDiscoverItem? {
-        switch destination { case .artist: detail.artist?.item; case .album: detail.album?.item; case let .item(item, _): item }
+        switch destination {
+        case let .artist(_, known): detail.artist?.item ?? known
+        case let .album(_, _, known): detail.album?.item ?? known
+        case let .item(item, _): item
+        }
+    }
+    private var notLoaded: String {
+        if case .artist = destination { DulcetStrings.discoverAlbumsFailed } else { DulcetStrings.discoverSongsFailed }
+    }
+    /// Nothing of the page was read: the songs' or albums' own place says so, and the rest stands.
+    private var couldNotLoad: Bool {
+        detail.artist == nil && detail.album == nil && !detail.loading && detail.error.map { !["offline", "rate-limited", "cancelled"].contains($0.code) } == true
     }
     private var status: DulcetDiscoverStatus {
         .init(age: detail.artist?.albums.age ?? detail.album?.tracks.age, error: detail.error,
@@ -120,7 +131,7 @@ struct DulcetDiscoverDetailView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: DulcetSpacing.md) {
-                DulcetDiscoverStatusView(status: status) { detail.load(destination) }
+                if !couldNotLoad { DulcetDiscoverStatusView(status: status) { detail.load(destination) } }
                 if let item {
                     header(item)
                     if let error = model.mutationError, error.code != "cancelled" { Text(DulcetStrings.discoverNotSaved).accessibilityIdentifier("discover.save-error") }
@@ -130,7 +141,7 @@ struct DulcetDiscoverDetailView: View {
                         ForEach(artist.albums.items, id: \.id) { album in
                             DulcetSearchMissingRow(item: album, model: model, artistPage: artist.item.title) { open(album) }
                         }
-                        if let cursor = artist.albums.nextCursor, case let .artist(mbid) = destination {
+                        if let cursor = artist.albums.nextCursor, case let .artist(mbid, _) = destination {
                             more(cursor) { detail.loadMoreArtist(mbid) }
                         }
                     }
@@ -153,7 +164,17 @@ struct DulcetDiscoverDetailView: View {
                             }
                     }
                 }
-                if detail.loading { ProgressView().frame(maxWidth: .infinity) }
+                if detail.loading {
+                    ProgressView().frame(maxWidth: .infinity, minHeight: DulcetMetrics.minimumTouchTarget)
+                } else if couldNotLoad {
+                    VStack(spacing: DulcetSpacing.xs) {
+                        Text(notLoaded)
+                            .font(.callout).dulcetForeground(.secondaryTextOnWindow).accessibilityIdentifier("discover.error")
+                        Button(DulcetStrings.tryAgain) { detail.load(destination) }
+                            .dulcetForeground(.accentTextOnWindow).accessibilityIdentifier("discover.retry")
+                    }
+                    .frame(maxWidth: .infinity)
+                }
                 Text(DulcetStrings.discoverCredit).font(.caption).dulcetForeground(.secondaryTextOnWindow)
             }
             .padding(.horizontal, horizontalInset).padding(.vertical, DulcetSpacing.md).frame(maxWidth: .infinity, alignment: .leading)
@@ -233,14 +254,11 @@ struct DulcetDiscoverDetailView: View {
             }
             .font(.subheadline).dulcetForeground(.secondaryTextOnWindow)
         } actions: {
-            Group {
-                if item.kind == "album" {
-                    albumActions(item)
-                } else {
-                    DulcetDiscoverWishActions(model: model, item: item, source: wishSource(item), openLibrary: openLibrary)
-                }
+            if item.kind == "album" {
+                albumActions(item)
+            } else {
+                DulcetDiscoverWishActions(model: model, item: item, source: wishSource(item), openLibrary: openLibrary)
             }
-            .disabled(detail.loading)
         }
         .padding(.bottom, DulcetSpacing.xs)
     }
@@ -252,7 +270,7 @@ struct DulcetDiscoverDetailView: View {
             let name = Text(verbatim: artist).font(.title3)
             if item.artistItem != nil || item.artistTarget != nil {
                 Button {
-                    if let ref = item.artistItem { openLibrary(ref) } else if let target = item.artistTarget { openMetadata(.artist(mbid: target.mbid)) }
+                    if let ref = item.artistItem { openLibrary(ref) } else if let target = item.artistTarget { openMetadata(.artist(mbid: target.mbid, known: .init(id: target.mbid, kind: "artist", target: target, title: artist, availability: .init(status: "unknown", completeness: "unknown")))) }
                 } label: { name }
                     .buttonStyle(.plain)
                     .dulcetHoverEffect()
@@ -340,7 +358,7 @@ struct DulcetDiscoverDetailView: View {
                 }
                 .dulcetSongRowSeparator(above: !startsDisc, songRowShowingIndex: true, artwork: false)
             }
-            if let cursor = album.tracks.nextCursor, case let .album(mbid, _) = destination {
+            if let cursor = album.tracks.nextCursor, case let .album(mbid, _, _) = destination {
                 more(cursor) { detail.loadMoreTracks(mbid) }
             }
         }
@@ -436,7 +454,7 @@ struct DulcetDiscoverDetailView: View {
         Picker(DulcetStrings.discoverEdition, selection: Binding(get: {
             detail.requestedReleaseId ?? album.selectedReleaseId ?? ""
         }, set: { releaseId in
-            if case let .album(mbid, _) = destination { detail.loadAlbum(mbid, releaseId: releaseId) }
+            if case let .album(mbid, _, _) = destination { detail.loadAlbum(mbid, releaseId: releaseId) }
         })) {
             ForEach(album.editions, id: \.releaseId) { edition in
                 Text(DulcetStrings.discoverEditionTitle(DulcetReleaseDatePresentation.text(edition.releaseDate) ?? DulcetStrings.discoverUnknownDate, edition.trackCount)).tag(edition.releaseId)

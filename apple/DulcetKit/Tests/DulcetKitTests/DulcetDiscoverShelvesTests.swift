@@ -103,7 +103,7 @@ import Testing
         #expect(DulcetDiscoverItemPresentation(item: unknown).libraryReferences.isEmpty)
         if case .item = DulcetDiscoverDestination(item: unknown) {} else { Issue.record("Unknown kind must stay neutral") }
         let album = DulcetDiscoverItem(id: "a", kind: "album", target: .init(kind: "album", mbid: "external"), title: "Partial", availability: .init(status: "partlyHeld", completeness: "unknown"))
-        #expect(DulcetDiscoverDestination(item: album) == .album(mbid: "external", releaseId: nil))
+        #expect(DulcetDiscoverDestination(item: album) == .album(mbid: "external", releaseId: nil, known: album))
         #expect(DulcetDiscoverStatus(age: nil, error: .init(code: "offline", retryable: true), connection: "offline").canRetry == false)
     }
     @Test func navigationRetainsLoadedPageAndScrollUntilAccountReset() {

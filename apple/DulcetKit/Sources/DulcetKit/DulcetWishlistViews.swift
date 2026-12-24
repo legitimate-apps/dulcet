@@ -11,7 +11,7 @@ public struct DulcetWishlistView: View {
         _model = State(initialValue: DulcetDiscoverModel(reader: reader)); self.openLibrary = openLibrary; self.openMetadata = openMetadata
     }
     private func status(_ publication: DulcetDiscoverPublication) -> DulcetDiscoverStatus {
-        .init(age: nil, error: publication.access.error ?? publication.wishlistError, connection: publication.connection)
+        .init(age: nil, error: publication.access.error ?? publication.wishlistError, connection: publication.connection, hasResults: !publication.wishes.isEmpty)
     }
     public var body: some View {
         VStack(alignment: .leading, spacing: DulcetSpacing.sm) {

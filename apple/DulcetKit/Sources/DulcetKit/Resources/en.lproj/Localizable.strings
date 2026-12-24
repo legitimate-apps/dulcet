@@ -690,6 +690,9 @@
 "discover.discoverNotHeld" = "Not on the server";
 "discover.discoverUnknown" = "May be on the server";
 "discover.discoverReadFailed" = "Could not refresh. Your last results are still here.";
+"discover.loadFailed" = "Couldn’t load this page.";
+"discover.songsFailed" = "Couldn’t load the songs.";
+"discover.albumsFailed" = "Couldn’t load the albums.";
 "discover.discoverWaiting" = "Not synced yet";
 "discover.discoverNotSaved" = "Not saved";
 "discover.discoverAddWish" = "Request";

@@ -429,7 +429,7 @@ struct DulcetSearchView: View {
         }
     }
 
-    private var hasServerAnswer: Bool { reader?.publication?.scope == .serverAndDevice }
+    private var hasServerAnswer: Bool { reader?.publication?.scope == .serverAndDevice && reader?.isHeldOver == false }
 
     /// The server has answered, and it isn't plainly what was looked for. Going on to the end says it wasn't.
     private var asksElsewhere: Bool {
@@ -1429,6 +1429,8 @@ struct DulcetReaderSearchContent {
     let publication: DulcetReaderSearchPublication?
     var isDeviceOnly = false
     var isSettlingConnection = false
+    /// These rows are for the words before; they stay until those for the new ones are there.
+    var isHeldOver = false
     let onActivate: (DulcetReaderSearchRow) -> Void
 
     var scopeLabel: String? {

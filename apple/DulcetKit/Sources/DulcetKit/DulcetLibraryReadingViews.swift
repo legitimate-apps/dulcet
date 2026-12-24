@@ -4052,7 +4052,7 @@ struct DulcetReaderSearchScreen: View {
     /// Whether My Library has anything; nil while that is still being found out.
     private var mineFound: Found? {
         guard scope == .myLibrary else { return nil }
-        return switch content(of: mine).presentation {
+        return switch answer(of: mine).presentation {
         case .rows, .idle: Found(words: mine.current?.query, any: true)
         case .noMatches: Found(words: mine.current?.query, any: false)
         default: nil
@@ -4163,13 +4163,22 @@ struct DulcetReaderSearchScreen: View {
         }
     }
 
+    /// The answer for the words in the field, or until it is there the rows of the words before.
     private func content(of model: DulcetReaderSearchModel) -> DulcetReaderSearchContent {
-        DulcetReaderSearchContent(
+        let answer = answer(of: model)
+        guard [.waiting, .checkingDevice].contains(answer.presentation), let previous = model.previous else { return answer }
+        return self.answer(of: model, showing: previous)
+    }
+
+    private func answer(of model: DulcetReaderSearchModel, showing previous: DulcetReaderSearchPublication? = nil) -> DulcetReaderSearchContent {
+        let publication = previous ?? model.current
+        return DulcetReaderSearchContent(
             query: model.query,
-            publication: model.current,
+            publication: publication,
             isDeviceOnly: store.librarySession?.mode == .deviceOnly || store.librarySession?.isDeviceOffline == true,
             isSettlingConnection: store.librarySession?.isSettlingConnection == true,
-            onActivate: { row in store.activateReaderSearchRow(row, in: model.current) }
+            isHeldOver: previous != nil,
+            onActivate: { row in store.activateReaderSearchRow(row, in: publication) }
         )
     }
 
