@@ -642,6 +642,10 @@ internal class ListWindow(
     private var activeJumpJob: Job? = null
     private var cachedLeadingPlacement: Pair<String?, CatalogLetterPlacement>? = null
 
+    /** The letters single rows of this list were under, by place, for as long as the catalog stands still. */
+    private val probedRanks = mutableMapOf<Int, Int>()
+    private var probedRanksOf: Pair<String?, LetterJumpMode>? = null
+
     // ---- Songs, held whole (§16.9) ------------------------------------------------------------------
 
     private val songsChoice: Pair<String, String>?
@@ -1672,7 +1676,7 @@ internal class ListWindow(
             val rawOffset = if (jumpToStart) {
                 0
             } else {
-                locateOffsetForLetter(targetRank, sizeParameter, mode, placement) ?: return@live
+                locateOffsetForLetter(targetRank, epoch, sizeParameter, mode, placement) ?: return@live
             }
             val totalKnown = cache.listState(spec.listKey)?.total
             val targetOffset = if (totalKnown != null && totalKnown > 0) rawOffset.coerceIn(0, totalKnown - 1) else rawOffset
@@ -1757,9 +1761,14 @@ internal class ListWindow(
         return detected
     }
 
-    /** Bounded binary search on single-row probes (size=1) to find the first offset at or past [targetRank]. */
+    /**
+     * The first offset at or past [targetRank], to within half a page, from single-row probes
+     * (size=1). Three are asked at once, and what earlier jumps found narrows the search: on
+     * 44,000 songs a first letter takes about six round trips, a later one fewer.
+     */
     private suspend fun locateOffsetForLetter(
         targetRank: Int,
+        epoch: CatalogEpoch,
         sizeParameter: String,
         mode: LetterJumpMode,
         placement: CatalogLetterPlacement,
@@ -1767,10 +1776,13 @@ internal class ListWindow(
         suspend fun probeRank(offset: Int): Int? {
             val probe = probeTextAt(offset, sizeParameter, mode) ?: return null
             val text = probe.second ?: return Int.MAX_VALUE // empty page means past end of list
-            return textLetterRank(text, stripArticles = mode.stripsArticles, placement = placement)
+            return textLetterRank(text, stripArticles = mode.stripsArticles, placement = placement).also { probedRanks[offset] = it }
         }
 
         val state = cache.listState(spec.listKey)
+        val list = epoch.key to mode
+        if (epoch.key == null || probedRanksOf != list) probedRanks.clear()
+        probedRanksOf = list
         var lo = 0
         var hi = state?.total?.takeIf { it > 0 } ?: run {
             // No X-Total-Count yet: bracket the upper bound exponentially (bounded to 12 probes).
@@ -1785,19 +1797,21 @@ internal class ListWindow(
             }
             bound
         }
+        probedRanks.forEach { (offset, rank) ->
+            if (rank < targetRank) lo = maxOf(lo, offset + 1) else hi = minOf(hi, offset)
+        }
         val tolerance = maxOf(1, pageSize / 2)
         var steps = 0
-        while (hi - lo > tolerance && steps < 12) {
-            val mid = lo + (hi - lo) / 2
-            val rank = probeRank(mid) ?: return null
-            if (rank < targetRank) {
-                lo = mid + 1
-            } else {
-                hi = mid
+        while (hi - lo > tolerance && steps < 8) {
+            val places = (1..3).map { lo + ((hi - lo).toLong() * it / 4).toInt() }.distinct()
+            val ranks = coroutineScope { places.map { async { probeRank(it) } }.awaitAll() }
+            places.zip(ranks).forEach { (offset, rank) ->
+                if (rank == null) return null
+                if (rank < targetRank) lo = maxOf(lo, offset + 1) else hi = minOf(hi, offset)
             }
             steps += 1
         }
-        return lo
+        return minOf(lo, hi)
     }
 
     // ---- Presentation -------------------------------------------------------------------------------
