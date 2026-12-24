@@ -1099,7 +1099,7 @@ private struct DulcetCompactShell: View {
             }
             .modifier(DulcetTabSidebarProbe(store: store))
         } label: {
-            Label(entry.title, systemImage: entry.item?.kind == .playlist ? "music.note.list" : entry.symbol)
+            Label(entry.title, systemImage: entry.item?.kind == .playlist ? entry.item?.standing.isSmart == true ? "gearshape" : "music.note.list" : entry.symbol)
                 .accessibilityIdentifier(entry.identifier)
         }
         .badge(entry.list == nil ? store.libraryCount(of: entry.id.row) ?? 0 : 0)

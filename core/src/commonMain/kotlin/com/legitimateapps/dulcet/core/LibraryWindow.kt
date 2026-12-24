@@ -2682,8 +2682,13 @@ internal class CollectionDetailWindow(
     private var gone = false
     private val liveThisSession: Boolean get() = listKey in reader.liveListReads
 
+    /** A playlist whose songs the server keeps to rules. */
+    val isSmart: Boolean get() = query is LibraryQuery.Playlist && rawId in cache.smartPlaylists
+
     override fun needsRevalidation(): Boolean {
         if (isLocalPlaylist) return false
+        // The server brings it up to date for whoever opens it.
+        if (isSmart) return true
         val readAt = reader.liveListReads[listKey] ?: return true
         val state = cache.listState(listKey) ?: return true
         // No epoch is never "unchanged": without a current stamp the 60-second rule spares nothing.

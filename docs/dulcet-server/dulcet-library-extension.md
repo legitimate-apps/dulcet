@@ -182,6 +182,7 @@ What the calling user may do with a playlist is part of every `playlist` element
 | `dulcetMayRename` | `true` when the caller may change its name and description now. |
 | `dulcetMayPublish` | `true` when the caller may flip `public` from what it is now: put a private playlist in for everyone, or take a public one out. |
 | `dulcetMayDelete` | `true` when the caller may delete it. |
+| `dulcetSmart`, `dulcetMayEditRules` | See [smart playlists](dulcet-smart-playlists-extension.md). |
 
 The server remembers who added each song. Every `entry` of `getPlaylist` says so to the playlist's maker and the
 people it is shared with, and to nobody else who may read it:

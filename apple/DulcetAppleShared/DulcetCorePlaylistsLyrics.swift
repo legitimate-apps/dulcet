@@ -242,3 +242,47 @@ extension DulcetCoreLibraryReader: DulcetPlaylistFolderKeeping {
         }
     }
 }
+
+// Playlists the server keeps to rules (spec §29.9).
+
+extension DulcetCoreLibraryReader: DulcetSmartPlaylistKeeping {
+    private var smart: AppleSmartPlaylistsClient { AppleSmartPlaylistsClient(reader: client) }
+
+    func offersSmartPlaylists() async -> Bool {
+        await withCheckedContinuation { answer in
+            _ = smart.isOffered { answer.resume(returning: $0.boolValue) }
+        }
+    }
+
+    func smartRules(of playlistID: String) async -> Result<String, DulcetSmartFailure> {
+        await text { smart.rules(playlistId: playlistID, completion: $0) }
+    }
+
+    func previewSmartPlaylist(_ rules: String, of playlistID: String?) async -> Result<DulcetSmartPreview, DulcetSmartFailure> {
+        let server = myLibraryServerID
+        return await withCheckedContinuation { answer in
+            _ = smart.preview(rules: rules, playlistId: playlistID) { outcome in
+                answer.resume(returning: outcome.preview.map { found in
+                    .success(DulcetSmartPreview(songs: Int(found.songCount), seconds: Int(found.duration), covers: found.covers, serverID: server))
+                } ?? .failure(DulcetSmartFailure(kind: DulcetReaderErrorKind(coreName: outcome.errorKind))))
+            }
+        }
+    }
+
+    func createSmartPlaylist(_ key: String, named name: String, rules: String) async -> Result<String, DulcetSmartFailure> {
+        await text { smart.create(key: key, name: name, rules: rules, completion: $0) }
+    }
+
+    func changeSmartPlaylist(_ playlistID: String, rules: String) async -> Result<String, DulcetSmartFailure> {
+        await text { smart.change(playlistId: playlistID, rules: rules, completion: $0) }
+    }
+
+    private func text(_ ask: (@escaping (AppleSmartPlaylistOutcome) -> Void) -> AppleLibraryReaderOperation) async -> Result<String, DulcetSmartFailure> {
+        await withCheckedContinuation { answer in
+            _ = ask { outcome in
+                answer.resume(returning: outcome.text.map { .success($0) }
+                    ?? .failure(DulcetSmartFailure(kind: DulcetReaderErrorKind(coreName: outcome.errorKind))))
+            }
+        }
+    }
+}

@@ -554,6 +554,14 @@ internal class BoundSeenCache internal constructor(
         depthQueries.putEntry(serverId, category, rawId, value, sequence)
         if (category == "albumMetadata") releaseMetadata[rawId] = decodeAlbumMetadata(value)
     }
+    /** Playlists with rules by id, and whether this person may change those: what the last answer that lists every playlist said. */
+    var smartPlaylists: Map<String, Boolean> = smartPlaylists(depthValue(SMART_PLAYLISTS, SMART_PLAYLISTS))
+        private set
+    internal fun keepSmartPlaylists(said: Map<String, Boolean>, issueSeq: Long) {
+        if (said == smartPlaylists) return
+        depthPut(SMART_PLAYLISTS, SMART_PLAYLISTS, said.toSmartCacheText(), issueSeq)
+        smartPlaylists = said
+    }
     /** Worldwide listens by song id, as search answers stated them (`dulcetListens`), kept for the next search and for offline. */
     private val listens by lazy {
         depthQueries.selectSearchListens(serverId).executeAsList()
@@ -1881,6 +1889,8 @@ internal class BoundSeenCache internal constructor(
         detailComplete = detail_complete == 1L,
     )
 }
+
+private const val SMART_PLAYLISTS = "smartPlaylists"
 
 /** `cache_playlist.is_new` of a playlist opened here that the server still calls new. */
 private const val PLAYLIST_OPENED = 2L
