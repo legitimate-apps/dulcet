@@ -240,6 +240,9 @@ enum DulcetAppleProduction {
             downloads.refreshDownloadNetworkPath = { [weak reachability] in
                 reachability?.refreshCurrentPath()
             }
+            downloads.fetchDownloadedCover = { [weak artworkFetcher] account, key in
+                await artworkFetcher?.ensureProtectedArtwork(serverID: account.providerInstanceID, artworkKey: key, account: account)
+            }
             downloads.syncDownloadedAssets = { [weak artworkFetcher, weak librarySession, weak downloads] account, targets in
                 let serverID = account.providerInstanceID
                 let accountAccess = DulcetArtworkAccountAccess(databaseName: databaseName, serverID: serverID)
@@ -298,8 +301,9 @@ enum DulcetAppleProduction {
             }
         }
         #endif
+        let accountConnector = DulcetCoreAccountConnector()
         let accountSource = DulcetAccountDataSource(
-            connector: DulcetCoreAccountConnector(),
+            connector: accountConnector,
             credentialStore: credentialStore,
             libraryBrowser: DulcetCoreLibraryBrowser(databaseName: databaseName),
             artworkFetcher: artworkFetcher,
@@ -332,6 +336,15 @@ enum DulcetAppleProduction {
                 _ = connections.restore()
                 return seeded
             },
+            readSavedPrincipal: { id in
+                AppleMediaBindingClient.shared.savedPrincipal(databaseName: databaseName, providerInstanceId: id)
+                    .map { (serverURL: $0.serverUrl, username: $0.username) }
+            },
+            checkLibrary: { id, savedIdentity, connectedIdentity, request, completion in
+                accountConnector.checkLibrary(databaseName: databaseName, providerInstanceID: id,
+                    savedIdentity: savedIdentity, connectedIdentity: connectedIdentity, request: request, completion: completion)
+            },
+            libraryQuestionAnswered: { accountConnector.libraryQuestionAnswered(providerInstanceID: $0) },
             identityPolicy: DulcetAccountIdentityPolicy(samePrincipal: { oldURL, oldUser, newURL, newUser in
                 SavedServerPolicy.shared.samePrincipal(savedUrl: oldURL, savedUsername: oldUser,
                     connectedUrl: newURL, confirmedUsername: newUser)
@@ -992,26 +1005,53 @@ final class DulcetCoreAccountConnector: DulcetAccountConnecting {
                 return
             }
 
-            guard let error = outcome.errorPresentation else {
+            guard let failure = Self.failure(outcome, request: request) else {
                 preconditionFailure("A failed account connection must carry its presentation key")
             }
-            let context = DulcetAccountErrorContext(
-                kind: DulcetAccountFailureKind(coreKind: error.kind),
-                serverName: URL(string: request.serverURL)?.host ?? request.serverURL,
-                targetHost: error.targetHost,
-                invalidServerURLIsInternationalized:
-                    error.invalidServerURLIsInternationalized
-            )
-            let presentation = DulcetAccountErrorPresenter.presentation(for: context)
-            completion(.failed(DulcetAccountFailurePresentation(
-                kind: presentation.kind, serverName: presentation.serverName,
-                title: presentation.title, message: presentation.message,
-                recovery: presentation.recovery, targetHost: presentation.targetHost,
-                automaticRetryFloor: outcome.automaticRetryFloorMilliseconds >= 0
-                    ? .milliseconds(outcome.automaticRetryFloorMilliseconds) : nil
-            )))
+            completion(.failed(failure))
         }
         return DulcetCoreAccountOperation(operation: operation)
+    }
+
+    /// Whether the server a saved account's address now answers for still holds its library.
+    func checkLibrary(
+        databaseName: String,
+        providerInstanceID: String,
+        savedIdentity: String,
+        connectedIdentity: String,
+        request: DulcetAccountConnectRequest,
+        completion: @escaping @MainActor (DulcetLibraryCheckOutcome) -> Void
+    ) -> any DulcetAccountConnectOperation {
+        let operation = client.startLibraryCheck(databaseName: databaseName, providerInstanceId: providerInstanceID,
+            savedIdentity: savedIdentity, connectedIdentity: connectedIdentity, request: AccountConnectionRequest(serverUrl: request.serverURL,
+                username: request.username, password: request.password, allowLocalHttp: request.allowLocalHTTP)) { outcome in
+            if outcome.errorPresentation?.kind == "serverIdentityChanged" { completion(.otherLibrary) }
+            else if let failure = Self.failure(outcome, request: request) { completion(.failed(failure)) }
+            else { completion(.sameLibrary) }
+        }
+        return DulcetCoreAccountOperation(operation: operation)
+    }
+
+    func libraryQuestionAnswered(providerInstanceID: String) {
+        client.libraryQuestionAnswered(providerInstanceId: providerInstanceID)
+    }
+
+    private static func failure(_ outcome: AppleAccountConnectOutcome,
+                                request: DulcetAccountConnectRequest) -> DulcetAccountFailurePresentation? {
+        guard let error = outcome.errorPresentation else { return nil }
+        let presentation = DulcetAccountErrorPresenter.presentation(for: DulcetAccountErrorContext(
+            kind: DulcetAccountFailureKind(coreKind: error.kind),
+            serverName: URL(string: request.serverURL)?.host ?? request.serverURL,
+            targetHost: error.targetHost,
+            invalidServerURLIsInternationalized: error.invalidServerURLIsInternationalized
+        ))
+        return DulcetAccountFailurePresentation(
+            kind: presentation.kind, serverName: presentation.serverName,
+            title: presentation.title, message: presentation.message,
+            recovery: presentation.recovery, targetHost: presentation.targetHost,
+            automaticRetryFloor: outcome.automaticRetryFloorMilliseconds >= 0
+                ? .milliseconds(outcome.automaticRetryFloorMilliseconds) : nil
+        )
     }
 }
 
@@ -1291,6 +1331,9 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
             songsOrder: publication.songsOrder.map {
                 DulcetSongsOrder(shown: $0, choosable: publication.songsSortable, whole: publication.songsWhole,
                                  byServer: publication.songsSortedByServer)
+            },
+            playlistFolders: publication.playlistFolders.map { tree in
+                DulcetPlaylistFolderTree(folders: tree.folders.map { .init(id: $0.id, name: $0.name, parent: $0.parent) }, places: tree.places)
             }
         )
     }

@@ -57,17 +57,28 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
     private val searched = ConcurrentHashMap<String, Long>()
     fun searching(userId: String, station: String) = userId + station in running
 
-    /** Has the next station look anew, as after a service was connected, given up or put first. Picks from a connection that is gone are over. */
+    /**
+     * Looks anew, as after a service was connected, given up or put first. Picks from a connection that
+     * is gone stay with another one of the same service, whose songs have the same ids; without one they are over.
+     */
     fun again(userId: String) {
         val now = System.currentTimeMillis()
-        val there = services.of(userId).mapTo(HashSet()) { it.instance }
+        val sources = services.of(userId)
+        val there = sources.mapTo(HashSet()) { it.instance }
         ctx.db.write {
             val gone = query("SELECT DISTINCT s.id,s.uri FROM service_pick p JOIN service_song s ON s.id=p.song_id WHERE p.user_id=? AND p.retired IS NULL", userId) { it.string("id") to it.string("uri") }
                 .filter { (_, uri) -> uri.substringBefore("://") !in there }
+                .filterNot { (id, uri) ->
+                    val service = string("SELECT service FROM service_song WHERE id=?", id)
+                    val other = sources.firstOrNull { it.working && it.service == service } ?: return@filterNot false
+                    execute("UPDATE OR IGNORE service_song SET uri=? WHERE id=?", other.instance + "://" + uri.substringAfter("://"), id) > 0
+                }
             batch("UPDATE service_pick SET retired=? WHERE user_id=? AND song_id=?", gone.map { (id, _) -> listOf(now, userId, id) })
             execute("UPDATE service_pick SET seen=MIN(seen,?) WHERE user_id=?", now - STATION_AGAIN_MILLIS, userId)
         }
         searched.keys.removeIf { it.startsWith(userId) }
+        // Whoever connects a service opens Radio next.
+        if (sources.any { it.working }) refresh(userId)
     }
 
     /** Looks for songs again when the last time is a day ago. Returns at once. */
@@ -77,7 +88,15 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         scope.launch(Dispatchers.IO) {
             try {
                 // One after another: they share the services' patience, and the songs that play go first.
-                turn.withLock { find(userId, station, artists()) }
+                turn.withLock {
+                    if (picks(userId, station).isEmpty()) {
+                        // The whole search takes minutes, and somebody may be waiting: a few songs by their first artists come ahead of it.
+                        find(userId, station, artists().take(FIRST_SEEDS), first = true)
+                        // What the device says of their taste arrives a moment after the connection.
+                        delay(SETTLE_MILLIS)
+                    }
+                    find(userId, station, artists())
+                }
                 searched[userId + station] = System.currentTimeMillis()
             } catch (error: CancellationException) { throw error } catch (error: Exception) {
                 log.warn("looking for new songs stopped: {}", reason(error))
@@ -99,7 +118,7 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         return weights.values.sortedWith(compareByDescending<TasteArtist> { it.weight }.thenBy { it.name }).take(SEEDS)
     }
 
-    private suspend fun find(userId: String, station: String, here: List<TasteArtist>) {
+    private suspend fun find(userId: String, station: String, here: List<TasteArtist>, first: Boolean = false) {
         val started = System.nanoTime()
         val own = station.isEmpty()
         // Somebody who plays most of their music elsewhere has it in the service's own list of what was played lately.
@@ -107,7 +126,10 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         // What Radio played there itself is in that list too, and Radio is not to learn from its own picks.
         val brought = ctx.db.read { query("SELECT DISTINCT artist FROM service_song WHERE user_id=? AND played IS NOT NULL", userId) { it.string("artist") } }.flatMapTo(HashSet()) { SongTitles.artists(it) + SongTitles.artist(it) }
         val elsewhere = (if (own) playedAtServices(userId, services.of(userId).filter { it.own || it.nobodys && songs.onlyOne }.mapTo(HashSet()) { it.instance }) else emptyList()).filter { name -> here.none { SongTitles.artist(it.name) == SongTitles.artist(name) } && SongTitles.artist(name) !in brought }
-        val taste = here + elsewhere.map { TasteArtist(it, (here.firstOrNull()?.weight ?: 1.0) * ELSEWHERE) }
+        val taste = (here + elsewhere.map { TasteArtist(it, (here.firstOrNull()?.weight ?: 1.0) * ELSEWHERE) })
+            // Nobody has to have played something before Radio finds them something new.
+            .ifEmpty { if (own) ctx.radio.ownedArtists(userId).sortedWith(compareByDescending<TasteArtist> { it.weight }.thenBy { it.name }).take(SEEDS) else emptyList() }
+            .let { if (first) it.take(FIRST_SEEDS) else it }
         if (taste.isEmpty()) return
         val strongest = taste.maxOf { it.weight }
         // How near each artist is to every one of theirs.
@@ -137,9 +159,9 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
             .mapValues { (id, fit) -> if (id in theirs) fit else fit * unknown(fans[id] ?: 0L) }
         val held = held(userId)
         val candidates = ArrayList<Candidate>()
-        for ((id, fit) in fits.entries.sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }.thenBy { it.key }).take(ARTISTS)) {
+        for ((id, fit) in fits.entries.sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }.thenBy { it.key }).take(if (first) FIRST_ARTISTS else ARTISTS)) {
             quietly { ctx.deezer.top(id).value }.orEmpty().asSequence()
-                .filter { fresh(it, held) }.distinctBy { SongTitles.work(it.title) }.take(PER_ARTIST)
+                .filter { fresh(it, held) }.distinctBy { SongTitles.work(it.title) }.take(if (first) 1 else PER_ARTIST)
                 .forEachIndexed { place, row -> candidates.add(Candidate(row, home.getValue(id).first, fit * surprise(row.rank) / (1 + 0.25 * place))) }
         }
         // One of their artists has no more than its share, or the one with the most songs around it fills the station.
@@ -149,13 +171,13 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         val now = System.currentTimeMillis()
         val kept = ArrayList<Pair<String, Double>>()
         // Found before, and still where the person wants it from: at the service they put first, or found since they last changed them.
-        val first = services.of(userId).firstOrNull { it.working }?.instance
-        val known = ctx.db.read { query("SELECT source,id,uri FROM service_song WHERE user_id=? AND source IS NOT NULL AND (created>? OR uri LIKE ?)", userId, services.changedAt(userId), "$first://%") { it.string("source") to it.string("id") } }.toMap()
+        val preferred = services.of(userId).firstOrNull { it.working }?.instance
+        val known = ctx.db.read { query("SELECT source,id,uri FROM service_song WHERE user_id=? AND source IS NOT NULL AND (created>? OR uri LIKE ?)", userId, services.changedAt(userId), "$preferred://%") { it.string("source") to it.string("id") } }.toMap()
         candidates.sortedByDescending { it.weight }.take(if (own) CANDIDATES else STATION_CANDIDATES).forEach { candidate ->
             songs.letPlay()
             val id = known[candidate.row.id] ?: quietly { resolve(userId, quietly { ctx.deezer.song(candidate.row.id) } ?: candidate.row) }?.let(songs::keep) ?: return@forEach
             kept.add(id to candidate.weight)
-            if (kept.size % (if (own) 10 else 4) == 0) store(userId, station, kept, now)
+            if (kept.size % (if (first) 2 else if (own) 10 else 4) == 0) store(userId, station, kept, now)
         }
         store(userId, station, kept, now)
         if (kept.size >= if (own) ENOUGH else STATION_ENOUGH) {
@@ -244,6 +266,9 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
     companion object {
         private const val SEEDS = 24
         private const val ARTISTS = 90
+        private const val FIRST_SEEDS = 5
+        private const val FIRST_ARTISTS = 16
+        private const val SETTLE_MILLIS = 10_000L
         private const val PER_ARTIST = 4
         private const val CANDIDATES = 260
         private const val ENOUGH = 60

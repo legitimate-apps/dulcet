@@ -407,12 +407,18 @@ private struct DulcetTVSectionNavigation: View {
                     }
                 }
                 .tabItem {
-                    if destination == .settings {
+                    // Words for the sections and a glass for search, as in Apple's own apps: the bar has no
+                    // room for a symbol beside each word.
+                    if destination == .search {
+                        Image(systemName: destination.symbolName)
+                            .accessibilityLabel(destination.windowTitle)
+                            .accessibilityIdentifier("dulcet.tab.\(destination.rawValue)")
+                    } else if destination == .settings {
                         Image(systemName: "person.crop.circle")
                             .accessibilityLabel(DulcetStrings.accountSection)
                             .accessibilityIdentifier("dulcet.tab.\(destination.rawValue)")
                     } else {
-                        Label(destination.windowTitle, systemImage: destination.symbolName)
+                        Text(destination.windowTitle)
                             .accessibilityIdentifier("dulcet.tab.\(destination.rawValue)")
                     }
                 }
@@ -890,7 +896,8 @@ private struct DulcetCompactShell: View {
                 let lit = store.sidebarRow.flatMap { sidebar.entry(for: $0, chosen: chosenEntry) }
                 ForEach(sidebar.sections.filter { $0.id != .places }) { section in
                     TabSection {
-                        ForEach(section.listedEntries(folded: store.foldedLists, keeping: lit)) { sidebarTab($0) }
+                        // A tab's label takes no arrow, so a folder opens as its page and lists nothing here.
+                        ForEach(section.listedEntries(folded: sidebar.folded, keeping: lit)) { sidebarTab($0) }
                     } header: {
                         if let title = section.title { Text(title) }
                     }
@@ -907,7 +914,7 @@ private struct DulcetCompactShell: View {
                             let isFolded = store.foldedLists.contains(list.id)
                             Button(isFolded ? DulcetStrings.unfold(row.title) : DulcetStrings.fold(row.title),
                                    systemImage: isFolded ? "chevron.right" : "chevron.down") { store.fold(list.id, !isFolded) }
-                                .accessibilityIdentifier("dulcet.sidebar.fold.\(list.id.rawValue)")
+                                .accessibilityIdentifier("dulcet.sidebar.fold.\(list.id.name)")
                         }
                     }
                 }
@@ -1049,7 +1056,7 @@ private struct DulcetCompactShell: View {
 
     private var sidebarContent: DulcetMacSidebarContent {
         listsLibrary
-            ? DulcetMacSidebarContent(store: store, playlists: sidebarPlaylists.window?.items ?? [],
+            ? DulcetMacSidebarContent(store: store, playlists: sidebarPlaylists.window?.items ?? [], folders: sidebarPlaylists.window?.playlistFolders,
                                       serverPlaylists: sidebarServerPlaylists.window?.items ?? [],
                                       pinned: sidebarPinned.window?.items ?? [])
             : DulcetMacSidebarContent(hasLibrary: false)
@@ -1257,7 +1264,7 @@ struct DulcetDestinationStack: View {
                                 if items != listenNowShown { listenNowShown = items }
                             }
                     }
-                    else if destination == .radio { DulcetRadioRoot() }
+                    else if destination == .radio { DulcetRadioView() }
                     else { DulcetReaderCollectionRoot(destination: destination) }
                 } else if let displayed = displayedSnapshot {
                     DulcetStateSurface(store: store, libraryAsStackRoot: true,
@@ -1773,7 +1780,7 @@ private struct DulcetStateSurface: View {
         case .listenNow:
             if store.readerOwnsLibrary { DulcetListenNowView() } else { librarySurface }
         case .radio:
-            if store.readerOwnsLibrary { DulcetRadioRoot() } else { librarySurface }
+            if store.readerOwnsLibrary { DulcetRadioView() } else { librarySurface }
         case .library, .browse:
             if store.readerOwnsLibrary {
                 DulcetReaderCollectionRoot(destination: store.selectedDestination)

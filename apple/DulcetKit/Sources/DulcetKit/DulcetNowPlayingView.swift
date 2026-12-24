@@ -632,8 +632,11 @@ struct DulcetNowPlayingView: View {
     private var favouriteButton: some View {
 #if os(tvOS)
         // The shared heart keeps Apple TV's one action treatment under focus.
-        DulcetNowPlayingFavouriteButton(track: player.current, size: .title3, minimumSide: Self.footerControlSide)
-            .focused($focusedFooterControl, equals: .favourite)
+        Group {
+            if player.current.streamed != nil { DulcetStreamedSongRequest(track: player.current) }
+            else { DulcetNowPlayingFavouriteButton(track: player.current, size: .title3, minimumSide: Self.footerControlSide) }
+        }
+        .focused($focusedFooterControl, equals: .favourite)
 #else
         DulcetPlayerNowPlayingFavouriteButton(track: player.current, size: .title3, minimumSide: Self.footerControlSide)
 #endif

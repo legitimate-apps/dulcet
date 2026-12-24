@@ -149,8 +149,10 @@ struct ShelfPageModelTests {
         let files = DulcetPageFiles(folder: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
         defer { files.removeAll() }
         let store = DulcetPresentationStore(source: SilentSource())
-        let first = open(StoredPageReader(stored: [.recent: 6, .newest: 8, .newReleases: 8]), files: files)
+        let first = open(StoredPageReader(stored: [.recent: 6, .newest: 8, .newReleases: 8, .hearTheRest: 4]), files: files)
         let shown = try #require(first.homePage)
+        let started = "\(DulcetListenNowShelf.hearTheRest.rawValue)-0"
+        shown.savedSongs = [started: 1, "not on the page": 2]
         try await wait { shown.storedPageWasRead }
         shown.showStored(store: store, width: 402, scale: 3, accessibilityText: false)
         shown.isInBackground = true
@@ -165,6 +167,8 @@ struct ShelfPageModelTests {
         try await wait { page.isReady }
         #expect(page.layout.shown == shown.layout.shown && page.picks == shown.picks)
         #expect(page.drawn.mapValues(\.items) == shown.drawn.mapValues(\.items))
+        #expect(page.savedSongs == [started: 1])
+        #expect(page.picks.contains { $0.subtitle == DulcetStrings.homePickSongsSaved("Artist", DulcetStrings.homeSongsSaved(1, of: 9)) })
 
         // Another account never sees it, and signing out leaves nothing.
         let other = open(reader, files: files, username: "another")

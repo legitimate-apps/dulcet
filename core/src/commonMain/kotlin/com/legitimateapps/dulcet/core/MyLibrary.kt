@@ -45,6 +45,14 @@ private const val SONGS_IN_CLOCK = " songs="
 internal fun libraryClockCoversAlbumSongs(clock: String?): Boolean = clock?.contains(SONGS_IN_CLOCK) == true
 
 /**
+ * [clock] once the server started a new history: equal to no clock it can send and no moment to ask
+ * additions from, so the next refresh reads the whole library. The songs it covers stay named, so
+ * downloads are judged by the last complete read until that one ends.
+ */
+internal fun libraryClockOfAnEarlierServer(clock: String?): String? =
+    clock?.let { if (SONGS_IN_CLOCK in it) SONGS_IN_CLOCK + it.substringAfter(SONGS_IN_CLOCK) else "" }
+
+/**
  * Whether [songs] are the songs the complete read behind [clock] named; true for a read before version 3,
  * which names none. What the device holds can drift from that read in between: a list or an album page
  * says otherwise, or a change made here was saved.

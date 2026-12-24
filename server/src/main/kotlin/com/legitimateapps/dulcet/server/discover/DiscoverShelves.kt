@@ -25,11 +25,11 @@ class DiscoverShelves(private val db:Db,private val access:AccountAccess,private
         else->throw IllegalArgumentException("Unknown discover shelf")
     }
     /** Each item once. ListenBrainz's weekly stats can list one release group twice, once per release it counted
-     * (BTS's ARIRANG appeared side by side, 2026-11-26); the first, most-listened row stays. An item without an id
-     * cannot be matched to another and is kept. */
+     * (BTS's ARIRANG appeared side by side, 2026-11-26); the first, most-listened row stays. Items without an id
+     * are the same when their artist and title are. */
     internal fun once(items:List<DiscoverItem>):List<DiscoverItem> {
         val seen=HashSet<String>()
-        return items.filter { item -> item.externalIds[item.kind.registryKey]?.let(seen::add) ?: true }
+        return items.filter { item -> seen.add(item.externalIds[item.kind.registryKey] ?: "${item.artist}: ${item.title}".lowercase()) }
     }
     private fun myArtists(userId:String):Set<String> = db.read {
         query("""SELECT DISTINCT a.mbz_artist_id FROM artist a JOIN track_artist ta ON ta.artist_id=a.id JOIN track t ON t.id=ta.track_id
@@ -43,21 +43,20 @@ class DiscoverShelves(private val db:Db,private val access:AccountAccess,private
     }-VARIOUS_ARTISTS_MBID
     private suspend fun similar(userId:String):Cached<List<DiscoverItem>> {
         val visible=access.catalogPredicate(userId,"track","t")
-        val candidates=db.read {
-            query("""SELECT a.id,a.mbz_artist_id,
-                coalesce((SELECT sum(n.play_count) FROM annotation n WHERE n.user_id=? AND
-                ((n.item_type='artist' AND n.item_id=a.id) OR
-                 (n.item_type='song' AND n.item_id IN (SELECT t.id FROM track t JOIN track_artist ta ON ta.track_id=t.id WHERE ta.artist_id=a.id AND $visible)) OR
-                 (n.item_type='album' AND n.item_id IN (SELECT t.album_id FROM track t JOIN track_artist ta ON ta.track_id=t.id WHERE ta.artist_id=a.id AND $visible)))),0) AS plays,
-                EXISTS(SELECT 1 FROM annotation n WHERE n.user_id=? AND n.starred IS NOT NULL AND
-                ((n.item_type='artist' AND n.item_id=a.id) OR
-                 (n.item_type='song' AND n.item_id IN (SELECT t.id FROM track t JOIN track_artist ta ON ta.track_id=t.id WHERE ta.artist_id=a.id AND $visible)) OR
-                 (n.item_type='album' AND n.item_id IN (SELECT t.album_id FROM track t JOIN track_artist ta ON ta.track_id=t.id WHERE ta.artist_id=a.id AND $visible)))) AS starred
-                FROM artist a WHERE a.mbz_artist_id IS NOT NULL AND ${access.catalogPredicate(userId,"artist","a")}
-                ORDER BY plays DESC,starred DESC,a.id""",userId,userId) { Triple(it.string("mbz_artist_id"),it.long("plays"),it.bool("starred")) }
-        }
-        val held=candidates.map { it.first }.toSet()
-        val seeds=candidates.filter { it.second>0 || it.third }.mapNotNull { mbidOrNull(it.first) }.distinct().take(5)
+        val held=heldArtists(userId)
+        // From what this person played or starred to its artists: the other way round it is a minute's work on a large library.
+        val seeds=db.read {
+            query("""WITH mine AS MATERIALIZED (SELECT item_type,item_id,play_count,starred IS NOT NULL AS starred FROM annotation WHERE user_id=? AND (play_count>0 OR starred IS NOT NULL)),
+                heard AS (
+                  SELECT item_id AS artist_id,item_type,item_id,play_count,starred FROM mine WHERE item_type='artist'
+                  UNION SELECT ta.artist_id,m.item_type,m.item_id,m.play_count,m.starred FROM mine m CROSS JOIN track t ON t.id=m.item_id
+                    CROSS JOIN track_artist ta ON ta.track_id=t.id WHERE m.item_type='song' AND $visible
+                  UNION SELECT ta.artist_id,m.item_type,m.item_id,m.play_count,m.starred FROM mine m CROSS JOIN track t ON t.album_id=m.item_id
+                    CROSS JOIN track_artist ta ON ta.track_id=t.id WHERE m.item_type='album' AND $visible)
+                SELECT a.mbz_artist_id FROM heard h CROSS JOIN artist a ON a.id=h.artist_id
+                WHERE a.mbz_artist_id IS NOT NULL AND ${access.catalogPredicate(userId,"artist","a")}
+                GROUP BY a.id ORDER BY sum(h.play_count) DESC,max(h.starred) DESC,a.id LIMIT 20""",userId) { it.string("mbz_artist_id") }
+        }.mapNotNull(::mbidOrNull).filter { it!=VARIOUS_ARTISTS_MBID }.distinct().take(5)
         if(seeds.isEmpty()) return Cached(emptyList(),CacheAge(System.currentTimeMillis(),0,false),"no-seeds")
         val parts=seeds.map { client.similarArtists(it) }
         val seen=HashSet<String>(); val result=mutableListOf<DiscoverItem>()

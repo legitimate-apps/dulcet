@@ -20,11 +20,12 @@ is optional on the first page and opaque thereafter. `mbid` is a canonical Music
 
 | Method | Parameters beyond auth and format | Response child |
 |---|---|---|
-| `searchDulcetDiscover` | required `kind=artist\|album\|song`, `query` (1..500 Unicode code points); `size`, `cursor` | `dulcetDiscover`, `item[]` |
+| `searchDulcetDiscover` | required `kind=artist\|album\|song`, `query` (1..500 Unicode code points); `size`, `cursor`; `withSongs=true` with `kind=album` also names the songs most likely meant, among the albums | `dulcetDiscover`, `item[]` |
 | `getDulcetDiscoverShelf` | required `id`; `size`, `cursor` | `dulcetDiscover`, `item[]`, or `dulcetDiscoverPlaylists`, `playlist[]` |
 | `getDulcetDiscoverArtist` | required `mbid` | `dulcetDiscoverArtist` |
 | `getDulcetDiscoverArtistAlbums` | required `mbid`; `size`, `cursor` | `dulcetDiscover`, `album[]` |
 | `getDulcetDiscoverAlbum` | required `mbid`; optional `releaseId` | `dulcetDiscoverAlbum` |
+| `getDulcetCompleteAlbum` | required `id`, an album in the library | `dulcetDiscover`, `album[]`: the complete album when songs of it are missing here, otherwise empty |
 | `getDulcetDiscoverAlbumTracks` | required `mbid`, `releaseId`; `size`, `cursor` | `dulcetDiscover`, `song[]` |
 | `searchDulcetDiscoverPlaylists` | `query` (empty or omitted allowed); `size`, `cursor` | `dulcetDiscoverPlaylists`, `playlist[]` |
 | `getDulcetDiscoverPlaylist` | required `mbid`; `size`, `cursor` | `dulcetDiscoverPlaylist` |
@@ -38,7 +39,7 @@ signal it is empty and makes no similarity request. Public responses are cached 
 assembled for the requesting user; upstreams receive no Dulcet user id or token. `newReleases` is
 everybody's list, sorted for the caller: artists in My Library, then other artists the server holds,
 then the rest, newest date first in each. `artistHeld` says the caller can see one of the item's
-artists on this server (Various Artists never counts); read it as false when absent. `getTopSongs` asks for an artist's popular recordings with the artist's MusicBrainz id only (see `DULCET_LISTENBRAINZ_TOKEN`).
+artists on this server (Various Artists never counts); read it as false when absent. For the order of an artist's songs, ListenBrainz gets the artist's MusicBrainz id and Deezer the artist's name, nothing else (see `DULCET_LISTENBRAINZ_TOKEN`).
 
 ## Data model
 
@@ -142,7 +143,7 @@ Server settings (environment variables, or the corresponding lowercase hyphenate
 | `DULCET_LISTENBRAINZ_URL` | `https://api.listenbrainz.org` | Public ListenBrainz base |
 | `DULCET_LISTENBRAINZ_LABS_URL` | `https://labs.api.listenbrainz.org` | Similar-artists base |
 | `DULCET_MUSICBRAINZ_MIN_GAP_MS` | `1000` | Mirrors may lower the gap; public MusicBrainz cannot go below 1000 ms |
-| `DULCET_LISTENBRAINZ_TOKEN` | absent | The operator's own ListenBrainz user token. Used only for artist popularity (`/1/popularity/top-recordings-for-artist/{artist_mbid}`, which ListenBrainz refuses without one), sent only as `Authorization: Token …` to `DULCET_LISTENBRAINZ_URL`, never to Labs, never on a redirect, never logged. Fetched in the background after each scan and on a request's cache miss; requests read only the stored answer. Absent, `getTopSongs` ranks without popularity. |
+| `DULCET_LISTENBRAINZ_TOKEN` | absent | The operator's own ListenBrainz user token. Used only for artist popularity (`/1/popularity/top-recordings-for-artist/{artist_mbid}`, which ListenBrainz refuses without one), sent only as `Authorization: Token …` to `DULCET_LISTENBRAINZ_URL`, never to Labs, never on a redirect, never logged. Fetched in the background after each scan and on a request's cache miss; requests read only the stored answer. Absent, `getTopSongs` ranks without popularity, and Deezer isn't asked what an artist is known for either. |
 
 Artwork checks every resolved address before connecting, including the configured source and each
 redirect hop, and pins the checked socket address. Private-network artwork mirrors are unsupported.

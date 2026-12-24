@@ -37,9 +37,15 @@ public struct DulcetWishlistRowPresentation: Sendable {
     public var destination: DulcetDiscoverDestination? {
         guard let target = row.wish?.target ?? row.pendingAdd?.target else { return nil }
         switch target.kind {
-        case "artist": return .artist(mbid: target.mbid)
-        case "album": return .album(mbid: target.mbid, releaseId: nil)
+        case "artist": return .artist(mbid: target.mbid, known: known(target))
+        case "album": return .album(mbid: target.mbid, releaseId: nil, known: known(target))
         default: return nil
         }
+    }
+    /// What the request says of the music, enough for its page to stand on.
+    private func known(_ target: DulcetDiscoverTarget) -> DulcetDiscoverItem? {
+        guard let snapshot = row.wish?.snapshot ?? row.pendingAdd?.snapshot else { return nil }
+        return .init(id: target.mbid, kind: target.kind, target: target, title: snapshot.title, artist: snapshot.artist, year: snapshot.year,
+                     artworkId: snapshot.artworkId, availability: row.wish?.availability ?? .init(status: "unknown", completeness: "unknown"))
     }
 }

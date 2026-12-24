@@ -36,7 +36,9 @@ data class DiscoverItem(val id: String, val kind: String, val target: DiscoverTa
     /** The server holds one of this item's artists. False when it did not say. */
     val artistHeld: Boolean = false,
     /** Where an album's artist is: in the library, and in the catalogue the album comes from. */
-    val artistItem: DiscoverLibraryRef? = null, val artistTarget: DiscoverTarget? = null)
+    val artistItem: DiscoverLibraryRef? = null, val artistTarget: DiscoverTarget? = null,
+    /** The album a song was found on, where that is known. */
+    val albumTarget: DiscoverTarget? = null)
 @HiddenFromObjC
 @Serializable
 data class DiscoverPage(val items: List<DiscoverItem>, val nextCursor: String?, val age: DiscoverAge)
@@ -107,6 +109,8 @@ internal interface DiscoverTransport {
     suspend fun artistAlbums(mbid: String, cursor: String?, limit: Int = 20): DiscoverResult<DiscoverPage>
     suspend fun album(mbid: String, releaseId: String?): DiscoverResult<DiscoverAlbum>
     suspend fun albumTracks(mbid: String, releaseId: String, cursor: String?, limit: Int = 20): DiscoverResult<DiscoverPage>
+    /** The complete album behind one in the library that has songs missing; an empty page where there is none. */
+    suspend fun completeAlbum(id: String): DiscoverResult<DiscoverPage>
     suspend fun shelf(id: String, cursor: String?, limit: Int = 20): DiscoverResult<DiscoverShelfPage>
     suspend fun playlists(query: String, cursor: String?, limit: Int = 20): DiscoverResult<DiscoverPlaylistList>
     suspend fun playlist(mbid: String, cursor: String?, limit: Int = 20): DiscoverResult<DiscoverPlaylist>
@@ -163,6 +167,7 @@ interface DiscoverClient {
     fun artistAlbums(mbid: String, cursor: String?, completion: (DiscoverResult<DiscoverPage>) -> Unit): DiscoverOperation
     fun album(mbid: String, releaseId: String?, completion: (DiscoverResult<DiscoverAlbum>) -> Unit): DiscoverOperation
     fun albumTracks(mbid: String, releaseId: String, cursor: String?, completion: (DiscoverResult<DiscoverPage>) -> Unit): DiscoverOperation
+    fun completeAlbum(id: String, completion: (DiscoverResult<DiscoverPage>) -> Unit): DiscoverOperation
     fun openHome() = refreshHome()
     fun refreshHome()
     fun shelf(id: String, cursor: String?, completion: (DiscoverResult<DiscoverShelfPage>) -> Unit): DiscoverOperation

@@ -33,23 +33,31 @@ class DiscoverMatcher(private val db:Db,private val access:AccountAccess,private
     /** An album whose songs are known, and for each song the copy to play. With fewer tracks here than it has, and songs of it missing, it is partly held. */
     internal fun openAlbum(userId:String,page:OpenAlbumPage):Pair<Availability,List<LibraryRef?>> {
         val known=openAlbums(userId,listOf(page.album)).single();val own=known.libraryItems.map { it.id }.toSet()
-        val songs=openSongs(userId,page.album.item,own,page.songs);val count=songs.count { it!=null }
+        val songs=openSongs(userId,own,page.songs.map { it to page.album.item });val count=songs.count { it!=null }
         if(own.isEmpty() || count==songs.size)return known.copy(status=if(own.isEmpty())known.status else "held") to songs
         val tracks=db.read { own.maxOf { long("SELECT COUNT(*) FROM track WHERE album_id=?",it) } }
         return (if(tracks<songs.size)known.copy(status="partlyHeld",matchedTrackCount=count,totalTrackCount=songs.size,completeness="known") else known) to songs
     }
-    /** For each song the copy this person can play: on [album] itself, or else on another of the artist's, unless that is a live album or the like. */
-    private fun openSongs(userId:String,album:DiscoverItem,own:Set<String>,songs:List<EditionTrack>):List<LibraryRef?> {
+    /** For each song found by its name the copy this person can play. */
+    internal fun openSongs(userId:String,hits:List<OpenHit>):List<LibraryRef?> =
+        if(hits.isEmpty())emptyList() else openSongs(userId,emptySet(),hits.map { EditionTrack(1,1,null,it.song.title,it.song.artist,it.song.seconds*1000L,it.song.isrc) to it.on.item })
+    /** For each song and its album the copy this person can play: on that album itself, or else on another of the artist's, unless that is a live album or the like. */
+    private fun openSongs(userId:String,own:Set<String>,songs:List<Pair<EditionTrack,DiscoverItem>>):List<LibraryRef?> {
         data class Copy(val id:String,val albumId:String,val title:String,val artist:String,val album:String)
-        val wanted=songs.map { SongTitles.version(it.title) }.toSet()
-        val byArtist=HashMap<String,Boolean>();val names=(songs.map { it.artist }+album.artist.orEmpty()).distinct().filter(String::isNotBlank)
+        val wanted=songs.map { SongTitles.version(it.first.title) }.toSet()
+        val byArtist=HashMap<String,Boolean>();val names=songs.flatMap { listOf(it.first.artist,it.second.artist.orEmpty()) }.distinct().filter(String::isNotBlank)
         val copies=db.read { query("SELECT t.id,t.album_id,t.title,t.artist,t.album FROM track t WHERE ${access.catalogPredicate(userId,"track","t")} ORDER BY t.id") {
             Copy(it.string("id"),it.string("album_id"),it.string("title"),it.string("artist"),it.string("album"))
         } }.filter { copy -> byArtist.getOrPut(copy.artist) { names.any { SongTitles.sameArtist(it,copy.artist) } } }.groupBy { SongTitles.version(it.title) }.filterKeys { it in wanted }
-        return songs.map { song ->
-            val same=copies[SongTitles.version(song.title)].orEmpty()
+        return songs.map { (song,album) ->
+            val same=copies[SongTitles.version(song.title)].orEmpty().filter { SongTitles.sameArtist(it.artist,song.artist) || SongTitles.sameArtist(it.artist,album.artist.orEmpty()) }
             (same.firstOrNull { it.albumId in own } ?: same.firstOrNull { SongTitles.sameVersion(it.album,album.title) })?.let { LibraryRef(it.id,"track") }
         }
+    }
+    /** Whether this person's library has an artist of that name. */
+    internal fun heldArtists(userId:String):(String)->Boolean {
+        val names by lazy { db.read { query("SELECT a.name FROM artist a WHERE ${access.catalogPredicate(userId,"artist","a")}") { SongTitles.artist(it.string("name")) } }.toSet() }
+        return { SongTitles.artist(it) in names }
     }
     /** The artist in this person's library: by MusicBrainz id where both have one, otherwise by name. */
     internal fun artist(userId:String,name:String?,mbid:String?):LibraryRef? {

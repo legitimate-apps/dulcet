@@ -129,7 +129,7 @@ final class DulcetShelfPageModel {
     @ObservationIgnored private var foundCovers: Set<DulcetArtworkReference> = []
 #endif
     /// How many songs of each album are in the Library, for the line on a Hear the Rest card.
-    @ObservationIgnored var savedSongs: [String: Int] = [:] {
+    var savedSongs: [String: Int] = [:] {
         didSet { if savedSongs != oldValue { update() } }
     }
     /// What the page's views say about where they are. Never observed: a change of it draws nothing.
@@ -248,6 +248,7 @@ final class DulcetShelfPageModel {
         guard own else { return storedReadEnded() }
 #if !os(tvOS)
         coverless = stored.coverless
+        if savedSongs.isEmpty { savedSongs = stored.savedSongs }
         // Unread shelves were not on the page as it was last seen, so the cards don't wait for them.
         let known = outcomes.mapValues { $0 == .waiting ? .empty : $0 }
         settlePlans(outcomes: known)
@@ -662,6 +663,7 @@ final class DulcetShelfPageModel {
         drawing = Drawing(store: store, width: width, scale: scale, accessibilityText: accessibilityText)
         guard !isReady else { return }
         fillsInOrder = accessibilityText
+        if kind == .home { session?.playerCover?.bring(to: store) }
         takeStored()
         guard storedPageWasRead, !isReady else {
             showsLate = { [weak self, weak store] in
@@ -765,7 +767,8 @@ final class DulcetShelfPageModel {
         keptPictures = known
         let page = DulcetPageFiles.Page(owner: DulcetPageFiles.owner(account), shelves: shelves, artists: artists, pictures: pictures,
                                          coverless: coverless.map { .init(artworkKey: $0.artworkKey, albumID: $0.albumID, artistID: $0.artistID) }
-                                             .sorted { ($0.albumID ?? "", $0.artworkKey ?? "") < ($1.albumID ?? "", $1.artworkKey ?? "") })
+                                             .sorted { ($0.albumID ?? "", $0.artworkKey ?? "") < ($1.albumID ?? "", $1.artworkKey ?? "") },
+                                         savedSongs: savedSongs.filter { count in shelves[DulcetListenNowShelf.hearTheRest.rawValue]?.contains { $0.id.rawID == count.key } == true })
         if page != kept {
             kept = page
             files.write(page, as: fileName)
@@ -826,7 +829,7 @@ enum DulcetShelfPageMetrics {
 
 extension View {
     /// What a page of shelves does as it comes, goes and hears from its server.
-    func dulcetShelfPage(_ page: DulcetShelfPageModel?, savedSongs: [String: Int] = [:]) -> some View {
+    func dulcetShelfPage(_ page: DulcetShelfPageModel?, savedSongs: [String: Int]? = nil) -> some View {
         modifier(DulcetShelfPageLifecycle(page: page, savedSongs: savedSongs))
     }
 
@@ -846,7 +849,7 @@ private struct DulcetShelfPageLifecycle: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var textSize
     let page: DulcetShelfPageModel?
-    let savedSongs: [String: Int]
+    let savedSongs: [String: Int]?
     @State private var opened: DulcetShelfPageModel?
 
     func body(content: Content) -> some View {
@@ -858,7 +861,7 @@ private struct DulcetShelfPageLifecycle: ViewModifier {
             .onChange(of: reduceMotion, initial: true) { _, reduces in page?.reducesMotion = reduces }
             .onChange(of: textSize.isAccessibilitySize, initial: true) { _, isLarge in page?.fillsInOrder = isLarge }
             .environment(\.dulcetScrollTouched) { page?.wasTouched = true }
-            .onChange(of: savedSongs, initial: true) { _, songs in page?.savedSongs = songs }
+            .onChange(of: savedSongs, initial: true) { _, songs in if let songs { page?.savedSongs = songs } }
             .onChange(of: store.librarySession?.isSettledOffline) { _, _ in page?.update() }
             .onChange(of: scenePhase) { _, phase in 
                 switch phase {

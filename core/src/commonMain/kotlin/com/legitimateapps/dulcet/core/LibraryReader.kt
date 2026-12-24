@@ -641,11 +641,33 @@ internal class LibraryReader(
         return run
     }
 
+    /** The accepted server identity this session's in-memory readings were made under. */
+    private var readUnderIdentity: String? = null
+
+    /**
+     * The same library under a new server identity (restored, or its database replaced) is read again
+     * in full: nothing read before says "current", even where the server names the same last scan.
+     */
+    private fun noteServerIdentity() {
+        val accepted = cache.depthValue(SERVER_IDENTITY_CATEGORY, SERVER_IDENTITY_KEY).orEmpty()
+        val previous = readUnderIdentity
+        readUnderIdentity = accepted
+        if (previous == null || !ServerIdentityPolicy.isReplacement(previous, accepted)) return
+        sessionEpoch = null
+        firstEpoch = null
+        completedSequence = CompletedSequence(null)
+        liveDetailReads.clear()
+        liveListReads.clear()
+        detailsReadWhileScanning.clear()
+    }
+
     private suspend fun performReconnect(): ReaderConnectionOutcome {
         invalidateExtensions()
         var transitioned = false
         return try {
+            noteServerIdentity()
             val identityFailure = validateIdentity()
+            noteServerIdentity()
             // The real probe answers a cancellation with `Transport.Cancelled` rather than throwing. A run
             // an unreachable report cancelled found out nothing about the server, and a fresh run owns the answer.
             currentCoroutineContext().ensureActive()
@@ -877,6 +899,7 @@ internal class LibraryReader(
      */
     suspend fun refreshEpoch() {
         checkConfined()
+        noteServerIdentity()
         val previous = sessionEpoch
         val baseline = completedSequence ?: CompletedSequence(previous?.key)
         completedSequence = baseline
@@ -1503,11 +1526,13 @@ internal class LibraryReader(
      */
     internal suspend fun readAlbumDetail(albumRawId: String): DetailReadResult {
         var seq = 0L
+        var replacement: String? = null
         return try {
             val parameters = mapOf("id" to albumRawId)
             val sent = send("getAlbum", parameters)
             // The sequence is known before the envelope is judged: a not-found is recorded with it.
             seq = sent.issueSeq
+            replacement = sent.replacement()?.takeIf { it != albumRawId }
             sent.requireOk("getAlbum", parameters)
             val scanning = sent.before?.scanning ?: true
             val epochKey = sessionEpoch?.key
@@ -1529,11 +1554,18 @@ internal class LibraryReader(
         } catch (failure: Throwable) {
             val error = failure.asReaderError()
             if (error.isNotFound() && seq > 0) {
+                // Read first: the songs that are in the new album are not gone with this one.
+                val followed = replacement?.let { readAlbumDetail(it) }
+                if (followed is DetailReadResult.Failed || followed == DetailReadResult.Refused) return followed
                 cache.markAlbumNotFound(seq, albumRawId)
                 // A gone album holds no scan-time read to re-read once the scan ends.
                 detailsReadWhileScanning -= albumRawId
                 liveDetailReads[albumRawId] = cache.now()
-                DetailReadResult.Gone
+                when (followed) {
+                    DetailReadResult.Read -> DetailReadResult.Replaced(checkNotNull(replacement))
+                    is DetailReadResult.Replaced -> followed
+                    else -> DetailReadResult.Gone
+                }
             } else {
                 DetailReadResult.Failed(error)
             }
@@ -1565,6 +1597,10 @@ internal class SentResponse(
     val response: LibraryEndpointResponse,
 ) {
     /** Returns this response when its envelope is `ok`; a failure envelope throws its [DomainError]. */
+    /** The album that Dulcet Server says took the place of the one asked for: another release's files came in for it. */
+    fun replacement(): String? = ((parseLibraryEnvelope(response.body)?.payload?.get("error") as? JsonObject)
+        ?.get("dulcetReplacedBy") as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
+
     suspend fun requireOk(endpoint: String, parameters: Map<String, String>): SentResponse {
         LibraryEndpointTransport { _, _ -> response }.checkedRequest(endpoint, parameters)
         return this
@@ -1584,6 +1620,9 @@ internal expect fun currentThreadIdentity(): Long
 internal sealed interface DetailReadResult {
     data object Read : DetailReadResult
     data object Gone : DetailReadResult
+
+    /** Gone, and the album in its place, [rawId], was read. */
+    data class Replaced(val rawId: String) : DetailReadResult
     data class Failed(val error: DomainError) : DetailReadResult
 
     /** Not sent: the reader went offline while the read waited ([ReaderSendRefused]). Owed, not failed. */
@@ -1846,6 +1885,8 @@ internal data class LibraryPublication(
     val itemsUnavailableReason: LibraryUnavailableReason? = null,
     /** The Songs list only: the order its rows are truly in. Null for every other screen. */
     val songsOrder: LibrarySongsOrder? = null,
+    /** Lists of the person's playlists only: their folders, null where the server keeps none. */
+    val playlistFolders: PlaylistFolderTree? = null,
 )
 
 private const val SONG_SORT_CATEGORY = "server.songSort"
@@ -2197,6 +2238,8 @@ internal interface LibraryPlaylistOverlay {
 
     /** The playlist list with pending creates, deletes and header changes applied. */
     fun overlayList(items: List<LibraryItem>): List<LibraryItem> = items
+
+    fun folders(): PlaylistFolderTree? = null
 
     /**
      * One playlist: its header and entries with pending changes applied. [entries] is null when the

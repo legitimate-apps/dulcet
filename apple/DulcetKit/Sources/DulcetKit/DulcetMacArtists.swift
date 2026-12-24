@@ -8,10 +8,13 @@ struct DulcetMacArtistColumns: View {
     let title: String
     /// My Library's artists open on what the person has of them; the server's on everything there is.
     var isMyLibrary = false
+    @ScaledMetric(relativeTo: .body) private var scaledArtworkSize = DulcetMetrics.macArtistRowArtworkSize
 
     var body: some View {
         DulcetMacListAndPage(items: artists, title: title, find: DulcetStrings.findInArtists,
                              symbol: "music.mic", chooseOne: DulcetStrings.artistsChooseOne, identifier: "dulcet.artists.list",
+                             rowContentHeight: DulcetMacArtistRow.artworkSize(scaledArtworkSize) + 2 * DulcetSpacing.xs,
+                             order: store.librarySession?.libraryDepth.sorts[isMyLibrary ? "myLibrary.artists" : "artists"] ?? "",
                              left: store.sidebarMemory?.artist, onShow: { store.sidebarMemory?.artist = $0 }) { artist, choose in
             DulcetMacArtistRow(artist: artist, onPress: choose)
         } page: { id in
@@ -34,6 +37,10 @@ struct DulcetMacListAndPage<Row: View, Page: View>: View {
     let symbol: String
     let chooseOne: String
     let identifier: String
+    /// How tall a row's own content is. A list guesses 24 points for every row it has not drawn, and measures again
+    /// whenever its rows change: with names above the ones on screen, they would slide for seconds.
+    let rowContentHeight: CGFloat
+    var order = ""
     /// The one that was open when the page was left.
     var left: DulcetProviderItemID? = nil
     var onShow: (DulcetProviderItemID) -> Void = { _ in }
@@ -82,6 +89,11 @@ struct DulcetMacListAndPage<Row: View, Page: View>: View {
                     .contextMenu { DulcetReaderItemMenuItems(item: item) }
             }
             .listStyle(.inset)
+            .environment(\.defaultMinListRowHeight, rowContentHeight + DulcetMetrics.macInsetListRowMargins)
+            .background {
+                DulcetMacListKeepsPlace(ids: found.map(\.id), rowHeight: rowContentHeight + DulcetMetrics.macInsetListRowMargins,
+                                        shows: order + "\n" + text)
+            }
             .dulcetMacTypingGoesToList()
             .overlay { if found.isEmpty { DulcetMacNothingFound() } }
             .scrollContentBackground(.hidden)
@@ -110,7 +122,8 @@ private struct DulcetMacArtistRow: View {
     /// For VoiceOver's press; a click is the list's own.
     let onPress: () -> Void
 
-    private var artworkSize: CGFloat { min(scaledArtworkSize, DulcetMetrics.macArtistRowArtworkSize * 2) }
+    static func artworkSize(_ scaled: CGFloat) -> CGFloat { min(scaled, DulcetMetrics.macArtistRowArtworkSize * 2) }
+    private var artworkSize: CGFloat { Self.artworkSize(scaledArtworkSize) }
 
     var body: some View {
         HStack(spacing: DulcetSpacing.xs) {

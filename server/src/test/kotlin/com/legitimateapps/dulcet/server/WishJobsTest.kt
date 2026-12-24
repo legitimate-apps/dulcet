@@ -219,11 +219,22 @@ class WishJobsTest {
         f.connect(lidarr); lidarr.artists[9] = false; lidarr.albums += j("id" to 5, "foreignAlbumId" to otherAlbum, "artistId" to 9, "monitored" to true)
         lidarr.knows(album, "Kid A Mnesia", "Radiohead", artistId = 9); val wish = f.wish(f.ann); f.ctx.lidarrWishes.work()
         assertEquals(listOf("album"), lidarr.writes().map { it.path }, "nothing the household set there is touched"); assertEquals("taken", f.stateOfJob())
-        f.ctx.lidarrWishes.work(); assertEquals(emptyList(), lidarr.searched.toList())
+        f.ctx.lidarrWishes.lookAfter(); assertEquals(emptyList(), lidarr.searched.toList())
         fun aDay() = f.ctx.db.write { execute("UPDATE api_wish_job SET next_attempt=next_attempt-?", 25 * 3_600_000L) }
-        aDay(); f.ctx.lidarrWishes.work(); f.ctx.lidarrWishes.work(); assertEquals(listOf(101), lidarr.searched.toList())
-        lidarr.artists[9] = true; aDay(); f.ctx.lidarrWishes.work(); assertEquals(1, lidarr.searched.size, "Lidarr takes what turns up by itself now")
-        lidarr.artists[9] = false; aDay(); f.unwish(wish); f.ctx.lidarrWishes.work(); assertEquals(1, lidarr.searched.size)
+        aDay(); f.ctx.lidarrWishes.lookAfter(); f.ctx.lidarrWishes.lookAfter(); assertEquals(listOf(101), lidarr.searched.toList())
+        lidarr.artists[9] = true; aDay(); f.ctx.lidarrWishes.lookAfter(); assertEquals(1, lidarr.searched.size, "Lidarr takes what turns up by itself now")
+        lidarr.artists[9] = false; aDay(); f.unwish(wish); f.ctx.lidarrWishes.lookAfter(); assertEquals(1, lidarr.searched.size)
+    } } }
+
+    @Test fun whoAskedSeesWhenNothingIsFoundAndWhenItTurnsUpAfterAll() = runBlocking<Unit> { FakeLidarr().use { lidarr -> F().use { f ->
+        f.connect(lidarr); lidarr.artists[9] = false; lidarr.albums += j("id" to 5, "foreignAlbumId" to album, "artistId" to 9, "monitored" to true)
+        val wish = f.wish(f.ann); f.ctx.lidarrWishes.work(); f.ctx.lidarrWishes.lookAfter(); assertEquals("searching", f.state(wish))
+        fun hours(n: Int) = f.ctx.db.write { execute("UPDATE api_wish_job SET updated=updated-?", n * 3_600_000L) }
+        lidarr.queue[5] = "ok"; hours(30); f.ctx.lidarrWishes.lookAfter(); assertEquals("searching", f.state(wish), "it is downloading")
+        lidarr.queue[5] = "warning"; f.ctx.lidarrWishes.lookAfter(); assertEquals("unavailable", f.state(wish), "it got stuck there")
+        lidarr.queue[5] = "ok"; f.ctx.lidarrWishes.lookAfter(); assertEquals("searching", f.state(wish)); lidarr.queue.clear()
+        lidarr.artists[9] = true; hours(2); f.ctx.lidarrWishes.lookAfter(); assertEquals("searching", f.state(wish), "it may still turn up by itself")
+        hours(23); f.ctx.lidarrWishes.lookAfter(); assertEquals("unavailable", f.state(wish))
     } } }
 
     private fun deezerRow(id: Int, title: String, by: String = "Radiohead", type: String = "album", tracks: Int = 10) = j("id" to id, "title" to title, "md5_image" to "5bbfab8ae2def08b9d58932b5e6121a4", "nb_tracks" to tracks, "record_type" to type, "artist" to j("name" to by))
@@ -234,7 +245,7 @@ class WishJobsTest {
         f.ctx.db.write { execute("""INSERT INTO track(id,path,folder_id,parent_dir,mtime,size,title,album,album_id,artist,artist_id,album_artist,album_artist_id,duration,bitrate,suffix,content_type,created,updated,search)
             VALUES('t1','a.flac',1,'',0,100,'15 Step','In Rainbows','al1','Radiohead','ar1','Radiohead','ar1',300,100000,'flac','audio/flac',1,1,'x')""") }
         net.json("/search/album", j("data" to listOf(deezerRow(1, "Kid A Mnesia (Deluxe Edition)"), deezerRow(2, "Kid A Mnesia"), deezerRow(3, "Amnesiac", type = "single"), deezerRow(4, "Hail to the Thief"), deezerRow(6, "In Rainbows (Expanded Edition)", tracks = 1), deezerRow(9, "In Rainbows", tracks = 1))).toString())
-        net.json("/search/track", j("data" to listOf(j("title" to "There There", "artist" to j("name" to "Radiohead"), "album" to j("id" to 5, "title" to "The Best Of")))).toString())
+        net.json("/search/track", j("data" to listOf(j("id" to 77, "title" to "There There", "artist" to j("name" to "Radiohead"), "album" to j("id" to 5, "title" to "The Best Of")))).toString())
         val items = f.search("there there")
         assertEquals(listOf("The Best Of", "Kid A Mnesia", "Hail to the Thief", "In Rainbows", "Amnesiac"), items.map { it.title }); assertEquals(listOf("In Rainbows"), items.filter { it.availability.status == "held" }.map { it.title })
         assertEquals(album, items[1].externalIds.target(DiscoverKind.Album), "the earlier wish"); assertEquals("deezer:4", items[2].externalIds.target(DiscoverKind.Album))

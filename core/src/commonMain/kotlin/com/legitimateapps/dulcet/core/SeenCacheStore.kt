@@ -354,6 +354,8 @@ internal data class CacheEntities(
     val albums: List<CacheAlbumRecord> = emptyList(),
     val tracks: List<CacheTrackRecord> = emptyList(),
     val playlists: List<CachePlaylistRecord> = emptyList(),
+    /** Only with an answer that lists all playlists. */
+    val playlistFolders: PlaylistFoldersRead? = null,
 )
 
 internal data class CacheListMember(val kind: CacheItemKind, val rawId: String)
@@ -694,6 +696,7 @@ internal class BoundSeenCache internal constructor(
             val unsaid = if (keepsTwoPlaylistLists()) false else null
             entities.playlists.forEach { if (upsertPlaylist(stamp, it.copy(inLibrary = it.inLibrary ?: unsaid))) written += it.rawId }
         }
+        entities.playlistFolders?.let { keepPlaylistFolders(it, stamp.issueSeq) }
         return written
     }
 

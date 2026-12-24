@@ -85,6 +85,27 @@ class PlaylistEditingTest {
     }
 
     @Test
+    fun aPendingEditLooksAtTheDownloadedFilesOnceHoweverLongTheListIs() = playlistTest { env ->
+        // Each look checks every downloaded file. Once per song, a long downloaded playlist held the
+        // reader's thread for minutes, and its edit with it.
+        suspend fun TestScope.looks(length: Int): Int {
+            val p = env.server.add("List of $length", (1..length).map { "song-$it" })
+            var looks = 0
+            val session = env.session(downloads = DownloadedTrackSource { looks += 1; setOf("song-1") })
+            val detail = env.open(session, LibraryQuery.Playlist(p.id))
+            advanceUntilIdle()
+            session.setOnline(false)
+            looks = 0
+            assertEquals(PlaylistEditRecord.Pending, session.playlists.remove(p.id, setOf(1), detail.last.items.map { it.rawId }))
+            assertEquals(length - 1, detail.last.items.size)
+            return looks
+        }
+        val short = looks(4)
+        assertTrue(short > 0, "control: the files were looked at")
+        assertEquals(short, looks(40))
+    }
+
+    @Test
     fun aMoveIsTheWholeListInItsNewOrder() = playlistTest { env ->
         val p = env.server.add("Mix", listOf("song-1", "song-2", "song-3"))
         val session = env.session()
@@ -730,12 +751,14 @@ internal class PlaylistEnv(
     fun session(
         formPost: Boolean = true,
         config: LibraryReaderConfig = LibraryReaderConfig(lookAheadMaxPerViewport = 0),
+        downloads: DownloadedTrackSource = DownloadedTrackSource.None,
     ): LibraryReaderSession = LibraryReaderSession(
         database = database.database,
         cache = store.bind(BINDING),
         transport = server,
         scope = scope,
         config = config,
+        downloads = downloads,
         formPost = formPost, foreground = false,
     ).also { it.playlists.addOutcomeListener(outcomes::add) }
 

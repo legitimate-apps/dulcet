@@ -113,7 +113,7 @@ internal class NameSearchResult(val artists: List<String>, val albums: List<Stri
  */
 internal class NameFinder(private val ctx: ServerContext, private val userId: String, private val words: List<String>) {
     private class Hit(val id: String, val names: String, val rank: Int)
-    private class Standing(val listens: Long, val plays: Int, val year: Int, val album: String, val albumId: String, val disc: Int, val track: Int)
+    private class Standing(val listeners: Long, val plays: Int, val year: Int, val album: String, val albumId: String, val disc: Int, val track: Int)
 
     private val rank = NameRank(words)
     private val found = HashMap<String, List<Hit>>()
@@ -134,7 +134,7 @@ internal class NameFinder(private val ctx: ServerContext, private val userId: St
      * Ids of [table], best first, enough of them for the first [wanted]. When the search finds hardly
      * anything in all, names a typing mistake away follow what was typed right.
      */
-    suspend fun ids(table: String, wanted: Int): List<String> {
+    fun ids(table: String, wanted: Int): List<String> {
         var hits = literal(table)
         if (hits.size < SearchTypos.ENOUGH_ROWS && TABLES.sumOf { literal(it).size } < SearchTypos.ENOUGH_ROWS) hits = hits + mistyped(table)
         val byRank = hits.groupBy { it.rank }
@@ -143,7 +143,7 @@ internal class NameFinder(private val ctx: ServerContext, private val userId: St
             if (ids.size >= wanted) break
             val tied = byRank.getValue(rank)
             val known = if (table == "track" && NameRank.isCarried(rank)) standings(tied) else emptyMap()
-            val byStanding = compareByDescending<Standing?> { it?.listens ?: 0 }.thenByDescending { it?.plays ?: 0 }
+            val byStanding = compareByDescending<Standing?> { it?.listeners ?: 0 }.thenByDescending { it?.plays ?: 0 }
                 .thenByDescending { it?.year ?: 0 }.thenBy { it?.album.orEmpty() }.thenBy { it?.albumId.orEmpty() }
                 .thenBy { it?.disc ?: 1 }.thenBy { it?.track ?: Int.MAX_VALUE }
             class Row(val id: String, val name: String, val standing: Standing?)
@@ -164,54 +164,27 @@ internal class NameFinder(private val ctx: ServerContext, private val userId: St
             .flatMap { ids -> read(table, "n.id IN (${ids.joinToString(",") { "?" }})", ids, literal = false) }
     }
 
-    /**
-     * What orders songs that only carry the name: worldwide listens, own plays, then album order. Listens
-     * are the figure the client is given ([listensOf]); a name shared by many artists goes by the
-     * stored listener figures, one read for all of them.
-     */
-    private suspend fun standings(songs: List<Hit>): Map<String, Standing> {
-        class Row(val id: String, val artistId: String, val song: TopSongs.SongRef, val listeners: Long, val standing: (Long) -> Standing)
-        val rows = songs.map(Hit::id).chunked(500).flatMap { ids ->
-            ctx.db.read {
-                query(
-                    """SELECT t.id,t.title,t.artist_id,t.mbz_recording_id,t.album,t.album_id,t.disc_no,t.track_no,COALESCE(t.year,al.year) AS made,
-                              COALESCE(a.play_count,0) AS plays,COALESCE(p.listeners,0) AS listeners
-                       FROM track t LEFT JOIN album al ON al.id=t.album_id LEFT JOIN track_popularity p ON p.track_id=t.id
-                       LEFT JOIN annotation a ON a.user_id=? AND a.item_type='song' AND a.item_id=t.id
-                       WHERE t.id IN (${ids.joinToString(",") { "?" }})""",
-                    userId, *ids.toTypedArray(),
-                ) {
-                    val plays = it.int("plays"); val year = it.intOrNull("made") ?: 0; val album = it.string("album").lowercase(); val albumId = it.string("album_id")
-                    val disc = it.intOrNull("disc_no") ?: 1; val track = it.intOrNull("track_no") ?: Int.MAX_VALUE
-                    Row(it.string("id"), it.stringOrNull("artist_id").orEmpty(), TopSongs.SongRef(it.string("id"), it.string("title"), it.stringOrNull("mbz_recording_id")), it.long("listeners")) { listens ->
-                        Standing(listens, plays, year, album, albumId, disc, track)
-                    }
-                }
+    /** What orders songs that only carry the name: how well known they are, own plays, then album order. */
+    private fun standings(songs: List<Hit>): Map<String, Standing> = songs.map(Hit::id).chunked(500).flatMap { ids ->
+        ctx.db.read {
+            query(
+                """SELECT t.id,t.album,t.album_id,t.disc_no,t.track_no,COALESCE(t.year,al.year) AS made,
+                          COALESCE(a.play_count,0) AS plays,COALESCE(p.listeners,0) AS listeners
+                   FROM track t LEFT JOIN album al ON al.id=t.album_id LEFT JOIN track_popularity p ON p.track_id=t.id
+                   LEFT JOIN annotation a ON a.user_id=? AND a.item_type='song' AND a.item_id=t.id
+                   WHERE t.id IN (${ids.joinToString(",") { "?" }})""",
+                userId, *ids.toTypedArray(),
+            ) {
+                it.string("id") to Standing(
+                    it.long("listeners"), it.int("plays"), it.intOrNull("made") ?: 0, it.string("album").lowercase(), it.string("album_id"),
+                    it.intOrNull("disc_no") ?: 1, it.intOrNull("track_no") ?: Int.MAX_VALUE,
+                )
             }
         }
-        val byArtist = rows.groupBy({ it.artistId }, { it.song })
-        val listens = if (byArtist.size <= ARTISTS_IN_FULL) listensOf(ctx, byArtist) else null
-        return rows.associate { it.id to it.standing(if (listens == null) it.listeners else listens[it.id] ?: 0) }
-    }
+    }.toMap()
 
     private companion object {
         val TABLES = listOf("artist", "album", "track")
         const val NEAREST_ROWS = 2_000
-        const val ARTISTS_IN_FULL = 8
     }
-}
-
-/** Worldwide listens of songs by artist id, from the stored answers only; songs with no figure are left out. */
-internal suspend fun listensOf(ctx: ServerContext, byArtist: Map<String, List<TopSongs.SongRef>>): Map<String, Long> {
-    if (byArtist.isEmpty()) return emptyMap()
-    val mbids = ctx.db.read {
-        val marks = byArtist.keys.joinToString(",") { "?" }
-        query("SELECT id, lower(mbz_artist_id) AS mbid FROM artist WHERE id IN ($marks) AND mbz_artist_id IS NOT NULL AND mbz_artist_id != ''", *byArtist.keys.toTypedArray()) { it.string("id") to it.string("mbid") }
-    }.toMap()
-    val listens = HashMap<String, Long>()
-    for ((artistId, songs) in byArtist) {
-        val popular = mbids[artistId]?.let { ctx.artistPopularity.cachedTopRecordings(it) }?.takeIf { it.isNotEmpty() } ?: continue
-        TopSongs.listensFor(songs, popular).filterTo(listens) { it.value > 0 }
-    }
-    return listens
 }

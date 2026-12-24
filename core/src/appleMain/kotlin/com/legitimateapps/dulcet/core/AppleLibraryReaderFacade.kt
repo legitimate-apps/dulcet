@@ -224,7 +224,7 @@ public class AppleLibraryReaderClient internal constructor(
             when (kind) {
                 "album" -> {
                     when (library.readAlbumDetail(rawId)) {
-                        DetailReadResult.Read, DetailReadResult.Gone -> Unit
+                        DetailReadResult.Read, DetailReadResult.Gone, is DetailReadResult.Replaced -> Unit
                         // Refused: the reader went offline while this read waited for its turn.
                         is DetailReadResult.Failed, DetailReadResult.Refused -> return@operation unasked
                     }
