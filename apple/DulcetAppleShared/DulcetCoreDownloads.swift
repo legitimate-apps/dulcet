@@ -2733,6 +2733,11 @@ extension DulcetCoreDownloadController: URLSessionDownloadDelegate, URLSessionTa
         }
     }
 
+    nonisolated func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
+                                totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+        ConnectionNetworkEvents.shared.heard()
+    }
+
     nonisolated func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
         MainActor.assumeIsolated { [weak self] in
             guard let self else { return }

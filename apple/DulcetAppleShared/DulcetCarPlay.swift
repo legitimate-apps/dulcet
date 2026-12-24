@@ -335,7 +335,7 @@ private extension CPListTemplate {
     }
 
     func askToConnect() { say("Connect your music server", "Open Dulcet on iPhone to sign in.") }
-    func sayUnreachable() { say("Can't reach your server", "This opens when it answers.") }
+    func sayUnreachable() { say("Can't reach your server") }
 }
 
 /// A page's wait for its rows. A driver isn't left with a spinner: after five seconds the page says the
@@ -551,7 +551,7 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         patience.end()
         guard !items.isEmpty else {
             shown = nil
-            if case .unavailable = window?.freshness { return template.sayUnreachable() }
+            if window?.itemsUnavailable != nil { return template.sayUnreachable() }
             return template.say("Nothing here yet")
         }
         // Genres come all at once, so a letter is found among them here, as in the person's own lists.

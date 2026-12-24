@@ -214,6 +214,11 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
     private static let readsAhead = 4
     private static func opening(_ pitch: Int) -> Int { max(131072, 2 * pitch + 32) }
     private var trailerStarted = false
+    /// The piece ``readOn()`` is getting. Who needs it waits for it instead of asking for it again.
+    private var ahead: (range: Range<Int>, piece: Task<Void, Never>)?
+    /// The player starts a song with about half of this in hand. The rest is for a gap in the network, when the
+    /// song's turn comes in the middle of one.
+    private static let secondsAhead = 30, mostAhead = 5 * 1024 * 1024
 
     init(_ source: any DulcetPlaybackResourceLoading) { self.source = source }
 
@@ -255,13 +260,48 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
         return (data, info)
     }
 
-    /// Every read is a connection of its own, and the player starts only with many seconds in hand. What
+    /// Every read is a trip of its own, and the player starts only with many seconds in hand. What
     /// goes on where the last read ended grows, up to four seconds of the song; the first read at a new
     /// place stays small, so that a jump on a slow link isn't kept waiting.
     private func piece(_ start: Int, _ count: Int, _ idx: FLACIndex) -> Int {
-        guard let last = blocks.last, last.start + last.bytes.count == start else { return count }
+        guard let last = blocks.last(where: { $0.start + $0.bytes.count == start }) else { return count }
         let four = 4 * (idx.length - idx.audio) / max(1, idx.samples / max(1, idx.rate))
         return min(idx.length - start, max(count, min(2 * last.bytes.count, four, Int(DulcetPlaybackPieces.largest))))
+    }
+
+    /// Reads the song's beginning before anyone asks for it. AVFoundation opens the song behind the one that
+    /// plays, looks at its first moments and then asks for nothing more until its turn has come. One piece for
+    /// each call, so that the link is judged anew for the next: nil when more is to come, else how it ended.
+    func readOn() async -> DulcetPlaybackResourceLoadOutcome? {
+        guard let idx = try? await opening?.value else { return .cancelled }
+        let rate = (idx.length - idx.audio) / max(1, idx.samples / max(1, idx.rate))
+        let goal = min(idx.length, idx.audio + min(Self.mostAhead, Self.secondsAhead * rate))
+        var start = idx.audio
+        while let hit = blocks.last(where: { $0.start <= start && start < $0.start + $0.bytes.count }) {
+            start = hit.start + hit.bytes.count
+        }
+        let done = DulcetPlaybackResourceLoadOutcome.loaded(data: Data(), contentInformation: .init(
+            contentLength: Int64(idx.length), supportsByteRanges: true))
+        guard start < goal else { return done }
+        guard ahead == nil else { return nil }
+        let count = piece(start, min(131072, idx.length - start), idx)
+        var ended: DulcetPlaybackResourceLoadOutcome?
+        let piece = Task {
+            defer { ahead = nil }
+            do {
+                let (data, info) = try await fetch(start, count)
+                // A file that changed meanwhile is found out by the song's own read.
+                if info.contentLength == idx.length, data.count <= count { keep(start, data) } else { ended = .cancelled }
+            } catch let failure as Failure { ended = failure.outcome } catch { ended = .cancelled }
+        }
+        ahead = (start..<(start + count), piece)
+        await piece.value
+        return ended
+    }
+
+    private func keep(_ start: Int, _ data: Data) {
+        blocks.append((start, Array(data)))
+        while blocks.reduce(0, { $0 + $1.bytes.count }) > 8 * 1024 * 1024 { blocks.removeFirst() }
     }
 
     private func bytes(_ start: Int, _ count: Int, _ idx: FLACIndex) async throws -> [UInt8] {
@@ -275,12 +315,14 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
                 let part = hit.bytes.dropFirst(at - hit.start).prefix(end - at)
                 result += part
                 at += part.count
+            } else if let ahead, ahead.range.contains(at) {
+                await ahead.piece.value
+                try Task.checkCancellation()
             } else {
                 let count = piece(at, end-at, idx)
                 let (data, info) = try await fetch(at, count)
                 guard info.contentLength == idx.length, data.count <= count else { throw Failure() }
-                blocks.append((at, Array(data)))
-                while blocks.reduce(0, { $0 + $1.bytes.count }) > 8 * 1024 * 1024 { blocks.removeFirst() }
+                keep(at, data)
                 let part = data.prefix(end-at)
                 result += part
                 at += part.count

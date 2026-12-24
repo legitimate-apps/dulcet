@@ -934,7 +934,7 @@ class AndroidLibraryReaderTest {
         assertEquals(AndroidLibraryUnavailableReason.NotCachedOffline, detail.snapshot().last().itemsUnavailableReason)
 
         // Back online with the read held: the header's freshness is `revalidating`, which says nothing
-        // about the list. Whatever the list's state then, it is never "offline" while online.
+        // about the list. It is loading again; whatever its state, it is never "offline" while online.
         server.failWithCode.remove("getAlbum")
         server.holdBeforeApply += "getAlbum"
         val mark = detail.size
@@ -943,8 +943,6 @@ class AndroidLibraryReaderTest {
             detail.snapshot().drop(mark).any { (it.freshness as? AndroidLibraryFreshness.Cached)?.reason == AndroidLibraryCachedReason.Revalidating }
         }
         val online = detail.snapshot().drop(mark).filter { (it.freshness as? AndroidLibraryFreshness.Cached)?.reason == AndroidLibraryCachedReason.Revalidating }
-        assertTrue(online.any { it.itemsState == AndroidLibraryItemsState.Unavailable },
-            "control: the list was unavailable during the revalidation, so the check below has something to check")
         for (publication in online) {
             if (publication.itemsState == AndroidLibraryItemsState.Unavailable) {
                 assertIs<AndroidLibraryUnavailableReason.Failed>(publication.itemsUnavailableReason,

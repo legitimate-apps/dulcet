@@ -445,6 +445,21 @@ public class AppleLibraryReaderClient internal constructor(
         }
     }
 
+    /** Whether a song waits for its sound, so that a line that brings nothing is noticed for it too. */
+    public fun songWaits(waits: Boolean) {
+        onReader { composition?.session?.reader?.songWaits(waits) }
+    }
+
+    /**
+     * Calls [listener] on the main thread with true once nothing gets through to the server although the device has a
+     * network, and with false once something does again. One listener: a later call replaces it.
+     */
+    public fun observeServerAway(listener: (Boolean) -> Unit) {
+        onReader {
+            composition?.session?.reader?.serverAwayChanged = { away -> onMain { if (!isClosed) listener(away) } }
+        }
+    }
+
     /**
      * Local download promotion/removal: republishes playability without any server read. Every state a
      * download passes through calls this, and one pass republishes every open screen, so calls that

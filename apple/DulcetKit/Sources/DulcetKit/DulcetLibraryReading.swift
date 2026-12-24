@@ -123,6 +123,10 @@ public protocol DulcetLibraryReading: AnyObject {
     func expectServer(_ expected: Bool)
     /// Told each time a reconnect finds the server there, before the open screens are read again.
     func observeServerAnswers(_ listener: @escaping @MainActor () -> Void)
+    /// Whether a song waits for its sound, so that a line that brings nothing is noticed for it too.
+    func songWaits(_ waits: Bool)
+    /// Told when nothing gets through to the server although the device has a network, and when something does again.
+    func observeServerAway(_ listener: @escaping @MainActor (Bool) -> Void)
     func setForeground(_ foreground: Bool)
     func setNetworkConstrained(_ constrained: Bool)
     /// Whether this reader's setup failed -- its database or session could not be built -- said
@@ -144,6 +148,8 @@ public extension DulcetLibraryReading {
     func networkPathRestored() { setOnline(true) }
     func expectServer(_ expected: Bool) {}
     func observeServerAnswers(_ listener: @escaping @MainActor () -> Void) {}
+    func songWaits(_ waits: Bool) {}
+    func observeServerAway(_ listener: @escaping @MainActor (Bool) -> Void) {}
     func rejectServerIdentity() { setOnline(false) }
 }
 
@@ -406,7 +412,7 @@ public final class DulcetLibrarySession {
     /// The saved account's first sign-in is still on its way, so nothing is known of the server yet.
     private var awaitsFirstAnswer = false
     /// The server is away as far as anyone can tell now, rather than not reached yet.
-    var isSettledOffline: Bool { ownsConnectionMessage && !(mode == .deviceOnly && awaitsFirstAnswer && !isDeviceOffline) }
+    var isSettledOffline: Bool { serverIsAway || ownsConnectionMessage && !(mode == .deviceOnly && awaitsFirstAnswer && !isDeviceOffline) }
 
     /// Home and New, made with each reader so that neither starts empty when the device has it.
     private(set) var homePage: DulcetShelfPageModel?
@@ -429,6 +435,7 @@ public final class DulcetLibrarySession {
         guard loads != playbackIsLoading else { return }
         playbackIsLoading = loads
         reader?.setNetworkConstrained(networkIsConstrained || loads)
+        reader?.songWaits(loads)
     }
 
     /// Told of the song that is playing, and how far it is.
@@ -469,6 +476,9 @@ public final class DulcetLibrarySession {
     /// offline.
     public var isDeviceOffline: Bool { lastReachable == false }
 
+    /// Nothing gets through to the server, though the device has a network.
+    private(set) var serverIsAway = false
+
     /// Presentations keep any rows they have while the path changes and the reader reconnects.
     var isSettlingConnection: Bool { heldUnreachable != nil || recoveryGrace != nil }
 
@@ -487,6 +497,9 @@ public final class DulcetLibrarySession {
     public var isOnline: Bool {
         !serverIdentityRejected && mode == .connected && connectionFailure == nil && lastReachable != false
     }
+
+    /// Online, and the server is not known to be away: a read would bring something.
+    var serverAnswers: Bool { isOnline && !serverIsAway }
 
     // MARK: Lifecycle
 
@@ -638,6 +651,12 @@ public final class DulcetLibrarySession {
             self.onServerConnectionChanged?(true)
             self.smartPlaylists?.look()
         }
+        serverIsAway = false
+        made.observeServerAway { [weak self] away in
+            guard let self, self.readerGeneration == generation else { return }
+            self.serverIsAway = away
+        }
+        if playbackIsLoading { made.songWaits(true) }
         let carried = carriedPlaylistQuestions?.account == account ? carriedPlaylistQuestions?.questions ?? [] : []
         carriedPlaylistQuestions = nil
         playlists = (made as? any DulcetPlaylistEditing).map { DulcetPlaylistEditor(editing: $0, session: self, carried: carried) }
@@ -1174,31 +1193,38 @@ public final class DulcetLibrarySession {
     /// Records the favourite state of every entity a screen was shown, so surfaces that hold an
     /// older copy of a track -- Now Playing, the lock screen -- say what the screens say.
 #if !os(tvOS)
-    /// Albums the pages have shown, so that one opened from there has its name and cover in its first picture.
-    @ObservationIgnored private var albumsSeen: [DulcetProviderItemID: DulcetReaderItem] = [:]
-    private static let albumsSeenLimit = 1_000
+    /// Albums and artists the pages have shown, so that one opened from there has its name and picture at once.
+    @ObservationIgnored private var itemsSeen: [DulcetProviderItemID: DulcetReaderItem] = [:]
+    private static let itemsSeenLimit = 1_000
 
-    private func noteSeen(_ album: DulcetReaderItem) {
-        if albumsSeen.count >= Self.albumsSeenLimit { albumsSeen.removeAll(keepingCapacity: true) }
-        albumsSeen[album.id] = album
+    private func noteSeen(_ item: DulcetReaderItem) {
+        if itemsSeen.count >= Self.itemsSeenLimit { itemsSeen.removeAll(keepingCapacity: true) }
+        itemsSeen[item.id] = item
     }
 
-    /// An album the pages show now or have shown.
-    private func albumShown(_ id: DulcetProviderItemID) -> DulcetReaderItem? {
-        if let seen = albumsSeen[id] { return seen }
+    /// An album or artist the pages show now or have shown.
+    private func itemShown(_ id: DulcetProviderItemID, else added: [DulcetReaderItem]) -> DulcetReaderItem? {
+        if let seen = itemsSeen[id] { return seen }
         let shown = windows.allObjects.lazy.compactMap { $0.window?.items.first { $0.id == id } }.first
-            ?? myLibrary.albums.first { $0.id == id }
+            ?? added.first { $0.id == id }
         if let shown { noteSeen(shown) }
         return shown
     }
 
-    /// An album's page before its songs are read. Nil for one no page has shown.
+    /// An album's page before its songs are read, or an artist's before their albums are. Nil for one no page has shown.
     func pageBeforeItIsRead(_ query: DulcetLibraryQuery) -> DulcetLibraryWindow? {
-        guard case let .album(rawID) = query, let account else { return nil }
-        let id = DulcetProviderItemID(providerInstanceID: account.providerInstanceID, rawID: rawID)
-        guard let album = albumShown(id) else { return nil }
+        guard let account else { return nil }
+        func shown(_ rawID: String, else added: [DulcetReaderItem]) -> DulcetReaderItem? {
+            itemShown(DulcetProviderItemID(providerInstanceID: account.providerInstanceID, rawID: rawID), else: added)
+        }
+        let header: DulcetReaderItem? = switch query {
+        case let .album(rawID): shown(rawID, else: myLibrary.albums)
+        case let .artist(rawID): shown(rawID, else: myLibrary.artists)
+        default: nil
+        }
+        guard let header else { return nil }
         return DulcetLibraryWindow(sequence: 0, freshness: .loading, coverage: nil, total: nil, leadingOffset: 0,
-                                   header: album, items: [], itemsState: "loading", order: "server",
+                                   header: header, items: [], itemsState: "loading", order: "server",
                                    anchorRawID: nil, anchorIndex: nil)
     }
 #endif
@@ -1206,8 +1232,8 @@ public final class DulcetLibrarySession {
     func observe(_ items: [DulcetReaderItem]) {
 #if !os(tvOS)
         // A whole library would push out everything else, itself included; its page is asked instead.
-        if items.count < Self.albumsSeenLimit {
-            for item in items where item.kind == .album { noteSeen(item) }
+        if items.count < Self.itemsSeenLimit {
+            for item in items where item.kind == .album || item.kind == .artist { noteSeen(item) }
         }
 #endif
         var tracks: [DulcetTrack] = []
@@ -1224,8 +1250,8 @@ public final class DulcetLibrarySession {
 
     func observe(_ rows: [DulcetReaderSearchRow]) {
 #if !os(tvOS)
-        for row in rows where row.result.kind == .album {
-            if let album = DulcetReaderItem(found: row.result, row: row) { noteSeen(album) }
+        for row in rows {
+            if let item = DulcetReaderItem(found: row.result, row: row) { noteSeen(item) }
         }
 #endif
         for row in rows {

@@ -84,7 +84,7 @@ public extension DulcetLibrarySession {
     /// Online, a fresh sample of the whole server. Offline, every song downloaded here, wherever it
     /// stands in the list; only a device without downloads falls back to the listed songs that play.
     func shuffleLibrarySongs(using store: DulcetPresentationStore) {
-        shuffleSongs(of: isOnline ? .shuffleSongs : .downloaded, using: store)
+        shuffleSongs(of: serverAnswers ? .shuffleSongs : .downloaded, using: store)
     }
 
     private func shuffleSongs(of query: DulcetLibraryQuery, using store: DulcetPresentationStore) {

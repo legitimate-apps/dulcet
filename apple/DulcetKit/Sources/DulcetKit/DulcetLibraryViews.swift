@@ -1212,7 +1212,7 @@ struct DulcetTrackRow<Trailing: View>: View {
                 .accessibilityHint(selection?.accessibilityHint ?? String())
 #if os(iOS)
                 .contentShape(Rectangle())
-                .onTapGesture { store.connectionNotice.say() }
+                .onTapGesture { store.connectionNotice.say(toSong: true) }
 #endif
         } else if onActivate == nil {
             rowContent

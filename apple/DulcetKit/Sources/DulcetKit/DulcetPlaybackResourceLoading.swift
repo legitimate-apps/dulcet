@@ -1288,6 +1288,12 @@ struct PlaybackTransfer {
     var completedBody: Data { bodySnapshot?() ?? body }
 }
 
+/// Told of every piece of a song that arrives. While they do, a line that brings nothing else is slow, not dead.
+public enum DulcetServerSigns {
+    /// Set once, before anything plays.
+    nonisolated(unsafe) public static var heard: (@Sendable () -> Void)?
+}
+
 /// URLSession retains its delegate until invalidation completes. The delegate must not retain
 /// the resource which owns that session, including while a cancelled task is being torn down.
 private final class PlaybackSessionDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
@@ -1303,6 +1309,7 @@ private final class PlaybackSessionDelegate: NSObject, URLSessionDataDelegate, @
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        DulcetServerSigns.heard?()
         owner?.urlSession(session, dataTask: dataTask, didReceive: data)
     }
 
@@ -1963,7 +1970,7 @@ enum DulcetPlaybackResourceLoaderTraceEvent: Sendable {
     case failed(requestID: Int, failure: DulcetPlaybackFailure)
 }
 
-/// What the last range showed of the link: every range opens a connection of its own, and then the
+/// What the last range showed of the link: every range is a trip of its own, often on a new connection, and then the
 /// bytes come.
 struct DulcetPlaybackLink: Equatable, Sendable {
     let wait: TimeInterval
@@ -1973,7 +1980,7 @@ struct DulcetPlaybackLink: Equatable, Sendable {
 
 /// How much one read of a song asks for (spec §12.5). A piece reaches the player only once all of it
 /// is here, so the first piece at a new place is small and is soon heard on a slow link. Every piece
-/// costs a connection of its own, so the pieces after it grow where that keeps nobody waiting, and
+/// costs a trip of its own, so the pieces after it grow where that keeps nobody waiting, and
 /// none is too small to carry the song.
 struct DulcetPlaybackPieces: Equatable, Sendable {
     static let first: Int64 = 128 * 1024
@@ -2129,6 +2136,8 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     /// False for a file on this device: there every piece is quick.
     private var readsNetwork = false
     private var listening = DulcetPlaybackListening()
+    /// A piece of ``readOn()`` is on its way, or there is nothing more for it to do.
+    private var readsOn = false
 
     public var latestContentInformation: DulcetPlaybackContentInformation? {
         lock.lock()
@@ -2218,6 +2227,23 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     /// The audible song comes first (spec §12.8): while it waits for bytes, the song prepared behind it
     /// starts no further transfer. The one under way is left to finish, and nothing is thrown away.
     func setHeld(_ held: Bool) { resource.holdTransfers(held) }
+
+    /// The song has all it needs from the link for now, or the link brings one like it at least twice as fast
+    /// as it plays: half a megabyte is over four seconds of an ordinary FLAC.
+    var leavesRoom: Bool { !hasPendingRequests || pace.link.map { $0.seconds(for: DulcetPlaybackPieces.largest / 2) < 2 } == true }
+
+    /// The song prepared here gets the next piece of its beginning. A FLAC only: others have it in their opening
+    /// range. A refusal ends the resource, so it is reported like one the player ran into.
+    func readOn() {
+        guard latestContentInformation != nil, let song = resource as? PaddedFLAC,
+              lock.withLock({ defer { readsOn = true }; return !readsOn }) else { return }
+        Task { [weak self] in
+            let ended = await song.readOn()
+            guard let self else { return }
+            guard let ended else { return lock.withLock { readsOn = false } }
+            if case let .failed(error, reason) = ended { failureHandler(attemptID, error, reason) }
+        }
+    }
 
     // Only after detach. Old replies no longer own a context. Answers whether a read was refused
     // since the last decoder: AVFoundation then fails the opening of that whole asset, for every

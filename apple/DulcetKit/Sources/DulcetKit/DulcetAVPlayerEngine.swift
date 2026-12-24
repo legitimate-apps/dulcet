@@ -1467,6 +1467,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
                 ($0.isSeeking || !$0.readyEmitted || $0.buffering)
         } ?? false
         preloaded.loader.setHeld(waits)
+        if !waits, let current, current.progressBegan, current.loader.leavesRoom { preloaded.loader.readOn() }
     }
 
     private func durationChanged(_ context: PlayerItemContext) {
@@ -1838,6 +1839,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         current = incoming
         preloaded = nil
         incoming.loader.setHeld(false)
+        // The listener is waiting now: a read lost while the song was prepared goes out again at once.
+        (incoming.plan.resource as? any DulcetPlaybackResourceLoading)?.wakeTransportRetries(topologyChanged: false)
         noteAudible(incoming)
         artworkBySession = artworkBySession.filter { $0.key == incoming.plan.playbackSessionID }
         activeAudioSessionID = incoming.plan.playbackSessionID

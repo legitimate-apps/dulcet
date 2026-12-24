@@ -59,9 +59,8 @@ struct DulcetPlayerBackdrop: View {
         }
     }
 
-    private static let fallbackColours = [
-        Color(red: 0.08, green: 0.16, blue: 0.25), Color(red: 0.18, green: 0.09, blue: 0.24)
-    ]
+    /// Before a cover's colours are known, and where there is no cover: no colour that isn't its own.
+    private static let fallbackColours = [Color(.sRGB, white: 0.24, opacity: 1), Color(.sRGB, white: 0.14, opacity: 1)]
 
     private var playerGradient: some View {
         let palette = colours.isEmpty ? Self.fallbackColours : colours

@@ -332,7 +332,9 @@ struct DulcetNowPlayingBar: View {
 #endif
     }
 
-    private var words: DulcetNowPlayingBarWords { .init(snapshot: store.snapshot) }
+    private var words: DulcetNowPlayingBarWords {
+        .init(snapshot: store.snapshot, waitsFor: isBuffering ? store.connectionTrouble : nil)
+    }
 
 #if os(iOS)
     // Warm only the neighbours the same queue can select. The full cover can then draw from
@@ -500,7 +502,8 @@ struct DulcetNowPlayingBarWords {
     private let failure: DulcetFailedPlayback?
     private let failed: Bool
 
-    init(snapshot: DulcetSnapshot) {
+    /// `waitsFor`: why a song goes on waiting for its sound, once that is known.
+    init(snapshot: DulcetSnapshot, waitsFor: String? = nil) {
         failed = snapshot.playbackFailed
         failure = failed ? snapshot.playbackFailure : nil
         if failed {
@@ -509,8 +512,8 @@ struct DulcetNowPlayingBarWords {
         } else {
             title = snapshot.nowPlaying?.current.title ?? DulcetStrings.playbackLoading
             // The artist stays: a late stream is said by the spinner on the cover, and to
-            // VoiceOver, not by replacing who is playing.
-            subtitle = Self.artists(of: snapshot.nowPlaying?.current)
+            // VoiceOver, not by replacing who is playing. Only a line that brings nothing is.
+            subtitle = waitsFor ?? Self.artists(of: snapshot.nowPlaying?.current)
         }
     }
 
@@ -648,18 +651,56 @@ struct DulcetNowPlayingBarPlacement: ViewModifier {
                 .frame(maxWidth: .infinity)
         case .detailColumn:
 #if os(macOS)
-            DulcetMacPlayerBar(store: store, onOpen: onOpen)
-                .modifier(DulcetGlassCapsule())
-                .frame(maxWidth: DulcetMetrics.macPlayerBarMaxWidth)
-                .padding(.horizontal, DulcetSpacing.md)
-                .padding(.bottom, DulcetSpacing.sm)
-                .frame(maxWidth: .infinity)
+            // The bar itself stands over the window (`DulcetMacStandingPlayerBar`); a page only keeps its room.
+            Color.clear.frame(height: DulcetMacStandingPlayerBar.height)
 #else
             EmptyView()
 #endif
         }
     }
 }
+
+#if os(macOS)
+/// The Mac's player bar over the window, at the foot of the column the pages are in. One for all pages: as a part of each
+/// it was made anew with every page opened, AirPlay button and all, and the click waited for it.
+///
+/// It is outside the split view because a page opened in a stack takes the whole column's place, with what lies over
+/// the stack. The column says where it is, not the page: one that comes with another section said it was a column's
+/// width further right, and stayed with that (both OBSERVED on macOS 27).
+struct DulcetMacStandingPlayerBar: ViewModifier {
+    static let height = DulcetMetrics.macPlayerBarArtworkSize + 2 * DulcetSpacing.xs + DulcetSpacing.sm
+
+    let store: DulcetPresentationStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var isShown: Bool {
+        store.selectedDestination != .nowPlaying && (store.showsNowPlayingBar || store.readerOwnsLibrary)
+            && store.pageColumn.width > 0
+    }
+
+    func body(content: Content) -> some View {
+        content.overlay(alignment: .topLeading) {
+            GeometryReader { window in
+                let origin = window.frame(in: .global).origin
+                let column = store.pageColumn
+                ZStack {
+                    if isShown {
+                        DulcetMacPlayerBar(store: store) { store.selectDestination(.nowPlaying) }
+                            .modifier(DulcetGlassCapsule())
+                            .frame(maxWidth: DulcetMetrics.macPlayerBarMaxWidth)
+                            .padding(.horizontal, DulcetSpacing.md)
+                            .padding(.bottom, DulcetSpacing.sm)
+                            .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                    }
+                }
+                .frame(width: column.width, height: Self.height)
+                .offset(x: column.minX - origin.x, y: column.maxY - Self.height - origin.y)
+                .animation(reduceMotion ? .easeInOut(duration: 0.2) : .snappy, value: isShown)
+            }
+        }
+    }
+}
+#endif
 
 /// System glass where the system has it. Earlier systems take the regular material in one shape.
 private struct DulcetGlassCapsule: ViewModifier {

@@ -597,14 +597,10 @@ private struct DulcetPlaylistPageContent: View {
     }
 
     private func moreMenu(_ item: DulcetReaderItem, in window: DulcetLibraryWindow) -> some View {
-        // Built from a title: a Mac menu with a custom label reached accessibility as
-        // no element at all. This one is a menu button named More.
-        Menu(DulcetStrings.more, systemImage: "ellipsis") {
+        DulcetPageMoreMenu(identifier: "dulcet.playlist.more") {
             playlistMenuItems(item, hasSongs: !window.items.isEmpty)
         }
         .dulcetToolbarMenuTint()
-        .accessibilityLabel(DulcetStrings.more)
-        .accessibilityIdentifier("dulcet.playlist.more")
     }
 #endif
 

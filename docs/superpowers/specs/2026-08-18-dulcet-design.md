@@ -1812,8 +1812,11 @@ accepts as the resource only from byte 0 and only at the length the validator me
 2026-10-02). An original file read through the progressive loader has its opening range loaded once for a song
 (§28, 2026-12-23).
 
-On Apple a range of an original reaches AVFoundation only when all of it has arrived, and each one is a
-connection of its own. What follows is how large a range is for an original that AVFoundation reads in ranges
+On Apple a range of an original reaches AVFoundation only when all of it has arrived. The next range goes over
+the same connection when the answer before was the range asked for, or its beginning, and ended by its own
+length; one that nobody uses for 15 s, or whose network is no longer the best, is closed. Until such a
+connection has brought the range asked for, everything else, a refusal and four silent seconds included, leads
+to the same question once more on a new one. What follows is how large a range is for an original that AVFoundation reads in ranges
 itself; FLAC (§12.7) and a converted MP3 have sizes of their own.
 - **At a new place** the first range is small: 128 KiB, and up to 256 KiB for a song of more than 262 kbit/s,
   counted at the speed it is played with, which plays through 128 KiB in under four seconds. The opening asks for
@@ -2060,6 +2063,8 @@ assumed, because the protocol does not expose the cap:
 - Start optimistic — assume the server tolerates playback **plus** one preload.
 - On the **first `Server.Busy` attributable to a preload**, drop that server's budget to **1** and stop
   preloading *transcoded* streams for the rest of the session. Log it; surface it in diagnostics.
+- **The next song's beginning is read before its turn** on Apple, for a FLAC and while the link has room for it (§28,
+  2026-12-24): AVFoundation alone leaves it at the first moments until then.
 - **Preloading a direct-play stream never consumes a transcode slot**, so it continues regardless. The
   budget applies to transcoded plans only, which is also why `PlaybackPlan.transcode` (§9.4) has to be
   known before preload is scheduled.
@@ -5245,6 +5250,27 @@ A return to the foreground while the reader is offline and the platform reports 
 starts a fresh reconnect at once, the wait reset, whatever ended the last one — for a connected
 session or a saved account. A saved launch requests this reconnect in the background while painting
 the device library at once (§13.1).
+
+**A server that is away while the platform reports a path** (§28, 2026-12-24). In a dead spot nothing
+fails and nothing comes, and a request alone takes 30 s to say so. An online reader in the foreground
+therefore watches its own requests: with one out and not a byte from the server for 3 s, on any
+connection, it sends a `ping` on a connection of its own, and another 3 s later. Both failing, or 6 s
+without an answer each, the server is away; an ordinary read that fails with a transport error asks the
+same two. Bytes of anything from the server answer for a ping, every piece of a list, a cover, a song or
+a download: on a slow line they are why it waits (Android's player doesn't report its pieces yet). One
+lost ping changes nothing, and a request still out after an answer is asked for again after 6, 12 and
+24 s. While the server is away, songs that aren't downloaded read as unavailable, every screen says
+`failed(unreachable)` over what it has, one with nothing to show is `unavailable` although its read is
+still out, covers are looked for on the device only, and a `ping` goes out every 4 s. The first answer
+ends all of it; where the way back leads through a reconnect, or the address in use has just failed and
+is being rested, it takes as long as those do.
+
+Nothing watches or asks in the background, and a server held to be away is not held so there: songs play
+on behind a locked phone, and what isn't on the device would stay unplayable long after the line is back.
+A phone locked with the car's screen in front counts as the background. The return to the foreground asks
+at once, and so does a new network path, which drops the pings that went out over the old one.
+The figures are ASSUMED. OBSERVED by `aSilentLineIsNoticedAndASlowOneIsNot` (core, virtual time) and on
+an iPhone simulator behind a proxy that holds every byte back.
 
 **"Try again" calls reconnect, never a screen's refresh.** A screen's `refresh()` does nothing while
 the reader is offline, because there is nothing it may send. A "Try again" offered for a screen that
@@ -8801,6 +8827,22 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-24 — Next no longer waits for the network when the song behind it is a FLAC (§12.5, §12.8).** OBSERVED on an
+iPhone at LTE speed: AVFoundation opens the item queued behind the one that plays, reads its first moments and asks for
+nothing more until its turn comes, even when the playing song has been complete for five seconds. Each piece took a
+connection of its own and 1.1 to 1.3 s, 0.22 s on a shared one. Pieces now share a connection, and the app reads the next
+FLAC's first 30 s (at most 5 MB) itself, a piece at a time, while the song that plays has begun, isn't waiting, and has
+no request open or a link that brings half a megabyte in under two seconds. A piece that is refused fails the prepared
+song before its turn, as a refused read of the player's does.
+
+**2026-12-24 — A dead line is noticed in about twelve seconds, and a slow one isn't taken for one (§16.14).**
+OBSERVED on an iPhone simulator with a connection that opens and carries nothing: an album never opened kept its
+spinner for 30 s and then said "Nothing Here Yet" under "6 songs", New stayed empty without a word, and 30 to 60 s
+went by before the app said that nothing gets through. The reader now asks the server itself after 3 s without a byte.
+The album says why it has no songs, New says it too, and both were back about 4 s after the line. Behind a locked phone
+nothing is noticed and nothing held back. A list only partly on the device says so at its end in this case as well, a song waiting for its sound says why where its artist stands, and a
+playlist's picture is made of the covers the device has.
 
 **2026-12-24 — A station passes songs that are gone (§12.12).** On Apple a "not found" that was a song's very first
 answer lost its code on the way to the core and stopped the queue; it keeps it now and the song is skipped, a library
