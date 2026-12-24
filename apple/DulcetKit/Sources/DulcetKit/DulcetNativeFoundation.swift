@@ -93,6 +93,17 @@ enum DulcetStackRoute: Hashable {
     case library(DulcetLibraryRoute)
 }
 
+/// The arrow at a row's end, as faint on iPhone and iPad as the system's own.
+struct DulcetRowArrow: ViewModifier {
+    func body(content: Content) -> some View {
+#if os(iOS)
+        content.opacity(0.5)
+#else
+        content
+#endif
+    }
+}
+
 struct DulcetReaderNavigationLink: View {
 #if os(iOS)
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -104,6 +115,8 @@ struct DulcetReaderNavigationLink: View {
     let symbol: String
     let route: DulcetReaderRoute
     let identifier: String
+    /// How much the page has, at the row's end on iPhone and iPad.
+    var count: Int? = nil
     var body: some View {
 #if os(macOS)
         // The Mac's list keeps a navigation link's row selected after Back, and a click on the row it has
@@ -133,20 +146,41 @@ struct DulcetReaderNavigationLink: View {
                 // At accessibility sizes, give the destination name the whole row.
                 // Inline glyphs can split a single word and leave its continuation
                 // under the icon instead of aligned with the name.
-                Label(title, systemImage: symbol)
-                    .labelStyle(.titleOnly)
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 0) {
+                    Label(title, systemImage: symbol)
+                        .labelStyle(.titleOnly)
+                        .fixedSize(horizontal: false, vertical: true)
+                    countLabel
+                }
             } else {
-                destinationLabel
+                HStack(spacing: DulcetSpacing.xs) {
+                    destinationLabel
+                    Spacer(minLength: 0)
+                    countLabel
+                }
             }
         }
         .accessibilityIdentifier(identifier)
 #endif
     }
 
+#if os(iOS)
+    @ViewBuilder private var countLabel: some View {
+        if let count {
+            Text(count, format: .number)
+                .monospacedDigit()
+                .dulcetForeground(.secondaryTextOnWindow)
+        }
+    }
+#endif
+
     private var destinationLabel: some View {
         Label { Text(title) } icon: {
+#if os(iOS)
+            Image(systemName: symbol).dulcetForeground(.primaryTextOnWindow)
+#else
             Image(systemName: symbol).dulcetForeground(.accentIconOnWindow)
+#endif
         }
     }
 }
@@ -551,6 +585,19 @@ private struct DulcetShelfHeaderAccessibility: ViewModifier {
         .accessibilityLabel(DulcetStrings.readerRowAccessibility(title, DulcetStrings.readerSeeAll))
         .accessibilityIdentifier(identifier ?? "dulcet.shelf.seeAll")
         .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// What a setting does, in a sentence, on the Mac alone: on iPhone and iPad its name says it.
+struct DulcetSettingNote: View {
+    let text: String
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+#if os(macOS)
+        Text(text)
+#endif
     }
 }
 

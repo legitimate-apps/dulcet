@@ -70,7 +70,13 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
     @Environment(\.undoManager) private var undoManager
     let model: DulcetLibraryWindowModel
     let window: DulcetLibraryWindow
-    let playlistID: DulcetProviderItemID
+    /// Nil for Favorites, which nobody arranges.
+    let playlistID: DulcetProviderItemID?
+    /// What a list without a header of its own is called.
+    var name: String? = nil
+    /// The window's songs, where it holds more than songs.
+    var songs: [DulcetReaderItem]? = nil
+    var find = DulcetStrings.findInPlaylist
     let sourceKind: DulcetPlaybackQueueSourceKind
     let sourceID: DulcetProviderItemID?
     @ViewBuilder let header: (CGFloat) -> Header
@@ -84,17 +90,18 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
 
     private typealias Row = DulcetMacPlaylistRow
 
-    private var title: String { window.header?.displayTitle ?? DulcetStrings.playlistUntitledName }
+    private var title: String { window.header?.displayTitle ?? name ?? DulcetStrings.playlistUntitledName }
     private var words: DulcetMacTypedWords { DulcetMacTypedWords(typed) }
 
     /// Nil while an edit is on its way: the next one is made against what the reader then shows.
     private var edits: DulcetPlaylistEditContext? {
-        arranged == nil && store.playlistEditor != nil ? DulcetPlaylistEditContext(window: window, id: playlistID) : nil
+        guard let playlistID, arranged == nil, store.playlistEditor != nil else { return nil }
+        return DulcetPlaylistEditContext(window: window, id: playlistID)
     }
 
     var body: some View {
         let words = words
-        let all = Row.rows(of: arranged ?? window.items)
+        let all = Row.rows(of: arranged ?? songs ?? window.items)
         let rows = words.isEmpty ? all : all.filter { words.matches($0.item) }
         GeometryReader { geometry in
             let inset = DulcetLibraryMetrics.horizontalInset(forWidth: geometry.size.width)
@@ -106,7 +113,7 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
                     Group {
                         VStack(alignment: .leading, spacing: DulcetSpacing.md) { header(geometry.size.width) }
                             .padding(.vertical, DulcetSpacing.md)
-                        if columns.artist != nil { DulcetMacListHeadings(columns: columns) }
+                        if columns.artist != nil, !all.isEmpty { DulcetMacListHeadings(columns: columns) }
                     }
                     .selectionDisabled()
                     .listRowInsets(insets)
@@ -119,7 +126,7 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
                             .listRowBackground(Color.clear)
                     }
                     .onMove(perform: words.isEmpty && edits != nil ? { move($0, to: $1) } : nil)
-                    if rows.isEmpty {
+                    if rows.isEmpty, !words.isEmpty {
                         DulcetMacNothingFound().frame(maxWidth: .infinity).listRowSeparator(.hidden).selectionDisabled()
                     }
                 }
@@ -155,7 +162,7 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
         .dulcetForeground(.primaryTextOnWindow)
         .dulcetReaderFreshness(window.freshness)
         .dulcetMacTypingGoesToList()
-        .dulcetMacFind($typed, title: DulcetStrings.findInPlaylist)
+        .dulcetMacFind($typed, title: find)
         .dulcetDetailNavigationTitle(title, visible: titleAboveViewport)
     }
 
@@ -245,7 +252,7 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
 
     /// Every song chosen, when the drag starts on one of them.
     private func dragged(from row: Row) -> NSItemProvider? {
-        let rows = selection.contains(row.id) ? Row.rows(of: window.items).filter { selection.contains($0.id) } : [row]
+        let rows = selection.contains(row.id) ? Row.rows(of: songs ?? window.items).filter { selection.contains($0.id) } : [row]
         let tracks = rows.compactMap(\.item.playableTrack)
         guard store.playlistEditor != nil, !tracks.isEmpty, tracks.allSatisfy({ store.isSessionItem($0.id) }) else { return nil }
         return DulcetMacPlaylistDrag.provider(for: .songs(

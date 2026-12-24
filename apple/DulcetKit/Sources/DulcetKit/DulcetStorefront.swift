@@ -141,20 +141,12 @@ struct DulcetStorefrontView: View {
 
     var body: some View {
         let page = store.librarySession?.newPage
-        DulcetReaderPage(title: DulcetSidebarDestination.browse.windowTitle, sectionSpacing: 0) { width in
+        DulcetReaderPage(title: DulcetSidebarDestination.browse.windowTitle, sectionSpacing: 0, titleHeadsPage: true) { width in
             if let page { content(page, width: width) }
         }
         .dulcetShelfPage(page)
         .refreshable { await page?.refresh() }
-#if os(macOS)
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button(DulcetStrings.homeRefresh, systemImage: "arrow.clockwise") { Task { await page?.refresh() } }
-                    .keyboardShortcut("r", modifiers: .command)
-                    .accessibilityIdentifier("dulcet.new.refresh")
-            }
-        }
-#endif
+        .dulcetMacRefresh { Task { await page?.refresh() } }
         .accessibilityIdentifier("dulcet.new")
         .dulcetAccountStatusBar(serverReadFailed: page?.serverReadFailed == true, floats: true)
         .environment(\.dulcetAccountMessageShown,

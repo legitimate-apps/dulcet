@@ -316,7 +316,7 @@ private final class DulcetCarPlayList {
 
     /// The person's own Library when that is what the phone shows, and there is something in it.
     private func localItems(_ session: DulcetLibrarySession) -> [DulcetReaderItem]? {
-        guard let local, session.myLibrary.availability == .available, !session.myLibrary.showsEverything else { return nil }
+        guard let local, session.myLibrary.availability == .available else { return nil }
         let items = session.myLibrary[keyPath: local]
         return items.isEmpty ? nil : items.sorted { $0.displayTitle.localizedStandardCompare($1.displayTitle) == .orderedAscending }
     }

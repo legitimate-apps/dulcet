@@ -80,6 +80,12 @@ extension DulcetMetrics {
     static let rowArtworkSize: CGFloat = 48
 #endif
     static let rowArtworkMaxSize: CGFloat = 88
+    /// A playlist's cover in a list of playlists on iPhone and iPad.
+    static let playlistRowArtworkSize: CGFloat = 64
+    /// The circle at the top of the page of an artist without a photo.
+    static let artistPlainArtworkSize: CGFloat = 140
+    /// Play and Shuffle over a list keep to the width of a phone on iPad.
+    static let listActionsMaxWidth: CGFloat = 440
     /// Between the mark and the word of a collection's Play or Pause on iPhone and iPad. Grows with text.
     static let playLabelGap: CGFloat = 6
     /// A row's artwork when it stacks above the text at accessibility sizes.
@@ -119,9 +125,17 @@ extension DulcetMetrics {
     /// The Mac sidebar's rows and headings, as tall as Music's, before Dynamic Type scaling.
     static let macSidebarRowHeight: CGFloat = 32
     static let macSidebarHeadingHeight: CGFloat = 24
+    /// What AppKit leaves free above a heading in a sidebar.
+    static let macSidebarHeadingGap: CGFloat = 13
     /// The Mac sidebar's symbol column, and a playlist's cover in it.
     static let macSidebarIconColumnWidth: CGFloat = 24
     static let macSidebarArtworkSize: CGFloat = 20
+    /// An artist's albums in My Library on the Mac: the cover above the songs, or, with this much room, beside them.
+    static let macLibraryArtistCover: CGFloat = 100
+    static let macLibraryArtistWideCover: CGFloat = 160
+    static let macLibraryArtistWideWidth: CGFloat = 600
+    /// The arrow that folds a list in the Mac sidebar, and the + beside it.
+    static let macSidebarControlWidth: CGFloat = 22
     /// The Mac's player bar, as wide and tall as Music's. Its song area keeps room for a few words.
     static let macPlayerBarMaxWidth: CGFloat = 700
     static let macPlayerBarButtonSize: CGFloat = 32
@@ -138,6 +152,11 @@ extension DulcetMetrics {
     /// The Mac's Songs table: rows and type as dense as Music's, before Dynamic Type scaling.
     static let macSongTableRowHeight: CGFloat = 22
     static let macSongTableFontSize: CGFloat = 12
+    static let macFavoriteTileWidth: CGFloat = 150
+    static let macPageHeadingSize: CGFloat = 34
+    static let macPageHeadingLineHeight: CGFloat = 41
+    /// How far a page's heading reaches up into the page's margin, to stand as close under the toolbar as Music's.
+    static let macPageHeadingRise: CGFloat = 24
     /// A playlist's songs on the Mac, in columns once the page is wide enough: what Artist and Album take of
     /// it. The system's list keeps `macListRowMargin` free on both sides of a row by itself.
     static let macListColumnsMinWidth: CGFloat = 620
