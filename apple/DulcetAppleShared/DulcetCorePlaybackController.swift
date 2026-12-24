@@ -1021,12 +1021,13 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     func setNetworkAvailable(_ available: Bool) {
         Self.log.notice("network available=\(available, privacy: .public)")
         let returned = available && !networkAvailable
+        let lost = networkAvailable && !available
         networkAvailable = available
         refreshQueueAvailability()
         if available {
             serviceAutoplay()
             engine.wakeTransportRetries(topologyChanged: returned)
-        } else {
+        } else if lost {
             askDeviceForAutoplay()
         }
         if returned {
@@ -1064,13 +1065,14 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         guard hasIdentityAuthority else { return }
         Self.log.notice("server available=\(available, privacy: .public)")
         let returned = available && !serverAvailable
+        let lost = serverAvailable && !available
         serverAvailable = available
         refreshQueueAvailability()
         guard available else {
             // A lookup out on a connection that ended can name nothing this queue can use, and
             // its row was never answered: the next connection asks again.
             cancelQueueMetadataFill()
-            askDeviceForAutoplay()
+            if lost { askDeviceForAutoplay() }
             return
         }
         serviceAutoplay()
