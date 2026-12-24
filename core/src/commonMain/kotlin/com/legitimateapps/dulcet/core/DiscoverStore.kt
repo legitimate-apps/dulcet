@@ -122,7 +122,7 @@ internal class DiscoverStore(
     fun knownWish(target: DiscoverTarget): DiscoverWish? {
         val removed=intents().mapNotNull { (it.mutation as? WishMutation.Remove)?.wishId }.toSet()
         return wishes.selectSnapshots(serverId).executeAsList().firstNotNullOfOrNull { payload ->
-            Json.decodeFromString<WishListSnapshot>(payload).items.firstOrNull { it.target==target && it.id !in removed }
+            Json.decodeFromString<WishListSnapshot>(payload).items.firstOrNull { it.isFor(target) && it.id !in removed }
         }
     }
     fun receipt(operationId: String): WishReceipt? = wishes.selectReceipt(serverId,operationId).executeAsOneOrNull()?.let { Json.decodeFromString(it.payload) }
