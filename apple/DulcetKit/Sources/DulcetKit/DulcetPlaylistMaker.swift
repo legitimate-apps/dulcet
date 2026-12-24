@@ -33,6 +33,8 @@ public struct DulcetPlaylistRecipe: Identifiable, Sendable, Hashable {
     /// The last attempt came to nothing.
     public let failed: Bool
     public let playlistID: DulcetProviderItemID?
+    /// When its playlist was made or updated last, as the server writes it.
+    public let madeAt: String?
     /// Songs that came to the server since it was made, by the artists in it.
     public let newSongs: Int
     public let canUndo: Bool
@@ -42,7 +44,7 @@ public struct DulcetPlaylistRecipe: Identifiable, Sendable, Hashable {
     public internal(set) var missing: [Missing]
 
     public init(id: String, state: String, isSuggested: Bool = false, title: String? = nil, request: String = "", makerID: String? = nil,
-                covers: [String] = [], serverID: String, considered: Int = 0, failed: Bool = false, playlistRawID: String? = nil,
+                covers: [String] = [], serverID: String, considered: Int = 0, failed: Bool = false, playlistRawID: String? = nil, madeAt: String? = nil,
                 newSongs: Int = 0, canUndo: Bool = false, notes: [String: String] = [:], missing: [Missing] = []) {
         self.id = id
         // A state a later server adds is shown as what it was before: a playlist, or an outline.
@@ -55,6 +57,7 @@ public struct DulcetPlaylistRecipe: Identifiable, Sendable, Hashable {
         self.considered = considered
         self.failed = failed
         playlistID = playlistRawID.map { DulcetProviderItemID(providerInstanceID: serverID, rawID: $0) }
+        self.madeAt = madeAt
         self.newSongs = newSongs
         self.canUndo = canUndo
         self.notes = notes
@@ -343,7 +346,8 @@ public final class DulcetPlaylistMaker {
         if opened?.id == id { opened = recipe }
         if !id.hasPrefix("artist:"), !listed.contains(id) { listed.insert(id, at: 0) }
         guard before?.isActive == true, !recipe.isActive else { return }
-        if recipe.failed { say(Self.notMade(recipe), of: id) } else if recipe.state == .made { finished = recipe }
+        // An update that was cancelled leaves the list, and when it was made, as they were.
+        if recipe.failed { say(Self.notMade(recipe), of: id) } else if recipe.state == .made, recipe.madeAt != before?.madeAt { finished = recipe }
     }
 }
 
