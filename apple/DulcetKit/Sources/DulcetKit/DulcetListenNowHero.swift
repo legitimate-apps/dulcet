@@ -102,7 +102,8 @@ struct DulcetListenNowHero: View {
 private struct DulcetListenNowPickCard: View {
     @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.dulcetListenNowZoom) private var zoom
+    @Environment(\.dulcetZoom) private var zoom
+    @State private var zoomID = UUID()
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let page: DulcetShelfPageModel
     let pick: DulcetListenNowPick
@@ -121,7 +122,7 @@ private struct DulcetListenNowPickCard: View {
                 .accessibilityHidden(true)
             ZStack(alignment: .bottomTrailing) {
                 Button {
-                    if let route = pick.route { store.pushReaderPage(route) }
+                    if let route = pick.route { store.pushReaderPage(route, from: zoomID) }
                 } label: { card }
                 .buttonStyle(DulcetPressedCardStyle(reduceMotion: reduceMotion))
                 .dulcetHoverEffect(.lift)
@@ -131,7 +132,7 @@ private struct DulcetListenNowPickCard: View {
                     .padding(DulcetSpacing.sm)
             }
             .frame(width: width)
-            .dulcetZoomSource(pick.route, in: zoom)
+            .dulcetZoomSource(zoomID, in: zoom)
         }
     }
 
@@ -317,28 +318,34 @@ private extension View {
 }
 #endif
 
-// MARK: - Zoom from Listen Now into the page a tile opens
+// MARK: - Zoom from a tile into the page it opens
 
-/// A pushed page that zooms out of its Listen Now tile when Listen Now opened it directly. The
-/// choice is made once, as the page is created: the path changes under a page while it is popped,
-/// and a transition that changed then would replace the page mid-gesture.
-struct DulcetListenNowZoomPage: ViewModifier {
-    let route: DulcetReaderRoute
+/// A pushed page that grows out of the tile that opened it, and closes back into it. The choice is
+/// made once, as the page is created: the path changes under a page while it is popped, and a
+/// transition that changed then would replace the page mid-gesture.
+struct DulcetZoomPage: ViewModifier {
     let namespace: Namespace.ID
-    @State private var zooms: Bool
+    @State private var tile: UUID?
 
-    init(route: DulcetReaderRoute, namespace: Namespace.ID, zooms: Bool) {
-        self.route = route
+    init(tile: UUID?, namespace: Namespace.ID) {
         self.namespace = namespace
-        _zooms = State(initialValue: zooms)
+        _tile = State(initialValue: tile)
     }
 
     func body(content: Content) -> some View {
-        content.dulcetZoomDestination(route, in: zooms ? namespace : nil)
+#if os(iOS)
+        if #available(iOS 18.0, *), let tile {
+            content.navigationTransition(.zoom(sourceID: tile, in: namespace))
+        } else {
+            content
+        }
+#else
+        content
+#endif
     }
 }
 
-private struct DulcetListenNowZoomKey: EnvironmentKey {
+private struct DulcetZoomKey: EnvironmentKey {
     static let defaultValue: Namespace.ID? = nil
 }
 
@@ -347,11 +354,10 @@ private struct DulcetListenNowShownKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
-    /// The namespace Listen Now's tiles and cards register their artwork in, so the page they open
-    /// grows out of the tile pressed. Nil elsewhere: no other page zooms.
-    var dulcetListenNowZoom: Namespace.ID? {
-        get { self[DulcetListenNowZoomKey.self] }
-        set { self[DulcetListenNowZoomKey.self] = newValue }
+    /// The namespace a stack's tiles register themselves in. Nil outside a stack of pages.
+    var dulcetZoom: Namespace.ID? {
+        get { self[DulcetZoomKey.self] }
+        set { self[DulcetZoomKey.self] = newValue }
     }
 
     /// What each Listen Now shelf last drew, handed to the page it opens so that page has rows
@@ -363,25 +369,12 @@ extension EnvironmentValues {
 }
 
 extension View {
-    /// Registers this view as where `route`'s page zooms out of and back into. iPhone and iPad on
-    /// iOS 18 and later; elsewhere the page pushes as before.
-    @ViewBuilder func dulcetZoomSource(_ route: DulcetReaderRoute?, in namespace: Namespace.ID?) -> some View {
-#if os(iOS)
-        if #available(iOS 18.0, *), let route, let namespace {
-            matchedTransitionSource(id: route, in: namespace)
-        } else {
-            self
-        }
-#else
-        self
-#endif
-    }
-
-    /// The page for `route` zooms out of its Listen Now tile. Nil namespace: the ordinary push.
-    @ViewBuilder func dulcetZoomDestination(_ route: DulcetReaderRoute, in namespace: Namespace.ID?) -> some View {
+    /// Registers this view as the tile a page grows out of. iPhone and iPad on iOS 18 and later;
+    /// elsewhere the page pushes as before.
+    @ViewBuilder func dulcetZoomSource(_ tile: UUID, in namespace: Namespace.ID?) -> some View {
 #if os(iOS)
         if #available(iOS 18.0, *), let namespace {
-            navigationTransition(.zoom(sourceID: route, in: namespace))
+            matchedTransitionSource(id: tile, in: namespace)
         } else {
             self
         }

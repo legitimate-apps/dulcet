@@ -1,4 +1,4 @@
-#if os(macOS)
+#if !os(tvOS)
 import Foundation
 
 /// What each page last showed. A page opened again starts from it, so changing pages does not pass through
@@ -26,12 +26,17 @@ struct DulcetLeftContent {
     }
 
     /// Home and New hold their own rows, a shuffle is new each time, and what was found is asked for again.
+    /// The iPhone and iPad open a list at its top, so they hold albums only.
     private static func isPage(_ query: DulcetLibraryQuery) -> Bool {
+#if os(iOS)
+        if case .album = query { true } else { false }
+#else
         switch query {
         case .listenNow, .listenNowStation, .shuffleSongs, .songsFound, .albumsFound, .homeRow: false
         case let .albums(type): type != .random
         default: true
         }
+#endif
     }
 }
 #endif

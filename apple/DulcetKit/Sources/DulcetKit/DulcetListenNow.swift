@@ -98,17 +98,12 @@ struct DulcetListenNowView: View {
     }
 
     @ViewBuilder private func content(_ page: DulcetShelfPageModel, width: CGFloat) -> some View {
-#if os(tvOS)
-        let zoomOwners = zoomOwners([], page)
-#else
+#if !os(tvOS)
         // Before anything of the page is read: its first frame is made of what the device has.
         let _ = page.showStored(store: store, width: width, scale: displayScale,
                                 accessibilityText: dynamicTypeSize.isAccessibilitySize)
-        let zoomOwners = zoomOwners(page.picks, page)
         DulcetShelfPageTop(page: page)
         DulcetShelfPagePictures(page: page, next: store.librarySession?.newPage, width: width)
-#endif
-#if !os(tvOS)
         // Apple TV keeps its shelves first: its remote arrives on the first shelf's first tile.
         DulcetShelfPagePart(page: page, slot: .cards, width: width) { DulcetListenNowHero(page: page, width: width) }
         DulcetShelfPageState(page: page, shelves: DulcetListenNowShelf.home) {
@@ -124,7 +119,6 @@ struct DulcetListenNowView: View {
         ForEach(DulcetListenNowShelf.home) { shelf in
             DulcetListenNowShelfView(page: page, shelf: shelf, width: width,
                 takesArrivalFocus: shelf == arrivalShelf(page),
-                zoomedElsewhere: { zoomOwners[$0].map { $0 != shelf } ?? false },
                 savedSongs: page.savedSongs)
         }
 #if !os(tvOS)
@@ -139,17 +133,6 @@ struct DulcetListenNowView: View {
     private var savedSongs: [String: Int]? {
         guard let library = store.librarySession?.myLibrary, library.availability != .unknown else { return nil }
         return store.libraryIsPicked ? library.savedSongCounts : [:]
-    }
-
-    /// Which shelf a page opened from Home zooms out of when several show the same album. Nil is a
-    /// Top Pick's card, which comes first; two sources for one page would zoom from the wrong one.
-    private func zoomOwners(_ picks: [DulcetListenNowPick], _ page: DulcetShelfPageModel) -> [DulcetReaderRoute: DulcetListenNowShelf?] {
-        var owners: [DulcetReaderRoute: DulcetListenNowShelf?] = [:]
-        for route in picks.compactMap(\.route) { owners[route] = .some(nil) }
-        for shelf in DulcetListenNowShelf.home {
-            for route in (page.drawn[shelf]?.items ?? []).compactMap(\.route) where owners[route] == nil { owners[route] = shelf }
-        }
-        return owners
     }
 
     /// Apple TV has no Refresh control (the section refreshes when it is entered, see
@@ -308,14 +291,11 @@ private struct DulcetListenNowDefaultFocus: ViewModifier {
 struct DulcetListenNowShelfView: View {
     @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.dynamicTypeSize) private var textSize
-    @Environment(\.dulcetListenNowZoom) private var zoom
     @State private var missingMixPictures: Set<DulcetArtworkReference> = []
     let page: DulcetShelfPageModel
     let shelf: DulcetListenNowShelf
     let width: CGFloat
     var takesArrivalFocus = false
-    /// Whether a page already zooms out of a Top Pick or an earlier shelf; this tile then leaves it to them.
-    var zoomedElsewhere: (DulcetReaderRoute) -> Bool = { _ in false }
     /// How many songs of an album are in the Library, by the album's id, for Hear the Rest.
     var savedSongs: [String: Int] = [:]
     /// Albums this page has drawn higher up: the shelf keeps them, after the rest.
@@ -388,7 +368,6 @@ struct DulcetListenNowShelfView: View {
                     } else {
                         DulcetReaderTile(item: item, width: tileWidth, subtitle: shelf.tileSubtitle(item),
                             showsLibraryButtonOnCover: true, detail: detail(item))
-                            .dulcetZoomSource(item.route.flatMap { zoomedElsewhere($0) ? nil : $0 }, in: zoom)
                             .modifier(DulcetListenNowArrivalFocus(active: takesArrivalFocus && index == 0))
                             .dulcetReaderRow(index + seeds, in: model)
                     }

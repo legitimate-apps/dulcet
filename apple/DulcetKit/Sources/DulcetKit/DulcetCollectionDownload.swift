@@ -65,14 +65,13 @@ enum DulcetCollectionDownloadState: Equatable {
 }
 
 /// The circle after Play: an arrow that downloads, a ring that fills, then a check. The ring and the check
-/// ask first, so one tap never takes music off the device.
+/// ask first, in the middle of the screen, so one tap never takes music off the device.
 struct DulcetCollectionDownloadAction: View {
     let state: DulcetCollectionDownloadState
     let identifier: String
     /// True asks not to wait for Wi-Fi.
     let download: (Bool) -> Void
     let remove: () -> Void
-
     @State private var asks = false
 
     var body: some View {
@@ -92,13 +91,15 @@ struct DulcetCollectionDownloadAction: View {
         .buttonStyle(.bordered)
         .controlSize(.large)
         .buttonBorderShape(.circle)
-        .confirmationDialog(DulcetStrings.removeDownload, isPresented: $asks) {
+        .accessibilityIdentifier(identifier)
+        // An alert, as Music has it: a confirmation dialog grows out of the button, over Play, and is unreadable there.
+        .alert(name, isPresented: $asks) {
             if state == .waitingForWiFi {
                 Button(DulcetStrings.downloadNow) { download(true) }
             }
             Button(DulcetStrings.removeDownload, role: .destructive, action: remove)
+            Button(DulcetStrings.cancel, role: .cancel) {}
         }
-        .accessibilityIdentifier(identifier)
     }
 
     private var name: String {
