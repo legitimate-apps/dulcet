@@ -1178,11 +1178,20 @@ public final class DulcetLibrarySession {
         albumsSeen[album.id] = album
     }
 
+    /// An album the pages show now or have shown.
+    private func albumShown(_ id: DulcetProviderItemID) -> DulcetReaderItem? {
+        if let seen = albumsSeen[id] { return seen }
+        let shown = windows.allObjects.lazy.compactMap { $0.window?.items.first { $0.id == id } }.first
+            ?? myLibrary.albums.first { $0.id == id }
+        if let shown { noteSeen(shown) }
+        return shown
+    }
+
     /// An album's page before its songs are read. Nil for one no page has shown.
     func pageBeforeItIsRead(_ query: DulcetLibraryQuery) -> DulcetLibraryWindow? {
         guard case let .album(rawID) = query, let account else { return nil }
         let id = DulcetProviderItemID(providerInstanceID: account.providerInstanceID, rawID: rawID)
-        guard let album = albumsSeen[id] ?? myLibrary.albums.first(where: { $0.id == id }) else { return nil }
+        guard let album = albumShown(id) else { return nil }
         return DulcetLibraryWindow(sequence: 0, freshness: .loading, coverage: nil, total: nil, leadingOffset: 0,
                                    header: album, items: [], itemsState: "loading", order: "server",
                                    anchorRawID: nil, anchorIndex: nil)
@@ -1191,7 +1200,10 @@ public final class DulcetLibrarySession {
 
     func observe(_ items: [DulcetReaderItem]) {
 #if !os(tvOS)
-        for item in items where item.kind == .album { noteSeen(item) }
+        // A whole library would push out everything else, itself included; its page is asked instead.
+        if items.count < Self.albumsSeenLimit {
+            for item in items where item.kind == .album { noteSeen(item) }
+        }
 #endif
         var tracks: [DulcetTrack] = []
         for item in items where item.kind == .track || item.kind == .album || item.kind == .artist {
@@ -1635,15 +1647,38 @@ public final class DulcetLibraryWindowModel {
             session.leftContent.keep(window, for: query, of: rowsOwner)
         }
 #endif
+#if os(iOS)
+        // Rows can go before their page: the place is then the one last reported.
+        placeLeft = (visible.count >= rowsReported ? nearestPlace() : nil) ?? placeReported
+#endif
         dropSubscription()
         session?.unregister(self)
     }
+
+#if os(iOS)
+    /// The row the page was left at. Its list is read again on return, and can then begin elsewhere: a list
+    /// opened at a letter is whole by then.
+    @ObservationIgnored private var placeLeft: (id: DulcetProviderItemID, alignment: DulcetListAnchorRequest.Alignment)?
+    /// The place and the rows on screen as last reported, while the page is open.
+    @ObservationIgnored private var placeReported: (id: DulcetProviderItemID, alignment: DulcetListAnchorRequest.Alignment)?
+    @ObservationIgnored private var rowsReported = 0
+
+    private func returnToPlaceLeft(in next: DulcetLibraryWindow) -> DulcetListAnchorRequest? {
+        guard let place = placeLeft, !next.items.isEmpty else { return nil }
+        placeLeft = nil
+        guard let window, window.leadingOffset != next.leadingOffset, next.items.contains(where: { $0.id == place.id }) else { return nil }
+        return DulcetListAnchorRequest(id: place.id, sequence: next.sequence, alignment: place.alignment)
+    }
+#endif
 
     func readerChanged() {
         dropSubscription()
         window = nil
         said = nil
         anchorRequest = nil
+#if os(iOS)
+        placeLeft = nil
+#endif
         subscribe()
     }
 
@@ -1711,6 +1746,9 @@ public final class DulcetLibraryWindowModel {
         if self.window != nil || window.anchorIsChosen, let request = anchorRequest(for: window, holdsPlace: rowsMoved && !atStart) {
             anchorRequest = request
         }
+#if os(iOS)
+        if let request = returnToPlaceLeft(in: window) { anchorRequest = request }
+#endif
         // A publication that changes the list's start re-arms load before; load more re-arms on a
         // change of length or start (`reportViewport`). Every publication re-checks the viewport.
         if window.leadingOffset != self.window?.leadingOffset {
@@ -1851,7 +1889,12 @@ public final class DulcetLibraryWindowModel {
         }
         // Nothing to do when no row moved, or at the start of the list, where new rows should show.
         guard holdsPlace else { return nil }
-        // Hold the row nearest a place the list can scroll to, so that nothing appears to move.
+        guard let nearest = nearestPlace() else { return DulcetListAnchorRequest(id: anchored, sequence: window.sequence) }
+        return DulcetListAnchorRequest(id: nearest.id, sequence: window.sequence, alignment: nearest.alignment)
+    }
+
+    /// The row nearest a place the list can scroll to: held there, nothing appears to move.
+    private func nearestPlace() -> (id: DulcetProviderItemID, alignment: DulcetListAnchorRequest.Alignment)? {
         var nearest: (id: DulcetProviderItemID, alignment: DulcetListAnchorRequest.Alignment, points: CGFloat)?
         for (id, _) in visible.sorted(by: { $0.value.index < $1.value.index }) {
             guard let frame = rowFrames[id], frame.intersects(listFrame) else { continue }
@@ -1860,8 +1903,7 @@ public final class DulcetLibraryWindowModel {
                 if points < nearest?.points ?? .infinity { nearest = (id, alignment, points) }
             }
         }
-        guard let nearest else { return DulcetListAnchorRequest(id: anchored, sequence: window.sequence) }
-        return DulcetListAnchorRequest(id: nearest.id, sequence: window.sequence, alignment: nearest.alignment)
+        return nearest.map { ($0.id, $0.alignment) }
     }
 
     private func scheduleViewport() {
@@ -1876,6 +1918,10 @@ public final class DulcetLibraryWindowModel {
     private func reportViewport() {
         guard let subscription, let window, let first = visible.values.map(\.index).min(),
               let last = visible.values.map(\.index).max() else { return }
+#if os(iOS)
+        rowsReported = visible.count
+        placeReported = nearestPlace()
+#endif
         // A device preview has no server positions. Report the viewport once the real page lands.
         guard window.itemsState != .loading || window.order != .localView else { return }
         if lastViewport.map({ $0 != (first, last) }) ?? true {
