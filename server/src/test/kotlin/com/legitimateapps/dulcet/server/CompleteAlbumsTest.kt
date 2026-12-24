@@ -17,6 +17,8 @@ class CompleteAlbumsTest {
         assertTrue(hasGaps(listOf(Song("One", 2, 1))))
         assertFalse(hasGaps(listOf(Song("One", 1, 1), Song("Two", 1, 2), Song("Other", 2, 1))))
         assertFalse(hasGaps(listOf(Song("One", 1, null), Song("Three", 1, 3))))
+        assertFalse(hasGaps(listOf(Song("One", 1, 1), Song("Two", 1, 2), Song("Three", 2, 3))))
+        assertTrue(hasGaps(listOf(Song("One", 1, 1), Song("Two", 1, 2), Song("Three", 1, 3), Song("Other", 2, 1), Song("Last", 2, 3))))
     }
 
     @Test fun `a plain edition that is all here is complete whatever a deluxe one adds`() {

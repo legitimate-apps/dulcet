@@ -75,7 +75,10 @@ class CompleteAlbums(private val db: Db, private val access: AccountAccess, priv
         internal fun hasGaps(songs: List<Song>): Boolean {
             if (songs.isEmpty() || songs.any { it.number == null || it.number < 1 }) return false
             val discs = songs.groupBy { it.disc }
-            return discs.keys.max() > discs.size || discs.values.any { disc -> disc.maxOf { it.number!! } > disc.distinctBy { it.number }.size }
+            if (discs.keys.max() > discs.size) return true
+            // Some albums count on from one disc to the next.
+            if (songs.map { it.number }.sortedBy { it } == (1..songs.size).toList()) return false
+            return discs.values.any { disc -> disc.maxOf { it.number!! } > disc.distinctBy { it.number }.size }
         }
         private fun names(songs: List<EditionTrack>) = songs.map { SongTitles.version(it.title) }.toSet()
         /** Every song that is here is on this edition. */
