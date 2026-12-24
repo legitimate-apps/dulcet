@@ -501,6 +501,11 @@ internal data class ListRequestSpec(
                 val tracks = parseReaderRandomSongs(it)
                 ParsedList(tracks.map { t -> CacheListMember(CacheItemKind.Track, t.rawId) }, CacheEntities(tracks = tracks))
             }
+            is LibraryQuery.SimilarArtists -> whole("getArtistInfo2", mapOf("id" to query.rawId)) {
+                // A mention, not the artist's own record: it leaves what is known of them alone.
+                val artists = parseReaderSimilarArtists(it).filter { a -> a.rawId != query.rawId }.map { a -> a.copy(nameOnly = true) }
+                ParsedList(artists.map { a -> CacheListMember(CacheItemKind.Artist, a.rawId) }, CacheEntities(artists = artists))
+            }
             LibraryQuery.Genres -> whole("getGenres", emptyMap()) {
                 ParsedList(parseReaderGenres(it).map { g -> CacheListMember(CacheItemKind.Genre, g) }, CacheEntities())
             }

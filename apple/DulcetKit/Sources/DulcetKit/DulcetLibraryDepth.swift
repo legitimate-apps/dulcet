@@ -795,9 +795,9 @@ struct DulcetArtistDiscography: View {
     var contentWidth: CGFloat? = nil
 
     private static let albumsGroup = "albums"
-    private static let groups = [albumsGroup, "epsSingles", "compilations", "appearsOn"]
+    static let groups = [albumsGroup, "epsSingles", "compilations", "appearsOn"]
 
-    private static func group(for item: DulcetReaderItem) -> String {
+    static func group(for item: DulcetReaderItem) -> String {
         item.discographyGroup ?? albumsGroup
     }
 
@@ -805,7 +805,7 @@ struct DulcetArtistDiscography: View {
         let count = publishedCount ?? albums.count
         return count > 0 ? DulcetStrings.artistReleaseCount(count) : nil
     }
-    private func title(_ group: String) -> String {
+    static func title(_ group: String) -> String {
         switch group {
         case "epsSingles": DulcetStrings.libraryEpsSingles
         case "compilations": DulcetStrings.libraryCompilations
@@ -821,7 +821,7 @@ struct DulcetArtistDiscography: View {
         ForEach(Self.groups, id: \.self) { group in
             let albums = items.filter { Self.group(for: $0) == group }
             if !albums.isEmpty {
-                Text(title(group)).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                Text(Self.title(group)).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
 #if os(tvOS)
                 // Keep the first row concrete so its album targets exist while offscreen.
                 // Following rows can still be realized as the grid scrolls into the viewport.

@@ -209,6 +209,15 @@ struct DulcetArtistHero<Actions: View>: View {
     /// The hero's top edge in the scroll view: 0 at rest, positive pulled, negative scrolled.
     @State private var heroMinY: CGFloat = 0
 
+    /// How far past the column's edges the picture may show: on the Mac it goes on under the sidebar.
+    private var underSidebar: CGFloat {
+#if os(macOS)
+        600
+#else
+        0
+#endif
+    }
+
     private var resolvedHeight: CGFloat {
 #if os(macOS)
         // Across a window, a blurred cover standing in for the artist is only a field of colour: a band is enough.
@@ -242,12 +251,18 @@ struct DulcetArtistHero<Actions: View>: View {
             backdrop
                 .frame(width: proxy.size.width, height: resolvedHeight + pull)
                 .clipped()
+#if os(macOS)
+                .modifier(DulcetMacPhotoUnderSidebar())
+#endif
                 .offset(y: -pull + drift)
         }
         .frame(height: resolvedHeight)
         // Clip the drifting picture at the hero's bottom edge only; above, the stretch shows.
-        .mask(alignment: .bottom) { Rectangle().frame(height: resolvedHeight + 2000) } // design-token: allow headroom for the pull, not layout
-        .overlay(alignment: .bottom) { bottomScrim }
+        .mask(alignment: .bottom) {
+            Rectangle().frame(height: resolvedHeight + 2000) // design-token: allow headroom for the pull, not layout
+                .padding(.horizontal, -underSidebar)
+        }
+        .overlay(alignment: .bottom) { bottomScrim.padding(.horizontal, -underSidebar) }
         .overlay(alignment: .bottomLeading) {
             // The name and buttons fade as they reach the bar, rather than passing under the
             // back button; the bar takes the name as they go.
@@ -329,47 +344,54 @@ struct DulcetArtistHero<Actions: View>: View {
 
     private var identity: some View {
 #if os(macOS)
-        // Beside the sidebar the far corner is a long way from the name, so the actions stay under it.
-        let stacked = true
+        // Play stands before the name, as in Music: one line, so little of the photo is covered.
+        HStack(spacing: DulcetSpacing.md) {
+            actions()
+                .accessibilityElement(children: .contain)
+                .accessibilitySortPriority(1)
+            nameLines
+        }
+        .padding(.horizontal, DulcetMetrics.contentMargin(forWidth: 0))
+        .padding(.bottom, DulcetSpacing.lg)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { identityHeight = $0 }
+        .accessibilityElement(children: .contain)
 #else
-        let stacked = dynamicTypeSize.isAccessibilitySize
-#endif
-        let layout = stacked
+        let layout = dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: DulcetSpacing.sm))
             : AnyLayout(HStackLayout(alignment: .bottom, spacing: DulcetSpacing.sm))
         return layout {
-            VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
-                Text(title)
-                    .font(.largeTitle.weight(.bold))
-                    .foregroundStyle(.white) // dulcet-contrast-waiver: decorative-artwork-overlay
-                    .lineLimit(3)
-                    .minimumScaleFactor(0.75)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier("dulcet.artist.title")
-                    .dulcetDetailTitleMarker()
-                if let metadata, !metadata.isEmpty {
-                    Text(metadata)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.85)) // dulcet-contrast-waiver: decorative-artwork-overlay
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .contain)
-            .accessibilitySortPriority(2)
+            nameLines
             actions()
                 .accessibilityElement(children: .contain)
                 .accessibilitySortPriority(1)
         }
-#if os(macOS)
-        .padding(.horizontal, DulcetMetrics.contentMargin(forWidth: 0))
-        .padding(.bottom, DulcetSpacing.lg)
-#else
         .padding(.horizontal, DulcetSpacing.md)
         .padding(.bottom, DulcetSpacing.md)
-#endif
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { identityHeight = $0 }
         .accessibilityElement(children: .contain)
+#endif
+    }
+
+    private var nameLines: some View {
+        VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
+            Text(title)
+                .font(.largeTitle.weight(.bold))
+                .foregroundStyle(.white) // dulcet-contrast-waiver: decorative-artwork-overlay
+                .lineLimit(3)
+                .minimumScaleFactor(0.75)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("dulcet.artist.title")
+                .dulcetDetailTitleMarker()
+            if let metadata, !metadata.isEmpty {
+                Text(metadata)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.85)) // dulcet-contrast-waiver: decorative-artwork-overlay
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilitySortPriority(2)
     }
 }
 

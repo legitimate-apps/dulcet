@@ -24,6 +24,8 @@ extension DulcetStrings {
     static let libraryFilterFavorites = dynamicText("libraryDepth.libraryFilterFavorites", fallback: "Favorites")
     static let libraryDownloadedHint = dynamicText("libraryDepth.libraryDownloadedHint", fallback: "Music stored on this device, ready to play offline.")
     static let librarySongsHint = dynamicText("libraryDepth.librarySongsHint", fallback: "Songs in this account. Sorting and filtering apply to the loaded songs; scroll to load more.")
+    static let artistSimilar = dynamicText("libraryDepth.similarArtists", fallback: "Similar Artists")
+    static let artistFeaturedPlaylist = dynamicText("libraryDepth.featuredPlaylist", fallback: "Featured Playlist")
     static let libraryTopSongs = dynamicText("libraryDepth.libraryTopSongs", fallback: "Top Songs")
     static let libraryTopSongsHint = dynamicText("libraryDepth.libraryTopSongsHint", fallback: "Server top songs when available; otherwise your played and favorited songs on this device.")
     static let libraryDiscography = dynamicText("libraryDepth.libraryDiscography", fallback: "Discography · Newest First")
