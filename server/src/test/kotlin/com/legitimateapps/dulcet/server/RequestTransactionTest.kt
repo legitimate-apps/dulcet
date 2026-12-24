@@ -49,7 +49,7 @@ class RequestTransactionTest {
         private val http = HttpClient.newHttpClient()
         val owner = ctx.users.find("owner") ?: ctx.users.create("owner", PASSWORD, true)
         val listener = ctx.users.find("listener") ?: ctx.users.create("listener", PASSWORD, false)
-        fun token(user: User, scopes: Set<String> = API_SCOPES - if (user.isAdmin) emptySet() else setOf("admin")) = ctx.apiAuth.bootstrapPersonal(user, scopes)
+        fun token(user: User, scopes: Set<String> = API_SCOPES - if (user.isAdmin) emptySet() else setOf("admin", "wish:fulfil")) = ctx.apiAuth.bootstrapPersonal(user, scopes)
 
         fun ask(method: String, path: String, token: String? = null, body: JsonObject? = null, vararg headers: Pair<String, String>): Answer {
             val request = HttpRequest.newBuilder(URI("http://127.0.0.1:$port$path"))

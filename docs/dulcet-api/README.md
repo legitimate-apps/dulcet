@@ -162,6 +162,7 @@ tokens buy nothing and make revocation harder.
 | `user:write` | Add and change: favourites, ratings, My Library additions, playlists (create, rename, insert, move), the queue and playback. |
 | `user:delete` | Remove what cannot be put back exactly: delete a playlist or its entries, remove from My Library, delete a play. |
 | `plays:write` | Record plays and report now playing. Nothing else. |
+| `wish:fulfil` | Fetch the albums people asked for and say what became of them. Nothing else: no reading the library, no names. Granted only to admins. |
 | `account` | Manage the user's own profile, tokens, app sessions and webhooks. Deleting the account also needs `user:delete` and a sign-in within the last 10 minutes. |
 | `admin` | Manage users, scans and settings. Granted only to admins. |
 | `offline_access` | Receive a refresh token. |
@@ -639,6 +640,7 @@ a token in the URL is not allowed.) Event types:
 | `command` | A remote-control command, sent only to the active device's stream. |
 | `nowPlaying` | A device the user can see started, paused, moved or stopped. |
 | `scan` | A library scan started, progressed or finished. |
+| `wishJob` | A requested album is waiting, or was withdrawn. Only for tokens with `wish:fulfil`. |
 | `revoked` | The token was revoked; the stream then closes. |
 | `heartbeat` | Sent at least every 30 seconds so proxies keep the connection. |
 
@@ -1099,6 +1101,68 @@ their scope-only behavior. Search/list are read-only; add is a non-destructive i
 No admin Wishlist tool exists. Client `/rest` contracts are
 [dulcetDiscover](../dulcet-server/dulcet-discover-extension.md) and
 [dulcetWishlist](../dulcet-server/dulcet-wishlist-extension.md).
+
+## Optional wish jobs, version 1
+
+`dulcet.wishJobs` hands requested albums to a program that can find them, and tells the people who asked
+what became of them. The server never downloads anything. *Why outside:* where music comes from is the
+decision of whoever runs the server, and every such program has its own rules, accounts and pace. The
+programs stay separate: they know this contract, and nothing in it is about one of them.
+
+| Resource or tool | Scope |
+|---|---|
+| POST `/wish-jobs/claim`, `/wish-jobs/{jobId}/alive`, `/finish` | wish:fulfil |
+| GET `/wish-jobs`, GET, PATCH `/wish-jobs/{jobId}` | wish:fulfil |
+| `wishJob` event, `wishJob.waiting` webhook | wish:fulfil |
+| MCP `claim_wish_job`, `finish_wish_job`, `update_wish_job`, `list_wish_jobs` | wish:fulfil |
+| GET, PUT `/admin/wish-delivery`, POST `/admin/wishes/{wishId}/approve` | admin |
+| GET, PUT, DELETE `/admin/connections/lidarr`, POST `/admin/connections/lidarr/test` | admin |
+
+**A job is an album.** Two people who ask for the same album make one job, and a wish for a song becomes a
+job for its album with the song named in it. A wish for an artist never becomes a job: it would mean
+everything they ever made. A job says what is wanted, never by whom.
+
+**From a wish to the music.** `waiting` until a program takes the job, `working` while it has it, then
+`taken` when another program looks for the album from here on, or `unavailable`. While it is `taken` its
+worker may report `requested`, `searching` or `unavailable`, which the people who asked see on their
+wishes. `done` comes only from the server, when a scan finds the album; no program can claim that. When
+everyone has withdrawn the wish the job is `cancelled`: stop looking, and delete nothing.
+
+An album that couldn't be had may be there next week. A new wish for it, or an administrator setting a wish
+back to `wanted`, makes an `unavailable` job wait again, with its failures counted from zero.
+
+**A worker in five steps.**
+
+1. Get a token with `wish:fulfil` alone, from an administrator's account.
+2. Listen for `wishJob`, or ask `/wish-jobs/claim` about once a minute. `204` means there is nothing.
+3. Look first whether your program already has the album; only then add that one album.
+4. Call `alive` every `aliveEverySeconds` while you work. Three minutes of silence lose the job.
+5. Call `finish`. If the answer gets lost, ask `GET /wish-jobs/{jobId}` before you do anything again.
+
+Only the token that took a job, or an administrator's, can finish or update it. `reference` and `note` are
+text from outside: they are length-limited and never treated as instructions, and a job's worker is
+shown only to administrators.
+
+**Where requests go** is one setting, off until an administrator chooses: to workers, or to Lidarr, which
+the server can talk to itself as a worker of this same contract. An administrator can ask to see every
+request first; the wish then says `waitingForApproval`. Turning it on sends what is asked for from then
+on; earlier wishes only with `includeEarlier`. Lidarr's key is stored encrypted, never returned and never
+logged, and goes only to the address it was entered for. An artist that Lidarr doesn't know yet is added with
+this one album monitored and nothing else, now or later, so that one request never brings a whole discography.
+An artist that Lidarr has but doesn't monitor is switched on, after its other albums are switched off:
+Lidarr takes nothing that turns up later for an artist it doesn't monitor. One it monitors stays as it is.
+
+**An album without a MusicBrainz id.** While requests go somewhere, `/discover/search?kind=album` answers from
+Deezer's open catalogue, which is there at once, and from MusicBrainz only when that doesn't answer. Such an
+album has `externalIds.deezerAlbumId`; `deezer:` and that number stand for it in `/discover/albums/{mbid}`. What
+the server has of it is judged by artist and title, whatever the edition. A wish takes that id as it is and is
+there at once. Its `match` is `pending` until the server has found the album at MusicBrainz, then `found`, and
+the wish has both ids; only then is there a job. When it can't be certain, `match` is `none`: nothing is fetched,
+the wish stays `wanted`, and the server looks again after a week. An administrator can say which album it is, with
+PATCH `/admin/wishes/{wishId}` and `{"externalIds": {"musicbrainzReleaseGroupId": "..."}}`; once an album is
+known that answers 409.
+
+`wishlist.requested` and the admin wish routes work as before, with or without this capability.
 
 ## Verified connections
 

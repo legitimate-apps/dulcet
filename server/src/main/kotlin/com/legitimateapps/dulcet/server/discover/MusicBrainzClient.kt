@@ -21,7 +21,17 @@ class MusicBrainzClient(private val http:PoliteHttp,private val cache:DiscoverCa
     init { http.configureOrigin(settings.musicBrainzUrl,settings.musicBrainzMinGapMillis) }
     private suspend fun <T> load(path:String,query:Map<String,String> = emptyMap(),ttl:Long=DiscoverCache.DAY,decode:(JsonObject)->T):Cached<T> {
         val params=query+mapOf("fmt" to "json")
-        return cache.read(CacheKey(settings.musicBrainzUrl,path,params),ttl,{ decode(Json.parseToJsonElement(it.decodeToString()).obj()) }) { if(!settings.enabled)throw UpstreamUnavailable(reason=UpstreamFailure.CacheOnly); http.get(settings.musicBrainzUrl,path,params) }
+        return cache.read(CacheKey(settings.musicBrainzUrl,path,params),ttl,{ decode(Json.parseToJsonElement(it.decodeToString()).obj()) }) { if(!settings.enabled)throw UpstreamUnavailable(reason=UpstreamFailure.CacheOnly); patiently { http.get(settings.musicBrainzUrl,path,params) } }
+    }
+    /** MusicBrainz turns many requests away for a second when everyone asks at once. It says for how long, so that is how long this waits. */
+    private suspend fun patiently(ask:suspend()->UpstreamResponse):UpstreamResponse {
+        repeat(4) {
+            try { return ask() } catch(e:UpstreamUnavailable) {
+                val wait=e.retryAfterMillis?.takeIf { it<=2_000 && e.reason in setOf(UpstreamFailure.HttpStatus,UpstreamFailure.Backoff) } ?: throw e
+                http.pause(wait.coerceAtLeast(1))
+            }
+        }
+        return ask()
     }
     suspend fun search(kind:DiscoverKind,query:String,offset:Int,limit:Int):Cached<UpstreamPage<DiscoverItem>> {
         require(offset>=0 && limit in 1..100 && query.isNotBlank() && query.length<=1000)
@@ -35,6 +45,41 @@ class MusicBrainzClient(private val http:PoliteHttp,private val cache:DiscoverCa
     }
     suspend fun artist(mbid:String)=load("/ws/2/artist/${canonicalMbid(mbid)}",mapOf("inc" to "url-rels")) { item(it,DiscoverKind.Artist) }
     suspend fun album(groupMbid:String)=load("/ws/2/release-group/${canonicalMbid(groupMbid)}",mapOf("inc" to "artist-credits+url-rels")) { item(it,DiscoverKind.Album) }
+    /** The album a recording is best known from: a studio album before an EP, a single and collections, the earliest of its kind. */
+    suspend fun albumOfSong(recordingMbid:String):Cached<DiscoverItem?> = load("/ws/2/recording/${canonicalMbid(recordingMbid)}",mapOf("inc" to "releases+release-groups+artist-credits")) { root ->
+        val groups=(root["releases"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.sortedBy { if(it.text("status")=="Official")0 else 1 }.mapNotNull { it["release-group"] as? JsonObject }
+        fun rank(group:JsonObject):Int = (if((group["secondary-types"] as? JsonArray).isNullOrEmpty())0 else 10)+when(group.text("primary-type")) { "Album"->0;"EP"->1;"Single"->2;else->3 }
+        groups.minWithOrNull(compareBy({ rank(it) },{ it.text("first-release-date")?.ifBlank { null } ?: "9999" }))?.let { group ->
+            val album=item(group,DiscoverKind.Album)
+            // A recording's releases come without the album's own artists; the recording's are the nearest thing.
+            if(group["artist-credit"]!=null)album else item(JsonObject(group+("artist-credit" to (root["artist-credit"] ?: JsonArray(emptyList())))),DiscoverKind.Album)
+        }
+    }
+    /** The albums whose editions carry this barcode, however many leading zeros it was written with. */
+    suspend fun albumsWithBarcode(barcode:String):List<DiscoverItem> {
+        val digits=barcode.trimStart('0');require(digits.isNotEmpty() && digits.all(Char::isDigit))
+        val forms=(listOf(digits)+listOf(12,13,14).map { digits.padStart(it,'0') }).distinct()
+        return load("/ws/2/release",mapOf("query" to forms.joinToString(" OR ") { "barcode:$it" },"limit" to "25")) { root -> root.rows("releases").mapNotNull { albumOfRelease(it.obj()) } }.value.distinctBy { it.externalIds[DiscoverKind.Album.registryKey] }
+    }
+    /** The albums whose editions MusicBrainz links to this page. */
+    suspend fun albumsLinkedFrom(page:String):List<DiscoverItem> {
+        val releases=try { load("/ws/2/url",mapOf("resource" to page,"inc" to "release-rels")) { root ->
+            (root["relations"] as? JsonArray).orEmpty().mapNotNull { mbidOrNull(((it as? JsonObject)?.get("release") as? JsonObject)?.text("id")) }
+        }.value } catch(_:UpstreamNotFound) { return emptyList() }
+        return releases.distinct().take(3).mapNotNull { release -> load("/ws/2/release/$release",mapOf("inc" to "artist-credits+release-groups")) { listOfNotNull(albumOfRelease(it)) }.value.firstOrNull() }.distinctBy { it.externalIds[DiscoverKind.Album.registryKey] }
+    }
+    /** Albums of exactly this name by this artist, of this type where it is known; live recordings, compilations and the like only when nothing else is called that. */
+    suspend fun albumsNamed(title:String,artist:String,type:String?):List<DiscoverItem> {
+        fun quoted(text:String)="\""+text.replace("\\","\\\\").replace("\"","\\\"")+"\""
+        val found=load("/ws/2/release-group",mapOf("query" to "releasegroup:${quoted(SongTitles.album(title))} AND artist:${quoted(artist)}","limit" to "100")) { root ->
+            root.rows("release-groups").map { it.obj() }.map { item(it,DiscoverKind.Album).copy(primaryType=it.text("primary-type")) to (it["secondary-types"] as? JsonArray).isNullOrEmpty() }
+        }.value.filter { (album,_) -> SongTitles.album(album.title)==SongTitles.album(title) && SongTitles.sameArtist(album.artist.orEmpty(),artist) && (type==null || album.primaryType==type) }
+        return found.filter { it.second }.ifEmpty { found }.map { it.first }
+    }
+    private fun albumOfRelease(release:JsonObject):DiscoverItem? {
+        val group=release["release-group"] as? JsonObject ?: return null
+        return item(if(group["artist-credit"]!=null)group else JsonObject(group+("artist-credit" to (release["artist-credit"] ?: JsonArray(emptyList())))),DiscoverKind.Album)
+    }
     suspend fun discography(artistMbid:String):Cached<List<DiscoverItem>> {
         val parts=mutableListOf<Cached<UpstreamPage<DiscoverItem>>>()
         var offset=0
