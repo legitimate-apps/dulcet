@@ -281,8 +281,6 @@ private struct DulcetStorefrontCardView: View {
             .contentShape(Rectangle())
         }
         .dulcetMediaButtonStyle(hover: .lift)
-        .accessibilityElement(children: .ignore)
-        .accessibilityAddTraits(.isButton)
         .accessibilityLabel(spoken)
         .accessibilityIdentifier("dulcet.new.card.\(index)")
         .dulcetReaderItemContextMenu(card.item)
@@ -404,7 +402,7 @@ private struct DulcetStorefrontPicture: View {
                 switch picture {
                 case let .photo(artist): DulcetArtworkView(artwork: artist, size: width, role: .artist, roundsCorners: false)
                 case .cover: DulcetArtworkView(artwork: card.item.artwork, size: width, role: .cover, roundsCorners: false)
-                case nil: Rectangle().fill(Color.dulcetPlate).frame(width: width, height: width)
+                case nil: Rectangle().fill(.fill.tertiary).frame(width: width, height: width)
                 }
             }
             .offset(y: (height - width) * DulcetStorefrontMetrics.photoCrop)
@@ -542,8 +540,6 @@ private struct DulcetShelfSongRow: View {
             }
             .buttonStyle(.plain)
             .disabled(!playable)
-            .accessibilityElement(children: .ignore)
-            .accessibilityAddTraits(.isButton)
             .accessibilityLabel(spoken)
             .accessibilityIdentifier("dulcet.listenNow.\(shelf.rawValue).track.\(index)")
             if let target = item.favouriteTarget {
