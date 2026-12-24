@@ -8781,6 +8781,17 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-23 — Radio plays songs the server doesn't have, from the streaming services each person connects (§29.4.2).** A
+Music Assistant beside the server plays them; Dulcet Server signs on to it as eight UPnP players and passes a song on
+from memory while it plays. Such a song has an id and a table of its own, belongs to one person and is never in
+search, counts, sync or a download; the app writes none of it into its library cache, its list of downloads or its
+streaming cache. Its node carries `dulcetService` and `isrc`, and where a library song has its heart it has the
+request of §30.7. `dulcetStreaming` (docs/dulcet-server/dulcet-streaming-extension.md) lets each person connect their
+own services and put the one to ask first on top; the server makes a user for them at Music Assistant, because a source
+that belongs to nobody there is open to every user (OBSERVED, 2.11.1). An iPhone signs in to Apple Music with the
+system's own question, so the iOS app declares `NSAppleMusicUsageDescription` (§22.3's allowlist); ASSUMED until it has
+been done on a device. Without the setting, or on another server, nothing of this shows.
+
 **2026-12-23 — One song can be asked for by its ISRC, and an open album's page says what is here (§30.7).** A wish
 for a song takes `isrc` in `externalIds` (`isrc:` over `/rest`), so a song from the open catalogue or a streaming
 service needs no MusicBrainz id. Its album is the one the person was looking at if that has the song, otherwise the

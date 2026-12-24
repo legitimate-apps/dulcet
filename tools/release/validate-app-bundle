@@ -141,7 +141,7 @@ PROD_KEYS = {
         "UISupportedInterfaceOrientations~iphone", "UISupportedInterfaceOrientations~ipad",
         "CFBundleIcons", "CFBundleIcons~ipad", "MinimumOSVersion", "UIDeviceFamily",
         "UIRequiredDeviceCapabilities", "UTExportedTypeDeclarations", "UIApplicationSceneManifest",
-        "SKIncludeConsumableInAppPurchaseHistory",
+        "SKIncludeConsumableInAppPurchaseHistory", "NSAppleMusicUsageDescription",
     },
 }
 

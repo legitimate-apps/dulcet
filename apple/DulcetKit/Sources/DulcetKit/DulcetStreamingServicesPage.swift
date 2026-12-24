@@ -33,7 +33,7 @@ struct DulcetStreamingServicesPage: View {
         }
         .alert(DulcetStrings.streamingNotConnected, isPresented: Binding(get: { services.problem != nil }, set: { if !$0 { services.problem = nil } })) {
             Button(DulcetStrings.close, role: .cancel) {}
-        } message: { Text(services.problem ?? "") }
+        } message: { if let problem = services.problem { Text(problem) } }
     }
 
     private func row(_ service: String, account: String? = nil, @ViewBuilder trailing: () -> some View) -> some View {
@@ -91,7 +91,7 @@ struct DulcetStreamingServicesPage: View {
 
 struct DulcetStreamingServiceIcon: View {
     let service: String
-    @ScaledMetric(relativeTo: .body) private var size: CGFloat = 32
+    @ScaledMetric(relativeTo: .body) private var size: CGFloat = 32 // design-token: allow the size of an app icon in Settings
 
     var body: some View {
         RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
@@ -145,7 +145,7 @@ private struct DulcetStreamingStepSheet: View {
             }
         }
 #if os(macOS)
-        .frame(width: 460, height: 420)
+        .frame(width: 460, height: 420) // design-token: allow a Mac sheet has a size of its own
 #endif
         .interactiveDismissDisabled(!typed.isEmpty)
         .onChange(of: services.step?.url, initial: true) { _, url in show(url) }
@@ -197,7 +197,7 @@ private struct DulcetStreamingStepSheet: View {
         let value = Binding(get: { typed[field.id] ?? field.value ?? "" }, set: { typed[field.id] = $0 })
         VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
             switch field.kind {
-            case .note: Text(field.label ?? "").font(.footnote).dulcetForeground(.secondaryTextOnWindow)
+            case .note: if let label = field.label { Text(label).font(.footnote).dulcetForeground(.secondaryTextOnWindow) }
             case .switch: Toggle(field.label ?? field.id, isOn: Binding(get: { value.wrappedValue == "true" }, set: { value.wrappedValue = $0 ? "true" : "false" }))
             case .choice:
                 Picker(field.label ?? field.id, selection: value) { ForEach(field.options, id: \.self) { Text($0.title).tag($0.value) } }
