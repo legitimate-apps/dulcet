@@ -23,8 +23,9 @@ import kotlin.math.abs
  * It is bounded by COUNT, not by scrolling speed: a fling that never settles fetches nothing,
  * because every viewport change cancels the pending settle before it fires.
  *
- * A list of playlists is read ahead the same way, each playlist once: its picture is made of the
- * covers of its songs (§18.6).
+ * A list of playlists is read ahead the same way, each playlist once: where the server keeps two
+ * libraries its picture is made of the covers of its songs (§18.6). One of more than
+ * [PLAYLIST_AHEAD_SONGS] songs has the server's own picture until it is opened.
  */
 internal class DetailLookAhead(private val reader: LibraryReader) {
     private data class Ahead(val rawId: String, val playlist: Boolean)
@@ -67,7 +68,7 @@ internal class DetailLookAhead(private val reader: LibraryReader) {
 
     private fun ahead(item: LibraryItem): Ahead? = when {
         item is LibraryItem.Album -> Ahead(item.rawId, playlist = false)
-        item is LibraryItem.Playlist && !item.local && item.songCount != 0 -> Ahead(item.rawId, playlist = true)
+        item is LibraryItem.Playlist && item.twoLibraries && !item.local && (item.songCount ?: 0) in 1..PLAYLIST_AHEAD_SONGS -> Ahead(item.rawId, playlist = true)
         else -> null
     }
 
@@ -115,3 +116,5 @@ internal class DetailLookAhead(private val reader: LibraryReader) {
         }
     }
 }
+
+private const val PLAYLIST_AHEAD_SONGS = 500

@@ -115,6 +115,8 @@ internal data class MyLibraryPage(
     val entities: CacheEntities,
     val showsEverything: Boolean? = null,
     val publishesPlaylists: Boolean = false,
+    /** Another figure than the last one says that `getPlaylists` has news. */
+    val playlistSet: String? = null,
     val songSet: String? = null,
     /** The listed songs that are in through their album alone. */
     val songsByAlbum: Set<String> = emptySet(),
@@ -177,7 +179,7 @@ internal class OpenSubsonicMyLibraryTransport(private val reader: LibraryReader)
         val body = parseReaderDulcetLibrary(sent.response.body)
         val clock = if (body.songSet == null) body.libraryClock else body.libraryClock?.let { "$it$SONGS_IN_CLOCK${body.songCount}:${body.songSet}" }
         return MyLibraryPage(sent.issueSeq, clock, body.artistCount, body.albumCount, body.songCount, body.entities, body.showsEverything,
-            publishesPlaylists = body.publishesPlaylists, serverTotals = body.serverTotals, songSet = body.songSet, songsByAlbum = body.songsByAlbum, addedAt = body.addedAt)
+            publishesPlaylists = body.publishesPlaylists, playlistSet = body.playlistSet, serverTotals = body.serverTotals, songSet = body.songSet, songsByAlbum = body.songsByAlbum, addedAt = body.addedAt)
     }
 
     override suspend fun setMembership(target: LibraryEntityRef, member: Boolean, albumSongs: Boolean, removedAgoMillis: Long) {
@@ -929,7 +931,11 @@ internal class MyLibrary(
 
     // ---- Internals --------------------------------------------------------------------------------
 
+    /** The figure `getPlaylists` was last asked for with; none yet when the app starts. */
+    private var playlistSet: String? = null
+
     private suspend fun refreshLocked(): MyLibraryRefreshOutcome {
+        var playlistsMoved = false
         if (!detectedThisConnection) {
             val version = dulcetLibraryVersionIn(transport.advertisedVersions())
             val advertised = version != null
@@ -939,7 +945,7 @@ internal class MyLibrary(
             val playlistsBefore = store.playlistLibraries()
             store.setAdvertised(advertised, canChooseShows, playlistLibraries = (version ?: 0) >= DULCET_LIBRARY_PLAYLISTS_VERSION)
             // The rows held were read before the server said whose they are and what may be done with them.
-            if ((playlistsBefore == null) != (store.playlistLibraries() == null)) playlistsChanged()
+            playlistsMoved = (playlistsBefore == null) != (store.playlistLibraries() == null)
             detectedThisConnection = true
             if (advertised) installSink() else reader.cache.membershipSink = null
             if (before != availability() && reader.canSend) {
@@ -948,7 +954,10 @@ internal class MyLibrary(
                 reader.scope.launch { guardedSuspend { favourites.flush() } }
             }
         }
-        if (availability() != MyLibraryAvailability.Available) return MyLibraryRefreshOutcome.Unavailable
+        if (availability() != MyLibraryAvailability.Available) {
+            if (playlistsMoved) playlistsChanged()
+            return MyLibraryRefreshOutcome.Unavailable
+        }
         val state = store.state()
         val probe = transport.page(0, 1, null, store.albumSongs())
         writePage(probe)
@@ -958,9 +967,10 @@ internal class MyLibrary(
         val written = state?.libraryClock?.substringBefore(SONGS_IN_CLOCK) != probe.libraryClock?.substringBefore(SONGS_IN_CLOCK)
         store.playlistLibraries()?.let { held ->
             if (held.publishes != probe.publishesPlaylists) store.setPublishesPlaylists(probe.publishesPlaylists)
-            // `changed` moves for a playlist kept elsewhere, or taken off the server, as for a song.
-            if (held.publishes != probe.publishesPlaylists || written) playlistsChanged()
+            if (held.publishes != probe.publishesPlaylists || probe.playlistSet != playlistSet) playlistsMoved = true
+            playlistSet = probe.playlistSet
         }
+        if (playlistsMoved) playlistsChanged()
         if (state?.complete == true && state.libraryClock != null && probe.libraryClock == state.libraryClock &&
             libraryClockNamesSongs(state.libraryClock, store::songIds)
         ) {

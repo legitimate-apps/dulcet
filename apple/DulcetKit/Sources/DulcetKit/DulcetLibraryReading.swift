@@ -588,7 +588,7 @@ public final class DulcetLibrarySession {
         let carried = carriedPlaylistQuestions?.account == account ? carriedPlaylistQuestions?.questions ?? [] : []
         carriedPlaylistQuestions = nil
         playlists = (made as? any DulcetPlaylistEditing).map { DulcetPlaylistEditor(editing: $0, session: self, carried: carried) }
-        playlistMaker = (made as? any DulcetPlaylistMaking).map { DulcetPlaylistMaker(making: $0) }
+        playlistMaker = (made as? any DulcetPlaylistMaking).map { DulcetPlaylistMaker(making: $0) { [weak self] in self?.post($0) } }
         playlistPeople = (made as? any DulcetPlaylistPeopleReading).map { DulcetPlaylistPeople(reading: $0) }
         startReachability()
         if requested == .connected {

@@ -975,6 +975,10 @@ internal class LibraryReader(
     /** Set by [MyLibrary]: null where the server has one list of playlists, or has not said. */
     var playlistLibraries: () -> PlaylistLibraries? = { null }
 
+    /** What the pictures of these playlists are made of. A server without the two libraries keeps the picture it has for each. */
+    internal fun playlistCovers(rawIds: Collection<String>): Map<String, List<PlaylistCover>> =
+        if (rawIds.isEmpty() || playlistLibraries() == null) emptyMap() else cache.playlistCovers(rawIds)
+
     /**
      * Playlist editing's hook (§18.6): a pending playlist edit must be in the next publication of
      * the playlist list — which may not yet show the playlist at all (a create) — and of every screen
@@ -2112,8 +2116,11 @@ internal fun interface LibraryMutationOverlay {
  * it is never written into the cache.
  */
 internal interface LibraryPlaylistOverlay {
-    /** A cached playlist as this account sees it: whose library it is in and what may be done with it. [pending] is an unsent + or its removal. */
-    fun item(cached: CachedPlaylist, pending: PendingUserState?): LibraryItem.Playlist
+    /**
+     * A cached playlist as this account sees it: whose library it is in and what may be done with it. [pending] is an unsent + or its
+     * removal, [covers] what its picture is made of.
+     */
+    fun item(cached: CachedPlaylist, pending: PendingUserState?, covers: List<PlaylistCover>): LibraryItem.Playlist
 
     /** The id a playlist screen reads: a playlist created here resolves to its server id once known. */
     fun resolve(rawId: String): String = rawId
@@ -2133,7 +2140,7 @@ internal interface LibraryPlaylistOverlay {
 
     companion object {
         val None: LibraryPlaylistOverlay = object : LibraryPlaylistOverlay {
-            override fun item(cached: CachedPlaylist, pending: PendingUserState?) = cached.toItem()
+            override fun item(cached: CachedPlaylist, pending: PendingUserState?, covers: List<PlaylistCover>) = cached.toItem().copy(covers = covers)
         }
     }
 }

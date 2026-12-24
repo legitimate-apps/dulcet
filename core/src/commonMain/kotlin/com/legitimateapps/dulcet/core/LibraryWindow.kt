@@ -403,6 +403,7 @@ internal abstract class ReaderHandle(
     protected fun itemsOf(rows: List<CachedListRow>, dedupe: Boolean): Pair<List<LibraryItem>, List<Int>> {
         val pending = reader.overlay.pending(cache.serverId, rows.mapTo(mutableSetOf()) { CacheListMember(it.kind, it.rawId) })
         val downloaded = reader.downloads.localTrackRawIds(cache.serverId)
+        val covers = reader.playlistCovers(rows.mapNotNull { it.playlist?.record?.rawId })
         val seen = mutableSetOf<Pair<CacheItemKind, String>>()
         val items = mutableListOf<LibraryItem>()
         val positions = mutableListOf<Int>()
@@ -414,7 +415,7 @@ internal abstract class ReaderHandle(
             val item: LibraryItem = row.album?.toItem(overlay)
                 ?: row.artist?.toItem(overlay)
                 ?: row.track?.toItem(overlay, reader.trackPlayability(row.rawId, downloaded))
-                ?: row.playlist?.let { reader.playlistOverlay.item(it, overlay) }
+                ?: row.playlist?.let { reader.playlistOverlay.item(it, overlay, covers[row.rawId].orEmpty()) }
                 ?: LibraryItem.Genre(row.rawId)
             items += item
             positions += row.position
@@ -2575,7 +2576,8 @@ internal class CollectionDetailWindow(
             )
             else -> cache.playlist(rawId)?.takeUnless { it.row.gone }?.let { cached ->
                 val member = CacheListMember(CacheItemKind.Playlist, rawId)
-                reader.playlistOverlay.item(cached, reader.overlay.pending(cache.serverId, setOf(member))[member])
+                reader.playlistOverlay.item(cached, reader.overlay.pending(cache.serverId, setOf(member))[member],
+                    reader.playlistCovers(listOf(rawId))[rawId].orEmpty())
             }
         }
         val state = cache.listState(listKey)
@@ -2672,7 +2674,7 @@ internal suspend fun LibraryReader.readPlaylistDetail(
     sent.requireOk("getPlaylist", parameters)
     val now = cache.now()
     val listKey = playlistDetailListKey(rawId)
-    val covers = cache.playlistCovers(rawId)
+    val covers = playlistCovers(listOf(rawId))
     // Entries keep their duplicates (§18.6): positions are distinct, ids may repeat.
     val (playlist, entries) = parseReaderPlaylist(sent.response.body, rawId)
     cache.writeWholeList(
@@ -2683,7 +2685,7 @@ internal suspend fun LibraryReader.readPlaylistDetail(
     )
     cache.markPlaylistDetail(sent.issueSeq, rawId)
     liveListReads[listKey] = cache.now()
-    if (cache.playlistCovers(rawId) != covers) playlistCoversChanged(rawId)
+    if (playlistCovers(listOf(rawId)) != covers) playlistCoversChanged(rawId)
     return PlaylistDetailRead(playlist, entries, sent.issueSeq)
 }
 

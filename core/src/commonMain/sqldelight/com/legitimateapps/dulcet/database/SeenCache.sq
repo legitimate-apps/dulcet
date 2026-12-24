@@ -134,7 +134,7 @@ CREATE TABLE cache_playlist (
   comment TEXT,
   is_public INTEGER,
   readonly INTEGER,
-  -- Added by migrations/21.sqm: what Dulcet Server says of a playlist for the person asking
+  -- Added by migrations/22.sqm: what Dulcet Server says of a playlist for the person asking
   -- (`dulcetLibrary` version 4). NULL is "not stated", as above.
   owner_name TEXT,
   in_library INTEGER,
@@ -634,12 +634,12 @@ JOIN cache_track AS t ON t.server_id = m.server_id AND t.raw_id = m.raw_id
 WHERE m.server_id = ? AND m.list_key = ? AND m.item_kind = 'track' AND t.gone = 0
 ORDER BY m.position;
 
--- What a list's picture can be made of: its first songs, with the albums they are on.
+-- What the pictures of lists can be made of: their first songs, with the albums they are on.
 selectListTrackCovers:
-SELECT t.raw_id, t.album_raw_id, t.artwork_key FROM cache_list_member AS m
+SELECT m.list_key, t.raw_id, t.album_raw_id, t.artwork_key FROM cache_list_member AS m
 JOIN cache_track AS t ON t.server_id = m.server_id AND t.raw_id = m.raw_id
-WHERE m.server_id = ? AND m.list_key = ? AND m.item_kind = 'track' AND t.gone = 0
-ORDER BY m.position LIMIT :count;
+WHERE m.server_id = ? AND m.list_key IN ? AND m.position < :songs AND m.item_kind = 'track' AND t.gone = 0
+ORDER BY m.list_key, m.position;
 
 selectListPlaylistRows:
 SELECT m.position, p.* FROM cache_list_member AS m

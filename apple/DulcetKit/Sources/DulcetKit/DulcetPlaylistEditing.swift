@@ -245,9 +245,6 @@ public enum DulcetPlaylistPresentation {
         switch result.record {
         case .pending, .compactedAway, .unchanged, .none:
             if case let .create(name, _, _) = edit, result.record == .pending { return DulcetStrings.playlistCreated(name) }
-            if case let .publish(_, isIn) = edit, result.record != .none, result.record != .unchanged {
-                return isIn ? DulcetStrings.playlistPublished : DulcetStrings.playlistUnpublished
-            }
             if case .append = edit, result.record == .pending { return DulcetStrings.playlistAdded }
             if case .appendAlbum = edit, result.record == .pending { return DulcetStrings.playlistAdded }
             return nil
@@ -462,6 +459,8 @@ public final class DulcetPlaylistEditor {
     @ObservationIgnored private var arrivals = 0
     @ObservationIgnored private var arrivedAt: [String: Int] = [:]
     @ObservationIgnored private var closed = false
+    /// Playlists on their way into the Server Library (true) or out of it, by raw id: said once the server has done it.
+    @ObservationIgnored private var publishing: [String: Bool] = [:]
 
     /// What each playlist's page keeps saying, by raw id.
     public private(set) var problems: [String: DulcetPlaylistProblem] = [:]
@@ -598,6 +597,9 @@ public final class DulcetPlaylistEditor {
             if case let .withdraw(playlistID, _) = edit, result.record != nil {
                 self?.problems[playlistID] = nil
             }
+            if case let .publish(playlistID, isIn) = edit {
+                self?.publishing[playlistID] = result.record == .pending ? isIn : nil
+            }
             completion?(result)
         }
     }
@@ -697,9 +699,16 @@ public final class DulcetPlaylistEditor {
             enqueue(question)
         }
         problems[outcome.playlistID] = DulcetPlaylistPresentation.problem(for: outcome)
-        if let message = DulcetPlaylistPresentation.notice(for: outcome) {
+        if let message = DulcetPlaylistPresentation.notice(for: outcome) ?? published(by: outcome) {
             session?.post(message)
         }
+    }
+
+    /// That a playlist is in the Server Library now, or out of it. Songs saved meanwhile, or a wait, leave it on its way.
+    private func published(by outcome: DulcetPlaylistOutcome) -> String? {
+        if case .held = outcome.kind { return nil }
+        guard outcome.change != .entries, let isIn = publishing.removeValue(forKey: outcome.playlistID), outcome.kind == .saved else { return nil }
+        return isIn ? DulcetStrings.playlistPublished : DulcetStrings.playlistUnpublished
     }
 }
 
