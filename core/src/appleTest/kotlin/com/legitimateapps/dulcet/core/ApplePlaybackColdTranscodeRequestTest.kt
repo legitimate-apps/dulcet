@@ -109,6 +109,9 @@ class ApplePlaybackColdTranscodeRequestTest {
             )) {
                 assertFalse(client.validateResponsePrefix(plan, status, "audio/mpeg", length, body.toNSData()).accepted)
             }
+            // A song that is gone answers so in its first bytes: the queue skips it only if the error keeps its name.
+            val gone = """{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":70,"message":"Song not found"}}}""".encodeToByteArray()
+            assertEquals("serverKnown:70", client.validateResponsePrefix(plan, 200, "application/json", gone.size.toLong(), gone.toNSData()).errorKind)
         } finally { client.close() }
     }
 
