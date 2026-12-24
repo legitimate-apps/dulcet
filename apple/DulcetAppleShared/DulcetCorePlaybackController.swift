@@ -1283,12 +1283,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
     }
 
-    /// Upcoming AutoPlay entries a previous process queued as identities alone: the core
-    /// persisted them, but their titles were only ever in that process's memory, so Up Next
-    /// showed nothing for them (§14.8). Read each missing one and merge it into the catalog, then
-    /// refresh Up Next's rows, so the row appears where the queue says it is.
-    /// The person's own upcoming entries are left to the start and preload lookups that already
-    /// name them when playback reaches each one.
+    /// Upcoming entries a previous process queued as identities alone: the core persisted them,
+    /// but their titles were only ever in that process's memory (AutoPlay's, and a station's songs
+    /// from a streaming service, which are never cached), so Up Next showed nothing for them
+    /// (§14.8). Read each missing one and merge it into the catalog, then refresh Up Next's rows,
+    /// so the row appears where the queue says it is.
     /// This starts nothing: no play, and the restored selection, position and paused state are
     /// untouched. A lookup that returns nil leaves its row hidden, as before.
     ///
@@ -1313,8 +1312,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             return
         }
         var missing: [DulcetProviderItemID] = []
-        for entry in snapshot.entries[(currentIndex + 1)...].prefix(Self.queueMetadataFillLimit)
-        where entry.isAutoplay {
+        for entry in snapshot.entries[(currentIndex + 1)...].prefix(Self.queueMetadataFillLimit) {
             let trackID = DulcetProviderItemID(providerInstanceID: entry.providerInstanceId,
                 rawID: entry.rawId)
             // A start, preload or restored-selection lookup already asking for this row is left

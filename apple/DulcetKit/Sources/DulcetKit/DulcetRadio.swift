@@ -464,7 +464,7 @@ struct DulcetRadioArt: View {
     private var symbol: String {
         switch station.kind {
         case "you": "heart.fill"
-        case "unheard": "sparkles"
+        case "discovery", "unheard": "sparkles"
         case "rest": "arrow.forward.circle.fill"
         default: "dot.radiowaves.left.and.right"
         }
@@ -474,6 +474,7 @@ struct DulcetRadioArt: View {
     static func hue(for station: DulcetRadioStation) -> Double {
         switch station.kind {
         case "you": return 0.97
+        case "discovery": return 0.61
         case "unheard": return 0.72
         case "rest": return 0.08
         default:
