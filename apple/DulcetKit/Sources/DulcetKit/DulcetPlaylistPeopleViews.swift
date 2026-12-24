@@ -75,12 +75,14 @@ struct DulcetPlaylistPeopleLine: View {
     private func line(_ everyone: DulcetPeopleLine?, _ short: DulcetPeopleLine) -> some View {
         ViewThatFits(in: .horizontal) {
             if let everyone { row(everyone).lineLimit(1) }
-            row(short)
+            row(short).lineLimit(1)
+            // With large text the names need the whole width.
+            row(short, in: AnyLayout(VStackLayout(spacing: DulcetSpacing.xs))).multilineTextAlignment(.center)
         }
     }
 
-    private func row(_ line: DulcetPeopleLine) -> some View {
-        HStack(spacing: DulcetSpacing.xs) {
+    private func row(_ line: DulcetPeopleLine, in layout: AnyLayout = AnyLayout(HStackLayout(spacing: DulcetSpacing.xs))) -> some View {
+        layout {
             HStack(spacing: -DulcetMetrics.personLineOverlap) {
                 ForEach(line.people) { person in
                     DulcetPersonDisc(person: person, size: discSize)
@@ -89,13 +91,15 @@ struct DulcetPlaylistPeopleLine: View {
                         .padding(-DulcetMetrics.personLineRing)
                 }
             }
-            Text(line.text)
-                .font(.subheadline)
-                .dulcetForeground(.primaryTextOnWindow)
-            if open != nil {
-                Image(systemName: "chevron.forward")
-                    .font(.caption.weight(.semibold))
-                    .dulcetForeground(.secondaryTextOnWindow)
+            HStack(spacing: DulcetSpacing.xs) {
+                Text(line.text)
+                    .font(.subheadline)
+                    .dulcetForeground(.primaryTextOnWindow)
+                if open != nil {
+                    Image(systemName: "chevron.forward")
+                        .font(.caption.weight(.semibold))
+                        .dulcetForeground(.secondaryTextOnWindow)
+                }
             }
         }
     }
@@ -118,6 +122,7 @@ struct DulcetNewMark: View {
 /// Who is in a playlist. Its maker adds and removes people there; everyone else can leave.
 struct DulcetPlaylistPeopleSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(DulcetPresentationStore.self) private var store
     @ScaledMetric(relativeTo: .body) private var discSize = DulcetMetrics.personRowSize
     let people: DulcetPlaylistPeople
@@ -206,7 +211,7 @@ struct DulcetPlaylistPeopleSheet: View {
             if let problem { AccessibilityNotification.Announcement(problem).post() }
         }
 #if os(iOS)
-        .presentationDetents(height.map { [.height($0)] } ?? [.fraction(DulcetMetrics.peopleSheetShare)])
+        .presentationDetents(height.map { [.height($0)] } ?? [.fraction(DulcetMetrics.peopleSheetShare), .large])
         .presentationDragIndicator(.visible)
         // Glass would let the page's cover and buttons through behind the names.
         .presentationBackground(Color(uiColor: .systemGroupedBackground))
@@ -236,11 +241,14 @@ struct DulcetPlaylistPeopleSheet: View {
                 }
             }
         } header: {
-            Text(DulcetStrings.peopleInPlaylist)
+            Text(DulcetStrings.peopleInPlaylist).dulcetForeground(.secondaryTextOnWindow)
         } footer: {
             // Under the people who can be added, where there are any.
             if item.standing.isOwn, page.others?.isEmpty != false {
-                if page.people.count > 1 { Text(whatTheyCan) } else if page.others != nil { Text(DulcetStrings.peopleNobodyElse) }
+                Group {
+                    if page.people.count > 1 { Text(whatTheyCan) } else if page.others != nil { Text(DulcetStrings.peopleNobodyElse) }
+                }
+                .dulcetForeground(.secondaryTextOnWindow)
             }
         }
     }
@@ -259,9 +267,9 @@ struct DulcetPlaylistPeopleSheet: View {
                 }
             }
         } header: {
-            Text(DulcetStrings.peopleAddSomeone)
+            Text(DulcetStrings.peopleAddSomeone).dulcetForeground(.secondaryTextOnWindow)
         } footer: {
-            Text(whatTheyCan)
+            Text(whatTheyCan).dulcetForeground(.secondaryTextOnWindow)
         }
     }
 
@@ -270,19 +278,24 @@ struct DulcetPlaylistPeopleSheet: View {
     }
 
     private func row(_ person: DulcetPerson, detail: String?, @ViewBuilder action: () -> some View) -> some View {
-        HStack(spacing: DulcetSpacing.sm) {
-            DulcetPersonDisc(person: person, size: discSize)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(person.isMe ? DulcetStrings.you : person.name)
-                    .dulcetForeground(.primaryTextOnWindow)
-                if let detail {
-                    Text(detail)
-                        .font(.footnote)
-                        .dulcetForeground(.secondaryTextOnWindow)
+        // Beside a large disc large names would break in the middle.
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: DulcetSpacing.xs)) : AnyLayout(HStackLayout(spacing: DulcetSpacing.sm))
+        return HStack(spacing: DulcetSpacing.sm) {
+            layout {
+                DulcetPersonDisc(person: person, size: discSize)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(person.isMe ? DulcetStrings.you : person.name)
+                        .dulcetForeground(.primaryTextOnWindow)
+                    if let detail {
+                        Text(detail)
+                            .font(.footnote)
+                            .dulcetForeground(.secondaryTextOnWindow)
+                    }
                 }
+                .accessibilityElement(children: .combine)
+                .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
             }
-            .accessibilityElement(children: .combine)
-            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
             Spacer(minLength: DulcetSpacing.xs)
             action()
         }
@@ -310,7 +323,8 @@ private struct DulcetPeopleSheetHeight: ViewModifier {
                 if needed > 0 { height = needed }
             }
         } else {
-            content.presentationDetents([.fraction(DulcetMetrics.peopleSheetShare), .large])
+            // Nothing says the height there; the sheet can be pulled up.
+            content
         }
     }
 }
