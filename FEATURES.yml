@@ -6655,6 +6655,56 @@
       }
     },
     {
+      "id": "library.share_song",
+      "title": "Send somebody a song as a link: their app finds it in their own library, and without the app the link opens a page that names the song",
+      "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#28-revision-record",
+      "gates": [
+        "account:authenticated"
+      ],
+      "conformance": [],
+      "platforms": {
+        "macos": {
+          "status": "partial",
+          "reason": "DulcetKit: SongLinkTests (a song comes back from its link as it was sent, another address is no song, a hostile link is cut down, the sent id counts only with the same title and artist, Request asks for the song's own album). The Mac app builds with Share Song in a song's menu and with the link's sheet; neither was used by hand on a Mac yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "song-link-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server, open a sent song's link on this platform with the song in the library and without it, and play the one that is there."
+          }
+        },
+        "ios": {
+          "status": "partial",
+          "reason": "DulcetKit: SongLinkTests (a song comes back from its link as it was sent, another address is no song, a hostile link is cut down, the sent id counts only with the same title and artist, Request asks for the song's own album). Used by hand on an iPhone: Share Song in a song's menu, the link sent in Messages, and the web page's button that opens the app on the song's sheet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "song-link-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server, open a sent song's link on this platform with the song in the library and without it, and play the one that is there."
+          }
+        },
+        "ipados": {
+          "status": "partial",
+          "reason": "DulcetKit: SongLinkTests (a song comes back from its link as it was sent, another address is no song, a hostile link is cut down, the sent id counts only with the same title and artist, Request asks for the song's own album). The link's sheet was opened on an iPad simulator against a disposable Dulcet Server.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "song-link-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server, open a sent song's link on this platform with the song in the library and without it, and play the one that is there."
+          }
+        },
+        "tvos": {
+          "status": "planned",
+          "reason": "Apple TV has no Share Song yet."
+        },
+        "android": {
+          "status": "planned",
+          "reason": "Android has no Share Song yet."
+        },
+        "androidtv": {
+          "status": "planned",
+          "reason": "Android TV has no Share Song yet."
+        }
+      }
+    },
+    {
       "id": "playback.listen_together",
       "title": "Listen together: one queue for everyone in a SharePlay session, at the same place in the same song, and each may change it",
       "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#1216-listening-together",

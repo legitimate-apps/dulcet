@@ -91,7 +91,7 @@ public struct DulcetSongLink: Equatable, Hashable, Sendable {
 
     /// What `DulcetListenMatch` compares with the songs on this person's own server.
     var entry: DulcetListenEntry {
-        DulcetListenEntry(title: title, artists: artists, album: album, seconds: seconds.map(Double.init),
+        DulcetListenEntry(id: "", title: title, artists: artists, album: album, seconds: seconds.map(Double.init),
                           songID: songID ?? "", serverToken: "")
     }
 

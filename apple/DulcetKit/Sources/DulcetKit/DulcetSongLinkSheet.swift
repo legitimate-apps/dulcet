@@ -469,7 +469,7 @@ final class DulcetSongLinkCatalogue {
     static func album(of link: DulcetSongLink, in items: [DulcetDiscoverItem]) -> DulcetDiscoverItem? {
         let albums = items.filter { $0.kind == "album" }
         for title in [link.album, link.title].compactMap({ $0 }) {
-            let named = DulcetListenEntry(title: title, artists: link.artists, album: nil, seconds: nil, songID: "", serverToken: "")
+            let named = DulcetListenEntry(id: "", title: title, artists: link.artists, album: nil, seconds: nil, songID: "", serverToken: "")
             if let album = albums.first(where: { item in
                 DulcetListenMatch.confirms(DulcetTrack(
                     id: item.id, title: item.title, artistNames: [item.artist].compactMap { $0 }, albumTitle: nil, duration: nil,
