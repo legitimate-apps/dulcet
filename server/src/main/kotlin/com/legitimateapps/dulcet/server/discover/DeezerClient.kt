@@ -122,7 +122,7 @@ class DeezerClient(private val http: PoliteHttp, private val cache: DiscoverCach
         private val ID = Regex("\\d{1,20}")
         val COVER = Regex("[0-9a-f]{32}")
         private val ARTIST_PICTURE = Regex("/images/artist/([0-9a-f]{32})/")
-        private val DATE = Regex("(?!0000)\\d{4}-\\d{2}-\\d{2}")
+        private val DATE = Regex("(?!0)\\d{4}-\\d{2}-\\d{2}")
         /** "Various Artists". */
         private const val SEVERAL_ARTISTS = "5080"
         private val COPY = Regex("\\b(karaoke|tribute|originally performed|made famous|instrumental versions?|lullaby)\\b", RegexOption.IGNORE_CASE)

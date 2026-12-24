@@ -71,6 +71,8 @@ data class TrackInfo(
         const val DISPLAY_JOIN = " • "
 
         fun artistId(name: String): String = Ids.of("artist", fold(name))
+        private val fourDigits = Regex("\\d{4}")
+        private fun yearOf(date: String): Int? = fourDigits.find(date)?.value?.toInt()?.takeIf { it >= 1000 }
         fun releaseAlbumId(release: String): String = Ids.of("album", "mbz", release)
 
         fun from(path: String, parentDir: String, fileName: String, mtime: Long, size: Long, tags: ProbedTags, lyricsSidecar: String?): TrackInfo {
@@ -86,7 +88,8 @@ data class TrackInfo(
             val albumArtistKey = albumArtistNames.joinToString(";") { fold(it) }
             val albumId = if (mbzAlbumId != null) releaseAlbumId(mbzAlbumId)
             else Ids.of("album", albumArtistKey, fold(albumName))
-            val date = tags.tag("date", "originaldate", "year", "tyer", "tdrc")
+            // An empty date is written as "0001-01-01"; the next tag may know better.
+            val date = listOf("date", "originaldate", "year", "tyer", "tdrc").firstNotNullOfOrNull { key -> tags.tag(key)?.takeIf { yearOf(it) != null } }
             val rg = { key: String -> tags.tag(key)?.replace(Regex("(?i)\\s*db$"), "")?.trim()?.toDoubleOrNull() }
             return TrackInfo(
                 path = path,
@@ -103,7 +106,7 @@ data class TrackInfo(
                 trackNo = leadingInt(tags.tag("track", "tracknumber", "trck")),
                 discNo = leadingInt(tags.tag("disc", "discnumber", "tpos")),
                 discSubtitle = tags.tag("discsubtitle", "setsubtitle", "tsst"),
-                year = date?.let { Regex("\\d{4}").find(it)?.value?.toIntOrNull() },
+                year = date?.let(::yearOf),
                 releaseDate = date?.takeIf { Regex("\\d{4}(-\\d{2}(-\\d{2})?)?").matches(it) },
                 genres = (tags.tag("genre") ?: "").split(';').map(String::trim).filter(String::isNotEmpty).distinct(),
                 duration = tags.duration,
