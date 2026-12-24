@@ -436,7 +436,8 @@ struct DulcetPlaylistRequestPresentation: ViewModifier {
 }
 
 extension DulcetPlaylistRecipe {
-    var displayTitle: String { title.flatMap { $0.isEmpty ? nil : $0 } ?? DulcetStrings.playlistUntitledName }
+    /// Its name, or until it has one the words it was asked for in.
+    var displayTitle: String { title.flatMap { $0.isEmpty ? nil : $0 } ?? request }
 }
 
 extension DulcetStrings {
