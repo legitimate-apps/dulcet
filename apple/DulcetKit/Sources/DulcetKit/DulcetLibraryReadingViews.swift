@@ -2232,6 +2232,8 @@ struct DulcetReaderListPage<Content: View>: View {
     var freshness: DulcetReaderFreshness? = nil
     /// The window this page scrolls, when it can be asked to move.
     var windowModel: DulcetLibraryWindowModel? = nil
+    /// The order and filter the rows are in. On iPhone and iPad a new one opens at the top.
+    var order: String? = nil
     var catalogIndexModel: DulcetLibraryWindowModel? = nil
     var albumArtwork: DulcetArtwork? = nil
     /// The songs in order, on a page whose rows are identified by position.
@@ -2267,6 +2269,7 @@ struct DulcetReaderListPage<Content: View>: View {
                     }
                 }
                 .modifier(DulcetListAnchoring(model: windowModel, proxy: proxy))
+                .id(order)
                 .dulcetReaderFreshness(freshness)
             }
             .overlay(alignment: .trailing) {
@@ -2319,6 +2322,8 @@ struct DulcetReaderPage<Content: View>: View {
     var sectionSpacing: CGFloat = DulcetSpacing.md
     /// The window this page scrolls, when it can be asked to move.
     var windowModel: DulcetLibraryWindowModel? = nil
+    /// The order and filter the rows are in. On iPhone and iPad a new one opens at the top.
+    var order: String? = nil
     var catalogIndexModel: DulcetLibraryWindowModel? = nil
     var songOrder: [DulcetProviderItemID] = []
     /// On the Mac the title stands large in the page and leaves with it, as in Music's Home; the toolbar has none.
@@ -2376,6 +2381,9 @@ struct DulcetReaderPage<Content: View>: View {
                     titleAboveViewport = bottom < 0
                 }
                 .modifier(DulcetListAnchoring(model: windowModel, proxy: proxy))
+#if os(iOS)
+                .id(order)
+#endif
 #if os(macOS)
                 .modifier(DulcetMacSongReveal(proxy: proxy, songOrder: songOrder))
 #endif
@@ -2746,6 +2754,7 @@ struct DulcetReaderAlbumGridView: View {
                 title: title,
                 keepsTVNavigationBar: keepsTVNavigationBar,
                 windowModel: model,
+                order: category.map(store.listOrder),
                 catalogIndexModel: DulcetCatalogIndex.isAvailable(for: .albums(type)) ? model : nil
             ) { width in
 #if os(tvOS)
@@ -2861,6 +2870,7 @@ struct DulcetReaderSimpleListView: View {
         return DulcetReaderPage(
             title: title,
             windowModel: model,
+            order: query == .artists ? store.listOrder("artists") : nil,
             catalogIndexModel: showsIndex ? model : nil
         ) { _ in
 #if os(tvOS)

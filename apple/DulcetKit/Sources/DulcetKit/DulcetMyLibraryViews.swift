@@ -469,6 +469,7 @@ struct DulcetMyLibrarySectionPage: View {
                         if bottom.isFinite { titleAboveViewport = bottom < 0 }
                     }
                     .dulcetRefreshable(store) { refresh() }
+                    .id(store.listOrder("myLibrary.\(section.rawValue)"))
 #else
                     ScrollView {
                         VStack(alignment: .leading, spacing: DulcetSpacing.md) {

@@ -28,7 +28,7 @@ struct DulcetReaderItemArtwork: View {
 #if os(tvOS)
         DulcetArtworkView(artwork: item.artwork, size: size, role: item.kind == .artist ? .artist : .cover)
 #else
-        if item.kind == .playlist, item.covers.count > 1 {
+        if item.kind == .playlist, !item.covers.isEmpty {
             DulcetCollectionArtwork(covers: item.covers, fallback: item.artwork, size: size)
         } else {
             DulcetArtworkView(artwork: item.artwork, size: size, role: item.kind == .artist ? .artist : .cover)
@@ -118,7 +118,9 @@ private struct DulcetPlaylistsListPage: View {
 
     var body: some View {
         DulcetReaderScreen(query: query, showsDestinationStatus: true) { model in
-            DulcetReaderPage(title: DulcetStrings.readerPlaylists) { width in
+            // Its filter is what is typed, which must not take the field away.
+            DulcetReaderPage(title: DulcetStrings.readerPlaylists,
+                             order: store.librarySession?.libraryDepth.sorts[library.playlistsCategory] ?? "title") { width in
 #if os(tvOS)
                 if !isEmptyAndUnfiltered(model.window) {
                     DulcetLibraryCategoryControls(category: "playlists", offersArtist: false)
