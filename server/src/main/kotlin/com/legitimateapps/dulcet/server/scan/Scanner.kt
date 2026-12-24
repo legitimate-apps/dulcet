@@ -341,7 +341,8 @@ class Scanner(
             // deterministic survivor; a split gets separate random successors.
             // A song that came back stands for the album it left, unless that album was merged or split since.
             val returned = remembered.filter { it.id in claimed && long("SELECT COUNT(*) FROM api_identity WHERE type='album' AND id=? AND reason IN ('merged','split')", it.albumId) == 0L }
-            val oldAlbums = (oldGroups + returned.map { it.id to it.albumId }).filter { it.first !in otherRelease }.groupBy { it.second }
+            val oldMembers = oldGroups + returned.map { it.id to it.albumId }
+            val oldAlbums = oldMembers.filter { it.first !in otherRelease }.groupBy { it.second }
             // Reconciliation compares each former group's members with the current catalog.
             // Read that catalog once: querying SQLite inside the group comparisons makes a
             // small incremental scan perform millions of statements on a large library.
@@ -371,11 +372,18 @@ class Scanner(
                 if (release != null && members.all { releaseByTrack[it.first] == release }) release to id else null
             }.groupBy({ it.first }, { it.second })
             val releaseMerges = LinkedHashMap<String,String>()
+            // Of the albums a release brought together, those that were it before the scan.
+            val releaseBefore = oldReleases.toMap()
+            val mergedInto = HashMap<String,Set<String>>()
             for ((release, current) in releaseGroups) {
                 val complete = completeAlbumsByRelease[release].orEmpty()
                 val candidates = (current + complete).distinct()
                 candidates.forEach { execute("INSERT OR IGNORE INTO api_album_issued(id) VALUES(?)",it) }
                 val survivor = candidates.minWithOrNull(compareBy(::issued).thenBy { it }) ?: continue
+                if (candidates.size > 1) {
+                    val same = candidates.filterTo(HashSet()) { id -> oldAlbums[id]?.any { releaseBefore[it.first] == release } == true }.ifEmpty { setOf(survivor) }
+                    candidates.forEach { mergedInto[it] = same }
+                }
                 for (loser in candidates.filter { it != survivor }) {
                     relationships.merge(loser,survivor)
                     execute("UPDATE track SET album_id=? WHERE album_id=?",survivor,loser)
@@ -401,15 +409,26 @@ class Scanner(
             val albumNow=finalTracks.associate { it.first to it.third }
             val albumsNow=albumNow.values.toSet()
             // Before the albums' rows go over to their successors below.
-            val regrouped=oldAlbums.mapNotNull { (oldId,members) ->
-                val songs=members.mapNotNull { (song,_) -> albumNow[song]?.let { song to it } }.distinct()
-                val places=songs.map { it.second }.distinct()
-                if(places.isEmpty() || places.singleOrNull()==oldId) return@mapNotNull null
-                val next=releaseMerges[oldId] ?: oldId.takeIf { it in albumsNow } ?: places.singleOrNull()
-                Regrouped(oldId,next,songs.filter { it.second != next }.map { it.first },songs.groupingBy { it.second }.eachCount().entries.sortedWith(compareBy({ -it.value },{ it.key })).first().key)
-                    .takeIf { it.elsewhere.isNotEmpty() }
+            val existedBefore = oldGroups.mapTo(HashSet()) { it.second }
+            val away by lazy { query("SELECT id,album_id FROM track_vanished_v1") { it.string("album_id") to it.string("id") }.groupBy({ it.first },{ it.second }) }
+            val libraryMoves = oldMembers.groupBy({ it.second },{ it.first }).mapNotNull { (oldId,members) ->
+                val songs = members.distinct()
+                val present = songs.filter { it in albumNow }
+                if (present.isEmpty()) return@mapNotNull null
+                // Where the album itself goes on. Songs of another edition don't take it with them.
+                val places = oldAlbums[oldId].orEmpty().mapNotNull { albumNow[it.first] }
+                val stays = oldId in albumsNow
+                val next = releaseMerges[oldId] ?: oldId.takeIf { stays } ?: places.distinct().singleOrNull()
+                val divided = next == null && places.isNotEmpty()
+                // It joined an album that was there already, and may hold many songs nobody added with this one.
+                val joined = mergedInto[oldId] ?: next?.takeIf { it != oldId && it in existedBefore }?.let(::setOf)
+                val ends = divided || joined != null && oldId !in joined
+                val elsewhere = present.filter { albumNow[it] != next }
+                if (!ends && next == oldId && elsewhere.isEmpty()) return@mapNotNull null
+                LibraryMove(oldId, elsewhere, if (ends) (songs + away[oldId].orEmpty()).distinct() else null, joined.orEmpty(),
+                    if (divided) places.groupingBy { it }.eachCount().entries.sortedWith(compareBy({ -it.value },{ it.key })).first().key else null)
             }
-            if(regrouped.isNotEmpty()) live { regrouped.forEach { keepUserState(it,now) } }
+            if (libraryMoves.isNotEmpty()) live { libraryMoves.forEach { moveLibraryAlbum(it,now) } }
             for ((oldId,survivor) in releaseMerges) {
                 remapUserItem("album",oldId,survivor)
                 recordReplacement("album",oldId,listOf(survivor),"merged",now)
@@ -518,34 +537,44 @@ class Scanner(
         live { remapUserState(type, old, replacement) }
     }
 
-    /** An album some of whose songs are no longer in [next], the album that goes on for it, which a split has none of. */
-    private class Regrouped(val old: String, val next: String?, val elsewhere: List<String>, val largest: String)
+    /**
+     * What a scan did to album [old]. Its songs [elsewhere] are not in the album that goes on for it. [all] are its
+     * songs, also those whose files are away, when none does for a person who had none of [unless] in their library:
+     * it was divided, or joined one of those. [largest] is the part of a divided one with most of its songs.
+     */
+    private class LibraryMove(val old: String, val elsewhere: List<String>, val all: List<String>?, val unless: Set<String>, val largest: String?)
 
     /**
-     * Whoever added an album added its songs: those that go to another album stay in their library as songs,
-     * since that album may hold many they never added. A favourite and a rating have no such meaning for
-     * songs, so when the album is gone they go to the one with most of them.
+     * Whoever added an album added its songs, so none of them leaves their library with the album, and no other
+     * songs come in through the album it became part of. A favourite and a rating have no such meaning for songs,
+     * so those of a divided album go to its largest part.
      */
-    private fun Db.Session.keepUserState(album: Regrouped, now: Long) {
+    private fun Db.Session.moveLibraryAlbum(move: LibraryMove, now: Long) {
         val clocks = long("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='api_state_mutation'") > 0
-        for ((user, added) in query("SELECT user_id,added FROM library_item WHERE item_type='album' AND item_id=?", album.old) { it.string("user_id") to it.long("added") }) {
-            markLibraryChanged(user, now)
-            for (song in album.elsewhere) {
+        for ((user, added) in query("SELECT user_id,added FROM library_item WHERE item_type='album' AND item_id=?", move.old) { it.string("user_id") to it.long("added") }) {
+            val ends = move.all != null && move.unless.none { long("SELECT COUNT(*) FROM library_item WHERE user_id=? AND item_type='album' AND item_id=?", user, it) > 0 }
+            for (song in if (ends) move.all!! else move.elsewhere) {
                 // Not something the person did now: what they did to the song or the album before keeps its time.
                 val quiet = clocks && execute("INSERT OR IGNORE INTO api_state_mutation(user_id,item_id) VALUES(?,?)", user, song) > 0
-                if (execute("INSERT OR IGNORE INTO library_item(user_id,item_type,item_id,added) VALUES(?,'song',?,?)", user, song, added) > 0 && clocks) {
-                    // An app that asks what came since a time hears of a song with an older one by this.
-                    execute("INSERT INTO api_library_receipt(user_id,item_id,at) SELECT ?,?,CAST(value AS INTEGER) FROM meta WHERE key=? ON CONFLICT(user_id,item_id) DO UPDATE SET at=excluded.at", user, song, "library_changed:$user")
+                if (execute("INSERT OR IGNORE INTO library_item(user_id,item_type,item_id,added) VALUES(?,'song',?,?)", user, song, added) > 0 && clocks)
                     execute("""INSERT INTO api_state_clock(user_id,item_id,field,at) SELECT user_id,?,field,at FROM api_state_clock WHERE user_id=? AND item_id=? AND field='library'
-                        ON CONFLICT(user_id,item_id,field) DO UPDATE SET at=MAX(api_state_clock.at,excluded.at)""", song, user, album.old)
-                }
+                        ON CONFLICT(user_id,item_id,field) DO UPDATE SET at=MAX(api_state_clock.at,excluded.at)""", song, user, move.old)
                 if (quiet) execute("DELETE FROM api_state_mutation WHERE user_id=? AND item_id=?", user, song)
+                libraryReceived(user, song, now)
+            }
+            if (ends) {
+                execute("DELETE FROM library_item WHERE user_id=? AND item_type='album' AND item_id=?", user, move.old)
+                if (clocks) execute("DELETE FROM api_state_clock WHERE user_id=? AND item_id=? AND field='library'", user, move.old)
             }
         }
-        if (album.next != null) return
-        execute("DELETE FROM library_item WHERE item_type='album' AND item_id=?", album.old)
-        if (clocks) execute("DELETE FROM api_state_clock WHERE item_id=? AND field='library'", album.old)
-        remapUserState("album", album.old, album.largest)
+        if (move.largest != null) remapUserState("album", move.old, move.largest)
+    }
+
+    /** Tells the person's apps that their library is another one, and that [item] is in it since now, however old its row is. */
+    private fun Db.Session.libraryReceived(user: String, item: String, now: Long) {
+        markLibraryChanged(user, now)
+        if (long("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='api_library_receipt'") > 0)
+            execute("INSERT INTO api_library_receipt(user_id,item_id,at) SELECT ?,?,CAST(value AS INTEGER) FROM meta WHERE key=? ON CONFLICT(user_id,item_id) DO UPDATE SET at=excluded.at", user, item, "library_changed:$user")
     }
 
     private fun Db.Session.remapUserState(type: String, old: String, replacement: String) {
@@ -576,6 +605,7 @@ class Scanner(
             rating = CASE WHEN annotation.rating > 0 THEN annotation.rating ELSE excluded.rating END,
             play_count = annotation.play_count + excluded.play_count,
             played = MAX(COALESCE(annotation.played,0), COALESCE(excluded.played,0))""", replacement, type, old)
+        query("SELECT user_id FROM library_item WHERE item_type = ? AND item_id = ?", type, old) { it.string("user_id") }.forEach { libraryReceived(it, replacement, clock()) }
         execute("INSERT INTO library_item SELECT user_id, item_type, ?, added FROM library_item WHERE item_type = ? AND item_id = ? ON CONFLICT(user_id,item_type,item_id) DO UPDATE SET added=MIN(library_item.added,excluded.added)", replacement, type, old)
         execute("DELETE FROM annotation WHERE item_type = ? AND item_id = ?", type, old)
         execute("DELETE FROM library_item WHERE item_type = ? AND item_id = ?", type, old)

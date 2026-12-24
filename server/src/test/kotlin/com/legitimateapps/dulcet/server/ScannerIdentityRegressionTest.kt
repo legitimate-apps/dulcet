@@ -63,14 +63,16 @@ class ScannerIdentityRegressionTest {
             fun song(album: String, n: Int, now: String = album) = Fixtures.track(ctx.config.musicFolder.resolve("$album$n.flac"), seconds = 0.3 + (album[0] - 'A') * 0.1 + n * 0.02, tags = mapOf("title" to "$album$n", "artist" to "Artist", "album" to now))
                 .also { Files.setLastModifiedTime(ctx.config.musicFolder.resolve("$album$n.flac"), FileTime.fromMillis(System.currentTimeMillis() + 5000L * ++made)) }
             try {
-                // Aplit falls in two, Beeps loses one song, Coves gets another name as a whole, Dig is not in the library.
+                // Aplit falls in two while a third of it is away, Beeps loses one song, Coves gets another name as a whole,
+                // Ends joins Dig, which is not in the library.
                 for (n in 1..3) for (album in listOf("Aplit", "Beeps", "Coves", "Dig")) song(album, n)
+                song("Aplit", 4); song("Ends", 1)
                 scanner.scan()
                 val ids = ctx.db.read { query("SELECT name,id FROM album") { it.string("name") to it.string("id") }.toMap() }
                 val songs = ctx.db.read { query("SELECT title,id FROM track") { it.string("title") to it.string("id") }.toMap() }
                 val user = ctx.users.create("someone", "pw", false)
                 ctx.db.write {
-                    for ((n, album) in listOf("Aplit", "Beeps", "Coves").withIndex()) execute("INSERT INTO library_item VALUES(?,'album',?,?)", user.id, ids.getValue(album), 10 + n)
+                    for ((n, album) in listOf("Aplit", "Beeps", "Coves", "Ends").withIndex()) execute("INSERT INTO library_item VALUES(?,'album',?,?)", user.id, ids.getValue(album), 10 + n)
                     execute("INSERT INTO library_item VALUES(?,'song',?,99)", user.id, songs.getValue("Aplit1"))
                     execute("INSERT INTO annotation VALUES(?,'album',?,5,4,7,11)", user.id, ids.getValue("Aplit"))
                     execute("UPDATE api_state_clock SET at=3 WHERE item_id=?", ids.getValue("Aplit"))
@@ -78,17 +80,24 @@ class ScannerIdentityRegressionTest {
                 song("Aplit", 1, "Left"); song("Aplit", 2, "Dig"); song("Aplit", 3, "Dig")
                 song("Beeps", 1, "Dig")
                 for (n in 1..3) song("Coves", n, "Renamed")
-                assertEquals(7, scanner.scan(force = false)!!.updated)
+                song("Ends", 1, "Dig")
+                val away = ctx.config.musicFolder.resolve("Aplit4.flac")
+                Files.move(away, root.resolve("away.flac"))
+                assertEquals(8, scanner.scan(force = false)!!.updated)
                 ctx.db.read {
                     val now = query("SELECT name,id FROM album") { it.string("name") to it.string("id") }.toMap()
                     assertEquals(setOf("Left", "Dig", "Beeps", "Renamed"), now.keys)
-                    assertEquals(songs, query("SELECT title,id FROM track") { it.string("title") to it.string("id") }.toMap())
-                    val expected = setOf("song ${songs["Aplit1"]} 99", "song ${songs["Aplit2"]} 10", "song ${songs["Aplit3"]} 10", "song ${songs["Beeps1"]} 11", "album ${now["Beeps"]} 11", "album ${now["Renamed"]} 12")
+                    assertEquals(songs - "Aplit4", query("SELECT title,id FROM track") { it.string("title") to it.string("id") }.toMap())
+                    val expected = setOf("song ${songs["Aplit1"]} 99", "song ${songs["Aplit2"]} 10", "song ${songs["Aplit3"]} 10", "song ${songs["Aplit4"]} 10", "song ${songs["Ends1"]} 13", "song ${songs["Beeps1"]} 11", "album ${now["Beeps"]} 11", "album ${now["Renamed"]} 12")
                     assertEquals(expected, query("SELECT item_type,item_id,added FROM library_item") { "${it.string("item_type")} ${it.string("item_id")} ${it.long("added")}" }.toSet())
                     assertEquals(listOf("${now["Dig"]} 5 4 7"), query("SELECT item_id,starred,rating,play_count FROM annotation WHERE item_type='album'") { "${it.string("item_id")} ${it.long("starred")} ${it.int("rating")} ${it.int("play_count")}" }, "To the album with most of its songs")
                     assertEquals(3L, long("SELECT at FROM api_state_clock WHERE item_id=? AND field='library'", songs["Aplit2"]), "The time the person added it")
                     assertEquals(0L, long("SELECT COUNT(*) FROM api_state_mutation"))
+                    assertNotEquals(null, string("SELECT value FROM meta WHERE key=?", "library_changed:${user.id}"), "The apps hear of it")
                 }
+                Files.move(root.resolve("away.flac"), away)
+                scanner.scan(force = false)
+                assertEquals(songs["Aplit4"], ctx.db.read { string("SELECT t.id FROM track t JOIN library_item l ON l.item_id=t.id WHERE t.title='Aplit4'") }, "Back, and still in the library")
             } finally {
                 ctx.db.close()
                 root.toFile().deleteRecursively()
