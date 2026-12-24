@@ -63,8 +63,11 @@ public object DulcetIcons {
     /** A wish: a bookmark ribbon, distinct from the favourite heart and the library plus. */
     public val Wish: ImageVector = icon("Wish",
         "M17 3H7c-1.1 0-2 .9-2 2v16l7-3 7 3V5c0-1.1-.9-2-2-2z")
-    public val WishBorder: ImageVector = icon("WishBorder",
-        "M17 3H7c-1.1 0-1.99.9-1.99 2L5 21l7-3 7 3V5c0-1.1-.9-2-2-2zm0 15l-5-2.18L7 18V5h10v13z")
+    /** Asks for music the server doesn't have: an arrow down to a line, where Download's means this device. */
+    public val Request: ImageVector = icon("Request", "M16 13h-3V3h-2v10H8l4 4 4-4zM4 19v2h16v-2H4z")
+    /** Asked for: the line has turned into dots until the music is there. */
+    public val Requested: ImageVector = icon("Requested",
+        "M16 13h-3V3h-2v10H8l4 4 4-4zM5.5 18.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 1 0 0-3zM12 18.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 1 0 0-3zM18.5 18.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 1 0 0-3z")
     public val FilterList: ImageVector = icon("FilterList",
         "M10 18h4v-2h-4v2zM3 6v2h18V6H3zm3 7h12v-2H6v2z")
     public val Add: ImageVector = icon("Add", "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z")

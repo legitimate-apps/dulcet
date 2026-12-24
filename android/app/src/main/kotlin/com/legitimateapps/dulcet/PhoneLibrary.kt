@@ -705,6 +705,32 @@ internal fun ConnectionNotices(
 
 // ---- Album --------------------------------------------------------------------------------------------
 
+/** A song on an album's page, and on the page of an album of which only some songs are here. */
+@Composable
+internal fun AlbumTrackRow(session: LibrarySession, current: AndroidLibraryPublication, position: Int, item: AndroidLibraryItem.Track, playingRawId: String?,
+    actions: PhoneActions, downloads: Map<String, AndroidDownloadStatus>, requests: DownloadRequests, myLibrary: MyLibrarySession?,
+    onUnavailable: () -> Unit, onPlay: () -> Unit = {}) {
+    val album = current.header as? AndroidLibraryItem.Album
+    TrackRow(item, position + 1, item.rawId == playingRawId, Modifier.testTag("album.track.$position"),
+        albumArtist = album?.artistName,
+        compactActions = true,
+        onUnavailable = onUnavailable,
+        onFavourite = { session.toggleFavourite(AndroidLibraryEntity(AndroidLibraryEntityKind.Track, item.rawId)) },
+        favouriteTag = "album.track.$position.favourite",
+        onAddToPlaylist = { actions.addToPlaylist(PlaylistAddition.Songs(listOf(item.rawId), item.title.orEmpty())) },
+        onOpenAlbum = album?.rawId?.let { id -> { actions.openAlbum(id) } },
+        onOpenArtist = item.artistRawId?.let { id -> { actions.openArtist(id) } },
+        download = TrackDownload(downloads[item.rawId],
+            onDownload = { requests.download(listOf(item)) }.takeIf { item.downloadItem() != null },
+            onRemove = { requests.remove(listOf(item.rawId)) }),
+        queue = actions.trackQueue(item, album),
+        onRate = { session.setRating(AndroidLibraryEntity(AndroidLibraryEntityKind.Track, item.rawId), it) },
+        library = trackLibraryAction(myLibrary, item)) {
+        onPlay()
+        actions.playAlbum(current, position, false)
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AlbumScreen(
@@ -890,25 +916,8 @@ internal fun AlbumScreen(
                 }
                 AndroidLibraryItemsState.Present -> itemsIndexed(current.items, key = { position, item -> item.rawId + "#" + position }) { position, item ->
                     if (item is AndroidLibraryItem.Track) {
-                        TrackRow(item, position + 1, item.rawId == playingRawId, Modifier.testTag("album.track.$position"),
-
-                            albumArtist = album?.artistName,
-                            compactActions = true,
-                            onUnavailable = { note = resources.getString(SharedR.string.library_plays_on_reconnect) },
-                            onFavourite = { session.toggleFavourite(AndroidLibraryEntity(AndroidLibraryEntityKind.Track, item.rawId)) },
-                            favouriteTag = "album.track.$position.favourite",
-                            onAddToPlaylist = { actions.addToPlaylist(PlaylistAddition.Songs(listOf(item.rawId), item.title.orEmpty())) },
-                            onOpenAlbum = album?.rawId?.let { id -> { actions.openAlbum(id) } },
-                            onOpenArtist = item.artistRawId?.let { id -> { actions.openArtist(id) } },
-                            download = TrackDownload(downloads[item.rawId],
-                                onDownload = { requests.download(listOf(item)) }.takeIf { item.downloadItem() != null },
-                                onRemove = { requests.remove(listOf(item.rawId)) }),
-                            queue = actions.trackQueue(item, album),
-                            onRate = { session.setRating(AndroidLibraryEntity(AndroidLibraryEntityKind.Track, item.rawId), it) },
-                            library = trackLibraryAction(myLibrary, item)) {
-                            note = null
-                            actions.playAlbum(current, position, false)
-                        }
+                        AlbumTrackRow(session, current, position, item, playingRawId, actions, downloads, requests, myLibrary,
+                            onUnavailable = { note = resources.getString(SharedR.string.library_plays_on_reconnect) }) { note = null }
                     }
                 }
             }

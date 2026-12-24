@@ -315,7 +315,7 @@ private fun ShelfMusicItem(session: DiscoverWishlistSession, item: DiscoverItem,
     val publication by session.publication.collectAsState()
     val state = publication
     val wish = (state?.wishes.orEmpty() + state?.home?.recentWishes.orEmpty()).firstOrNull {
-        item.target != null && (it.wish?.target ?: it.pendingAdd?.target) == item.target
+        it.isFor(item.target) && !it.isRefused
     }
     val recognized = item.kind in setOf("artist", "album", "song")
     val local = if (recognized) shelfLibraryRoute(item, state?.providerInstanceId) else null
@@ -342,7 +342,7 @@ private fun ShelfMusicItem(session: DiscoverWishlistSession, item: DiscoverItem,
             modifier = Modifier.testTag("$tag.openLibrary")) }
         if (canRemove || canAdd) PhoneMenuItem(
             text = { Text(stringResource(if (canRemove) R.string.discover_remove_wish else R.string.discover_add_wish)) },
-            leadingIcon = { Icon(if (canRemove) DulcetIcons.Wish else DulcetIcons.WishBorder, null) },
+            leadingIcon = { Icon(if (canRemove) DulcetIcons.Requested else DulcetIcons.Request, null) },
             onClick = {
                 close()
                 if (canRemove) session.remove(checkNotNull(wish).key) { if (lifetime.active) failure = (it as? DiscoverResult.Failed)?.error }

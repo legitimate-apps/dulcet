@@ -76,7 +76,7 @@ class PhoneDiscoverShelvesTest {
         home(listOf(DiscoverShelfState("similarArtists",page(next="opaque:cursor"),false,null)))
         var selected:String?=null;showHome(openShelf={selected=it})
         compose.onNodeWithTag("discover.shelf.similarArtists.item.${artist.id}").performTouchInput { longClick() }
-        compose.onNodeWithTag("discover.shelf.similarArtists.item.${artist.id}.wish").assertContentDescriptionEquals("Wish for ${artist.title}").performClick()
+        compose.onNodeWithTag("discover.shelf.similarArtists.item.${artist.id}.wish").assertContentDescriptionEquals("Request ${artist.title}").performClick()
         assertEquals(WishSource("shelf","similarArtists"),source.wishSources.single());assertEquals(WishFilter(),source.filter)
         compose.onNodeWithTag("discover.shelf.similarArtists.all").performClick();assertEquals("similarArtists",selected)
         scroll("discover.shelf.newReleases");compose.onNodeWithTag("discover.shelf.newReleases.all").assertDoesNotExist()
@@ -136,7 +136,7 @@ class PhoneDiscoverShelvesTest {
                 selected = Triple(title, items, shuffle)
             })
         } }
-        compose.onNodeWithTag("discover.playlist.opaque:playlist.availability").assertTextContains("1 of 2 in your library")
+        compose.onNodeWithTag("discover.playlist.opaque:playlist.availability").assertTextContains("1 of 2 on the server")
         // The header's count is checkable: the rows say which of them are the held ones.
         compose.onNodeWithTag("discover.playlist.opaque:playlist.entry.1.availability", useUnmergedTree = true).assertExists()
         compose.onNodeWithTag("discover.playlist.opaque:playlist.play").performClick()
@@ -200,7 +200,7 @@ class PhoneDiscoverShelvesTest {
             }
         }
         compose.onNodeWithTag("discover.shelf.similarArtists.item.${long.id}").performTouchInput { longClick() }
-        compose.onNodeWithTag("discover.shelf.similarArtists.item.${long.id}.wish").assertContentDescriptionEquals("Wish for ${long.title}").assertIsDisplayed()
+        compose.onNodeWithTag("discover.shelf.similarArtists.item.${long.id}.wish").assertContentDescriptionEquals("Request ${long.title}").assertIsDisplayed()
         compose.onNodeWithText(long.title).assertIsDisplayed()
     }
     @Test fun recentWishPreservesStableKeyAndPendingRemovalUsesExistingOutbox() {
@@ -210,7 +210,7 @@ class PhoneDiscoverShelvesTest {
         var key:String?=null
         compose.setContent {MaterialTheme { if (visible) PhoneDiscoverHome(session,{}, {}, {}, {}, {}, {}, {},openRecentWish={key=it}) } }
         compose.onNodeWithTag("discover.shelf.similarArtists.item.${artist.id}").performTouchInput { longClick() }
-        compose.onNodeWithTag("discover.shelf.similarArtists.item.${artist.id}.wish").assertContentDescriptionEquals("Remove ${artist.title} from Wishlist").performClick()
+        compose.onNodeWithTag("discover.shelf.similarArtists.item.${artist.id}.wish").assertContentDescriptionEquals("Cancel request for ${artist.title}").performClick()
         assertEquals(row.key,source.removed)
         scroll("discover.recentWishes.item.${row.key}");compose.onNodeWithTag("discover.recentWishes.item.${row.key}").performClick();assertEquals(row.key,key)
         compose.onNodeWithTag("discover.recentWishes.item.${row.key}").assertTextContains("Not synced yet", substring = true)

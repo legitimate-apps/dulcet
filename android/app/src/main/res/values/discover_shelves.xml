@@ -7,15 +7,15 @@
     <string name="discover_new_releases">New releases</string>
     <string name="discover_similar_artists">Artists like yours</string>
     <string name="discover_public_playlists">Public playlists</string>
-    <string name="discover_recent_wishes">Recent wishes</string>
+    <string name="discover_recent_wishes">Requests</string>
     <string name="discover_see_all">See all</string>
     <string name="discover_empty_releases">No new releases right now.</string>
     <string name="discover_empty_similar">Play or favorite music on your server to find artists like yours.</string>
     <string name="discover_empty_playlists">No public playlists found.</string>
     <string name="discover_empty_playlist">This playlist has no songs.</string>
     <string name="discover_pages_no_tracks">No songs are listed for this edition.</string>
-    <string name="discover_playlist_no_matches">No songs from this playlist are in your library yet.</string>
-    <string name="discover_empty_wishes">Your recent wishes will appear here.</string>
+    <string name="discover_playlist_no_matches">No songs from this playlist are on the server yet.</string>
+    <string name="discover_empty_wishes">No requests</string>
     <string name="discover_playlist_no_match">No match on MusicBrainz</string>
     <string name="discover_shelves_failed">Discovery is temporarily unavailable.</string>
     <string name="discover_showing_saved">Showing saved results</string>
@@ -26,7 +26,7 @@
     </plurals>
     <string name="discover_just_now">just now</string>
     <string name="discover_shelves_age_unknown">Age unavailable</string>
-    <string name="discover_shelves_wish">Wish for %1$s</string>
+    <string name="discover_shelves_wish">Request %1$s</string>
     <string name="discover_playlists_query">Search playlists</string>
     <string name="discover_playlists_submit">Search public playlists</string>
     <plurals name="discover_playlist_songs"><item quantity="one">%d song</item><item quantity="other">%d songs</item></plurals>

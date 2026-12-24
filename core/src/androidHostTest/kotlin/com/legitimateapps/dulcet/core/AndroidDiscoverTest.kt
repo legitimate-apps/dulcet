@@ -24,7 +24,7 @@ class AndroidDiscoverTest {
         for(answer in listOf(shelf.single(),list.single(),playlist.single())) assertEquals("offline",assertIs<DiscoverResult.Failed>(answer).error.code)
         val pubs=mutableListOf<DiscoverPublication>()
         client.observe {pubs+=it};client.refreshHome()
-        h.main.drainUntil {pubs.any {it.home?.shelves?.size==6 && it.home.shelves.none {shelf -> shelf.loading}}}
+        h.main.drainUntil {pubs.any {it.home?.shelves?.size==discoverShelfIds.size && it.home.shelves.none {shelf -> shelf.loading}}}
         assertTrue(h.server.log.isEmpty(),"offline home sends no request")
         val release=h.holdReader()
         val cancelled=mutableListOf<DiscoverResult<DiscoverPlaylist>>()

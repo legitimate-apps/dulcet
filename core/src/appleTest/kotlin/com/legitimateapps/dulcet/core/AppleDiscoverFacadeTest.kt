@@ -40,7 +40,7 @@ class AppleDiscoverFacadeTest {
         val pubs=mutableListOf<AppleDiscoverPublication>()
         client.observe(object:AppleDiscoverListener {override fun onPublication(publication:AppleDiscoverPublication){pubs+=publication}})
         client.refreshHome()
-        pumpUntil("settled home"){pubs.any {it.home?.let {home -> home.shelfCount==6 && (0 until home.shelfCount).none {home.shelfAt(it)!!.loading}}==true}}
+        pumpUntil("settled home"){pubs.any {it.home?.let {home -> home.shelfCount==discoverShelfIds.size && (0 until home.shelfCount).none {home.shelfAt(it)!!.loading}}==true}}
         val release=h.holdReader();val cancelled=mutableListOf<AppleDiscoverPlaylistResult>()
         val op=client.playlist("opaque",null){cancelled+=it};op.cancel();release()
         pumpUntil("cancelled playlist"){cancelled.size==1};h.onReader {};pumpFor(50.milliseconds)

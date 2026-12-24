@@ -8822,9 +8822,10 @@ copy of a library of 790 album artists: of 39 matched by one song, 37 had it at 
 **2026-12-24 — A song's and an album's year is the one it first came out in (§29.2, §30).** The files of a reissue hold
 two dates, and the scanner took the edition's: a record of 1977 pressed again in 2013 stood under 2013 in its artist's
 albums, in Radio and in playlists made by decade. OBSERVED on 138 random albums (2026-12-23): 136 hold both dates, 19 of
-them another year. `year` now comes from `ORIGINALDATE`, `ORIGINALYEAR`, then `DATE`. The edition's date stays what
-`releaseDate` says, in `/rest` and in the Dulcet API, which adds `originalReleaseDate` to an album where the two differ and
-goes by it for `year`. A scan reads only new and changed files, so an updated server reads the tags of the others once
+them another year. `year` now comes from `ORIGINALDATE`, `ORIGINALYEAR`, then `DATE`; an original date later than the
+edition's can't be one, and `DATE` stands (4 of 44,462 songs of a household's library, 2026-12-24). The edition's date
+stays what `releaseDate` says, in `/rest` and in the Dulcet API, which adds `originalReleaseDate` to an album where the two
+differ and goes by it for `year`. A scan reads only new and changed files, so an updated server reads the tags of the others once
 more on its own, in the background, going on after a restart (`FirstYears`), and writes the years at the end, a few
 hundred songs at a time. A file that isn't there keeps its year until it is, and holds up no other. Only songs and albums
 whose year is another one count as changed.
@@ -17783,8 +17784,8 @@ Work already admitted can overlap a new scan or transcode.
   - Per-track artist credits by role.
   - Compilations: the compilation flag, or several artists under no album artist.
   - Disc and track numbers, disc subtitles, genres and MusicBrainz ids.
-  - The year a song first came out (`ORIGINALDATE`, `ORIGINALYEAR`, then `DATE`), which is also its album's,
-    and beside it the date of the edition at hand.
+  - The year a song first came out (`ORIGINALDATE`, `ORIGINALYEAR`, then `DATE`, which also stands where it is the
+    earlier one), which is also its album's, and beside it the date of the edition at hand.
   - Embedded artwork and embedded lyrics, per language.
   - Folder images, such as `cover.jpg` (for a disc subfolder, the album folder's image is used),
     and `.lrc`/`.txt` sidecars.

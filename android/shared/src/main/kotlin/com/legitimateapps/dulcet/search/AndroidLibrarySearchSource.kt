@@ -17,8 +17,12 @@ import com.legitimateapps.dulcet.library.toReaderAccount
 public class AndroidLibrarySearchSource(context: Context, account: SearchAccount, foreground: Boolean) : SearchSource {
     private val reader = AndroidLibraryReader.forAccount(context, account.toReaderAccount(), foreground)
 
-    override fun open(listener: (AndroidLibrarySearchPublication) -> Unit): SearchSourceHandle {
-        val search = reader.openSearch(listener = listener)
+    override fun open(listener: (AndroidLibrarySearchPublication) -> Unit): SearchSourceHandle = open(false, listener)
+
+    override fun openMyLibrary(listener: (AndroidLibrarySearchPublication) -> Unit): SearchSourceHandle = open(true, listener)
+
+    private fun open(inMyLibrary: Boolean, listener: (AndroidLibrarySearchPublication) -> Unit): SearchSourceHandle {
+        val search = reader.openSearch(inMyLibrary, listener)
         return object : SearchSourceHandle {
             override var recentSearchError: String? = null
                 private set

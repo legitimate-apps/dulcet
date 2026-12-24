@@ -289,6 +289,8 @@
     <string name="search_group_artists">Artists</string>
     <string name="search_group_albums">Albums</string>
     <string name="search_group_songs">Songs</string>
+    <string name="search_my_library">My Library</string>
+    <string name="search_server_library">Server Library</string>
     <string name="search_see_all">See all</string>
     <string name="library_downloaded">Downloaded</string>
     <string name="library_downloaded_hint">Music stored on this device. Ready to play offline.</string>

@@ -290,7 +290,7 @@ public final class DulcetLibrarySession {
     /// answered that, and the screen failed again.
     @ObservationIgnored private var failingSurfaces: [DulcetReaderSurface: SurfaceFailures] = [:]
     /// Observed: a page that reads once and failed reads again when the server has answered.
-    private(set) var answeredReconnects = 0
+    public private(set) var answeredReconnects = 0
     @ObservationIgnored private var recoveryRetryWait: Duration = .zero
     @ObservationIgnored private var discoverHomeFailed = false
     private static let backgroundRecoveryRetryLimit = 3

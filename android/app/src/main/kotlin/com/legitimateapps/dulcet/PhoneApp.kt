@@ -352,7 +352,8 @@ internal fun PhoneApp(
             route?.startsWith("discoverArtist:") == true -> PhoneDiscoverArtist(discoverSession,
                 route.removePrefix("discoverArtist:"), openDiscoverLibrary, openDiscoverAlbum, actions.back)
             route?.startsWith("discoverAlbum:") == true -> PhoneDiscoverAlbum(discoverSession,
-                route.removePrefix("discoverAlbum:"), openDiscoverLibrary, actions.back, playDiscoverLibrary)
+                route.removePrefix("discoverAlbum:"), openDiscoverLibrary, actions.back, playDiscoverLibrary, openDiscoverArtist,
+                PhoneAlbumLibrary(library, actions, playingRawId, myLibrarySession.takeIf { split }))
             route?.startsWith("album:") == true ->
                 AlbumScreen(account, library, route.removePrefix("album:"), playingRawId, actions,
                     myLibrary = myLibrarySession.takeIf { split })
@@ -385,13 +386,14 @@ internal fun PhoneApp(
                     title = SharedR.string.library_browse, myLibrary = myLibrarySession)
             }
             tab == PhoneTab.Radio -> saved.SaveableStateProvider("radio") { PhoneRadio(account, library, playbackState, plays, playback) }
-            else -> saved.SaveableStateProvider("search") { PhoneSearchScopes(discoverSession, server = {
+            else -> saved.SaveableStateProvider("search") { 
                 MobileSearchScreen(searchPresenter, searchActivation::activate, account, { result ->
                 plays.play { it.playSong(result.id.providerInstanceId, result.id.rawId, result.title) }
             }, (if (playback != null) { result, insertion ->
                 if (!queueSearchResult(playback, provider, result, insertion, libraryName)) queueEditRefused(context)
-            } else null), embedded = true)
-            }, openLibrary = openDiscoverLibrary, openArtist = openDiscoverArtist, openAlbum = openDiscoverAlbum) }
+            } else null), myLibrary = myLibrarySession.takeIf { split }, elsewhere = remember(discoverSession) {
+                    PhoneSearchElsewhere(discoverSession, openDiscoverArtist, openDiscoverAlbum)
+                }.takeIf { discoverPublication?.access?.requestsAvailable == true }) }
         }
         }
     }

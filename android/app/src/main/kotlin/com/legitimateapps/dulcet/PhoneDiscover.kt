@@ -49,142 +49,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.ceil
 
-/** The existing search presenter stays mounted only while Your Server is selected. Its query lives
- * above this screen in PhoneApp; external search always uses the account's core facade. */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun PhoneSearchScopes(
-    session: DiscoverWishlistSession,
-    server: @Composable () -> Unit,
-    openLibrary: (DiscoverLibraryRef) -> Unit,
-    openArtist: (String) -> Unit,
-    openAlbum: (String) -> Unit,
-) {
-    val publication by session.publication.collectAsState()
-    var everywhere by rememberSaveable(session) { mutableStateOf(false) }
-    val available = publication?.access?.discoverAvailable == true
-    Column(Modifier.fillMaxSize()) {
-        val scopeControls: (@Composable () -> Unit)? = if (available) {
-            {
-                Row(Modifier.fillMaxWidth().padding(horizontal = DulcetSpacing.pageGutter).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.s)) {
-                    FilterChip(!everywhere, { everywhere = false }, { Text(stringResource(R.string.discover_scope_server)) }, Modifier.testTag("discover.scope.server"),
-                        leadingIcon = { if (!everywhere) Icon(DulcetIcons.Check, null) })
-                    FilterChip(everywhere, { everywhere = true }, { Text(stringResource(R.string.discover_scope_everywhere)) }, Modifier.testTag("discover.scope.everywhere"),
-                        leadingIcon = { if (everywhere) Icon(DulcetIcons.Check, null) })
-                }
-            }
-        } else null
-        CompositionLocalProvider(LocalPhoneSearchScopes provides scopeControls) {
-            Box(Modifier.weight(1f)) {
-                if (everywhere && available) PhoneDiscoverSearch(session, openLibrary, openArtist, openAlbum, embedded = true)
-                else server()
-            }
-        }
-    }
-}
-
-@Composable
-internal fun PhoneDiscoverSearch(session: DiscoverWishlistSession, openLibrary: (DiscoverLibraryRef) -> Unit,
-    openArtist: (String) -> Unit, openAlbum: (String) -> Unit, embedded: Boolean = false) {
-    val publication by session.publication.collectAsState()
-    val state = publication ?: return
-    var query by rememberSaveable(session) { mutableStateOf(state.query) }
-    LaunchedEffect(session) {
-        // Saved UI state can outlive its reader after activity recreation. Restore the
-        // request too, so a populated field cannot sit above an empty replacement session.
-        // collectAsState can retain the previous flow's frame during a session handoff.
-        // Compare the current reader directly before deciding its request is already set.
-        if (query != session.publication.value?.query) session.setQuery(query)
-        session.refreshWishlist(WishFilter())
-    }
-    val list = rememberLazyListState()
-    Column(Modifier.fillMaxSize().testTag("discover.search.surface")) {
-        Box(Modifier.fillMaxWidth()) {
-            val scrolled = list.canScrollBackward
-            Column(Modifier.fillMaxWidth()
-                .background(if (scrolled) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surface)
-                .padding(top = DulcetSpacing.s)) {
-                // Switching scope moves neither the search field nor the chips.
-                PhoneSearchField(query, { value ->
-                    if (value != query) list.requestScrollToItem(0)
-                    query = value
-                    session.setQuery(value)
-                }, { session.setQuery(query) }, "discover.search.field")
-                LocalPhoneSearchScopes.current?.let { scopes -> Spacer(Modifier.height(DulcetSpacing.m)); scopes() }
-            }
-            if (scrolled) HorizontalDivider(Modifier.align(Alignment.BottomCenter).testTag("discover.search.scrollEdge"))
-        }
-        val pages = state.groups.mapNotNull { it.page }
-        val savedPage = pages.firstOrNull { it.age.stale || it.age.fromDeviceCache }
-        val offline = state.connection == "offline"
-        val error = state.groups.firstOrNull { it.error?.code == "rate-limited" }?.error
-            ?: state.groups.firstNotNullOfOrNull { it.error }
-        val failedKinds = if (error != null && error.code != "rate-limited" &&
-            state.groups.any { it.page?.items?.isNotEmpty() == true }
-        ) {
-            state.groups.filter { it.error != null }.map { it.kind }
-        } else emptyList()
-        var expanded by remember(query) { mutableStateOf(emptySet<String>()) }
-        val visibleGroups = state.groups.filter { group ->
-            group.page?.items?.isNotEmpty() == true || (group.loading && group.page == null)
-        }
-        LazyColumn(
-            Modifier.fillMaxWidth().weight(1f).testTag("discover.list"),
-            state = list,
-            contentPadding = PaddingValues(bottom = DulcetSpacing.l),
-        ) {
-            item("notice") {
-                // Keep the top padding in the notice item so its key anchors the list even before a notice arrives.
-                Spacer(Modifier.height(DulcetSpacing.s))
-                if (savedPage != null || offline || error != null) {
-                    Box(Modifier.padding(horizontal = DulcetSpacing.pageGutter)) {
-                        DiscoverPageNotices(
-                            savedPage ?: pages.firstOrNull(),
-                            error,
-                            offline = offline,
-                            failedKinds = failedKinds,
-                        ) { session.setQuery(query) }
-                    }
-                }
-            }
-            for (group in visibleGroups) {
-                item(key = "header:${group.kind}") {
-                    val seeAll: (() -> Unit)? = if ((group.page?.items?.size ?: 0) > 4 && group.kind !in expanded) {
-                        { expanded = expanded + group.kind }
-                    } else null
-                    DulcetSectionHeader(
-                        discoverKindTitle(group.kind),
-                        Modifier.testTag("discover.group.${group.kind}"),
-                        onSeeAll = seeAll,
-                        seeAllTag = "discover.seeAll.${group.kind}",
-                        seeAllLabel = stringResource(R.string.discover_see_all),
-                    )
-                    if (group.loading && group.page == null) {
-                        Box(Modifier.padding(horizontal = DulcetSpacing.pageGutter)) {
-                            DiscoverLoadingRows("discover.group.${group.kind}.loading")
-                        }
-                    }
-                }
-                itemsIndexed(group.page?.items.orEmpty().let { if (group.kind in expanded) it else it.take(4) }, key = { index, item -> "${group.kind}:$index:${item.id}" }) { index, item ->
-                    DiscoverItemRow(session, item, index, WishSource("search", null), openLibrary, openArtist, openAlbum)
-                }
-                if (group.page?.nextCursor != null && ((group.page?.items?.size ?: 0) <= 4 || group.kind in expanded)) item(key = "more:${group.kind}") {
-                    TextButton({ session.loadMore(group.kind) }, enabled = !group.loading,
-                        modifier = Modifier.padding(horizontal = DulcetSpacing.pageGutter).testTag("discover.more.${group.kind}")) { Text(stringResource(R.string.discover_more)) }
-                }
-            }
-            if (state.query.isNotBlank() && state.groups.none { it.error != null } &&
-                visibleGroups.none { it.page?.items?.isNotEmpty() == true } && visibleGroups.none { it.loading }) {
-                item("no-matches") { Text(stringResource(R.string.discover_no_matches), Modifier.padding(horizontal = DulcetSpacing.pageGutter)) }
-            }
-            // The credit is for what the page shows; a search that failed shows none of its data.
-            if (visibleGroups.any { it.page?.items?.isNotEmpty() == true } || state.groups.none { it.error != null }) {
-                item("credit") { Box(Modifier.padding(horizontal = DulcetSpacing.pageGutter, vertical = DulcetSpacing.s)) { DiscoverCredit() } }
-            }
-        }
-    }
-}
-
 @Composable
 internal fun DiscoverItemRow(session: DiscoverWishlistSession, item: DiscoverItem, index: Int, source: WishSource,
     openLibrary: (DiscoverLibraryRef) -> Unit, openArtist: (String) -> Unit, openAlbum: (String) -> Unit) {
@@ -197,7 +61,7 @@ internal fun DiscoverItemRow(session: DiscoverWishlistSession, item: DiscoverIte
         item.kind == "album" -> ({ openAlbum(knownTarget.mbid) })
         else -> null
     }
-    val wish = publication?.wishes?.firstOrNull { (it.wish?.target ?: it.pendingAdd?.target) == knownTarget && knownTarget != null }
+    val wish = publication?.wishes?.firstOrNull { it.isFor(knownTarget) && !it.isRefused }
     var saveError by remember(session, item.id) { mutableStateOf<DiscoverFailure?>(null) }
     val largeText = isLargeText()
     val hasActions = item.canChangeWish(wish, access) || item.availability.libraryItems.isNotEmpty()
@@ -348,19 +212,19 @@ internal fun DiscoverItemActions(session: DiscoverWishlistSession, item: Discove
             Icon(DulcetIcons.MoreVert, stringResource(R.string.discover_item_actions, item.title))
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            item.availability.libraryItems.firstOrNull()?.let { ref ->
-                PhoneMenuItem(text = { Text(stringResource(R.string.discover_open_library)) },
-                    leadingIcon = { Icon(DulcetIcons.LibraryMusic, null) },
-                    onClick = { open = false; openLibrary(ref) }, modifier = Modifier.testTag("discover.openLibrary.${item.kind}.$index"))
-            }
             if (canWish) PhoneMenuItem(
                 text = { Text(stringResource(if (canRemove) R.string.discover_remove_wish else R.string.discover_add_wish)) },
-                leadingIcon = { Icon(if (canRemove) DulcetIcons.Wish else DulcetIcons.WishBorder, null) },
+                leadingIcon = { Icon(if (canRemove) DulcetIcons.Requested else DulcetIcons.Request, null) },
                 onClick = {
                     open = false
                     if (canRemove) session.remove(checkNotNull(wish).key) { failed((it as? DiscoverResult.Failed)?.error) }
                     else session.add(item, source) { failed((it as? DiscoverResult.Failed)?.error) }
                 }, modifier = Modifier.testTag("discover.wish.${item.kind}.$index").semantics { contentDescription = wishLabel })
+            item.availability.libraryItems.firstOrNull()?.let { ref ->
+                PhoneMenuItem(text = { Text(stringResource(R.string.discover_open_library)) },
+                    leadingIcon = { Icon(DulcetIcons.LibraryMusic, null) },
+                    onClick = { open = false; openLibrary(ref) }, modifier = Modifier.testTag("discover.openLibrary.${item.kind}.$index"))
+            }
             if (canReject) item.availability.libraryItems.forEachIndexed { refIndex, ref ->
                 PhoneMenuItem(text = { Text(stringResource(R.string.discover_reject)) }, leadingIcon = { Icon(DulcetIcons.Edit, null) },
                     onClick = { open = false; session.reject(item, ref, wish?.wish?.id) { failed((it as? DiscoverResult.Failed)?.error) } },
@@ -376,12 +240,12 @@ internal fun DiscoverWishIcon(session: DiscoverWishlistSession, item: DiscoverIt
     if (wish != null && access?.canRemoveWish == true) {
         IconButton(onClick = { session.remove(wish.key) { failed((it as? DiscoverResult.Failed)?.error) } },
             modifier = modifier.testTag("discover.wish.${item.kind}.$index")) {
-            Icon(DulcetIcons.Wish, stringResource(R.string.discover_remove_wish_named, item.title), tint = MaterialTheme.colorScheme.primary)
+            Icon(DulcetIcons.Requested, stringResource(R.string.discover_remove_wish_named, item.title), tint = MaterialTheme.colorScheme.primary)
         }
     } else if (wish == null && access?.canAddWish == true && item.wishable && item.target != null) {
         IconButton(onClick = { session.add(item, source) { failed((it as? DiscoverResult.Failed)?.error) } },
             modifier = modifier.testTag("discover.wish.${item.kind}.$index")) {
-            Icon(DulcetIcons.WishBorder, stringResource(R.string.discover_add_wish_named, item.title), tint = MaterialTheme.colorScheme.primary)
+            Icon(DulcetIcons.Request, stringResource(R.string.discover_add_wish_named, item.title), tint = MaterialTheme.colorScheme.primary)
         }
     }
 }

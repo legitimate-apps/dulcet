@@ -3,14 +3,13 @@ package com.legitimateapps.dulcet
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.Button
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
@@ -29,18 +28,41 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.res.pluralStringResource
+import com.legitimateapps.dulcet.core.DiscoverAvailability
 import com.legitimateapps.dulcet.core.DiscoverFailure
+import com.legitimateapps.dulcet.core.DiscoverFeatureAccess
 import com.legitimateapps.dulcet.core.DiscoverItem
 import com.legitimateapps.dulcet.core.DiscoverLibraryRef
 import com.legitimateapps.dulcet.core.DiscoverResult
+import com.legitimateapps.dulcet.core.WishRow
 import com.legitimateapps.dulcet.core.WishSource
 import com.legitimateapps.dulcet.library.DiscoverWishlistSession
 import com.legitimateapps.dulcet.ui.DulcetIcons
 import com.legitimateapps.dulcet.ui.ArtworkEntity
 
-/** Library's detail header with Discover's wish/open actions in place of Play/Shuffle. */
+/** Where [item] is on the server: known when the page was read, or since its request came true. */
+internal fun DiscoverItem.libraryRefs(wish: WishRow?): List<DiscoverLibraryRef> =
+    availability.libraryItems.ifEmpty { listOfNotNull(wish?.wish?.takeIf { it.state == "fulfilled" }?.libraryItem) }
+
+internal fun DiscoverItem.isWholeAlbum(wishes: List<WishRow>): Boolean =
+    availability.status == "held" || wishes.any { it.isFor(target) && it.wish?.state == "fulfilled" }
+
+/** "4 of 10 songs". */
+@Composable
+internal fun DiscoverAvailability.songsHere(): String? {
+    val here = matchedTrackCount; val total = totalTrackCount
+    return if (status != "partlyHeld" || here == null || total == null) null
+        else stringResource(R.string.discover_songs_here, here, pluralStringResource(R.plurals.album_song_count, total, total)).replace(" ", "\u00a0")
+}
+
+/** Asked for and not here yet. */
+internal fun WishRow.isWaiting(): Boolean = !isRefused && wish?.state !in setOf("fulfilled", "unavailable")
+
+/** Library's detail header. An album plays what is here and asks for the rest; an artist opens. */
 @Composable
 internal fun DiscoverDetailHeader(
     session: DiscoverWishlistSession,
@@ -51,51 +73,28 @@ internal fun DiscoverDetailHeader(
     artwork: @Composable () -> Unit,
     openLibrary: (DiscoverLibraryRef) -> Unit,
     playLibrary: ((DiscoverLibraryRef) -> Unit)? = null,
+    openArtist: ((String) -> Unit)? = null,
 ) {
     val publication by session.publication.collectAsState()
     val access = publication?.access
-    val wish = publication?.wishes?.firstOrNull {
-        (it.wish?.target ?: it.pendingAdd?.target) == item.target && item.target != null
-    }
+    val wish = publication?.wishes?.firstOrNull { it.isFor(item.target) && !it.isRefused }
     var saveError by remember(session, item.id) { mutableStateOf<DiscoverFailure?>(null) }
-    val wishAction = when {
-        wish != null && access?.canRemoveWish == true -> DetailAction(
-            R.string.discover_remove_wish, DulcetIcons.Wish, "discover.wish.${item.kind}.0") {
-            session.remove(wish.key) { saveError = (it as? DiscoverResult.Failed)?.error }
-        }
-        wish == null && access?.canAddWish == true && item.wishable && item.target != null -> DetailAction(
-            R.string.discover_add_wish, DulcetIcons.WishBorder, "discover.wish.${item.kind}.0") {
-            session.add(item, source) { saveError = (it as? DiscoverResult.Failed)?.error }
-        }
-        else -> null
-    }
-    val openAction = item.availability.libraryItems.firstOrNull()?.let { first ->
-        DetailAction(R.string.discover_detail_open_library, DulcetIcons.LibraryMusic, "discover.openLibrary.${item.kind}.0") {
-            openLibrary(first)
-        }
-    }
-    val localPlayable = item.availability.libraryItems.firstOrNull { ref ->
-        ref.providerInstanceId == publication?.providerInstanceId && ref.type == item.kind && ref.type == "album" &&
-            item.availability.status in setOf("held", "partlyHeld") && (ref.type != "album" || item.availability.completeness == "known")
-    }
-    val playAction = localPlayable?.takeIf { playLibrary != null }?.let { ref ->
-        DetailAction(R.string.action_play, DulcetIcons.Play, "discover.play.${item.kind}.0") { playLibrary?.invoke(ref) }
-    }
+    val here = item.libraryRefs(wish).firstOrNull { it.providerInstanceId == publication?.providerInstanceId }
+    val play = here?.takeIf { it.type == "album" && playLibrary != null }
+    val isWhole = item.availability.status == "held" || wish?.wish?.state == "fulfilled"
+    val artist = item.artistItem?.let { ref -> { openLibrary(ref) } }
+        ?: item.artistTarget?.let { target -> openArtist?.let { open -> { open(target.mbid) } } }
     LibraryDetailHeader(
         title = item.title,
         artwork = artwork,
         artworkSpacing = DulcetSpacing.l,
         subtitle = item.artist.takeIf { item.kind == "album" },
+        onSubtitle = artist,
         modifier = Modifier.bleedKeyline().testTag(headerTag),
         metadata = metadata,
         status = {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(DulcetSpacing.xs)) {
-                DiscoverAvailabilityText(item.availability, tag = "discover.availability.${item.kind}.0")
-                if (wish?.pending == true) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.xs)) {
-                    DiscoverSyncStatus("discover.sync.${item.kind}.header")
-                    Text(stringResource(R.string.discover_waiting), style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+                if (!isWhole && item.availability.songsHere() == null) DiscoverAvailabilityText(item.availability, tag = "discover.availability.${item.kind}.0")
                 (saveError ?: wish?.error)?.let { failure ->
                     Text(stringResource(if (failure.retryable) R.string.discover_waiting else R.string.discover_not_saved),
                         color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -103,25 +102,35 @@ internal fun DiscoverDetailHeader(
             }
         },
     ) {
-        val primary = playAction ?: openAction ?: wishAction
-        if (primary != null) {
-            val secondary = openAction.takeIf { playAction != null }
-            DetailActionButtons(primary, secondary, stacked = secondary == null)
-            if (wishAction != null && primary !== wishAction) {
-                Spacer(Modifier.height(DulcetSpacing.s))
-                TextButton(wishAction.onClick, Modifier.fillMaxWidth().padding(horizontal = DulcetSpacing.pageGutter)
-                    .testTag(wishAction.tag)) {
-                    Icon(wishAction.icon, null, Modifier.size(DulcetSizes.icon))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.m)) {
+            when {
+                play != null -> Button({ playLibrary?.invoke(play) }, Modifier.testTag("discover.play.${item.kind}.0")) {
+                    Icon(DulcetIcons.Play, null, Modifier.size(DulcetSizes.icon))
                     Spacer(Modifier.width(DulcetSpacing.s))
-                    Text(stringResource(wishAction.label))
+                    Text(stringResource(R.string.action_play))
+                }
+                here != null -> Button({ openLibrary(here) }, Modifier.testTag("discover.openLibrary.${item.kind}.0")) {
+                    Text(stringResource(R.string.discover_detail_open_library))
                 }
             }
+            if (!isWhole) DiscoverRequest(session, item, 0, source, wish, access) { saveError = it }
         }
-
     }
 }
 
-/** A Discover track in the numbered row form Library album pages use. */
+/** The arrow, or what became of it. */
+@Composable
+internal fun DiscoverRequest(session: DiscoverWishlistSession, item: DiscoverItem, index: Int, source: WishSource, wish: WishRow?,
+    access: DiscoverFeatureAccess?, failed: (DiscoverFailure?) -> Unit) {
+    val tag = Modifier.testTag("discover.wish.${item.kind}.$index")
+    if (wish != null) PhoneRequestedButton(item.title, wishStateName(wish, wish.wish?.state ?: "requested"), wish.wish?.state,
+        remove = if (access?.canRemoveWish == true) ({ session.remove(wish.key) { failed((it as? DiscoverResult.Failed)?.error) } }) else null, modifier = tag)
+    else if (access?.canAddWish == true && item.wishable && item.target != null) PhoneRequestButton(item.title, tag) {
+        session.add(item, source) { failed((it as? DiscoverResult.Failed)?.error) }
+    }
+}
+
+/** A song of an album page, as Library's own: one that is here plays; one that isn't is grey, and its menu asks for it. */
 @Composable
 internal fun DiscoverTrackRow(
     session: DiscoverWishlistSession,
@@ -131,30 +140,23 @@ internal fun DiscoverTrackRow(
     openLibrary: (DiscoverLibraryRef) -> Unit,
 ) {
     val publication by session.publication.collectAsState()
-    val wish = publication?.wishes?.firstOrNull {
-        (it.wish?.target ?: it.pendingAdd?.target) == item.target && item.target != null
-    }
+    val wish = publication?.wishes?.firstOrNull { it.isFor(item.target) && !it.isRefused }
     var saveError by remember(session, item.id) { mutableStateOf<DiscoverFailure?>(null) }
-    val largeText = isLargeText()
-    val actions: @Composable () -> Unit = {
-        DiscoverItemActions(session, item, index, source, wish, publication?.access, openLibrary) { saveError = it }
-    }
+    val here = item.libraryRefs(wish).firstOrNull()
+    val notHere = stringResource(R.string.discover_not_held)
     Column(Modifier.bleedKeyline().fillMaxWidth()) {
         TrackRowVisual(
             title = item.title,
-            supporting = {
-                Column(verticalArrangement = Arrangement.spacedBy(DulcetSpacing.xs)) {
-                    item.artist?.let { Text(it, maxLines = 2, overflow = TextOverflow.Ellipsis) }
-                    DiscoverAvailabilityText(item.availability, tag = "discover.availability.${item.kind}.$index", showHeld = false)
-                }
-            },
+            supporting = null,
             number = item.position ?: index + 1,
-            modifier = Modifier.testTag("discover.item.${item.kind}.$index"),
-            trailing = { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.xs)) {
-                if (wish?.pending == true) DiscoverSyncStatus("discover.sync.${item.kind}.$index")
-                actions()
-            } },
-            titleMaxLines = if (largeText) 2 else 1,
+            modifier = Modifier.testTag("discover.item.${item.kind}.$index").semantics { if (here == null) stateDescription = notHere },
+            unavailable = here == null,
+            trailing = {
+                if (here == null && wish?.isWaiting() == true) DiscoverRequest(session, item, index, source, wish, publication?.access) { saveError = it }
+                else DiscoverItemActions(session, item, index, source, wish, publication?.access, openLibrary) { saveError = it }
+            },
+            onClick = here?.let { ref -> { openLibrary(ref) } },
+            titleMaxLines = if (isLargeText()) 2 else 1,
         )
         (saveError ?: wish?.error)?.let { failure ->
             Text(stringResource(if (failure.retryable) R.string.discover_waiting else R.string.discover_not_saved),
@@ -178,7 +180,7 @@ internal fun DiscoverAlbumCard(
     val publication by session.publication.collectAsState()
     val access = publication?.access
     val wish = publication?.wishes?.firstOrNull {
-        (it.wish?.target ?: it.pendingAdd?.target) == item.target && item.target != null
+        it.isFor(item.target) && !it.isRefused
     }
     var saveError by remember(session, item.id) { mutableStateOf<DiscoverFailure?>(null) }
     val openRef = item.availability.libraryItems.firstOrNull()
@@ -198,7 +200,7 @@ internal fun DiscoverAlbumCard(
             }
             if (canRemove || canAdd) PhoneMenuItem(
                 text = { Text(stringResource(if (canRemove) R.string.discover_remove_wish else R.string.discover_add_wish)) },
-                leadingIcon = { Icon(if (canRemove) DulcetIcons.Wish else DulcetIcons.WishBorder, null) },
+                leadingIcon = { Icon(if (canRemove) DulcetIcons.Requested else DulcetIcons.Request, null) },
                 onClick = {
                     close()
                     if (canRemove) session.remove(checkNotNull(wish).key) { saveError = (it as? DiscoverResult.Failed)?.error }
@@ -252,7 +254,7 @@ internal fun DiscoverRejectMenu(
     val publication by session.publication.collectAsState()
     val access = publication?.access
     val wish = publication?.wishes?.firstOrNull {
-        (it.wish?.target ?: it.pendingAdd?.target) == item.target && item.target != null
+        it.isFor(item.target) && !it.isRefused
     }
     if (access?.canRejectMatch != true || item.availability.libraryItems.isEmpty()) return
     var open by remember(session, item.id) { mutableStateOf(false) }
