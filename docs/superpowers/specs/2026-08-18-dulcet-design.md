@@ -8801,6 +8801,15 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-24 — Artist photos from Deezer, last in the chain.** `integration-artist-images` gains `deezer`, by default the
+last source, offered where the server may ask Deezer about artists (`discover` on and a ListenBrainz token). The lookup of
+an artist's best known songs now also keeps the name of that artist's picture (`artist_known_songs.photo`), so a photo costs
+one request more and no search. An artist there is ours only if songs held here are among theirs, and where one title is
+all there is to go by, the song must also last as long as the held copy, to 3 s: a stranger's face is worse than none.
+Deezer's silhouette and one-colour pictures count as none. Library artists without a MusicBrainz id can have a photo this
+way. The background queue waits up to a minute per artist while somebody plays or waits. **OBSERVED**: 2026-12-24, on a
+copy of a library of 790 album artists: of 39 matched by one song, 37 had it at the held copy's length; `TopSongsTest`.
+
 **2026-12-24 — A song from Search plays alone, and AutoPlay goes on without a server (§14.8).** The search's other
 hits were queued after the song tapped, though they share its words and not its music. Now similar music follows it.
 So that the same tap doesn't end after one song without a connection, AutoPlay chooses from the songs on the device

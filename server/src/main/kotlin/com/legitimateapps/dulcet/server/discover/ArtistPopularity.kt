@@ -15,9 +15,10 @@ data class PopularRecording(val recordingMbid: String?, val title: String, val l
 
 /**
  * Looks up queued artists in the background, one at a time; one already waiting is not queued twice. What somebody is
- * looking at goes [first][add]; before each of the others passes [between]. An outside service that doesn't answer is left alone for a while and asked again.
+ * looking at goes [first][add]; before each of the others passes [between], and
+ * while the server is [busy] with people up to a minute more. An outside service that doesn't answer is left alone for a while and asked again.
  */
-internal class ArtistLookupQueue(private val scope: CoroutineScope, private val tries: Int = 1, private val between: Long = 0, private val lookup: suspend (String) -> Unit) : AutoCloseable {
+internal class ArtistLookupQueue(private val scope: CoroutineScope, private val tries: Int = 1, private val between: Long = 0, private val busy: () -> Boolean = { false }, private val lookup: suspend (String) -> Unit) : AutoCloseable {
     private val waiting = LinkedHashSet<String>()
     private val urgent = LinkedHashSet<String>()
     private var running: String? = null
@@ -29,6 +30,7 @@ internal class ArtistLookupQueue(private val scope: CoroutineScope, private val 
         scope.launch {
             for (more in work) while (true) {
                 if (between > 0) withTimeoutOrNull(between) { while (nobodyLooks()) work.receive() }
+                if (busy()) withTimeoutOrNull(PAUSE) { while (nobodyLooks() && busy()) delay(1_000) }
                 val id = next() ?: break
                 try { for (left in tries - 1 downTo 0) if (done(id, left)) break }
                 catch (e: CancellationException) { throw e }
@@ -67,6 +69,16 @@ internal class ArtistLookupQueue(private val scope: CoroutineScope, private val 
     private companion object { const val PAUSE = 60_000L }
 }
 
+/** Artists' photos, whose names at Deezer come with [KnownSongs]. */
+interface ArtistPhotos {
+    /** Artists who have no photo and were asked about before pictures were kept. */
+    fun candidates(): List<String>
+    /** Whether nobody has a photo of the artist so far. */
+    suspend fun missing(artist: String): Boolean
+    /** Deezer has answered about the artist: brings the photo in if there was none. */
+    suspend fun found(artist: String)
+}
+
 /**
  * What people outside know of the artists held here: the songs most people know each for, from Deezer ([KnownSongs]), and
  * how many listen to each, from ListenBrainz. [SongOrder] makes one order of the two.
@@ -83,14 +95,17 @@ class ArtistPopularity(
     private val songs: SongPopularity,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     between: Long = 4_000,
+    busy: () -> Boolean = { false },
+    private val photos: ArtistPhotos? = null,
 ) : AutoCloseable {
     private val counts = ArtistLookupQueue(scope) { mbid ->
         listenBrainz.topRecordingsForArtist(mbid)?.let { answer -> songs.artists(mbid).forEach { store(it, answer.value) } }
     }
     // A library's worth of artists takes an hour or so the first time: nobody waits for it, and Deezer isn't ours to hurry.
-    private val lists = ArtistLookupQueue(scope, tries = 3, between = between) { artist ->
-        if (known.due(listOf(artist)).isEmpty()) return@ArtistLookupQueue
+    private val lists = ArtistLookupQueue(scope, tries = 3, between = between, busy = busy) { artist ->
+        if (known.due(listOf(artist)).isEmpty() && photos?.missing(artist) != true) return@ArtistLookupQueue
         known.ask(artist)
+        photos?.found(artist)
         rank(artist)
         val mbid = songs.mbid(artist)
         val counted = mbid?.let(::cached)
@@ -130,6 +145,7 @@ class ArtistPopularity(
             songs.reconcile()
             counts.add(songs.artistMbids().mapNotNull(::mbidOrNull))
             lists.add(known.due())
+            photos?.let { lists.add(it.candidates()) }
         }
     }
 

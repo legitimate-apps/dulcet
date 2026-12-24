@@ -101,6 +101,8 @@ class CoverArtClient(private val http:PoliteHttp,private val cache:DiscoverCache
     suspend fun releaseThumbnail(releaseMbid:String,edge:Int=TILE):DiscoverImage = thumbnailAt("/release/${canonicalMbid(releaseMbid)}/front-$edge")
     /** An album's or artist's picture in Deezer's catalogue. */
     suspend fun openCover(cover:String,ofArtist:Boolean,edge:Int=TILE):DiscoverImage { require(DeezerClient.COVER.matches(cover));return thumbnailAt("/images/${if(ofArtist)"artist" else "cover"}/$cover/${edge}x$edge-000000-80-0-0.jpg",settings.deezerImagesUrl) }
+    /** The bytes of an artist's photo there, as they come. */
+    internal suspend fun artistPhoto(cover:String):UpstreamResponse { require(DeezerClient.COVER.matches(cover));return fetch(settings.deezerImagesUrl,"/images/artist/$cover/1000x1000-000000-80-0-0.jpg") }
     private suspend fun thumbnailAt(path:String,base:String=settings.coverArtArchiveUrl):DiscoverImage {
         try {
             val cached=cache.read(CacheKey(base,path,emptyMap()),30*DiscoverCache.DAY,{ bytes ->
