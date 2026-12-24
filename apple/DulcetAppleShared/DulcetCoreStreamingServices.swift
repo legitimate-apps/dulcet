@@ -48,7 +48,7 @@ private extension DulcetStreamingStep {
         self.init(id: step.id, service: step.service, kind: kind, title: step.title, text: step.text, url: step.url.flatMap(URL.init(string:)), code: step.code,
                   developerToken: step.developerToken, progress: step.progress, error: step.error,
                   fields: step.fields.map { field in
-                      Field(id: field.key, kind: Field.Kind(rawValue: field.type) ?? .text, label: field.label, help: field.help, link: field.link.flatMap(URL.init(string:)),
+                      Field(id: field.key, kind: Field.Kind(rawValue: field.type) ?? .text, cookie: field.cookie, label: field.label, help: field.help, link: field.link.flatMap(URL.init(string:)),
                             isRequired: field.required, isAdvanced: field.advanced, value: field.text, error: field.error,
                             options: field.options.map { .init(value: $0.text, title: $0.title ?? $0.text) })
                   })

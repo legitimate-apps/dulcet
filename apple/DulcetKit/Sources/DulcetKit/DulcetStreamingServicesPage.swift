@@ -128,6 +128,7 @@ private struct DulcetStreamingStepSheet: View {
         NavigationStack {
             Group {
                 switch services.step?.kind {
+                case .form where services.step?.isSignIn == true: signIn
                 case .form: form
                 case .open: page
                 default: ProgressView(services.step?.progress ?? "").frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -136,7 +137,7 @@ private struct DulcetStreamingStepSheet: View {
             .dulcetNavigationTitle(DulcetStreamedSong.name(of: services.step?.service ?? ""))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button(DulcetStrings.cancel) { services.cancel() } }
-                if services.step?.kind == .form {
+                if services.step?.kind == .form, services.step?.isSignIn != true {
                     ToolbarItem(placement: .confirmationAction) {
                         if services.isSending { ProgressView().controlSize(.small) } else {
                             Button(DulcetStrings.connect, action: send).disabled(!isComplete).accessibilityIdentifier("dulcet.streaming.send")
@@ -146,10 +147,10 @@ private struct DulcetStreamingStepSheet: View {
             }
         }
 #if os(macOS)
-        .frame(width: 460, height: 420) // design-token: allow a Mac sheet has a size of its own
+        .frame(width: 460, height: services.step?.isSignIn == true ? 640 : 420) // design-token: allow a Mac sheet has a size of its own
 #endif
         .interactiveDismissDisabled(!typed.isEmpty)
-        .onChange(of: services.step?.url, initial: true) { _, url in show(url) }
+        .onChange(of: services.step?.url, initial: true) { _, url in if services.step?.kind == .open { show(url) } }
         .onChange(of: services.step?.fields) { typed = [:] }
 #if os(iOS)
         .sheet(item: $opened) { DulcetWebPage(url: $0).ignoresSafeArea() }
@@ -173,6 +174,26 @@ private struct DulcetStreamingStepSheet: View {
                 .buttonStyle(.dulcetProminent).buttonBorderShape(.capsule).controlSize(.large)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// The service's page itself. What was wrong with the last answer stands above it.
+    @ViewBuilder
+    private var signIn: some View {
+        if let step = services.step, let url = step.url {
+            VStack(spacing: 0) {
+                if let error = step.error {
+                    Text(error).font(.footnote).dulcetForeground(.dangerIconOnWindow).padding(DulcetSpacing.md)
+                }
+                if services.isSending {
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    DulcetServiceSignIn(url: url, cookies: Dictionary(uniqueKeysWithValues: step.fields.compactMap { field in field.cookie.map { (field.id, (name: $0, isRequired: field.isRequired)) } })) { found in
+                        services.answer(found.map { .init(key: $0.key, value: $0.value, isSwitch: false) })
+                    }
+                    .ignoresSafeArea(edges: .bottom)
+                }
+            }
+        }
     }
 
     private var form: some View {

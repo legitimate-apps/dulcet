@@ -36,6 +36,8 @@ public data class StreamingField(
     public val key: String,
     /** `text`, `secret`, `switch`, `choice` or `note`. */
     public val type: String = "text",
+    /** At a service that is signed in to on its own page, [StreamingStep.url]: the cookie that holds this value then. */
+    public val cookie: String? = null,
     public val label: String? = null,
     public val help: String? = null,
     public val link: String? = null,

@@ -35,6 +35,8 @@ public struct DulcetStreamingStep: Identifiable, Hashable, Sendable {
         }
         public let id: String
         public let kind: Kind
+        /// The cookie that holds this value once the person has signed in on the service's own page.
+        public let cookie: String?
         public let label: String?
         public let help: String?
         public let link: URL?
@@ -44,8 +46,8 @@ public struct DulcetStreamingStep: Identifiable, Hashable, Sendable {
         public let error: String?
         public let options: [Option]
 
-        public init(id: String, kind: Kind, label: String?, help: String?, link: URL?, isRequired: Bool, isAdvanced: Bool, value: String?, error: String?, options: [Option]) {
-            self.id = id; self.kind = kind; self.label = label; self.help = help; self.link = link; self.isRequired = isRequired
+        public init(id: String, kind: Kind, cookie: String? = nil, label: String?, help: String?, link: URL?, isRequired: Bool, isAdvanced: Bool, value: String?, error: String?, options: [Option]) {
+            self.id = id; self.kind = kind; self.cookie = cookie; self.label = label; self.help = help; self.link = link; self.isRequired = isRequired
             self.isAdvanced = isAdvanced; self.value = value; self.error = error; self.options = options
         }
     }
@@ -61,6 +63,8 @@ public struct DulcetStreamingStep: Identifiable, Hashable, Sendable {
     public let progress: String?
     public let error: String?
     public let fields: [Field]
+    /// Asks for nothing that is typed: the person signs in on the service's page, and what it leaves there is the answer.
+    public var isSignIn: Bool { kind == .form && url != nil && fields.contains { $0.cookie != nil } }
 
     public init(id: String, service: String, kind: Kind, title: String?, text: String?, url: URL?, code: String?, developerToken: String?, progress: String?, error: String?, fields: [Field]) {
         self.id = id; self.service = service; self.kind = kind; self.title = title; self.text = text; self.url = url; self.code = code
