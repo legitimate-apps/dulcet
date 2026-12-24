@@ -296,23 +296,27 @@ struct DulcetDiscoverDetailView: View {
     private var albumReferences: [DulcetDiscoverLibraryRef] { item.map(model.references) ?? [] }
 
     /// Play and Shuffle for what the server has of the album, the Request button for what is missing.
-    private func albumActions(_ item: DulcetDiscoverItem) -> some View {
-        HStack(spacing: DulcetSpacing.sm) {
-            if let ref = albumReferences.first {
-                let target = DulcetPlayTarget.collection(.album, .init(providerInstanceID: ref.providerInstanceId, rawID: ref.id))
-                DulcetCollectionActions {
-                    DulcetHeaderPlayAction(isEnabled: true, isCollectionAction: true, isPlaying: presentationStore?.playsTarget(target) == true) {
-                        presentationStore?.pressPlay(target) { presentationStore?.playDiscoverAlbum(ref, title: item.title) }
-                    }
-                    .accessibilityIdentifier("discover.album.play")
-                } secondary: {
-                    DulcetHeaderShuffleAction(isEnabled: true) { presentationStore?.playDiscoverAlbum(ref, title: item.title, shuffle: true) }
-                        .accessibilityIdentifier("discover.album.shuffle")
+    @ViewBuilder private func albumActions(_ item: DulcetDiscoverItem) -> some View {
+        if let ref = albumReferences.first {
+            let target = DulcetPlayTarget.collection(.album, .init(providerInstanceID: ref.providerInstanceId, rawID: ref.id))
+            DulcetCollectionActions {
+                DulcetHeaderPlayAction(isEnabled: true, isCollectionAction: true, isPlaying: presentationStore?.playsTarget(target) == true) {
+                    presentationStore?.pressPlay(target) { presentationStore?.playDiscoverAlbum(ref, title: item.title) }
                 }
+                .accessibilityIdentifier("discover.album.play")
+            } secondary: {
+                DulcetHeaderShuffleAction(isEnabled: true) { presentationStore?.playDiscoverAlbum(ref, title: item.title, shuffle: true) }
+                    .accessibilityIdentifier("discover.album.shuffle")
+                request(item)
             }
-            if !model.isHere(item) {
-                DulcetRequestButton(item: item, model: model, source: wishSource(item), identifiers: ("discover.wish", "discover.wish"), size: .page)
-            }
+        } else {
+            request(item)
+        }
+    }
+
+    @ViewBuilder private func request(_ item: DulcetDiscoverItem) -> some View {
+        if !model.isHere(item) {
+            DulcetRequestButton(item: item, model: model, source: wishSource(item), identifiers: ("discover.wish", "discover.wish"), size: .page)
         }
     }
 
@@ -383,9 +387,11 @@ struct DulcetDiscoverDetailView: View {
     @ViewBuilder
     private func missing(_ song: DulcetDiscoverItem, on album: DulcetDiscoverItem, row: some View) -> some View {
         let source = DulcetWishSource(type: "album", id: album.id)
+        // Where the text is largest, the buttons of the rows around it stand at the top.
+        let edge: VerticalAlignment = dynamicTypeSize.isAccessibilitySize ? .top : .center
         let isAsked = model.isWaiting(for: song) || model.row(for: song)?.wish?.state == "unavailable"
         if isAsked {
-            HStack(spacing: DulcetSpacing.xs) {
+            HStack(alignment: edge, spacing: DulcetSpacing.xs) {
                 row
                 DulcetRequestButton(item: song, model: model, source: source)
             }
@@ -394,7 +400,7 @@ struct DulcetDiscoverDetailView: View {
                 DulcetHaptic.library.play()
                 model.add(song, source: source)
             }
-            HStack(spacing: DulcetSpacing.xs) {
+            HStack(alignment: edge, spacing: DulcetSpacing.xs) {
                 row
                 Menu { request } label: {
                     Image(systemName: "ellipsis").dulcetForeground(.secondaryTextOnWindow)

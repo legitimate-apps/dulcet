@@ -4,6 +4,7 @@ import com.legitimateapps.dulcet.server.ServerContext
 import com.legitimateapps.dulcet.server.v1.*
 import com.legitimateapps.dulcet.server.wishlist.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.*
@@ -12,7 +13,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 /** Cache public metadata first; visibility, rejected matches and availability are always local. */
 class DiscoverService(private val ctx:ServerContext) {
-    companion object { const val ARTIST_TILE_EDGE=500;private const val OPEN_PATIENCE=4_000L
+    companion object { const val ARTIST_TILE_EDGE=500;private const val OPEN_PATIENCE=4_000L;private const val HEAD_START=1_000L
         /** A page's own cover fills it, a list's is a thumbnail. Both sources have these two sizes. */
         private const val LARGE="-large";private const val PAGE=500
         fun plainArtwork(id:String)=id.removeSuffix(LARGE)
@@ -133,6 +134,17 @@ class DiscoverService(private val ctx:ServerContext) {
         DiscoverPage(page.value.songs.zip(here) { song,held -> DiscoverItem(id=unknown("$target:${song.disc}:${song.position}"),kind=DiscoverKind.Song,title=song.title,artist=song.artist,
             externalIds=song.isrc?.let { mapOf(SONG_ISRC to it) }.orEmpty(),artworkId=shown.artworkId,wishable=song.isrc!=null,disc=song.disc,position=song.position,
             availability=if(held==null)Availability() else Availability("held",listOf(held),"name")) },null,page.age)
+    /** MusicBrainz's own page if it comes soon; otherwise whichever is there first. MusicBrainz's answer goes on its way either way, for the next time. */
+    private suspend fun ownOrStandIn(userId:String,group:String)=coroutineScope {
+        val own=async { try { Result.success(albumOf(group)) } catch(e:UpstreamUnavailable) { Result.failure(e) } }
+        val soon=withTimeoutOrNull(HEAD_START) { own.await() }
+        if(soon?.isSuccess==true)return@coroutineScope soon to null
+        val open=async { openStandIn(userId,group) }
+        val first=select { own.onAwait { it.isSuccess };open.onAwait { it==null } }
+        if(first)own.await().let { if(it.isSuccess) { open.cancel();return@coroutineScope it to null } }
+        open.await()?.let { own.cancel();return@coroutineScope null to it }
+        own.await() to null
+    }
     /** The songs of a MusicBrainz album from the open catalogue, for when MusicBrainz isn't there in time. The page keeps the album's own id, so
      * a request, its answer and the tile that led here still mean the same album. Null when requests are off or the album isn't found there by name. */
     private suspend fun openStandIn(userId:String,group:String):DiscoverAlbumPage? {
@@ -140,12 +152,14 @@ class DiscoverService(private val ctx:ServerContext) {
         val named=ids.shownAlbum(group) ?: return null
         val page=try { withTimeoutOrNull(OPEN_PATIENCE) {
             ctx.deezer.editions(named.title,named.artist.orEmpty())
-                .filter { named.primaryType==null || it.item.primaryType==null || it.item.primaryType==named.primaryType }
-                .minWithOrNull(compareBy({ !it.item.title.equals(named.title,ignoreCase=true) },{ !SongTitles.plain(it.item.title) },{ it.item.releaseDate?.take(4)!=named.releaseDate?.take(4) },{ it.tracks }))
+                .filter { named.primaryType==null || it.item.primaryType==named.primaryType }
+                // A single and an album of one name: better no songs yet than the other one's.
+                .takeIf { found -> found.distinctBy { it.item.primaryType }.size==1 }
+                ?.minWithOrNull(compareBy({ !it.item.title.equals(named.title,ignoreCase=true) },{ !SongTitles.plain(it.item.title) },{ it.item.releaseDate?.take(4)!=named.releaseDate?.take(4) },{ it.tracks }))
                 ?.let { ctx.deezer.album(it.item.externalIds.getValue(DEEZER_ALBUM)) }
         } } catch(_:UpstreamUnavailable) { null } catch(_:UpstreamNotFound) { null } ?: return null
         val (byName,here)=ctx.discoverMatcher.openAlbum(userId,page.value)
-        val own=project(userId,named).let { if(byName.libraryItems.isEmpty())it else it.copy(availability=byName) }
+        val own=ids.register(named).copy(availability=if(byName.libraryItems.isEmpty())ctx.discoverMatcher.match(userId,named) else byName)
         return DiscoverAlbumPage(withArtist(userId,own).forPage(),emptyList(),null,openSongs(page,here,"deezer:${page.value.album.item.externalIds.getValue(DEEZER_ALBUM)}",own))
     }
     /** An album's page leads to its artist: in the library, or else where the album comes from. */
@@ -176,7 +190,9 @@ class DiscoverService(private val ctx:ServerContext) {
     }
     suspend fun album(userId:String,mbid:String,releaseId:String?=null):DiscoverAlbumPage {
         enabled();deezerId(mbid)?.let { return openAlbum(userId,it) };val group=canonicalMbid(mbid)
-        val (item,metadata)=try { albumOf(group) } catch(e:UpstreamUnavailable) { return (if(releaseId==null)openStandIn(userId,group) else null) ?: throw e }
+        val (item,metadata)=if(releaseId!=null)albumOf(group) else {
+            val (own,standIn)=ownOrStandIn(userId,group);if(standIn!=null)return standIn;own!!.getOrThrow()
+        }
         val editions=metadata.value.sortedWith(compareBy<Edition> { it.releaseDate ?: "9999" }.thenBy { it.releaseMbid })
         val selected=if(releaseId==null)editions.firstOrNull() else editions.firstOrNull { it.releaseMbid==canonicalMbid(releaseId) } ?: throw ApiProblem(404,"not-found")
         val matching=ctx.discoverMatcher.session(userId)
