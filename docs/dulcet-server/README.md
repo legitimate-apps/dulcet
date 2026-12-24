@@ -75,9 +75,9 @@ while it plays. A song is held in memory only, belongs to the person it was foun
 until its address and the server's own are set.
 
 Each person connects their own services in the app, and puts the one to ask first on top. Dulcet Server makes a user
-for them at Music Assistant, so nobody plays from somebody else's account. Apple Music has been tried. Spotify (needs
-Premium), TIDAL, Deezer, Qobuz and SoundCloud can be connected too, but nobody here has listened through them yet:
-please say how it went. YouTube Music needs a token generator beside Music Assistant; connect it there as its administrator.
+for them at Music Assistant, so nobody plays from somebody else's account. Apple Music has been tried, and SoundCloud
+with a free account: its songs come whole. Spotify (needs Premium), TIDAL, Deezer and Qobuz can be connected too, but
+nobody here has tried them yet: please say how it went. YouTube Music needs a token generator beside Music Assistant; connect it there as its administrator.
 
 | Setting | Default | Meaning |
 |---|---|---|
