@@ -2156,7 +2156,7 @@ struct DulcetReaderListBody<Rows: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
             if let window = model.window {
-                if case let .unavailable(reason) = window.freshness, window.listsNothing {
+                if let reason = window.itemsUnavailable, window.listsNothing {
                     DulcetReaderUnavailableView(reason: reason, subject: subject)
                 } else if window.listsNothing, window.freshness != .loading, window.itemsState != .loading {
                     Group {
@@ -2235,7 +2235,7 @@ struct DulcetReaderListRows<Rows: View>: View {
 
     var body: some View {
         if let window = model.window {
-            if case let .unavailable(reason) = window.freshness, window.items.isEmpty {
+            if let reason = window.itemsUnavailable, window.items.isEmpty {
                 DulcetReaderUnavailableView(reason: reason, subject: subject)
             } else if window.items.isEmpty, window.freshness != .loading, window.itemsState != .loading {
                 if let emptyState {
