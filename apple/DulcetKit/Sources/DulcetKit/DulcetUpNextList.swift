@@ -566,6 +566,13 @@ struct DulcetAutoplaySection: View {
 
     var body: some View {
         if toggle.isOn && !model.autoplay.isEmpty && !model.isStation {
+            section
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("dulcet.upNext.autoplay")
+        }
+    }
+
+    @ViewBuilder private var section: some View {
 #if os(iOS)
         // A row, so it scrolls away: as a pinned header it stood in a box over the songs under it.
         Section {
@@ -578,9 +585,6 @@ struct DulcetAutoplaySection: View {
 #else
         Section { autoplayRows } header: { heading.dulcetQueueRowInsets(vertical: 0, isHeader: true) }
 #endif
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("dulcet.upNext.autoplay")
-        }
     }
 
     @ViewBuilder
