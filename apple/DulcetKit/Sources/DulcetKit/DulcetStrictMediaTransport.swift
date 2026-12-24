@@ -1,6 +1,7 @@
 import Foundation
 import CFNetwork
 import Network
+import OSLog
 import Security
 
 /// Media sessions require the terminating HTTP chunk. Some system URL loading implementations
@@ -43,7 +44,8 @@ private final class MediaConnection: @unchecked Sendable {
     typealias Reader = (Data?, _ eof: Bool, NWError?) -> Void
     /// Dulcet Server and Navidrome wait longer. Where a server doesn't, the next piece opens a new one.
     private static let idleSeconds = 15.0
-    /// How long a server that fell silent on a kept connection gets new ones only.
+    /// How long a server that is slow to answer on any connection gets new ones only: on a kept one its silence
+    /// can't be told from a dead one's, and every piece would be asked for twice.
     private static let restSeconds = 300.0
     nonisolated(unsafe) private static var resting: [Key: Date] = [:]
     private static let keptPerServer = 2
@@ -54,6 +56,8 @@ private final class MediaConnection: @unchecked Sendable {
     private var reader: Reader?
     private var isReading = false
     private var keptAt = Date.distantPast
+    /// From the last question to its answer's first bytes.
+    var wait: TimeInterval = 1
     /// The network went away under it, or a better one came: it finishes its piece and gets no other.
     private var isOutdated = false
 
@@ -68,9 +72,11 @@ private final class MediaConnection: @unchecked Sendable {
         dropIfKept()
     }
 
+    /// The server answers slowly.
+    static func rest(_ key: Key) { resting[key] = Date() }
+
     /// One kept connection turned out dead, so the others to that server are as old or older.
-    static func distrust(_ key: Key, silent: Bool) {
-        if silent { resting[key] = Date() }
+    static func distrust(_ key: Key) {
         while let other = kept.first(where: { $0.key == key }) { other.dropIfKept() }
     }
 
@@ -138,12 +144,16 @@ private final class MediaConnection: @unchecked Sendable {
 }
 
 final class DulcetStrictMediaURLProtocol: URLProtocol, @unchecked Sendable {
+    private static let log = Logger(subsystem: "com.legitimateapps.dulcet", category: "PlaybackResource")
     /// One for all: what a kept connection says and who asks on it next are always in one order.
     static let queue = DispatchQueue(label: "com.legitimateapps.dulcet.media-framing", qos: .userInitiated)
     var queue: DispatchQueue { Self.queue }
     private var connection: MediaConnection?
     /// This request went out on a kept connection and nothing of its answer was accepted yet.
     private var isTryingKept = false
+    private var asked = Date.distantPast
+    /// A kept connection stayed silent, and this request is out again on a new one.
+    private var followsSilence = false
     private var timeout: DispatchWorkItem?
     private var timeoutGeneration = 0
     private var finished = false
@@ -235,6 +245,7 @@ final class DulcetStrictMediaURLProtocol: URLProtocol, @unchecked Sendable {
     }()
 
     private func send(_ message: Data, on connection: MediaConnection) {
+        asked = Date()
         refreshIdleTimeout()
         connection.socket.send(content: message, completion: .contentProcessed { [weak self] error in
             guard let self, !finished, self.connection === connection else { return }
@@ -249,7 +260,9 @@ final class DulcetStrictMediaURLProtocol: URLProtocol, @unchecked Sendable {
     private func lost(_ error: URLError) {
         guard isTryingKept else { finish(error: error); return }
         isTryingKept = false
-        if let connection { MediaConnection.distrust(connection.key, silent: error.code == .timedOut) }
+        followsSilence = error.code == .timedOut
+        Self.log.notice("kept connection gave nothing, silent=\(self.followsSilence, privacy: .public)")
+        if let connection { MediaConnection.distrust(connection.key) }
         connection?.close()
         connection = nil
         parser = StrictMediaHTTPParser()
@@ -266,7 +279,8 @@ final class DulcetStrictMediaURLProtocol: URLProtocol, @unchecked Sendable {
         }
         timeout = work
         // After a change of network a kept connection can stay silent instead of ending.
-        let patience = isTryingKept ? min(Self.keptPatience, request.timeoutInterval) : request.timeoutInterval
+        let kept = min(Self.keptPatience, max(1.5, 6 * (connection?.wait ?? 1)))
+        let patience = isTryingKept ? min(kept, request.timeoutInterval) : request.timeoutInterval
         queue.asyncAfter(deadline: .now() + max(0.01, patience), execute: work)
     }
 
@@ -276,7 +290,14 @@ final class DulcetStrictMediaURLProtocol: URLProtocol, @unchecked Sendable {
         connection?.read { [weak self] data, eof, error in
             guard let self, !finished else { return }
             do {
-                if let data, !data.isEmpty { refreshIdleTimeout(); try parser.append(data) }
+                if let data, !data.isEmpty {
+                    if parser.status == 0, let connection {
+                        connection.wait = Date().timeIntervalSince(asked)
+                        if followsSilence, connection.wait > Self.keptPatience { MediaConnection.rest(connection.key) }
+                    }
+                    refreshIdleTimeout()
+                    try parser.append(data)
+                }
                 if isTryingKept {
                     if parser.status < 200, !eof, error == nil { receive(); return }
                     // Whatever isn't this piece, a refusal too, is asked for again on a connection of its own.
