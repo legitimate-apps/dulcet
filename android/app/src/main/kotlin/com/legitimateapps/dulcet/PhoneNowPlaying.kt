@@ -127,6 +127,8 @@ import com.legitimateapps.dulcet.core.AndroidLyricsState
 import com.legitimateapps.dulcet.core.AndroidPlaybackController
 import com.legitimateapps.dulcet.core.AndroidPlaybackState
 import com.legitimateapps.dulcet.core.AndroidRepeatMode
+import com.legitimateapps.dulcet.core.AndroidTrack
+import com.legitimateapps.dulcet.library.DiscoverWishlistSession
 import com.legitimateapps.dulcet.search.SearchAccount
 import com.legitimateapps.dulcet.ui.ArtworkImages
 import com.legitimateapps.dulcet.ui.DulcetIcons
@@ -242,8 +244,13 @@ internal fun NowPlayingScreen(
     val track = state.queue.getOrNull(state.currentIndex ?: -1)
     val lyrics = library?.let { rememberNowPlayingLyrics(it, state) }
     val lyricsMissing = lyrics?.publication?.state == AndroidLyricsState.None
-    // The header's library control: the heart, trailing the title. The stars live in the More sheet.
-    val heart: (@Composable () -> Unit)? = library?.let { session -> { NowPlayingFavourite(session, state) } }
+    val wishlist = library?.discoverWishlist
+    WatchSongRequests(wishlist, state.queue.map { it.track })
+    // The header's library control, trailing the title: the heart, or for a streaming service's song its request.
+    // The stars live in the More sheet.
+    val heart: (@Composable () -> Unit)? = library?.let { session -> {
+        if (track?.track?.service != null) SongRequestButton(wishlist, track.track, "player.request") else NowPlayingFavourite(session, state)
+    } }
     // A saved account not yet connected (§13.1): what the player can do without the server, and Reconnect.
     val saved: (@Composable () -> Unit)? = library?.let { session -> { NowPlayingSavedNotice(session, account, state) } }
     val surface = MaterialTheme.colorScheme.surface
@@ -277,7 +284,7 @@ internal fun NowPlayingScreen(
                 modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().displayCutoutPadding())
         }
     }
-    if (showQueue) UpNextSheet(account, state, playback, top) { showQueue = false }
+    if (showQueue) UpNextSheet(account, state, playback, wishlist) { showQueue = false }
     if (showMore) NowPlayingMoreSheet(account, state, playback, library, openAlbum) { showMore = false }
     if (showSleep) SleepTimerSheet(state, playback::setSleepTimer) { showSleep = false }
     if (showLyrics && library != null && lyrics != null) {
@@ -591,7 +598,10 @@ private fun PlayerHeader(
             Icon(DulcetIcons.ExpandMore, stringResource(R.string.action_close_player))
         }
         Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-            if (twoLine && state.album != null) {
+            if (state.station != null) {
+                Text(state.station?.title.orEmpty(), Modifier.testTag("player.station"), style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+            } else if (twoLine && state.album != null) {
                 Text(stringResource(R.string.player_playing_from), style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                 Text(state.album.orEmpty(), style = MaterialTheme.typography.labelLarge, maxLines = 1,
@@ -705,7 +715,8 @@ private fun Transport(state: AndroidPlaybackState, playback: AndroidPlaybackCont
     })
     PlayerControlRow(
         first = {
-            ToggleIcon(DulcetIcons.Shuffle, stringResource(R.string.action_shuffle), state.shuffle, "player.shuffle") {
+            ToggleIcon(DulcetIcons.Shuffle, stringResource(R.string.action_shuffle), state.shuffle, "player.shuffle",
+                enabled = state.station == null) {
                 playback.setShuffle(!state.shuffle)
             }
         },
@@ -724,7 +735,8 @@ private fun Transport(state: AndroidPlaybackState, playback: AndroidPlaybackCont
         },
         last = {
             ToggleIcon(if (state.repeatMode == AndroidRepeatMode.One) DulcetIcons.RepeatOne else DulcetIcons.Repeat,
-                repeatLabel, state.repeatMode != AndroidRepeatMode.Off, "player.repeat", playback::cycleRepeatMode)
+                repeatLabel, state.repeatMode != AndroidRepeatMode.Off, "player.repeat",
+                enabled = state.station == null, onClick = playback::cycleRepeatMode)
         },
     )
 }
@@ -811,6 +823,7 @@ private fun Scrubber(state: AndroidPlaybackState, playback: AndroidPlaybackContr
         Text(formatDuration(shown), style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f).testTag("player.position"))
+        state.queue.getOrNull(state.currentIndex ?: -1)?.track?.service?.let { ServiceMark(it) }
         Text(duration?.let { "-" + formatDuration(it - shown) } ?: "", style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.End, modifier = Modifier.weight(1f))
@@ -819,11 +832,11 @@ private fun Scrubber(state: AndroidPlaybackState, playback: AndroidPlaybackContr
 
 /** The transport toggles keep their glyph size and mark selection with tint and a dot. */
 @Composable
-private fun ToggleIcon(icon: ImageVector, label: String, active: Boolean, tag: String, onClick: () -> Unit) {
+private fun ToggleIcon(icon: ImageVector, label: String, active: Boolean, tag: String, enabled: Boolean = true, onClick: () -> Unit) {
     val onOff = stringResource(if (active) R.string.state_on else R.string.state_off)
     val color = MaterialTheme.colorScheme
     val modifier = Modifier.size(TOUCH_TARGET).testTag(tag).semantics { stateDescription = onOff }
-    IconToggleButton(checked = active, onCheckedChange = { onClick() }, modifier = modifier,
+    IconToggleButton(checked = active, onCheckedChange = { onClick() }, modifier = modifier, enabled = enabled,
         colors = IconButtonDefaults.iconToggleButtonColors(checkedContentColor = color.primary)) {
         Box(Modifier.size(TOUCH_TARGET), contentAlignment = Alignment.Center) {
             Icon(icon, label, Modifier.size(DulcetSizes.icon))
@@ -855,13 +868,14 @@ private class ControllerUpNextActions(private val controller: AndroidPlaybackCon
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun UpNextSheet(account: SearchAccount, state: AndroidPlaybackState, playback: AndroidPlaybackController, tint: Color, dismiss: () -> Unit) {
+private fun UpNextSheet(account: SearchAccount, state: AndroidPlaybackState, playback: AndroidPlaybackController, wishlist: DiscoverWishlistSession?, dismiss: () -> Unit) {
     // At the largest fonts the sheet opens expanded: at a half peek it would show a single row.
     val expanded = LocalDensity.current.fontScale >= 1.5f
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = expanded)
     PhoneModalBottomSheet(onDismissRequest = dismiss, sheetState = sheet, containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier.testTag("player.upnext")) {
-        UpNextList(account, state, remember(playback) { ControllerUpNextActions(playback) }, autoplay = playback::setAutoplay)
+        UpNextList(account, state, remember(playback) { ControllerUpNextActions(playback) }, autoplay = (playback::setAutoplay).takeIf { state.station == null },
+            request = { track, tag -> SongRequestButton(wishlist, track, tag) })
     }
 }
 
@@ -894,6 +908,8 @@ internal fun UpNextList(
     state: AndroidPlaybackState,
     actions: UpNextActions,
     autoplay: ((Boolean) -> Unit)? = null,
+    /** The arrow of a streaming service's song. */
+    request: @Composable (AndroidTrack, String) -> Unit = { _, _ -> },
 ) {
     val context = LocalContext.current
     fun answered(accepted: Boolean) { if (!accepted) queueEditRefused(context) }
@@ -901,7 +917,7 @@ internal fun UpNextList(
     val firstUpcoming = state.currentIndex?.plus(1) ?: 0
     var confirmClear by remember { mutableStateOf(false) }
     if (state.queue.isEmpty()) {
-        UpNextHeader(showClear = false) {}
+        UpNextHeader(state.station?.title, showClear = false) {}
         Text(stringResource(R.string.up_next_empty), Modifier.padding(16.dp))
         if (autoplay != null) AutoplayHeader(state, autoplay)
         return
@@ -924,17 +940,17 @@ internal fun UpNextList(
             val canMoveDown = upcoming && position < state.queue.lastIndex
             val id = entry.queueEntryId
             if (position == firstUpcoming) {
-                UpNextHeader(showClear = true) { confirmClear = true }
+                UpNextHeader(state.station?.title, showClear = true) { confirmClear = true }
             }
             if (entry.isAutoplay && (position == 0 || !state.queue[position - 1].isAutoplay)) {
                 AutoplayHeader(state, autoplay)
             }
-            if (current) NowPlayingQueueRow(account, state, entry, position)
+            if (current) NowPlayingQueueRow(account, state, entry, position, request)
             else QueueEntryRow(account, entry, position, past, upcoming, canMoveUp, canMoveDown, drag, actions,
-                moveUp, moveDown, remove) { answered(it) }
+                moveUp, moveDown, remove, request) { answered(it) }
         }
         if (firstUpcoming >= state.queue.size) {
-            item { UpNextHeader(showClear = false) {} }
+            item { UpNextHeader(state.station?.title, showClear = false) {} }
         }
         if (!hasAutoplayRows && autoplay != null) {
             item { AutoplayHeader(state, autoplay) }
@@ -963,11 +979,14 @@ internal fun UpNextList(
 
 /** The sheet's title row: "Up Next", with Clear centred against it while there is anything to clear. */
 @Composable
-private fun UpNextHeader(showClear: Boolean, onClear: () -> Unit) {
+private fun UpNextHeader(station: String?, showClear: Boolean, onClear: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Text(stringResource(R.string.action_up_next), Modifier.weight(1f),
-            style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Column(Modifier.weight(1f)) {
+            Text(stringResource(R.string.action_up_next), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            if (station != null) Text(station, Modifier.testTag("player.upnext.station"), style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
         if (showClear) {
             TextButton(onClick = onClear, modifier = Modifier.testTag("player.upnext.clear").heightIn(min = TOUCH_TARGET)) {
                 Text(stringResource(SharedR.string.queue_clear))
@@ -996,7 +1015,8 @@ private fun AutoplayHeader(state: AndroidPlaybackState, autoplay: ((Boolean) -> 
 
 /** The playing entry: primary text and the equaliser glyph instead of an edit affordance. */
 @Composable
-private fun NowPlayingQueueRow(account: SearchAccount?, state: AndroidPlaybackState, entry: AndroidQueueEntry, position: Int) {
+private fun NowPlayingQueueRow(account: SearchAccount?, state: AndroidPlaybackState, entry: AndroidQueueEntry, position: Int,
+                               request: @Composable (AndroidTrack, String) -> Unit) {
     ListItem(
         headlineContent = {
             WrappedTitleText(entry.track.title.ifBlank { stringResource(R.string.now_playing_loading) }, maxLines = if (isLargeText()) 2 else 1,
@@ -1012,8 +1032,11 @@ private fun NowPlayingQueueRow(account: SearchAccount?, state: AndroidPlaybackSt
         },
         // In a touch-target box like the other rows' trailing buttons, so its ink shares their column.
         trailingContent = { TrailingSlot {
-            Box(Modifier.size(DulcetSizes.touchTarget), contentAlignment = Alignment.Center) {
-                NowPlayingIndicator(state.playWhenReady)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (entry.track.service != null) request(entry.track, "player.upnext.$position.request")
+                Box(Modifier.size(DulcetSizes.touchTarget), contentAlignment = Alignment.Center) {
+                    NowPlayingIndicator(state.playWhenReady)
+                }
             }
         } },
         colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.secondaryContainer,
@@ -1037,6 +1060,7 @@ private fun QueueEntryRow(
     moveUp: String,
     moveDown: String,
     remove: String,
+    request: @Composable (AndroidTrack, String) -> Unit,
     answered: (Boolean) -> Unit,
 ) {
     val id = entry.queueEntryId
@@ -1048,6 +1072,7 @@ private fun QueueEntryRow(
         leadingContent = { if (account != null) CentredSlot { Artwork(account, entry.track.artworkKey, entry.track.title, DulcetSizes.rowArt, entity = ArtworkEntity.Song) } },
         trailingContent = { TrailingSlot {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                if (entry.track.service != null) request(entry.track, "player.upnext.$position.request")
                 if (upcoming) {
                     UpNextEntryMenu("player.upnext.$position",
                         onMoveUp = if (canMoveUp) { { answered(actions.moveEntry(id, position - 1)) } } else null,
@@ -1273,10 +1298,10 @@ private fun NowPlayingMoreSheet(
         modifier = Modifier.testTag("player.more.sheet")) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
             PlayerSheetHeader(account, state.artworkKey, state.title, state.artist)
-            if (library != null && track != null) {
+            if (library != null && track != null && track.service == null) {
                 NowPlayingRating(library, state)
             }
-            if (openAlbum != null && track?.albumRawId != null) {
+            if (openAlbum != null && track?.albumRawId != null && track.service == null) {
                 ListItem(
                     headlineContent = { Text(stringResource(R.string.player_go_to_album)) },
                     leadingContent = { PlayerSheetLeadingIcon(DulcetIcons.Album) },
@@ -1285,7 +1310,8 @@ private fun NowPlayingMoreSheet(
                         .clickable { dismiss(); openAlbum(track.albumRawId!!) },
                 )
             }
-            PhoneListeningSession(state, { sleepOpen = true }, { fadeOpen = true }, playback::setAutoplay)
+            PhoneListeningSession(state, { sleepOpen = true }, { fadeOpen = true },
+                (playback::setAutoplay).takeIf { state.station == null })
             Spacer(Modifier.height(DulcetSpacing.l))
         }
     }

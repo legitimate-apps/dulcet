@@ -22,6 +22,25 @@ private val DulcetDark = darkColorScheme(
     secondary = Color(0xFFE0BDCA), tertiary = Color(0xFFF4BA93),
 )
 
+/** Asking for music the server doesn't have: the same blue in both themes and beside any wallpaper color, as on the other platforms. */
+internal object DulcetRequestColors {
+    val fill = Color(0xFF3357C7)
+    val askedFill = Color(0x263357C7)
+    val askedFillDark = Color(0x33FFFFFF)
+}
+
+/** The streaming services' own colors, behind their marks. */
+internal object DulcetServiceColors {
+    fun of(service: String): Color = when (service) {
+        "apple_music" -> Color(0xFFFA2E4A)
+        "spotify" -> Color(0xFF1FD661)
+        "ytmusic" -> Color(0xFFFF0000)
+        "deezer" -> Color(0xFFA338FF)
+        "soundcloud" -> Color(0xFFFF5400)
+        else -> Color.Black
+    }
+}
+
 /** Material You on Android 12 and later; the Dulcet palette before that. Follows the system theme. */
 @Composable
 internal fun DulcetTheme(content: @Composable () -> Unit) {
