@@ -35,7 +35,7 @@ if has_wifi_gate:
     refusal = source[refusal_start:refusal_end]
 strict = (ROOT / 'apple/DulcetKit/Sources/DulcetKit/DulcetStrictMediaTransport.swift').read_text()
 a = strict.index('        let parameters: NWParameters\n')
-b = strict.index('        let connection = NWConnection(', a)
+b = strict.index('        let connection = MediaConnection(', a)
 mapping = strict[a:b]
 harness = r'''
 import Foundation

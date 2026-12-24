@@ -612,6 +612,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private var windows: [(instant: ContinuousClock.Instant, speed: Int32)] = []
     private var measurementStart = ContinuousClock.now
     private var choiceStart = ContinuousClock.now
+    private var successorBytes: UInt64 = 0
     // Retain the decision across discard, deferred preparation and buffering retries.
     private var successorChoice: (session: String, id: DulcetProviderItemID, quality: StreamingQuality, replaced: Bool)?
 
@@ -704,6 +705,16 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         guard let next = preload, !next.endHeld, next.qualityRead != nil,
               nextStreamingQuality == .automatic, sourceRates[next.track.id] != nil,
               let choice = successorChoice, choice.id == next.track.id, !choice.replaced else { return }
+        if choice.quality == .original, let here = next.resource?.receivedPlaybackBytes {
+            // It starts at once with ten seconds of it here. While its beginning comes, the playing song has
+            // only a part of the link, which says nothing against the original.
+            if here >= UInt64(max(0, sourceRates[next.track.id] ?? 0)) * 1_250 { return }
+            if here != successorBytes {
+                successorBytes = here
+                choiceStart = clock.now
+                return
+            }
+        }
         let evidence = freshWindows
         guard evidence.count == 3, evidence.allSatisfy({
             $0.instant > choiceStart && measuredQuality(next.track, speed: $0.speed) != choice.quality
