@@ -61,8 +61,9 @@ public object DiscoverWishlistConformanceContract {
                         waitFor {publication?.wishlistSettled==true && publication?.wishlistLoading==false}
                         check(publication!!.access.canSearch && publication!!.access.canAddWish)
                         client.setQuery("Fixture")
-                        waitFor {publication?.groups?.singleOrNull {it.kind=="song"}?.page?.items?.isNotEmpty()==true}
-                        val target=publication!!.groups.single {it.kind=="song"}.page!!.items.first {it.target?.mbid=="00000001-1111-4111-8111-111111111111"}
+                        // The fixture hands requests on, so Search offers albums. The song that arrives later comes from the server's own list.
+                        waitFor {publication?.groups?.singleOrNull()?.takeIf {it.kind=="album"}?.page?.items?.isNotEmpty()==true}
+                        val target=RestDiscoverTransport(dulcet.reader).search(DiscoverKind.Song,"Fixture",null).value().items.first {it.target?.mbid=="00000001-1111-4111-8111-111111111111"}
                         control.scenario("lost-add-receipt")
                         val added=awaitDiscover<WishEnqueued> {client.add(target,WishSource("search",null),it)}.value()
                         waitFor {DiscoverStore(database.primary.database,"discover-session").pendingCount()==1L}
