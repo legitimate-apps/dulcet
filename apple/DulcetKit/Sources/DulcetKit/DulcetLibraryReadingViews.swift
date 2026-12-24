@@ -3385,6 +3385,13 @@ struct DulcetReaderTrackListPage: View {
     }
 
 #if !os(tvOS)
+    /// The album's songs once the page has all of them, or none.
+    private func everySong(_ window: DulcetLibraryWindow?) -> [DulcetFavouriteTarget] {
+        guard let window, window.itemsState == .present, showCompleteAlbum == nil,
+              let count = window.header?.songCount, count == window.items.count else { return [] }
+        return window.items.compactMap(\.favouriteTarget)
+    }
+
     /// The page's More. On iOS the header is a `List` cell, and a cell scrolled out of the list
     /// takes its toolbar items with it, so the page carries them instead of the header.
     @ToolbarContentBuilder
@@ -3393,13 +3400,13 @@ struct DulcetReaderTrackListPage: View {
 #if os(iOS)
             if kind == .album, !openedFromDownloaded, store.libraryIsPicked, let target = item.favouriteTarget {
                 ToolbarItem(placement: .primaryAction) {
-                    DulcetMyLibraryButton(target: target, style: .glyph, itemTitle: item.displayTitle)
+                    DulcetMyLibraryButton(target: target, style: .glyph, songs: everySong(window), itemTitle: item.displayTitle)
                 }
             }
 #elseif os(macOS)
             if kind == .album, store.libraryIsPicked, let target = item.favouriteTarget {
                 ToolbarItem(placement: .primaryAction) {
-                    DulcetMyLibraryButton(target: target, style: .toolbar, itemTitle: item.displayTitle)
+                    DulcetMyLibraryButton(target: target, style: .toolbar, songs: everySong(window), itemTitle: item.displayTitle)
                         .dulcetToolbarMenuTint()
                 }
             }

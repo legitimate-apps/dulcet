@@ -46,6 +46,8 @@ struct DulcetMyLibraryButton: View {
     var style: Style? = nil
     /// Draws nothing for what is already in My Library. What is added here keeps its check while on screen.
     var offersOnlyAdding = false
+    /// Every song of an album, where the page has them all: an album whose songs were added one by one is in as well.
+    var songs: [DulcetFavouriteTarget] = []
     var itemTitle: String? = nil
     /// What the last tap asked for, drawn until the Library publishes it: the change is recorded at
     /// once, but the whole Library is read again before it says so.
@@ -70,10 +72,12 @@ struct DulcetMyLibraryButton: View {
             // Read the observable publication so a membership change invalidates this control.
             let _ = session.myLibrary
             let membership = session.myLibraryMembership(target, albumRawID: albumRawID)
-            let on = membership == .added
+            let on = membership == .added || (membership == .partial && !songs.isEmpty && songs.allSatisfy {
+                session.myLibraryMembership($0, albumRawID: target.id.rawID) == .added
+            })
             let inheritedOnly = on && target.kind == .track &&
                 session.myLibraryTrackHasOnlyAlbumMembership(target, albumRawID: albumRawID)
-            let title = Self.title(membership: membership, trackHasOnlyAlbumMembership: inheritedOnly)
+            let title = Self.title(membership: on ? .added : membership, trackHasOnlyAlbumMembership: inheritedOnly)
             let identifier = style != nil ? "dulcet.membership.quick" : "dulcet.membership"
             if let style {
                 let shown = answered ?? on
