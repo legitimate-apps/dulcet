@@ -421,7 +421,7 @@ struct DulcetMyLibrarySectionPage: View {
                     .environment(\.defaultMinListRowHeight, 0)
                     .modifier(DulcetListMargins())
                     .modifier(DulcetSystemScrollChrome())
-                    .refreshable { refresh() }
+                    .dulcetRefreshable(store) { refresh() }
 #else
                     ScrollView {
                         VStack(alignment: .leading, spacing: DulcetSpacing.md) {
@@ -435,7 +435,7 @@ struct DulcetMyLibrarySectionPage: View {
                     }
                     .modifier(DulcetSystemScrollChrome())
 #if !os(tvOS)
-                    .refreshable { refresh() }
+                    .dulcetRefreshable(store) { refresh() }
 #endif
 #endif
                 }
@@ -797,7 +797,7 @@ struct DulcetMyLibraryView: View {
             .listStyle(.plain)
             .modifier(DulcetSystemScrollChrome())
 #if !os(tvOS)
-            .refreshable { refresh() }
+            .dulcetRefreshable(store) { refresh() }
 #endif
         }
     }
@@ -869,7 +869,7 @@ struct DulcetMyLibraryView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
 #if !os(tvOS)
-                .refreshable { refresh() }
+                .dulcetRefreshable(store) { refresh() }
 #endif
             }
         }
@@ -1005,7 +1005,7 @@ struct DulcetPersonalLibraryRoot: View {
         .listStyle(.plain)
         .modifier(DulcetSystemScrollChrome())
 #if !os(tvOS)
-        .refreshable { store.librarySession?.reconnect() }
+        .dulcetRefreshable(store) { store.librarySession?.reconnect() }
 #endif
     }
 }

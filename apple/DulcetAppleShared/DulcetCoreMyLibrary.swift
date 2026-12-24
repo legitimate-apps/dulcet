@@ -14,7 +14,8 @@ extension DulcetCoreLibraryReader: DulcetMyLibraryReading {
                 self.offlineHydrationOperation = nil
                 self.attemptedOfflineHydration = []
             }
-            var membership = [publication.value.availability]
+            // With the time of the last read: a download is released only after a complete one.
+            var membership = [publication.value.availability, String(publication.value.lastReadAtEpochMillis)]
             for album in publication.value.albums {
                 membership += ["album", album.rawId, String(album.explicitlyAdded), String(album.memberSongCount), String(album.pending)]
             }

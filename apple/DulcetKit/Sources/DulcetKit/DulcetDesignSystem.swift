@@ -258,6 +258,9 @@ extension Color {
     static let dulcetOffline = Color(nsColor: DulcetContrastColor.offline)
     static let dulcetDanger = Color(nsColor: DulcetContrastColor.danger)
     static let dulcetOnline = Color(nsColor: DulcetContrastColor.online)
+    static let dulcetRequest = Color(nsColor: DulcetContrastColor.request)
+    static let dulcetRequested = Color(nsColor: DulcetContrastColor.requested)
+    static let dulcetRequestedFill = Color(nsColor: DulcetContrastColor.requestedFill)
     static let dulcetWindow = Color(nsColor: .windowBackgroundColor)
     static let dulcetControl = Color(nsColor: .controlBackgroundColor)
     /// The system's grey for a selection while the keyboard is elsewhere.
@@ -274,6 +277,9 @@ extension Color {
     static let dulcetOffline = Color(uiColor: DulcetContrastColor.offline)
     static let dulcetDanger = Color(uiColor: DulcetContrastColor.danger)
     static let dulcetOnline = Color(uiColor: DulcetContrastColor.online)
+    static let dulcetRequest = Color(uiColor: DulcetContrastColor.request)
+    static let dulcetRequested = Color(uiColor: DulcetContrastColor.requested)
+    static let dulcetRequestedFill = Color(uiColor: DulcetContrastColor.requestedFill)
     static let dulcetWindow = Color(uiColor: .systemBackground)
     static let dulcetControl = Color(uiColor: .secondarySystemBackground)
     static let dulcetSeparator = Color(uiColor: .separator)
@@ -336,6 +342,19 @@ enum DulcetContrastColor {
         dark: NSColor(red: 0.18, green: 0.18, blue: 0.19, alpha: 1)
     )
 
+    /// The Request button keeps one blue in light and dark; once asked, its mark stands on a soft fill.
+    static let request = NSColor(red: 0.20, green: 0.34, blue: 0.78, alpha: 1)
+    static let requested = adaptive(
+        name: "DulcetRequested",
+        light: NSColor(red: 0.20, green: 0.34, blue: 0.78, alpha: 1),
+        dark: NSColor(red: 1, green: 1, blue: 1, alpha: 1)
+    )
+    static let requestedFill = adaptive(
+        name: "DulcetRequestedFill",
+        light: NSColor(red: 0.20, green: 0.34, blue: 0.78, alpha: 0.15),
+        dark: NSColor(red: 1, green: 1, blue: 1, alpha: 0.20)
+    )
+
     private static func adaptive(name: String, light: NSColor, dark: NSColor) -> NSColor {
         NSColor(name: NSColor.Name(name)) { appearance in
             appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
@@ -364,6 +383,17 @@ enum DulcetContrastColor {
         dark: UIColor(red: 0.30, green: 0.84, blue: 0.42, alpha: 1)
     )
 
+    /// The Request button keeps one blue in light and dark; once asked, its mark stands on a soft fill.
+    static let request = UIColor(red: 0.20, green: 0.34, blue: 0.78, alpha: 1)
+    static let requested = adaptive(
+        light: UIColor(red: 0.20, green: 0.34, blue: 0.78, alpha: 1),
+        dark: UIColor(red: 1, green: 1, blue: 1, alpha: 1)
+    )
+    static let requestedFill = adaptive(
+        light: UIColor(red: 0.20, green: 0.34, blue: 0.78, alpha: 0.15),
+        dark: UIColor(red: 1, green: 1, blue: 1, alpha: 0.20)
+    )
+
     private static func adaptive(light: UIColor, dark: UIColor) -> UIColor {
         UIColor { traits in
             traits.userInterfaceStyle == .dark ? dark : light
@@ -389,6 +419,11 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
     /// is light on the dark accent of light mode and dark on the light accent of dark mode --
     /// the ancestor's primary-text style would otherwise paint it black on blue.
     case labelOnAccentFill = "label/accent-fill"
+#if os(iOS) || os(macOS)
+    /// The Request button's mark, before and after the tap.
+    case requestIconOnFill = "request-icon/request-fill"
+    case requestedIconOnFill = "requested-icon/requested-fill"
+#endif
 #if os(macOS)
     /// The selected song's row while the keyboard is elsewhere.
     case primaryTextOnUnfocusedSelection = "primary-text/unfocused-selection"
@@ -427,6 +462,12 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
             .dulcetAccent
         case .labelOnAccentFill:
             .dulcetWindow
+#if os(iOS) || os(macOS)
+        case .requestIconOnFill:
+            .white
+        case .requestedIconOnFill:
+            .dulcetRequested
+#endif
 #if os(macOS)
         case .primaryTextOnUnfocusedSelection, .primaryTextOnPlate:
             .primary
@@ -471,6 +512,12 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
             [AnyShapeStyle(Color.dulcetWindow), AnyShapeStyle(.regularMaterial)]
         case .labelOnAccentFill:
             [AnyShapeStyle(Color.dulcetWindow), AnyShapeStyle(Color.dulcetAccent)]
+#if os(iOS) || os(macOS)
+        case .requestIconOnFill:
+            [AnyShapeStyle(Color.dulcetRequest)]
+        case .requestedIconOnFill:
+            [AnyShapeStyle(Color.dulcetWindow), AnyShapeStyle(Color.dulcetRequestedFill)]
+#endif
 #if os(macOS)
         case .primaryTextOnUnfocusedSelection, .secondaryTextOnUnfocusedSelection:
             [AnyShapeStyle(Color.dulcetWindow), AnyShapeStyle(Color.dulcetUnfocusedSelection)]
@@ -1112,13 +1159,13 @@ struct DulcetArtworkSurface: View {
         }
     }
 
-    /// An artist with no picture: the system's grey and a dim silhouette, quieter than anything
+    /// An artist with no picture: the system's grey and a dim microphone as in Music, quieter than anything
     /// the person can act on, in light and dark alike.
     @ViewBuilder
     private var artistPlaceholder: some View {
         Color.gray.opacity(0.26)
-        Image(systemName: "person.fill")
-            .font(.system(size: max(14, size * 0.46), weight: .regular))
+        Image(systemName: "music.mic")
+            .font(.system(size: max(14, size * 0.42), weight: .regular))
             .foregroundStyle(Color.gray.opacity(0.72)) // dulcet-contrast-waiver: decorative-artwork
             .accessibilityHidden(true)
     }

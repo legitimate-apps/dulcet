@@ -72,7 +72,11 @@ data class DiscoverWish(val id: String, val userId: String, val target: Discover
     val kind: String, val snapshot: WishSnapshot, val source: WishSource,
     val addedAtMillis: Long, val updatedAtMillis: Long, val state: String,
     val note: String?, val noteAtMillis: Long?, val fulfilledAtMillis: Long?,
-    val libraryItem: DiscoverLibraryRef?, val availability: DiscoverAvailability, val revision: String)
+    val libraryItem: DiscoverLibraryRef?, val availability: DiscoverAvailability, val revision: String,
+    /** The album's MusicBrainz name, once found for a wish made from the open catalogue. Pages from MusicBrainz know it by this one. */
+    val matchedTarget: DiscoverTarget? = null) {
+    fun isFor(item: DiscoverTarget?): Boolean = item != null && (item == target || item == matchedTarget)
+}
 @HiddenFromObjC
 @Serializable
 data class WishFilter(val kind: String? = null, val state: String? = null,
@@ -128,7 +132,10 @@ data class DiscoverGroup(val kind: String, val page: DiscoverPage?, val loading:
 @HiddenFromObjC
 @Serializable
 data class WishRow(val key: String, val wish: DiscoverWish?, val pendingAdd: WishMutation.Add?,
-    val pending: Boolean, val error: DiscoverFailure?) // key stable across acknowledgement
+    val pending: Boolean, val error: DiscoverFailure?) { // key stable across acknowledgement
+    /** Whether this is the wish for [item], by either of its names. */
+    fun isFor(item: DiscoverTarget?): Boolean = item != null && (wish?.isFor(item) ?: (pendingAdd?.target == item))
+}
 @HiddenFromObjC
 @Serializable
 data class DiscoverPublication(val providerInstanceId: String, val generation: Long,

@@ -197,7 +197,9 @@ public struct DulcetDiscoverWish: Sendable, Hashable {
     public var libraryItem: DulcetDiscoverLibraryRef?
     public var availability: DulcetDiscoverAvailability
     public var revision: String
-    public init(id: String, userId: String, target: DulcetDiscoverTarget? = nil, kind: String, snapshot: DulcetWishSnapshot, source: DulcetWishSource, addedAt: Date, updatedAt: Date, state: String, note: String? = nil, noteAt: Date? = nil, fulfilledAt: Date? = nil, libraryItem: DulcetDiscoverLibraryRef? = nil, availability: DulcetDiscoverAvailability, revision: String) {
+    /// The album's MusicBrainz name, once found for a wish made from the open catalogue.
+    public var matchedTarget: DulcetDiscoverTarget?
+    public init(id: String, userId: String, target: DulcetDiscoverTarget? = nil, kind: String, snapshot: DulcetWishSnapshot, source: DulcetWishSource, addedAt: Date, updatedAt: Date, state: String, note: String? = nil, noteAt: Date? = nil, fulfilledAt: Date? = nil, libraryItem: DulcetDiscoverLibraryRef? = nil, availability: DulcetDiscoverAvailability, revision: String, matchedTarget: DulcetDiscoverTarget? = nil) {
         self.id = id
         self.userId = userId
         self.target = target
@@ -213,6 +215,7 @@ public struct DulcetDiscoverWish: Sendable, Hashable {
         self.libraryItem = libraryItem
         self.availability = availability
         self.revision = revision
+        self.matchedTarget = matchedTarget
     }
 }
 

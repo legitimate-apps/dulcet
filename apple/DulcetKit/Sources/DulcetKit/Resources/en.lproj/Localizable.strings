@@ -336,6 +336,8 @@
 "reader.section.home" = "Home";
 "reader.section.albums" = "Albums";
 "reader.section.artists" = "Artists";
+"genres.chooseOne" = "Select a Genre";
+"find.genres" = "Find in Genres";
 "artists.chooseOne" = "Select an Artist";
 "miniPlayer.window" = "Mini Player";
 "miniPlayer.nothing" = "Not Playing";
@@ -368,7 +370,9 @@
 "reader.sort" = "Sort By";
 "reader.sort.title" = "Title";
 "songs.column.time" = "Time";
+"songs.column.genre" = "Genre";
 "songs.column.plays" = "Plays";
+"songs.column.lastPlayed" = "Last Played";
 "songs.column.reversed" = "%@, Reversed";
 "reader.sort.name" = "Name";
 "reader.sort.artist" = "Artist";
@@ -393,9 +397,9 @@
 "reader.error.tls" = "your server’s certificate isn’t trusted";
 "reader.error.accessRefused" = "your server refused access";
 "reader.error.server" = "your server couldn’t answer";
-"reader.unavailable.album" = "You haven’t opened this album on this device.";
-"reader.unavailable.list" = "You haven’t opened this on this device.";
-"reader.unavailable.albumTracks" = "This album’s songs aren’t on this device.";
+"reader.unavailable.album" = "Not Available Offline";
+"reader.unavailable.list" = "Not Available Offline";
+"reader.unavailable.albumTracks" = "Not Available Offline";
 "reader.unavailable.gone" = "This is no longer on your server.";
 "reader.unavailable.internal" = "Couldn’t load this · something went wrong on this device.";
 "reader.unavailable.closed" = "This screen has closed.";
@@ -729,7 +733,6 @@
 "discover.discoverShowingAllPlaylists" = "Showing all public playlists";
 "discover.discoverLoadMore" = "Load More";
 "discover.discoverDone" = "Done";
-"discover.discoverWishedFor" = "Requested %@";
 "discover.discoverListens" = "%@ listens";
 "discover.discoverWishFor" = "Request %@";
 "discover.discoverShowingResults" = "Showing results for %@";
