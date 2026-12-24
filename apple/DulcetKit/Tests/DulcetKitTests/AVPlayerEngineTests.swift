@@ -66,7 +66,7 @@ struct SoundCheckEngineTests {
     /// Two listeners, each with a file of their own, joined as SharePlay joins two devices.
     @Test
     func twoListenersPauseSeekSkipAndEndTogether() async throws {
-        guard #available(macOS 26, iOS 26, *) else { return }
+        guard #available(macOS 26, iOS 26, tvOS 26, *) else { return }
         let medium = AVPlaybackCoordinationMedium()
         struct Listener { let player: AVQueuePlayer, engine: DulcetAVPlayerEngine, events: PlaybackEventRecorder }
         let both: [Listener] = (0..<2).map { _ in
