@@ -29,18 +29,34 @@ class DeezerClient(private val http: PoliteHttp, private val cache: DiscoverCach
             }
         }
 
-    /** Albums of that name or by that artist, and the albums a song of that name is on; every album once, whatever its editions. */
+    /** Albums of that name, and an artist's own when it is an artist that was typed; otherwise the albums a song of that name is on. Every album once, whatever its editions. */
     suspend fun albums(query: String): Cached<List<OpenAlbum>> {
         val named = load("/search/album", mapOf("q" to query, "limit" to "50"), DiscoverCache.HOUR) { root -> root.rows("data").mapNotNull { album(it.obj()) } }
-        val songs = try {
+        val own = unlessMissing { albumsOfArtist(query, named.value) }
+        val songs = if (own != null) null else unlessMissing {
             load("/search/track", mapOf("q" to query, "limit" to "25"), DiscoverCache.HOUR) { root ->
                 root.rows("data").mapNotNull { element ->
                     val song = element.obj(); val on = song["album"] as? JsonObject ?: return@mapNotNull null
                     album(JsonObject(on + ("artist" to (song["artist"] ?: JsonNull))))?.let { song.text("title").orEmpty() to it }
                 }
             }
-        } catch (_: UpstreamUnavailable) { null } catch (_: UpstreamNotFound) { null }
-        return combineCached(listOfNotNull(named, songs), order(query, named.value, songs?.value.orEmpty()))
+        }
+        return combineCached(listOfNotNull(named, own, songs), order(query, named.value, songs?.value.orEmpty(), own?.value.orEmpty()))
+    }
+
+    private suspend fun <T> unlessMissing(ask: suspend () -> T): T? = try { ask() } catch (_: UpstreamUnavailable) { null } catch (_: UpstreamNotFound) { null }
+
+    /** Null unless the words are the name of an artist people know, give or take a typing mistake. A search for albums finds only those called like the artist. */
+    private suspend fun albumsOfArtist(query: String, named: List<OpenAlbum>): Cached<List<OpenAlbum>>? {
+        val artist = load("/search/artist", mapOf("q" to query, "limit" to "1"), DiscoverCache.HOUR) { root ->
+            root.rows("data").firstOrNull()?.obj()?.let { row -> Triple(row.text("id")?.takeIf(ID::matches), row.text("name").orEmpty(), row.text("nb_fan")?.toLongOrNull() ?: 0) }
+        }.value ?: return null
+        val (id, name, fans) = artist
+        if (id == null || !isMeant(query, name, fans, named.any { SongTitles.album(it.item.title) == SongTitles.album(query) })) return null
+        return load("/artist/$id/albums", mapOf("limit" to "100"), DiscoverCache.HOUR) { root ->
+            root.rows("data").map { it.obj() }.sortedByDescending { it.text("fans")?.toLongOrNull() ?: 0 }
+                .mapNotNull { album(JsonObject(it + ("artist" to buildJsonObject { put("name", name) }))) }
+        }
     }
 
     suspend fun album(id: String): Cached<OpenAlbumPage> {
@@ -71,8 +87,24 @@ class DeezerClient(private val http: PoliteHttp, private val cache: DiscoverCach
         val COVER = Regex("[0-9a-f]{32}")
         private val COPY = Regex("\\b(karaoke|tribute|originally performed|made famous|instrumental versions?|lullaby)\\b", RegexOption.IGNORE_CASE)
 
-        /** What is called exactly what was typed first, then the album a song of that name is on, then the rest as answered; singles and imitations last. */
-        internal fun order(query: String, named: List<OpenAlbum>, songs: List<Pair<String, OpenAlbum>>): List<OpenAlbum> {
+        /** An unknown artist's name is more likely an album's; and what is an album's name to the letter is no typing mistake. */
+        internal fun isMeant(query: String, artist: String, fans: Long, isAlbumName: Boolean): Boolean {
+            val typed = SongTitles.artist(query); val name = SongTitles.artist(artist)
+            if (typed == name) return fans >= 5_000
+            return !isAlbumName && fans >= 50_000 && name.length >= 5 && edits(typed, name) <= if (name.length < 8) 1 else 2
+        }
+        private fun edits(a: String, b: String): Int {
+            var row = IntArray(b.length + 1) { it }
+            for (i in 1..a.length) {
+                val next = IntArray(b.length + 1); next[0] = i
+                for (j in 1..b.length) next[j] = minOf(next[j - 1] + 1, row[j] + 1, row[j - 1] + if (a[i - 1] == b[j - 1]) 0 else 1)
+                row = next
+            }
+            return row[b.length]
+        }
+
+        /** The typed artist's own albums, best known first; what is called exactly what was typed, then the album a song of that name is on, then the rest as answered; singles and imitations last. */
+        internal fun order(query: String, named: List<OpenAlbum>, songs: List<Pair<String, OpenAlbum>>, own: List<OpenAlbum> = emptyList()): List<OpenAlbum> {
             val typed = SongTitles.album(query)
             fun single(album: OpenAlbum) = album.item.primaryType == "Single"
             fun copy(album: OpenAlbum) = !COPY.containsMatchIn(query) && COPY.containsMatchIn(album.item.title + " " + album.item.artist.orEmpty())
@@ -81,7 +113,7 @@ class DeezerClient(private val http: PoliteHttp, private val cache: DiscoverCach
             val on = songs.filter { SongTitles.album(it.first) == typed }.map { known[it.second.item.externalIds[DEEZER_ALBUM]] ?: it.second }
                 .filter { SongTitles.album(it.item.title) != typed }.distinctBy { it.item.externalIds[DEEZER_ALBUM] }.take(3)
             val rest = named.filter { !single(it) }
-            val all = rest.filter { SongTitles.album(it.item.title) == typed } + on + rest + named.filter(::single)
+            val all = own.filter { !single(it) } + rest.filter { SongTitles.album(it.item.title) == typed } + on + rest + (own + named).filter(::single)
             val ordered = all.filterNot(::copy) + all.filter(::copy)
             val editions = ordered.groupBy { SongTitles.album(it.item.title) to SongTitles.artist(it.item.artist.orEmpty()) }
             // The plain edition stands for the others.

@@ -90,7 +90,10 @@ class DiscoverService(private val ctx:ServerContext) {
     /** Where what someone asks for goes to a program that can get it, the list comes from a catalogue that answers at once. Null when it doesn't: MusicBrainz does then. */
     private suspend fun openAlbums(userId:String,query:String,limit:Int):DiscoverPage<DiscoverItem>? {
         val found=try { withTimeoutOrNull(OPEN_PATIENCE) { ctx.deezer.albums(query) } } catch(_:UpstreamUnavailable) { null } catch(_:UpstreamNotFound) { null } ?: return null
-        return DiscoverPage(asked(userId,openItems(userId,found.value.take(limit))),null,found.age)
+        val items=openItems(userId,found.value)
+        // Of an artist with more albums than fit, the ones the server lacks are what was asked for.
+        val fitting=if(items.size<=limit)items else items.sortedBy { it.availability.status=="held" }.take(limit)
+        return DiscoverPage(asked(userId,fitting),null,found.age)
     }
     private fun openItems(userId:String,albums:List<OpenAlbum>)=ids.registerOpen(albums).zip(ctx.discoverMatcher.openAlbums(userId,albums)) { item,held -> item.copy(availability=held) }
     /** An album this person asked for goes by the ids of that wish, so the app knows it again whichever catalogue it came from then. */
