@@ -13,12 +13,39 @@ public final class DulcetPageFiles: Sendable {
     struct Picture: Codable, Equatable, Sendable {
         let artworkKey: String
         let pixels: Int
+        /// Drawn by the app for an album without a cover.
+        let isMade: Bool
+        /// The album or artist whose picture it is, where the item on the page doesn't name it.
+        let albumID: String?
+        let artistID: String?
         let data: Data
+
+        init(_ found: (key: DulcetArtworkCacheKey, data: Data), for reference: DulcetArtworkReference) {
+            artworkKey = found.key.artworkKey
+            pixels = found.key.sizeBucket.rawValue
+            isMade = found.key.isMade
+            let isNamed = !found.key.isMade && reference.artworkKey == found.key.artworkKey
+            albumID = isNamed ? nil : reference.albumID
+            artistID = isNamed || reference.albumID != nil ? nil : reference.artistID
+            data = found.data
+        }
+
+        fileprivate func owner(_ server: String) -> DulcetArtworkOwner? {
+            albumID.map { .album(.init(providerInstanceID: server, rawID: $0)) }
+                ?? artistID.map { .artist(.init(providerInstanceID: server, rawID: $0)) }
+        }
+    }
+
+    /// A cover there is no picture for.
+    struct Coverless: Codable, Hashable, Sendable {
+        let artworkKey: String?
+        let albumID: String?
+        let artistID: String?
     }
 
     struct Page: Codable, Equatable, Sendable {
         /// Raised with every change to what is written here. A page of another form is not read.
-        static let currentForm = 1
+        static let currentForm = 2
         var form = Page.currentForm
         let owner: String
         /// By the shelf's own name.
@@ -26,6 +53,8 @@ public final class DulcetPageFiles: Sendable {
         /// The artists of New's cards, with the photo the server had of them or none.
         let artists: [DulcetReaderItem]
         let pictures: [Picture]
+        /// What the collages passed over. Without it they would start with other covers.
+        let coverless: [Coverless]
     }
 
     private let folder: URL
@@ -65,13 +94,18 @@ public final class DulcetPageFiles: Sendable {
             for artist in page.artists {
                 pages.put(DulcetLibraryWindow(stored: [], header: artist), for: .artist(rawID: artist.id.rawID))
             }
+            pages.coverless = Set(page.coverless.map {
+                DulcetArtworkReference(serverID: server, artworkKey: $0.artworkKey, albumID: $0.albumID, artistID: $0.artistID, isSong: true)
+            })
             let found = DulcetStoredArtwork(count: page.pictures.count)
             DispatchQueue.concurrentPerform(iterations: page.pictures.count) { index in
                 let picture = page.pictures[index]
                 guard let bucket = DulcetArtworkSizeBucket(rawValue: picture.pixels),
                       let image = DulcetArtworkMemoryCache.decodeForDrawing(picture.data, maximumPixelSize: picture.pixels)
                 else { return found.add(nil) }
-                found.add((DulcetArtworkCacheKey(serverID: server, artworkKey: picture.artworkKey, sizeBucket: bucket), picture.data, image))
+                found.add(DulcetReadPicture(key: DulcetArtworkCacheKey(serverID: server, artworkKey: picture.artworkKey, sizeBucket: bucket,
+                                                                       isMade: picture.isMade),
+                                            owner: picture.owner(server), data: picture.data, image: image))
             }
             pages.pictures = found.pictures(within: .zero)
         }

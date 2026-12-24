@@ -138,10 +138,11 @@ public protocol DulcetArtworkLoading: AnyObject {
     /// Brings pictures this device has into memory before it returns, as many as `limit` allows, for
     /// a page whose first frame is being made. The server is not asked.
     func bringStoredArtwork(_ pictures: [(reference: DulcetArtworkReference, bucket: DulcetArtworkSizeBucket)], within limit: Duration)
-    /// A picture that is in memory, as it came from the server, and the server's name for it.
-    func artworkData(_ reference: DulcetArtworkReference, sizeBucket: DulcetArtworkSizeBucket) -> (key: String, data: Data)?
+    /// The picture shown for `reference`, as it came from the server or was drawn, and what it is
+    /// known by. Of another size where only that one is in memory.
+    func artworkData(_ reference: DulcetArtworkReference, sizeBucket: DulcetArtworkSizeBucket) -> (key: DulcetArtworkCacheKey, data: Data)?
     /// Takes in pictures that are already decoded, for the frame being made now.
-    func bringArtwork(_ pictures: [(key: DulcetArtworkCacheKey, data: Data, image: CGImage)])
+    func bringArtwork(_ pictures: [DulcetReadPicture])
 }
 
 /// A fetcher whose stored pictures can be read without the main thread taking part.
@@ -156,8 +157,8 @@ public protocol DulcetArtworkCacheRemoving: AnyObject {
 }
 
 public extension DulcetArtworkLoading {
-    func artworkData(_ reference: DulcetArtworkReference, sizeBucket: DulcetArtworkSizeBucket) -> (key: String, data: Data)? { nil }
-    func bringArtwork(_ pictures: [(key: DulcetArtworkCacheKey, data: Data, image: CGImage)]) {}
+    func artworkData(_ reference: DulcetArtworkReference, sizeBucket: DulcetArtworkSizeBucket) -> (key: DulcetArtworkCacheKey, data: Data)? { nil }
+    func bringArtwork(_ pictures: [DulcetReadPicture]) {}
     func bringStoredArtwork(_ pictures: [(reference: DulcetArtworkReference, bucket: DulcetArtworkSizeBucket)], within limit: Duration) {}
     func isMadeCover(_ reference: DulcetArtworkReference) -> Bool { false }
     func setArtworkReplacedHandler(_ handler: @escaping @MainActor () -> Void) {}

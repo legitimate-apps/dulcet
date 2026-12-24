@@ -123,6 +123,10 @@ final class DulcetShelfPageModel {
     private(set) var photos: [DulcetProviderItemID: DulcetArtistPhoto] = [:]
     private(set) var releases: DulcetDiscoverShelfPage?
     private(set) var discover: DulcetDiscoverModel?
+    /// Covers a mix's collage passes over: the server has no picture for them.
+    private(set) var coverless: Set<DulcetArtworkReference> = []
+    /// Of those, the ones it has a picture for by now. They join where nobody sees the collage change.
+    @ObservationIgnored private var foundCovers: Set<DulcetArtworkReference> = []
 #endif
     /// How many songs of each album are in the Library, for the line on a Hear the Rest card.
     @ObservationIgnored var savedSongs: [String: Int] = [:] {
@@ -143,7 +147,7 @@ final class DulcetShelfPageModel {
     /// Under the player, or with the app in the background, nobody is looking: everything takes its
     /// place at once, and coming back is a new visit.
     @ObservationIgnored var isCovered = false { didSet { if isCovered != oldValue { beginVisit() } } }
-    @ObservationIgnored var isInBackground = false { didSet { if isInBackground != oldValue { beginVisit(); keepNow() } } }
+    @ObservationIgnored var isInBackground = false { didSet { if isInBackground != oldValue { beginVisit(); if isInBackground { leaving() } } } }
 
     private(set) var storedPageWasRead = false
     @ObservationIgnored private(set) var windows: [DulcetListenNowShelf: DulcetLibraryWindowModel] = [:]
@@ -161,7 +165,9 @@ final class DulcetShelfPageModel {
     }
     @ObservationIgnored private var drawing: Drawing?
     @ObservationIgnored private var keeping: Task<Void, Never>?
+    @ObservationIgnored private var triesLeft = 0
     @ObservationIgnored private var kept: DulcetPageFiles.Page?
+    @ObservationIgnored private var keptPictures: [DulcetArtworkReference: DulcetPageFiles.Picture] = [:]
     /// How the page is drawn, for a stored page that comes after its first frame.
     @ObservationIgnored private var showsLate: (@MainActor () -> Void)?
 #endif
@@ -241,6 +247,7 @@ final class DulcetShelfPageModel {
         let own = drawn.keys.contains { $0 != .newReleases }
         guard own else { return storedReadEnded() }
 #if !os(tvOS)
+        coverless = stored.coverless
         // Unread shelves were not on the page as it was last seen, so the cards don't wait for them.
         let known = outcomes.mapValues { $0 == .waiting ? .empty : $0 }
         settlePlans(outcomes: known)
@@ -295,8 +302,21 @@ final class DulcetShelfPageModel {
         visiting = false
         wasTouched = false
         if !filledPlaces.isEmpty { filledPlaces = [] }
+#if !os(tvOS)
+        if !foundCovers.isEmpty {
+            coverless.subtract(foundCovers)
+            foundCovers = []
+        }
+#endif
         update()
         visiting = !isCovered && !isInBackground
+    }
+
+    /// The listener is leaving the app. From the app switcher it can end without another word.
+    func leaving() {
+#if !os(tvOS)
+        _ = keep()
+#endif
     }
 
     func showPlayed(_ played: DulcetPlayedAlbums) { windows[.recent]?.showPlayed(played) }
@@ -570,7 +590,7 @@ final class DulcetShelfPageModel {
             case .cards where kind == .home:
                 let card = DulcetListenNowHeroMetrics.cardWidth(pageWidth: width, inset: inset, accessibilityText: accessibilityText)
                 for pick in picks.prefix(Int(width / card) + 1) {
-                    let covers = pick.artworks
+                    let covers = pick.covers(withoutPicture: coverless)
                     pictures += covers.map { ($0, covers.count == 4 ? card / 2 : card) }
                 }
             case .cards:
@@ -593,6 +613,22 @@ final class DulcetShelfPageModel {
             }
         }
         return pictures
+    }
+
+    func passOver(_ cover: DulcetArtworkReference) {
+        guard !coverless.contains(cover) else { return }
+        coverless.insert(cover)
+        keepSoon()
+    }
+
+    /// The server can be asked again. The collages stay as they are until its answers are in.
+    func askAgainForCovers(_ store: DulcetPresentationStore) {
+        for cover in coverless {
+            store.loadArtwork(cover, sizeBucket: .pixels512) { [weak self, weak store] outcome in
+                guard outcome.imageData != nil, let self, let store, !store.isMadeCover(cover) else { return }
+                foundCovers.insert(cover)
+            }
+        }
     }
 
     private typealias Picture = (reference: DulcetArtworkReference, bucket: DulcetArtworkSizeBucket)
@@ -680,20 +716,23 @@ final class DulcetShelfPageModel {
 
     nonisolated var fileName: String { kind == .home ? "home" : "new" }
 
-    /// Writes the page once it has come to rest. Its last pictures may still be on their way then,
-    /// so it looks again a few times.
+    /// Writes the page shortly after it changed, however often it goes on changing: a listener may
+    /// close the app after a few seconds. Its last pictures may still be on their way then, so it looks
+    /// again a few times.
     private func keepSoon() {
         guard isReady, drawing != nil, session?.pageFiles != nil else { return }
-        keeping?.cancel()
+        triesLeft = DulcetShelfPageMetrics.keepingTries
+        guard keeping == nil else { return }
         keeping = Task { [weak self] in
-            for _ in 0..<DulcetShelfPageMetrics.keepingTries {
+            while let left = self?.triesLeft, left > 0 {
                 try? await Task.sleep(for: DulcetShelfPageMetrics.keepingDelay)
-                guard !Task.isCancelled, let self, !self.keep() else { return }
+                guard let self else { return }
+                triesLeft -= 1
+                if keep() { triesLeft = 0 }
             }
+            self?.keeping = nil
         }
     }
-
-    private func keepNow() { if isInBackground { _ = keep() } }
 
     /// Returns false while a picture of the first screen is missing.
     private func keep() -> Bool {
@@ -712,11 +751,21 @@ final class DulcetShelfPageModel {
         }
         var isWhole = true
         var pictures: [DulcetPageFiles.Picture] = []
+        var known: [DulcetArtworkReference: DulcetPageFiles.Picture] = [:]
         for picture in self.pictures(width: drawing.width, scale: drawing.scale, accessibilityText: drawing.accessibilityText) {
-            guard let found = store.artworkData(picture.reference, sizeBucket: picture.bucket) else { isWhole = false; continue }
-            pictures.append(.init(artworkKey: found.key, pixels: picture.bucket.rawValue, data: found.data))
+            // Memory gives pictures back, all but a few of them as the app leaves the screen. One that
+            // was written down before stays.
+            guard let found = store.artworkData(picture.reference, sizeBucket: picture.bucket)
+                .map({ DulcetPageFiles.Picture($0, for: picture.reference) }) ?? keptPictures[picture.reference]
+            else { isWhole = false; continue }
+            if found.pixels != picture.bucket.rawValue { isWhole = false }
+            pictures.append(found)
+            known[picture.reference] = found
         }
-        let page = DulcetPageFiles.Page(owner: DulcetPageFiles.owner(account), shelves: shelves, artists: artists, pictures: pictures)
+        keptPictures = known
+        let page = DulcetPageFiles.Page(owner: DulcetPageFiles.owner(account), shelves: shelves, artists: artists, pictures: pictures,
+                                         coverless: coverless.map { .init(artworkKey: $0.artworkKey, albumID: $0.albumID, artistID: $0.artistID) }
+                                             .sorted { ($0.albumID ?? "", $0.artworkKey ?? "") < ($1.albumID ?? "", $1.artworkKey ?? "") })
         if page != kept {
             kept = page
             files.write(page, as: fileName)
@@ -753,8 +802,8 @@ enum DulcetShelfPageMetrics {
     static let firstPicturesLimit: Duration = .milliseconds(100)
     /// How long a page that is not on screen yet waits for its first pictures.
     static let pictureLimit: Duration = .milliseconds(350)
-    /// How long a page is at rest before it is written down, and how often it looks for its last pictures.
-    static let keepingDelay: Duration = .milliseconds(1_500)
+    /// How long after a change a page is written down, and how often it looks for its last pictures.
+    static let keepingDelay: Duration = .seconds(1)
     static let keepingTries = 6
     static let refreshCheck: Duration = .milliseconds(400)
     static let refreshLimit: Duration = .seconds(8)
@@ -810,7 +859,7 @@ private struct DulcetShelfPageLifecycle: ViewModifier {
                 switch phase {
                 case .background: page?.isInBackground = true
                 case .active: page?.isInBackground = false
-                default: break
+                default: page?.leaving()
                 }
             }
     }

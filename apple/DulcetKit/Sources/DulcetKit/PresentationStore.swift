@@ -1347,11 +1347,11 @@ public final class DulcetPresentationStore {
             reference, sizeBucket: sizeBucket, allowingOtherSizes: allowingOtherSizes)
     }
 
-    func artworkData(_ reference: DulcetArtworkReference, sizeBucket: DulcetArtworkSizeBucket) -> (key: String, data: Data)? {
+    func artworkData(_ reference: DulcetArtworkReference, sizeBucket: DulcetArtworkSizeBucket) -> (key: DulcetArtworkCacheKey, data: Data)? {
         (source as? any DulcetArtworkLoading)?.artworkData(reference, sizeBucket: sizeBucket)
     }
 
-    func bringArtwork(_ pictures: [(key: DulcetArtworkCacheKey, data: Data, image: CGImage)]) {
+    func bringArtwork(_ pictures: [DulcetReadPicture]) {
         (source as? any DulcetArtworkLoading)?.bringArtwork(pictures)
     }
 
