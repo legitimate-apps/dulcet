@@ -239,7 +239,8 @@ public struct DulcetDiscoverStatus: Sendable {
             loading = false; self.error = error
             return
         }
-        let wait = max(Self.waits[tries], error.retryAt?.timeIntervalSinceNow ?? 0)
+        // A source that is pausing can name minutes. The person isn't left waiting for those: the page says so and offers Try Again.
+        let wait = Self.waits[tries]
         tries += 1
         retry = Task { [weak self] in
             guard (try? await Task.sleep(for: .seconds(wait))) != nil, self?.selection.accepts(generation) == true else { return }

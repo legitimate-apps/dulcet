@@ -172,7 +172,10 @@ class DiscoverService(private val ctx:ServerContext) {
     }
     suspend fun shelf(userId:String,id:String,page:PageRequest):DiscoverPage<DiscoverItem> {
         val matching=ctx.discoverMatcher.session(userId)
-        return page(userId,"shelf:$id",page,{shelves.shelf(userId,id)},::itemJson,{readItem(it.obj())},{project(userId,it,matching=matching)}).also { fetchAhead(it.items);openAhead(it.items) }
+        return page(userId,"shelf:$id",page,{shelves.shelf(userId,id)},::itemJson,{readItem(it.obj())},{ item ->
+            // A row ListenBrainz couldn't tie to MusicBrainz still needs an id of its own: two without one leave a hole in the list.
+            project(userId,item,matching=matching).let { if(it.id.isEmpty())it.copy(id=unknown("shelf:$id:"+"${it.artist}: ${it.title}".lowercase())) else it }
+        }).also { page -> page.items.let { fetchAhead(it);openAhead(it) } }
     }
     suspend fun playlists(userId:String,query:String,page:PageRequest):DiscoverPage<PlaylistSummary> {
         require(query.codePointCount(0,query.length)<=500)

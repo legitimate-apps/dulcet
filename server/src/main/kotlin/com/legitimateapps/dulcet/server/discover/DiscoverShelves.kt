@@ -25,11 +25,11 @@ class DiscoverShelves(private val db:Db,private val access:AccountAccess,private
         else->throw IllegalArgumentException("Unknown discover shelf")
     }
     /** Each item once. ListenBrainz's weekly stats can list one release group twice, once per release it counted
-     * (BTS's ARIRANG appeared side by side, 2026-11-26); the first, most-listened row stays. An item without an id
-     * cannot be matched to another and is kept. */
+     * (BTS's ARIRANG appeared side by side, 2026-11-26); the first, most-listened row stays. Items without an id
+     * are the same when their artist and title are. */
     internal fun once(items:List<DiscoverItem>):List<DiscoverItem> {
         val seen=HashSet<String>()
-        return items.filter { item -> item.externalIds[item.kind.registryKey]?.let(seen::add) ?: true }
+        return items.filter { item -> seen.add(item.externalIds[item.kind.registryKey] ?: "${item.artist}: ${item.title}".lowercase()) }
     }
     private fun myArtists(userId:String):Set<String> = db.read {
         query("""SELECT DISTINCT a.mbz_artist_id FROM artist a JOIN track_artist ta ON ta.artist_id=a.id JOIN track t ON t.id=ta.track_id
