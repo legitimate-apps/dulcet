@@ -4,6 +4,7 @@ import com.legitimateapps.dulcet.server.Ids
 import com.legitimateapps.dulcet.server.ServerContext
 import com.legitimateapps.dulcet.server.auth.PlaylistAction
 import com.legitimateapps.dulcet.server.auth.PlaylistAnswer
+import com.legitimateapps.dulcet.server.auth.namesAmong
 import com.legitimateapps.dulcet.server.db.Db
 import com.legitimateapps.dulcet.server.v1.PlaylistEntry
 import com.legitimateapps.dulcet.server.v1.currentEntries
@@ -397,14 +398,18 @@ internal fun playlistNode(row: PlaylistRow, viewerId: String, ctx: ServerContext
     ctx.db.read { string("SELECT display_name FROM api_profile WHERE user_id = ?", row.ownerId) }?.let { this["dulcetOwnerName"] = it }
     if (ctx.db.read { long("SELECT COUNT(*) FROM playlist p WHERE p.id = ? AND ${ctx.access.playlists.collected(viewerId, "p")}", row.id) } > 0) this["dulcetInLibrary"] = true
     if (PlaylistAction.Leave in may) this["dulcetShared"] = true
-    this["dulcetPeople"] = ctx.access.playlists.people(viewerId, row.id)
+    val people = ctx.access.playlists.people(viewerId, row.id)
+    if (people.isNotEmpty()) this["dulcetPeople"] = people.size
+    val names = namesAmong(people)
+    people.take(5).forEach { person -> add("dulcetPeopleNames") { this["id"] = person.id; this["name"] = names[person.id]; if (person.id == viewerId) this["me"] = true } }
+    if (people.any { it.id == viewerId && !it.opened }) this["dulcetNew"] = true
     if (PlaylistAction.ChangeDetails in may) this["dulcetMayRename"] = true
     if ((if (row.public) PlaylistAction.Withdraw else PlaylistAction.Publish) in may) this["dulcetMayPublish"] = true
     if (PlaylistAction.Delete in may) this["dulcetMayDelete"] = true
 }
 
 /** Error 70 for a playlist the caller may not know about, 50 for one they may only look at. */
-private fun requirePlaylist(ctx: ServerContext, call: Call, id: String, action: PlaylistAction) = when (ctx.access.playlists.answer(call.user.id, id, action)) {
+internal fun requirePlaylist(ctx: ServerContext, call: Call, id: String, action: PlaylistAction) = when (ctx.access.playlists.answer(call.user.id, id, action)) {
     PlaylistAnswer.Yes -> Unit
     PlaylistAnswer.Unknown -> throw SubsonicError.notFound("Playlist")
     PlaylistAnswer.No, PlaylistAnswer.NeedsRight -> throw SubsonicError.notAuthorized()
@@ -428,8 +433,7 @@ private fun onlyPlaylists(call: Call) = call.params("playlistId").isNotEmpty() &
 internal data class PlaylistTrackRow(val entry: PlaylistEntry, val visible: Boolean)
 
 /** The playlist's entries in order. One is visible when its track exists and the user can read it. */
-internal fun Db.Session.playlistTrackRows(ctx: ServerContext, userId: String, playlistId: String): List<PlaylistTrackRow> {
-    val entries = playlistEntries(playlistId)
+internal fun Db.Session.playlistTrackRows(ctx: ServerContext, userId: String, playlistId: String, entries: List<PlaylistEntry> = playlistEntries(playlistId)): List<PlaylistTrackRow> {
     val visible = query("SELECT t.id FROM track t WHERE t.id IN (SELECT track_id FROM playlist_track WHERE playlist_id = ?) AND ${ctx.access.catalogPredicate(userId, "track", "t")}", playlistId) { it.string("id") }.toSet()
     return entries.map { PlaylistTrackRow(it, it.track in visible) }
 }

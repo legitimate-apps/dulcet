@@ -252,7 +252,7 @@ class ApiUserData(private val ctx: ServerContext) {
             (SELECT COALESCE(SUM(t.duration),0) FROM playlist_track pt JOIN track t ON t.id=pt.track_id WHERE pt.playlist_id=p.id) AS duration FROM playlist p JOIN user u ON u.id=p.owner_id WHERE p.id=?""",id) { r ->
             val may=ctx.access.playlists.allowed(p.user.id,id); val public=r.bool("public")
             j("id" to id,"type" to "playlist","name" to r.string("name"),"description" to r.stringOrNull("comment"),"owner" to JsonObject(j("id" to r.string("owner_id"),"name" to r.string("owner_name"))+(r.stringOrNull("owner_display")?.let { j("displayName" to it) } ?: j())),"visibility" to if(public) "public" else "private","readOnly" to (PlaylistAction.ChangeSongs !in may),
-                "sharedWithMe" to (PlaylistAction.Leave in may),"permissions" to j("editDetails" to (PlaylistAction.ChangeDetails in may),"changeVisibility" to ((if(public) PlaylistAction.Withdraw else PlaylistAction.Publish) in may),"delete" to (PlaylistAction.Delete in may)),"itemCount" to r.long("item_count"),"durationMs" to (r.double("duration")*1000).toLong(),"createdAt" to stamp(r.long("created")),"updatedAt" to stamp(r.long("changed")),"revision" to ctx.journal.revision("playlist",id)).let { row -> ctx.access.playlists.people(p.user.id,id)?.let { JsonObject(row+j("peopleCount" to it)) } ?: row }
+                "sharedWithMe" to (PlaylistAction.Leave in may),"permissions" to j("editDetails" to (PlaylistAction.ChangeDetails in may),"changeVisibility" to ((if(public) PlaylistAction.Withdraw else PlaylistAction.Publish) in may),"delete" to (PlaylistAction.Delete in may)),"itemCount" to r.long("item_count"),"durationMs" to (r.double("duration")*1000).toLong(),"createdAt" to stamp(r.long("created")),"updatedAt" to stamp(r.long("changed")),"revision" to ctx.journal.revision("playlist",id)).let { row -> ctx.access.playlists.people(p.user.id,id).takeIf { it.isNotEmpty() }?.let { people -> JsonObject(row+j("peopleCount" to people.size,"people" to people.take(5).map { one -> JsonObject(j("id" to one.id,"name" to one.account)+(one.display?.let { j("displayName" to it) } ?: j())) })) } ?: row }
         } }
 
     internal fun change(p:Principal,id:String,op:String,rating:Int?,at:String?):JsonObject {
@@ -483,16 +483,17 @@ class ApiUserData(private val ctx: ServerContext) {
     internal fun adders(id:String):Map<String,String> = db.read { playlistEntries(id).mapNotNull { entry -> entry.addedBy?.let { entry.id to it } }.toMap() }
     /**
      * Puts [tracks] in place as the whole list of [id], made for [owner] when it is new and else only where they may change it. A song given its
-     * former entry keeps it with the person who added it; another was added by the one named for it in [adders], or by [owner], who asked for the list.
+     * former entry keeps it with the person who added it; another was added by [owner], who asked for the list.
+     * [adders] says it for a list that is put back: a song with nobody there, or with an account that is gone, was added by nobody known.
      */
-    internal fun put(id:String,owner:User,name:String,description:String,tracks:List<String>,former:List<String?> = tracks.map { null },adders:List<String?> = tracks.map { null }):List<String> = db.write {
+    internal fun put(id:String,owner:User,name:String,description:String,tracks:List<String>,former:List<String?> = tracks.map { null },adders:List<String?>? = null):List<String> = db.write {
         val now=System.currentTimeMillis();val free=playlistEntries(id).associateBy { it.id }.toMutableMap();val caller=Principal(owner,"",null,emptySet())
         val there=single("SELECT name,comment FROM playlist WHERE id=?",id) { it.string("name") to it.stringOrNull("comment").orEmpty() }
         if(there!=null) { require(id,caller,PlaylistAction.ChangeSongs);if(there!=name to description) require(id,caller,PlaylistAction.ChangeDetails) }
         validateTracks(tracks.filter { track -> free.values.none { it.track==track } },caller)
         if(there==null) execute("INSERT INTO playlist(id,owner_id,name,comment,public,created,changed) VALUES (?,?,?,?,0,?,?)",id,owner.id,name,description,now,now)
         else execute("UPDATE playlist SET name=?,comment=? WHERE id=?",name,description,id)
-        val next=tracks.mapIndexed { i,track -> former.getOrNull(i)?.let(free::remove)?.takeIf { it.track==track } ?: PlaylistEntry.new(track,adders.getOrNull(i)?.takeIf { ctx.users.byId(it)!=null } ?: owner.id,now) }
+        val next=tracks.mapIndexed { i,track -> former.getOrNull(i)?.let(free::remove)?.takeIf { it.track==track } ?: PlaylistEntry.new(track,if(adders==null) owner.id else adders[i]?.takeIf { ctx.users.byId(it)!=null },now) }
         savePlaylistEntries(id,next);next.map { it.id }
     }
     /** A playlist of the caller's own with the same songs, those the caller may hear; it goes its own way from here. */
