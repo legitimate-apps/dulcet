@@ -249,6 +249,7 @@ struct DulcetPlaylistPeopleSheet: View {
                             Image(systemName: "minus.circle.fill")
                                 .font(.title3)
                                 .dulcetForeground(isOnline ? .dangerIconOnWindow : .secondaryTextOnWindow)
+                                .dulcetDimsWhenDisabled()
                                 .frame(minWidth: Self.removeSize, minHeight: Self.removeSize, alignment: Self.removeAlignment)
                                 .contentShape(.rect)
                         }
