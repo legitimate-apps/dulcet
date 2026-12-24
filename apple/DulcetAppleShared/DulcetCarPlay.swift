@@ -269,25 +269,18 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
     }
 
     /// CarPlay ends an app that puts a sixth page on the stack. A list keeps one free, since the system's own
-    /// button can open Now Playing over it, and what is opened at the end goes on from the first list.
+    /// button can open Now Playing over it. Where there is no room, the new page takes the place of the last.
     private static let deepest = 5
 
     fileprivate func push(_ template: CPTemplate, done: @escaping (Bool, (any Error)?) -> Void) {
         guard let controller else { return }
         let playing = CPNowPlayingTemplate.shared
-        let overPlaying = controller.topTemplate === playing
-        guard controller.templates.count >= (overPlaying || template === playing ? Self.deepest : Self.deepest - 1) else {
-            return controller.pushTemplate(template, animated: true, completion: done)
-        }
-        // Going back to the tabs themselves fails: they "do not exist in the hierarchy".
-        controller.pop(to: controller.templates[1], animated: false) { [weak self] succeeded, error in
+        let room = template === playing || controller.topTemplate === playing ? Self.deepest : Self.deepest - 1
+        guard controller.templates.count >= room else { return controller.pushTemplate(template, animated: true, completion: done) }
+        controller.popTemplate(animated: false) { [weak self] succeeded, error in
             guard let self, succeeded, let controller = self.controller else { return done(false, error) }
             self.closeLists()
-            guard overPlaying else { return controller.pushTemplate(template, animated: true, completion: done) }
-            controller.pushTemplate(playing, animated: false) { succeeded, error in
-                guard succeeded else { return done(false, error) }
-                controller.pushTemplate(template, animated: true, completion: done)
-            }
+            controller.pushTemplate(template, animated: true, completion: done)
         }
     }
 
