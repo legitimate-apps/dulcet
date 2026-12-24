@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -33,7 +34,7 @@ class TasteArtist(val name: String, val weight: Double)
 /**
  * Finds the songs Radio brings in: songs the server does not hold, by the artists somebody plays
  * these days and by artists like them. Which artists are alike and what an artist is known for comes
- * from Deezer's open catalogue; the song itself has to be at a service the person connected.
+ * from Deezer's open catalogue; the song itself has to be at a service connected for that person.
  *
  * It works ahead of listening, once a day for somebody who uses Radio, and remembers its picks.
  */
@@ -51,6 +52,7 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         }
     }.filter { it.weight > 0 }
 
+    private val turn = kotlinx.coroutines.sync.Mutex()
     /** When each search last ended, also one that found nothing. */
     private val searched = ConcurrentHashMap<String, Long>()
     fun searching(userId: String, station: String) = userId + station in running
@@ -61,7 +63,8 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         if (now - last < (if (station.isEmpty()) AGAIN_MILLIS else STATION_AGAIN_MILLIS) || !running.add(userId + station)) return
         scope.launch(Dispatchers.IO) {
             try {
-                find(userId, station, artists())
+                // One after another: they share the services' patience, and the songs that play go first.
+                turn.withLock { find(userId, station, artists()) }
                 searched[userId + station] = System.currentTimeMillis()
             } catch (error: CancellationException) { throw error } catch (error: Exception) {
                 log.warn("looking for new songs stopped: {}", reason(error))
@@ -168,7 +171,7 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
     private fun fresh(row: OpenSongRow, held: Set<Pair<String, String>>) =
         row.seconds in 90..600 && row.rank < FAMOUS && !OTHER_TAKE.containsMatchIn(row.title) && !SeasonalAlbums.isChristmasSong(row.title) && !CHRISTMAS.containsMatchIn(row.title) && SongTitles.artists(row.artist).none { (it to SongTitles.work(row.title)) in held }
 
-    /** The same recording at a service [userId] connected. */
+    /** The same recording at a service connected for [userId]. */
     private suspend fun resolve(userId: String, row: OpenSongRow): ServiceSong? {
         val found = (assistant.call("music/search") {
             put("search_query", "${row.artist} ${row.title}"); putJsonArray("media_types") { add("track") }; put("limit", 8)
@@ -234,6 +237,8 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
 
         fun install(session: Db.Session) = with(session) {
             execute("CREATE TABLE IF NOT EXISTS service_taste(user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE, artist TEXT NOT NULL, weight REAL NOT NULL, PRIMARY KEY(user_id,artist))")
+            // Picks from before there were stations are found again; no release has had them.
+            if (string("SELECT 1 FROM sqlite_master WHERE name='service_pick'") != null && string("SELECT 1 FROM pragma_table_info('service_pick') WHERE name='station'") == null) execute("DROP TABLE service_pick")
             execute("""CREATE TABLE IF NOT EXISTS service_pick(user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE, station TEXT NOT NULL DEFAULT '',
                 song_id TEXT NOT NULL REFERENCES service_song(id) ON DELETE CASCADE, weight REAL NOT NULL, seen INTEGER NOT NULL, retired INTEGER, PRIMARY KEY(user_id,station,song_id))""")
         }

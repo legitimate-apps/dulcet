@@ -66,17 +66,17 @@ the server's administrator and serve every user, because their answers are share
 Radio can mix in songs the server doesn't have. A [Music Assistant](https://www.music-assistant.io) beside the
 server plays them from the streaming services connected there; Dulcet Server signs on to it as eight UPnP players
 and passes each song on while it plays. A song is held in memory only, belongs to the person it was found for and
-can't be downloaded. Off until the first three settings are set.
+can't be downloaded. Off until all four settings are set.
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `integration-music-assistant-url`, `integration-music-assistant-api-key` | absent | The Music Assistant and a token of it. Its DLNA player provider has to be on. |
 | `integration-music-assistant-player-url` | absent | This server's own address as Music Assistant reaches it, best a fixed IP address: `http://192.0.2.10:4533`. |
-| `integration-music-assistant-users` | nobody | The names of the accounts that get these songs, separated by commas. With one name, what was played lately on the connected service also counts for that person's stations. |
+| `integration-music-assistant-users` | nobody | The names of the accounts that get these songs, separated by commas. With one name, what was played lately on the connected service also counts for that person's stations, whoever played it: name several, or give the service to nobody else. |
 
 Music Assistant calls the players at an address with a secret in it. Calls from outside the home network or through
 a proxy get a 404, and a song is fetched only from where Music Assistant itself says it serves them. Which artists
-are alike is asked of Deezer's public catalogue, without anything about the person.
+are alike is asked of Deezer's public catalogue: the names of artists somebody plays go there, but not who plays them.
 
 ### Requests: albums the server doesn't have
 

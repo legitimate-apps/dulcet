@@ -12,11 +12,11 @@ import io.ktor.server.routing.Route
 import io.ktor.server.routing.RoutingCall
 import io.ktor.server.routing.route
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.selects.onTimeout
-import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
@@ -42,7 +42,7 @@ internal class Handed(val address: URI)
  * A player reports that it plays for as long as its song is in use here. What the listener's own
  * device does (pause, jump) is between it and this server.
  */
-internal class Players(private val assistant: MusicAssistant, private val settings: MusicAssistantSettings, private val secret: String, count: Int) {
+internal class Players(private val assistant: MusicAssistant, private val settings: MusicAssistantSettings, private val secret: String, count: Int, private val scope: CoroutineScope) {
     inner class Player(val number: Int) {
         val udn = "uuid:" + UUID.nameUUIDFromBytes("$secret $number".toByteArray())
         /** The song it was handed last, from Music Assistant's own stream address. */
@@ -54,7 +54,9 @@ internal class Players(private val assistant: MusicAssistant, private val settin
         @Volatile var uri = ""
         @Volatile var metadata = ""
         @Volatile var since = 0L
-        @Volatile var handed: CompletableDeferred<Handed>? = null
+        @Volatile var handed: CompletableDeferred<Unit>? = null
+        /** The last command to play something, until Music Assistant has answered it. */
+        @Volatile var asked: Job? = null
         val seconds get() = duration.find(metadata)?.groupValues?.get(1)?.split(':')?.fold(0.0) { sum, part -> sum * 60 + (part.toDoubleOrNull() ?: 0.0) }?.toInt() ?: 0
         // Never reaches the end: Music Assistant would take the song for finished and let go of it.
         val position get() = if (!playing) 0 else ((System.nanoTime() - since) / 1_000_000_000).toInt().coerceIn(0, (seconds - 15).coerceAtLeast(0))
@@ -76,29 +78,26 @@ internal class Players(private val assistant: MusicAssistant, private val settin
     }
 
     private suspend fun hand(player: Player, media: String): Handed = player.lock.withLock {
+        // The command before this one is over first, or its song's address would be taken for this one's.
+        player.asked?.join()
         val queue = player.queue ?: throw MusicAssistantFailure(0, "${player.udn} is not available")
-        val handed = CompletableDeferred<Handed>()
+        val handed = CompletableDeferred<Unit>()
+        player.address = null
         player.handed = handed
+        // Outlives a caller that gives up: Music Assistant goes on with it all the same.
+        val asked = scope.async { runCatching { assistant.call("player_queues/play_media", COMMAND) { put("queue_id", queue); put("media", media); put("option", "replace") } } }
+        player.asked = asked
         try {
-            coroutineScope {
-                val asked = async { runCatching { assistant.call("player_queues/play_media") { put("queue_id", queue); put("media", media); put("option", "replace") } } }
-                val answer = select<Handed?> {
-                    handed.onAwait { it }
-                    asked.onAwait { it.getOrThrow(); null }
-                    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class) onTimeout(HANDOVER_MILLIS) { null }
-                } ?: select {
-                    handed.onAwait { it }
-                    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class) onTimeout(2_000) { throw MusicAssistantFailure(0, "no address for the song") }
-                }
-                // Wait for the answer too: a second command while the first runs would restart the song.
-                asked.await().getOrThrow()
-                answer
-            }
+            // The address may come first, but a second command while the first runs would restart the song.
+            (withTimeoutOrNull(HANDOVER_MILLIS) { asked.await() } ?: throw MusicAssistantFailure(0, "the service took too long")).getOrThrow()
+            withTimeoutOrNull(2_000) { handed.await() }
+            Handed(player.address ?: throw MusicAssistantFailure(0, "no address for the song"))
         } finally { player.handed = null }
     }
 
-    /** Lets go of the player's song, at Music Assistant too. */
+    /** Lets go of the player's song, at Music Assistant too. Afterwards nothing of it can still arrive. */
     suspend fun release(player: Player) = player.lock.withLock {
+        player.asked?.join()
         player.playing = false
         player.queue?.let { queue -> runCatching { assistant.call("player_queues/clear") { put("queue_id", queue) } } }
         Unit
@@ -208,7 +207,7 @@ internal class Players(private val assistant: MusicAssistant, private val settin
             "SetAVTransportURI" -> {
                 val address = given["CurrentURI"].orEmpty()
                 player.uri = address; player.metadata = given["CurrentURIMetaData"].orEmpty(); player.playing = false; player.since = System.nanoTime()
-                runCatching { URI(address) }.getOrNull()?.takeIf(::fromStreams)?.let { player.address = it; player.handed?.complete(Handed(it)) }
+                runCatching { URI(address) }.getOrNull()?.takeIf(::fromStreams)?.let { player.address = it; player.handed?.complete(Unit) }
                 emptyList()
             }
             "Play" -> { player.since = System.nanoTime(); player.playing = true; emptyList() }
@@ -261,6 +260,8 @@ internal class Players(private val assistant: MusicAssistant, private val settin
         val UNAVAILABLE = Regex("unavailable|not available")
         const val ADDRESSES = "manual_discovery_ip_addresses"
         const val HANDOVER_MILLIS = 20_000L
+        /** Longer than Music Assistant itself waits for a song's first sound, which is 30 s. */
+        val COMMAND: java.time.Duration = java.time.Duration.ofSeconds(60)
         val duration = Regex("duration=\"([0-9:.]+)\"")
         val element = Regex("<(\\w+)>([^<]*)</\\w+>")
         val services = mapOf(
