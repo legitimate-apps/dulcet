@@ -5815,6 +5815,14 @@ every result carries a scope — `serverAndDevice`, `deviceWhileServerPending`, 
   server states them (`dulcetListens`, remembered on the device for the next search and offline),
   then the person's own plays, then album order. The lists people see, and what plays after a song
   picked from them, follow this ranking on every platform, also when the server's answer adds rows.
+  Names that match equally well go by worldwide listens too: artists and albums by those of their songs
+  together, songs with an ordinary recording before another version of it. A better-known name never
+  passes a better match.
+- **One letter** is sent to Dulcet Server, which answers with the names that begin with it. Other servers
+  are asked from the second letter on.
+- **A song that isn't here:** where a search finds nothing at all, not even with typing mistakes, and
+  begins or ends with an artist's whole name, that artist and their songs are the answer, on the device
+  and from the server. What is offered from outside still searches for all that was typed.
 - **Typing mistakes:** a search with fewer than three rows of its own is filled in, always after them,
   with names that hold every typed word, as typed or a mistake away. A mistake is a missing, extra or
   wrong letter or a swap of two neighbours; words of up to three letters allow none, four to seven
@@ -8801,6 +8809,10 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-24 — `search3` states `dulcetListens` for artists and albums, and answers for the artist when the song isn't here
+(§18.1).** The figure is the listens of their songs together, an artist's by the albums that are theirs. Equal matches go by it.
+One letter brings the names that begin with it. The empty search, which lists the whole library, is as before.
 
 **2026-12-24 — A station passes songs that are gone (§12.12).** On Apple a "not found" that was a song's very first
 answer lost its code on the way to the core and stopped the queue; it keeps it now and the song is skipped, a library
