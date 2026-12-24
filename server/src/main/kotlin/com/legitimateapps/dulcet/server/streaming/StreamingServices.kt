@@ -211,17 +211,12 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         val id = server()
         val before = ctx.db.read { string("SELECT value FROM meta WHERE key=?", SERVER) }
         ctx.db.write {
-            if (before != null && before != id) {
-                execute("DELETE FROM meta WHERE key=?", TOKEN)
-                // Another one at the same address may be there by mistake, with an empty data folder say: what people have
-                // at the one before waits for it. Another one at a new address is meant.
-                val address = string("SELECT value FROM meta WHERE key=?", ADDRESS)
-                if (address != null && address != settings.url) for (table in listOf("service_source", "service_taste", "service_person")) execute("DELETE FROM $table")
-            }
-            for ((key, value) in listOf(SERVER to id, ADDRESS to settings.url)) execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", key, value)
+            // It may be there by mistake, with an empty data folder say. What people have at the one before waits for that one.
+            if (before != null && before != id) execute("DELETE FROM meta WHERE key=?", TOKEN)
+            execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", SERVER, id)
         }
-        if (before != null && before != id) { people.clear(); held.clear(); loginAgain = 0; admin.token = settings.apiKey }
         this.id = id
+        if (before != null && before != id) { people.clear(); held.clear(); loginAgain = 0; admin.token = settings.apiKey }
         if (settings.apiKey == null) {
             admin.token = kept(TOKEN) ?: token()
             admin.renew = { old -> signingOn.withLock {
@@ -338,7 +333,12 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         if (service !in OFFERED) throw SubsonicError.notFound("Service")
         flows.values.removeIf { System.currentTimeMillis() - it.began > FLOW_MILLIS }
         for (earlier in flows.values.filter { it.userId == userId }) attempt("an earlier connection was not given up") { cancel(userId, earlier.id) }
-        val step = ask(userId, "config/providers/setup", Duration.ofSeconds(60)) { put("provider_domain", service) } as? JsonObject ?: throw MusicAssistantFailure(0, "config/providers/setup: no step")
+        // One whose sign-in stopped working gets a new sign-in and keeps its place; whoever gives up halfway has lost nothing.
+        val stale = of(userId).firstOrNull { it.own && it.service == service && !it.working }?.instance
+        // The copying is looked at once more when it is back.
+        if (stale != null) ctx.db.write { execute("DELETE FROM service_quiet WHERE instance=?", stale) }
+        val command = if (stale == null) "config/providers/setup" else "config/providers/reconfigure"
+        val step = ask(userId, command, Duration.ofSeconds(60)) { if (stale == null) put("provider_domain", service) else put("instance_id", stale) } as? JsonObject ?: throw MusicAssistantFailure(0, "$command: no step")
         val flow = Flow(step.text("flow_id").orEmpty(), userId, service, owned(userId))
         if (flow.id.isNotEmpty()) { flows[flow.id] = flow; watch(flow) }
         return present(flow, step, origin)
@@ -531,7 +531,6 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         private const val TOKEN = "music_assistant_token"
         private const val PASSWORD = "music_assistant_password"
         private const val SERVER = "music_assistant_server"
-        private const val ADDRESS = "music_assistant_address"
         private const val USER = "dulcet"
         private val NAMES = mapOf(APPLE to "Apple Music", "spotify" to "Spotify", "tidal" to "TIDAL", "deezer" to "Deezer", "qobuz" to "Qobuz", "soundcloud" to "SoundCloud")
 

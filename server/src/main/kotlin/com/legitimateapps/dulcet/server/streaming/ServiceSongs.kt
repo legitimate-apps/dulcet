@@ -98,6 +98,8 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
     private val quietUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
     /** The songs that lately did not start, for each person. */
     private val failures = java.util.concurrent.ConcurrentHashMap<String, Set<String>>()
+    /** By person, the song that last came from another account than theirs. */
+    private val elsewhere = java.util.concurrent.ConcurrentHashMap<String, String>()
     private fun quiet(userId: String) = quietUntil[userId]?.let { System.nanoTime() < it } ?: false
 
     /** Signs on at Music Assistant. It fetches the players' descriptions at once, so this server has to be listening. */
@@ -391,7 +393,12 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         val user = call.user.id
         val song = find(user, id) ?: throw SubsonicError.notFound("Song")
         // Once more from the beginning is worth a try; after that the app goes on to the next song.
-        fun onceMore(error: Exception): Exception { val again = failures[user]?.contains(id) == true; return missed(user, id, error).let { if (again) it else TranscodeBusyException() } }
+        fun onceMore(error: Exception): Exception {
+            // The person's own account was only busy, so this says nothing about whether new songs play.
+            if (error is OtherAccount) { log.warn("a song did not start: {}", reason(error)); return if (elsewhere.put(user, id) == id) SubsonicError.notFound("Song") else TranscodeBusyException() }
+            val again = failures[user]?.contains(id) == true
+            return missed(user, id, error).let { if (again) it else TranscodeBusyException() }
+        }
         val open = try { open(song)!! } catch (error: java.io.IOException) { throw if (error is OtherAccount) onceMore(error) else missed(user, id, error) } catch (error: MusicAssistantFailure) {
             // Its one stream is taken by another song that is still arriving.
             if (error.status == 409) throw TranscodeBusyException()
@@ -411,11 +418,13 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         val end = range?.last ?: (open.size - 1)
         if (range != null) headers.append(HttpHeaders.ContentRange, "bytes $start-$end/${open.size}")
         // Before the headers go out, so a song that never comes is an error and not half an answer.
-        val first = try { open.read(start, minOf(PART.toLong(), end - start + 1).toInt()) } catch (error: java.io.IOException) {
+        val first = try { open.read(start, minOf(PART.toLong(), end - start + 1).toInt()) } catch (error: Exception) {
+            if (error !is java.io.IOException && error !is MusicAssistantFailure) throw error
             opening.withLock { playing[id]?.takeIf { it.plays(open) }?.let(::close) }
             throw onceMore(error)
         }
         failures.remove(user)
+        elsewhere.remove(user, id)
         call.ktor.respond(object : OutgoingContent.WriteChannelContent() {
             override val contentType = ContentType.parse("audio/mpeg")
             override val contentLength = end - start + 1
