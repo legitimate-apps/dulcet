@@ -879,9 +879,8 @@ extension DulcetPresentationStore {
         }
     }
 
-    /// A search row: a track plays with the search's other playable tracks; an album or an
-    /// artist opens its page.
-    func activateReaderSearchRow(_ row: DulcetReaderSearchRow, in publication: DulcetReaderSearchPublication?) {
+    /// A search row: a song plays, an album or an artist opens its page.
+    func activateReaderSearchRow(_ row: DulcetReaderSearchRow) {
         // Using a result ends the typing: the keyboard would sit over the mini player that shows
         // the song has started, or over the page an album or artist opens.
         dismissSearchKeyboard()
@@ -891,21 +890,17 @@ extension DulcetPresentationStore {
                 librarySession?.post(DulcetStrings.readerPlaysOnReconnect)
                 return
             }
-            let tracks = (publication?.rankedRows ?? [row])
-                .filter { !$0.isUnavailableOffline }
-                .compactMap(\.result.playableTrack)
-            playReaderTracks(
-                tracks,
-                startingAt: track,
-                sourceKind: .search,
-                sourceID: nil,
-                sourceName: DulcetStrings.search
-            )
+            playSearchedSong(track)
         case .album:
             showReaderPage(.album(row.id))
         case .artist:
             showReaderPage(.artist(row.id))
         }
+    }
+
+    /// A song from Search plays alone, and AutoPlay goes on from it (§14.8): the other hits share its words, not its music.
+    private func playSearchedSong(_ track: DulcetTrack) {
+        playReaderTracks([track], startingAt: track, sourceKind: .search, sourceID: nil, sourceName: DulcetStrings.search)
     }
 
     /// What was opened from Search before, opened again: a page, or a song that plays.
@@ -915,7 +910,7 @@ extension DulcetPresentationStore {
         if let route = item.route {
             showReaderPage(route)
         } else if !item.isUnavailableOffline, let track = item.playableTrack {
-            playReaderTracks([track], startingAt: track, sourceKind: .search, sourceID: nil, sourceName: DulcetStrings.search)
+            playSearchedSong(track)
         } else {
             librarySession?.post(DulcetStrings.readerPlaysOnReconnect)
         }
@@ -923,13 +918,13 @@ extension DulcetPresentationStore {
 
     /// The Top Result card's Play: a song plays as a tap on its row does, and an album plays from
     /// its first track. An artist has no Play on the card; its tap opens the page.
-    func playSearchTopResult(_ row: DulcetReaderSearchRow, in publication: DulcetReaderSearchPublication?) {
+    func playSearchTopResult(_ row: DulcetReaderSearchRow) {
         switch row.result.kind {
         case .track, .artist:
             if playsTopResult(row) {
                 sendPlaybackControl(.pause)
             } else {
-                activateReaderSearchRow(row, in: publication)
+                activateReaderSearchRow(row)
             }
         case .album:
             if playsTopResult(row) {
@@ -4154,7 +4149,7 @@ struct DulcetReaderSearchScreen: View {
             publication: model.current,
             isDeviceOnly: store.librarySession?.mode == .deviceOnly || store.librarySession?.isDeviceOffline == true,
             isSettlingConnection: store.librarySession?.isSettlingConnection == true,
-            onActivate: { row in store.activateReaderSearchRow(row, in: model.current) }
+            onActivate: { row in store.activateReaderSearchRow(row) }
         )
     }
 

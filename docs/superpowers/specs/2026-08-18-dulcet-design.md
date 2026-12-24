@@ -3757,6 +3757,9 @@ When the queue is about to run out, it keeps playing similar music **from the pe
 never from anywhere else**. A device setting, on by default; Up Next shows an AutoPlay section with
 the switch.
 
+- **A song from Search plays alone**, and AutoPlay goes on from it, so similar music stands in Up Next
+  from the start. The search's other hits share its words, not its music, and are never queued. With
+  AutoPlay off, playback ends after the song.
 - **The core decides when to ask.** With AutoPlay on and Shuffle and Repeat off, once one entry or
   none follows the current one, `takeAutoplayRequest()` hands out one request: a key, the seed (the
   queue's last entry), every track id already queued, and a count of ten. Each operation key is handed out

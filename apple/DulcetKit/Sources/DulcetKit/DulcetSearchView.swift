@@ -947,7 +947,7 @@ struct DulcetSearchView: View {
                         onRememberSearch(searchQuery)
                         remember(row)
                     }
-                    store.playSearchTopResult(row, in: publication)
+                    store.playSearchTopResult(row)
                 },
                 isPlaying: store.playsTopResult(row)
             ) {
