@@ -30,6 +30,7 @@ enum DulcetStrings {
     static func fold(_ list: String) -> String { formatted("library.fold", "Hide %@", list) }
     static func unfold(_ list: String) -> String { formatted("library.unfold", "Show %@", list) }
     static let newInMyLibrary = text("myLibrary.new", "New in My Library")
+    static let recentlyDownloaded = text("downloaded.recent", "Recently Downloaded")
     static let newOnServer = text("serverLibrary.new", "New on the Server")
     static let openServerLibrary = text("serverLibrary.open", "Open Server Library")
     static let noAlbums = text("myLibrary.none.albums", "No Albums")

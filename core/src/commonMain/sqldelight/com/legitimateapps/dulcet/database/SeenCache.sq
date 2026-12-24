@@ -367,6 +367,40 @@ selectTrackIdsForAlbum:
 SELECT raw_id FROM cache_track
 WHERE server_id = ? AND album_raw_id = ? AND gone = 0;
 
+selectTrackAlbum:
+SELECT album_raw_id FROM cache_track WHERE server_id = ? AND raw_id = ?;
+
+-- My Library's songs in one read each: the songs added by themselves, and the present songs of the
+-- added albums (spec §29.9). A library of 1,000 albums would otherwise take a query for every song.
+selectLibraryTracks:
+SELECT * FROM cache_track
+WHERE server_id = :server_id AND (
+  raw_id IN (SELECT raw_id FROM my_library_item WHERE server_id = :server_id AND item_kind = 'track' AND member = 1)
+  OR (gone = 0 AND album_raw_id IN (SELECT raw_id FROM my_library_item WHERE server_id = :server_id AND item_kind = 'album' AND member = 1))
+);
+
+selectLibraryTrackCredits:
+SELECT owner_raw_id, role, name, artist_raw_id FROM cache_credit
+WHERE server_id = :server_id AND owner_kind = 'track' AND owner_raw_id IN (
+  SELECT raw_id FROM my_library_item WHERE server_id = :server_id AND item_kind = 'track' AND member = 1
+  UNION
+  SELECT raw_id FROM cache_track WHERE server_id = :server_id AND album_raw_id IN (
+    SELECT raw_id FROM my_library_item WHERE server_id = :server_id AND item_kind = 'album' AND member = 1
+  )
+)
+ORDER BY owner_raw_id, role, ordinal;
+
+selectLibraryAlbumSongs:
+SELECT raw_id, album_raw_id FROM cache_track
+WHERE server_id = :server_id AND gone = 0 AND album_raw_id IN (
+  SELECT raw_id FROM my_library_item WHERE server_id = :server_id AND item_kind = 'album' AND member = 1
+);
+
+-- A complete read of the library's songs says which album each is on, as a detail read would.
+updateTrackAlbum:
+UPDATE cache_track SET album_raw_id = :album_raw_id, album_ordinal = NULL
+WHERE server_id = :server_id AND raw_id = :raw_id;
+
 selectAllTrackIdsForAlbum:
 SELECT raw_id FROM cache_track
 WHERE server_id = ? AND album_raw_id = ?
@@ -626,6 +660,7 @@ ORDER BY a.last_access_wall, a.raw_id
 LIMIT :limit;
 
 -- A track is referenced by a complete detail only while it is a MEMBER (album_ordinal set).
+-- An added album's songs are My Library's songs, so they stay whether or not its detail was read.
 selectEvictableTracks:
 SELECT raw_id FROM cache_track AS t
 WHERE t.server_id = :server_id
@@ -633,6 +668,8 @@ WHERE t.server_id = :server_id
   AND t.raw_id NOT IN (SELECT raw_id FROM library_depth_entry WHERE server_id = :server_id AND category = 'pin.track')
   AND t.raw_id NOT IN (SELECT raw_id FROM cache_list_member WHERE server_id = :server_id AND item_kind = 'track')
   AND t.raw_id NOT IN (SELECT raw_id FROM my_library_item WHERE server_id = :server_id AND item_kind = 'track' AND member = 1)
+  AND (t.album_raw_id IS NULL OR t.gone = 1 OR
+    t.album_raw_id NOT IN (SELECT raw_id FROM my_library_item WHERE server_id = :server_id AND item_kind = 'album' AND member = 1))
   AND (
     t.album_ordinal IS NULL OR t.album_raw_id IS NULL OR
     t.album_raw_id NOT IN (SELECT raw_id FROM cache_album WHERE server_id = :server_id AND detail_complete = 1)

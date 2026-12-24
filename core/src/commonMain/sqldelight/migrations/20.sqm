@@ -1,1 +1,1 @@
-ALTER TABLE cache_track ADD COLUMN genre TEXT;
+ALTER TABLE my_library_item ADD COLUMN added_at INTEGER;

@@ -201,6 +201,11 @@ internal fun sortedSongs(ctx: ServerContext, call: Call, container: String, name
     if (words.isNotEmpty() || call.size("artistCount", 20) != 0 || call.size("albumCount", 20) != 0) {
         throw SubsonicError(0, "dulcetSort lists every song: it takes an empty query, artistCount=0 and albumCount=0")
     }
+    return songsInOrder(ctx, call, container, sort)
+}
+
+/** One page of every song, cut from the kept order: deep in the list it costs what the first does. */
+internal fun songsInOrder(ctx: ServerContext, call: Call, container: String, sort: SongOrders.Sort): Reply {
     val page = ctx.songOrders.page(call.user.id, sort, call.int("songOffset", 0), call.size("songCount", 20))
     val songs = ctx.catalog.songsById(call.user.id, page.ids, "song")
     call.ktor.response.headers.append("X-Total-Count", page.total.toString())

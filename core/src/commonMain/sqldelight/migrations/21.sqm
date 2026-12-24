@@ -1,0 +1,1 @@
+ALTER TABLE cache_track ADD COLUMN genre TEXT;
