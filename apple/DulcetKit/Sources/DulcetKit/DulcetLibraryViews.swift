@@ -2297,6 +2297,19 @@ struct DulcetTrackMenuItems: View {
 
     @ViewBuilder
     private var items: some View {
+        if track.streamed != nil {
+            // Not the library's: there is nothing to keep, mark, file or go to.
+            if !nowPlaying {
+                if let onPlay { Button(DulcetStrings.play, systemImage: "play", action: onPlay) }
+                DulcetQueueInsertionMenuItems(addition: queueAddition ?? .track(track, in: store), unavailableOffline: unavailableOffline)
+            }
+        } else {
+            libraryItems
+        }
+    }
+
+    @ViewBuilder
+    private var libraryItems: some View {
 #if os(iOS)
         if dynamicTypeSize.isAccessibilitySize {
             if let onPlay, track.availability == .playable {

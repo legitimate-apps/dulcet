@@ -58,6 +58,9 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
 #endif
                     activation
                     if !isEditing {
+#if os(iOS) || os(macOS)
+                        if track.streamed != nil { DulcetStreamedSongRequest(track: track, identifier: moreIdentifier + ".request") }
+#endif
 #if os(macOS)
                         // The time holds the row's trailing edge; More takes its place on hover,
                         // so a row at rest doesn't keep an empty column beyond the time.
@@ -69,8 +72,11 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
 #else
 #if os(tvOS)
                         Text(track.duration.dulcetDuration).font(.caption.monospacedDigit()).dulcetForeground(.primaryTextOnWindow)
-#endif
                         more
+#else
+                        // Its menu holds what a tap and a swipe do; a long press still opens it.
+                        if track.streamed == nil { more }
+#endif
                         if let reorderHandle { reorderHandle }
 #endif
                     }
