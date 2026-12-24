@@ -32,6 +32,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -142,13 +143,26 @@ internal fun MobileSearchScreen(
     LaunchedEffect(list, state.query) {
         snapshotFlow { list.lastScrolledForward && !list.canScrollForward }.collect { if (it) wentToEnd = state.query }
     }
+    val asksElsewhere = elsewhere != null && state.place == SearchPlace.ServerLibrary &&
+        state.answered.trim() == state.query.trim() && MissingFromServer.isWorthAsking(state.query)
     val missing = rememberSearchMissing(elsewhere.takeIf {
-        state.place == SearchPlace.ServerLibrary && state.scope == AndroidLibrarySearchScope.ServerAndDevice &&
-            state.answered.trim() == state.query.trim() && MissingFromServer.isWorthAsking(state.query) &&
+        asksElsewhere && state.scope == AndroidLibrarySearchScope.ServerAndDevice &&
             (wentToEnd == state.query || !MissingFromServer.isAnswered(state.rows, state.query))
     }, state.query)
     // Albums of which some songs are here stand once, in their own row; its arrow asks for the rest.
     val rest = missing?.items.orEmpty().restOf(state.rows.filter { it.item.type == SearchResultType.Album }.map { it.item.id.rawId }.toSet())
+    // What the server has leads. When it is only alike to what was typed, it waits a moment, so what is really called
+    // that goes above it and nothing moves under a finger. The artist stands above both from the start.
+    val alike = asksElsewhere && state.rows.isNotEmpty() && !state.holdsAllWords && (missing != null || state.serverPending)
+    var missingLeads by remember(state.query) { mutableStateOf<Boolean?>(null) }
+    val others = missing?.items.orEmpty().any { item -> rest.values.none { it.id == item.id } }
+    LaunchedEffect(missing, missing?.settled, others) {
+        if (missing == null || missingLeads != null) return@LaunchedEffect
+        if (!others && !missing.settled) delay(PATIENCE_MILLIS)
+        missingLeads = others
+    }
+    val awaited = alike && missingLeads == null
+    val missingAbove = alike && missingLeads != false
     Surface(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier.fillMaxSize().padding(vertical = DulcetSpacing.s),
@@ -253,6 +267,10 @@ internal fun MobileSearchScreen(
                 for (type in listOf(SearchResultType.Artist, SearchResultType.Album, SearchResultType.Track)) {
                     val all = state.rows.withIndex().filter { it.value.item.type == type }
                     val groupRows = if (type in expanded) all else all.take(4)
+                    if (type == SearchResultType.Album && missingAbove) {
+                        if (missing != null) missingFromServer(missing, above = rest.values.map { it.id }.toSet())
+                        if (awaited) break
+                    }
                     if (groupRows.isEmpty()) continue
                     item {
                         DulcetSectionHeader(
@@ -294,11 +312,13 @@ internal fun MobileSearchScreen(
                         )
                     }
                 }
-                if (missing != null) missingFromServer(missing, above = rest.values.map { it.id }.toSet())
+                if (missing != null && !missingAbove) missingFromServer(missing, above = rest.values.map { it.id }.toSet())
             }
         }
     }
 }
+
+private const val PATIENCE_MILLIS = 3_000L
 
 /** Words the typed ones could become: a tap searches for them, the arrow puts them in the field to go on typing. */
 @Composable

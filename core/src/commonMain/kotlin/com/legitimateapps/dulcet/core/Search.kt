@@ -1194,6 +1194,13 @@ private fun isCarriedMatch(match: Int): Boolean = match % 2 == 1
 private fun isOwnName(match: Int): Boolean =
     match == 0 || match >= TypedName.TYPO_RANK && (match - TypedName.TYPO_RANK) % TypedName.RANKS_PER_MISTAKE == 0
 
+/** One of the rows has every word that was typed, or nearly. Without one they are only alike: an artist whose song isn't here. */
+internal fun LibrarySearchPublication.holdsAllWords(): Boolean {
+    val normalized = nameSearchKey(query.trim())
+    val typed = TypedName(query)
+    return rows.any { it.lyricLine != null || it.lyricOnly || matchRank(normalized, it.item, typed).let { rank -> rank != TypedName.HELD_NAME_RANK && rank != TypedName.UNEXPLAINED_RANK } }
+}
+
 /** Where the core's own ranking puts each row, songs found only by their lyrics last as the server listed them. */
 internal fun LibrarySearchPublication.rankedRows(): List<LibrarySearchRow> {
     val ordinary = rows.takeWhile { !it.lyricOnly }

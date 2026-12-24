@@ -444,9 +444,16 @@ struct DulcetSearchView: View {
     private enum MissingPlace { case below, awaited, above }
     private static var patience: Duration { .seconds(3) }
     private var missingPlace: MissingPlace {
-        guard missing != nil, selectedGroup == nil, asksElsewhere, !DulcetSearchMissingItems.isMet(by: allResults, query: searchQuery) else { return .below }
+        guard missing != nil, selectedGroup == nil, asksElsewhere || isStillAsking, !allResults.isEmpty,
+              !DulcetSearchMissingItems.isMet(by: allResults, query: searchQuery) else { return .below }
         guard let decided, decided.query == searchQuery else { return .awaited }
         return decided.leads ? .above : .below
+    }
+
+    /// This device answered and the server hasn't yet: what is only alike doesn't come up just to make way again.
+    private var isStillAsking: Bool {
+        guard let publication = reader?.publication, reader?.isHeldOver == false else { return false }
+        return publication.scope == .deviceWhileServerPending && publication.serverPending && DulcetSearchMissingItems.isWorthAsking(searchQuery)
     }
 
     private var hasServerAnswer: Bool { reader?.publication?.scope == .serverAndDevice && reader?.isHeldOver == false }

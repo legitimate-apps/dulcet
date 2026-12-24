@@ -5836,6 +5836,8 @@ every result carries a scope — `serverAndDevice`, `deviceWhileServerPending`, 
 - **A song that isn't here:** where a search finds nothing at all, not even with typing mistakes, and
   begins or ends with an artist's whole name, that artist and their songs are the answer, on the device
   and from the server. What is offered from outside still searches for all that was typed.
+  Where requests go somewhere, what is found outside then stands above the artist's albums and songs, on every platform:
+  they wait up to three seconds for it, so nothing moves once it is there.
 - **Typing mistakes:** a search with fewer than three rows of its own is filled in, always after them,
   with names that hold every typed word, as typed or a mistake away. A mistake is a missing, extra or
   wrong letter or a swap of two neighbours; words of up to three letters allow none, four to seven
