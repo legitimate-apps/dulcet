@@ -1811,6 +1811,8 @@ internal class ListWindow(
             // item landed on the next page, step forward one page so the target letter is in view.
             val rowsAfter = itemsOf(cache.listRows(spec.listKey), dedupe = true).first
             val stateAfter = cache.listState(spec.listKey)
+            // The read failed: the rows are still those of the old place, and none of them is the letter's.
+            if (stateAfter == null || places.first !in stateAfter.firstLoadedOffset..stateAfter.endLoadedOffset) return@live
             val lastRank = rowsAfter.lastOrNull()?.let { itemLetterRank(it, mode, placement) }
             if (lastRank != null && lastRank < targetRank &&
                 stateAfter != null && stateAfter.coverage != CacheCoverage.Complete &&

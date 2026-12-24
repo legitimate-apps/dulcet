@@ -576,9 +576,15 @@ class CatalogBrowseLetterJumpTest {
         advanceTimeBy(5_000)
         assertTrue(pubs.last.leadingOffset > 0)
 
+        // The read fails before the question whether the server is there at all is answered.
+        env.server.holdMatching = { it.endpoint == "ping" }
         env.server.beforeRespond = { throw LibraryRequestFailure(DomainError.Transport.Unreachable) }
         val before = pubs.all.size
         handle.jumpToLetter("A")
+        advanceTimeBy(5_000)
+        assertFalse(reader.serverUnreachable)
+        env.server.holdMatching = null
+        env.server.release()
         advanceTimeBy(5_000)
         assertTrue(reader.serverUnreachable)
         assertEquals(env.server.albums.map { it.id }, pubs.ids())
