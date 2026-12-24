@@ -1094,9 +1094,13 @@ internal fun CacheArtistRecord?.standing(): ArtistStanding =
  *
  * Songs found by their artist or album, not by their own title, all match alike. They go by
  * [standing]: worldwide listens, then this person's plays, then album order (newest album first,
- * its songs as on the record). Artists that match alike go by [artists]: "b" brings the Beatles before
+ * its songs as on the record). A song that is here more than once, on its album and on a best-of,
+ * stands there once, from the earliest album; its other copies follow all of these. Artists that match alike go by [artists]: "b" brings the Beatles before
  * a name from one compilation. Everything else that ties goes by title. The opaque id settles what
  * is left.
+ *
+ * A song that has an artist's name for its title stands among that artist's songs, by listens:
+ * "queen" is Bohemian Rhapsody before somebody's song called Queen, and "creep" still Radiohead's.
  */
 internal fun rankResultsStably(
     query: String,
@@ -1116,7 +1120,10 @@ internal fun rankResultsStably(
         /** A song that only carries the name searched for. */
         val carried: Boolean = false,
         val artist: ArtistStanding = ArtistStanding.Unknown,
-    )
+    ) {
+        /** Another copy of this song stands for it. */
+        var isCopy = false
+    }
     val byStanding = Comparator<Ranked> { a, b ->
         var order = b.listens.compareTo(a.listens)
         if (order == 0) order = b.plays.compareTo(a.plays)
@@ -1127,17 +1134,27 @@ internal fun rankResultsStably(
         if (order == 0) order = (a.item.trackNumber ?: Int.MAX_VALUE).compareTo(b.item.trackNumber ?: Int.MAX_VALUE)
         order
     }
-    return results.map {
-        val match = matchRank(normalizedQuery, it, typed)
+    val matches = results.map { matchRank(normalizedQuery, it, typed) }
+    val artistNamed = results.indices.any { results[it].type == SearchResultType.Artist && isOwnName(matches[it]) } &&
+        results.any { it.type == SearchResultType.Track && (standing(it.id.rawId).listens ?: 0) > 0 }
+    return results.mapIndexed { index, it ->
+        val match = matches[index].let { own -> if (artistNamed && it.type == SearchResultType.Track && isOwnName(own)) own + 1 else own }
         val title = normalizeSearchText(it.title)
-        if (it.type == SearchResultType.Artist) return@map Ranked(it, match, typeRank(it.type), title, artist = artists(it.id.rawId))
-        if (it.type != SearchResultType.Track || !isCarriedMatch(match)) return@map Ranked(it, match, typeRank(it.type), title)
+        if (it.type == SearchResultType.Artist) return@mapIndexed Ranked(it, match, typeRank(it.type), title, artist = artists(it.id.rawId))
+        if (it.type != SearchResultType.Track || !isCarriedMatch(match)) return@mapIndexed Ranked(it, match, typeRank(it.type), title)
         val known = standing(it.id.rawId)
         Ranked(it, match, typeRank(it.type), title, known.listens ?: 0, known.plays ?: 0,
             it.year ?: it.albumRawId?.let(albumYears::get) ?: 0, carried = true)
+    }.also { ranked ->
+        for (copies in ranked.filter(Ranked::carried).groupBy { Triple(it.match, it.title, it.item.credits.firstOrNull()?.name) }.values) {
+            if (copies.size == 1) continue
+            val first = copies.minWith(compareBy({ isOtherVersion(it.item) }, { if (it.year > 0) it.year else Int.MAX_VALUE }, { it.item.albumTitle.orEmpty() }, { it.item.id.rawId }))
+            copies.forEach { it.isCopy = it !== first }
+        }
     }.sortedWith { a, b ->
         var order = a.match.compareTo(b.match)
         if (order == 0) order = a.type.compareTo(b.type)
+        if (order == 0) order = a.isCopy.compareTo(b.isCopy)
         if (order == 0 && a.carried && b.carried) order = byStanding.compare(a, b)
         if (order == 0) order = b.artist.favourite.compareTo(a.artist.favourite)
         if (order == 0) order = b.artist.albums.compareTo(a.artist.albums)
@@ -1147,7 +1164,11 @@ internal fun rankResultsStably(
     }.map(Ranked::item)
 }
 
-private fun isCarriedMatch(match: Int): Boolean = match != TypedName.ALL_WORDS_RANK && match % 2 == 1
+private fun isCarriedMatch(match: Int): Boolean = match % 2 == 1
+
+/** The query is the whole of the result's own name, or one or more typing mistakes away from it. */
+private fun isOwnName(match: Int): Boolean =
+    match == 0 || match >= TypedName.TYPO_RANK && (match - TypedName.TYPO_RANK) % TypedName.RANKS_PER_MISTAKE == 0
 
 /** Where the core's own ranking puts each row, songs found only by their lyrics last as the server listed them. */
 internal fun LibrarySearchPublication.rankedRows(): List<LibrarySearchRow> {
@@ -1199,7 +1220,7 @@ internal fun TypedName.rank(result: SearchResultItem): Int? =
  *
  * Title and opaque id settle ties independently of the order in which rows arrive. A match that
  * only sits inside a word (`matchRank` above 5) leads nothing. A name one typing mistake away leads
- * when nothing matches as typed.
+ * when nothing matches as typed, and so does one typed whole beside its artist's: "creep radiohead".
  */
 internal fun topResultIndex(query: String, rows: List<LibrarySearchRow>): Int? {
     val normalizedQuery = nameSearchKey(query.trim())
@@ -1212,7 +1233,7 @@ internal fun topResultIndex(query: String, rows: List<LibrarySearchRow>): Int? {
         val plays = row.playCount ?: 0L
     }
     val candidates = rows.mapIndexed(::Candidate).filter {
-        it.match <= TOP_RESULT_WORST_RANK ||
+        it.match <= TOP_RESULT_WORST_RANK || it.match == TypedName.NAMED_RANK ||
             it.match >= TypedName.TYPO_RANK && (it.match - TypedName.TYPO_RANK) % TypedName.RANKS_PER_MISTAKE <= TOP_RESULT_WORST_RANK
     }
     val ordinaryPlaysByTitle = mutableMapOf<String, Long>()

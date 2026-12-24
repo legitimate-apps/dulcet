@@ -686,6 +686,51 @@ paths:
         default:
           $ref: '#/components/responses/Default'
 
+  /session:
+    post:
+      tags: [Auth]
+      operationId: createSession
+      summary: Sign in with the account's password
+      description: |
+        For an app that already keeps the password of the account it uses on this server. Offered where
+        `/capabilities` lists `dulcet.session`. The answer is the token endpoint's; ask for
+        `offline_access` to get a refresh token, and refresh at `/oauth/token` with `clientId` as
+        `client_id`. The grant is listed under `/me/tokens` by `name`. `401` for a wrong name or
+        password, `403` for scopes the account may not have. Rate limited like the sign-in page.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SessionCreate'
+            example:
+              username: alice
+              password: a long password
+              scopes: [admin, offline_access]
+              clientId: org.example.player
+              name: Player on iPhone
+      responses:
+        '200':
+          description: Tokens.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Default'
+
   /me:
     get:
       tags: [Account]
@@ -7268,6 +7313,19 @@ components:
         device_code: {type: string}
         scope: {type: string, description: 'On refresh, an equal or narrower scope.'}
         resource: {type: string, format: uri}
+
+    SessionCreate:
+      type: object
+      required: [username, password, scopes, clientId, name]
+      properties:
+        username: {type: string, maxLength: 256}
+        password: {type: string, maxLength: 1024, format: password, writeOnly: true}
+        scopes:
+          type: array
+          minItems: 1
+          items: {type: string}
+        clientId: {type: string, maxLength: 200, description: 'The app, the same on every device.'}
+        name: {type: string, maxLength: 100, description: 'What the person sees in the list of their sessions.'}
 
     TokenResponse:
       type: object

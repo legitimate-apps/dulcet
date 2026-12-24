@@ -8775,6 +8775,15 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-23 — Dulcet API v1 gains `POST /session` (§30).** The apps use `/rest` with the password they
+keep, and an administrator's page needs Dulcet API. A second sign-in in a browser would only be in the
+person's way, and an administrator's rights must not ride in a `/rest` query. So an app may exchange the
+password, sent in the body, for the token endpoint's access and refresh token. Only the password counts:
+the `t` and `s` of `/rest` stand in URLs. The limits are the sign-in page's; `admin` stays with
+administrators; the grant can be seen and revoked under `/me/tokens` and ends with the password.
+Announced as `dulcet.session` v1; without it the app shows no administrator's page.
+The stored password goes only over HTTPS by itself; over plain HTTP the person types it. The session is
+kept in the Keychain on that device and revoked on the server when the account is removed.
 **2026-12-23 — Dulcet API v1 gains playlists made on request (§30.6).** An optional capability,
 `dulcet.playlistMaker` v1: a listener writes or picks a request, a language model outside the server makes
 the playlist from the music on it, and the result is an ordinary playlist that can be updated in place,

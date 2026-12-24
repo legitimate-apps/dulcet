@@ -92,6 +92,8 @@ Compatibility is proven by the suite in CONFORMANCE.md.
   only), nowPlaying, scan, revoked, heartbeat (>= every 30 s). Data schemas: EventData.
 - Webhooks: /webhooks (scope account), Standard Webhooks signatures (webhook-id, webhook-timestamp,
   webhook-signature, HMAC-SHA256).
+- Sessions: POST /session (capability dulcet.session) with {username, password, scopes, clientId, name} answers like
+  /oauth/token; refresh there with client_id = clientId. For apps that already keep the password.
 - Account: GET|PATCH /me, POST /me/password, DELETE /me (account + user:delete + recent sign-in),
   /me/tokens, DELETE /me/tokens/{id}, GET /me/export (JSON Lines).
 - Admin: /users, /users/{id}, /admin/scans.
