@@ -236,6 +236,8 @@ private struct DulcetStorefrontCards: View {
 private struct DulcetStorefrontCardView: View {
     @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.dulcetZoom) private var zoom
+    @State private var zoomID = UUID()
     let card: DulcetStorefrontCard
     let photo: DulcetArtistPhoto?
     let width: CGFloat
@@ -249,7 +251,7 @@ private struct DulcetStorefrontCardView: View {
 
     var body: some View {
         Button {
-            if let route = card.item.route { store.pushReaderPage(route) }
+            if let route = card.item.route { store.pushReaderPage(route, from: zoomID) }
         } label: {
             VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
                 VStack(alignment: .leading, spacing: 0) {
@@ -284,6 +286,7 @@ private struct DulcetStorefrontCardView: View {
         .accessibilityLabel(spoken)
         .accessibilityIdentifier("dulcet.new.card.\(index)")
         .dulcetReaderItemContextMenu(card.item)
+        .dulcetZoomSource(zoomID, in: zoom)
     }
 
     private var picture: some View {

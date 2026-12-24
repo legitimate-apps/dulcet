@@ -223,6 +223,9 @@ private struct DulcetDiscoverShelfPlaceholder: View {
 struct DulcetDiscoverShelfItem: View {
     enum Style { case tile, row }
     static let tileSide = DulcetDiscoverMetrics.tileSide
+    @Environment(DulcetPresentationStore.self) private var store: DulcetPresentationStore?
+    @Environment(\.dulcetZoom) private var zoom
+    @State private var zoomID = UUID()
     let model: DulcetDiscoverModel
     let item: DulcetDiscoverItem
     let source: DulcetWishSource
@@ -252,6 +255,7 @@ struct DulcetDiscoverShelfItem: View {
     }
     private func open() {
         if let libraryReference { openLibrary(libraryReference) } else { navigate(.init(item: item, source: source)) }
+        if style == .tile { store?.lastPageGrows(from: zoomID) }
     }
     private var subtitle: String? {
         if let artist = item.artist { return artist }
@@ -260,7 +264,7 @@ struct DulcetDiscoverShelfItem: View {
     var body: some View {
         Group {
             switch style {
-            case .tile: tile
+            case .tile: tile.dulcetZoomSource(zoomID, in: zoom)
             case .row: listRow
             }
         }
