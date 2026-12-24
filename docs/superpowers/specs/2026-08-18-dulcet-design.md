@@ -2906,6 +2906,25 @@ share and the single deepest cut. Individual excerpts can exceed 1% activity.
 The smallest passing trims at 0.01 dB resolution included the two extra reductions
 above. With 0.01 dB less, R&B reached 1.025% and Dance reached 1.034%.
 
+### 12.16 Listening together
+
+On iPhone, iPad and Mac a SharePlay session shares one queue and one clock. Every device streams from its own account;
+no audio passes between them.
+
+- **Clock.** `AVPlayerPlaybackCoordinator` keeps the players at the same place. Each device reads a song from its own
+  address, so an item is named by its shared queue entry and the turn it is played in, never by its URL.
+- **Queue.** `GroupSessionMessenger` carries the whole shared queue with a revision, not single edits, so a message that
+  is late or lost is made good by the next. Who joins asks for the queue once a second until it arrives: a state sent
+  the moment somebody appears can come before their device listens, and is then lost without an error.
+- **Songs.** On the same server a song is its id; the server is named only by a token made new for each session. On
+  another server it is looked for by title, artist, album and length. A device without the song steps out until the next
+  one, and the others don't wait for it.
+- **Anyone may change it.** Pause, play, jump, skip, add, remove and reorder reach everyone. Skipping the same song at
+  the same moment skips one.
+- **Afterwards.** Whoever was invited gets their own queue back, paused. Whoever invited keeps what plays. AutoPlay and
+  crossfade rest during a session.
+- **Not in it.** Apple TV and Android.
+
 ---
 
 ## 13. Security
@@ -8801,6 +8820,10 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-24 — Listening together (§12.16).** iPhone, iPad and Mac share one queue and one clock in a SharePlay session.
+The clock is Apple's playback coordinator, the queue a whole state with a revision that every device can change. Used
+with an iPhone and a Mac: OBSERVED within one second of each other at the end of a song.
 
 **2026-12-24 — A station passes songs that are gone (§12.12).** On Apple a "not found" that was a song's very first
 answer lost its code on the way to the core and stopped the queue; it keeps it now and the song is skipped, a library
