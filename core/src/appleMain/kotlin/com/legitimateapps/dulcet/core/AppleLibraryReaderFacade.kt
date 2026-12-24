@@ -445,6 +445,21 @@ public class AppleLibraryReaderClient internal constructor(
         }
     }
 
+    /** Whether a song waits for its sound, so that a line that brings nothing is noticed for it too. */
+    public fun songWaits(waits: Boolean) {
+        onReader { composition?.session?.reader?.songWaits(waits) }
+    }
+
+    /**
+     * Calls [listener] on the main thread with true once nothing gets through to the server although the device has a
+     * network, and with false once something does again. One listener: a later call replaces it.
+     */
+    public fun observeServerAway(listener: (Boolean) -> Unit) {
+        onReader {
+            composition?.session?.reader?.serverAwayChanged = { away -> onMain { if (!isClosed) listener(away) } }
+        }
+    }
+
     /**
      * Local download promotion/removal: republishes playability without any server read. Every state a
      * download passes through calls this, and one pass republishes every open screen, so calls that
@@ -1369,7 +1384,7 @@ public class AppleLibrarySearchSubscription internal constructor(
         val numbered = AppleLibrarySearchPublication(
             publication.query, sequence, publication.scope, publication.errorKind,
             publication.seenArtistCount, publication.seenAlbumCount, publication.seenTrackCount, publication.rows,
-            publication.topResultIndex,
+            publication.topResultIndex, publication.serverPending,
         )
         memory.shown(numbered.query, numbered.rows)
         client.onMain { deliver(numbered) }
@@ -1395,6 +1410,7 @@ public class AppleLibrarySearchSubscription internal constructor(
         seenTrackCount = null,
         rows = memory.failureRows,
         topResultIndex = null,
+        serverPending = false,
     )
 
     /** Made on a closed client: one statement of fact, never silence. */
@@ -1407,7 +1423,7 @@ public class AppleLibrarySearchSubscription internal constructor(
     /** `closed`, for the query last typed. */
     private fun emitClosed() {
         val publication = AppleLibrarySearchPublication(
-            lastTyped.load() ?: "", 1, "deviceServerFailed", "closed", null, null, null, emptyList(), null,
+            lastTyped.load() ?: "", 1, "deviceServerFailed", "closed", null, null, null, emptyList(), null, false,
         )
         client.onMain { listener.load()?.onSearchPublication(publication) }
     }

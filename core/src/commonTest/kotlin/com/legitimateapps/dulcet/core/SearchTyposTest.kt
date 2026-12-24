@@ -151,4 +151,33 @@ class SearchTyposTest {
         repeat(20) { assertEquals(once, rankResultsStably("radiohead", rows.shuffled(kotlin.random.Random(it)), standing = standing)) }
         assertTrue(once.isNotEmpty())
     }
+
+    /** The song isn't here, its artist is. */
+    @Test fun aSongThatIsNotHereStillFindsItsArtist() {
+        val store = DulcetDatabaseStore.open(createTestDriver())
+        try {
+            val cache = SeenCacheStore(store, SeenCacheWallClock { 1L }).bind(CacheBinding("account", "https://music.example", "listener"))
+            val cudi = listOf(CacheCredit(CreditRole.Artist, "Kid Cudi", "cudi"))
+            cache.writeEntities(CacheWriteStamp(cache.issue(), 1, null), CacheEntitySource.Search, CacheEntities(
+                artists = listOf(CacheArtistRecord("cudi", "Kid Cudi"), CacheArtistRecord("kid", "Kid Rock")),
+                tracks = listOf(CacheTrackRecord("pursuit", albumRawId = null, title = "Pursuit of Happiness", credits = cudi)),
+            ))
+            fun found(query: String) = SeenCacheSearch(cache).search(query).items
+            for (query in listOf("kid cudi day n nite", "day n nite kid cudi")) {
+                assertEquals(setOf("cudi", "pursuit"), found(query).mapTo(HashSet()) { it.id.rawId }, query)
+                val rows = found(query).map { LibrarySearchRow(it, SearchResultSource.Device, favourite = null, rating = null) }
+                assertEquals("cudi", topResultIndex(query, rows)?.let { rows[it].item.id.rawId }, query)
+            }
+            assertEquals(listOf("pursuit"), found("pursuit kid cudi").map { it.id.rawId })
+            assertEquals(emptyList(), found("kid day n nite"), "a piece of a name is nobody")
+        } finally { store.close() }
+    }
+
+    @Test fun aSongTypedWithItsArtistLeadsAnAlbumThatHoldsMore() {
+        val credits = listOf(Credit(CreditRole.Artist, "Radiohead", null))
+        fun row(id: String, type: SearchResultType, title: String) = LibrarySearchRow(
+            SearchResultItem(ProviderItemId("server", id), type, title, credits, null, null, null, null, null, null, null, null), SearchResultSource.Server, favourite = null, rating = null)
+        val rows = listOf(row("single", SearchResultType.Album, "No Surprises / Running From Demons"), row("song", SearchResultType.Track, "No Surprises"))
+        assertEquals(1, topResultIndex("radiohead no surprises", rows))
+    }
 }

@@ -242,19 +242,23 @@ class LibraryDepthTest {
     @Test fun topSongsUsesServerAnswerAndOwnPlaysFallbackOnRefusal() = readerTest { env ->
         val cache = env.store.bind(binding)
         cache.writeEntities(stamp(cache), CacheEntitySource.ListPage, CacheEntities(artists = listOf(CacheArtistRecord("artist-1", "Artist One")), tracks = listOf(track("played", 7), track("starred", 0, true), track("untouched"))))
-        env.server.responseOverride = { request -> if (request.endpoint == "getTopSongs") body(""""topSongs":{"song":[{"id":"server-top","title":"Top","artist":"Artist One","artistId":"artist-1"}]}""") else null }
-        val reader = env.reader()
-        val top = Publications(env.server)
-        reader.open(LibraryQuery.ArtistTopSongs("artist-1"), top)
-        advanceUntilIdle()
-        assertEquals(listOf("server-top"), top.ids())
-        assertEquals("Artist One", env.server.log.single { it.endpoint == "getTopSongs" }.parameters["artist"])
         env.server.responseOverride = { request -> if (request.endpoint == "getTopSongs") LibraryEndpointResponse(500, "unavailable", "<redacted>") else null }
+        val reader = env.reader()
         val fallback = Publications(env.server)
         reader.open(LibraryQuery.ArtistTopSongs("artist-1"), fallback)
         advanceUntilIdle()
         assertEquals(listOf("played", "starred"), fallback.ids())
         assertIs<LibraryFreshness.Cached>(fallback.last.freshness)
+        env.server.responseOverride = { request -> if (request.endpoint == "getTopSongs") body(""""topSongs":{"song":[{"id":"server-top","title":"Top","artist":"Artist One","artistId":"artist-1"}]}""") else null }
+        val top = Publications(env.server)
+        reader.open(LibraryQuery.ArtistTopSongs("artist-1"), top)
+        advanceUntilIdle()
+        assertEquals(listOf("server-top"), top.ids())
+        assertEquals("Artist One", env.server.log.last { it.endpoint == "getTopSongs" }.parameters["artist"])
+        val again = Publications(env.server)
+        reader.open(LibraryQuery.ArtistTopSongs("artist-1"), again)
+        advanceUntilIdle()
+        assertTrue(again.all.all { it.publication.items.map { item -> item.rawId } == listOf("server-top") }, "a page opened again never shows the songs played here instead")
     }
 
     /**

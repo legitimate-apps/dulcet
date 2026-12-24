@@ -145,7 +145,6 @@
     <string name="library_change_superseded">Changed on another device — showing your server\'s value</string>
     <string name="library_change_not_recorded">Couldn\'t save that change on this device</string>
 
-    <string name="search_scope_device">On this device</string>
     <string name="search_scope_offline">Searching what\'s available offline — %1$s and %2$s on this device</string>
     <string name="search_scope_failed">On this device — %1$s</string>
     <string name="search_scope_reader_failed">On this device — something went wrong on this device</string>

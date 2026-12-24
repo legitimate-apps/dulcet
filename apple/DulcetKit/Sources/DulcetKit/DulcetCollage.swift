@@ -28,7 +28,7 @@ struct DulcetCollectionArtwork: View {
     var body: some View {
         let collage = DulcetCollage(
             covers: candidates.compactMap(\.remoteReference), side: Int((size * displayScale).rounded(.up)),
-            connected: store.snapshot.accountConnected && store.librarySession?.isOnline != false, revision: store.artworkRevision)
+            connected: store.coversArrive, revision: store.artworkRevision)
         DulcetPictureSquare(size: size) {
             if hasNone || collage.covers.isEmpty {
                 DulcetArtworkView(artwork: fallback, size: size)
@@ -123,7 +123,11 @@ struct DulcetCollage: Hashable {
                         case .none:
                             passed.insert(cover)
                             bare.insert(cover)
-                        case .failed: failed.insert(cover)
+                        case .failed where connected: failed.insert(cover)
+                        // Without a connection the next album's cover may be on the device.
+                        case .failed:
+                            passed.insert(cover)
+                            bare.insert(cover)
                         }
                     }
                 }

@@ -5265,6 +5265,27 @@ starts a fresh reconnect at once, the wait reset, whatever ended the last one �
 session or a saved account. A saved launch requests this reconnect in the background while painting
 the device library at once (§13.1).
 
+**A server that is away while the platform reports a path** (§28, 2026-12-24). In a dead spot nothing
+fails and nothing comes, and a request alone takes 30 s to say so. An online reader in the foreground
+therefore watches its own requests: with one out and not a byte from the server for 3 s, on any
+connection, it sends a `ping` on a connection of its own, and another 3 s later. Both failing, or 6 s
+without an answer each, the server is away; an ordinary read that fails with a transport error asks the
+same two. Bytes of anything from the server answer for a ping, every piece of a list, a cover, a song or
+a download: on a slow line they are why it waits (Android's player doesn't report its pieces yet). One
+lost ping changes nothing, and a request still out after an answer is asked for again after 6, 12 and
+24 s. While the server is away, songs that aren't downloaded read as unavailable, every screen says
+`failed(unreachable)` over what it has, one with nothing to show is `unavailable` although its read is
+still out, covers are looked for on the device only, and a `ping` goes out every 4 s. The first answer
+ends all of it; where the way back leads through a reconnect, or the address in use has just failed and
+is being rested, it takes as long as those do.
+
+Nothing watches or asks in the background, and a server held to be away is not held so there: songs play
+on behind a locked phone, and what isn't on the device would stay unplayable long after the line is back.
+A phone locked with the car's screen in front counts as the background. The return to the foreground asks
+at once, and so does a new network path, which drops the pings that went out over the old one.
+The figures are ASSUMED. OBSERVED by `aSilentLineIsNoticedAndASlowOneIsNot` (core, virtual time) and on
+an iPhone simulator behind a proxy that holds every byte back.
+
 **"Try again" calls reconnect, never a screen's refresh.** A screen's `refresh()` does nothing while
 the reader is offline, because there is nothing it may send. A "Try again" offered for a screen that
 says `offline`, or that names the failure keeping the reader offline (`failed(<kind>)`,
@@ -5333,7 +5354,7 @@ than a committed generation. What changes is that **the result carries an honest
 | scope | when | label |
 |---|---|---|
 | `serverAndDevice` | the server search completed and local rows were merged | none needed, or "Your server" |
-| `deviceWhileServerPending` | fewer than two characters, or the server request is in flight | "On this device" until replaced |
+| `deviceWhileServerPending` | too few letters for this server (§18.1), or the request is in flight | nothing: a line that comes and goes moves the rows under it |
 | `deviceOffline` | the server is unreachable | Android: "Searching what's available offline — 1,204 albums and 9,870 tracks on this device". Apple: the shared connection status names the confirmed cause, and each row says whether it plays (§28, 2026-11-27) |
 | `deviceServerFailed(kind)` | the server search failed | Android: the device label plus the §18.12 kind. Apple: transport failures use the same connection status as `deviceOffline`. Other failures are stated when there are no matches to show. |
 
@@ -5834,6 +5855,16 @@ every result carries a scope — `serverAndDevice`, `deviceWhileServerPending`, 
   server states them (`dulcetListens`, remembered on the device for the next search and offline),
   then the person's own plays, then album order. The lists people see, and what plays after a song
   picked from them, follow this ranking on every platform, also when the server's answer adds rows.
+  Names that match equally well go by worldwide listens too: artists and albums by those of their songs
+  together, songs with an ordinary recording before another version of it. A better-known name never
+  passes a better match.
+- **One letter** is sent to Dulcet Server, which answers with the names that begin with it. Other servers
+  are asked from the second letter on.
+- **A song that isn't here:** where a search finds nothing at all, not even with typing mistakes, and
+  begins or ends with an artist's whole name, that artist and their songs are the answer, on the device
+  and from the server. What is offered from outside still searches for all that was typed.
+  Where requests go somewhere, what is found outside then stands above the artist's albums and songs, on every platform:
+  they wait up to three seconds for it, so nothing moves once it is there.
 - **Typing mistakes:** a search with fewer than three rows of its own is filled in, always after them,
   with names that hold every typed word, as typed or a mistake away. A mistake is a missing, extra or
   wrong letter or a swap of two neighbours; words of up to three letters allow none, four to seven
@@ -8826,6 +8857,22 @@ argue against the recorded rationale — not as filling in a blank.
 The clock is Apple's playback coordinator, the queue a whole state with a revision that every device can change. Used
 with an iPhone and a Mac: OBSERVED playing two seconds after joining in the middle of a song, and at the same second
 in pictures taken together.
+
+**2026-12-24 — A dead line is noticed in about twelve seconds, and a slow one isn't taken for one (§16.14).**
+OBSERVED on an iPhone simulator with a connection that opens and carries nothing: an album never opened kept its
+spinner for 30 s and then said "Nothing Here Yet" under "6 songs", New stayed empty without a word, and 30 to 60 s
+went by before the app said that nothing gets through. The reader now asks the server itself after 3 s without a byte.
+The album says why it has no songs, New says it too, and both were back about 4 s after the line. Behind a locked phone
+nothing is noticed and nothing held back. A list only partly on the device says so at its end in this case as well, a song waiting for its sound says why where its artist stands, and a
+playlist's picture is made of the covers the device has.
+
+**2026-12-24 — `search3` states `dulcetListens` for artists and albums, and answers for the artist when the song isn't here
+(§18.1).** The figure is the listens of their songs together, an artist's by the albums that are theirs. Equal matches go by it.
+One letter brings the names that begin with it. The empty search, which lists the whole library, is as before.
+
+**2026-12-24 — A search no longer says "On this device" while the server's answer is on its way (§16.15).** The line stood
+above the results for about half a second and the whole page moved up when it went. The publication says instead whether the
+server was asked (`serverPending`), so one letter with nothing on the device waits for a server that answers one letter.
 
 **2026-12-24 — A station passes songs that are gone (§12.12).** On Apple a "not found" that was a song's very first
 answer lost its code on the way to the core and stopped the queue; it keeps it now and the song is skipped, a library

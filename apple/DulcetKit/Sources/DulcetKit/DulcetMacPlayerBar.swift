@@ -221,7 +221,7 @@ private struct DulcetMacPlayerBarSong: View {
     private var player: DulcetNowPlaying? { store.snapshot.playbackFailed ? nil : store.snapshot.nowPlaying }
 
     var body: some View {
-        let words = DulcetNowPlayingBarWords(snapshot: store.snapshot)
+        let words = DulcetNowPlayingBarWords(snapshot: store.snapshot, waitsFor: isBuffering ? store.connectionTrouble : nil)
         let showsTimes = player != nil && (isHovering || isScrubbing)
         HStack(spacing: DulcetSpacing.xs) {
             if showsCover {

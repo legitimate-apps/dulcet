@@ -1249,6 +1249,14 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
         client.observeServerAnswers { MainActor.assumeIsolated { listener() } }
     }
 
+    func songWaits(_ waits: Bool) {
+        client.songWaits(waits: waits)
+    }
+
+    func observeServerAway(_ listener: @escaping @MainActor (Bool) -> Void) {
+        client.observeServerAway { away in MainActor.assumeIsolated { listener(away.boolValue) } }
+    }
+
     func reconnect(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable {
         let operation = client.reconnect { connection in
             let copy = Self.copy(connection)
@@ -1402,7 +1410,8 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
                 )
             ),
             rows: rows,
-            topResultIndex: top
+            topResultIndex: top,
+            serverPending: publication.serverPending
         )
     }
 }
@@ -1591,7 +1600,11 @@ final class DulcetNetworkReachability: DulcetReachabilityMonitoring {
         stop()
         let monitor = NWPathMonitor()
         let deliver: @Sendable (NWPath) -> Void = { [weak self, weak monitor] path in
+#if DEBUG
+            let reachable = path.status == .satisfied && !Self.isCutForDebugging
+#else
             let reachable = path.status == .satisfied
+#endif
             let constrained = path.isConstrained || path.isExpensive
             let cellularOnly = path.usesInterfaceType(.cellular) && !path.usesInterfaceType(.wifi) &&
                 !path.usesInterfaceType(.wiredEthernet)
@@ -1612,11 +1625,39 @@ final class DulcetNetworkReachability: DulcetReachabilityMonitoring {
                 handler(reachable, constrained, handoff)
             }
         }
+        DulcetServerSigns.heard = { ConnectionNetworkEvents.shared.heard() }
         monitor.pathUpdateHandler = deliver
         deliverPath = deliver
         self.monitor = monitor
         monitor.start(queue: .main)
+#if DEBUG
+        watchDebugCut()
+#endif
     }
+
+#if DEBUG
+    /// A simulator has its Mac's network, which can't be taken away. With `-dulcet-debug-network-file PATH` there is none
+    /// while that file says "none".
+    private nonisolated static var isCutForDebugging: Bool {
+        guard let path = UserDefaults.standard.string(forKey: "dulcet-debug-network-file") else { return false }
+        return (try? String(contentsOfFile: path, encoding: .utf8))?.hasPrefix("none") == true
+    }
+
+    private func watchDebugCut() {
+        guard UserDefaults.standard.string(forKey: "dulcet-debug-network-file") != nil else { return }
+        Task { [weak self, weak monitor] in
+            var cut = Self.isCutForDebugging
+            while let self, let monitor, self.monitor === monitor {
+                if Self.isCutForDebugging != cut {
+                    cut.toggle()
+                    previousRoute = nil
+                    refreshCurrentPath()
+                }
+                try? await Task.sleep(for: .milliseconds(300))
+            }
+        }
+    }
+#endif
 
     func refreshCurrentPath() {
         if let monitor { deliverPath?(monitor.currentPath) }

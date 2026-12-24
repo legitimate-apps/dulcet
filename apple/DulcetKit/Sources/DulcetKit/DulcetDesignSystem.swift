@@ -952,7 +952,7 @@ struct DulcetArtworkView: View {
 
     var body: some View {
         let image = shownImage
-        DulcetArtworkSurface(artwork: artwork, size: size, image: image, role: role)
+        DulcetArtworkSurface(artwork: artwork, size: size, image: image, role: role, isComing: isComing)
         .onAppear { recordArtworkOutcome(image) }
         .onChange(of: image != nil) { _, _ in recordArtworkOutcome(image) }
         .onChange(of: loadFinished) { _, _ in recordArtworkOutcome(image) }
@@ -1015,7 +1015,7 @@ struct DulcetArtworkView: View {
             // Connection arrival retries a placeholder through this identity, using the same
             // loading path as reference/size changes and avoiding a second connection observer.
             DulcetArtworkLoadIdentity(reference: $0, sizeBucket: sizeBucket,
-                connected: store.snapshot.accountConnected && store.librarySession?.isOnline != false,
+                connected: store.coversArrive,
                 revision: store.artworkRevision)
         }
     }
@@ -1038,6 +1038,11 @@ struct DulcetArtworkView: View {
         case .artist: DulcetStockArtistImage.isStock(image)
         case .cover: DulcetStockAlbumImage.isStock(image)
         }
+    }
+
+    /// There may be a picture, and nobody knows yet: neither it nor the word that there is none has come.
+    private var isComing: Bool {
+        artwork.remoteReference != nil && !showsStockPicture && !(loadFinished && isNearViewport)
     }
 
     /// The server sent its stock picture for this reference.
@@ -1201,12 +1206,14 @@ struct DulcetPictureSquare<Picture: View>: View {
     }
 }
 
-/// Draw real server art, or Dulcet's designed placeholder while it loads or when only a stock note exists.
+/// Draws real server art, a quiet tile while it is on its way, or Dulcet's designed cover where there is none.
+/// The designed one looks like an album's own cover, so drawn while loading it was a wrong picture first.
 struct DulcetArtworkSurface: View {
     let artwork: DulcetArtwork
     let size: CGFloat
     let image: Image?
     var role: DulcetArtworkView.Role = .cover
+    var isComing = false
 
     var body: some View {
         DulcetPictureSquare(size: size) {
@@ -1217,19 +1224,21 @@ struct DulcetArtworkSurface: View {
                     .scaledToFill()
                     .frame(width: size, height: size)
             } else if role == .artist {
-                artistPlaceholder
+                quietTile(symbol: "music.mic")
+            } else if isComing {
+                quietTile(symbol: "music.note")
             } else {
                 placeholder
             }
         }
     }
 
-    /// An artist with no picture: the system's grey and a dim microphone as in Music, quieter than anything
-    /// the person can act on, in light and dark alike.
+    /// An artist with no picture, or a cover still to come: the system's grey and a dim symbol as in Music,
+    /// quieter than anything the person can act on, in light and dark alike.
     @ViewBuilder
-    private var artistPlaceholder: some View {
+    private func quietTile(symbol: String) -> some View {
         Color.gray.opacity(0.26)
-        Image(systemName: "music.mic")
+        Image(systemName: symbol)
             .font(.system(size: max(14, size * 0.42), weight: .regular))
             .foregroundStyle(Color.gray.opacity(0.72)) // dulcet-contrast-waiver: decorative-artwork
             .accessibilityHidden(true)

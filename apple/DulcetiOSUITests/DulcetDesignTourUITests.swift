@@ -733,7 +733,6 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         XCTAssertTrue(openDestination("Search", sidebar: "dulcet.sidebar.search", in: app, compact: compact))
 
         let field = dulcetSearchField(in: app)
-        let scope = app.descendants(matching: .any).matching(identifier: "dulcet.search.scope").firstMatch
         let top = app.buttons["dulcet.search.topResult"].firstMatch
         let songs = dulcetSearchResults(in: app).matching(NSPredicate(format: "label ENDSWITH %@", ", Song"))
         let studio = songs.matching(NSPredicate(format: "label CONTAINS %@", "Original Artist")).firstMatch
@@ -746,7 +745,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         field.typeText("Harbor Signal")
         XCTAssertTrue(studio.waitForExistence(timeout: 20))
         XCTAssertTrue(cover.waitForExistence(timeout: 20))
-        XCTAssertTrue(waitFor(timeout: 15) { !scope.exists && coverRelease.exists && coverRelease.label.hasSuffix(", Album") },
+        XCTAssertTrue(waitFor(timeout: 15) { coverRelease.exists && coverRelease.label.hasSuffix(", Album") },
                       "the warm-up answer reached Search")
 
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Harbor Signal".count))
@@ -759,7 +758,6 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         field.tap()
         field.typeText("Harbor Signal")
         XCTAssertTrue(top.waitForExistence(timeout: 6))
-        XCTAssertTrue(scope.exists, "the server answer is held during the device paint")
         XCTAssertTrue(coverRelease.label.hasSuffix(", Album"), coverRelease.label)
         XCTAssertTrue(studio.exists && cover.exists, "both recordings are visible in the device results")
         print("DULCET SEARCH DEVICE TOP RESULT \(top.label)")
@@ -767,7 +765,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         shoot("search-original-device", app, includeMetadata: false)
 
         XCTAssertTrue(setTourRule(proxy, action: "hold", enabled: false))
-        XCTAssertTrue(waitFor(timeout: 15) { !scope.exists && coverRelease.exists && coverRelease.label.hasSuffix(", Album") },
+        XCTAssertTrue(waitFor(timeout: 15) { coverRelease.exists && coverRelease.label.hasSuffix(", Album") },
                       "the server answer reached Search")
         XCTAssertTrue(studio.exists && cover.exists)
         print("DULCET SEARCH SERVER TOP RESULT \(top.label)")

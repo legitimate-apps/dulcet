@@ -19,8 +19,6 @@ func localizedLibraryCountsSelectPluralCategoriesForVisibleAndAccessibilityCopy(
     #expect(DulcetStrings.readerCount(.tracks, 2) == "2 songs")
     #expect(DulcetStrings.discoverEditionTitle("2026", 1) == "2026 · 1 song")
     #expect(DulcetStrings.discoverEditionTitle("2026", nil) == "2026")
-    // Offline search never counts what it searched as "on this device": most of it is not downloaded.
-    #expect(DulcetReaderCopy.searchScopeLabel(.deviceOffline(nil)) == nil)
 
     let accessibility = DulcetStrings.albumAccessibility(
         "One Track",

@@ -3798,7 +3798,8 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
 
     private func artworkIsLocalOnly(_ server: String, _ localOnly: Bool) -> Bool {
         guard case .connected = currentSnapshot.accountConnection else { return true }
-        return localOnly || !reconnectReachable || librarySession?.isDeviceOffline == true || rejectedArtworkServerIDs.contains(server)
+        return localOnly || !reconnectReachable || librarySession?.isDeviceOffline == true || librarySession?.serverIsAway == true
+            || rejectedArtworkServerIDs.contains(server)
     }
 
     private func artworkRequest(_ reference: DulcetArtworkReference, sizeBucket: DulcetArtworkSizeBucket, localOnly: Bool = false,

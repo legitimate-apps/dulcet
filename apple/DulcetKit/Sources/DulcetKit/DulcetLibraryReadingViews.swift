@@ -303,6 +303,19 @@ extension DulcetPresentationStore {
     }
 }
 
+extension DulcetPresentationStore {
+    /// Why nothing comes from the server, while nothing does. A sign-in still on its way is no trouble yet.
+    var connectionTrouble: String? {
+        let indicator = readerConnectionIndicator(serverReadFailed: librarySession?.serverIsAway == true)
+        return indicator?.cause == .connecting ? nil : indicator?.title
+    }
+
+    /// Whether a cover that isn't on the device can come now. Covers that failed are asked for again once it can.
+    var coversArrive: Bool {
+        snapshot.accountConnected && librarySession?.isOnline != false && librarySession?.serverIsAway != true
+    }
+}
+
 /// The common connection message. A different or withdrawn cause cancels the pending
 /// presentation, and a confirmed loss of the device's path has already waited in the session.
 /// A line already on screen changes its words at once.
@@ -321,7 +334,7 @@ struct DulcetConnectionStatus: View {
 
     private func shows(_ indicator: DulcetConnectionIndicator) -> Bool {
 #if os(iOS)
-        if accountBannerStyle == .floating, let notice = store?.connectionNotice { return notice.isShown && notice.emptyPages == 0 }
+        if accountBannerStyle == .floating, let notice = store?.connectionNotice { return notice.isVisible }
 #endif
         return indicator.presentationDelay == .zero || isShown
     }
@@ -581,7 +594,7 @@ extension DulcetPresentationStore {
         sourceName: String
     ) {
         guard !tracks.isEmpty else {
-            librarySession?.post(DulcetStrings.readerNothingPlayable)
+            librarySession?.post(connectionTrouble ?? DulcetStrings.readerNothingPlayable)
             return
         }
         playTracks(DulcetPlaybackQueueIntent(
@@ -671,7 +684,7 @@ extension DulcetPresentationStore {
     func playStation(seed: DulcetProviderItemID, title: String, kind: DulcetReaderItemKind) {
         guard kind == .track || kind == .artist else { return }
         resolveStation(seed: seed) { [weak self] tracks, _ in
-            guard let self, !tracks.isEmpty else { return }
+            guard let self, self.librarySession?.account?.providerInstanceID == seed.providerInstanceID else { return }
             DulcetUIProofMarkers.record("station-play:" + tracks.map { $0.id.rawID }.joined(separator: ","))
             self.playReaderTracks(
                 tracks,
@@ -692,10 +705,7 @@ extension DulcetPresentationStore {
     ) {
         func read(_ remaining: ArraySlice<DulcetLibraryQuery>, into collected: [DulcetTrack]) {
             guard let query = remaining.first else {
-                if !collected.isEmpty {
-                    playReaderTracks(collected, shuffle: shuffle, sourceKind: .artist, sourceID: sourceID, sourceName: sourceName)
-                }
-                return
+                return playReaderTracks(collected, shuffle: shuffle, sourceKind: .artist, sourceID: sourceID, sourceName: sourceName)
             }
             librarySession?.resolveTracks(of: query) { tracks, _ in
                 read(remaining.dropFirst(), into: collected + tracks)
@@ -859,7 +869,7 @@ extension DulcetPresentationStore {
         librarySession?.resolveTracks(of: query) { [weak self] tracks, window in
             guard let self else { return }
             guard !tracks.isEmpty else {
-                self.librarySession?.post(DulcetStrings.readerNothingPlayable)
+                self.librarySession?.post(self.connectionTrouble ?? DulcetStrings.readerNothingPlayable)
                 completion(nil)
                 return
             }
@@ -1589,7 +1599,7 @@ struct DulcetReaderTrackRow: View {
             if item.isUnavailableOffline {
                 row(track).onUnavailableTap {
 #if os(iOS)
-                    if store.downloadState(for: track) != .missingFile, store.connectionNotice.say() { return }
+                    if store.downloadState(for: track) != .missingFile, store.connectionNotice.say(toSong: true) { return }
 #endif
                     let message = store.downloadState(for: track) == .missingFile
                         ? DulcetStrings.downloadMissingOfflineHint
@@ -2140,13 +2150,13 @@ struct DulcetReaderListBody<Rows: View>: View {
     /// Whether the screen offers Load More under its rows.
     static func offersLoadMore(_ window: DulcetLibraryWindow, displayLimit: Int?) -> Bool {
         displayLimit == nil && window.hasContent && window.growsAtEnd
-            && !window.freshness.isOffline && window.freshness != .loading
+            && !window.freshness.isConnectionFailure && window.freshness != .loading
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
             if let window = model.window {
-                if case let .unavailable(reason) = window.freshness, window.listsNothing {
+                if let reason = window.itemsUnavailable, window.listsNothing {
                     DulcetReaderUnavailableView(reason: reason, subject: subject)
                 } else if window.listsNothing, window.freshness != .loading, window.itemsState != .loading {
                     Group {
@@ -2198,8 +2208,9 @@ extension DulcetLibraryWindow {
 
     /// Whether the server has rows before or after these that this device cannot show while it is away.
     func lacksRows(_ edge: Edge) -> Bool {
-        guard freshness.isOffline, hasContent else { return false }
-        return edge == .above ? leadingOffset > 0 : growsAtEnd
+        guard freshness.isConnectionFailure, hasContent else { return false }
+        // In an order of this device's own, no row stands before the first.
+        return edge == .above ? order == .server && leadingOffset > 0 : growsAtEnd
     }
 }
 
@@ -2225,7 +2236,7 @@ struct DulcetReaderListRows<Rows: View>: View {
 
     var body: some View {
         if let window = model.window {
-            if case let .unavailable(reason) = window.freshness, window.items.isEmpty {
+            if let reason = window.itemsUnavailable, window.items.isEmpty {
                 DulcetReaderUnavailableView(reason: reason, subject: subject)
             } else if window.items.isEmpty, window.freshness != .loading, window.itemsState != .loading {
                 if let emptyState {
@@ -4244,6 +4255,7 @@ struct DulcetReaderSearchScreen: View {
             isDeviceOnly: store.librarySession?.mode == .deviceOnly || store.librarySession?.isDeviceOffline == true,
             isSettlingConnection: store.librarySession?.isSettlingConnection == true,
             isHeldOver: previous != nil,
+            isAboutToAnswer: model.isListening && model.previous == nil,
             onActivate: { row in store.activateReaderSearchRow(row) }
         )
     }

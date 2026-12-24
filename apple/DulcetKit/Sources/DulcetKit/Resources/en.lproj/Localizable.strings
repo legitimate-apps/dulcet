@@ -462,7 +462,6 @@
 "reader.rating.accessibility" = "Rating for %@";
 "reader.rating.group" = "%1$@, %2$@";
 "reader.deviceOnly.title" = "Showing what’s on this device";
-"reader.search.scope.device" = "On this device";
 "reader.search.scope.server" = "Your server";
 "reader.search.row.device" = "On this device";
 "reader.search.idle.body" = "Find artists, albums and songs on your server and on this device.";

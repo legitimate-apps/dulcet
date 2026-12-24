@@ -954,6 +954,7 @@ private struct DulcetCompactShell: View {
                         .searchable(text: searchText, isPresented: $searchPresented,
                             placement: horizontalSizeClass == .regular ? .navigationBarDrawer(displayMode: .always) : .automatic,
                             prompt: DulcetStrings.searchPrompt)
+                        .textInputAutocapitalization(.never)
                         .searchFocused($searchFieldFocused)
                         .searchPresentationToolbarBehavior(horizontalSizeClass == .regular ? .avoidHidingContent : .automatic)
                 }

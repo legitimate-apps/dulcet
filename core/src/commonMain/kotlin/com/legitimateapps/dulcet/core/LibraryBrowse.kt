@@ -146,6 +146,9 @@ internal fun interface LibraryEndpointTransport {
 
     suspend fun request(endpoint: String, parameters: Map<String, String>): LibraryEndpointResponse
 
+    /** Whether the server answers at all, asked on a connection of its own: the ones in use may hang. */
+    suspend fun ping(): LibraryEndpointResponse = request("ping", emptyMap())
+
     /**
      * A request whose parameters may repeat a name, in order — playlist edits (spec §18.6). With
      * [formPost] the parameters travel as a form body (the OpenSubsonic `formPost` extension). A
@@ -474,18 +477,30 @@ internal class KtorLibraryEndpointTransport(
     hostResolver: HostResolver,
     operationName: String = "library.browse",
 ) : LibraryEndpointTransport, AutoCloseableLibraryTransport {
-    private val client = AuthenticatedEndpointClient(
-        credentials = request.endpointCredentials(),
-        operationName = operationName,
-        saltSource = saltSource,
-        logSink = logSink,
-        hostResolver = hostResolver,
-    )
+    private val newClient = {
+        AuthenticatedEndpointClient(
+            credentials = request.endpointCredentials(),
+            operationName = operationName,
+            saltSource = saltSource,
+            logSink = logSink,
+            hostResolver = hostResolver,
+        )
+    }
+    private val client = newClient()
 
     override suspend fun request(
         endpoint: String,
         parameters: Map<String, String>,
     ): LibraryEndpointResponse = client.request(endpoint, parameters).toLibraryResponse()
+
+    override suspend fun ping(): LibraryEndpointResponse {
+        val own = newClient()
+        return try {
+            own.request("ping", emptyMap()).toLibraryResponse()
+        } finally {
+            own.close()
+        }
+    }
 
     override suspend fun requestBinary(endpoint: String, parameters: Map<String, String>, maxBodyBytes: Int): AuthenticatedEndpointResponse =
         client.request(endpoint, parameters, AuthenticatedEndpointRequestOptions(maxBodyBytes = maxBodyBytes))
@@ -911,7 +926,7 @@ internal fun parseReaderSearch3(body: String): CacheEntities {
 }
 
 /**
- * The `dulcetListens` figure of each song in a `search3` answer: its worldwide listens, written by Dulcet Server from the
+ * The `dulcetListens` figure of each song, album ([ALBUM_LISTENS]) and artist ([ARTIST_LISTENS]) in a `search3` answer: worldwide listens, written by Dulcet Server from the
  * artist's stored popularity (spec §28, 2026-11-26). Songs without the field, and every other server, are absent from the
  * map, never zero. It only orders search results ([BoundSeenCache.rememberListens] keeps it for the next search), so a
  * malformed figure is skipped rather than failing the search.
@@ -919,10 +934,10 @@ internal fun parseReaderSearch3(body: String): CacheEntities {
 internal fun parseReaderSearch3Listens(body: String): Map<String, Long> {
     val result = parseLibraryEnvelope(body)?.payload?.get("searchResult3") as? JsonObject ?: return emptyMap()
     val listens = HashMap<String, Long>()
-    for (song in result.arrayOrEmpty("song")) {
-        val row = song as? JsonObject ?: continue
+    for ((kind, prefix) in listOf("song" to "", "album" to ALBUM_LISTENS, "artist" to ARTIST_LISTENS)) for (item in result.arrayOrEmpty(kind)) {
+        val row = item as? JsonObject ?: continue
         val id = row.string("id")?.takeIf(String::isNotBlank) ?: continue
-        row.long("dulcetListens")?.takeIf { it > 0 }?.let { listens[id] = it }
+        row.long("dulcetListens")?.takeIf { it > 0 }?.let { listens[prefix + id] = it }
     }
     return listens
 }

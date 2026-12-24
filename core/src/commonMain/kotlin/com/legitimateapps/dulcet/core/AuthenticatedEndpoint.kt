@@ -8,7 +8,6 @@ import io.ktor.client.request.preparePost
 import io.ktor.client.request.prepareGet
 import io.ktor.client.request.forms.FormDataContent
 import io.ktor.client.request.setBody
-import io.ktor.client.statement.bodyAsBytes
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
@@ -234,11 +233,10 @@ internal class AuthenticatedEndpointClient(
                     setBody(jsonBody)
                 }
                 statement.execute { response ->
+                    ConnectionNetworkEvents.heard()
                     if (response.status.value in setOf(401, 403, 429))
                         validatedRefusal = response.toSnapshot(ByteArray(0))
-                    val body = options.maxBodyBytes?.let { response.bodyAsBytesWithin(it) }
-                        ?: response.bodyAsBytes()
-                    response.toSnapshot(body)
+                    response.toSnapshot(response.bodyInPieces(options.maxBodyBytes))
                 }
             } catch (failure: Throwable) {
                 if (clientTransport.challengeTracker.consumeUnsupported()) {
@@ -354,17 +352,18 @@ internal class AuthenticatedEndpointClient(
     )
 
     /**
-     * The body, read no further than [limit] bytes (see [AuthenticatedEndpointRequestOptions.maxBodyBytes]).
+     * The body piece by piece, because each says that the server is there ([ConnectionNetworkEvents.heard]), and read no
+     * further than [limit] bytes where there is one (see [AuthenticatedEndpointRequestOptions.maxBodyBytes]).
      * Leaving the enclosing `execute` block by throwing cancels the response, so the connection is
      * closed rather than drained. On the JVM engine the rest of an oversized body is then never
      * downloaded, beyond what the sockets had already buffered. The Darwin engine keeps receiving
      * into its own buffer until the cancellation reaches the task, so several megabytes more cross
      * the network before the refusal (§18.4 residual 1 has the measurements).
      */
-    private suspend fun io.ktor.client.statement.HttpResponse.bodyAsBytesWithin(limit: Int): ByteArray {
+    private suspend fun io.ktor.client.statement.HttpResponse.bodyInPieces(limit: Int?): ByteArray {
         val refusal = bodyBeyondLimit(status.value, headers[HttpHeaders.RetryAfter])
         val declared = headers[HttpHeaders.ContentLength]?.toLongOrNull()
-        if (declared != null && declared > limit) throw AuthenticatedEndpointFailure(refusal)
+        if (limit != null && declared != null && declared > limit) throw AuthenticatedEndpointFailure(refusal)
         val channel = bodyAsChannel()
         val chunks = mutableListOf<ByteArray>()
         var total = 0L
@@ -373,10 +372,14 @@ internal class AuthenticatedEndpointClient(
             val count = channel.readAvailable(scratch, 0, scratch.size)
             if (count < 0) break
             if (count == 0) continue
+            ConnectionNetworkEvents.heard()
             total += count
-            if (total > limit) throw AuthenticatedEndpointFailure(refusal)
+            if (limit != null && total > limit) throw AuthenticatedEndpointFailure(refusal)
             chunks += scratch.copyOf(count)
         }
+        // An encoded body's declared length isn't the one read here.
+        if (declared != null && declared > 0 && headers[HttpHeaders.ContentEncoding] == null)
+            check(total == declared) { "The body ended after $total of $declared bytes" }
         return concatenate(chunks, total.toInt())
     }
 

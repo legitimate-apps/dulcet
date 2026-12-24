@@ -2225,7 +2225,6 @@ func searchIsAnsweredByTheReaderFromTheFirstCharacter() throws {
     search.publish(DulcetReaderSearchPublication(
         query: "a", sequence: 1, scope: .deviceOffline(nil), rows: []))
     #expect(model.current?.query == "a")
-    #expect(DulcetReaderCopy.searchScopeLabel(model.current?.scope) == nil)
     // A publication for an older query never shows under a newer one.
     model.updateQuery("ab")
     #expect(model.current == nil)
@@ -4827,7 +4826,6 @@ func aSatisfiedPathHandoffMutesFailuresForFiveSecondsAndKeepsIdentityErrorsVisib
     let pending = DulcetReaderSearchContent(
         query: "pavement", publication: .init(query: "pavement", sequence: 1, scope: .deviceWhileServerPending, rows: []),
         isSettlingConnection: session.isSettlingConnection, onActivate: { _ in })
-    #expect(pending.scopeLabel == nil)
     let discover = DulcetDiscoverStatus(
         age: nil, error: .init(code: "upstream-unavailable", retryAt: nil, retryable: true), connection: "online")
     #expect(!discover.showsRefreshStatus(isSettlingConnection: session.isSettlingConnection))

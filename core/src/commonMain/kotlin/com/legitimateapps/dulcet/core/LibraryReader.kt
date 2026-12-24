@@ -12,6 +12,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -22,6 +23,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.*
 import okio.FileSystem
 import okio.Path.Companion.toPath
@@ -131,6 +133,9 @@ internal class LibraryReader(
      * throws. A new reader starts connected.
      */
     val online: Boolean get() = connected
+
+    /** What the server last said of each artist's best songs, and when: a page opened again starts from it, not from what was played here. */
+    val topSongsRead = HashMap<String, Pair<List<String>, Long>>()
 
     private var connected = true
 
@@ -246,31 +251,45 @@ internal class LibraryReader(
     /**
      * True when the platform still reports a network path (`online == true`) — for example cellular
      * away from home — but live server contact has failed with a transport error: a reconnect's
-     * epoch read, or a [probeServer] `ping` sent after an ordinary request failed that way. One
-     * failed request alone never sets it; a single slow read must not make every undownloaded
-     * track unplayable. Cleared on any successful server response or connectivity state change.
+     * epoch read, or the pings of [probeServer] sent after an ordinary request failed that way or
+     * had no answer for a while. One failed request alone never sets it; a single slow read must not
+     * make every undownloaded track unplayable. Cleared on any successful server response or
+     * connectivity state change.
      */
     internal var serverUnreachable: Boolean = false
-        private set
+        private set(value) {
+            if (field == value) return
+            field = value
+            serverAwayChanged?.invoke(value)
+        }
 
-    private fun setServerUnreachable(value: Boolean, republish: Boolean) {
+    /** Told when [serverUnreachable] changes. */
+    internal var serverAwayChanged: ((Boolean) -> Unit)? = null
+
+    /** What every screen says while the server is away, whatever its own reads did: none of them can be current. */
+    internal val serverAway: DomainError? get() = if (online && serverUnreachable) DomainError.Transport.Unreachable else null
+
+    /** [answered] false: the server has said nothing, only what was known of it no longer holds. */
+    private fun setServerUnreachable(value: Boolean, republish: Boolean, answered: Boolean = true) {
         val changed = serverUnreachable != value
         serverUnreachable = value
         if (!online) return
         if (changed && !value) failedReadRetryDelayMillis = config.reconnectRetryInitialMillis
         if (changed && republish) {
             visibleHandles().forEach(ReaderHandle::republish)
+            localCollectionsChanged?.invoke()
             localPlayabilityChanged?.invoke()
         }
         if (changed && !value) {
             serverProbe?.cancel()
             serverProbe = null
-            serverProbeDelayMillis = config.reconnectRetryInitialMillis
-            serverAnswersAgain?.invoke()
+            if (answered) serverAnswersAgain?.invoke()
         }
-        if (changed && value && foreground && serverProbe == null) {
-            serverProbe = scope.launch { probeServer(rescheduled = true) }
-        }
+        if (value) keepAsking()
+    }
+
+    private fun keepAsking() {
+        if (serverProbe == null && online && foreground && serverUnreachable) serverProbe = scope.launch { askUntilBack() }
     }
 
     /**
@@ -301,65 +320,157 @@ internal class LibraryReader(
         serverUnreachable = false
         serverProbe?.cancel()
         serverProbe = null
-        serverProbeDelayMillis = config.reconnectRetryInitialMillis
     }
 
     /** The `ping` that decides whether a transport failure speaks for the server; null when none is pending. */
     private var serverProbe: Job? = null
 
-    /** The wait before the next re-probe of a server found unreachable; doubled to the reconnect cap. */
-    private var serverProbeDelayMillis: Long = config.reconnectRetryInitialMillis
-
     /**
-     * An ordinary request failed with a transport error while the platform reports a network path.
-     * One `ping` decides it: answered, the failure was that request's alone and nothing changes;
-     * failing the same way, the server is [serverUnreachable]. Never more than one at a time, never
+     * An ordinary request failed with a transport error while the platform reports a network path, or
+     * the line has been silent ([watchSilence]). The server itself decides it ([serverAnswers]):
+     * if it answers, that request's trouble is its own and nothing changes; if not, the server is
+     * [serverUnreachable]. Never more than one probe at a time, never
      * for a failure of the probe's own `ping`, and never in the background (§16.11: nothing is read
      * there), where the failure leaves the flag as it was. A reconnect's own reads never ask: the
      * reconnect decides the flag itself.
      */
     private fun suspectServerUnreachable() {
         if (!online || !foreground || serverUnreachable || serverProbe != null) return
-        serverProbe = scope.launch { probeServer(rescheduled = false) }
+        serverProbe = scope.launch { probeServer() }
+    }
+
+    /** Decides whether the server is away: one lost packet or a handover from Wi-Fi fails a ping, and songs must not go pale for that. */
+    private suspend fun probeServer() {
+        val sent = requestsSent
+        val answers = serverAnswers(pings = 2)
+        serverProbe = null
+        when (answers) {
+            true -> setServerUnreachable(false, republish = true)
+            false -> if (online && !serverUnreachable) setServerUnreachable(true, republish = true)
+            null -> keepAsking()
+        }
+        // The server is there, and what is still out is watched on: asked for again and again, it is given longer each time.
+        if (requestsSent == sent) patienceMillis = minOf(patienceMillis * 2, SILENCE_MAX_MILLIS)
+        if (requestsOut > 0) watchSilence()
     }
 
     /**
-     * Sends the probe `ping`. While the server stays unreachable, the app in the foreground and the
-     * platform reporting a path, it is sent again after [serverProbeDelayMillis] (backoff to
-     * [LibraryReaderConfig.reconnectRetryMaxMillis]) — scheduled by [setServerUnreachable] whoever
-     * set the flag — so the flag never outlives the outage by more than one wait. Any answered
-     * request clears the flag ([issue]); the background cancels the re-probe.
+     * While the server stays unreachable, the app in the foreground and the platform reporting a path: a `ping` after
+     * [LibraryReaderConfig.reconnectRetryInitialMillis], then one every [LibraryReaderConfig.serverProbeMaxMillis], out
+     * before the last has given up, since a phone in a car has its line back any moment; and one at once when something
+     * else of the server's arrives. Any answered request clears the flag ([issue]) and ends this; so does the background
+     * ([setForeground]).
      */
-    private suspend fun probeServer(rescheduled: Boolean) {
-        if (rescheduled) {
-            val wait = serverProbeDelayMillis
-            serverProbeDelayMillis = minOf(wait * 2, config.reconnectRetryMaxMillis)
-            delay(wait)
-            if (!foreground || !online || !serverUnreachable) {
-                serverProbe = null
-                return
+    private suspend fun askUntilBack(): Unit = coroutineScope {
+        var wait = config.reconnectRetryInitialMillis
+        while (foreground && online && serverUnreachable) {
+            val heard = ConnectionNetworkEvents.heardCount()
+            var left = wait
+            while (left > 0 && ConnectionNetworkEvents.heardCount() == heard) {
+                val step = minOf(left, SILENCE_STEP_MILLIS)
+                delay(step)
+                left -= step
+            }
+            // The ping's own answer has cleared the flag by then. Other bytes, which can answer for it, clear nothing.
+            launch { if (serverAnswersPing() == true) setServerUnreachable(false, republish = true) }
+            wait = config.serverProbeMaxMillis
+        }
+    }
+
+    /**
+     * Whether the server answers any of [pings], which go out [LibraryReaderConfig.serverProbeAgainMillis] apart: null
+     * when what failed says nothing about it (a refusal at the queue, the reader's own failure).
+     */
+    private suspend fun serverAnswers(pings: Int): Boolean? = coroutineScope {
+        val answers = Channel<Boolean?>(pings)
+        val asked = List(pings) { nth ->
+            launch {
+                delay(nth * config.serverProbeAgainMillis)
+                answers.send(serverAnswersPing())
             }
         }
-        // The ping's error when it failed; null as well for a failure that says nothing about the
-        // server (a refusal at the queue, the reader's own failure), told apart by [answered].
-        var answered = false
-        val error = try {
-            sendChecked("ping")
-            answered = true
-            null
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: LibraryRequestFailure) {
-            failure.error
-        } catch (failure: Throwable) {
-            null
+        var last: Boolean? = null
+        for (ping in asked) {
+            last = answers.receive()
+            if (last != false) break
         }
-        serverProbe = null
-        val transport = error == DomainError.Transport.Unreachable || error == DomainError.Transport.Timeout
-        when {
-            answered -> serverProbeDelayMillis = config.reconnectRetryInitialMillis
-            transport && online && !serverUnreachable -> setServerUnreachable(true, republish = true)
-            serverUnreachable && online && foreground -> serverProbe = scope.launch { probeServer(rescheduled = true) }
+        asked.forEach { it.cancel() }
+        last
+    }
+
+    /**
+     * One `ping`, without a slot and on a connection of its own, since what is out now may hold every one. On a slow
+     * line it can wait behind a song: bytes from the server on any connection meanwhile answer for it.
+     */
+    private suspend fun serverAnswersPing(): Boolean? = coroutineScope {
+        val heard = ConnectionNetworkEvents.heardCount()
+        var says: Boolean? = false
+        val ping = launch {
+            says = try {
+                issue(whileOffline = false, watched = false) { transport.ping() }.requireOk("ping", emptyMap())
+                true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: ReaderSendRefused) {
+                null
+            } catch (failure: LibraryRequestFailure) {
+                if (failure.error == DomainError.Transport.Unreachable || failure.error == DomainError.Transport.Timeout) false else null
+            } catch (failure: Throwable) {
+                null
+            }
+        }
+        var left = config.serverProbeTimeoutMillis
+        while (left > 0 && ping.isActive && ConnectionNetworkEvents.heardCount() == heard) {
+            withTimeoutOrNull(minOf(left, SILENCE_STEP_MILLIS)) { ping.join() }
+            left -= SILENCE_STEP_MILLIS
+        }
+        ping.cancel()
+        if (ConnectionNetworkEvents.heardCount() != heard) true else says
+    }
+
+    /** Ordinary requests out now, and the watch over them; no watch runs without one. */
+    private var requestsOut = 0
+    private var requestsSent = 0
+    private var silence: Job? = null
+    private var patienceMillis = config.silentRequestMillis
+    private var songWaiting = false
+
+    /** A song waits for its sound: watched like a request, since the player's own don't pass here and may be the only ones out. */
+    fun songWaits(waits: Boolean) {
+        checkConfined()
+        if (waits == songWaiting) return
+        songWaiting = waits
+        if (waits) startedWaiting() else stoppedWaiting()
+    }
+
+    private fun startedWaiting() {
+        requestsOut += 1
+        requestsSent += 1
+        patienceMillis = config.silentRequestMillis
+        watchSilence()
+    }
+
+    private fun stoppedWaiting() {
+        requestsOut -= 1
+        if (requestsOut > 0) return
+        silence?.cancel()
+        silence = null
+    }
+
+    /** Has the server asked once nothing has come from it for [patienceMillis], at first [LibraryReaderConfig.silentRequestMillis]. */
+    private fun watchSilence() {
+        if (silence != null || !online || !foreground || serverUnreachable || serverProbe != null) return
+        silence = scope.launch {
+            var quiet = 0L
+            var heard = ConnectionNetworkEvents.heardCount()
+            while (quiet < patienceMillis) {
+                delay(minOf(SILENCE_STEP_MILLIS, config.silentRequestMillis))
+                val now = ConnectionNetworkEvents.heardCount()
+                quiet = if (now == heard) quiet + SILENCE_STEP_MILLIS else 0
+                heard = now
+            }
+            silence = null
+            suspectServerUnreachable()
         }
     }
 
@@ -726,7 +837,7 @@ internal class LibraryReader(
                     reading
                 }
                 is ReaderConnectionOutcome.Failed -> {
-                    if (online && (reading.error == DomainError.Transport.Unreachable || reading.error == DomainError.Transport.Timeout)) {
+                    if (online && foreground && (reading.error == DomainError.Transport.Unreachable || reading.error == DomainError.Transport.Timeout)) {
                         setServerUnreachable(true, republish = true)
                     }
                     afterFailedRead(reading.error)
@@ -847,6 +958,10 @@ internal class LibraryReader(
      * The background also stops a pending reconnect retry; a return to the foreground while the
      * reader is offline and the platform reports the server reachable starts a fresh reconnect,
      * with the retry's backoff reset — whatever ended the last one.
+     *
+     * [serverUnreachable] ends with the foreground too. Nobody asks for the server in the background, so
+     * it would hold there long after the line is back, while songs play on: the queue would go on
+     * without what isn't on the device. The return asks at once.
      */
     fun setForeground(foreground: Boolean) {
         checkConfined()
@@ -859,20 +974,28 @@ internal class LibraryReader(
             reconnectRetry = null
             serverProbe?.cancel()
             serverProbe = null
+            silence?.cancel()
+            silence = null
             failedReadRetry?.cancel()
             failedReadRetry = null
+            wasUnreachable = wasUnreachable || serverUnreachable
+            setServerUnreachable(false, republish = true, answered = false)
             return
         }
         failedReadRetryDelayMillis = config.reconnectRetryInitialMillis
-        if ((!online || serverUnreachable) && reachable) {
+        val asksAtOnce = wasUnreachable
+        wasUnreachable = false
+        if ((!online || asksAtOnce) && reachable) {
             reconnectRetryDelayMillis = config.reconnectRetryInitialMillis
             startReconnect()
+            if (asksAtOnce) suspectServerUnreachable()
         } else if (failedReadRetry == null) {
             failedReadRetry = scope.launch {
                 failedReadRetry = null
                 readFailedAgain()
             }
         }
+        if (requestsOut > 0) watchSilence()
         periodicEpoch = scope.launch {
             while (true) {
                 delay(config.epochIntervalMillis)
@@ -890,6 +1013,9 @@ internal class LibraryReader(
     }
 
     private var periodicEpoch: Job? = null
+
+    /** [serverUnreachable] as the foreground was left. */
+    private var wasUnreachable = false
 
     /**
      * Reads the epoch and, if the catalog or the scanning state changed, revalidates the visible
@@ -946,8 +1072,15 @@ internal class LibraryReader(
                 // A partially completed offline-to-online sequence belongs to the retired path.
                 if (completingReconnect) goOffline()
                 breaker.reset()
+                // So do the pings that are out: they say nothing about the new one.
+                serverProbe?.cancel()
+                serverProbe = null
             }
             if (!online || (newPath && serverUnreachable)) startReconnect()
+            if (newPath) {
+                keepAsking()
+                if (requestsOut > 0) watchSilence()
+            }
             return
         }
         inFlightReconnect?.cancel()
@@ -1294,6 +1427,7 @@ internal class LibraryReader(
     private suspend fun issue(
         whileOffline: Boolean,
         issued: (Long) -> Unit = {},
+        watched: Boolean = true,
         request: suspend () -> LibraryEndpointResponse,
     ): SentResponse {
         val outbox = whileOffline || currentCoroutineContext()[OutboxRequestsKey] != null
@@ -1306,8 +1440,9 @@ internal class LibraryReader(
         val seq = cache.issue()
         issued(seq)
         val before = sessionEpoch?.let { ScanStatusReading(it.lastScan, it.scanning) }
+        if (watched) startedWaiting()
         val response = try {
-            request()
+            request().also { ConnectionNetworkEvents.heard() }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: LibraryRequestFailure) {
@@ -1325,6 +1460,8 @@ internal class LibraryReader(
             // The local-HTTP policy refuses before any socket opens, so nothing it stops was sent.
             val neverSent = failure is LocalHttpPolicyFailure || provesNeverConnected(failure)
             throw LibraryRequestFailure(error, mayHaveArrived = error == DomainError.Transport.Unreachable && !neverSent)
+        } finally {
+            if (watched) stoppedWaiting()
         }
         // This is shared by ordinary reads, held-slot/repeated requests and every outbox send.
         // Nothing downstream may parse, cache, adopt or acknowledge a reply from a retired fence.
@@ -1741,6 +1878,15 @@ internal data class LibraryReaderConfig(
      */
     val reconnectRetryInitialMillis: Long = 2_000,
     val reconnectRetryMaxMillis: Long = 60_000,
+    /**
+     * With a request out and not a byte from the server for this long, the server is asked by itself. A phone in a dead
+     * spot still has a network there: nothing fails, and the request alone takes 30 s to say so.
+     */
+    val silentRequestMillis: Long = 3_000,
+    /** How long that `ping` may take, how long after it the second one goes out, and how long after each other the later ones. */
+    val serverProbeTimeoutMillis: Long = 6_000,
+    val serverProbeAgainMillis: Long = 3_000,
+    val serverProbeMaxMillis: Long = 4_000,
 ) {
     init {
         require(pageSize in 1..500)
@@ -1751,6 +1897,8 @@ internal data class LibraryReaderConfig(
         require(wholeAlbumListSettleMillis >= 0 && wholeAlbumListPageSize in 1..500)
         require(epochIntervalMillis > 0)
         require(reconnectRetryInitialMillis > 0 && reconnectRetryMaxMillis >= reconnectRetryInitialMillis)
+        require(silentRequestMillis > 0 && serverProbeAgainMillis > 0)
+        require(serverProbeTimeoutMillis > 0 && serverProbeMaxMillis > 0)
     }
 }
 
@@ -2474,6 +2622,12 @@ internal val LIBRARY_BUSY_CAP: Duration = 5.minutes
 
 /** The doublings after which the floor is past [LIBRARY_BUSY_CAP] anyway; bounds the shift. */
 private const val BUSY_MAX_DOUBLINGS = 16
+
+/** How often a silent line is looked at for a sign of the server. */
+private const val SILENCE_STEP_MILLIS = 1_000L
+
+/** The longest a silent line is given, once the server has answered for it more than once. */
+private const val SILENCE_MAX_MILLIS = 24_000L
 
 /** 413 or 414: the request was too large for the server or a proxy. The same request never fits. */
 internal val DomainError.Server.HttpStatus.tooLarge: Boolean get() = status == 413 || status == 414

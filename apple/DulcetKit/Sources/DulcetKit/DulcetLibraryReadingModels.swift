@@ -622,6 +622,18 @@ public struct DulcetLibraryWindow: Sendable, Hashable {
     /// Whether a list has nothing to draw. One of playlists can hold folders alone.
     var listsNothing: Bool { items.isEmpty && playlistFolders?.folders.isEmpty != false }
 
+    /// Why the list can't be shown, a detail's under its header included: nothing of it is on this device.
+    /// A list known to be empty has no reason.
+    public var itemsUnavailable: DulcetReaderUnavailableReason? {
+        switch freshness {
+        case let .unavailable(reason): reason
+        case .cached(.offline, _) where itemsState == .unavailable: .notCachedOffline
+        case let .cached(.failed(kind), _) where itemsState == .unavailable: .failed(kind)
+        case .cached(.internalFailure, _) where itemsState == .unavailable: .internalFailure
+        default: nil
+        }
+    }
+
     /// Whether the screen has anything of its own to draw.
     public var hasContent: Bool { header != nil || !items.isEmpty }
 
@@ -897,10 +909,12 @@ public struct DulcetReaderSearchPublication: Sendable, Hashable {
     /// The place in `rows` of the core's best match for the query, or nil when none leads. The
     /// core chooses it (`topResultIndex`); the rows keep their order.
     public let topResultIndex: Int?
+    /// With `.deviceWhileServerPending`: whether the server is asked at all. Some want a second letter first.
+    public let serverPending: Bool
 
     public init(
         query: String, sequence: Int, scope: DulcetReaderSearchScope, rows: [DulcetReaderSearchRow],
-        topResultIndex: Int? = nil
+        topResultIndex: Int? = nil, serverPending: Bool = true
     ) {
         self.query = query
         self.sequence = sequence
@@ -912,6 +926,7 @@ public struct DulcetReaderSearchPublication: Sendable, Hashable {
             .map(\.element)
         self.rankedResults = rankedRows.map(\.result)
         self.topResultIndex = topResultIndex
+        self.serverPending = serverPending
     }
 
     /// The row that leads the results, when the core named one that is in `rows`.
