@@ -51,10 +51,10 @@ behavior (`maximumInputs = 1`), it fails at the missing-handler assertion: **1 t
 1 failure, 0 skipped**, 51.661 seconds. Restoring the bounded second input must produce
 a fresh handler receipt followed by the original title and server assertions.
 
-`tools/test-playlist-rename-input` compiles and executes the proof's actual receipt parser:
-**19 checks pass**. Three unsafe variants are each rejected: retrying a normally ended
-touch, accepting a different playlist's receipt, and accepting a stale receipt. These
-controls run as a blocking step in `apple-platform`. The deterministic UI control runs
+A host control compiled and executed the proof's actual receipt parser:
+**19 checks passed**. Three unsafe variants were each rejected: retrying a normally ended
+touch, accepting a different playlist's receipt, and accepting a stale receipt.
+That control was removed on 2026-12-24 with the other tests of test helpers. The deterministic UI control runs
 beside the original iPhone playlist proof in the conformance leg, and both exact test
 identities are required before its JUnit is emitted.
 

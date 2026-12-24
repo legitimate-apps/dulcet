@@ -99,6 +99,7 @@ struct DulcetNowPlayingBar: View {
         // and push its own controls off the edge; the full player is where large text goes.
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .dulcetBufferingCue(for: store.snapshot.nowPlaying, shown: $bufferingCueShown)
+        .dulcetSongRequests(for: store.snapshot.nowPlaying.map { [$0.current] } ?? [])
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(Self.identifier)
     }
@@ -239,6 +240,9 @@ struct DulcetNowPlayingBar: View {
                     DulcetHaptic.skip.play()
                     store.sendPlaybackControl(.previous)
                 }
+            }
+            if !inline, let current = player?.current, current.streamed != nil {
+                DulcetStreamedSongRequest(track: current, identifier: "\(Self.identifier).request")
             }
             transportButton(
                 symbol: player?.isPlaying == true ? "pause.fill" : "play.fill",

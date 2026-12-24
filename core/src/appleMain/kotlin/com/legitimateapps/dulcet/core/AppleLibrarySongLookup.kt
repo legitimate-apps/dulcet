@@ -38,6 +38,12 @@ internal fun lookupScopedLibrarySong(reader: AppleLibraryReaderClient, reference
             if (!valid()) return@operation AppleLibrarySongLookup(null, "identity-changed")
             val track = parseLookupSong(sent.response.body, id)
                 ?: return@operation AppleLibrarySongLookup(null, "not-found")
+            // A song from a streaming service passes through: it is no part of the library this device keeps.
+            if (track.service != null) {
+                val row = CacheRowState(null, null, sent.issueSeq, library.cache.now(), gone = false)
+                val item = CachedTrack(track, id, row, metadataMissing = false).toItem(null, LibraryPlayability.Streamable)
+                return@operation AppleLibrarySongLookup(item.toApple(reference.providerInstanceId), null)
+            }
             // SongLookup can enrich metadata, but is deliberately not evidence of presence and
             // cannot restore a gone item. The cache's existing retention rule owns that decision.
             library.cache.writeEntities(CacheWriteStamp(sent.issueSeq, library.cache.now(), null),

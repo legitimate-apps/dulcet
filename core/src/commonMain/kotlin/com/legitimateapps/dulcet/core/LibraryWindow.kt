@@ -2899,6 +2899,7 @@ internal fun CachedTrack.toItem(pending: PendingUserState?, playability: Library
         atmos = record?.atmos == true,
         trackGainDb = record?.trackGainDb, trackPeak = record?.trackPeak,
         genre = record?.genre, played = userState.played,
+        service = record?.service, isrc = record?.isrc,
         artworkKey = record?.artworkKey,
         starred = pending?.starred ?: userState.starred,
         userRating = pending?.userRating ?: userState.userRating,

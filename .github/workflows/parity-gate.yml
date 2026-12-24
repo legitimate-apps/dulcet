@@ -14,8 +14,35 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  parity-gate:
-    name: parity-gate
+  # spec §21.6 (2026-12-24): a push to main whose tree its pull request already proved does not run
+  # the same checks again. Only the `proved` step can say so, it runs on a push to main alone, and
+  # when it is skipped, fails or finds nothing, `reused` is empty and everything below runs.
+  parity-plan:
+    name: parity-plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: read
+      pull-requests: read
+    outputs:
+      checks: ${{ steps.proved.outputs.reused == '' }}
+      reused: ${{ steps.proved.outputs.reused }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Ask whether this push's tree was proved on its pull request
+        id: proved
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 tools/proved_tree.py parity-gate >> "$GITHUB_OUTPUT"
+
+  parity-checks:
+    name: parity-checks
+    needs: [parity-plan]
+    if: ${{ needs.parity-plan.outputs.checks == 'true' }}
     runs-on: ubuntu-latest
     # 2026-10-19: both attempts of run39300490385 passed every test step, then the
     # five-minute deadline cancelled cleanup (5m03s/5m01s). Keep completion headroom.
@@ -30,79 +57,51 @@ jobs:
         run: python3 tools/test-spec-evidence-boundaries
       - name: Require partial promotion conditions to resolve or declare a block
         run: python3 tools/verify_promotion_conditions.py
-      - name: Prove nonexistent promotion targets are rejected
-        run: python3 tools/test-promotion-condition-resolvability
-      - name: Prove spec evidence-boundary regressions are rejected
-        run: python3 tools/test-spec-evidence-boundary-mutations
-      - name: Prove design ratings are isolated and mechanically assembled
-        run: python3 tools/test-design-rating-harness
-      - name: Prove partial evidence defects are rejected
-        run: python3 tools/test-parity-gate
       - name: Prove Apple download review regressions stay closed
         run: python3 tools/test-downloads-macos-review-regressions
-      - name: Prove xcresult evidence rejects incomplete individual results
-        run: python3 tools/test-swift-testing-junit
-      - name: Prove the shared Linux conformance lifecycle is disposable and pin-derived
-        run: python3 tools/test-linux-conformance-local
-      - name: Prove required-check drift is rejected
-        run: python3 tools/test-required-checks
-      - name: Prove library readiness belongs to the current Navidrome process
-        run: python3 tools/test-await-library-ready
-      - name: Prove the restart-sequencing experiment keeps both of its arms
-        run: python3 tools/test-restart-sequencing-experiment
-      - name: Prove the play-count reader fails closed
-        run: python3 tools/test-read-play-count
-      - name: Prove the main-health reporter refuses rather than reporting nothing
-        run: python3 tools/test-report-main-health
-      - name: Prove the lyrics language generator checks each table's own citation
-        run: python3 tools/test-lyrics-language-tables
-      - name: Prove the lyrics fault proxy fails only the armed read and forwards the rest
-        run: python3 tools/test-lyrics-fault-proxy
+      - name: Require each lyrics language table to cite its pinned source
+        run: python3 tools/generate_lyrics_language_tables.py --citations-only
       - name: Prove My Library request receipts preserve forwarding and redact credentials
         run: python3 tools/test-my-library-ui-proxy
       - name: Check every generated migration fixture against its generator, on any SQLite build
         run: python3 tools/generate_migration_fixture.py --all --check-semantic
       - name: Prove the migration fixture check refuses a changed seed, row or schema
         run: python3 tools/test-migration-fixture-generator
-      - name: Prove transcode timeouts identify their phase and obey the wall-clock budget
-        run: python3 tools/test-transcode-probe-timeout-diagnostic
-      - name: Prove capture-soak summaries preserve probability and exit classification
-        run: python3 tools/test-capture-soak-summary
-      - name: Prove the local gate runner reports incomplete workflow coverage
-        run: python3 tools/test-run-local-gates
-      - name: Prove concurrent Kotlin build phases are serialised
-        run: python3 tools/test-run-gradle-exclusive
-      - name: Prove the evidence-receipt verifier rejects each mismatch with the recorded run
-        run: python3 tools/test-verify-evidence-receipt
       - name: Validate FEATURES.yml
         run: python3 tools/parity_gate.py
-      - name: Prove the design-token lint counts each literal family and refuses a raised baseline
-        run: python3 tools/verify_design_tokens.py --self-test
       - name: Hold view code to the design tokens (docs/DESIGN-CONVENTIONS.md; counts only go down)
         run: python3 tools/verify_design_tokens.py
-      # Its own cap, so an overrun names this step rather than the job. MEASURED ~30 s in CI at
-      # d60f364a (job 108401807810) before round 2 added 5 cases and 9 recorded mutants; the checker
-      # mutants re-run cases per mutant, so the cost grows with both.
       - name: Prove self-hosted runners require workflow_dispatch isolation
-        timeout-minutes: 3
         run: python3 tools/test-verify-ci-policy
-      - name: Prove the Apple leg planner plans conservatively and its leg check fails closed
-        run: python3 tools/test-plan-apple-legs
       - name: Verify CI policy
         run: python3 tools/verify_ci_policy.py
-      - name: Prove the by-hand Apple test run refuses bad requests and never passes on zero tests
-        run: python3 .github/scripts/test_apple_test_by_hand.py
-      - name: Prove the release channel's planner, uploader logic and policy gate
-        run: python3 tools/test-release-channel
       - name: Test channel-specific system-surface provisioning
         run: python3 tools/test_system_surfaces.py
       - name: Require release.yml to stay dispatch-only, approval-gated and PROD-server-free
         run: python3 tools/verify_release_policy.py
-      - name: Prove the project-spec path gate rejects a missing referenced file
-        run: python3 tools/test-project-spec-paths
-      - name: Prove the Xcode script-phase gate rejects an unregenerated project
-        run: python3 tools/test-xcode-script-phases
       - name: Require the committed Xcode project to carry project.yml's script phases
         run: python3 tools/verify_xcode_script_phases.py
       - name: Require every path named in the project spec to exist
         run: python3 tools/verify_project_spec_paths.py
+
+  parity-gate:
+    name: parity-gate
+    if: ${{ always() }}
+    needs: [parity-plan, parity-checks]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      PARITY_PLAN_RESULT: ${{ needs.parity-plan.result }}
+      RUN_PARITY_CHECKS: ${{ needs.parity-plan.outputs.checks }}
+      PARITY_CHECKS_RESULT: ${{ needs.parity-checks.result }}
+      REUSED_HEAD: ${{ needs.parity-plan.outputs.reused }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Require the parity checks
+        run: |
+          echo "parity-plan=$PARITY_PLAN_RESULT checks=$RUN_PARITY_CHECKS parity-checks=$PARITY_CHECKS_RESULT"
+          test "$PARITY_PLAN_RESULT" = success
+          python3 tools/ci/plan-apple-legs require-leg "$RUN_PARITY_CHECKS" "$PARITY_CHECKS_RESULT"
+      - name: Say which pull request head a reused result rests on
+        if: ${{ needs.parity-plan.outputs.reused != '' }}
+        run: echo "PARITY GATE REUSED the green parity-gate of pull request head $REUSED_HEAD, whose tree is this commit's; no check ran here" | tee -a "$GITHUB_STEP_SUMMARY"

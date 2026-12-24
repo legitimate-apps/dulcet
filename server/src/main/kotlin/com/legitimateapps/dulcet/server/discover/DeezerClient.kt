@@ -4,6 +4,9 @@ import kotlinx.serialization.json.*
 
 /** An album found in Deezer's open catalogue. [cover] names its picture there. */
 data class OpenAlbum(val item: DiscoverItem, val cover: String?, val tracks: Int?)
+/** An artist and a song in Deezer's open catalogue. [preview] is the half minute of the song anyone may hear, [rank] how much it is played, up to about a million. */
+data class OpenArtistRow(val id: String, val name: String, val fans: Long)
+data class OpenSongRow(val id: String, val title: String, val artist: String, val seconds: Int, val isrc: String?, val explicit: Boolean, val preview: String?, val rank: Int)
 data class OpenAlbumPage(val album: OpenAlbum, val barcode: String?, val songs: List<EditionTrack>)
 data class OpenArtist(val id: String, val name: String, val picture: String?, val albums: List<OpenAlbum>)
 
@@ -104,6 +107,32 @@ class DeezerClient(private val http: PoliteHttp, private val cache: DiscoverCach
             }
             OpenAlbumPage(found, root.text("upc")?.filter(Char::isDigit)?.takeIf { it.length in 8..14 }, songs)
         }
+    }
+
+    suspend fun artists(name: String): Cached<List<OpenArtistRow>> = load("/search/artist", mapOf("q" to name, "limit" to "10"), 30 * DiscoverCache.DAY, ::artistRows)
+    /** Artists like this one, closest first. */
+    suspend fun related(artistId: String): Cached<List<OpenArtistRow>> { require(ID.matches(artistId)); return load("/artist/$artistId/related", mapOf("limit" to "20"), 7 * DiscoverCache.DAY, ::artistRows) }
+    /** What an artist is known for, best known first. */
+    suspend fun top(artistId: String): Cached<List<OpenSongRow>> {
+        require(ID.matches(artistId))
+        return load("/artist/$artistId/top", mapOf("limit" to "25"), DiscoverCache.DAY) { root ->
+            root.rows("data").mapNotNull { songRow(it.obj()) }
+        }
+    }
+    /** One song with its ISRC and an address of its preview that still works; those of [top] have run out within the hour. */
+    suspend fun song(id: String): OpenSongRow? { require(ID.matches(id)); return load("/track/$id", emptyMap(), 300_000L, ::songRow).value }
+    private fun songRow(song: JsonObject) = OpenSongRow(
+        song.text("id")?.takeIf(ID::matches) ?: "", song.text("title").orEmpty(), (song["artist"] as? JsonObject)?.text("name").orEmpty(),
+        song.text("duration")?.toIntOrNull() ?: 0, song.text("isrc")?.takeIf(String::isNotBlank), song.text("explicit_lyrics") == "true", song.text("preview")?.takeIf(String::isNotBlank), song.text("rank")?.toIntOrNull() ?: 0,
+    ).takeIf { it.id.isNotEmpty() && it.title.isNotEmpty() && it.artist.isNotEmpty() }
+    private fun artistRows(root: JsonObject) = root.rows("data").mapNotNull { element ->
+        val artist = element.obj()
+        OpenArtistRow(artist.text("id")?.takeIf(ID::matches) ?: return@mapNotNull null, artist.text("name") ?: return@mapNotNull null, artist.text("nb_fan")?.toLongOrNull() ?: 0)
+    }
+    /** The half minute of a song anyone may hear, or null. Only from Deezer's own hosts. */
+    internal suspend fun preview(address: String): ByteArray? {
+        val uri = runCatching { java.net.URI(address) }.getOrNull()?.takeIf { it.scheme == "https" && it.host.orEmpty().endsWith(".dzcdn.net") } ?: return null
+        return http.request(uri, 2_000_000).takeIf { it.status == 200 }?.body
     }
 
     private fun album(row: JsonObject): OpenAlbum? {

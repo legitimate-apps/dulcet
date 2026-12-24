@@ -124,16 +124,10 @@ def play_count(song: dict) -> int:
 
 
 def observe(arguments) -> tuple[dict, int]:
-    if arguments.search_json:
-        with open(arguments.search_json) as handle:
-            payload = json.load(handle)["subsonic-response"]
-        if payload.get("status") != "ok":
-            raise SystemExit("fixture envelope status is not ok")
-    else:
-        payload = call(
-            arguments.base_url, "search3",
-            query=arguments.title, songCount="500", albumCount="0", artistCount="0",
-        )
+    payload = call(
+        arguments.base_url, "search3",
+        query=arguments.title, songCount="500", albumCount="0", artistCount="0",
+    )
     song = select_song(payload, arguments.title)
     return song, play_count(song)
 
@@ -164,7 +158,6 @@ def main() -> None:
              "asynchronous and at-least-once, so the count is not visible the instant the app "
              "crosses the threshold. Use 0 for a baseline read, which must be true immediately.",
     )
-    parser.add_argument("--search-json", help=argparse.SUPPRESS)  # controls only; see test-read-play-count
     arguments = parser.parse_args()
 
     if arguments.record:

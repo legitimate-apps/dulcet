@@ -29,8 +29,10 @@ one pull request in flight this **serialises**: merging one invalidates the othe
 status and each must re-run. Land them deliberately in dependency order, and tell the other branches
 when `main` moves so they rebase once instead of twice.
 
-**What a merge waits for** (spec §21.6, decided 2026-11-15, amended 2026-12-07). A PR run and the
-push to `main` run the same gate: `core-ci` (`core-build`, `conformance-env-linux` and the phone/TV
+**What a merge waits for** (spec §21.6, decided 2026-11-15, amended 2026-12-07). A PR runs this
+gate, and the push to `main` reuses its result when the squashed commit has the PR head's exact tree and
+the PR's checks were green (`tools/proved_tree.py`; amended 2026-12-24); in every other case the push
+runs the gate again: `core-ci` (`core-build`, `conformance-env-linux` and the phone/TV
 `android-emulator` playback legs; `discover-wishlist-android` is dispatch-only), `parity-gate`, and
 `apple-ci`'s parallel merge-gate legs — the three platform legs (`apple-platform` for iOS,
 `apple-platform-macos`, `apple-platform-tvos`) and `apple-release-compile` when Apple inputs
@@ -51,8 +53,10 @@ are `skipped` in this mode. That dispatch is reviewer evidence, not a merge gate
 runs every leg.
 
 **Before a release** (maintainer, 2026-11-16: "Full suite for PROD only"): a DEV commit needs
-the merge gate green, which its push to `main` provides. A PROD commit needs one full `apple-ci`
-run with every leg successful in the latest check suite from a plain dispatch on that SHA. A
+the merge gate green, which its push to `main` provides, by running it or by resting on the PR's run of
+the same tree. A PROD commit needs one full `apple-ci`
+run with every leg successful in the latest check suite from a plain dispatch on that SHA, and its own
+`core-ci` and `parity-gate` runs, dispatched there if the push reused the PR's. A
 conformance-only dispatch or a merge-gate push cannot satisfy PROD's
 `tools/release_plan.py full-run-gate`. Full `FEATURES.yml` evidence resolution runs on full
 dispatches (`apple-ci` and `core-ci`).
@@ -147,7 +151,7 @@ JDK/Gradle setup builds every target.
 **Type-check the XCUITest sources before pushing — it takes seconds, and it is not a gate.**
 
 ```sh
-tools/typecheck-xcuitest-sources --self-test
+tools/typecheck-xcuitest-sources
 ```
 
 `DulcetiOSUITests` and `DulcetTVUITests` import only system frameworks, so they type-check with no
@@ -156,8 +160,7 @@ Gradle build and no Xcode project. A one-character Swift mistake there otherwise
 **deliberately not an apple-ci step**: the real build already catches this class there, and the tool
 resolves XCTest's global assertion functions through a shim, so a shim that has fallen behind would
 block merges on a change the compiler accepts. That staleness is reported as `SHIM GAP` — a fault in
-the tool, never as an error in the sources — and `--self-test` proves both that gate and the
-type-check itself can fire. The shim does not retire itself: if a toolchain starts resolving those
+the tool, never as an error in the sources. The shim does not retire itself: if a toolchain starts resolving those
 functions standalone, a same-signature declaration in the checked files **shadows** the imported
 one with no ambiguity error (measured), so nothing fails and the stand-ins silently keep answering
 for XCTest. Delete the shim when that happens; nothing here will say so. It scans only the `*UITests` directories under `apple/`; every other

@@ -1231,7 +1231,7 @@ public final class DulcetPresentationStore {
     public func nowPlayingFavourite(
         for track: DulcetTrack
     ) -> (target: DulcetFavouriteTarget, published: Bool?)? {
-        guard let session = librarySession, session.reader != nil,
+        guard track.streamed == nil, let session = librarySession, session.reader != nil,
               track.id.providerInstanceID == session.account?.providerInstanceID else { return nil }
         return (
             DulcetFavouriteTarget(kind: .track, id: track.id),

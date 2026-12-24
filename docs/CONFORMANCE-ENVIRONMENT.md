@@ -62,15 +62,6 @@ claimed to be, which is why the compiler and SDK are part of the key. The
 binary is deliberately smaller than Homebrew's (no video encoders, SDL, TLS or network protocols);
 the Darwin leg asserts transport and protocol behaviour, not transcoded bytes (design spec §20.2.1).
 
-**Negative controls**, all run in `apple-conformance` before the install:
-`test-darwin-pin-prevalidation-gate` (ten malformed pins rejected with zero downloads or
-subprocesses), `test-darwin-source-integrity-gate` (a tampered tarball at every URL is rejected with
-no extraction and no build command; a tampered first URL falls back to an authentic mirror), and
-`test-darwin-ffmpeg-verification-gate` (a wrong `ffprobe` version, a missing `libopus`, an encode
-that produces nothing, a Homebrew library in the linkage, and a restored install with a tampered
-binary, an extra file or another build digest are each rejected). `test-ffmpeg-version-gate` keeps
-the exact-token comparison honest against a prefix collision.
-
 The checked-in `navidrome.toml.template` is rendered only into the hosted runner's temporary
 directory. It fixes the scanner, transcoder concurrency, UTC time zone, disabled similarity/external
 providers, log redaction, cache sizes, and localhost-only address. The Darwin and Linux path values and

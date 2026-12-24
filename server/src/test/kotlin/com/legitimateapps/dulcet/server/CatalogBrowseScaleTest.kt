@@ -24,9 +24,9 @@ class CatalogBrowseScaleTest {
             ctx.users.create("reader", "reader-password", false)
             seedCatalog(ctx, artists = 100, albums = 500, tracks = 5_000, genres = 25)
             application { dulcetModule(ctx) }
-            val auth = "u=reader&p=reader-password&v=1.16.1&c=test&f=json"
+            val auth = "p=reader-password&v=1.16.1&c=test&f=json"
 
-            fun measure(name: String, path: String, expectedTotalHeader: String? = null): Long {
+            fun measure(name: String, path: String, expectedTotalHeader: String? = null, who: String = "reader"): Long {
                 val instructions = AtomicLong()
                 val statements = AtomicInteger()
                 val writes = AtomicInteger()
@@ -44,7 +44,7 @@ class CatalogBrowseScaleTest {
                 val totalHeader: String?
                 val bodyLen: Int
                 try {
-                    val response = runBlocking { client.get("$path&$auth") }
+                    val response = runBlocking { client.get("$path&u=$who&$auth") }
                     status = response.status.value
                     totalHeader = response.headers["X-Total-Count"]
                     bodyLen = runBlocking { response.body<String>() }.length
@@ -67,6 +67,16 @@ class CatalogBrowseScaleTest {
             val artistsVm = measure("getArtists", "/rest/getArtists?")
             val albumsVm = measure("getAlbumList2_alpha", "/rest/getAlbumList2?type=alphabeticalByName&size=100&offset=0", expectedTotalHeader = "500")
             val scanStatusVm = measure("getScanStatus", "/rest/getScanStatus?")
+            // Somebody who may only see some folders, with a long playlist: nothing may start at all the songs of those.
+            val guest = ctx.users.create("guest", "reader-password", false)
+            ctx.db.write {
+                execute("INSERT OR REPLACE INTO api_user_access(user_id,source_ids) VALUES(?,'[\"1\"]')", guest.id)
+                execute("INSERT INTO playlist(id,owner_id,name,public,created,changed) VALUES('long',?,'Long',1,0,0)", guest.id)
+                execute("INSERT INTO playlist_track(playlist_id,position,track_id) SELECT 'long',rowid,id FROM track WHERE rowid<=1000")
+                execute("UPDATE album SET folder_art='cover.jpg'")
+            }
+            val playlistsVm = measure("getPlaylists", "/rest/getPlaylists?", who = "guest")
+            val guestArtistsVm = measure("getArtists_guest", "/rest/getArtists?", who = "guest")
 
             // Bounds are well above indexed execution and far below full-table-scan regressions
             // (baseline before indexes: search3=256k, genres=132k, artists=244k, albums=137k, scanStatus=57k).
@@ -77,6 +87,8 @@ class CatalogBrowseScaleTest {
             assertTrue(artistsVm < 25_000, "getArtists used $artistsVm VM instructions")
             assertTrue(albumsVm < 70_000, "getAlbumList2_alpha used $albumsVm VM instructions")
             assertTrue(scanStatusVm < 40_000, "getScanStatus used $scanStatusVm VM instructions")
+            assertTrue(playlistsVm < 100_000, "getPlaylists used $playlistsVm VM instructions")
+            assertTrue(guestArtistsVm < 1_000_000, "getArtists used $guestArtistsVm VM instructions for an account limited to some folders")
         } finally {
             ctx.close()
             ctx.db.close()

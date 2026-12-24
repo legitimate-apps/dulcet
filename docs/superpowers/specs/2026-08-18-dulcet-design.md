@@ -7947,8 +7947,18 @@ the event name, so a merge cannot cancel a release's full dispatch.
    plans the conformance or Discover jobs. A push reads its own diff from the checkout: exactly
    one commit whose sole parent is the event's `before`. A missing, all-zero or unrelated `before`,
    a multi-commit push or a merge commit plans the merge-gate legs (`platform=true`,
-   `core_native=true`). `apple-plan` needs only `contents: read`; it makes no API request, and no
-   run reuses or inherits another run's proof.
+   `core_native=true`).
+   **Amended 2026-12-24: a push to `main` may rest on its pull request's checks.** `main` takes only
+   up-to-date branches, so a squash merge normally commits exactly the tree the pull request's checks
+   ran on. On such a push `apple-plan`, `core-plan` and `parity-plan` each ask
+   `tools/proved_tree.py`. It accepts only this: one merged pull request into `main` whose merge
+   commit is the pushed commit; a head that contained the `main` it was merged into and has the
+   identical tree; and, as the latest run there by the GitHub Actions app, that workflow's required
+   check green, for `apple-ci` with every leg this push planned green in the same run. The legs are
+   then skipped, and the required check succeeds and names the head it rests on. Anything else,
+   including an API error or no answer, runs everything. A pull request or dispatch never asks: the
+   step runs on a push to `main` only, and `tools/verify_ci_policy.py` holds it there. The plan jobs
+   read with the job's own token (`contents`, `checks` and `pull-requests`, read only).
    Plain manual `workflow_dispatch` runs plan every leg (`platform`, `core_native`, `conformance`,
    `discover`). Neither `apple-ci.yml` nor `apple-design-tour.yml` declares a `schedule` trigger.
    The boolean dispatch input `conformance_only` defaults to `false`; setting it to `true` plans all
@@ -7966,8 +7976,7 @@ the event name, so a merge cannot cancel a release's full dispatch.
    build files count wherever they are, and `apple-ci.yml` always counts. A new directory or tool
    therefore runs the platform leg until someone decides otherwise, and anything the planner cannot
    establish (a checkout that is not a two-parent merge, a failed or empty diff) plans the merge-gate
-   legs. `tools/test-plan-apple-legs` proves the classification in both directions, and that no
-   excluded tool is named in code by any Apple input.
+   legs. No excluded tool may be named in code by an Apple input.
 2. **The legs are skipped by a job condition, never by a workflow `paths:` filter.** **OBSERVED**
    (GitHub Docs, *Troubleshooting required status checks*, fetched 2026-09-29): a workflow skipped by
    path filtering leaves its checks "Pending" and blocks merging, while "a job is skipped by a
@@ -7991,29 +8000,33 @@ the event name, so a merge cannot cancel a release's full dispatch.
    required check green, and one `apple-ci` check suite in which `apple-ci`, all three platform legs
    (`apple-platform`, `apple-platform-macos`, `apple-platform-tvos`) and `apple-release-compile`
    succeeded (the push to `main` provides it; a plain dispatch suite
-   qualifies too). A push that skipped any platform leg does not qualify. **PROD** needs the full
+   qualifies too). When that push reused its pull request's run (item 1), `release_plan.py` finds the
+   pull request and compares the trees itself, and requires that same suite on the pull request's
+   head. A push that skipped a platform leg for any other reason does not qualify. **PROD** needs the full
    run: every required check and the three platform legs, `apple-release-compile`, `apple-conformance-core`,
    `apple-conformance-ipad`, `apple-conformance-iphone`, `apple-conformance-connections` and its
    three native device jobs all concluded `success` on the exact commit, all in the latest
    `apple-ci` aggregator's check suite; results from separate runs cannot be combined. Check IDs
    determine recency, not API response order. Neither a conformance-only dispatch nor a merge-gate
-   push satisfies PROD; a plain full dispatch on the release commit does.
+   push satisfies PROD; a plain full dispatch on the release commit does. PROD never counts a reused
+   result: `core-ci` and `parity-gate` must also have run their own jobs on the release commit, so
+   dispatch those two as well.
    `tools/verify_release_policy.py` fails when a full-run-only `apple-ci` job is missing from
    `release_plan.py`'s `FULL_RUN_JOBS`, when `release.yml` does not pass the channel, and when the
    gate accepts PROD on the merge gate alone or refuses DEV with its merge gate green. Only a dry
    run may waive the gate, and only with the explicit `skip_full_run_gate` input, which defaults
    to `false`.
-5. **`core-ci` keeps its merge-gate core and playback legs unconditional**, including `core-build`,
-   `conformance-env-linux` (about 3.5 minutes) and the `android-emulator` phone and TV playback legs
-   on every pull request and push to `main`, so Linux and Android live-server conformance and playback
+5. **`core-ci` runs its merge-gate core and playback legs on every pull request**, including `core-build`,
+   `conformance-env-linux` (about 3.5 minutes) and the `android-emulator` phone and TV playback legs,
+   and on every push to `main` that does not rest on its pull request (item 1), so Linux and Android live-server conformance and playback
    still gate every merge. `discover-wishlist-android` runs on `workflow_dispatch` only via
    `core-plan` (`discover == 'true'`), matching the Apple Discover/Wishlist legs; `core-ci` downloads
    and resolves Android `FEATURES.yml` parity evidence on that dispatch.
 
 **What this gives up, stated so it is not rediscovered as a defect.** A pull request can merge with
-a change that breaks Darwin conformance, an iPad layout, a conformance-only control
-(`tools/test-darwin-*` and the other steps in that leg), `discover-wishlist-android`, or a
-`FEATURES.yml` citation. The main push does not catch it either: it runs the same merge gate, and
+a change that breaks Darwin conformance, an iPad layout, a conformance-only
+step, `discover-wishlist-android`, or a
+`FEATURES.yml` citation. The main push does not catch it either: it runs the same merge gate or rests on it, and
 there is no scheduled run to surface it between dispatches. No PROD release can ship without
 a full dispatch and full evidence resolution on its commit; a DEV build needs only the merge gate.
 A pull request that changes server-protocol or conformance machinery can be proved before merge by
@@ -8047,7 +8060,8 @@ TestFlight actually works rather than onto a naming convention.
 stops a bad afternoon on `main` reaching anyone who is not the person who caused it. Do not add a
 mechanism that routes around it.
 
-**DEV gate (2026-11-16):** the merge gate green on the dispatched commit (§21.6 item 4); the full
+**DEV gate (2026-11-16):** the merge gate green on the dispatched commit, or on the pull request whose
+identical tree it reused (§21.6 item 4); the full
 UI suite never holds a DEV build.
 
 **PROD cut gate — all three, no exceptions:** CI green on the tagged commit, including a green
@@ -8348,7 +8362,7 @@ routes existed for `DulcetMacRelease`). `tools/verify_release_policy.py` now hol
   for the DEV plist value to reach PROD by accident. Closing the cheap ones is a follow-up.
 - **No per-user Xcode state is tracked.** Xcode reads schemes from `xcuserdata/`, which neither this
   policy nor the regeneration check inspects, so any tracked file under it is refused. `verify_ci_policy`
-  pins the regeneration step itself: exactly `python3 tools/verify_xcodegen_regeneration --self-test`,
+  pins the regeneration step itself: exactly `python3 tools/verify_xcodegen_regeneration`,
   unconditional, in a macOS leg the required `apple-ci` job needs, on pull requests. That leg may
   carry §21.6's plan condition and no other: every generated Xcode file and `project.yml` is an Apple
   input, so a pull request touching one plans the leg, and `release.yml`'s full-run gate means no
@@ -8783,6 +8797,57 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-24 — An update keeps the server's `instanceId`, and nobody waits for a picture from outside (§29.10, §30).**
+Schema 16 writes to the journal while it migrates, before the server compares the journal with its marker. So the
+update looked like a break in the history, the server took a new `instanceId`, and apps that knew it asked to remove
+their downloads and start over. Every update from schema 15 or older to 16 does this without the change made here.
+A picture for Discover comes from the Cover Art Archive or Deezer and can take a minute (**OBSERVED** 2026-12-24: 9
+to 88 s). The server held the request until it was there, and an app has four to six connections to its server in
+all, so a page opened after New stood empty for 25 s. At most two of a person's requests now wait for such a picture,
+a second at most; the others are told to come back at once, and the fetching goes on. The server fetches a shelf's
+pictures when it hands out the shelf. The app sends at most two such requests at a time.
+
+**2026-12-24 — A damaged song that plays gets a loudness, and the log says why one has none (§29.2).** One bad
+frame used to leave a song without a level for good, and the log named only the track. The strict decode still
+comes first, because a share that falters must not leave a wrong value. After three refusals and six hours the
+damaged frames are left out, and the level of the rest counts when it is at least 90% of the song. A file or
+share that could not be read is never taken for damage. Two kinds of undamaged files were refused as well and
+now pass the strict decode: a FLAC with a little more audio than its header declares, and an MP3 without a
+length of its own, whose length in the catalog is a guess from the bitrate. The log gives ffmpeg's first
+error, or the check that refused, once for each song and reason while the server runs. **OBSERVED** in
+`LoudnessPassTest`, `LoudnessDecoderTest` and `LoudnessRecoveryTest`.
+
+**2026-12-24 — Dulcet Server draws a playlist's picture from four covers (§29.9).** It answered with the cover of the
+first song that had one, so a playlist looked one way on its tile and another on its own page until the app had read it.
+The Dulcet API's `Playlist` now carries the `artwork` its schema always had.
+
+**2026-12-24 — A merge does not run its pull request's checks a second time (§21.6).** `main` takes only
+up-to-date branches, so a squash merge commits the tree the pull request's checks already ran on, and the push
+used to run all of them again. The three required workflows now look first. If the pushed commit has the identical
+tree as the head of its one merged pull request, and the latest run there was green, the push skips the legs and
+its required check says which head it rests on. In every other case, and whenever GitHub gives no clear answer,
+everything runs as before. Pull requests and dispatches are unchanged. A DEV build can start on such a commit,
+because the release gate checks the tree and the pull request's Apple legs itself. PROD does not accept it: every
+check, `core-ci` and `parity-gate` included, must have run on the release commit.
+
+**2026-12-24 — CI checks the project, not its own checks (§21.6).** The steps that fed made-up bad input to a
+gate, a CI helper, a resolver, a capture tool or a UI-test helper are gone, with their scripts and the
+`--self-test` modes behind them. Every check of real sources, builds, conformance runs and evidence stays. So do
+the controls that guard credentials, release signing and the PROD channel, self-hosted runner access and the
+migration fixtures, and the ones that run the apps' own download and account-removal code. Older entries name
+scripts that no longer exist.
+
+**2026-12-23 — Radio plays songs the server doesn't have, from the streaming services each person connects (§29.4.2).** A
+Music Assistant beside the server plays them; Dulcet Server signs on to it as eight UPnP players and passes a song on
+from memory while it plays. Such a song has an id and a table of its own, belongs to one person and is never in
+search, counts, sync or a download; the app writes none of it into its library cache, its list of downloads or its
+streaming cache. Its node carries `dulcetService` and `isrc`, and where a library song has its heart it has the
+request of §30.7. `dulcetStreaming` (docs/dulcet-server/dulcet-streaming-extension.md) lets each person connect their
+own services and put the one to ask first on top; the server makes a user for them at Music Assistant, because a source
+that belongs to nobody there is open to every user (OBSERVED, 2.11.1). An iPhone signs in to Apple Music with the
+system's own question, so the iOS app declares `NSAppleMusicUsageDescription` (§22.3's allowlist); ASSUMED until it has
+been done on a device. Without the setting, or on another server, nothing of this shows.
 
 **2026-12-23 — The people of a playlist, in the app (`dulcetLibrary` v4, §29.9).** Whoever made a playlist and
 may share adds and removes people who have an account on the server, and each of them can leave. The playlist's
@@ -17536,8 +17601,9 @@ for the loudness filter, ashowinfo must report a first timestamp of zero, even o
 shorter than half a second. The worker sums the sample counts, including queued clean
 frames reported after a decoder diagnostic. Trailing junk therefore cannot remove an already decoded final frame.
 
-With a declared sample count, the decoded count must reach the final 0.5 seconds and must
-not exceed the total, even on a successful exit. A timestamp discontinuity before that
+With a declared sample count, the decoded count must reach the final 0.5 seconds. Without any
+error it may also exceed the total by up to 0.5 seconds, because some encoders declare less than
+they wrote. After an error it must not exceed the total. A timestamp discontinuity before that
 boundary withholds the song. Within the tail the worker counts decoded samples in order,
 ignoring timestamp jumps. A FLAC decoder error (including a CRC failure) is tolerated only
 after that much clean audio. Without a declared total, any decoder error withholds the song.
@@ -17558,9 +17624,22 @@ immediately. Completed measurements and tags are unchanged.
 Undefined momentary levels during silence count toward duration but contribute no energy. A finite
 integrated loudness and peak are still required.
 Unrecovered ffmpeg errors, changes to the file and decoded output short by more than the greater of 250 ms
-and 2% of catalog duration leave the song pending. After the pass drains, the worker wakes for
-retries due after 10 seconds and one minute, plus up to 20% jitter. After three failures a later
-startup or catalog pass can retry after a six-hour cooldown with the same jitter. A blocked kernel
+and 2% of catalog duration leave the song pending. The duration does not count where ffmpeg says that it is
+only estimated from the bitrate: a decode without any error has then read all there is. After the pass drains, the worker wakes for
+retries due after 10 seconds, one minute and then six hours, plus up to 20% jitter.
+
+From the fourth try on, a file the strict decode refuses is decoded once more in the same attempt, without
+`-xerror`. `-err_detect` stays, so the FLAC decoder drops a damaged frame and does not hand on the noise it
+may have made of it. It has no such effect on an MP3, where a few frames beside a gap can decode wrongly:
+too short to move the level, but they can peak far above full scale. The peak of a song measured this way is
+therefore stored as at most 2 (6 dB over full scale). The level counts when the decoded audio is at least 90%
+of the catalog duration. If that duration is estimated, the total is that of the file's packets instead.
+An error of the file system in either decode, such as an I/O error or a file that is gone, ends the attempt
+without a value. A file with too little left is tried again after seven days, everything else after six
+hours. Replacing the file starts over with the strict decode. Schema and stored fields are unchanged.
+
+The log names the track, its path below the music folder and the reason: ffmpeg's first error, the check that
+refused, or both. The same reason for the same song is logged once while the server runs. A blocked kernel
 call can outlive cancellation. At most eight isolated I/O tasks can remain occupied, and saturation
 defers submissions without counting unattempted songs as failures. The coordinator checks
 for recovery after five seconds and resumes without needing another scan.
@@ -17635,7 +17714,8 @@ Work already admitted can overlap a new scan or transcode.
   - Sources, in order: the folder image, then embedded art (extracted with ffmpeg). An artist
     (`ar-`) takes an image file in its artist folder first, then the configured Connections
     (§28, 2026-11-26), then its first album's cover.
-  - Resized with ImageIO and cached as JPEG.
+  - Resized with ImageIO, halving until the size is near, and cached as JPEG. Sizes up to 256 are made from the
+    512 copy.
   - A known item with no art gets a generated placeholder. An unknown id is error 70.
 
 ### 29.4 Users and per-user data
@@ -18011,6 +18091,15 @@ the favourites outbox with every other add and remove, under a key of its own, b
 whenever the right or the library clock moves, the list is read again; until then one's own playlists are
 taken to be in My Library.
 
+**A playlist's picture** is the covers of its first four albums that have one, in the order of its songs: two side by
+side, a third under them, four in a square. The apps put it together themselves once they have read the playlist, and
+Dulcet Server draws the same one for `getCoverArt`, for whoever has not read it yet and for other clients
+(`PlaylistPictures.kt`, `Artwork.kt`). It leaves out songs the person asking may not hear. It opens no song file for the
+four: until their covers have been read ahead (§29) it answers with the first one alone, to be kept for five minutes.
+`coverArt` is `pl-<id>_<version>` and changes with those covers; `pl-<id>`, or an earlier version, still answers, for
+five minutes too.
+Another server's own picture of a playlist is shown as it comes.
+
 A playlist shared with people by name says so to those in it: `dulcetPeople` is how many they are, its maker
 included, and `getPlaylist` names who added each song (`dulcetAddedBy`, `dulcetAddedById`, `dulcetAddedByMe`).
 Its rows then end in a small disc with that person's initial, "Y" on one's own. A song whose adder the server
@@ -18123,8 +18212,8 @@ Dulcet Server implements design step 1 in
 [the approved Discover and Wishlist design](2026-10-22-discover-and-wishlist-design.md).
 The independent `discover=on|off` and `wishlist=on|off` switches default on. All four upstream
 bases are settings. MusicBrainz, ListenBrainz and its labs, and Cover Art Archive requests stay
-server-side, use the Dulcet Server/repository User-Agent, serialize per origin and obey
-Retry-After/rate headers. No token, user credentials or account identity reaches an upstream.
+server-side, use the Dulcet Server/repository User-Agent and obey Retry-After/rate headers.
+Requests serialize per origin, except pictures, of which six come from one origin at a time. No token, user credentials or account identity reaches an upstream.
 
 Metadata raw caches are shared across users; visibility, matches and rejected pairs are projected
 locally afterward. Valid stale data survives source failure for at most 90 days, with age/stale
@@ -18281,7 +18370,8 @@ apps use `start=now`, not a snapshot. The OpenSubsonic path keeps every rule it 
   least 90 days of it. A catalog entity needs only its newest row: the feed skips one with a later row
   for the same entity. Keep `instanceId` outside the database, regenerate it whenever journal
   continuity cannot be proven (a restore, a copy, a rollback), and embed it in cursors, revisions
-  and ETags. Mint ids randomly so a restore can never reissue one. Keep the merge mapping for as
+  and ETags. A migration that writes to the journal keeps it: `api_journal_opened` in `meta` holds
+  where the journal stood when the database was opened, until the server has compared it. Mint ids randomly so a restore can never reissue one. Keep the merge mapping for as
   long as the server runs. Signed media URLs live six hours; signed artwork URLs a week.
 - Hold the shared queue per user with its revision, a separate playback record written only by the
   active device, and relay of commands to that device's event stream.

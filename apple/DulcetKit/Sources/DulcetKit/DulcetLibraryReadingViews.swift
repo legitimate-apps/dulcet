@@ -755,7 +755,7 @@ extension DulcetPresentationStore {
     /// The same per-track download eligibility in every song menu. Known songs can queue
     /// a request offline, and downloaded songs can still be removed.
     func downloadAction(for track: DulcetTrack) -> (() -> Void)? {
-        guard downloadsEnabled, track.availability == .playable else { return nil }
+        guard downloadsEnabled, track.streamed == nil, track.availability == .playable else { return nil }
         let state = downloadState(for: track)
         switch state {
         case .downloaded, .stale:

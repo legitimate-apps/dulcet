@@ -60,6 +60,8 @@ is a reviewed change to this file, never a workaround elsewhere.
    passes the plan's channel, and release_plan.py's full_run_gate refuses a PROD commit with only
    the merge gate green, accepts a DEV commit whose merge gate is green even after a failed full run
    run, and refuses a DEV commit whose apple-ci run skipped apple-platform or lacks a required check.
+   A commit whose checks were reused from its pull request (spec §21.6, 2026-12-24) passes for DEV on
+   that pull request's own check runs and never for PROD. release.yml's token is read-only.
 """
 
 from __future__ import annotations
@@ -155,6 +157,7 @@ PROD_TARGETS = {
         "dev": "DulcetiOS",
         "plist": Path("apple/DulcetiOSRelease/Info.plist"),
         "keys": BUNDLE_KEYS | {
+            "NSAppleMusicUsageDescription",
             "LSRequiresIPhoneOS", "UIBackgroundModes", "UILaunchScreen",
             "UISupportedInterfaceOrientations~iphone", "UISupportedInterfaceOrientations~ipad",
             "UTExportedTypeDeclarations", "UIApplicationSceneManifest",
@@ -399,6 +402,10 @@ def check(errors: list[str]) -> None:
             errors.append(f"{RELEASE}: job {job} must run in the release environment")
         if "runs-on: xcode-27" not in properties:
             errors.append(f"{RELEASE}: job {job} must run on exactly xcode-27")
+
+    if [code(line).strip() for line in block(lines, "permissions", 0) if code(line).strip()] != [
+            "contents: read", "checks: read", "pull-requests: read"]:
+        errors.append(f"{RELEASE}: permissions must be exactly contents, checks and pull-requests, read only")
 
     referenced = set(re.findall(r"secrets\.([A-Za-z_][A-Za-z0-9_]*)", text))
     unknown = sorted(referenced - RELEASE_SECRETS)
@@ -1303,7 +1310,9 @@ def check_channel_gates(errors: list[str]) -> None:
     def run(name, conclusion, suite, number):
         return {"name": name, "conclusion": conclusion, "app": "github-actions", "id": number,
                 "check_suite_id": suite}
-    merge_gate = ([run(name, "success", None, number) for number, name in enumerate(["core-ci", "parity-gate"], 1)]
+    own_runs = [run(name, "success", suite, number) for suite, (check, jobs) in enumerate(sorted(plan.OWN_RUN_JOBS.items()), 1)
+                for number, name in enumerate([check, *sorted(jobs)], suite * 1000)]
+    merge_gate = (own_runs
                   + [run("apple-ci", "success", 7, 10)]
                   + [run(leg, "success", 7, 11 + index) for index, leg in enumerate(plan.PLATFORM_LEGS)]
                   + [run(name, "skipped", 7, 20 + index) for index, name in enumerate(sorted(plan.FULL_RUN_JOBS - set(plan.PLATFORM_LEGS)))])
@@ -1315,11 +1324,19 @@ def check_channel_gates(errors: list[str]) -> None:
                                     for item in full if item["check_suite_id"] == 7]
     skipped_platform = [dict(item, conclusion="skipped") if item["name"] in plan.PLATFORM_LEGS else item
                         for item in merge_gate]
+    failed_push = [dict(item, conclusion="failure") if item["name"] in ("apple-ci", "apple-platform") else item
+                   for item in merge_gate]
+    # What a push that reused its pull request's checks leaves on main: green gates, no leg run.
+    reused = [dict(item, conclusion="skipped") if item["name"] in plan.PLATFORM_LEGS
+              or item["name"] in set().union(*plan.OWN_RUN_JOBS.values()) else item
+              for item in merge_gate] + [run("apple-plan", "success", 7, 9)]
+    reused_core = [item for item in reused if item["check_suite_id"] != 7] + [
+        item for item in full if item["check_suite_id"] == 7]
     no_core = [item for item in merge_gate if item["name"] != "core-ci"]
 
-    def outcome(channel, runs):
+    def outcome(channel, runs, pull_request_runs=None):
         try:
-            plan.full_run_gate("true", "false", runs, required, channel)
+            plan.full_run_gate("true", "false", runs, required, channel, pull_request_runs)
             return "passed"
         except plan.PlanError:
             return "refused"
@@ -1331,8 +1348,16 @@ def check_channel_gates(errors: list[str]) -> None:
         ("dev", skipped_platform, "refused", "DEV must refuse a commit whose apple-ci run skipped a platform leg"),
         ("dev", no_core, "refused", "DEV must refuse a commit without every required check green"),
     ]
-    for channel, runs, expected, reason in expectations:
-        if outcome(channel, runs) != expected:
+    expectations = [(*expectation, None) for expectation in expectations] + [
+        ("dev", reused, "passed", "DEV must accept a reused run whose pull request built every app from the same tree", merge_gate),
+        ("dev", reused, "refused", "DEV must refuse a reused run without its pull request's own checks", None),
+        ("dev", reused, "refused", "DEV must refuse a reused run whose pull request skipped a platform leg", skipped_platform),
+        ("dev", failed_push, "refused", "DEV must refuse a commit whose own legs failed, whatever its pull request showed", merge_gate),
+        ("prod", reused, "refused", "PROD must refuse a reused run", full),
+        ("prod", reused_core, "refused", "PROD must refuse a reused core-ci or parity-gate beside a full Apple run", full),
+    ]
+    for channel, runs, expected, reason, pull_request_runs in expectations:
+        if outcome(channel, runs, pull_request_runs) != expected:
             errors.append(f"tools/release_plan.py: {reason} (spec §21.6, 2026-11-16)")
 
 

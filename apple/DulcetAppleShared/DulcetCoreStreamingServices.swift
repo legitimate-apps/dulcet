@@ -1,0 +1,56 @@
+import DulcetCore
+import DulcetKit
+import Foundation
+
+// The person's streaming services over the core's client, which completes on the main thread.
+
+extension DulcetCoreLibraryReader: DulcetStreamingConnecting {
+    private var streaming: AppleStreamingServicesClient { AppleStreamingServicesClient(reader: client) }
+
+    func readStreamingServices() async -> DulcetStreamingPage? { await page { self.streaming.page(completion: $0) } }
+    func orderStreamingServices(_ ids: [String]) async -> DulcetStreamingPage? { await page { self.streaming.order(ids: ids, completion: $0) } }
+    func disconnectStreamingService(_ id: String) async -> DulcetStreamingPage? { await page { self.streaming.disconnect(id: id, completion: $0) } }
+
+    func callStreamingStep(_ call: DulcetStreamingCall) async -> DulcetStreamingStep? {
+        await withCheckedContinuation { continuation in
+            let done: (AppleStreamingStepOutcome) -> Void = { continuation.resume(returning: $0.step.flatMap(DulcetStreamingStep.init(core:))) }
+            switch call {
+            case let .connect(service): _ = streaming.connect(service: service, completion: done)
+            case let .read(id): _ = streaming.step(id: id, completion: done)
+            case let .answer(id, answers): _ = streaming.answer(id: id, answers: answers.map { StreamingAnswer(key: $0.key, value: $0.value, isSwitch: $0.isSwitch) }, completion: done)
+            case let .cancel(id): _ = streaming.cancel(id: id, completion: done)
+            }
+        }
+    }
+
+    func sendPlayedElsewhere(_ artists: [String: Double]) async -> Bool {
+        await withCheckedContinuation { continuation in
+            _ = streaming.playedElsewhere(artists: artists.map { StreamingTaste(artist: $0.key, weight: $0.value) }) { continuation.resume(returning: $0.errorKind == nil) }
+        }
+    }
+
+    var streamingNotesKey: String { myLibraryServerID }
+
+    private func page(_ ask: (@escaping (AppleStreamingPageOutcome) -> Void) -> AppleLibraryReaderOperation) async -> DulcetStreamingPage? {
+        await withCheckedContinuation { continuation in
+            _ = ask { outcome in
+                continuation.resume(returning: outcome.page.map { page in
+                    DulcetStreamingPage(connections: page.service.map { .init(id: $0.id, service: $0.service, account: $0.account, isOwn: $0.own, isWorking: $0.working) }, available: page.available)
+                })
+            }
+        }
+    }
+}
+
+private extension DulcetStreamingStep {
+    init?(core step: StreamingStep) {
+        guard let kind = Kind(rawValue: step.type) else { return nil }
+        self.init(id: step.id, service: step.service, kind: kind, title: step.title, text: step.text, url: step.url.flatMap(URL.init(string:)), code: step.code,
+                  developerToken: step.developerToken, progress: step.progress, error: step.error,
+                  fields: step.fields.map { field in
+                      Field(id: field.key, kind: Field.Kind(rawValue: field.type) ?? .text, cookie: field.cookie, label: field.label, help: field.help, link: field.link.flatMap(URL.init(string:)),
+                            isRequired: field.required, isAdvanced: field.advanced, value: field.text, error: field.error,
+                            options: field.options.map { .init(value: $0.text, title: $0.title ?? $0.text) })
+                  })
+    }
+}

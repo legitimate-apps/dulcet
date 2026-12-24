@@ -90,6 +90,10 @@ struct DulcetNowPlayingView: View {
     var onDismiss: (() -> Void)?
 
     var body: some View {
+        page.dulcetSongRequests(for: [player.current] + player.queue)
+    }
+
+    private var page: some View {
         // The reader consumes the proposal before any ScrollView, so the layout decision below
         // depends only on the width the surface was given.
         GeometryReader { geometry in
@@ -1209,6 +1213,10 @@ struct DulcetNowPlayingView: View {
                 // Between the times, as Apple Music shows it. The buffering cue takes the same
                 // place and wins while it shows.
                 if !(player.phase == .buffering && cueShown) {
+                    if let streamed = player.current.streamed {
+                        DulcetStreamedSongMark(song: streamed)
+                        Spacer()
+                    }
 #if os(tvOS)
                     if player.audioFormat.isDolbyAtmos {
                         DulcetDolbyAtmosMark(pair: .primaryTextOnWindow)

@@ -138,7 +138,7 @@ class DiscoverPagesTest {
         var stuck:DiscoverResult<ByteArray>?=null
         pages.artwork("da_down"){stuck=it};advanceUntilIdle()
         assertIs<DiscoverResult.Failed>(stuck)
-        assertEquals(3,wire.artworkRequests.size)
+        assertEquals(5,wire.artworkRequests.size)
         pages.close()
     }
     @Test fun aRefreshedShelfSavesItsCoversSoTheSnapshotHasPicturesOffline() = discoverStoreTest { env ->

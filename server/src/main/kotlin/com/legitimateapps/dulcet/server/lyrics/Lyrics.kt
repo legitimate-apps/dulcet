@@ -194,6 +194,10 @@ class LyricsService(
         return remote(trackId, row)
     }
 
+    /** The lyrics of a song that is no track of the library. */
+    fun lookUp(artist: String, title: String, album: String, seconds: Double): List<LyricsText> =
+        (provider?.lookup(artist, title, album.ifBlank { null }, seconds.toInt()) as? RemoteLyrics.Found)?.let { fromRemote(it.synced, it.plain) }.orEmpty()
+
     internal fun local(sidecar: String?, embedded: String?, indexing: Boolean = false, onReadFailure: () -> Unit = {}): List<LyricsText> {
         val result = ArrayList<LyricsText>()
         sidecar?.let { relative ->
