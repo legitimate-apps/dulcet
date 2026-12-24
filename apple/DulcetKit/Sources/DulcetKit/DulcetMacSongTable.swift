@@ -853,6 +853,8 @@ private final class DulcetMacSongCell: NSTableCellView {
         playing?.contentTintColor = isLit ? .windowBackgroundColor : DulcetContrastColor.accent
         download?.contentTintColor = isLit ? .windowBackgroundColor : secondary
         library?.contentTintColor = isLit ? .windowBackgroundColor : isAdded ? DulcetContrastColor.accent : secondary
+        // Left to the selected row, AppKit draws a symbol white whatever its tint.
+        for symbol in [playing, download, library] as [NSControl?] { symbol?.cell?.backgroundStyle = .normal }
     }
 
     override func layout() {
