@@ -374,7 +374,7 @@ public struct DulcetArtist: Identifiable, Sendable, Hashable {
 
 /// Where a song the server does not have comes from. It is for listening: it plays through the
 /// server and is not kept, so nothing that keeps, marks or files a song is offered for it.
-public struct DulcetStreamedSong: Sendable, Hashable {
+public struct DulcetStreamedSong: Sendable, Hashable, Codable {
     public let service: String
     /// The recording code a request for the song names; nil when the service gave none.
     public let isrc: String?
