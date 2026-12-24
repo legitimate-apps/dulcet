@@ -208,7 +208,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     }
     private var firstYears: com.legitimateapps.dulcet.server.scan.FirstYears? = null
     fun startFirstYears() {
-        firstYears = com.legitimateapps.dulcet.server.scan.FirstYears(db, config.musicFolder, Probe(config.ffprobe), busy = { scanner.isScanning || transcoder.active }) {
+        firstYears = com.legitimateapps.dulcet.server.scan.FirstYears(db, config.musicFolder, Probe(config.ffprobe), busy = { scanner.isScanning || transcoder.active || waiting.any() }) {
             home.prepare(); radio.prepare(); songOrders.prepare()
         }.also { it.start() }
     }
