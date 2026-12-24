@@ -8841,6 +8841,12 @@ gets another beside it, and the song was back 2 s after gaps of 40 and 80 s, the
 server's only address could rest for up to a minute after it had failed, and nothing was asked meanwhile; it rests 2 s at
 most in the first five minutes, and not at all after a single failure.
 
+**2026-12-24 — On a slow line the app says that it connects, not that the server is away (§16.14).** OBSERVED on an
+iPhone simulator at 240 kbit/s with 0.8 s a round trip: after the sign-in, pages went on saying "offline" for the 7 s
+the reader's reconnect took, and the app made "Can’t reach your server" of it. While a reconnect is under way and nothing
+has failed, the connection's message is "Connecting to the server…", and a page that says "offline" asks for no second
+one.
+
 **2026-12-24 — Next no longer waits for the network when the song behind it is a FLAC (§12.5, §12.8).** OBSERVED on an
 iPhone at LTE speed: AVFoundation opens the item queued behind the one that plays, reads its first moments and asks for
 nothing more until its turn comes, even when the playing song has been complete for five seconds. Each piece took a
