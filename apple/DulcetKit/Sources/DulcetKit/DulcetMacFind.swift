@@ -236,10 +236,15 @@ struct DulcetMacAlbumsPage: View {
 
     var body: some View {
         let typed = DulcetMacTypedWords(text)
-        Group {
-            if typed.isEmpty || !typed.isEnoughForServer {
-                DulcetReaderAlbumGridView(type: type, title: title, category: category).id(type)
-            } else {
+        let finds = !typed.isEmpty && typed.isEnoughForServer
+        // The albums stay under what is found: a page opened on another lost the keyboard from its field when they
+        // went (OBSERVED on macOS 27), and they are where they were once the field is empty again.
+        ZStack {
+            DulcetReaderAlbumGridView(type: type, title: title, category: category).id(type)
+                .opacity(finds ? 0 : 1)
+                .allowsHitTesting(!finds)
+                .accessibilityHidden(finds)
+            if finds {
                 DulcetMacServerFind(typed: typed, query: { .albumsFound($0) }) { model, _ in
                     DulcetReaderPage(title: title, windowModel: model) { width in
                         DulcetReaderListBody(model: model) { _ in
