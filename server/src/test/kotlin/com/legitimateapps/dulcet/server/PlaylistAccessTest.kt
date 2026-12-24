@@ -289,7 +289,7 @@ class PlaylistAccessTest {
             "setDulcetPlaylistMaker", "saveDulcetPlaylistRecipe", "removeDulcetPlaylistRecipe", "askDulcetPlaylistQuestions", "makeDulcetPlaylist", "cancelDulcetPlaylist", "undoDulcetPlaylist",
             "PATCH /me/playlist-maker", "POST /me/playlist-maker/listening", "DELETE /me/playlist-maker/listening/{source}", "POST /me/playlist-recipes", "PATCH /me/playlist-recipes/{recipeId}", "DELETE /me/playlist-recipes/{recipeId}",
             "POST /me/playlist-recipes/{recipeId}/make", "POST /me/playlist-recipes/{recipeId}/questions", "POST /me/playlist-recipes/{recipeId}/cancel", "POST /me/playlist-recipes/{recipeId}/undo",
-            "POST /playlist-jobs/claim", "POST /playlist-jobs/{jobId}/alive", "POST /playlist-jobs/{jobId}/finish", "POST /playlist-jobs/{jobId}/mcp", "DELETE /playlist-jobs/{jobId}/mcp",
+            "POST /session", "POST /playlist-jobs/claim", "POST /playlist-jobs/{jobId}/alive", "POST /playlist-jobs/{jobId}/finish", "POST /playlist-jobs/{jobId}/mcp", "DELETE /playlist-jobs/{jobId}/mcp",
             "POST /wish-jobs/claim", "PATCH /wish-jobs/{jobId}", "POST /wish-jobs/{jobId}/alive", "POST /wish-jobs/{jobId}/finish", "claim_wish_job", "update_wish_job", "finish_wish_job", "list_wish_jobs",
             "PUT /admin/wish-delivery", "POST /admin/wishes/{wishId}/approve", "PUT /admin/connections/lidarr", "DELETE /admin/connections/lidarr", "POST /admin/connections/lidarr/test")
         val paths = ways.map { it.path }.toSet()
