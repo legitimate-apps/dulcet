@@ -74,6 +74,7 @@ internal data class MyLibraryPage(
     val songCount: Int,
     val entities: CacheEntities,
     val showsEverything: Boolean? = null,
+    val serverTotals: ServerLibraryTotals? = null,
 ) {
     val witness: MyLibraryWitness get() = MyLibraryWitness(libraryClock, artistCount, albumCount, songCount, showsEverything)
 }
@@ -118,7 +119,7 @@ internal class OpenSubsonicMyLibraryTransport(private val reader: LibraryReader)
         }
         val sent = reader.sendChecked("getDulcetLibrary", parameters)
         val body = parseReaderDulcetLibrary(sent.response.body)
-        return MyLibraryPage(sent.issueSeq, body.libraryClock, body.artistCount, body.albumCount, body.songCount, body.entities, body.showsEverything)
+        return MyLibraryPage(sent.issueSeq, body.libraryClock, body.artistCount, body.albumCount, body.songCount, body.entities, body.showsEverything, body.serverTotals)
     }
 
     override suspend fun setMembership(target: LibraryEntityRef, member: Boolean) {
@@ -363,6 +364,8 @@ internal data class MyLibrarySnapshot(
     val showsEverything: Boolean = false,
     /** True when the server advertises `dulcetLibrary` v2, so the person can choose what Library shows. */
     val canChooseShows: Boolean = false,
+    /** What the server last said it holds; null from a server that does not say, and before the first answer. */
+    val serverTotals: ServerLibraryTotals? = null,
 ) {
     /**
      * The albums to say an artist has. The server's count is of its whole discography; offline, or
@@ -429,6 +432,7 @@ internal class MyLibrary(
     private var refreshRequested = false
     private var syncing = false
     private var lastError: DomainError? = null
+    private var serverTotals: ServerLibraryTotals? = null
     private var refreshedThisSession = false
     private var publishedOnline = true
 
@@ -718,6 +722,7 @@ internal class MyLibrary(
     }
 
     private fun writePage(page: MyLibraryPage) {
+        serverTotals = page.serverTotals
         reader.cache.writeEntities(CacheWriteStamp(page.issueSeq, reader.cache.now(), null), CacheEntitySource.ListPage, page.entities)
     }
 
@@ -876,6 +881,7 @@ internal class MyLibrary(
             complete = state?.complete == true,
             showsEverything = availability == MyLibraryAvailability.Available && state?.canChooseShows == true && state.showsEverything,
             canChooseShows = availability == MyLibraryAvailability.Available && state?.canChooseShows == true,
+            serverTotals = serverTotals.takeIf { availability == MyLibraryAvailability.Available },
         )
     }
 
