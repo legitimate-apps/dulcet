@@ -172,6 +172,8 @@ final class HostedApp {
                   (self.label($0) ?? "").hasPrefix("\(track), "),
                   (self.label($0) ?? "").hasSuffix(", Song") else { return false }
             guard requiresServerResult else { return true }
+            // The list says "On this device" until the server answers, and a row does without a server.
+            guard self.firstElement(where: { self.identifier($0) == "dulcet.search.scope" }) == nil else { return false }
             guard let value = self.value("accessibilityValue", of: $0) as? String else { return false }
             return !value.contains(DulcetStrings.readerSearchRowDevice)
         }
@@ -408,6 +410,12 @@ final class HostedApp {
             secondary.setIntegerValueField(.mouseEventButtonNumber, value: 1)
             window.sendEvent(try XCTUnwrap(NSEvent(cgEvent: secondary)))
         }
+    }
+
+    /// What View > Refresh does, once the page on screen answers it. The menu bar belongs to the app's own store, not to this window's.
+    func refreshPage() async throws {
+        try await waitUntil(timeout: .seconds(20), "A page that can be refreshed must be on screen") { self.store.refreshablePages > 0 }
+        store.pageRefreshes += 1
     }
 
     /// Opens a menu with `open` -- a secondary click, or AXPress on a menu button -- and performs

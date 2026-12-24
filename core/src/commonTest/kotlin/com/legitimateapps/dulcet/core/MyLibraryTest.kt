@@ -26,6 +26,9 @@ internal class DulcetLibraryTestServer(val inner: SessionTestServer = SessionTes
     var shows: String = "added"
     var atmosSongId: String? = null
 
+    /** `getArtists` names a picture for every artist; song and album credits never do. */
+    var artistPictures = false
+
     /** Overrides extension discovery only, leaving the supported library and writes intact. */
     var detectionResponse: LibraryEndpointResponse? = null
 
@@ -87,6 +90,10 @@ internal class DulcetLibraryTestServer(val inner: SessionTestServer = SessionTes
     override suspend fun request(endpoint: String, parameters: Map<String, String>): LibraryEndpointResponse {
         requests += SessionTestServer.Request(endpoint, parameters)
         return when (endpoint) {
+            "getArtists" -> inner.request(endpoint, parameters).let { answer ->
+                if (!artistPictures) return answer
+                answer.copy(body = answer.body.replace(Regex("\"id\":\"([^\"]+)\"")) { "${it.value},\"coverArt\":\"ar-${it.groupValues[1]}\"" })
+            }
             "getOpenSubsonicExtensions" -> when {
                 detectionResponse != null -> detectionResponse!!
                 else -> envelope(
@@ -531,6 +538,35 @@ class MyLibraryTest {
     }
 
     @Test
+    fun recentlyAddedStaysNewestFirstWhateverTheAlbumsPageIsSortedBy() = sessionTest { env ->
+        val server = DulcetLibraryTestServer()
+        listOf(3, 5, 1).forEach { server.serverAdd("album", albumId(it)) }
+        val session = online(session(env, server))
+        session.myLibrary.refresh()
+        session.reader.cache.setLibraryCategory("myLibrary.albums", "title", "favorites")
+        assertEquals(listOf(albumId(1), albumId(5), albumId(3)), session.myLibrary.snapshot(MyLibrarySort.RecentlyAdded).albumIds())
+        assertEquals(emptyList(), session.myLibrary.snapshot(MyLibrarySort.Alphabetical).albumIds(), "control: the Albums page takes the filter")
+        session.reader.cache.setLibraryCategory("myLibrary.albums", "title", "all")
+        assertEquals(listOf(albumId(1), albumId(3), albumId(5)), session.myLibrary.snapshot(MyLibrarySort.Alphabetical).albumIds())
+    }
+
+    @Test
+    fun artistsKnownOnlyFromCreditsGetTheirPicturesInOneRead() = sessionTest { env ->
+        val server = DulcetLibraryTestServer().apply { artistPictures = true }
+        server.serverAdd("song", "${albumId(7)}-track-0")
+        val session = online(session(env, server))
+        val before = server.count("getArtists")
+        session.myLibrary.refresh()
+        assertEquals(listOf(null), session.myLibrary.snapshot(MyLibrarySort.Alphabetical).artists.map { it.record.artworkKey }, "control: credits carry none")
+        advanceUntilIdle()
+        val artist = session.myLibrary.snapshot(MyLibrarySort.Alphabetical).artists.single().record
+        assertEquals("ar-${artist.rawId}", artist.artworkKey)
+        session.myLibrary.refresh()
+        advanceUntilIdle()
+        assertEquals(before + 1, server.count("getArtists"), "asked for once")
+    }
+
+    @Test
     fun anUnchangedClockCostsOneProbe() = sessionTest { env ->
         val server = DulcetLibraryTestServer()
         server.serverAdd("album", albumId(3))
@@ -653,6 +689,74 @@ class MyLibraryTest {
         assertEquals(MyLibrarySyncState.Offline, offline.syncState, "offline is not a failure")
         assertNull(offline.lastError, "offline shows no refresh failure")
         assertEquals(before, server.requests.size, "offline reads nothing")
+    }
+
+    // ---- Searching My Library ---------------------------------------------------------------------
+
+    private fun LibrarySearchPublication.ids() = rows.map { it.item.id.rawId }.sorted()
+
+    @Test
+    fun aSearchOfMyLibraryFindsOnlyWhatWasAddedAndAsksTheServerNothing() = sessionTest { env ->
+        val server = DulcetLibraryTestServer()
+        server.serverAdd("album", albumId(5))
+        server.serverAdd("song", "${albumId(7)}-track-0")
+        val session = online(session(env, server))
+        session.reader.open(LibraryQuery.AlbumList(AlbumListType.AlphabeticalByName)) {}
+        listOf(5, 7, 9).forEach { session.reader.open(LibraryQuery.Album(albumId(it))) {} }
+        advanceUntilIdle()
+        session.myLibrary.refresh()
+
+        val everything = Recorder<LibrarySearchPublication>(server.inner)
+        session.openSearch(listener = everything).updateQuery("Album")
+        assertTrue(albumId(9) in everything.last.ids(), "control: this device knows music outside My Library")
+        advanceUntilIdle()
+
+        val before = server.requests.size
+        val mine = Recorder<LibrarySearchPublication>(server.inner)
+        val search = session.openSearch(inMyLibrary = true, listener = mine)
+        search.updateQuery("Album")
+        advanceUntilIdle()
+        val expected = listOf(albumId(5), "${albumId(5)}-track-0", "${albumId(5)}-track-1", albumId(7), "${albumId(7)}-track-0").sorted()
+        assertEquals(expected, mine.last.ids(), "an added album brings its songs, an added song its album but not that album's other songs")
+        assertEquals(SearchScope.ServerAndDevice, mine.last.scope, "the device holds all of it")
+        assertTrue(mine.last.rows.all { it.source == SearchResultSource.Server }, "no row is marked as merely on this device")
+        assertEquals(before, server.requests.size, "no request for a search of My Library")
+
+        search.updateQuery("Albun 0005")
+        assertEquals(listOf(albumId(5)), mine.last.rows.filter { it.item.type == SearchResultType.Album }.map { it.item.id.rawId }, "a typing mistake finds the added album")
+        search.updateQuery("Album 0009")
+        assertTrue(mine.last.rows.isEmpty(), "music that was not added is not found")
+    }
+
+    @Test
+    fun aSearchOfMyLibraryFollowsWhatIsAddedWhateverTheListsShow() = sessionTest { env ->
+        val server = DulcetLibraryTestServer()
+        val session = online(session(env, server))
+        session.reader.open(LibraryQuery.AlbumList(AlbumListType.AlphabeticalByName)) {}
+        advanceUntilIdle()
+        session.myLibrary.refresh()
+        val mine = Recorder<LibrarySearchPublication>(server.inner)
+        val search = session.openSearch(inMyLibrary = true, listener = mine)
+        search.updateQuery("Album 0009")
+        assertTrue(mine.last.rows.isEmpty())
+
+        val album = LibraryEntityRef(LibraryEntityKind.Album, albumId(9))
+        session.myLibrary.add(album)
+        assertEquals(listOf(albumId(9)), mine.last.ids(), "an added album appears in the open search at once")
+        advanceUntilIdle()
+        session.myLibrary.remove(album)
+        assertTrue(mine.last.rows.isEmpty(), "and leaves it when it is taken out")
+        advanceUntilIdle()
+
+        assertTrue(session.myLibrary.setShowsEverything(true))
+        advanceUntilIdle()
+        assertTrue(mine.last.rows.isEmpty(), "lists that show the whole server do not make it the person's own")
+
+        val published = mine.all.size
+        search.close()
+        session.myLibrary.add(album)
+        advanceUntilIdle()
+        assertEquals(published, mine.all.size, "a closed search hears nothing")
     }
 
     /**

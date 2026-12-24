@@ -1811,6 +1811,29 @@ answers the loader's first ranged read with 200 and the whole representation, wh
 accepts as the resource only from byte 0 and only at the length the validator measured (§28,
 2026-10-02). An original file read through the progressive loader has its opening range loaded once for a song
 (§28, 2026-12-23).
+
+On Apple a range of an original reaches AVFoundation only when all of it has arrived, and each one is a
+connection of its own. What follows is how large a range is for an original that AVFoundation reads in ranges
+itself; FLAC (§12.7) and a converted MP3 have sizes of their own.
+- **At a new place** the first range is small: 128 KiB, and up to 256 KiB for a song of more than 262 kbit/s,
+  counted at the speed it is played with, which plays through 128 KiB in under four seconds. The opening asks for
+  256 KiB, or 128 KiB when 256 KiB would take more than two seconds.
+- **The link** is judged by the last range of at least 64 KiB that came over the network, for a minute or until
+  the network changes: how long it was until the answer began, and how fast the bytes then came. It is timed
+  where the bytes arrive, so what AVFoundation gets from memory does not count, and neither does a range that
+  met a pause, whether it was on its way or began then, or that was asked for on the network before.
+- **A later range** is the largest that is here within 1.5 s, or within the music still to come less two seconds,
+  and at most twice as long as the one before; behind a quick opening it can be 1 MiB at once. The music still to
+  come is counted from what the listener has really heard, and afresh after a jump. While nothing is known of the
+  link, and for a song that is only being prepared on a slow one, it is 128 KiB.
+- **Before the first sound,** unless the listener has jumped, the range behind the opening follows that rule, and
+  every further one is at least twice as long as the one before, up to 1 MiB, whatever the link: a large cover
+  comes first then, and small ranges would only make it take longer. That holds as well for the index of an M4A
+  that stands behind the music, where AVFoundation asks for it at its own place, beginning with 128 KiB.
+- **No range is smaller than the smallest, up to 1 MiB, that lasts as long as it takes,** for the song would fall
+  behind with every one of them; that can be more than twice the one before. Where none lasts that long, or
+  where it would bring over 15 s more silence than a range of 256 KiB, it is at least 256 KiB. So on a link barely
+  faster than the song there can be one long wait instead of a gap every few seconds (§28, 2026-12-23).
 `TranscodeDecision.LegacyHint` records that we are on this path so the UI never claims a
 negotiated result.
 
@@ -1982,6 +2005,14 @@ changes neither the slot size nor the number of virtual frames.
 Clear the minimum frame size and MD5. Fill spare slot bytes with zeros.
 All opening requests share one decision based on STREAMINFO and the first
 frame. Unsupported or unseekable inputs use original bytes throughout.
+The header is read with the file's first 8 KiB. A metadata block that ends
+beyond them, usually a cover, is skipped. The read behind it takes the first
+audio, 128 KiB or two of the longest frames, and 32 KiB for the remaining
+block headers. More padding than fits there costs one more read, and so does
+every further block that ends beyond what was read. After four such reads,
+only the next header is read each time. A file with an ID3 tag in front of
+`fLaC` is not covered: it uses its original bytes, or is refused when the tag
+is longer than the first 8 KiB.
 
 Continue sequential reads from the previous frame. For jumps and tail reads,
 verify seek-table hints or narrow the byte interval by frame number.
@@ -2009,6 +2040,13 @@ stall a 900 kb/s original at 1,500 kb/s. Discard a competing automatic preload o
 For a remote successor with unknown bitrate, ask getSong in the background before opening
 it. Apply §12.5 once. Change that choice at most once before handover, only if three fresh
 foreground windows since preparation all select the other quality.
+
+On Apple the audible song also comes first on the link: while it waits for bytes, at its opening, after a
+jump or when its buffer ran dry, the prepared song finishes the range it is reading and starts no
+further transfer, whoever asks for it: the player, the FLAC reader or the repetition of a lost one. One that
+is still being authorized waits too. The time it waits is no part of an outage (§12.9), also when a change of
+the network makes it ask anew. The wait ends when the player says so or when the song's time moves. A prepared
+song that is thrown away gives up what it waits for (§28, 2026-12-23).
 
 **🚨 Preload is the single behaviour most likely to trip the server's transcode limiter, and revision 2
 made it unconditional.** Resolving *and validating* the next plan while the current one plays means
@@ -5253,9 +5291,9 @@ than a committed generation. What changes is that **the result carries an honest
 
 The counts in the offline label are the seen-cache's own, so the person can tell "no match" from "no
 match *among what this device has seen*". A local-only row — one the server's autocomplete matcher
-did not return (CONF-43 measures that divergence) — stays in the merged list and is marked as coming
-from this device, because it may be the match the person wanted; a local row that is `gone` is never
-shown. Search result *lists* are not cached; entities are (§16.13 item 4).
+did not return (CONF-43 measures that divergence) — stays in the merged list, because it may be the
+match the person wanted. Nothing on it says where it was found: with the server in reach it plays like
+any other (§28, 2026-12-23). A local row that is `gone` is never shown. Search result *lists* are not cached; entities are (§16.13 item 4).
 
 **One row per song (2026-12-08).** That "a local-only row stays" is what the row is, not a promise
 to show a second copy of a song the server did return. Once the server answers (`serverAndDevice`),
@@ -5264,7 +5302,7 @@ song's stale copy and is dropped. Two rows are the same recording when their nor
 primary artist and album title are equal, they are on the same disc (a missing disc is 1) with the
 same track number, and their durations are within 3 seconds when both are known. A row that cannot
 say — no track number, or an empty title, artist or album — is never a copy of anything. A device-only
-row that is *not* a copy of a returned song stays, marked as from this device, because a full page
+row that is *not* a copy of a returned song stays, because a full page
 proves nothing about what it left out and another server's matcher can miss what this device matched
 (CONF-43); a downloaded row always stays, because it is the copy that plays offline. Album and artist
 rows are unchanged, and no surviving row moves: a dropped row is the only change (§16.15's order
@@ -5744,9 +5782,21 @@ every result carries a scope — `serverAndDevice`, `deviceWhileServerPending`, 
   within a tier, a match on the result's own name before a match it only carries (its album's title or
   an artist it credits); then weighted by type (track > album > artist by default). So an artist or
   album searched by its exact name ranks before the tracks and albums that carry that name.
+  Songs found by their artist or album tie on all of that. They go by worldwide listens where the
+  server states them (`dulcetListens`, remembered on the device for the next search and offline),
+  then the person's own plays, then album order. The lists people see, and what plays after a song
+  picked from them, follow this ranking on every platform, also when the server's answer adds rows.
+- **Typing mistakes:** a search with fewer than three rows of its own is filled in, always after them,
+  with names that hold every typed word, as typed or a mistake away. A mistake is a missing, extra or
+  wrong letter or a swap of two neighbours; words of up to three letters allow none, four to seven
+  one, longer ones two, numbers none. The last word may be the start of one. The words need not stand in one field,
+  so a song and its artist typed together are found on the device too. The device compares against the
+  words of the distinct names it has seen, held in memory, and reads the rows of the nearest names by index. Guesses it made alone are dropped when the
+  server's answer brings three real matches. A guess leads only when nothing matches as typed.
 - **Merging:** identity is the opaque id, so a server result **replaces** the local row of the same id
-  (refreshing the cached object) rather than appearing twice. Late results never reorder items above the
-  user's current scroll position; they append or replace in place.
+  (refreshing the cached object) rather than appearing twice. In the core's publication late rows never reorder
+  the ones before them; they append or replace in place. The lists people see are ranked over all rows,
+  so a late row enters where it ranks and nothing moves further than that.
 - **Top Result:** device and server publications use the same match, type and personal-preference
   rules. When recordings share a title, a favorite leads. Three plays can establish a preference,
   and a marked alternate needs at least three more plays than the most-played matching unmarked
@@ -8719,6 +8769,63 @@ administrator turns it on. Additive: `wishlist.requested` and the wish routes ar
 optional `waitingForApproval`, and the tables are separate, so the server version before this one runs on the
 same database.
 
+**2026-12-23 — Home stands with held places from its first frame at a cold start (§16.9, §16.14).** Home's
+stored shelves are read first and by themselves; New's, and the artists of its cards, follow. OBSERVED on an
+iPhone 11 Pro Max, optimized builds, seconds from the launch command to the first screenshot that shows it
+(one every 0.3 to 0.5 s), every value from starts with a stored library; the system takes 0.3 to 0.8 of them
+before the process runs. Before the change (five starts, measured earlier the same day): first shelf 3.4 median, 3.8 worst; its covers 3.8
+and 4.0. With it (five starts, in turns with the build of 2026-12-22): first shelf 1.78 and 2.23, no white
+page after the launch screen and no shelf replaced by another. The build of 2026-12-22 in the same turns:
+first shelf 1.20 and 1.69, but of shelves that others then replaced; the lasting page 2.11 and 2.45, against
+1.81 and 2.37 with the change. The first start after an update (five): 1.90 and 2.25. One start without a
+network showed the same page at 2.26. By marks inside the app, Home is laid out 0.37 after the process starts and
+shown at 0.87 (medians).
+
+**2026-12-23 — On Apple a FLAC with a cover starts without a trip for each of its headers (§12.7).** The frame
+reader read four bytes behind every metadata block that ended beyond the first 8 KiB, each a connection of its
+own, and only then the audio: three trips one after the other cost 0.8 s on "LTE" and 1.4 s on "3G" (OBSERVED on
+an iPhone with iOS 27.2.1 and its Network Link Conditioner, against a local Dulcet Server). The read behind such a
+block now takes the remaining headers, the usual 8 KiB of padding and the first audio in one trip. A second large
+block, or padding beyond 32 KiB, costs one more read. The bytes handed to the decoder and the metadata read later
+for a complete copy are the same as before.
+
+**2026-12-23 — On Apple the audible song comes first on the link (§12.8).** After a jump on "3G" the next song's
+preparation went on reading a 1 MiB range and took half of the link (OBSERVED in a packet trace on an iPhone
+with iOS 27.2.1 and its Network Link Conditioner). It now starts no further transfer while the audible song
+waits. The one under way is left to finish, unless the prepared song is thrown away, as Automatic does when
+the audible one runs dry.
+
+**2026-12-23 — On Apple a jump asks for 128 KiB first (§12.5).** It asked for 1 MiB, which the decoder gets
+only in full: 11 s on "3G" with the link to itself, more than 20 s beside a preparation (OBSERVED on an iPhone
+with iOS 27.2.1 and its Network Link Conditioner). The ranges grow from there as the link allows, and so do
+those behind an opening, by what the network was measured to do, and before the first sound by doubling: a
+cover of 6 MB would else take over two minutes on "3G" (calculated), more than a start is given. An opening
+still asks for 256 KiB, because a smaller one is slower on "LTE" for a song with a cover in its tag, unless the
+link was just seen to need more than two seconds for that.
+
+**2026-12-23 — The Mac's library pages share one toolbar (§16.9, §18.1).** Each page used to bring its own
+buttons and find field, and a page that hides its title, as an album, artist or playlist does, had its buttons
+at the left edge. The pages now say what they have and one toolbar shows it: the buttons stand before Find at
+the right on every page, in one order, and stay while the page changes; an album's More still comes with the
+album. OBSERVED on a heavily loaded M1 Max, from the click to the finished page, medians of an optimized build
+before and after: Songs 234 to 196 ms, Artists 307 to 290, Albums 175 to 160, Recently Added and All Playlists
+no faster. Albums, Artists and Songs with nothing added say so in the middle of the page. Search's best matches
+and recent searches stand on a quiet fill instead of the grey of a selected row, which was too heavy in light mode.
+
+**2026-12-23 — A search row says "On this device" only without the server (§16.15).** The line stood under
+every row the server's answer did not hold, so a mistyped search the device corrected wore it on all rows,
+and people read it as downloaded. With the server in reach no row carries it. Without a connection Apple's
+rows keep it where the song plays, beside "Not Available Offline" where it does not; Android's rows say
+only the latter. A download keeps its own mark.
+
+**2026-12-23 — Search forgives typing mistakes and puts an artist's best-known songs first (§18.1).**
+OBSERVED on the device's own search: "radiohaed" and "bilie eilish" found nothing, and an artist's
+songs came A to Z because they all tie on the artist's name. The device now fills a search that finds
+hardly anything with names a typing mistake away, after every real match, and orders songs found by
+artist or album by worldwide listens, own plays and album order. `dulcetListens` used to order only
+the Top Result and was forgotten between searches; it is now kept per song beside the other library
+facts. The Songs and Albums groups follow the ranking instead of the order rows arrived in.
+
 **2026-12-23 — The Mac's album, artist and genre pages take Music's sizes (§16.9).** An artist opened from
 anywhere but the list of artists shows their photo across the page, up under the toolbar, whose buttons
 stand on glass while it is there; a blurred cover that stands in for a missing photo is only a band. A page
@@ -9831,7 +9938,6 @@ lives in the row's cell, and a hosted-CI run (46102176054) showed that once scro
 away the gesture ended unseen and the drag never finished. A drag whose row leaves the list now ends
 where its gap shows. Carrying a row past the screen needs a gesture the list owns, not the row.
 
-
 **2026-11-27 — A skip keeps the play state; Up Next reorders from an always-visible handle (§14.1, §12.10).**
 OBSERVED on the test iPhone, 2026-11-27: with "¿Cómo así?" paused, a left swipe on the mini-player
 advanced to "Me pongo loca" and started it playing (twice). On Apple, every skip started its entry with
@@ -10326,7 +10432,6 @@ play (REST delivery remains at-least-once). Playback origin receipts belong only
 injected disposable-fixture test path, with no recovery position/bitrate diagnostics or test marker
 sent in ordinary production requests.
 
-
 **2026-11-03 UTC — Keep the real enrollment verification receipt visible.**
 
 Account restores the persisted successful identity-check wall time, including immediately after
@@ -10380,7 +10485,6 @@ adapter declarations pass within the pinned macOS package run (449 tests, no fai
 Native presentation and actual OS permission behavior remain unproved; deterministic controls
 cannot establish OS permission behavior.
 
-
 The shared request factory acquires account-scoped, credential-free TLS/lineage admission
 without changing the saved ownership anchor, media epoch or owned rows. A preferred route
 applies to future requests; healthy work on an unchanged authorized route may finish.
@@ -10406,7 +10510,6 @@ OBSERVED: the shared metadata factory's real-TLS regression failed before header
 cover 401/403/429 across GET, repeated GET, form POST, bounded GET and JSON POST with Retry-After=7,
 one dispatch each and unchanged selected authority. Streaming statements expose validated headers
 before body saving; cancellation, explicit security rejection and route-generation checks still win.
-
 
 OBSERVED 2026-11-02 on native Android phone and TV: the alternate stream is issued by a new
 engine attempt, not transparently replayed by HTTP. An intermediate failed metadata preparation
@@ -10812,8 +10915,6 @@ its timer before starting the paused successor, just as a playback-event transit
 The directly exported sleep countdown clamps negative fades to zero and nonpositive lengths to
 an immediate deadline; arithmetic saturates at the clock range instead of throwing or wrapping.
 
-
-
 **2026-10-24 - Android untitled playback and queue admission.**
 
 Android phone and TV library queues accept tracks with a known duration regardless of whether
@@ -10835,7 +10936,6 @@ requirements. Android continues to exclude tracks unavailable offline from a new
 Apple's adapter labels them `metadataOnly` for its queue's offline policy. Apple reader and search use their shared localized `reader.untitled` value, with English
 "Untitled". Both platforms treat whitespace-only titles as absent display text.
 
-
 **2026-10-24 - Require complete HTTP chunk framing before media completion (#228).**
 
 Media EOF between whole chunks is a transport failure until the terminating zero chunk and
@@ -10853,7 +10953,6 @@ reduce fresh TCP/TLS connections. Later reads stop at the requested end or known
 the signature probe may outgrow a tiny header request but never a known resource end. A server
 that ignores the initial range can still return the complete validated representation. Strict
 HTTP framing remains required for every response.
-
 
 **2026-10-23 — Retain Android Play across a chosen connection's transient validation loss.**
 
@@ -11079,7 +11178,6 @@ accepted lineage before remote work. Cancel retains the old account and its loca
 On Android, Play chosen during an already chosen connection's identity probe waits for that probe;
 a rejected probe leaves Reconnect required. This wait never chooses Connect or delays a local file,
 and a newer selection or Stop supersedes it.
-
 
 **2026-10-21 — Bind saved accounts to server lineage and confirm destructive replacement.**
 The Kotlin core derives server identity from the authenticated OpenSubsonic envelope's `type`,
@@ -11531,7 +11629,6 @@ Release policy permits only the documented app entitlement selector, constrains 
 settings, validates both entitlement variants and maps extensions in export options. No release,
 portal change or new profile is claimed by this source change.
 
-
 **2026-10-16 — Required CI exercises My Library against disposable Dulcet Server.**
 The automated-server boundary includes local disposable Dulcet Server as well as Navidrome;
 automated writes to personal or production instances remain forbidden. The existing Apple
@@ -11553,7 +11650,6 @@ runner slot, trigger, external service, physical device or production account is
 The hosted Mac proof also exposed an oversized default window on a small display. The preferred
 window size now fits the visible display; every UI-proof relaunch requires on-screen bounds.
 The visual cases' compressed JPEG attachments travel beside the JUnit in the parity artifacts.
-
 
 **2026-10-15 — My Library stays coherent across both server protocols.**
 Dulcet API membership writes advance the same per-user `dulcetLibrary` clock that §29.9's clients
@@ -17939,7 +18035,6 @@ apps use `start=now`, not a snapshot. The OpenSubsonic path keeps every rule it 
   only for OpenSubsonic token authentication.
 - Offer test mode as a start setting only, refuse it on data ever served without it, and pass the
   Core, Sync and Testing profiles of the conformance suite.
-
 
 ### 30.5 Optional Discover and Wishlist API
 

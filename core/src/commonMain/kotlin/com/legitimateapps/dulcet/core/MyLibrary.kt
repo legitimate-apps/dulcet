@@ -547,8 +547,33 @@ internal class MyLibrary(
             lastError = (outcome as? MyLibraryRefreshOutcome.Failed)?.error
             refreshedThisSession = refreshedThisSession || outcome !is MyLibraryRefreshOutcome.Failed
             changed()
+            if (outcome !is MyLibraryRefreshOutcome.Failed) reader.scope.launch { guardedSuspend { readArtistPictures() } }
             outcome
         }
+    }
+
+    private val picturesAskedFor = mutableSetOf<String>()
+
+    /**
+     * An artist who is here only for a song or an album is known by the name in its credits, which carry
+     * no picture. One `getArtists` answers for all of them, and each is asked for once.
+     */
+    private suspend fun readArtistPictures() {
+        if (!reader.online || availability() != MyLibraryAvailability.Available) return
+        val missing = snapshot(MyLibrarySort.RecentlyAdded).artists.filter { it.record.artworkKey == null }
+            .mapTo(mutableSetOf()) { it.record.rawId }.apply { removeAll(picturesAskedFor) }
+        if (missing.isEmpty()) return
+        picturesAskedFor += missing
+        val sent = try {
+            reader.sendChecked("getArtists", emptyMap())
+        } catch (_: LibraryRequestFailure) {
+            // Another refresh asks again.
+            picturesAskedFor -= missing
+            return
+        }
+        val artists = parseReaderArtists(sent.response.body).filter { it.rawId in missing }
+        reader.cache.writeEntities(CacheWriteStamp(sent.issueSeq, reader.cache.now(), null), CacheEntitySource.ListPage, CacheEntities(artists = artists))
+        if (artists.any { it.artworkKey != null }) changed()
     }
 
     /**
@@ -585,6 +610,47 @@ internal class MyLibrary(
         return guarded(null) { buildSnapshot(sort) } ?: MyLibrarySnapshot(
             availability(), MyLibrarySyncState.Failed, lastError, null, emptyList(), emptyList(), emptyList(), emptyMap(), emptySet(), emptySet(), false,
         )
+    }
+
+    private var searchable: MyLibrarySearchable? = null
+
+    /**
+     * What a search of My Library may find, or null when the server offers none: then the ordinary
+     * search answers. It is what was added or downloaded, whatever the Library's lists are set to show,
+     * and the songs of every added album. Kept until something changes.
+     */
+    fun searchable(): MyLibrarySearchable? {
+        reader.checkConfined()
+        val state = store.state()
+        if (availability() != MyLibraryAvailability.Available) return null
+        return (searchable ?: buildSearchable().also { searchable = it }).copy(
+            complete = state?.complete == true,
+            error = lastError.takeIf { state?.complete != true && !syncing },
+        )
+    }
+
+    private fun buildSearchable(): MyLibrarySearchable {
+        val cache = reader.cache
+        val members = mutableSetOf<Pair<CacheItemKind, String>>()
+        store.members().forEach { members += it.kind to it.rawId }
+        outbox.all().filter { it.field == MutationField.InLibrary }.forEach { change ->
+            val key = change.target.kind.cacheKind to change.target.rawId
+            if (change.value == 1) members += key else members -= key
+        }
+        fun ids(kind: CacheItemKind) = members.filter { it.first == kind }.mapTo(mutableSetOf()) { it.second }
+        val artists = ids(CacheItemKind.Artist)
+        val albums = ids(CacheItemKind.Album)
+        val addedAlbums = albums.toSet()
+        val songs = ids(CacheItemKind.Track)
+        songs += guarded(DownloadedTrackSets.Empty) { reader.downloads.trackSets(cache.serverId) }.downloaded
+        songs.forEach { id ->
+            val record = cache.track(id)?.record ?: return@forEach
+            record.albumRawId?.let(albums::add)
+            record.credits.mapNotNullTo(artists) { it.artistRawId }
+        }
+        albums.forEach { id -> cache.album(id)?.record?.credits?.mapNotNullTo(artists) { it.artistRawId } }
+        addedAlbums.forEach { songs += cache.trackIdsForAlbum(it) }
+        return MyLibrarySearchable(artists, albums, songs, addedAlbums)
     }
 
     // ---- Internals --------------------------------------------------------------------------------
@@ -738,6 +804,7 @@ internal class MyLibrary(
     }
 
     private fun changed() {
+        searchable = null
         listeners.toList().forEach { listener -> guarded(Unit) { listener() } }
     }
 
@@ -831,15 +898,15 @@ internal class MyLibrary(
             syncState = syncState,
             lastError = if (syncState == MyLibrarySyncState.Offline) null else lastError,
             lastReadAtWall = state?.readAtWall,
-            albums = reader.applyMyLibraryCategory(albums.sortedWith(order(sort, { it.rank }, { it.record.title }, { it.record.rawId }, stripArticles = true)), "myLibrary.albums", { it.record.rawId }, { it.rank }, if (sort == MyLibrarySort.RecentlyAdded) "recentlyAdded" else "title") { entry ->
+            albums = ordered(sort, albums.sortedWith(order(sort, { it.rank }, { it.record.title }, { it.record.rawId }, stripArticles = true)), "myLibrary.albums", { it.record.rawId }, { it.rank }) { entry ->
                 val r = entry.record
                 LibraryItem.Album(r.rawId, r.title, r.credits.firstOrNull()?.name, r.credits.firstOrNull()?.artistRawId, r.year, r.genre, r.durationMilliseconds, r.songCount, r.artworkKey, r.userState.starred, r.userState.userRating, r.userState.playCount, false, r.releaseTypes, r.originalReleaseDate, discographyGroup(r.releaseTypes), r.releaseDate)
             },
-            artists = reader.applyMyLibraryCategory(artists.sortedWith(order(sort, { it.rank }, { it.record.name }, { it.record.rawId }, stripArticles = true)), "myLibrary.artists", { it.record.rawId }, { it.rank }, if (sort == MyLibrarySort.RecentlyAdded) "recentlyAdded" else "title") { entry ->
+            artists = ordered(sort, artists.sortedWith(order(sort, { it.rank }, { it.record.name }, { it.record.rawId }, stripArticles = true)), "myLibrary.artists", { it.record.rawId }, { it.rank }) { entry ->
                 val r = entry.record
                 LibraryItem.Artist(r.rawId, r.name, r.albumCount, r.artworkKey, r.userState.starred, r.userState.userRating)
             },
-            songs = reader.applyMyLibraryCategory(songs.sortedWith(order(sort, { it.rank }, { it.record.title }, { it.record.rawId }, stripArticles = false)), "myLibrary.songs", { it.record.rawId }, { it.rank }, if (sort == MyLibrarySort.RecentlyAdded) "recentlyAdded" else "title") { entry ->
+            songs = ordered(sort, songs.sortedWith(order(sort, { it.rank }, { it.record.title }, { it.record.rawId }, stripArticles = false)), "myLibrary.songs", { it.record.rawId }, { it.rank }) { entry ->
                 val r = entry.record
                 LibraryItem.Track(r.rawId, r.title, r.albumRawId, r.albumTitle, r.credits.firstOrNull()?.name, r.credits.firstOrNull()?.artistRawId, r.discNumber, r.trackNumber, r.durationMilliseconds, r.sourceContainer, r.artworkKey, r.userState.starred, r.userState.userRating, r.userState.playCount, reader.trackPlayability(r.rawId, downloads.local), false, atmos = r.atmos,
                 trackGainDb = r.trackGainDb, trackPeak = r.trackPeak)
@@ -853,6 +920,11 @@ internal class MyLibrary(
             canChooseShows = availability == MyLibraryAvailability.Available && state?.canChooseShows == true,
         )
     }
+
+    /** Recently Added is newest first whatever order and filter were chosen on the pages of one kind. */
+    private fun <T> ordered(
+        sort: MyLibrarySort, items: List<T>, category: String, id: (T) -> String, rank: (T) -> Long, item: (T) -> LibraryItem,
+    ): List<T> = if (sort == MyLibrarySort.RecentlyAdded) items else reader.applyMyLibraryCategory(items, category, id, rank, item = item)
 
     private fun <T> order(sort: MyLibrarySort, rank: (T) -> Long, name: (T) -> String, id: (T) -> String, stripArticles: Boolean): Comparator<T> = when (sort) {
         MyLibrarySort.RecentlyAdded -> compareByDescending<T> { rank(it) }.thenBy { id(it) }
@@ -875,6 +947,25 @@ internal class MyLibrary(
         } catch (failure: Throwable) {
             reader.uncaughtFailures += failure
         }
+    }
+}
+
+/** The items a search of My Library may find ([MyLibrary.searchable]). */
+internal data class MyLibrarySearchable(
+    val artists: Set<String>,
+    val albums: Set<String>,
+    val songs: Set<String>,
+    /** Added whole: a song read since then belongs through its album. */
+    val addedAlbums: Set<String>,
+    /** The device has read the whole library, so what is not found is not in it. */
+    val complete: Boolean = false,
+    /** Why it has not, when the read failed. */
+    val error: DomainError? = null,
+) {
+    fun holds(type: SearchResultType, rawId: String, albumRawId: String?): Boolean = when (type) {
+        SearchResultType.Artist -> rawId in artists
+        SearchResultType.Album -> rawId in albums
+        SearchResultType.Track -> rawId in songs || (albumRawId != null && albumRawId in addedAlbums)
     }
 }
 

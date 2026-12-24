@@ -571,6 +571,8 @@ public enum DulcetLibraryQuery: Sendable, Hashable {
     case downloadedArtists
     case downloadedPlaylists
     case pinned
+    /// What was opened from Search on this device, the latest first.
+    case recentlySearched
     case artistTopSongs(rawID: String)
     case artist(rawID: String)
     case album(rawID: String)
@@ -610,6 +612,7 @@ public enum DulcetLibraryQuery: Sendable, Hashable {
         case .downloadedArtists: ("downloaded.artists", nil, nil, nil)
         case .downloadedPlaylists: ("downloaded.playlists", nil, nil, nil)
         case .pinned: ("pinned", nil, nil, nil)
+        case .recentlySearched: ("searched", nil, nil, nil)
         case let .artistTopSongs(rawID): ("artistTopSongs", rawID, nil, nil)
         case let .artist(rawID): ("artist", rawID, nil, nil)
         case let .album(rawID): ("album", rawID, nil, nil)
@@ -752,6 +755,9 @@ public struct DulcetReaderSearchPublication: Sendable, Hashable {
     public let scope: DulcetReaderSearchScope
     public let rows: [DulcetReaderSearchRow]
     let rowsByID: [DulcetSearchResult.ID: DulcetReaderSearchRow]
+    /// Every row in the core's ranking, for the lists people see: `rows` keeps the order rows arrived in.
+    let rankedRows: [DulcetReaderSearchRow]
+    let rankedResults: [DulcetSearchResult]
     /// The place in `rows` of the core's best match for the query, or nil when none leads. The
     /// core chooses it (`topResultIndex`); the rows keep their order.
     public let topResultIndex: Int?
@@ -765,6 +771,10 @@ public struct DulcetReaderSearchPublication: Sendable, Hashable {
         self.scope = scope
         self.rows = rows
         self.rowsByID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        self.rankedRows = rows.enumerated()
+            .sorted { ($0.element.relevanceRank ?? Int.max, $0.offset) < ($1.element.relevanceRank ?? Int.max, $1.offset) }
+            .map(\.element)
+        self.rankedResults = rankedRows.map(\.result)
         self.topResultIndex = topResultIndex
     }
 
@@ -774,12 +784,16 @@ public struct DulcetReaderSearchPublication: Sendable, Hashable {
         return rows[topResultIndex]
     }
 
+    /// Whether `row` says it is on this device: only while the server cannot be reached, where it
+    /// tells what still plays. Otherwise where a row was found is nobody's concern (§16.15).
+    func marksOnDevice(_ row: DulcetReaderSearchRow) -> Bool {
+        scope.isConnectionFailure && row.source == .device && !row.isUnavailableOffline
+    }
+
     /// The lead is shown once in its own card. Remaining matches follow the core's ranking.
     var mixedResults: [DulcetSearchResult] {
         let leadID = topResult?.id
-        return rows.filter { $0.id != leadID }
-            .sorted { ($0.relevanceRank ?? Int.max) < ($1.relevanceRank ?? Int.max) }
-            .map(\.result)
+        return rankedResults.filter { $0.id != leadID }
     }
 }
 

@@ -37,8 +37,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import com.legitimateapps.dulcet.library.hostInForeground
 import com.legitimateapps.dulcet.core.AndroidLibraryPlayability
-import com.legitimateapps.dulcet.core.AndroidLibrarySearchRowSource
-import com.legitimateapps.dulcet.core.AndroidLibrarySearchScope
 import com.legitimateapps.dulcet.core.AndroidQueueInsertion
 import com.legitimateapps.dulcet.core.SearchResultType
 import com.legitimateapps.dulcet.library.libraryResources
@@ -211,9 +209,6 @@ internal fun MobileSearchScreen(
                             result = result,
                             index = index,
                             account = account,
-                            // Only beside the server's rows is "on this device" news; the scope line covers the rest.
-                            deviceOnly = row.source == AndroidLibrarySearchRowSource.Device &&
-                                state.scope == AndroidLibrarySearchScope.ServerAndDevice,
                             unavailableOffline = !available,
                             onActivate = { presenter.commitQuery(); onActivate(result) },
                             onPlay = onPlay?.takeIf { result.type == SearchResultType.Track && available }
@@ -257,7 +252,6 @@ internal fun MobileSearchResult(
     result: SearchResultItem,
     index: Int,
     account: SearchAccount?,
-    deviceOnly: Boolean,
     unavailableOffline: Boolean,
     onActivate: () -> Unit,
     onPlay: (() -> Unit)?,
@@ -273,10 +267,7 @@ internal fun MobileSearchResult(
     PhoneMediaRow(
         title = resources.trackDisplayTitle(result.title),
         supporting = {
-            val notes = listOfNotNull(
-                resources.getString(SharedR.string.search_row_device_only).takeIf { deviceOnly },
-                resources.getString(SharedR.string.library_not_available_offline).takeIf { unavailableOffline },
-            )
+            val notes = listOfNotNull(resources.getString(SharedR.string.library_not_available_offline).takeIf { unavailableOffline })
             MetadataText((listOfNotNull(kind.takeUnless { result.type == SearchResultType.Artist }, credits) + notes).filter { it.isNotBlank() }.metadataLine(), maxLines = 2,
                 overflow = TextOverflow.Ellipsis)
         },

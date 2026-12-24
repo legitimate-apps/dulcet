@@ -109,6 +109,23 @@ enum DulcetQueueDragRegistry {
         return true
     }
 
+#if os(iOS)
+    /// Adds what was dropped on a playlist in the sidebar to its end.
+    static func drop(_ items: [DulcetQueueDragItem], onto playlist: DulcetReaderItem, store: DulcetPresentationStore) {
+        guard playlist.isEditable, let editor = store.playlistEditor else { return }
+        let add: @MainActor (DulcetQueueAddition?) -> Void = { addition in
+            guard let songs = addition?.tracks.map(\.id.rawID), !songs.isEmpty else { return }
+            editor.perform(DulcetPlaylistAddition.songs(songs, title: "").edit(into: playlist.id.rawID))
+        }
+        for payload in items.compactMap(payload(for:)) {
+            switch payload {
+            case let .resolved(addition): add(addition)
+            case let .deferred(resolve): resolve(add)
+            }
+        }
+    }
+#endif
+
     static func removeAll() {
         entries.removeAll()
         activeDragCarriesAddition = false

@@ -245,9 +245,16 @@ import UIKit
         XCTFail("Saved account must commit before navigating; elapsed=\(ProcessInfo.processInfo.systemUptime - started)s: " + app.debugDescription)
     }
     private var recoveredSubmitStall = false
-    func search(_ query: String = "Fixture") throws {
+    /// What the server doesn't have stands under its own hits, a few of it at first.
+    func showAllMissing() {
+        let more = app.buttons["dulcet.search.missing.more"].firstMatch
+        reveal(more, inViewport: true)
+        XCTAssertTrue(more.waitForExistence(timeout: 30), "Nothing under the server's hits: " + app.debugDescription)
+        activate(more)
+    }
+    func search(_ query: String = "Fixture", showsMissing: Bool = true) throws {
         var destination = select("search")
-        let everywhere = app.buttons["Everywhere"].firstMatch
+        let serverLibrary = app.buttons["Server Library"].firstMatch
 #if os(iOS)
         // Immediate Search replaces its circle with a field; standard tabs retain selection.
         var selected = false
@@ -269,28 +276,28 @@ import UIKit
         // Use the same native Back controls as a person before entering another query.
         let back = app.navigationBars.buttons["BackButton"].firstMatch
         var pops = 0
-        while !everywhere.exists, back.exists, back.isHittable, pops < 4 {
+        while !serverLibrary.exists, back.exists, back.isHittable, pops < 4 {
             activate(back)
             pops += 1
         }
 #endif
-        XCTAssertTrue(everywhere.waitForExistence(timeout: 15), "Missing Search Everywhere scope: " + app.debugDescription)
-        activate(everywhere)
+        XCTAssertTrue(serverLibrary.waitForExistence(timeout: 15), "Missing Search's Server Library: " + app.debugDescription)
+        activate(serverLibrary)
 #if os(iOS)
-        let field = dulcetSearchField(in: app, identifier: "discover.query")
+        let field = dulcetSearchField(in: app)
 #else
-        let field = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@ OR elementType == %d", "discover.query", XCUIElement.ElementType.searchField.rawValue)).firstMatch
+        let field = app.descendants(matching: .any).matching(NSPredicate(format: "elementType == %d", XCUIElement.ElementType.searchField.rawValue)).firstMatch
 #endif
         if !field.exists {
             // Switching scopes is the public way to return from a retained metadata stack.
-            activate(app.buttons["Your server"].firstMatch); activate(everywhere)
+            activate(app.buttons["My Library"].firstMatch); activate(serverLibrary)
 #if os(iOS)
             // Switching scopes can fold an iPad's toolbar search back into its Search button
-            // (OBSERVED: Everywhere selected, the Search button shown, no field). Open it again.
-            _ = dulcetSearchField(in: app, identifier: "discover.query")
+            // (OBSERVED: the chosen button selected, the Search button shown, no field). Open it again.
+            _ = dulcetSearchField(in: app)
 #endif
         }
-        XCTAssertTrue(field.waitForExistence(timeout: 10), "Missing Discover query field: " + app.debugDescription); activate(field)
+        XCTAssertTrue(field.waitForExistence(timeout: 10), "Missing search field: " + app.debugDescription); activate(field)
         let current = (field.value as? String).flatMap { $0 == field.placeholderValue ? nil : $0 } ?? ""
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count) + query)
 #if os(iOS)
@@ -305,9 +312,11 @@ import UIKit
             print("DISCOVER_SEARCH_SUBMIT_STALL seconds=\(submitSeconds) relaunched=true")
             app.terminate(); app.launch()
             XCTAssertTrue(waitForCatalog(timeout: 90), "Positive app catalog control must expose an album tile")
-            try search(query)
+            try search(query, showsMissing: showsMissing)
+            return
         }
 #endif
+        if showsMissing { showAllMissing() }
     }
     private func descendants(_ root: XCUIElementSnapshot) -> [XCUIElementSnapshot] {
         var nodes: [XCUIElementSnapshot] = []
@@ -708,8 +717,8 @@ import UIKit
         _ = try control("release-read", [:]); try effect("held-wishlist", revision: held, flag: "released")
         _ = try scenario("normal")
         let busy = try scenario("rate-limit-120")
-        try search("BusyBaseline")
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Server is busy")).firstMatch.waitForExistence(timeout: 20))
+        try search("BusyBaseline", showsMissing: false)
+        XCTAssertTrue(app.buttons["dulcet.search.elsewhere.retry"].firstMatch.waitForExistence(timeout: 30))
         try effect("rate-limit-120", revision: busy); try photo("discover-error")
         _ = try scenario("normal")
         print("NATIVE BASELINE variant=\(variant) supplemental=\(number - 80)")
@@ -923,20 +932,21 @@ import UIKit
         if let variant = baselineVariant { try nativeBaselineTour(variant); return }
         try launch(navigationReceipts: true)
         let revision = try scenario("delayed-old-query")
-        try search("old")
+        try search("old", showsMissing: false)
         try effect("delayed-old-query", revision: revision, flag: "held")
 #if os(iOS)
         // An iPad folds the submitted field into its Search button. Let that finish before looking for it.
         if UIDevice.current.userInterfaceIdiom == .pad { _ = app.searchFields.firstMatch.waitForNonExistence(timeout: 5) }
-        let field = dulcetSearchField(in: app, identifier: "discover.query")
+        let field = dulcetSearchField(in: app)
 #else
-        let field = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@ OR elementType == %d", "discover.query", XCUIElement.ElementType.searchField.rawValue)).firstMatch
+        let field = app.descendants(matching: .any).matching(NSPredicate(format: "elementType == %d", XCUIElement.ElementType.searchField.rawValue)).firstMatch
 #endif
         activate(field)
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 3) + "Fixture")
 #if os(iOS)
         field.typeText("\n")
 #endif
+        showAllMissing()
         XCTAssertTrue(item("artist", 100).waitForExistence(timeout: 30))
         XCTAssertTrue(item("album", 200).waitForExistence(timeout: 30))
         XCTAssertTrue(item("song", 1).waitForExistence(timeout: 30))
@@ -954,7 +964,7 @@ import UIKit
         let obsolete = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Obsolete old query · ")).firstMatch
         XCTAssertFalse(obsolete.exists, "Late old-query payload must not replace the new answer")
         XCTAssertTrue(item("artist", 100).exists)
-        try capture("Search-Everywhere")
+        try capture("Search-Not-On-Server")
         activate(item("artist", 100))
         XCTAssertTrue(app.staticTexts["discover.artist.title"].waitForExistence(timeout: 30))
         try capture("Artist")
@@ -985,7 +995,8 @@ import UIKit
         let album = try XCTUnwrap(rest("getAlbum", params: ["id": albumId])["album"] as? [String: Any])
         let track = try XCTUnwrap((album["song"] as? [[String: Any]])?.first { $0["title"] as? String == "Fixture Song 10" })
         let trackId = try XCTUnwrap(track["id"] as? String)
-        try search(); activate(item("song", 10))
+        // A song the server has isn't among what it lacks; its album's page still leads to it.
+        try search(); activate(item("album", 200)); activate(item("song", 10))
         let play = app.buttons["discover.openLibrary"].firstMatch
         XCTAssertTrue(play.waitForExistence(timeout: 15)); activate(play)
         print("DISCOVER_PLAY_UI markers=\(app.staticTexts["dulcet.debug.ui-markers"].firstMatch.label)")
@@ -1172,17 +1183,11 @@ import UIKit
         try launch()
         let stale = try scenario("stale-answer"); try search()
         try effect("stale-answer", revision: stale)
-        // Freshness is the first row of a lazy scroll view. Read it before revealing the
-        // named album farther down, which can remove the freshness row from accessibility.
-        let age = app.staticTexts["discover.age"].firstMatch
-        XCTAssertTrue(age.waitForExistence(timeout: 20), app.debugDescription)
-        XCTAssertEqual(age.label, "Showing results from 2 hours ago")
+        XCTAssertTrue(item("album", 200).waitForExistence(timeout: 30), "An old answer is still an answer")
         try capture("Search-Stale")
-        XCTAssertTrue(item("album", 200).waitForExistence(timeout: 30))
         let busy = try scenario("rate-limit-120")
         app.terminate(); try launch(); try search()
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Server is busy")).firstMatch.waitForExistence(timeout: 20))
-        XCTAssertFalse(app.buttons["discover.retry"].firstMatch.isEnabled)
+        XCTAssertFalse(app.buttons["dulcet.search.elsewhere.retry"].exists, "Rows are shown, so nothing asks to be tried again")
         XCTAssertTrue(item("album", 200).exists, "Cached last-good rows survive the 429")
         try capture("Search-Busy")
         try effect("rate-limit-120", revision: busy)
@@ -1194,7 +1199,8 @@ import UIKit
         app.terminate(); namespace = UUID().uuidString
         try launch(server: required("NAVIDROME_URL"))
         select("search")
-        XCTAssertFalse(app.buttons["Everywhere"].exists)
+        XCTAssertFalse(app.buttons["Server Library"].exists)
+        XCTAssertFalse(app.staticTexts["dulcet.search.missing"].exists)
         select("library")
         XCTAssertFalse(app.descendants(matching: .any)["wishlist.destination"].exists)
         let requests = try control("requests?since=0")["requests"] as? [[String: Any]] ?? []
@@ -1443,9 +1449,9 @@ private final class ResponseBox: @unchecked Sendable { var data: Data?; var ok =
         let text = app.staticTexts[identifier].firstMatch
         return text.exists && text.label == label && text.isHittable
     }
-    private func showsResults(_ query: String, scope: String = "Everywhere") -> Bool {
+    private func showsResults(_ query: String, scope: String = "Server Library") -> Bool {
         let chosen = app.buttons[scope].firstMatch
-        let field = dulcetSearchField(in: app, identifier: "discover.query")
+        let field = dulcetSearchField(in: app)
         return chosen.exists && chosen.isSelected && field.exists && field.value as? String == query
     }
     private func firstSongId() throws -> String {
@@ -1479,23 +1485,23 @@ private final class ResponseBox: @unchecked Sendable { var data: Data?; var ok =
         } else { try search() }
         XCTAssertTrue(showsResults("Fixture"), "Back must return to the same results")
 
-        // Everywhere's album opened from the server: a library page on Search's own stack.
+        // The missing album opened from the server: a library page on Search's own stack.
         activate(item("album", 200))
         activate(app.buttons["discover.wish"].firstMatch); try waitForWish("Fixture Album 00", count: 1)
         let open = app.buttons["discover.openLibrary"].firstMatch
         XCTAssertTrue(open.waitForExistence(timeout: 30)); reveal(open, inViewport: true); activate(open)
         try holds("Search-server-album") { self.showsText("dulcet.album.title", "Fixture Album 00") }
 
-        // The other scope, with text typed and not submitted.
+        // The other library, with text typed and not submitted.
         goBack(); goBack()
-        activate(app.buttons["Your server"].firstMatch)
+        activate(app.buttons["My Library"].firstMatch)
         let field = dulcetSearchField(in: app)
         XCTAssertTrue(field.waitForExistence(timeout: 10)); activate(field)
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 7) + "Fixt")
         // The keyboard covers the corner that resizes the window.
         let hide = app.keyboards.buttons["Hide keyboard"].firstMatch
         if hide.waitForExistence(timeout: 5) { activate(hide); _ = app.keyboards.firstMatch.waitForNonExistence(timeout: 10) }
-        try holds("Search-typed") { self.showsResults("Fixt", scope: "Your server") }
+        try holds("Search-typed") { self.showsResults("Fixt", scope: "My Library") }
 
         // Library, two levels deep: Wishlist, and an album opened from it.
         wishlist(); activate(wishRow("Fixture Album 00").buttons["wishlist.metadata"].firstMatch)

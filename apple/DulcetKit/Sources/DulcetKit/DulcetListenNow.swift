@@ -81,7 +81,7 @@ struct DulcetListenNowView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     var body: some View {
         let page = store.librarySession?.homePage
-        DulcetReaderPage(title: DulcetSidebarDestination.listenNow.windowTitle, sectionSpacing: 0) { width in
+        DulcetReaderPage(title: DulcetSidebarDestination.listenNow.windowTitle, sectionSpacing: 0, titleHeadsPage: true) { width in
             if let page { content(page, width: width) }
         }
         .preference(key: DulcetListenNowShelfItems.self, value: page?.drawn.mapValues(\.items) ?? [:])
@@ -89,15 +89,7 @@ struct DulcetListenNowView: View {
 #if !os(tvOS)
         .refreshable { await page?.refresh() }
 #endif
-#if os(macOS)
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button(DulcetStrings.homeRefresh, systemImage: "arrow.clockwise") { Task { await page?.refresh() } }
-                    .keyboardShortcut("r", modifiers: .command)
-                    .accessibilityIdentifier("dulcet.listenNow.refresh")
-            }
-        }
-#endif
+        .dulcetMacRefresh { Task { await page?.refresh() } }
         .accessibilityIdentifier("dulcet.listenNow")
         // The status comes by itself, so over shelves it floats. A Home with none says it at the top.
         .dulcetAccountStatusBar(serverReadFailed: page?.serverReadFailed == true, floats: page?.statusFloats == true)
@@ -116,32 +108,30 @@ struct DulcetListenNowView: View {
         DulcetShelfPageTop(page: page)
         DulcetShelfPagePictures(page: page, next: store.librarySession?.newPage, width: width)
 #endif
-        if page.isReady {
 #if !os(tvOS)
-            // Apple TV keeps its shelves first: its remote arrives on the first shelf's first tile.
-            DulcetShelfPagePart(page: page, slot: .cards, width: width) { DulcetListenNowHero(picks: page.picks, width: width) }
-            DulcetShelfPageState(page: page, shelves: DulcetListenNowShelf.home) {
-                DulcetStateMessage(
-                    symbol: "music.note.house",
-                    title: DulcetStrings.homeEmptyTitle,
-                    message: DulcetStrings.homeEmptyBody,
-                    action: DulcetStateAction(DulcetStrings.findMusic, isDefaultAction: false,
-                        accessibilityIdentifier: "dulcet.listenNow.findMusic") { store.navigate(to: .browse) }
-                )
-                .embeddedInScrollingPage()
-            }
-#endif
-            ForEach(DulcetListenNowShelf.home) { shelf in
-                DulcetListenNowShelfView(page: page, shelf: shelf, width: width,
-                    takesArrivalFocus: shelf == arrivalShelf(page),
-                    zoomedElsewhere: { zoomOwners[$0].map { $0 != shelf } ?? false },
-                    savedSongs: savedSongs)
-            }
-#if !os(tvOS)
-            Color.clear.frame(height: 0).accessibilityHidden(true).dulcetShelfPagePlace(nil, in: page)
-            DulcetShelfPageFoot()
-#endif
+        // Apple TV keeps its shelves first: its remote arrives on the first shelf's first tile.
+        DulcetShelfPagePart(page: page, slot: .cards, width: width) { DulcetListenNowHero(picks: page.picks, width: width) }
+        DulcetShelfPageState(page: page, shelves: DulcetListenNowShelf.home) {
+            DulcetStateMessage(
+                symbol: "music.note.house",
+                title: DulcetStrings.homeEmptyTitle,
+                message: DulcetStrings.homeEmptyBody,
+                action: DulcetStateAction(DulcetStrings.findMusic, isDefaultAction: false,
+                    accessibilityIdentifier: "dulcet.listenNow.findMusic") { store.navigate(to: .browse) }
+            )
+            .embeddedInScrollingPage()
         }
+#endif
+        ForEach(DulcetListenNowShelf.home) { shelf in
+            DulcetListenNowShelfView(page: page, shelf: shelf, width: width,
+                takesArrivalFocus: shelf == arrivalShelf(page),
+                zoomedElsewhere: { zoomOwners[$0].map { $0 != shelf } ?? false },
+                savedSongs: savedSongs)
+        }
+#if !os(tvOS)
+        Color.clear.frame(height: 0).accessibilityHidden(true).dulcetShelfPagePlace(nil, in: page)
+        DulcetShelfPageFoot()
+#endif
     }
 
     /// How many songs of each album are in the Library, by the album's id. A Library that shows

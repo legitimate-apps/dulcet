@@ -146,8 +146,12 @@ public enum DulcetReaderRoute: Hashable, Sendable {
     case listenNowShelf(DulcetListenNowShelf)
     case songs
     case downloaded
+    /// One of the lists Downloaded opens on iPhone and iPad.
+    case downloadedSection(DulcetDownloadedSection)
     /// A My Library section, pushed by the compact Library root's rows.
     case myLibrarySection(DulcetMyLibrarySection)
+    /// The same section of everything on the server.
+    case serverSection(DulcetMyLibrarySection)
 #if !os(tvOS)
     case wishlist
     case discover(DulcetDiscoverDestination)
@@ -289,6 +293,25 @@ public final class DulcetPresentationStore {
             }
         }
     }
+#if os(macOS) || os(iOS)
+    /// The iPad's sidebar opened, or folded into the tab bar, whose Library is a page of its own. The
+    /// page showing stays: a row's page is one step into Library there, and Library's own first page
+    /// already shows what Recently Added does.
+    func sidebarBeganListingLibrary(_ lists: Bool) {
+        guard lists != sidebarListsLibrary, readerOwnsLibrary || !lists else { return }
+        let previousWriter = navigationWriter
+        navigationWriter = "sidebarBeganListingLibrary"
+        defer { navigationWriter = previousWriter }
+        let recent = DulcetReaderRoute.myLibrarySection(.recent)
+        let path = selectedDestination == .library ? readerPath : savedReaderPaths[.library] ?? []
+        let kept = lists
+            ? (path.first.map(\.isSidebarPage) == true ? path : [recent] + path)
+            : (path.first == recent ? Array(path.dropFirst()) : path)
+        if !lists { libraryRowPaths = [:] }
+        if selectedDestination == .library { readerPath = kept } else { savedReaderPaths[.library] = kept }
+        sidebarListsLibrary = lists
+    }
+#endif
     /// The pages left open on the sidebar's Library rows, by the page each row opens.
     private var libraryRowPaths: [DulcetReaderRoute: [DulcetReaderRoute]] = [:]
     /// The place the player was opened from, while it shows.
@@ -363,15 +386,17 @@ public final class DulcetPresentationStore {
 #endif
     }
     public var myLibraryAvailable: Bool { librarySession?.myLibrary.availability == .available }
-    /// The Library is all the music on the server: nothing to add, nothing apart from it.
-    public var libraryShowsEverything: Bool { myLibraryAvailable && librarySession?.myLibrary.showsEverything == true }
-    /// The server lets the person choose between the two.
-    var offersLibraryShows: Bool { myLibraryAvailable && librarySession?.myLibrary.canChooseShows == true }
-    /// The Library holds what the person added, so the server's music is named and added apart.
-    public var libraryIsPicked: Bool { myLibraryAvailable && !libraryShowsEverything }
-    /// Whether Search asks the person's server or Everywhere. Kept here with the query, because a
+    /// There are two libraries, the person's own and the server's, so the server's music is named and added apart.
+    public var libraryIsPicked: Bool { myLibraryAvailable }
+#if os(macOS) || os(iOS)
+    /// What is folded in the sidebar and on the Library page, kept on this device.
+    var foldedLists = DulcetFoldedLists.saved { didSet { DulcetFoldedLists.saved = foldedLists } }
+#endif
+    /// How much music is on the server.
+    let serverCounts = DulcetServerLibraryCounts()
+    /// Which of its two libraries Search shows. Kept here with the query, because a
     /// window that changes width can rebuild Search's views.
-    var searchScope = DulcetDiscoverSearchScope.server
+    var searchScope = DulcetLibraryPlace.server
     /// Whether Search keeps its own stack of reader pages, as a phone's tab does: a result opens
     /// inside Search, Back returns to the same results, and the pages stay when the person goes
     /// to another tab and comes back. The iPhone, the iPad and the Mac set it for good, whatever
@@ -424,8 +449,10 @@ public final class DulcetPresentationStore {
         pageWillShow?()
     }
     var findInPage: DulcetMacFindInPage?
-    /// What the menu bar and the sidebar ask for a playlist, answered by the window's dialogs.
-    @ObservationIgnored let playlistDialogs = DulcetMacPlaylistDialogState()
+    /// Counts View > Refresh; the page on screen answers a change.
+    var pageRefreshes = 0
+    /// How many pages on screen answer it.
+    var refreshablePages = 0
     /// Dulcet's own volume on the Mac.
     @ObservationIgnored public let playerVolume = DulcetMacPlayerVolume()
     /// What the player bar has open beside the page.
@@ -433,6 +460,10 @@ public final class DulcetPresentationStore {
     /// What the window remembers between launches, installed by the app that keeps it.
     @ObservationIgnored public var sidebarMemory: DulcetMacSidebarMemory?
     @ObservationIgnored var hasRestoredSidebar = false
+#endif
+#if os(macOS) || os(iOS)
+    /// What the menu bar and the sidebar ask for a playlist, answered by the window's dialogs.
+    @ObservationIgnored let playlistDialogs = DulcetMacPlaylistDialogState()
 #endif
     @ObservationIgnored private var navigationWriter = "initialization"
 
@@ -1212,14 +1243,14 @@ public final class DulcetPresentationStore {
         readerArrival = nil
     }
 
-    /// The sidebar row for a section. The server's albums, artists and genres have none while the
-    /// Library holds what the person added: they are in New.
+    /// The sidebar row for a section. Albums, artists and genres are the server's where the person has a
+    /// library of their own beside it.
     private func libraryRow(for section: DulcetLibrarySection) -> DulcetReaderRoute? {
         switch section {
         case .home: nil
-        case .albums: libraryIsPicked ? nil : .myLibrarySection(.albums)
-        case .artists: libraryIsPicked ? nil : .myLibrarySection(.artists)
-        case .genres: libraryIsPicked ? nil : .section(.genres)
+        case .albums: myLibraryAvailable ? .serverSection(.albums) : .myLibrarySection(.albums)
+        case .artists: myLibraryAvailable ? .serverSection(.artists) : .myLibrarySection(.artists)
+        case .genres: .section(.genres)
         case .playlists: .myLibrarySection(.playlists)
         case .favourites: .section(.favourites)
         }

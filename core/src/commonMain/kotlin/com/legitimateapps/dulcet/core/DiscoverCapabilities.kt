@@ -15,12 +15,13 @@ internal object DiscoverCapabilityResolver {
         val known = extensions != null
         val discover = extensions?.get("dulcetDiscover")?.contains(1) ?: previous?.discoverAvailable ?: false
         val wishlist = extensions?.get("dulcetWishlist")?.contains(1) ?: previous?.wishlistAvailable ?: false
+        val requests = extensions?.get("dulcetRequests")?.contains(1) ?: previous?.requestsAvailable ?: false
         val allowed = known && catalogAllowed
         val mayAdd = catalogAllowed && if (known) discover && wishlist else previous?.canAddWish == true
         val mayRemove = catalogAllowed && if (known) wishlist else previous?.canRemoveWish == true
         return DiscoverFeatureAccess(if (known) "known" else "unresolved",
             if (known) null else DiscoverFailure("invalid-response", null, true), discover, wishlist,
             allowed && discover, allowed && wishlist, mayAdd,
-            mayRemove, allowed && (discover || wishlist))
+            mayRemove, allowed && (discover || wishlist), requests && discover && wishlist)
     }
 }

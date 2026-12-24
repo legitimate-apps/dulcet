@@ -63,7 +63,7 @@ private struct DulcetReaderScreenBody<Content: View>: View {
             .environment(\.dulcetAccountMessageShown, accountMessageShown ||
                 (showsDestinationStatus && !model.query.isDownloaded &&
                     store.readerConnectionIndicator(serverReadFailed: model.window?.freshness.isConnectionFailure == true) != nil))
-            .safeAreaInset(edge: .top, spacing: 0) {
+            .dulcetPageStatus(keepsRoom: showsDestinationStatus) {
                 if showsDestinationStatus {
                     DulcetReaderStatusView(window: model.window, localCollection: model.query.isDownloaded)
 #if os(tvOS)
@@ -73,6 +73,7 @@ private struct DulcetReaderScreenBody<Content: View>: View {
             }
             .onAppear(perform: open)
             .onDisappear { model.close() }
+            .dulcetMacRefresh { store.librarySession?.reconnect() }
             // A different account's reader: the rows go, and the screen reads again.
             .onChange(of: store.librarySession?.readerGeneration) { _, _ in open() }
     }
@@ -193,23 +194,21 @@ struct DulcetReaderStatusView: View {
             reconnectAvailable: reconnectAvailable)
         if let indicator = plan.indicator {
             DulcetConnectionStatus(indicator: indicator, identifier: "dulcet.reader.status.connection",
-                retry: { dulcetReaderRetry(store) }, accountBannerStyle: .opaque)
+                retry: { dulcetReaderRetry(store) }, accountBannerStyle: .page)
         } else if !plan.isEmpty {
             VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
                 ForEach(plan.lines, id: \.self) { line in
                     Text(line)
                         .font(.footnote)
-                        .dulcetForeground(.secondaryTextOnWindow)
+                        .dulcetForeground(DulcetAccountBannerStyle.page == .floating ? .primaryTextOnRegularMaterial : .secondaryTextOnWindow)
                         .lineLimit(nil)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if plan.offersRetry { DulcetReaderRetryButton() }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: DulcetAccountBannerStyle.page == .floating ? nil : .infinity, alignment: .leading)
             .accessibilityElement(children: .contain)
-            .padding(.vertical, 8)
-            .padding(.horizontal, 16)
-            .background(.background, ignoresSafeAreaEdges: [])
+            .modifier(DulcetAccountBannerFrame(style: .page))
             .accessibilityIdentifier("dulcet.reader.status")
         }
     }
@@ -345,11 +344,19 @@ struct DulcetReaderServerFailure: PreferenceKey {
     static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
 }
 
-enum DulcetAccountBannerStyle { case opaque, clear, floating }
+enum DulcetAccountBannerStyle {
+    case opaque, clear, floating
+#if os(tvOS)
+    static let page = Self.opaque
+#else
+    /// Where a page states what comes and goes by itself (`dulcetPageStatus`).
+    static let page = Self.floating
+#endif
+}
 
 /// The account banner's place over the page: on the content margin, `DulcetSpacing.xs` above and
 /// below, so the page's own top inset brings the first row `DulcetSpacing.lg` under the status.
-private struct DulcetAccountBannerFrame: ViewModifier {
+struct DulcetAccountBannerFrame: ViewModifier {
     let style: DulcetAccountBannerStyle
     @ViewBuilder func body(content: Content) -> some View {
         if style == .floating {
@@ -632,6 +639,48 @@ extension DulcetPresentationStore {
         read(albums.compactMap(\.trackListQuery)[...], into: [])
     }
 
+    /// The most albums Play on Albums queues. They are read together, so that it starts in one read's time.
+    static let playedAlbumsLimit = 10
+
+    /// The albums of a list one after another, from its first, wherever the list has been moved to.
+    func playAlbums(from model: DulcetLibraryWindowModel, sourceName: String) {
+        guard let window = model.window else { return }
+        if window.leadingOffset == 0 {
+            playAlbums(window.items, sourceName: sourceName)
+        } else {
+            librarySession?.resolveTracks(of: model.query) { [weak self] _, first in
+                self?.playAlbums(first.items, sourceName: sourceName)
+            }
+        }
+    }
+
+    private func playAlbums(_ albums: [DulcetReaderItem], sourceName: String) {
+        let queries = albums.prefix(Self.playedAlbumsLimit).compactMap(\.trackListQuery)
+        var read: [Int: [DulcetTrack]] = [:]
+        for (position, query) in queries.enumerated() {
+            librarySession?.resolveTracks(of: query) { [weak self] tracks, _ in
+                read[position] = tracks
+                guard read.count == queries.count else { return }
+                self?.playReaderTracks(queries.indices.flatMap { read[$0] ?? [] },
+                    sourceKind: .library, sourceID: nil, sourceName: sourceName)
+            }
+        }
+    }
+
+    /// Songs from its first, wherever the list has been moved to.
+    func playSongs(from model: DulcetLibraryWindowModel, sourceName: String) {
+        guard let window = model.window else { return }
+        let play: @MainActor ([DulcetTrack]) -> Void = { [weak self] tracks in
+            guard let first = tracks.first else { return }
+            self?.playSong(first, inSongs: tracks, sourceName: sourceName)
+        }
+        if window.leadingOffset == 0 {
+            play(window.playableTracks)
+        } else {
+            librarySession?.resolveTracks(of: model.query) { tracks, _ in play(tracks) }
+        }
+    }
+
     /// The same per-track download eligibility in every song menu. Known songs can queue
     /// a request offline, and downloaded songs can still be removed.
     func downloadAction(for track: DulcetTrack) -> (() -> Void)? {
@@ -771,7 +820,7 @@ extension DulcetPresentationStore {
                 librarySession?.post(DulcetStrings.readerPlaysOnReconnect)
                 return
             }
-            let tracks = (publication?.rows ?? [row])
+            let tracks = (publication?.rankedRows ?? [row])
                 .filter { !$0.isUnavailableOffline }
                 .compactMap(\.result.playableTrack)
             playReaderTracks(
@@ -785,6 +834,19 @@ extension DulcetPresentationStore {
             showReaderPage(.album(row.id))
         case .artist:
             showReaderPage(.artist(row.id))
+        }
+    }
+
+    /// What was opened from Search before, opened again: a page, or a song that plays.
+    func openSearchedAgain(_ item: DulcetReaderItem) {
+        dismissSearchKeyboard()
+        librarySession?.rememberSearched(item.kind, rawID: item.id.rawID)
+        if let route = item.route {
+            showReaderPage(route)
+        } else if !item.isUnavailableOffline, let track = item.playableTrack {
+            playReaderTracks([track], startingAt: track, sourceKind: .search, sourceID: nil, sourceName: DulcetStrings.search)
+        } else {
+            librarySession?.post(DulcetStrings.readerPlaysOnReconnect)
         }
     }
 
@@ -1042,7 +1104,7 @@ struct DulcetReaderTile: View {
             .dulcetReaderItemContextMenu(item) { menuOpen = $0 }
             .dulcetReaderQueueDragSource(item)
             .overlay(alignment: .topLeading) {
-                if showsLibraryButtonOnCover, item.kind == .album, let target = item.favouriteTarget {
+                if offersLibraryButtonOnCover, item.kind == .album, let target = item.favouriteTarget {
                     DulcetMyLibraryButton(target: target, style: .cover, itemTitle: item.displayTitle)
                         .frame(width: width, height: width, alignment: .bottomTrailing)
                 }
@@ -1054,6 +1116,15 @@ struct DulcetReaderTile: View {
                 }
             }
 #endif
+#endif
+    }
+
+    /// A Mac's covers all have it in their corner; a phone's grids have it beside the words.
+    private var offersLibraryButtonOnCover: Bool {
+#if os(macOS)
+        showsLibraryButtonOnCover || showsLibraryQuickAction
+#else
+        showsLibraryButtonOnCover
 #endif
     }
 
@@ -1184,7 +1255,13 @@ struct DulcetReaderTile: View {
 
     private var defaultSubtitle: String {
         switch item.kind {
-        case .album: item.albumSubtitle
+        case .album:
+#if os(macOS)
+            // The artist alone, as in Music; the album's page has the year.
+            item.artistName ?? String()
+#else
+            item.albumSubtitle
+#endif
         case .artist: item.albumCount.map(DulcetStrings.artistReleaseCount) ?? ""
         case .playlist: item.songCount.map { DulcetStrings.readerCount(.tracks, $0) } ?? ""
         case .genre: DulcetStrings.readerGenreSummary(albums: item.albumCount, songs: item.songCount)
@@ -1207,6 +1284,10 @@ struct DulcetReaderListRow: View {
     @Environment(DulcetPresentationStore.self) private var store
     let item: DulcetReaderItem
     var rank: Int? = nil
+    /// How much an artist or a playlist holds, under its name.
+    var showsCounts = true
+    /// A line under the row that starts at the name, as Music's lists have it. Apple TV's rows have the whole line.
+    var isSeparated = false
 #if os(iOS)
     @State private var menuOpen = false
 #endif
@@ -1214,13 +1295,21 @@ struct DulcetReaderListRow: View {
     var takesFocusOnArrival = false
     /// The thumbnail grows with the text, as Music's rows do, so an accessibility-size row is
     /// not a wall of text beside a dot; the cap keeps a row's art from filling a phone.
-    @ScaledMetric(relativeTo: .body) private var scaledArtworkSize = DulcetMetrics.denseRowArtworkSize + 8
+    @ScaledMetric(relativeTo: .body) private var textScale: CGFloat = 1
 #if os(tvOS)
     private var artworkSize: CGFloat { 72 }
     private let minimumRowHeight: CGFloat = 88
 #else
-    private var artworkSize: CGFloat { min(scaledArtworkSize, 88) }
-    private let minimumRowHeight: CGFloat = 44
+    private var artworkSize: CGFloat { min(unscaledArtworkSize * textScale, DulcetMetrics.rowArtworkMaxSize) }
+    private let minimumRowHeight = DulcetMetrics.rowMinHeight(artwork: false)
+#endif
+
+#if os(iOS)
+    private var unscaledArtworkSize: CGFloat {
+        item.kind == .playlist ? DulcetMetrics.playlistRowArtworkSize : DulcetMetrics.rowArtworkSize
+    }
+#elseif os(macOS)
+    private let unscaledArtworkSize = DulcetMetrics.macArtistRowArtworkSize
 #endif
 
     /// Art to words: from across a room Apple TV needs more air between them than a phone does.
@@ -1294,6 +1383,11 @@ struct DulcetReaderListRow: View {
             .accessibilityIdentifier("dulcet.library.\(item.kind.rawValue)")
         }
 #if os(iOS)
+        .overlay(alignment: .bottom) {
+            if isSeparated, !menuOpen {
+                Divider().padding(.leading, dynamicTypeSize.isAccessibilitySize ? 0 : artworkSize + labelSpacing)
+            }
+        }
         // The lifted preview is the row itself (a drag source keeps the system preview), and a
         // row with no background lifted as a bare shadow behind its words. The platter reaches
         // past the words so art and chevron sit inside it, and at rest it is the page's own
@@ -1319,10 +1413,10 @@ struct DulcetReaderListRow: View {
 
     private var subtitle: String {
         switch item.kind {
-        case .artist: item.albumCount.map(DulcetStrings.artistReleaseCount) ?? ""
+        case .artist: showsCounts ? item.albumCount.map(DulcetStrings.artistReleaseCount) ?? "" : ""
         case .playlist:
             // Whose it is when not the person's, and what has yet to reach the server (§18.6).
-            [item.songCount.map { DulcetStrings.readerCount(.tracks, $0) }, DulcetPlaylistPresentation.status(of: item)]
+            [showsCounts ? item.songCount.map { DulcetStrings.readerCount(.tracks, $0) } : nil, DulcetPlaylistPresentation.status(of: item)]
                 .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " \u{00B7} ")
         case .genre: DulcetStrings.readerGenreSummary(albums: item.albumCount, songs: item.songCount)
         case .album: item.albumSubtitle
@@ -1988,6 +2082,20 @@ struct DulcetReaderListHeader<Content: View>: View {
     }
 }
 
+/// A page of the library starts with its name large at the left, as Music's do. Left to itself it takes
+/// the small centred name of the root it was opened from.
+struct DulcetLargePageTitle: ViewModifier {
+    @Environment(\.dulcetReaderPage) private var page
+
+    @ViewBuilder func body(content: Content) -> some View {
+#if os(iOS)
+        if page != nil { content.toolbarTitleDisplayMode(.large) } else { content }
+#else
+        content
+#endif
+    }
+}
+
 /// A song-row page hosted in a plain `List` on iOS so row `swipeActions` reach each song, and
 /// forwarding to `DulcetReaderPage` on macOS and tvOS.
 struct DulcetReaderListPage<Content: View>: View {
@@ -2050,6 +2158,7 @@ struct DulcetReaderListPage<Content: View>: View {
             page.dulcetDetailNavigationTitle(title, visible: titleAboveViewport, showsArtworkUnderBar: albumArtwork != nil)
         } else {
             page.dulcetNavigationTitle(title, keepsTVNavigationBar: keepsTVNavigationBar)
+                .modifier(DulcetLargePageTitle())
         }
 #else
         DulcetReaderPage(
@@ -2083,6 +2192,8 @@ struct DulcetReaderPage<Content: View>: View {
     var windowModel: DulcetLibraryWindowModel? = nil
     var catalogIndexModel: DulcetLibraryWindowModel? = nil
     var songOrder: [DulcetProviderItemID] = []
+    /// On the Mac the title stands large in the page and leaves with it, as in Music's Home; the toolbar has none.
+    var titleHeadsPage = false
     @State private var titleAboveViewport = false
 #if os(tvOS)
     @State private var tvContentScrolled = false
@@ -2103,6 +2214,9 @@ struct DulcetReaderPage<Content: View>: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: sectionSpacing) {
+#if os(macOS)
+                        if titleHeadsPage { DulcetMacPageHeading(title: title) }
+#endif
                         content(max(0, geometry.size.width - indexReserve))
                     }
                     .padding(.leading, horizontalInset)
@@ -2147,8 +2261,11 @@ struct DulcetReaderPage<Content: View>: View {
 #else
         if titleInHeader {
             page.dulcetDetailNavigationTitle(title, visible: titleAboveViewport)
+        } else if titleHeadsPage {
+            page.dulcetNavigationTitle(title).dulcetMacTitleHeadsPage()
         } else {
             page.dulcetNavigationTitle(title, keepsTVNavigationBar: keepsTVNavigationBar)
+                .modifier(DulcetLargePageTitle())
         }
 #endif
     }
@@ -2244,7 +2361,7 @@ struct DulcetReaderSectionView: View {
 #if os(tvOS)
             DulcetReaderSimpleListView(query: .artists, title: section.title)
 #else
-            DulcetReaderSimpleListView(query: .artists, title: store.libraryIsPicked ? DulcetStrings.serverArtists : section.title)
+            DulcetReaderSimpleListView(query: .artists, title: section.title)
 #endif
         case .genres: DulcetReaderSimpleListView(query: .genres, title: section.title)
         case .playlists: DulcetPlaylistsView()
@@ -2293,7 +2410,7 @@ struct DulcetReaderHomeView: View {
 #endif
         }
         .onPreferenceChange(DulcetReaderServerFailure.self) { serverReadFailed = $0 }
-        .dulcetAccountStatusBar(serverReadFailed: serverReadFailed)
+        .dulcetPageStatus { DulcetReaderAccountBanner(style: .page, serverReadFailed: serverReadFailed) }
         .dulcetNavigationTitle(DulcetStrings.browseSection, keepsTVNavigationBar: true)
 #if !os(tvOS)
         .refreshable { store.librarySession?.reconnect() }
@@ -2452,7 +2569,7 @@ struct DulcetReaderAlbumsView: View {
 #if os(tvOS)
         DulcetStrings.readerAlbums
 #else
-        store.libraryIsPicked ? DulcetStrings.serverAlbums : DulcetStrings.readerAlbums
+        DulcetStrings.readerAlbums
 #endif
     }
 
@@ -2478,6 +2595,15 @@ struct DulcetReaderAlbumGridView: View {
     /// The Albums section's root keeps Apple TV's navigation bar; a pushed "See All" hides it.
     var keepsTVNavigationBar = true
 
+    /// On iPhone and iPad the artist alone, as in Music, and the year too where it is the order.
+    private var tileSubtitle: ((DulcetReaderItem) -> String?)? {
+#if os(iOS)
+        type == .byYear ? nil : \.artistName
+#else
+        nil
+#endif
+    }
+
     var body: some View {
         DulcetReaderScreen(query: .albums(type), showsDestinationStatus: true) { model in
             DulcetReaderPage(
@@ -2493,29 +2619,37 @@ struct DulcetReaderAlbumGridView: View {
 #endif
                 if let window = model.window, window.freshness == .loading,
                    window.order == .localView, window.hasContent {
-                    Text(store.libraryIsPicked ? DulcetStrings.loadingServerAlbums : DulcetStrings.loadingAllAlbums)
+                    Text(DulcetStrings.loadingAllAlbums)
                         .font(.footnote)
                         .dulcetForeground(.secondaryTextOnWindow)
                         .accessibilityIdentifier("dulcet.reader.albums.preview")
                 }
+#if os(iOS)
+                if category != nil, model.window?.hasContent == true {
+                    DulcetListPlayActions(identifier: "dulcet.albums") {
+                        store.playAlbums(from: model, sourceName: title)
+                    } shuffle: {
+                        store.librarySession?.shuffleLibrarySongs(using: store)
+                    }
+                    .padding(.bottom, DulcetSpacing.xs)
+                }
+#endif
                 DulcetReaderListBody(model: model) { _ in
-                    DulcetReaderGrid(model: model, width: width, showsLibraryQuickActions: true)
+                    DulcetReaderGrid(model: model, width: width, tileSubtitle: tileSubtitle, showsLibraryQuickActions: true)
                 }
             }
 #if os(macOS)
             .modifier(DulcetMacAlbumTyping(model: model))
 #endif
 #if !os(tvOS)
-            .toolbar {
+            .dulcetPageBarItem(.sort, isShown: category != nil || sort != nil) {
                 if let category {
-                    ToolbarItem(placement: .primaryAction) {
-                        Menu { DulcetLibraryCategoryControls(category: category, albumSort: true, menuPresentation: true) }
-                        label: { Label(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") }
-                        .dulcetToolbarMenuTint()
-                        .accessibilityIdentifier("dulcet.library.\(category).options")
-                    }
+                    Menu { DulcetLibraryCategoryControls(category: category, albumSort: true, menuPresentation: true) }
+                    label: { Label(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") }
+                    .dulcetToolbarMenuTint()
+                    .accessibilityIdentifier("dulcet.library.\(category).options")
                 } else if let sort {
-                    ToolbarItem(placement: .primaryAction) { sortPicker(sort).dulcetToolbarMenuTint() }
+                    sortPicker(sort).dulcetToolbarMenuTint()
                 }
             }
 #endif
@@ -2549,19 +2683,24 @@ struct DulcetReaderSimpleListView: View {
         store.librarySession?.libraryDepth.sorts["artists"] ?? "title"
     }
 
+    /// Music's Artists has the names alone.
+    private var showsCounts: Bool {
+#if os(tvOS)
+        true
+#else
+        query != .artists
+#endif
+    }
+
     var body: some View {
         DulcetReaderScreen(query: query, showsDestinationStatus: true) { model in
             page(model)
 #if !os(tvOS)
-            .toolbar {
-                if query == .artists {
-                    ToolbarItem(placement: .primaryAction) {
-                        Menu { DulcetLibraryCategoryControls(category: "artists", offersArtist: false, menuPresentation: true) }
-                        label: { Label(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") }
-                        .dulcetToolbarMenuTint()
-                        .accessibilityIdentifier("dulcet.library.artists.sort")
-                    }
-                }
+            .dulcetPageBarItem(.sort, isShown: query == .artists) {
+                Menu { DulcetLibraryCategoryControls(category: "artists", offersArtist: false, menuPresentation: true) }
+                label: { Label(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") }
+                .dulcetToolbarMenuTint()
+                .accessibilityIdentifier("dulcet.library.artists.sort")
             }
 #endif
         }
@@ -2592,10 +2731,12 @@ struct DulcetReaderSimpleListView: View {
             DulcetReaderListBody(model: model) { window in
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(window.items.enumerated()), id: \.element.id) { index, item in
-                        DulcetReaderListRow(item: item, takesFocusOnArrival: index == 0)
+                        DulcetReaderListRow(item: item, showsCounts: showsCounts, isSeparated: true, takesFocusOnArrival: index == 0)
                             .id(item.id)
                             .dulcetReaderRow(index, in: model)
+#if !os(iOS)
                         DulcetTrackListSeparator()
+#endif
                     }
                 }
             }
@@ -2624,18 +2765,34 @@ struct DulcetReaderFavouritesView: View {
                     .dulcetNavigationTitle(DulcetStrings.readerFavorites, keepsTVNavigationBar: true)
                     .dulcetReaderFreshness(window.freshness)
             } else {
-                DulcetReaderListPage(title: DulcetStrings.readerFavorites, freshness: model.window?.freshness) { width in
-#if os(iOS)
-                    DulcetReaderListRows(model: model) { window in
-                        favouritesRows(window, model: model)
-                    }
-#else
-                    DulcetReaderListBody(model: model) { window in
-                        favouritesRows(window, model: model)
-                    }
-#endif
-                }
+                favourites(model)
             }
+        }
+    }
+
+    @ViewBuilder private func favourites(_ model: DulcetLibraryWindowModel) -> some View {
+#if os(macOS)
+        if let window = model.window, !window.items.isEmpty {
+            DulcetMacFavoritesPage(model: model, window: window)
+        } else {
+            list(model)
+        }
+#else
+        list(model)
+#endif
+    }
+
+    private func list(_ model: DulcetLibraryWindowModel) -> some View {
+        DulcetReaderListPage(title: DulcetStrings.readerFavorites, freshness: model.window?.freshness) { width in
+#if os(iOS)
+            DulcetReaderListRows(model: model) { window in
+                favouritesRows(window, model: model)
+            }
+#else
+            DulcetReaderListBody(model: model) { window in
+                favouritesRows(window, model: model)
+            }
+#endif
         }
     }
 
@@ -2725,7 +2882,9 @@ struct DulcetReaderFavouritesView: View {
 struct DulcetReaderRouteView: View {
     let route: DulcetReaderRoute
 
-    var body: some View {
+    var body: some View { page.modifier(DulcetLibraryLine(route: route)) }
+
+    @ViewBuilder private var page: some View {
         switch route {
 #if !os(tvOS)
         case .wishlist: DulcetWishlistDestinationView()
@@ -2733,7 +2892,14 @@ struct DulcetReaderRouteView: View {
         case let .discoverPage(route): DulcetDiscoverHomeDestination(route: route)
 #endif
         case .songs: DulcetLibrarySongsPage(downloaded: false)
-        case .downloaded: DulcetDownloadedPage()
+#if os(iOS)
+        case .downloaded: DulcetDownloadedRoot()
+        case let .downloadedSection(section): DulcetDownloadedSectionPage(section: section)
+#elseif os(macOS)
+        case .downloaded, .downloadedSection: DulcetMacDownloadedPage()
+#else
+        case .downloaded, .downloadedSection: DulcetDownloadedPage()
+#endif
         case let .listenNowShelf(shelf): DulcetListenNowShelfPage(shelf: shelf)
         case let .section(section): DulcetReaderSectionView(section: section)
         case let .album(id): DulcetReaderTrackListPage(query: .album(rawID: id.rawID), kind: .album, id: id)
@@ -2744,6 +2910,7 @@ struct DulcetReaderRouteView: View {
         case let .genre(name): DulcetReaderTrackListPage(query: .songsByGenre(name), kind: .genre, id: nil, genreName: name)
         case let .albumList(type): DulcetReaderAlbumGridView(type: type, title: type.title)
         case let .myLibrarySection(section): DulcetMyLibrarySectionPage(section: section)
+        case let .serverSection(section): DulcetServerSectionPage(section: section)
         }
     }
 }
@@ -2948,6 +3115,8 @@ struct DulcetReaderTrackListPage: View {
     private static func showsLibraryQuickAction(_ kind: DulcetReaderItemKind) -> Bool {
 #if os(iOS)
         kind == .genre
+#elseif os(macOS)
+        kind == .album || kind == .genre || kind == .playlist
 #else
         kind == .album || kind == .genre
 #endif
@@ -3267,21 +3436,30 @@ struct DulcetReaderArtistPage: View {
                 let albums = model.window?.items.filter { $0.kind == .album } ?? []
                 let playable = topSongs.window?.playableTracks ?? []
                 let hasMusic = !playable.isEmpty || !albums.isEmpty
+                let isPlaying = store.playsTarget(artistTarget)
+                let releases = DulcetArtistDiscography.releaseCountLabel(albums, publishedCount: header.albumCount)
+                let play = {
+                    store.pressPlay(artistTarget) {
+                        store.playArtist(id: id, name: header.displayTitle, topSongs: playable, albums: albums, shuffle: false)
+                    }
+                }
+                let shuffle = {
+                    store.playArtist(id: id, name: header.displayTitle, topSongs: playable, albums: albums, shuffle: true)
+                }
                 DulcetArtistHero(
                     title: header.displayTitle,
-                    metadata: DulcetArtistDiscography.releaseCountLabel(albums, publishedCount: header.albumCount),
+                    metadata: releases,
                     artwork: header.artwork,
                     fallback: DulcetArtistHeroLayout.newestAlbum(albums)?.artwork,
                     height: height,
-                    barBottom: barBottom
+                    barBottom: barBottom,
+                    withoutPhoto: AnyView(DulcetArtistPlainHeader(
+                        title: header.displayTitle, metadata: releases, artwork: header.artwork, barBottom: barBottom,
+                        actions: DulcetListPlayActions(identifier: "dulcet.artist", shuffleName: "shuffle", isEnabled: hasMusic,
+                                                       isPlaying: isPlaying, play: play, shuffle: shuffle)
+                    ))
                 ) {
-                    DulcetArtistHeroActions(isEnabled: hasMusic, isPlaying: store.playsTarget(artistTarget)) {
-                        store.pressPlay(artistTarget) {
-                            store.playArtist(id: id, name: header.displayTitle, topSongs: playable, albums: albums, shuffle: false)
-                        }
-                    } shuffle: {
-                        store.playArtist(id: id, name: header.displayTitle, topSongs: playable, albums: albums, shuffle: true)
-                    }
+                    DulcetArtistHeroActions(isEnabled: hasMusic, isPlaying: isPlaying, play: play, shuffle: shuffle)
                 }
                 .toolbar {
                     ToolbarItem(placement: .primaryAction) {
@@ -3366,15 +3544,13 @@ struct DulcetReaderArtistPage: View {
 #endif
         }
 #if !os(tvOS)
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                // Built from a title, as the playlist page's is: a Mac menu with a custom label
-                // reached accessibility as no element at all.
-                Menu(DulcetStrings.more, systemImage: "ellipsis") { DulcetReaderItemMenuItems(item: header) }
-                    .dulcetToolbarMenuTint()
-                    .accessibilityLabel(DulcetStrings.more)
-                    .accessibilityIdentifier("dulcet.artist.more")
-            }
+        .dulcetPageBarItem(.more) {
+            // Built from a title, as the playlist page's is: a Mac menu with a custom label
+            // reached accessibility as no element at all.
+            Menu(DulcetStrings.more, systemImage: "ellipsis") { DulcetReaderItemMenuItems(item: header) }
+                .dulcetToolbarMenuTint()
+                .accessibilityLabel(DulcetStrings.more)
+                .accessibilityIdentifier("dulcet.artist.more")
         }
 #endif
     }
@@ -3571,59 +3747,110 @@ private struct DulcetReaderTVSectionBar: View {
 // MARK: - Search
 
 /// Search while the reader draws it: its own subscription, fed the field's text from the first
-/// character (§16.15).
+/// character (§16.15). Where the server keeps My Library, two tabs: the server's music and the person's own.
 struct DulcetReaderSearchScreen: View {
     @Bindable var store: DulcetPresentationStore
-    @State private var model = DulcetReaderSearchModel()
+    @State private var server = DulcetReaderSearchModel()
+    @State private var mine = DulcetReaderSearchModel(inMyLibrary: true)
+    /// My Library has nothing for these words, so what the server has stands there instead.
+    @State private var showsServerInstead = false
+    /// The words it does that for. While they stand it stays, so adding the first song doesn't take the others away.
+    @State private var serverInsteadFor: String?
 
-    private var discoverAvailable: Bool {
-        store.librarySession?.discoverPublication?.access.discoverAvailable == true
-    }
-    /// The chosen scope, or the server while Everywhere can't be asked.
-    private var scope: DulcetDiscoverSearchScope { discoverAvailable ? store.searchScope : .server }
-    var body: some View {
 #if os(iOS) || os(macOS)
-        VStack(spacing: 0) {
-#if os(iOS)
-            if discoverAvailable { scopePicker.padding(DulcetSpacing.sm) }
-#endif
-            if scope == .everywhere, let session = store.librarySession, let reader = session.discover {
-                DulcetDiscoverSearchView(reader: reader, openLibrary: store.openDiscoverLibrary,
-                    openMetadata: { store.pushReaderPage(.discover($0)) }, query: $store.searchQuery).id(session.readerGeneration)
-            } else { serverSearch }
-        }
-#if os(macOS)
-        // One field in the toolbar for both scopes, with the scopes beside it.
-        .environment(\.dulcetShellSearchField, true)
-        .modifier(DulcetMacSearchField(text: $store.searchQuery) { store.librarySession?.rememberSearch(store.searchQuery) })
-        .toolbar {
-            if discoverAvailable { ToolbarItem(placement: .primaryAction) { scopePicker.fixedSize() } }
-        }
-#endif
-        .onChange(of: scope) { _, scope in
-            if scope == .server { store.librarySession?.discover?.setQuery("") }
-        }
+    private var offersScopes: Bool { store.myLibraryAvailable }
 #else
-        serverSearch
+    private var offersScopes: Bool { false }
+#endif
+    private var scope: DulcetLibraryPlace { offersScopes ? store.searchScope : .server }
+    private var chosen: DulcetReaderSearchModel { scope == .myLibrary ? mine : server }
+    private var model: DulcetReaderSearchModel { showsServerInstead ? server : chosen }
+    private struct Found: Equatable { let words: String?; let any: Bool }
+    /// Whether My Library has anything; nil while that is still being found out.
+    private var mineFound: Found? {
+        guard scope == .myLibrary else { return nil }
+        return switch content(of: mine).presentation {
+        case .rows, .idle: Found(words: mine.current?.query, any: true)
+        case .noMatches: Found(words: mine.current?.query, any: false)
+        default: nil
+        }
+    }
+
+    var body: some View {
+        page
+            .onAppear(perform: open)
+            .onDisappear { server.close(); mine.close() }
+            .onChange(of: store.searchQuery) { _, query in
+                chosen.updateQuery(query)
+                if showsServerInstead { server.updateQuery(query) }
+            }
+            .onChange(of: mineFound) { _, found in
+                guard let found, scope == .myLibrary else { return }
+                if !found.any {
+                    serverInsteadFor = found.words
+                    guard !showsServerInstead, let session = store.librarySession else { return }
+                    showsServerInstead = true
+                    server.open(in: session, query: store.searchQuery)
+                } else if showsServerInstead, found.words != serverInsteadFor {
+                    showsServerInstead = false
+                    server.close()
+                }
+            }
+            .onChange(of: scope) { _, scope in
+                showsServerInstead = false
+                serverInsteadFor = nil
+                (scope == .myLibrary ? server : mine).close()
+                open()
+            }
+            .onChange(of: store.librarySession?.readerGeneration) { _, _ in open() }
+    }
+
+    @ViewBuilder private var page: some View {
+#if os(iOS)
+        VStack(spacing: 0) {
+            if offersScopes {
+                scopePicker.padding(.top, DulcetSpacing.xs).dulcetContentMarginPadding()
+            }
+            results
+        }
+#elseif os(macOS)
+        results
+            // One field in the toolbar for both tabs, with the tabs beside it.
+            .environment(\.dulcetShellSearchField, true)
+            .modifier(DulcetMacSearchField(text: $store.searchQuery) { store.librarySession?.rememberSearch(store.searchQuery) })
+            .toolbar {
+                if offersScopes { ToolbarItem(placement: .primaryAction) { scopePicker.fixedSize() } }
+            }
+#else
+        results
 #endif
     }
 
 #if os(iOS) || os(macOS)
     private var scopePicker: some View {
-        Picker(DulcetStrings.discoverScope, selection: $store.searchScope) {
-            Text(DulcetStrings.discoverYourServer).tag(DulcetDiscoverSearchScope.server)
-            Text(DulcetStrings.discoverEverywhere).tag(DulcetDiscoverSearchScope.everywhere)
+        Picker(DulcetStrings.search, selection: $store.searchScope) {
+            ForEach(DulcetLibraryPlace.allCases, id: \.self) { Text($0.title).tag($0) }
         }
         .pickerStyle(.segmented)
-        .accessibilityIdentifier("discover.scope")
+        .labelsHidden()
+        .accessibilityIdentifier("dulcet.search.tabs")
+    }
+
+    /// Music the server doesn't have, under what it does have.
+    private var missing: DulcetSearchMissingSource? {
+        guard scope == .server, let session = store.librarySession, let reader = session.discover,
+              session.discoverPublication?.access.requestsAvailable == true else { return nil }
+        return DulcetSearchMissingSource(reader: reader) { store.pushReaderPage(.discover($0)) }
     }
 #endif
 
-    private var serverSearch: some View {
-        DulcetSearchView(
+    private var results: some View {
+        var view = DulcetSearchView(
             recentSearches: store.librarySession?.libraryDepth.recentSearches ?? [],
             onRememberSearch: { store.librarySession?.rememberSearch($0) },
             onClearRecentSearches: { store.librarySession?.clearRecentSearches() },
+            onOpened: { store.librarySession?.rememberSearched($0, rawID: $1) },
+            onOpenAgain: store.openSearchedAgain,
             snapshot: store.snapshot,
             searchQuery: $store.searchQuery,
             onLoadMore: { _ in },
@@ -3631,34 +3858,42 @@ struct DulcetReaderSearchScreen: View {
             onActivateResult: { _ in },
             focusRequested: store.searchFocusRequested,
             onFocusRequestHandled: store.searchFocusRequestHandled,
-            reader: DulcetReaderSearchContent(
-                query: model.query,
-                publication: model.current,
-                isDeviceOnly: store.librarySession?.mode == .deviceOnly || store.librarySession?.isDeviceOffline == true,
-                isSettlingConnection: store.librarySession?.isSettlingConnection == true,
-                onActivate: { row in store.activateReaderSearchRow(row, in: model.current) }
-            )
+            reader: content(of: model)
         )
-        .safeAreaInset(edge: .top, spacing: 0) {
+#if os(iOS) || os(macOS)
+        view.missing = missing
+        view.offersAdd = offersScopes
+        view.offersGenres = scope == .server
+        view.heading = showsServerInstead ? DulcetLibraryPlace.server.title : nil
+#endif
+        return view
+        .dulcetPageStatus {
             if !store.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 let deviceOnly = store.librarySession?.mode == .deviceOnly
                 DulcetConnectionStatus(
                     indicator: store.readerConnectionIndicator(serverReadFailed: model.current?.scope.isConnectionFailure == true),
                     identifier: "dulcet.search.connection",
                     retryIdentifier: deviceOnly ? "dulcet.reader.reconnect" : "dulcet.reader.retry",
-                    retry: { model.retry { dulcetReaderRetry(store) } }, accountBannerStyle: .opaque,
+                    retry: { model.retry { dulcetReaderRetry(store) } }, accountBannerStyle: .page,
                     offlineTitle: DulcetStrings.readerSearchServerOffline)
             }
         }
-        .onAppear(perform: open)
-        .onDisappear { model.close() }
-        .onChange(of: store.searchQuery) { _, query in if scope == .server { model.updateQuery(query) } }
-        .onChange(of: store.librarySession?.readerGeneration) { _, _ in open() }
+    }
+
+    private func content(of model: DulcetReaderSearchModel) -> DulcetReaderSearchContent {
+        DulcetReaderSearchContent(
+            query: model.query,
+            publication: model.current,
+            isDeviceOnly: store.librarySession?.mode == .deviceOnly || store.librarySession?.isDeviceOffline == true,
+            isSettlingConnection: store.librarySession?.isSettlingConnection == true,
+            onActivate: { row in store.activateReaderSearchRow(row, in: model.current) }
+        )
     }
 
     private func open() {
         guard let session = store.librarySession else { return }
-        model.open(in: session, query: store.searchQuery)
+        chosen.open(in: session, query: store.searchQuery)
+        if showsServerInstead { server.open(in: session, query: store.searchQuery) }
     }
 }
 
