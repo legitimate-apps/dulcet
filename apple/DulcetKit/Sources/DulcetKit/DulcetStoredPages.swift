@@ -1,13 +1,12 @@
 import CoreGraphics
 import Foundation
 
-/// What the device has of Home and New, read once when the app opens.
+/// What the device has of Home or New, read once when the app opens.
 ///
-/// The reader fills it on its own thread. The main thread is busy with the app's first frame just
-/// then, and anything handed to it would only arrive after that frame; so the page takes what is
-/// here while it is being drawn for the first time.
+/// The reader fills it on its own thread while the main thread makes the app's first frames. Nobody
+/// waits for it: a page takes what is here when it is drawn, and holds its places until then.
 public final class DulcetStoredPages: @unchecked Sendable {
-    private let condition = NSCondition()
+    private let lock = NSLock()
     private var windows: [DulcetLibraryQuery: DulcetLibraryWindow] = [:]
     private var expected: Set<DulcetLibraryQuery>
     private var isDone = false
@@ -17,7 +16,7 @@ public final class DulcetStoredPages: @unchecked Sendable {
 
     /// Keeps the first answer to each query. Returns true once, when the last one has come.
     public func take(_ window: DulcetLibraryWindow, for query: DulcetLibraryQuery) -> Bool {
-        condition.withLock {
+        lock.withLock {
             guard expected.remove(query) != nil else { return false }
             windows[query] = window
             return expected.isEmpty
@@ -25,31 +24,23 @@ public final class DulcetStoredPages: @unchecked Sendable {
     }
 
     /// More to read before this is finished, chosen from what came first.
-    public func expect(_ queries: [DulcetLibraryQuery]) { condition.withLock { expected.formUnion(queries) } }
+    public func expect(_ queries: [DulcetLibraryQuery]) { lock.withLock { expected.formUnion(queries) } }
 
     public func finish() {
-        let waiting = condition.withLock {
+        let waiting = lock.withLock {
             isDone = true
-            condition.broadcast()
             defer { self.waiting = [] }
             return self.waiting
         }
         for body in waiting { body() }
     }
 
-    public func window(for query: DulcetLibraryQuery) -> DulcetLibraryWindow? { condition.withLock { windows[query] } }
+    public func window(for query: DulcetLibraryQuery) -> DulcetLibraryWindow? { lock.withLock { windows[query] } }
 
-    /// Waits, never longer than `limit`, for everything to be read.
-    func isFinished(within limit: Duration) -> Bool {
-        let deadline = Date(timeIntervalSinceNow: limit / .seconds(1))
-        return condition.withLock {
-            while !isDone { guard condition.wait(until: deadline) else { break } }
-            return isDone
-        }
-    }
+    var isFinished: Bool { lock.withLock { isDone } }
 
     func whenFinished(_ body: @escaping @Sendable () -> Void) {
-        let now = condition.withLock {
+        let now = lock.withLock {
             if !isDone { waiting.append(body) }
             return isDone
         }
@@ -69,8 +60,9 @@ public final class DulcetStoredPages: @unchecked Sendable {
 /// A reader that can say what the device has without the main thread taking part.
 @MainActor
 public protocol DulcetStoredPageReading: AnyObject {
-    /// Reads `queries`, then the artists of New's cards, while the reader is offline.
-    func readStoredPages(_ queries: [DulcetLibraryQuery]) -> DulcetStoredPages
+    /// Reads what the page on screen first is made of and, only when that is finished, the other
+    /// page with the artists of its cards.
+    func readStoredPages(_ first: [DulcetLibraryQuery], then second: [DulcetLibraryQuery]) -> (DulcetStoredPages, DulcetStoredPages)
 }
 
 /// Collects pictures read on other threads for a main thread that waits for them.

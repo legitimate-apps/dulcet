@@ -153,8 +153,8 @@ struct DulcetMacSearchStart<Empty: View>: View {
                                 .lineLimit(1)
                                 .padding(.horizontal, DulcetSpacing.sm)
                                 .padding(.vertical, DulcetSpacing.xs)
-                                .dulcetForeground(DulcetTrackRowSurface.unfocusedSelection.primaryPair)
-                                .background(Color.dulcetUnfocusedSelection, in: Capsule())
+                                .dulcetForeground(DulcetTrackRowSurface.plate.primaryPair)
+                                .background(Color.dulcetPlate, in: Capsule())
                                 .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
@@ -241,7 +241,7 @@ struct DulcetMacSearchCard<Content: View>: View {
             .padding(.horizontal, DulcetSpacing.xs)
             .padding(.vertical, DulcetSpacing.xxs)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.dulcetUnfocusedSelection, in: RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius, style: .continuous))
+            .background(Color.dulcetPlate, in: RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius, style: .continuous))
     }
 }
 

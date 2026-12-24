@@ -67,6 +67,7 @@ struct DulcetDiscoverHomeView: View {
         }
         .toolbar { ToolbarItem(placement: .primaryAction) { refreshButton } }
 #endif
+        .dulcetDiscoverConnection(status, prefix: "discover.home") { model.reader.refreshHome() }
         .accessibilityIdentifier("discover.home")
         .navigationTitle(DulcetStrings.discoverTitle)
         .dulcetForeground(.primaryTextOnWindow)
@@ -403,6 +404,9 @@ struct DulcetDiscoverListView: View {
             page.playlist?.entries.isEmpty == false
         return hasRows ? .content : .empty
     }
+    private var status: DulcetDiscoverStatus {
+        .init(age: page.age, error: page.error, connection: model.publication?.connection ?? "online")
+    }
     var body: some View {
         VStack(alignment: .leading) {
             if page.route == .playlists {
@@ -418,8 +422,7 @@ struct DulcetDiscoverListView: View {
                         Text(page.answerQuery.isEmpty ? DulcetStrings.discoverShowingAllPlaylists : DulcetStrings.discoverShowingResults(page.answerQuery)).font(.caption)
                     }
                     if let summary = page.playlist?.summary { DulcetDiscoverPlaylistLabel(summary: summary) }
-                    DulcetDiscoverStatusView(status: .init(age: page.age, error: page.error,
-                        connection: model.publication?.connection ?? "online"), prefix: prefix) { page.load() }
+                    DulcetDiscoverStatusView(status: status, prefix: prefix) { page.load() }
                     DulcetDiscoverShelfPlaceholder(phase: placeholderPhase,
                         emptyText: emptyText, prefix: prefix)
                     ForEach(page.shelf?.items ?? [], id: \.id) { item in
@@ -442,6 +445,7 @@ struct DulcetDiscoverListView: View {
                 }.padding(DulcetSpacing.md).frame(maxWidth: .infinity, alignment: .leading).scrollTargetLayout()
             }.scrollPosition(id: $page.scrollID, anchor: .top)
         }
+        .dulcetDiscoverConnection(status, prefix: prefix) { page.load() }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(prefix).navigationTitle(title).dulcetForeground(.primaryTextOnWindow)
         .onAppear { model.open(); page.open() }.onDisappear { page.close(); model.close() }

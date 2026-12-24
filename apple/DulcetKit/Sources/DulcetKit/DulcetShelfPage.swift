@@ -106,7 +106,7 @@ final class DulcetShelfPageModel {
     enum Slot: Hashable, Sendable { case cards, shelf(DulcetListenNowShelf), notOnServer }
 
     let kind: Kind
-    /// False until the stored page has been read. Until then the page shows no more than its title.
+    /// False until the stored page has been read. Until then the page shows the places it holds.
     private(set) var isReady = false
     private(set) var layout: DulcetShelfPageLayout<Slot>
     /// The last content of each shelf: what is drawn while the shelf is up.
@@ -151,7 +151,10 @@ final class DulcetShelfPageModel {
     @ObservationIgnored private var visits = 0
     @ObservationIgnored private var visiting = false
     @ObservationIgnored private var stored: DulcetStoredPages?
-    @ObservationIgnored private var hasWaited = false
+#if !os(tvOS)
+    /// How the page is drawn, for a stored page that comes after its first frame.
+    @ObservationIgnored private var showsLate: (@MainActor () -> Void)?
+#endif
     @ObservationIgnored private let opened = ContinuousClock.now
 
     static func slots(_ kind: Kind) -> [Slot] {
@@ -200,11 +203,18 @@ final class DulcetShelfPageModel {
 
     // MARK: The stored page
 
-    /// The page starts from what `pages` finds. Taken while the page is first drawn, or when it is
-    /// there, whichever comes first.
+    /// The page starts from what `pages` finds: in its first frame when that is there by then, and
+    /// otherwise as soon as it is.
     func start(from pages: DulcetStoredPages) {
         stored = pages
-        pages.whenFinished { [weak self] in Task { @MainActor in self?.takeStored(within: .zero) } }
+        pages.whenFinished { [weak self] in
+            Task { @MainActor in
+                self?.takeStored()
+#if !os(tvOS)
+                self?.showsLate?()
+#endif
+            }
+        }
         // A reader that cannot open its store says nothing. The page then fills as a new one does.
         Task { [weak self] in
             try? await Task.sleep(for: DulcetShelfPageMetrics.storedReadLimit)
@@ -212,13 +222,13 @@ final class DulcetShelfPageModel {
         }
     }
 
-    private func takeStored(within limit: Duration) {
-        guard !storedPageWasRead, let stored, stored.isFinished(within: limit) else { return }
+    private func takeStored() {
+        guard !storedPageWasRead, let stored, stored.isFinished else { return }
         for (shelf, model) in windows { stored.window(for: .listenNow(shelf)).map(model.startFrom) }
         readWindows()
         // Home reads New Releases too, for a card. Having that one alone, New was never shown: the shelf
         // fills its place, and the others keep theirs.
-        let own = drawn.keys.contains { kind == .home || $0 != .newReleases }
+        let own = drawn.keys.contains { $0 != .newReleases }
         guard own else { return storedReadEnded() }
 #if !os(tvOS)
         // Unread shelves were not on the page as it was last seen, so the cards don't wait for them.
@@ -240,10 +250,7 @@ final class DulcetShelfPageModel {
 
     private var milliseconds: Int { Int((ContinuousClock.now - opened) / .milliseconds(1)) }
 
-    static func storedQueries() -> [DulcetLibraryQuery] {
-        var seen = Set<DulcetListenNowShelf>()
-        return (reads(.home) + reads(.new)).filter { seen.insert($0).inserted }.map { .listenNow($0) }
-    }
+    static func storedQueries(_ kind: Kind) -> [DulcetLibraryQuery] { reads(kind).map { .listenNow($0) } }
 
     /// Shows the page without a stored one: the reader is already online.
     func startEmpty() {
@@ -456,7 +463,8 @@ final class DulcetShelfPageModel {
             // Offline, a new release by an artist they play is nothing they can play.
             if session?.isSettledOffline == true { items[.newReleases] = nil }
             guard DulcetListenNowPicks.leadIsDecided(answered) else { return }
-            let next = DulcetListenNowPicks.plan(items, savedSongs: savedSongs, answered: answered)
+            let next = DulcetListenNowPicks.keepingStations(
+                picks, in: DulcetListenNowPicks.plan(items, savedSongs: savedSongs, answered: answered))
             let isWhole = answered.count == windows.count
             let chosen = visiting && !picks.isEmpty || !isWhole && !picks.isEmpty
                 ? DulcetHeldCards.updated(picks, with: next) : next
@@ -600,17 +608,22 @@ final class DulcetShelfPageModel {
         DulcetStorefrontMetrics.cardWidth(pageWidth: width, inset: DulcetLibraryMetrics.horizontalInset(forWidth: width))
     }
 
-    /// The page as it was, with its first screen's pictures, in the frame that is being made now. It
-    /// waits for the device, never long: whatever is not there by then comes in its own place.
+    /// The page as it was, with its first screen's pictures. Before the device has it the page shows
+    /// the places it holds, and no frame waits for it.
     func showStored(store: DulcetPresentationStore, width: CGFloat, scale: CGFloat, accessibilityText: Bool) {
         guard !isReady, width > 0 else { return }
         fillsInOrder = accessibilityText
-        // Once: a page drawn again while the device is still busy goes on without waiting.
-        takeStored(within: hasWaited ? .zero : DulcetShelfPageMetrics.firstFrameLimit)
-        hasWaited = true
-        guard storedPageWasRead, !isReady else { return }
+        takeStored()
+        guard storedPageWasRead, !isReady else {
+            showsLate = { [weak self, weak store] in
+                guard let store else { return }
+                self?.showStored(store: store, width: width, scale: scale, accessibilityText: accessibilityText)
+            }
+            return
+        }
+        showsLate = nil
         store.bringStoredArtwork(pictures(width: width, scale: scale, accessibilityText: accessibilityText),
-                                 within: DulcetShelfPageMetrics.firstFrameLimit)
+                                 within: DulcetShelfPageMetrics.firstPicturesLimit)
         show(store: store, width: width, scale: scale)
     }
 
@@ -667,9 +680,9 @@ private final class DulcetPictureWait {
 enum DulcetShelfPageMetrics {
     /// How long a page waits for the device to say what it has.
     static let storedReadLimit: Duration = .seconds(3)
-    /// How long the app's first frame may wait for the stored page, and again for its pictures.
-    /// Both are on the device: this is for one that is busy, not for the usual few milliseconds.
-    static let firstFrameLimit: Duration = .milliseconds(250)
+    /// How long the frame that brings the stored page may wait for its pictures, which are on the
+    /// device. This is for one that is busy: sixteen took 25 ms on an iPhone 11 Pro Max.
+    static let firstPicturesLimit: Duration = .milliseconds(100)
     /// How long a page that is not on screen yet waits for its first pictures.
     static let pictureLimit: Duration = .milliseconds(350)
     static let refreshCheck: Duration = .milliseconds(400)
@@ -759,8 +772,7 @@ struct DulcetShelfPageTop: View {
 }
 
 #if !os(tvOS)
-/// Shows the stored page as this one is first laid out, once its width is known. It has no size and
-/// draws nothing.
+/// Makes the other page ready once this one is up. It has no size and draws nothing.
 struct DulcetShelfPagePictures: View {
     @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.displayScale) private var scale
@@ -774,9 +786,6 @@ struct DulcetShelfPagePictures: View {
         let accessibilityText = textSize.isAccessibilitySize
         Color.clear.frame(height: 0)
             .accessibilityHidden(true)
-            .onChange(of: page.storedPageWasRead) { _, _ in
-                page.showStored(store: store, width: width, scale: scale, accessibilityText: accessibilityText)
-            }
             .task(id: page.isReady && next?.storedPageWasRead == true) {
                 guard page.isReady, let next else { return }
                 await next.prepare(store: store, width: width, scale: scale, accessibilityText: accessibilityText)

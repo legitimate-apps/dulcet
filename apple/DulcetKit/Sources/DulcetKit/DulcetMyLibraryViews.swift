@@ -160,17 +160,14 @@ struct DulcetMyLibraryStatusLines: View {
             DulcetConnectionStatus(indicator: indicator,
                 identifier: deviceOnly ? "dulcet.reader.deviceOnly" : "dulcet.myLibrary.offline",
                 retryIdentifier: deviceOnly ? "dulcet.reader.reconnect" : "dulcet.reader.retry",
-                retry: { dulcetReaderRetry(store) }, accountBannerStyle: .opaque)
+                retry: { dulcetReaderRetry(store) }, accountBannerStyle: .page)
         } else if let error = library.error, library.syncState != "offline", !error.isTransportFailure {
             DulcetDestinationStatus(title: DulcetStrings.myLibraryRefreshFailedTitle,
-                symbol: "exclamationmark.circle", retry: onRetry)
+                symbol: "exclamationmark.circle", floats: DulcetAccountBannerStyle.page == .floating, retry: onRetry)
                 .accessibilityLabel(DulcetStrings.myLibraryRefreshFailed(DulcetStrings.readerErrorPhrase(error)))
-                .dulcetContentMarginPadding()
-                .background(.background, ignoresSafeAreaEdges: [])
+                .modifier(DulcetAccountBannerFrame(style: .page))
         } else if library.syncState == "syncing" {
-            ProgressView()
-                .dulcetContentMarginPadding()
-                .background(.background, ignoresSafeAreaEdges: [])
+            ProgressView().modifier(DulcetAccountBannerFrame(style: .page))
         }
     }
 }
@@ -403,7 +400,7 @@ struct DulcetMyLibrarySectionPage: View {
                 }
             }
         }
-        .safeAreaInset(edge: .top, spacing: 0) {
+        .dulcetPageStatus(keepsRoom: section != .playlists) {
             // Playlists is a reader screen with its own status: two statements of one state
             // stacked over it were the offline page's second "You're offline".
             if section != .playlists, let library = store.librarySession?.myLibrary {
@@ -413,24 +410,20 @@ struct DulcetMyLibrarySectionPage: View {
         .dulcetForeground(.primaryTextOnWindow)
         .dulcetNavigationTitle(title, keepsTVNavigationBar: section == .songs)
         .accessibilityIdentifier("dulcet.myLibrary.sectionPage.\(section.rawValue)")
-        .toolbar {
-            if section != .recent && section != .playlists {
-                ToolbarItem(placement: .primaryAction) {
-                    Menu {
-                        DulcetLibraryCategoryControls(category: "myLibrary.\(section.rawValue)", offersArtist: section != .artists, menuPresentation: true)
-                    } label: { Label(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") }
-                    .dulcetToolbarMenuTint()
-                    .accessibilityIdentifier("dulcet.myLibrary.\(section.rawValue).options")
-                }
-            }
-#if os(macOS)
-            ToolbarItem(placement: .primaryAction) {
-                Button(DulcetStrings.myLibraryRefresh, systemImage: "arrow.clockwise", action: refresh)
-                    .keyboardShortcut("r", modifiers: .command)
-                    .accessibilityIdentifier("dulcet.myLibrary.refresh")
-            }
-#endif
+        .dulcetPageBarItem(.sort, isShown: section != .recent && section != .playlists) {
+            Menu {
+                DulcetLibraryCategoryControls(category: "myLibrary.\(section.rawValue)", offersArtist: section != .artists, menuPresentation: true)
+            } label: { Label(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") }
+            .dulcetToolbarMenuTint()
+            .accessibilityIdentifier("dulcet.myLibrary.\(section.rawValue).options")
         }
+#if os(macOS)
+        .dulcetPageBarItem(.refresh) {
+            Button(DulcetStrings.myLibraryRefresh, systemImage: "arrow.clockwise", action: refresh)
+                .keyboardShortcut("r", modifiers: .command)
+                .accessibilityIdentifier("dulcet.myLibrary.refresh")
+        }
+#endif
         .onAppear {
             applySort()
 #if os(macOS)
@@ -442,6 +435,38 @@ struct DulcetMyLibrarySectionPage: View {
     }
 
     @ViewBuilder private func collection(_ library: DulcetMyLibrarySnapshot, width: CGFloat) -> some View {
+#if os(macOS)
+        if section == .albums, library.albums.isEmpty, library.syncState != "syncing" {
+            nothingYet(DulcetStrings.myLibraryAlbumHint, buttonTitle: DulcetStrings.browseServerAlbums,
+                       identifier: "dulcet.myLibrary.albums.browse") { store.showServerAlbums() }
+        } else if section == .artists, library.artists.isEmpty, library.syncState != "syncing" {
+            nothingYet(nil, buttonTitle: DulcetStrings.browseServerArtists,
+                       identifier: "dulcet.myLibrary.artists.browse") { store.showServerArtists() }
+        } else if section == .songs, library.songs.isEmpty, library.syncState != "syncing" {
+            nothingYet(DulcetStrings.myLibrarySongHint, buttonTitle: DulcetStrings.findMusic,
+                       identifier: "dulcet.myLibrary.songs.empty") { store.navigate(to: .browse) }
+        } else {
+            rows(library, width: width)
+        }
+#else
+        rows(library, width: width)
+#endif
+    }
+
+#if os(macOS)
+    /// In the middle, as Recently Added has it: at the top left it read as the page's first line.
+    private func nothingYet(_ hint: String?, buttonTitle: String, identifier: String, action: @escaping () -> Void) -> some View {
+        DulcetStateMessage(
+            symbol: section.symbolName,
+            title: DulcetStrings.readerEmptyList,
+            message: hint,
+            action: DulcetStateAction(buttonTitle, isDefaultAction: false, accessibilityIdentifier: identifier, handler: action)
+        )
+        .embeddedInScrollingPage()
+    }
+#endif
+
+    @ViewBuilder private func rows(_ library: DulcetMyLibrarySnapshot, width: CGFloat) -> some View {
 #if !os(tvOS)
         if section == .albums {
             DulcetMyLibraryCollection(library: library, section: section, width: width)
@@ -595,7 +620,7 @@ struct DulcetMyLibraryView: View {
             .dulcetForeground(.primaryTextOnWindow)
             .dulcetNavigationTitle(title, keepsTVNavigationBar: true)
             .accessibilityIdentifier("dulcet.myLibrary")
-            .safeAreaInset(edge: .top, spacing: 0) {
+            .dulcetPageStatus {
                 if let library = store.librarySession?.myLibrary {
                     DulcetMyLibraryStatusLines(library: library, onRetry: refresh)
                 }
