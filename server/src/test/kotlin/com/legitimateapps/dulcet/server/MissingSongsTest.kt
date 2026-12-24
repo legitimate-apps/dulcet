@@ -22,12 +22,12 @@ class MissingSongsTest {
     private fun comeBack(name: String) { if (Files.exists(away)) Files.move(away, folder(name)) }
 
     /** Folders A, B and C with a song each, scanned; [test] then scans with something happening before each folder is listed. */
-    private fun library(test: Db.((Path) -> Any?) -> ScanResult) -> Unit) {
+    private fun library(test: Db.(((Path) -> Any?) -> ScanResult) -> Unit) {
         for (name in listOf("A", "B", "C")) Fixtures.track(folder(name).resolve("1.mp3"), 0.3, mapOf("title" to name, "album" to name, "artist" to name))
         Db.temporary().use { db ->
             db.write { execute("INSERT INTO music_folder VALUES(1,'Music',?)", music.toString()) }
-            assertEquals(3, Scanner(db, music, Probe(Fixtures.ffprobe)).scan().added)
-            db.test { device -> Scanner(db, music, Probe(Fixtures.ffprobe), deviceOf = device).scan(force = false) }
+            assertEquals(3, Scanner(db, music, Probe(Fixtures.ffprobe)).scan()!!.added)
+            db.test { device -> Scanner(db, music, Probe(Fixtures.ffprobe), deviceOf = device).scan(force = false)!! }
         }
     }
     private fun Db.songs() = read { query("SELECT title FROM track ORDER BY title") { it.string("title") } }.joinToString("")

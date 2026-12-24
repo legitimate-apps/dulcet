@@ -33,6 +33,8 @@ internal actual fun createAccountHttpClient(
         )
         setHTTPCookieStorage(null)
         setURLCredentialStorage(null)
+        // The default cache keeps every address on disk, and /rest's carry the sign-in. No address is asked twice, so it never answers either.
+        setURLCache(null)
         if (strictMediaFraming) protocolClasses = listOf(StrictMediaProtocol)
         if (transport is AccountClientTransport.ForwardProxy) {
             val proxy = transport.proxy

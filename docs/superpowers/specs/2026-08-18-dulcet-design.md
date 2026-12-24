@@ -8781,6 +8781,15 @@ its songs out of the catalog. What a walk did not find is now looked for again b
 deleted. A drive mounted below the music folder that is away for the whole scan still looks like an
 empty folder. A separate Atmos folder is not checked this way.
 
+**2026-12-23 — Dulcet API v1 gains `POST /session` (§30).** The apps use `/rest` with the password they
+keep, and an administrator's page needs Dulcet API. A second sign-in in a browser would only be in the
+person's way, and an administrator's rights must not ride in a `/rest` query. So an app may exchange the
+password, sent in the body, for the token endpoint's access and refresh token. Only the password counts:
+the `t` and `s` of `/rest` stand in URLs. The limits are the sign-in page's; `admin` stays with
+administrators; the grant can be seen and revoked under `/me/tokens` and ends with the password.
+Announced as `dulcet.session` v1; without it the app shows no administrator's page.
+The stored password goes only over HTTPS by itself; over plain HTTP the person types it. The session is
+kept in the Keychain on that device and revoked on the server when the account is removed.
 **2026-12-23 — A scan takes nothing out of a library (§29).** When a scan divided an album, whoever had added
 it kept a row for an album that was gone, and so lost its songs, their favourite and their rating; a song that
 left an added album was lost to them too. Now each song that goes to another album stays in their library as a

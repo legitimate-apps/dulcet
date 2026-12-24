@@ -45,6 +45,8 @@ public struct DulcetMyLibrarySnapshot: Sendable {
     /// How many songs of each album are saved, by the album's id. `songs` also lists music that is only
     /// downloaded here, so counting it would call a downloaded album saved whole.
     public var savedSongCounts: [String: Int]
+    /// When each album, or the newest saved song of it, was added, by the album's id. Empty where the server does not say.
+    public var albumsAddedAt: [String: Date] = [:]
     /// The person has their Library show all the music on the server. What they added stays in
     /// `albums`, `artists` and `songs`, and shows again when they turn this off.
     public var showsEverything: Bool
