@@ -69,7 +69,10 @@ internal suspend fun ApplicationCall.reply(answer:CachedResponse) {
 internal suspend fun ApplicationCall.receiveBody() {
     if(receivedKey !in attributes) attributes.put(receivedKey,try { Result.success(bodyText()) } catch(e:ApiProblem) { Result.failure(e) })
 }
+/** A request that names neither a length nor an encoding has no body (RFC 9112, 6.3). Asked for one all the same, the engine waits until the client hangs up. */
+internal fun ApplicationRequest.hasBody() = HttpHeaders.ContentLength in headers || HttpHeaders.TransferEncoding in headers
 private suspend fun ApplicationCall.bodyText(): String {
+    if (!request.hasBody()) return ""
     val length = request.headers[HttpHeaders.ContentLength]?.toLongOrNull()
     if (length != null && length > 1024 * 1024) throw ApiProblem(413,"invalid-request", "Body exceeds 1 MiB")
     val channel=receiveChannel()

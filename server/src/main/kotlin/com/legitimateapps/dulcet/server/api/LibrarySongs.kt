@@ -31,6 +31,7 @@ internal fun Db.Session.librarySongs(access: AccountAccess, userId: String): Lis
  * `songSet`: a figure that is the same for the same set of song ids in any order, and different for
  * another set of the same size. The 64-bit FNV-1a hash of each id's UTF-8 bytes, summed modulo 2^64,
  * as 16 hexadecimal digits. The client works out the same figure over the songs it holds.
+ * `playlistSet` is made the same way, of lines about the playlists, and a client only compares it.
  */
 internal fun songSet(ids: Iterable<String>): String {
     var sum = 0uL

@@ -39,6 +39,9 @@ extension DulcetStrings {
     static let wishlistArrived = dynamicText("discover.wishlistArrived", fallback: "Arrived")
     static let wishlistAll = dynamicText("discover.wishlistAll", fallback: "All")
     static let discoverLookupUnavailable = dynamicText("discover.discoverLookupUnavailable", fallback: "This item is not available in the current Library view. Open its album in Library to play it.")
+    static func discoverSongsHere(_ count: Int, _ total: Int) -> String {
+        dynamicFormatted("discover.songsHere", fallback: "%1$ld of %2$@", count, readerCount(.tracks, total))
+    }
     static func discoverPartial(_ count: Int, _ total: Int) -> String {
         dynamicFormatted("discover.discoverPartial", fallback: "%ld of %ld on the server", count, total)
     }
@@ -51,9 +54,6 @@ extension DulcetStrings {
     static let discoverShowingEarlierResults = dynamicText("discover.discoverShowingEarlierResults", fallback: "Showing earlier results")
     static func discoverUpdated(_ age: String) -> String {
         dynamicFormatted("discover.discoverUpdated", fallback: "Updated %@", age)
-    }
-    static func discoverOpenLink(_ relation: String) -> String {
-        dynamicFormatted("discover.discoverOpenLink", fallback: "Open %@", relation)
     }
     static func discoverEditionTitle(_ date: String, _ count: Int?) -> String {
         guard let count else { return date }

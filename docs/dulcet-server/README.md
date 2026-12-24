@@ -120,8 +120,9 @@ Lidarr's address and key are `integration-lidarr-url` and `integration-lidarr-ap
 **What leaves the server.** Once requests go somewhere, a search in the app also looks for albums the server
 doesn't have. The server then sends **the words that were searched for** to Deezer's open catalogue
 (`api.deezer.com`), and to MusicBrainz when Deezer doesn't answer. Covers in that list are fetched by the
-server from Deezer (`cdn-images.dzcdn.net`), never by the app. Once someone asks for an album, the server
-looks it up at MusicBrainz by its barcode, or its title and artist; Lidarr gets its MusicBrainz id. Nothing
+server from Deezer (`cdn-images.dzcdn.net`), never by the app. The page of such an
+album or its artist is asked for there too. Once someone asks for an album, the server looks it up at MusicBrainz
+by its barcode, or its title and artist; a song by its ISRC, there and at Deezer. Lidarr gets the album's MusicBrainz id. Nothing
 else goes with any of it: no account, no device, nothing of the library. The server doesn't log the words.
 It keeps the answers for a while so the same search isn't asked twice. With `wish-delivery=off`, or `discover=off`,
 searching in the app's library sends nothing.
@@ -388,12 +389,16 @@ drive that is the music folder itself has no such gap: an empty music folder cha
 #### Covers are read ahead
 
 After a start and after a scan the server reads the covers it does not know yet, so that the first person
-to open an album does not wait for them: one for every album, then the pictures in all other songs, each
-time those of the newest and the most played albums first. It reads one file at a time and stops while a scan runs or somebody is being answered, so a large library takes
-hours the first time. It goes on after a restart. A file it could not read is tried again after an hour.
+to open an album does not wait for them: every album's cover, then the pictures in all other songs, each
+time those of the newest and the most played albums first. It reads one file at a time and stops while a
+scan runs or somebody is being answered, so a large library takes hours the first time. It goes on after a
+restart. A file it could not read is tried again after an hour.
 The pictures are kept in the data folder, each different one once, and answer both the Dulcet API and
 `getCoverArt` under `/rest`; that one still makes the size an app asks for the first time. A file that
 changed is read anew. Below 2 GB of free space no more are read. `--covers-ahead=off` turns it off.
+
+Songs carry their album's cover (`al-`), so a list opens no music file. Once two songs of an album are found
+to hold different pictures, as in a collection of singles, all its songs carry their own (`mf-`).
 
 #### What a scan holds up
 

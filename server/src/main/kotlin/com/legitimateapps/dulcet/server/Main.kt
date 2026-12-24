@@ -157,7 +157,8 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     val apiWebhooks = com.legitimateapps.dulcet.server.v1.ApiWebhooks(this, config.webhookAllowPrivateTargets, config.webhookAllowOtherPorts)
     val apiMcp = com.legitimateapps.dulcet.server.v1.ApiMcp(this)
     val dulcetApi = com.legitimateapps.dulcet.server.v1.DulcetApi(this)
-    val catalog = Catalog(db, access)
+    internal val songPictures = com.legitimateapps.dulcet.server.media.SongPictures(db)
+    val catalog = Catalog(db, access).also { it.ownPictures = songPictures::albums }
     internal val songOrders = com.legitimateapps.dulcet.server.api.SongOrders(db, access)
     internal val catalogCounts = com.legitimateapps.dulcet.server.api.CatalogCounts(db, access, catalog)
     val home = HomeRecommendations(this)
@@ -167,6 +168,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     val musicBrainz = com.legitimateapps.dulcet.server.discover.MusicBrainzClient(discoverHttp,discoverCache,config.discover)
     val deezer = com.legitimateapps.dulcet.server.discover.DeezerClient(discoverHttp,discoverCache,config.discover)
     val albumIdentity = com.legitimateapps.dulcet.server.discover.AlbumIdentity(deezer,musicBrainz)
+    val songIdentity = com.legitimateapps.dulcet.server.discover.SongIdentity(deezer,musicBrainz,albumIdentity)
     val listenBrainz = com.legitimateapps.dulcet.server.discover.ListenBrainzClient(discoverHttp,discoverCache,config.discover)
     /** Tools beside Dulcet (Lidarr, Jellyfin, Emby); empty unless configured. */
     val integrations = com.legitimateapps.dulcet.server.integrations.Integrations.from(config.integrations,discoverHttp,discoverCache,testingOverride={config.testMode && testing.discoverArtworkAllowLoopback}).also { chain ->
@@ -178,7 +180,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     /** An artist's popular songs for getTopSongs; behind one small interface so it can move to Connections. */
     val artistPopularity = com.legitimateapps.dulcet.server.discover.ListenBrainzArtistPopularity(listenBrainz, com.legitimateapps.dulcet.server.discover.SongPopularity(db))
     val similarArtists = com.legitimateapps.dulcet.server.discover.SimilarArtists(listenBrainz)
-    val firstReleases = com.legitimateapps.dulcet.server.discover.FirstReleases(db, musicBrainz)
+    val firstReleases = com.legitimateapps.dulcet.server.discover.FirstReleases(db, musicBrainz, identity = albumIdentity)
     val discoverArtwork = com.legitimateapps.dulcet.server.discover.CoverArtClient(discoverHttp,discoverCache,config.discover,testingOverride={config.testMode && testing.discoverArtworkAllowLoopback})
     val wishlist = com.legitimateapps.dulcet.server.wishlist.WishlistService(this)
     val discoverMatcher = com.legitimateapps.dulcet.server.discover.DiscoverMatcher(db,access,rejectedForUser=wishlist::rejectionLookup)
@@ -260,8 +262,9 @@ fun Application.dulcetModule(ctx: ServerContext) {
     launch {
         while (isActive) {
             delay(60_000)
-            ctx.apiAuth.maintenance()
-            ctx.journal.prune()
+            // A pass that fails must not end the ones after it; one that the closing server cuts short is no failure.
+            runCatching { ctx.apiAuth.maintenance() }.onFailure { if (isActive) log.warn("sign-in maintenance failed", it) }
+            runCatching { ctx.journal.prune() }.onFailure { if (isActive) log.warn("change journal maintenance failed", it) }
         }
     }
     val api = ctx.restApi()

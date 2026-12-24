@@ -30,10 +30,13 @@ import kotlinx.coroutines.sync.withLock
  */
 internal const val DULCET_LIBRARY_EXTENSION = "dulcetLibrary"
 internal const val DULCET_IN_LIBRARY_ATTRIBUTE = "dulcetInLibrary"
-private val DULCET_LIBRARY_IMPLEMENTED_VERSIONS = setOf(1, 2, 3)
+private val DULCET_LIBRARY_IMPLEMENTED_VERSIONS = setOf(1, 2, 3, 4)
 
 /** From this version on, an added album's songs are among the library's songs, and one of them can leave alone. */
 private const val DULCET_LIBRARY_ALBUM_SONGS_VERSION = 3
+
+/** From this version on, playlists are in My Library and in the Server Library as songs are. */
+private const val DULCET_LIBRARY_PLAYLISTS_VERSION = 4
 
 /** Between the server's `changed` and the figures over the library's songs in a stored clock ([MyLibraryPage.libraryClock]). */
 private const val SONGS_IN_CLOCK = " songs="
@@ -111,6 +114,9 @@ internal data class MyLibraryPage(
     val songCount: Int,
     val entities: CacheEntities,
     val showsEverything: Boolean? = null,
+    val publishesPlaylists: Boolean = false,
+    /** Another figure than the last one says that `getPlaylists` has news. */
+    val playlistSet: String? = null,
     val songSet: String? = null,
     /** The listed songs that are in through their album alone. */
     val songsByAlbum: Set<String> = emptySet(),
@@ -173,7 +179,7 @@ internal class OpenSubsonicMyLibraryTransport(private val reader: LibraryReader)
         val body = parseReaderDulcetLibrary(sent.response.body)
         val clock = if (body.songSet == null) body.libraryClock else body.libraryClock?.let { "$it$SONGS_IN_CLOCK${body.songCount}:${body.songSet}" }
         return MyLibraryPage(sent.issueSeq, clock, body.artistCount, body.albumCount, body.songCount, body.entities, body.showsEverything,
-            serverTotals = body.serverTotals, songSet = body.songSet, songsByAlbum = body.songsByAlbum, addedAt = body.addedAt)
+            publishesPlaylists = body.publishesPlaylists, playlistSet = body.playlistSet, serverTotals = body.serverTotals, songSet = body.songSet, songsByAlbum = body.songsByAlbum, addedAt = body.addedAt)
     }
 
     override suspend fun setMembership(target: LibraryEntityRef, member: Boolean, albumSongs: Boolean, removedAgoMillis: Long) {
@@ -181,10 +187,11 @@ internal class OpenSubsonicMyLibraryTransport(private val reader: LibraryReader)
             LibraryEntityKind.Track -> "id"
             LibraryEntityKind.Album -> "albumId"
             LibraryEntityKind.Artist -> "artistId"
+            LibraryEntityKind.Playlist -> "playlistId"
         }
         val parameters = mapOf(parameter to target.rawId)
         if (member) reader.sendChecked("addToDulcetLibrary", parameters)
-        else reader.sendChecked("removeFromDulcetLibrary", if (albumSongs) parameters + ("albumSongs" to "true") + ("removedAgo" to removedAgoMillis.toString()) else parameters)
+        else reader.sendChecked("removeFromDulcetLibrary", if (albumSongs && target.kind != LibraryEntityKind.Playlist) parameters + ("albumSongs" to "true") + ("removedAgo" to removedAgoMillis.toString()) else parameters)
     }
 
     override suspend fun setShowsEverything(showsEverything: Boolean) {
@@ -210,6 +217,8 @@ internal data class MyLibraryState(
     val readAtWall: Long?,
     val showsEverything: Boolean = false,
     val canChooseShows: Boolean = false,
+    /** Null where the server has one list of playlists. */
+    val playlistLibraries: PlaylistLibraries? = null,
 )
 
 internal data class MyLibraryMember(val kind: CacheItemKind, val rawId: String, val added: LibraryAdded)
@@ -250,7 +259,7 @@ internal class LibraryMembers(
 
     fun apply(kind: LibraryEntityKind, rawId: String, member: Boolean, madeAt: Long) {
         when (kind) {
-            LibraryEntityKind.Artist -> Unit
+            LibraryEntityKind.Artist, LibraryEntityKind.Playlist -> Unit
             LibraryEntityKind.Album -> {
                 if (member) {
                     albums[rawId] = pending(madeAt)
@@ -301,16 +310,34 @@ internal class MyLibraryStore(private val database: DulcetDatabase, private val 
             it.read_at_wall,
             it.shows_everything == 1L,
             it.can_choose_shows == 1L,
+            if (it.advertised == 1L && it.playlist_libraries == 1L) PlaylistLibraries(publishes = it.publishes_playlists == 1L) else null,
         )
     }
 
-    fun setAdvertised(advertised: Boolean, canChooseShows: Boolean = false) = database.transaction {
-        queries.ensureState(serverId)
-        queries.updateAdvertised(
-            advertised = if (advertised) 1L else 0L,
-            can_choose_shows = if (advertised && canChooseShows) 1L else 0L,
-            server_id = serverId,
-        )
+    /** [MyLibraryState.playlistLibraries], held between writes: every playlist row asks for it. */
+    fun playlistLibraries(): PlaylistLibraries? =
+        (heldPlaylistLibraries ?: PlaylistLibrariesHeld(state()?.playlistLibraries).also { heldPlaylistLibraries = it }).value
+
+    private class PlaylistLibrariesHeld(val value: PlaylistLibraries?)
+
+    private var heldPlaylistLibraries: PlaylistLibrariesHeld? = null
+
+    fun setAdvertised(advertised: Boolean, canChooseShows: Boolean = false, playlistLibraries: Boolean = false) {
+        database.transaction {
+            queries.ensureState(serverId)
+            queries.updateAdvertised(
+                advertised = if (advertised) 1L else 0L,
+                can_choose_shows = if (advertised && canChooseShows) 1L else 0L,
+                playlist_libraries = if (advertised && playlistLibraries) 1L else 0L,
+                server_id = serverId,
+            )
+        }
+        heldPlaylistLibraries = null
+    }
+
+    fun setPublishesPlaylists(publishes: Boolean) {
+        queries.updatePublishesPlaylists(if (publishes) 1L else 0L, serverId)
+        heldPlaylistLibraries = null
     }
 
     fun setShowsEverything(showsEverything: Boolean) = database.transaction {
@@ -333,6 +360,9 @@ internal class MyLibraryStore(private val database: DulcetDatabase, private val 
 
     /** The server's membership of [target] as last read, and the issue of that read; null when unknown. */
     fun serverState(target: LibraryEntityRef): Pair<Int?, Long>? {
+        if (target.kind == LibraryEntityKind.Playlist) {
+            return cache.playlist(target.rawId)?.let { (if (it.record.inLibrary == true) 1 else 0) to it.row.issueSeq }
+        }
         val row = queries.selectItem(serverId, target.kind.cacheKind.wireName, target.rawId).executeAsOneOrNull()
         if (row?.member != 1L && target.kind == LibraryEntityKind.Track && albumSongs()) {
             val album = cache.albumRawIdOf(target.rawId)?.let { queries.selectItem(serverId, CacheItemKind.Album.wireName, it).executeAsOneOrNull() }
@@ -359,6 +389,11 @@ internal class MyLibraryStore(private val database: DulcetDatabase, private val 
      * was made here, which stands as the added time until a read brings the server's (version 3).
      */
     fun adopt(target: LibraryEntityRef, member: Boolean, issueSeq: Long, madeAt: Long) = database.transaction {
+        // Whose library a playlist is in stands on its own row, as `getPlaylists` says it.
+        if (target.kind == LibraryEntityKind.Playlist) {
+            database.seenCacheQueries.adoptPlaylistInLibrary(if (member) 1L else 0L, issueSeq, serverId, target.rawId)
+            return@transaction
+        }
         if (!member && albumSongs()) adoptAlbumSongs(target, issueSeq)
         write(target.kind.cacheKind, target.rawId, member, issueSeq, insertIfAbsent = true, madeAt = madeAt.takeIf { albumSongs() })
     }
@@ -366,7 +401,7 @@ internal class MyLibraryStore(private val database: DulcetDatabase, private val 
     /** What the server did beside the acknowledged removal itself (version 3): see [LibraryMembers]. */
     private fun adoptAlbumSongs(removed: LibraryEntityRef, issueSeq: Long) {
         when (removed.kind) {
-            LibraryEntityKind.Artist -> Unit
+            LibraryEntityKind.Artist, LibraryEntityKind.Playlist -> Unit
             LibraryEntityKind.Album -> cache.trackIdsForAlbum(removed.rawId).forEach { write(CacheItemKind.Track, it, member = false, issueSeq, insertIfAbsent = false) }
             LibraryEntityKind.Track -> {
                 val album = cache.albumRawIdOf(removed.rawId) ?: return
@@ -544,12 +579,15 @@ internal data class MyLibrarySnapshot(
     val showsEverything: Boolean = false,
     /** True when the server advertises `dulcetLibrary` v2, so the person can choose what Library shows. */
     val canChooseShows: Boolean = false,
+    val playlistLibraries: PlaylistLibraries? = null,
     /** True when an added album's songs are in [songs] and one of them can leave alone (`dulcetLibrary` v3). */
     val albumSongs: Boolean = false,
     /** Songs a pending change takes out of the library, whatever is known of their album. */
     val takenOutSongs: Set<String> = emptySet(),
     /** What the server last said it holds; null from a server that does not say, and before the first answer. */
     val serverTotals: ServerLibraryTotals? = null,
+    /** Albums that were not added themselves and have every song in the library, as [CacheAlbumRecord.songCount] counts them. */
+    val wholeAlbums: Set<String> = emptySet(),
 ) {
     /**
      * The albums to say an artist has. The server's count is of its whole discography; offline
@@ -561,12 +599,14 @@ internal data class MyLibrarySnapshot(
         } else artist.record.albumCount
 
     fun membership(kind: CacheItemKind, rawId: String, albumRawId: String? = null): MyLibraryMembership = when {
-        availability != MyLibraryAvailability.Available -> MyLibraryMembership.Unknown
+        // A playlist's own row says whose library it is in ([LibraryItem.Playlist.inMyLibrary]).
+        availability != MyLibraryAvailability.Available || kind == CacheItemKind.Playlist -> MyLibraryMembership.Unknown
         rawId in memberIds[kind].orEmpty() -> MyLibraryMembership.Added
         kind == CacheItemKind.Track && rawId !in takenOutSongs && (
             rawId in tracksOfMemberAlbums ||
                 (albumRawId != null && albumRawId in memberIds[CacheItemKind.Album].orEmpty())
             ) -> MyLibraryMembership.Added
+        kind == CacheItemKind.Album && rawId in wholeAlbums -> MyLibraryMembership.Added
         kind == CacheItemKind.Album && rawId in albumsWithMemberSongs -> MyLibraryMembership.Partial
         complete -> MyLibraryMembership.NotAdded
         else -> MyLibraryMembership.Unknown
@@ -622,6 +662,7 @@ internal class MyLibrary(
 
     init {
         favourites.membershipDelivery = this
+        reader.playlistLibraries = { guarded(null) { store.playlistLibraries() } }
         if (availability() == MyLibraryAvailability.Available) installSink()
         // Outcomes, not change listeners: the session's change-listener count stays the searches'
         // and windows' own (a closed search must leave it at zero).
@@ -668,7 +709,7 @@ internal class MyLibrary(
     override suspend fun setMembership(target: LibraryEntityRef, member: Boolean, madeAt: Long) {
         val cache = reader.cache
         val meant = when (target.kind) {
-            LibraryEntityKind.Artist -> emptyList()
+            LibraryEntityKind.Artist, LibraryEntityKind.Playlist -> emptyList()
             LibraryEntityKind.Album -> cache.trackIdsForAlbum(target.rawId)
             LibraryEntityKind.Track -> listOfNotNull(cache.albumRawIdOf(target.rawId))
         } + target.rawId
@@ -701,7 +742,7 @@ internal class MyLibrary(
                     .forEach { favourites.setInLibrary(it.target, true) }
                 // The album waits to leave and takes this song along, so the song has to be added again after it.
                 LibraryEntityKind.Track -> if (reader.cache.albumRawIdOf(target.rawId)?.let { pendingAlbum(it) } == false) serverHolds = false
-                LibraryEntityKind.Artist -> Unit
+                LibraryEntityKind.Artist, LibraryEntityKind.Playlist -> Unit
             }
         }
         return favourites.setInLibrary(target, true, serverHolds).also { changed() }
@@ -727,7 +768,7 @@ internal class MyLibrary(
                 .filter { it.target.kind == LibraryEntityKind.Track && it.value == 1 && reader.cache.albumRawIdOf(it.target.rawId) == target.rawId }
                 .forEach { favourites.setInLibrary(it.target, false, serverHolds = false) }
             val held = when (target.kind) {
-                LibraryEntityKind.Artist -> null
+                LibraryEntityKind.Artist, LibraryEntityKind.Playlist -> null
                 LibraryEntityKind.Album -> true.takeIf { store.holdsSongsOf(target) }
                 LibraryEntityKind.Track -> (albumRawId ?: reader.cache.albumRawIdOf(target.rawId))
                     ?.let { album -> true.takeIf { pendingAlbum(album) ?: (store.isMember(CacheItemKind.Album, album) == true) } }
@@ -893,14 +934,21 @@ internal class MyLibrary(
 
     // ---- Internals --------------------------------------------------------------------------------
 
+    /** The figure `getPlaylists` was last asked for with; none yet when the app starts. */
+    private var playlistSet: String? = null
+
     private suspend fun refreshLocked(): MyLibraryRefreshOutcome {
+        var playlistsMoved = false
         if (!detectedThisConnection) {
             val version = dulcetLibraryVersionIn(transport.advertisedVersions())
             val advertised = version != null
             val canChooseShows = (version ?: 0) >= 2
             store.speaksAlbumSongs = version?.let { it >= DULCET_LIBRARY_ALBUM_SONGS_VERSION }
             val before = availability()
-            store.setAdvertised(advertised, canChooseShows)
+            val playlistsBefore = store.playlistLibraries()
+            store.setAdvertised(advertised, canChooseShows, playlistLibraries = (version ?: 0) >= DULCET_LIBRARY_PLAYLISTS_VERSION)
+            // The rows held were read before the server said whose they are and what may be done with them.
+            playlistsMoved = (playlistsBefore == null) != (store.playlistLibraries() == null)
             detectedThisConnection = true
             if (advertised) installSink() else reader.cache.membershipSink = null
             if (before != availability() && reader.canSend) {
@@ -909,19 +957,28 @@ internal class MyLibrary(
                 reader.scope.launch { guardedSuspend { favourites.flush() } }
             }
         }
-        if (availability() != MyLibraryAvailability.Available) return MyLibraryRefreshOutcome.Unavailable
+        if (availability() != MyLibraryAvailability.Available) {
+            if (playlistsMoved) playlistsChanged()
+            return MyLibraryRefreshOutcome.Unavailable
+        }
         val state = store.state()
         val probe = transport.page(0, 1, null, store.albumSongs())
         writePage(probe)
         probe.showsEverything?.let { store.setShowsEverything(it) }
+        // Where `changed` stands still a scan changed the songs, or this is the first read that lists
+        // the songs of added albums: neither is an addition `since` could list.
+        val written = state?.libraryClock?.substringBefore(SONGS_IN_CLOCK) != probe.libraryClock?.substringBefore(SONGS_IN_CLOCK)
+        store.playlistLibraries()?.let { held ->
+            if (held.publishes != probe.publishesPlaylists) store.setPublishesPlaylists(probe.publishesPlaylists)
+            if (held.publishes != probe.publishesPlaylists || probe.playlistSet != playlistSet) playlistsMoved = true
+            playlistSet = probe.playlistSet
+        }
+        if (playlistsMoved) playlistsChanged()
         if (state?.complete == true && state.libraryClock != null && probe.libraryClock == state.libraryClock &&
             libraryClockNamesSongs(state.libraryClock, store::songIds)
         ) {
             return MyLibraryRefreshOutcome.Unchanged
         }
-        // Where `changed` stands still a scan changed the songs, or this is the first read that lists
-        // the songs of added albums: neither is an addition `since` could list.
-        val written = state?.libraryClock?.substringBefore(SONGS_IN_CLOCK) != probe.libraryClock?.substringBefore(SONGS_IN_CLOCK)
         if (state?.complete == true && state.libraryClock != null && written &&
             libraryClockCoversAlbumSongs(state.libraryClock) == libraryClockCoversAlbumSongs(probe.libraryClock)
         ) {
@@ -1109,6 +1166,13 @@ internal class MyLibrary(
         }
     }
 
+    /** Shows every list of playlists again, and reads the server's once more if this device has it. */
+    private fun playlistsChanged() {
+        guarded(Unit) { reader.republishPlaylists(emptySet()) }
+        if (!reader.canSend || reader.cache.listState(canonicalListKey("getPlaylists", emptyMap())) == null) return
+        reader.scope.launch { guardedSuspend { reader.rereadList(LibraryQuery.Playlists) } }
+    }
+
     private fun launchRefresh() {
         reader.scope.launch { guardedSuspend { refresh() } }
     }
@@ -1243,11 +1307,15 @@ internal class MyLibrary(
             },
             memberIds = members,
             albumsWithMemberSongs = memberTrackAlbums,
+            wholeAlbums = albums.mapNotNullTo(mutableSetOf()) { album ->
+                album.record.rawId.takeIf { !album.explicitlyAdded && album.memberSongCount > 0 && album.record.songCount?.let { album.memberSongCount >= it } == true }
+            },
             tracksOfMemberAlbums = tracksOfMemberAlbums,
             memberSongCounts = songsByAlbum.mapValues { it.value.size },
             complete = state?.complete == true,
             showsEverything = availability == MyLibraryAvailability.Available && state?.canChooseShows == true && state.showsEverything,
             canChooseShows = availability == MyLibraryAvailability.Available && state?.canChooseShows == true,
+            playlistLibraries = state?.playlistLibraries,
             albumSongs = albumSongs,
             takenOutSongs = library.takenOut,
             serverTotals = serverTotals.takeIf { availability == MyLibraryAvailability.Available },

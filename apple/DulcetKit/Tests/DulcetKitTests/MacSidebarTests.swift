@@ -170,10 +170,14 @@ private let allPlaylists = DulcetReaderRoute.myLibrarySection(.playlists)
     #expect(store.readerPath == [allPlaylists])
     // From the sidebar, or somewhere else.
     store.chooseSidebarRow(.page(gone))
-    store.leaveDeletedPlaylist(before: [gone, kept], now: [gone])
+    store.leaveDeletedPlaylist(before: [gone: allPlaylists, kept: allPlaylists], now: [gone: allPlaylists])
     #expect(store.readerPath == [gone])
-    store.leaveDeletedPlaylist(before: [gone, kept], now: [kept])
+    store.leaveDeletedPlaylist(before: [gone: allPlaylists, kept: allPlaylists], now: [kept: allPlaylists])
     #expect(store.readerPath == [allPlaylists])
+    // Its maker took it off the server.
+    store.chooseSidebarRow(.page(gone))
+    store.leaveDeletedPlaylist(before: [gone: .serverSection(.playlists)], now: [:])
+    #expect(store.readerPath == [.serverSection(.playlists)])
     // Opened from another page, it only leaves that page's Back.
     store.chooseSidebarRow(.page(songs))
     store.pushReaderPage(gone)
@@ -275,14 +279,32 @@ private let allPlaylists = DulcetReaderRoute.myLibrarySection(.playlists)
         #expect(both.sections.filter { $0.holds(row.section) }.count == 1, "a row whose section is not found is drawn empty")
     }
     #expect(library.listedEntries(folded: [.playlists]).last?.title == "Playlists")
-    #expect(library.listedEntries(folded: [.playlists], keeping: .page(.playlist(id("2")))).last?.title == "Road 9", "the lit one stays")
+    #expect(library.listedEntries(folded: [.playlists], keeping: .init(section: .playlists, row: .page(.playlist(id("2"))))).last?.title == "Road 9", "the lit one stays")
     #expect(Set(rows.map(\.row)).count == rows.count, "a row of one library never lights the other's")
     #expect(rows.filter { $0.section == .pinned }.map(\.row) == [.page(.album(id("album-of-t"))), .page(.artist(id("x")))])
 
     #expect(titles(DulcetMacSidebarContent(hasLibrary: false), .places) == ["Search", "Home", "New", "Radio", "Library"])
     // A playlist made here changes its id when the server has it, which is not a deletion.
     let made = DulcetMacSidebarContent(playlists: [item("playlist", "local", title: "Made", local: true)] + playlists)
-    #expect(!made.savedPlaylistRows.contains(.playlist(id("local"))))
+    #expect(made.savedPlaylists[.playlist(id("local"))] == nil)
+}
+
+@MainActor
+@Test func eachLibraryNamesItsOwnPlaylistsInTheSidebar() throws {
+    let mine = item("playlist", "mine", title: "Car Karaoke"), theirs = item("playlist", "theirs", title: "Christmas Dinner")
+    let content = DulcetMacSidebarContent(hasMyLibrary: true, hasServerPlaylists: true, playlists: [mine], serverPlaylists: [theirs, mine])
+    let server = try #require(content.sections.last)
+    #expect(server.entries.map(\.title) == ["Artists", "Albums", "Songs", "Genres", "Playlists"])
+    #expect(server.entries.last?.list?.entries.map(\.title) == ["Car Karaoke", "Christmas Dinner"])
+    #expect(server.entries.last?.id.row == .page(.serverSection(.playlists)))
+    // One of a person's own that is on the server too lights where it was chosen, and in My Library without a choice.
+    let row = DulcetMacSidebarRow.page(.playlist(id("mine"))), onServer = DulcetMacSidebarEntry.ID(section: .serverPlaylists, row: row)
+    #expect(content.entry(for: row, chosen: nil)?.section == .playlists)
+    #expect(content.entry(for: row, chosen: onServer) == onServer)
+    #expect(server.listedEntries(folded: [.serverPlaylists], keeping: content.entry(for: row, chosen: nil)).last?.title == "Playlists")
+    #expect(content.savedPlaylists == [.playlist(id("mine")): allPlaylists, .playlist(id("theirs")): .serverSection(.playlists)])
+    // A server without the feature has one list, in My Library.
+    #expect(DulcetMacSidebarContent(hasMyLibrary: true, playlists: [mine]).sections.last?.entries.contains { $0.list != nil } == false)
 }
 
 @Test func aRowsPagesAreDrawnWithItsFirstPage() {

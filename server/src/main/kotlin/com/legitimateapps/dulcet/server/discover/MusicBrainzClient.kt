@@ -47,12 +47,22 @@ class MusicBrainzClient(private val http:PoliteHttp,private val cache:DiscoverCa
     suspend fun album(groupMbid:String)=load("/ws/2/release-group/${canonicalMbid(groupMbid)}",mapOf("inc" to "artist-credits+url-rels")) { item(it,DiscoverKind.Album) }
     /** The album a recording is best known from: a studio album before an EP, a single and collections, the earliest of its kind. */
     suspend fun albumOfSong(recordingMbid:String):Cached<DiscoverItem?> = load("/ws/2/recording/${canonicalMbid(recordingMbid)}",mapOf("inc" to "releases+release-groups+artist-credits")) { root ->
-        val groups=(root["releases"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.sortedBy { if(it.text("status")=="Official")0 else 1 }.mapNotNull { it["release-group"] as? JsonObject }
-        fun rank(group:JsonObject):Int = (if((group["secondary-types"] as? JsonArray).isNullOrEmpty())0 else 10)+when(group.text("primary-type")) { "Album"->0;"EP"->1;"Single"->2;else->3 }
-        groups.minWithOrNull(compareBy({ rank(it) },{ it.text("first-release-date")?.ifBlank { null } ?: "9999" }))?.let { group ->
-            val album=item(group,DiscoverKind.Album)
-            // A recording's releases come without the album's own artists; the recording's are the nearest thing.
-            if(group["artist-credit"]!=null)album else item(JsonObject(group+("artist-credit" to (root["artist-credit"] ?: JsonArray(emptyList())))),DiscoverKind.Album)
+        albumsOf(root).minWithOrNull(ORIGINAL)?.album
+    }
+    data class SongOn(val album:DiscoverItem,val isCollection:Boolean)
+    data class Recording(val id:String,val title:String,val artist:String,val albums:List<SongOn>)
+    /** The recordings that carry this ISRC, with the albums each is on. */
+    suspend fun recordingsWithIsrc(isrc:String):List<Recording> = load("/ws/2/recording",mapOf("query" to "isrc:${requireNotNull(isrcOrNull(isrc))}","limit" to "25")) { root ->
+        root.rows("recordings").map { it.obj() }.map { Recording(canonicalMbid(it.requiredText("id")),it.requiredText("title"),it.artistCredit(),albumsOf(it)) }
+    }.value
+    /** Official releases count before others. A release that comes without its own artists goes by the recording's. */
+    private fun albumsOf(recording:JsonObject):List<SongOn> {
+        val releases=(recording["releases"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+        return releases.filter { it.text("status")=="Official" }.ifEmpty { releases }.mapNotNull { release ->
+            val group=release["release-group"] as? JsonObject ?: return@mapNotNull null
+            val credit=group["artist-credit"] ?: release["artist-credit"] ?: recording["artist-credit"] ?: JsonArray(emptyList())
+            val date=group.text("first-release-date")?.ifBlank { null } ?: release.text("date")?.ifBlank { null }
+            SongOn(item(JsonObject(group+mapOf("artist-credit" to credit)+listOfNotNull(date?.let { "first-release-date" to JsonPrimitive(it) })),DiscoverKind.Album).copy(primaryType=group.text("primary-type")),!(group["secondary-types"] as? JsonArray).isNullOrEmpty())
         }
     }
     /** The albums whose editions carry this barcode, however many leading zeros it was written with. */
@@ -127,7 +137,11 @@ class MusicBrainzClient(private val http:PoliteHttp,private val cache:DiscoverCa
         }.value
     }
     data class FirstRelease(val date:String?,val compilation:Boolean)
-    companion object { const val BATCH=50 }
+    companion object {
+        const val BATCH=50
+        /** The album a recording is best known from comes first: a studio album before an EP, a single and collections, the earliest of its kind. */
+        internal val ORIGINAL=compareBy<SongOn>({ it.isCollection },{ when(it.album.primaryType) { "Album"->0;"EP"->1;"Single"->2;else->3 } },{ it.album.releaseDate ?: "9999" })
+    }
     private fun item(root:JsonObject,kind:DiscoverKind):DiscoverItem {
         val id=canonicalMbid(root.requiredText("id")); val date=root.text("first-release-date")
         val ids=mutableMapOf(kind.registryKey to id)

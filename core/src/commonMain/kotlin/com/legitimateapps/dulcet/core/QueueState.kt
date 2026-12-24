@@ -236,6 +236,33 @@ internal class PersistentQueueStore(
         return load(serverId)
     }
 
+    /**
+     * Goes on with the list this queue was started from, in one write: [entries] follow the person's own
+     * songs, before AutoPlay's, and of the songs already heard only the last [keptHeard] stay. Shuffled, they
+     * are heard in an order of their own; turning shuffle off gives them the list's.
+     */
+    fun goOn(serverId: ServerId, entries: List<QueueEntry>, before: QueueEntryId?, keptHeard: Int, random: Random): QueueState {
+        require(entries.all { it.providerItemId.providerInstanceId == serverId.value })
+        val state = load(serverId)
+        val heard = state.entries.take(((state.currentIndex ?: 0) - keptHeard).coerceAtLeast(0)).mapTo(mutableSetOf()) { it.queueEntryId }
+        fun <T> List<T>.with(added: List<T>, id: (T) -> QueueEntryId): List<T> {
+            val place = indexOfFirst { id(it) == before }.takeIf { it >= 0 } ?: size
+            return (take(place) + added + drop(place)).filter { id(it) !in heard }
+        }
+        val original = selectByOriginalPosition(serverId).map(StoredQueueEntry::entry).with(entries, QueueEntry::queueEntryId)
+        val shuffled = state.shuffleState == QueueShuffleState.Enabled
+        val places = (if (shuffled) state.entries.with(entries.shuffled(random), QueueEntry::queueEntryId) else original)
+            .withIndex().associate { it.value.queueEntryId to it.index.toLong() }
+        rewriteQueue(
+            serverId,
+            original.mapIndexed { index, entry -> StoredQueueEntry(entry, index.toLong(), places.getValue(entry.queueEntryId)) },
+            state.currentIndex?.let(state.entries::get)?.queueEntryId,
+            state.repeatMode,
+            state.shuffleState,
+        )
+        return load(serverId)
+    }
+
     /** The queue stops being a station and keeps its entries. */
     fun endStation(serverId: ServerId): QueueState {
         val repeatMode = repeatModeToCarry(serverId)

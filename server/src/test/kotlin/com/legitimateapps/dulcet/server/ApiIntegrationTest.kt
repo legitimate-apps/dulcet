@@ -241,7 +241,7 @@ class ApiIntegrationTest {
         val album=ctx.db.read { string("SELECT album_id FROM track ORDER BY id LIMIT 1")!! }
         assertEquals(HttpStatusCode.OK,client.put("/dulcet/v1/me/library/$album") { bearerAuth(token) }.status)
         assertEquals(1,search("q=Album&types=album&scope=library").obj()["albums"]!!.jsonObject["items"]!!.jsonArray.size)
-        assertEquals(0,search("q=Mix&types=playlist&scope=library").obj()["playlists"]!!.jsonObject["items"]!!.jsonArray.size)
+        assertEquals(listOf("Mix Alpha","Mix Bravo","Mix Charlie","Mix Delta"),search("q=Mix&types=playlist&scope=library").obj()["playlists"]!!.jsonObject["items"]!!.jsonArray.map { it.jsonObject["name"]!!.jsonPrimitive.content },"one's own playlists are in one's library")
         // Artist album appearances must respect roles independently of albumArtist credits.
         val artist=ctx.db.read { string("SELECT id FROM artist ORDER BY id LIMIT 1")!! }
         val track=ctx.db.read { string("SELECT id FROM track WHERE album_id=?",album)!! }

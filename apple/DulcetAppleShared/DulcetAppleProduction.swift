@@ -204,6 +204,9 @@ enum DulcetAppleProduction {
             reachability: reachability,
             foreground: initialForeground
         )
+        #if os(macOS) || os(iOS)
+        librarySession.pageFiles = .production()
+        #endif
         librarySession.wantsPlaybackConnectionRecovery = { [weak playbackController] in
             playbackController?.wantsPlaybackConnectionRecovery == true
         }
@@ -362,6 +365,7 @@ enum DulcetAppleProduction {
         accountSource.onArtworkReplaced = { [weak playbackController] in playbackController?.systemArtworkWasReplaced($0) }
         let store = DulcetPresentationStore(source: accountSource)
         DulcetSystemActions.shared.store = store
+        store.keepQueueGoing(in: .standard)
         DulcetSurfacePublisher.shared.attach(store)
         store.likeCommandDriver = DulcetLikeCommandDriver(store: store)
         store.connectionsManager = connections
@@ -1113,6 +1117,21 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
             listener: listener
         )
         return DulcetCoreWindowSubscription(subscription: subscription, listener: listener)
+    }
+
+    func readOn(
+        _ query: DulcetLibraryQuery, after: [String], offset: Int, count: Int, sort: String?, filter: String?,
+        completion: @escaping @MainActor (DulcetListRun?) -> Void
+    ) {
+        _ = client.readOn(
+            request: Self.request(query), after: after, offset: Int32(clamping: offset), count: Int32(clamping: count),
+            sort: sort, filter: filter
+        ) { run in
+            let copy = run.map {
+                DulcetListRun(items: $0.items.compactMap(Self.copy), passed: $0.passed, nextOffset: Int($0.nextOffset), ends: $0.ends)
+            }
+            MainActor.assumeIsolated { completion(copy) }
+        }
     }
 
     nonisolated fileprivate static func request(_ query: DulcetLibraryQuery) -> AppleLibraryWindowRequest {

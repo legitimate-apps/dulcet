@@ -86,7 +86,9 @@ class ApiWishlist(private val ctx:ServerContext) {
         post("/me/wishes/{wishId}/reject-match") {val p=call.principal(ctx,"user:write");requireEnabled("/me/wishes");val result=reject(p.user.id,call.body(),call.parameters["wishId"]!!);call.stamp(ctx,p);call.send(projectMutation(result),cacheable=false)}
         post("/discover/rejected-matches") {val p=call.principal(ctx,"user:write");requireEnabled("/discover/rejected-matches");val result=reject(p.user.id,call.body());call.stamp(ctx,p);call.send(projectMutation(result),cacheable=false)}
         get("/admin/wishes") {val p=call.principal(ctx,"admin");requireEnabled("/admin/wishes");call.stamp(ctx,p);call.send(page(p,true,call.request.queryParameters.entries().associate {it.key to it.value.first()}))}
-        patch("/admin/wishes/{wishId}") {val p=call.principal(ctx,"admin");requireEnabled("/admin/wishes");val body=call.body();val album=if("externalIds" in body)ctx.wishlist.setAlbum(p,call.parameters["wishId"]!!,wishIds(body.wishObject("externalIds")),call.request.headers[HttpHeaders.IfMatch]?.removeSurrounding("\"")) else null
+        patch("/admin/wishes/{wishId}") {val p=call.principal(ctx,"admin");requireEnabled("/admin/wishes");val body=call.body();val album=if("externalIds" in body)wishIds(body.wishObject("externalIds")).let { ids ->
+            val title=try { mbidOrNull(ids[DiscoverKind.Album.registryKey])?.let { kotlinx.coroutines.withTimeoutOrNull(3_000) { ctx.musicBrainz.album(it).value.title } } } catch(_:UpstreamUnavailable) { null } catch(_:UpstreamNotFound) { null }
+            ctx.wishlist.setAlbum(p,call.parameters["wishId"]!!,ids,call.request.headers[HttpHeaders.IfMatch]?.removeSurrounding("\""),title) } else null
             val wish=if(album!=null && "state" !in body)album else ctx.wishlist.setState(p,call.parameters["wishId"]!!,body.wishString("state",true)!!,body.wishString("note"),if(album!=null)null else call.request.headers[HttpHeaders.IfMatch]?.removeSurrounding("\""),noteProvided="note" in body);call.stamp(ctx,p);call.send(wishJson(ctx.wishlist.present(wish)),etag=wish.revision,cacheable=false)}
     }
 }

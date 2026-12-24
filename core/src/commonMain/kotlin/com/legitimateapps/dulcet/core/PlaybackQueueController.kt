@@ -414,6 +414,29 @@ internal class PlaybackQueueController(
     }
 
     /**
+     * The next [items] of the list this queue was started from ([PersistentQueueStore.goOn]). Nobody asked
+     * for them just now, so a queue that is gone, or has become a station, is left as it is.
+     */
+    fun goOn(items: List<PlaybackQueueItem>, sourceContext: QueueSourceContext, keptHeard: Int): PlaybackQueueTransition {
+        val serverId = queues.activeServerId() ?: return emptyTransition()
+        val state = queues.load(serverId)
+        val entries = items.filter { it.itemId.providerInstanceId == serverId.value && canPlayItem(it.itemId) }.map { item ->
+            QueueEntry(
+                queueEntryId = nextQueueEntryId(),
+                providerItemId = item.itemId,
+                sourceContext = sourceContext,
+                addedBy = QueueAddedBy.PlayNow,
+                duration = item.duration,
+                albumRawId = item.albumRawId,
+            )
+        }
+        if (entries.isEmpty() || state.entries.isEmpty() || state.station != null) return emptyTransition()
+        val before = state.firstUpcomingAutoplayIndex()?.let { state.entries[it].queueEntryId }
+        queues.goOn(serverId, entries, before, keptHeard, shuffleRandom)
+        return editedTransition()
+    }
+
+    /**
      * The person's AutoPlay setting (§14.8). Turning it off removes the AutoPlay entries that
      * have not played yet; the current one, if AutoPlay chose it, plays on.
      */

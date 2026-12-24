@@ -9,11 +9,12 @@ struct DulcetRequestButton: View {
     /// Where it was asked for; Search when nothing else is named.
     var source: DulcetWishSource? = nil
     var identifiers: (ask: String, asked: String)? = nil
+    var size = DulcetRequestSize.row
     /// Tapped here just now, so the arrow drops. A row that comes on screen already asked for stands still.
     @State private var isNew = false
 
     var body: some View {
-        if let row = model.row(for: item) {
+        if let row = model.row(for: item), !row.isRefused {
             let state = DulcetWishlistRowPresentation(row: row).stateTitle
             Menu {
                 Section(state) {
@@ -28,10 +29,10 @@ struct DulcetRequestButton: View {
                     switch row.wish?.state {
                     case "unavailable": Image(systemName: "xmark").dulcetForeground(.secondaryTextOnWindow)
                     case "fulfilled": Image(systemName: "checkmark").dulcetForeground(.accentIconOnWindow)
-                    default: DulcetRequestCapsule(isAsked: true, drops: isNew)
+                    default: DulcetRequestCapsule(isAsked: true, drops: isNew, size: size)
                     }
                 }
-                .dulcetRequestTarget()
+                .dulcetRequestTarget(size)
             }
             .menuStyle(.button)
             .menuIndicator(.hidden)
@@ -45,7 +46,7 @@ struct DulcetRequestButton: View {
                 isNew = true
                 model.add(item, source: source ?? .init(type: "search", id: item.id))
             } label: {
-                DulcetRequestCapsule(isAsked: false, drops: false).dulcetRequestTarget()
+                DulcetRequestCapsule(isAsked: false, drops: false, size: size).dulcetRequestTarget(size)
             }
             .buttonStyle(.plain)
             .fixedSize()
@@ -58,21 +59,33 @@ struct DulcetRequestButton: View {
     }
 }
 
+/// Beside a title in a list, or alone in an album page's header, where Play would be.
+enum DulcetRequestSize {
+    case row, page
+    var width: CGFloat {
+#if os(macOS)
+        self == .page ? 48 : 36
+#else
+        self == .page ? 75 : 48 // As high as Play beside it.
+#endif
+    }
+}
+
 private extension View {
-    func dulcetRequestTarget() -> some View {
-        frame(minWidth: DulcetRequestCapsule.width, minHeight: DulcetMetrics.minimumTouchTarget).contentShape(Rectangle())
+    func dulcetRequestTarget(_ size: DulcetRequestSize) -> some View {
+        frame(minWidth: size.width, minHeight: DulcetMetrics.minimumTouchTarget).contentShape(Rectangle())
     }
 }
 
 private struct DulcetRequestCapsule: View {
-#if os(macOS)
-    static let width: CGFloat = 36 // design-token: allow the mark's own drawing
-#else
-    static let width: CGFloat = 48 // design-token: allow the mark's own drawing
-#endif
     let isAsked: Bool
     let drops: Bool
-    @ScaledMetric(relativeTo: .subheadline) private var scaledWidth = Self.width
+    @ScaledMetric private var scaledWidth: CGFloat
+
+    init(isAsked: Bool, drops: Bool, size: DulcetRequestSize) {
+        self.isAsked = isAsked; self.drops = drops
+        _scaledWidth = ScaledMetric(wrappedValue: size.width, relativeTo: .subheadline)
+    }
 
     var body: some View {
         let height = scaledWidth * 2 / 3

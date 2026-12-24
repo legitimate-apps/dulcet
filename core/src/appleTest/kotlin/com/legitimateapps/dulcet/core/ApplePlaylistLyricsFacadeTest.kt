@@ -42,7 +42,7 @@ class ApplePlaylistLyricsFacadeTest {
         c.client.subscribeLibraryWindow(request("playlists"), list)
         pumpUntil("the playlists list") { list.all.any { it.freshness.kind == "live" } }
 
-        val result = await<AppleLibraryPlaylistEditResult> { playlists.create("Road Trip", listOf("song-1", "song-2"), it) }
+        val result = await<AppleLibraryPlaylistEditResult> { playlists.create("Road Trip", listOf("song-1", "song-2"), false, it) }
         assertEquals("pending", result.record)
         assertNull(result.errorKind)
         val localId = assertNotNull(result.localId)
@@ -128,7 +128,7 @@ class ApplePlaylistLyricsFacadeTest {
         val c = h.client(h.playlists)
         val playlists = AppleLibraryPlaylistClient(c.client)
         c.close()
-        assertEquals("closed", await<AppleLibraryPlaylistEditResult> { playlists.create("Late", emptyList(), it) }.errorKind)
+        assertEquals("closed", await<AppleLibraryPlaylistEditResult> { playlists.create("Late", emptyList(), false, it) }.errorKind)
     }
 
     @Test

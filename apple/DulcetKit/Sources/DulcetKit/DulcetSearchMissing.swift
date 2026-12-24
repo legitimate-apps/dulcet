@@ -7,6 +7,38 @@ struct DulcetSearchMissingSource {
     let open: (DulcetDiscoverDestination) -> Void
 }
 
+/// Albums of which the server has only some songs, by their place in the library. They stand among the server's own results,
+/// and the arrow in their row asks for the rest.
+@MainActor @Observable
+final class DulcetSearchRest {
+    var items: [String: DulcetDiscoverItem] = [:]
+    fileprivate(set) var reader: (any DulcetDiscoverReading)?
+}
+
+/// The arrow in a server album's row, when some of its songs are missing.
+struct DulcetSearchRestButton: View {
+    @Environment(DulcetSearchRest.self) private var rest: DulcetSearchRest?
+    let result: DulcetSearchResult
+
+    var body: some View {
+        if result.kind == .album, let rest, let reader = rest.reader, let item = rest.items[result.id.rawID] {
+            Request(item: item, reader: reader)
+        }
+    }
+
+    private struct Request: View {
+        let item: DulcetDiscoverItem
+        @State private var model: DulcetDiscoverModel
+        init(item: DulcetDiscoverItem, reader: any DulcetDiscoverReading) {
+            self.item = item; _model = State(initialValue: DulcetDiscoverModel(reader: reader))
+        }
+        var body: some View {
+            // The button is empty until the model is open, and an empty view never appears.
+            ZStack { DulcetRequestButton(item: item, model: model) }.onAppear { model.open() }.onDisappear { model.close() }
+        }
+    }
+}
+
 /// Which of the answers are missing here, and in what order: whatever is called exactly what was typed
 /// first, then albums, songs and artists, each kind as it was answered.
 enum DulcetSearchMissingItems {
@@ -22,6 +54,15 @@ enum DulcetSearchMissingItems {
             (publication.groups.first { $0.kind == kind }?.page?.items ?? []).filter(isMissing)
         }
         return missing.filter { folded($0.title) == typed } + missing.filter { folded($0.title) != typed }
+    }
+
+    /// The answers the page already shows as albums of the server, by the album's place there.
+    static func rest(_ items: [DulcetDiscoverItem], shown: Set<String>) -> [String: DulcetDiscoverItem] {
+        var found: [String: DulcetDiscoverItem] = [:]
+        for item in items where item.kind == "album" && item.availability.status == "partlyHeld" && item.availability.matchedTrackCount != nil {
+            if let id = item.availability.libraryItems.map(\.id).first(where: shown.contains), found[id] == nil { found[id] = item }
+        }
+        return found
     }
 
     /// Nothing more is coming for this query.
@@ -64,6 +105,9 @@ struct DulcetSearchMissing: View {
     private let source: DulcetSearchMissingSource
     private let query: String
     private let leadsPage: Bool
+    /// The server's albums on the page.
+    private let shown: Set<String>
+    @Environment(DulcetSearchRest.self) private var rest: DulcetSearchRest?
     @State private var model: DulcetDiscoverModel
     @State private var showsAll = false
     /// The query last asked, so a page that is only pausing between letters doesn't say "no results".
@@ -76,8 +120,8 @@ struct DulcetSearchMissing: View {
     private static var retries: Int { 4 }
     private static var betweenTries: Duration { .milliseconds(1500) }
 
-    init(source: DulcetSearchMissingSource, query: String, leadsPage: Bool = false) {
-        self.source = source; self.query = query; self.leadsPage = leadsPage
+    init(source: DulcetSearchMissingSource, query: String, leadsPage: Bool = false, shown: Set<String> = []) {
+        self.source = source; self.query = query; self.leadsPage = leadsPage; self.shown = shown
         _model = State(initialValue: DulcetDiscoverModel(reader: source.reader))
     }
 
@@ -86,6 +130,7 @@ struct DulcetSearchMissing: View {
             .onChange(of: DulcetSearchMissingItems.items(model.publication, query: query).map(\.id)) { _, ids in
                 places = places.filter(ids.contains) + ids.filter { !places.contains($0) }
             }
+            .onChange(of: inResults, initial: true) { _, items in rest?.reader = source.reader; rest?.items = items }
             .onAppear { model.open() }
             .onDisappear { model.close() }
             .onChange(of: query) { _, _ in showsAll = false; places = [] }
@@ -101,8 +146,14 @@ struct DulcetSearchMissing: View {
             }
     }
 
+    private var inResults: [String: DulcetDiscoverItem] {
+        rest == nil ? [:] : DulcetSearchMissingItems.rest(DulcetSearchMissingItems.items(model.publication, query: query), shown: shown)
+    }
+
     @ViewBuilder private var content: some View {
+        let above = Set(inResults.values.map(\.id))
         let items = DulcetSearchMissingItems.inPlace(DulcetSearchMissingItems.items(model.publication, query: query), after: places)
+            .filter { !above.contains($0.id) }
         let busy = DulcetSearchMissingItems.isBusy(model.publication, query: query)
         // A busy answer is final only after the last try.
         let isSettled = DulcetSearchMissingItems.isSettled(model.publication, query: query) && (!busy || asked == query)
@@ -171,15 +222,18 @@ struct DulcetSearchMissing: View {
     private static var columnWidth: CGFloat { 300 }
 }
 
-private struct DulcetSearchMissingRow: View {
+/// Something from outside the server's library: what it is, and the button that asks for it.
+struct DulcetSearchMissingRow: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let item: DulcetDiscoverItem
     let model: DulcetDiscoverModel
+    /// The artist whose page this row stands on; its rows don't repeat the name.
+    let artistPage: String?
     let open: () -> Void
     private var metrics = DulcetSongRowMetrics()
 
-    init(item: DulcetDiscoverItem, model: DulcetDiscoverModel, open: @escaping () -> Void) {
-        self.item = item; self.model = model; self.open = open
+    init(item: DulcetDiscoverItem, model: DulcetDiscoverModel, artistPage: String? = nil, open: @escaping () -> Void) {
+        self.item = item; self.model = model; self.artistPage = artistPage; self.open = open
     }
 
     private var kind: String {
@@ -192,9 +246,12 @@ private struct DulcetSearchMissingRow: View {
 
     private var detail: String {
         let presentation = DulcetDiscoverItemPresentation(item: item)
-        let held = item.availability.status == "partlyHeld" ? presentation.availabilityText : nil
+        let held = ["held", "partlyHeld"].contains(item.availability.status) ? presentation.availabilityText : nil
         let year = DulcetReleaseDatePresentation.year(item.year, originalReleaseDate: item.releaseDate)?
             .formatted(.number.grouping(.never))
+        if let artistPage {
+            return [item.artist == artistPage ? nil : item.artist, year, held].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        }
         return DulcetStrings.searchResultSubtitle(
             kind: kind, detail: [item.artist, held ?? year].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
     }
@@ -224,7 +281,7 @@ private struct DulcetSearchMissingRow: View {
             .buttonStyle(.plain)
             .accessibilityLabel(DulcetStrings.readerRowAccessibility(item.title, detail))
             .accessibilityIdentifier("discover.item.\(item.id)")
-            DulcetRequestButton(item: item, model: model)
+            DulcetRequestButton(item: item, model: model, source: artistPage == nil ? nil : .init(type: "artist", id: item.id))
         }
         .modifier(DulcetSongRowHeight(artwork: true))
     }

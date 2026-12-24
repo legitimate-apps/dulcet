@@ -30,7 +30,7 @@ public struct DulcetWishlistView: View {
                         DulcetStateMessage(symbol: "line.3.horizontal.decrease.circle", title: DulcetStrings.wishlistNoMatches,
                             action: .init(DulcetStrings.wishlistClearFilters) { filter = .init() })
                     } else {
-                        DulcetStateMessage(symbol: "bookmark", title: DulcetStrings.wishlistEmpty,
+                        DulcetStateMessage(symbol: "arrow.down.to.line", title: DulcetStrings.wishlistEmpty,
                                            message: publication.access.canAddWish && publication.access.discoverAvailable
                                                ? DulcetStrings.wishlistEmptyBody : nil)
                     }
@@ -173,7 +173,7 @@ public struct DulcetWishlistView: View {
         }.font(.caption).accessibilityElement(children: .combine)
     }
     private func remove(_ row: DulcetWishRow) -> some View {
-        Button(DulcetStrings.discoverRemoveWish, systemImage: "bookmark.slash") {
+        Button(DulcetStrings.discoverRemoveWish, systemImage: "xmark") {
             DulcetUIProofMarkers.detail("wishlist.remove", context: "key=\(row.key)")
             model.remove(row.key)
         }

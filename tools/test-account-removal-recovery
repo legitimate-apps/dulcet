@@ -155,6 +155,7 @@ __FRAMING__
     }
     func resume() { let saved = continuation; continuation = nil; saved?.resume() }
 }
+@MainActor enum DulcetCollage { static let shown = ArtworkMemory() }
 @MainActor final class ArtworkMemory {
     func remove(serverID: String) {}
 }
@@ -188,6 +189,7 @@ struct Snapshot {
     var ownerArtworkKeys: [String: String] = [:]
     func forgetArtworkOwners() { ownerArtworkKeys = [:] }
     let artworkMemoryCache = ArtworkMemory()
+    var onAccountEnding: (() -> Void)?
     var activeOperation: Operation?
     var providerInstanceID: String? = "kept"
     var artworkFetcher: AnyObject?

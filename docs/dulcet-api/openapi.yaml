@@ -4600,8 +4600,7 @@ paths:
         required: true
         schema:
           type: string
-          format: uuid
-        description: MusicBrainz artist, release-group or playlist UUID as specified by this path.
+        description: MusicBrainz artist UUID, or `deezer:` and an artist's deezerArtistId.
       - $ref: '#/components/parameters/IfNoneMatch'
       responses:
         '200':
@@ -4669,8 +4668,7 @@ paths:
         required: true
         schema:
           type: string
-          format: uuid
-        description: MusicBrainz artist, release-group or playlist UUID as specified by this path.
+        description: MusicBrainz artist UUID, or `deezer:` and an artist's deezerArtistId.
       - $ref: '#/components/parameters/DiscoverLimit'
       - $ref: '#/components/parameters/Cursor'
       - $ref: '#/components/parameters/IfNoneMatch'
@@ -5404,7 +5402,8 @@ paths:
         from the same words is updated: what the listener put in stays, what they took out stays out, and the
         list they have stays as it is until the new one is saved. With changed words it is made again in the
         same place. The body may change the request on the way. While a job is waiting or working, asking again
-        changes nothing. A playlist in the Server Library is updated only for a listener who may change its songs
+        changes nothing. With a UUID its client made as `recipeId`, and a `request`, it takes a new one: asked for
+        again, because the answer was lost on the way, it is still one playlist. A playlist in the Server Library is updated only for a listener who may change its songs
         there, else the answer is 403 `permission-denied`. Once an account's playlists for the day are used up, the
         answer is 429.
       security:
@@ -5501,6 +5500,7 @@ paths:
       summary: Put the list back as it was before the last update
       description: |
         Once, and only while the list is as the update left it (`canUndo`).
+        A name or a description the listener has given it since stays.
       security:
         - oauth2: [user:write]
         - personalToken: [user:write]
@@ -8993,7 +8993,18 @@ components:
           description: Open MusicBrainz release-group primary type.
         artistHeld:
           type: boolean
-          description: newReleases only. The caller can see one of the item's artists on this server. False when absent.
+          description: newReleases and album pages. The caller can see one of the item's artists on this server. False when absent.
+        artistItem:
+          type: object
+          description: An album page's artist in the library. Absent when there is none.
+          required:
+          - id
+          - type
+          properties:
+            id:
+              type: string
+            type:
+              type: string
     DiscoverPlaylistSummary:
       type: object
       required:
@@ -9287,7 +9298,7 @@ components:
         playlistId: {type: [string, 'null']}
         madeAt: {type: [string, 'null'], format: date-time}
         newSongs: {type: integer, description: 'Songs by the artists in the list that came to the library since it was made. Counted after a scan, without a model.'}
-        canUndo: {type: boolean}
+        canUndo: {type: boolean, description: False too after an update that left every song as it was.}
         createdAt: {type: string, format: date-time}
         expiresAt: {type: [string, 'null'], format: date-time}
         notes:
@@ -9384,7 +9395,7 @@ components:
           type: object
           additionalProperties:
             type: string
-          description: 'Canonical MusicBrainz UUID for the kind: musicbrainzArtistId, musicbrainzReleaseGroupId or musicbrainzRecordingId. An album may have deezerAlbumId instead, or as well.'
+          description: 'Canonical MusicBrainz UUID for the kind: musicbrainzArtistId, musicbrainzReleaseGroupId or musicbrainzRecordingId. An album may have deezerAlbumId instead, or as well, a song isrc.'
         snapshot:
           $ref: '#/components/schemas/WishSnapshot'
         source:
@@ -9430,7 +9441,7 @@ components:
           description: An administrator has to let it go out first (`dulcet.wishJobs`). Absent when that isn't asked for.
         match:
           type: string
-          description: 'For a wish made with deezerAlbumId: `pending`, `found`, or `none` when an administrator has to say which album it is. Open output set.'
+          description: 'For a wish made with deezerAlbumId or isrc: `pending`, `found`, or `none` when an administrator has to say which album it is. Open output set.'
         availability:
           $ref: '#/components/schemas/DiscoverAvailability'
         revision:
@@ -9475,7 +9486,7 @@ components:
           type: object
           additionalProperties:
             type: string
-          description: 'Canonical MusicBrainz UUID for the kind: musicbrainzArtistId, musicbrainzReleaseGroupId or musicbrainzRecordingId. An album may have deezerAlbumId instead, or as well.'
+          description: 'Canonical MusicBrainz UUID for the kind: musicbrainzArtistId, musicbrainzReleaseGroupId or musicbrainzRecordingId. An album may have deezerAlbumId instead, or as well, a song isrc.'
         snapshot:
           $ref: '#/components/schemas/WishSnapshot'
         source:

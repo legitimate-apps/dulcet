@@ -60,7 +60,7 @@ class ApiDiscoverTest {
                 f.json("/ws/2/artist/$id",resource("musicbrainz/artist"));f.json("/ws/2/release-group","""{"release-group-count":1,"release-groups":[{"id":"$id","title":"Album","first-release-date":"2026-10","artist-credit":[{"name":"Artist"}]}]}""")
                 f.json("/ws/2/release-group/$id",resource("musicbrainz/release-group"));f.json("/ws/2/release","""{"release-count":1,"releases":[${resource("musicbrainz/release")}]}""")
                 f.json("/1/playlist/search",resource("listenbrainz/playlist-search"));f.json("/1/playlist/$id",resource("listenbrainz/playlist"));f.json("/1/stats/sitewide/artists",resource("listenbrainz/trending-artists"))
-                f.respond("/release-group/$id/front-250",body=artworkFixture("png"))
+                f.respond("/release-group/$id/front-500",body=artworkFixture("png"))
                 application { dulcetModule(ctx) }
                 suspend fun get(path:String)=client.get("/dulcet/v1/discover$path") { bearerAuth(token) }
                 for(path in listOf("/shelves/trendingArtists","/shelves/publicPlaylists","/artists/$id","/artists/$id/albums","/playlists?q=","/playlists/$id"))assertEquals(200,get(path).status.value,path)
