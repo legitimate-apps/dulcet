@@ -212,6 +212,9 @@ public class AppleOfflineLibraryChangeDto internal constructor(
     public val errorKind: String?,
 )
 
+/** Server address and username of an account, as its library was read; never a password. */
+public class AppleSavedPrincipalDto internal constructor(public val serverUrl: String, public val username: String)
+
 /** Binding-only access never constructs an authenticated client or performs a network request. */
 public object AppleMediaBindingClient {
     /** Reads durable rows without acquiring or changing a media binding. Negative means unavailable. */
@@ -253,6 +256,18 @@ public object AppleMediaBindingClient {
     public fun acceptedServerIdentity(databaseName: String, providerInstanceId: String): String? = try {
         val opened = DulcetDriverFactory(databaseName = databaseName).openDulcetDatabase()
         try { ServerIdentityStore(opened.database).read(providerInstanceId) } finally { opened.close() }
+    } catch (_: Throwable) { null }
+
+    /** Whose library the database holds under [providerInstanceId], for an account whose Keychain entry is gone. */
+    public fun savedPrincipal(databaseName: String, providerInstanceId: String): AppleSavedPrincipalDto? = try {
+        val opened = DulcetDriverFactory(databaseName = databaseName).openDulcetDatabase()
+        try {
+            opened.database.seenCacheQueries.selectBinding(providerInstanceId).executeAsOneOrNull()
+                ?.let { AppleSavedPrincipalDto(it.normalized_base_url, it.username) }
+                ?: opened.database.libraryDepthQueries.selectEntry(providerInstanceId, MEDIA_BINDING_CATEGORY, MEDIA_BINDING_KEY)
+                    .executeAsOneOrNull()?.let(::mediaBindingPrincipal)
+                    ?.let { (serverUrl, username) -> AppleSavedPrincipalDto(serverUrl, username) }
+        } finally { opened.close() }
     } catch (_: Throwable) { null }
 
     /** Saved metadata only fills an empty store; learned instance lineage is authoritative. */

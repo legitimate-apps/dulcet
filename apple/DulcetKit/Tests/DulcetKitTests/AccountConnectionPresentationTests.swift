@@ -4995,8 +4995,14 @@ final class SavedServerMemoryCredentials: DulcetSavedServerCredentialStoring {
     private(set) var savedProviderInstanceIDs: [String] = []
     var providerInstanceID: String?
     var serverIdentity: String { providerInstanceID.flatMap { records[$0]?.1 } ?? "" }
-    func load() throws -> DulcetAccountConnectRequest? { providerInstanceID.flatMap { records[$0]?.0 } }
+    /// What the Keychain answers instead of an account's entry, until that account is saved again.
+    var failures: [String: DulcetCredentialStoreError] = [:]
+    func load() throws -> DulcetAccountConnectRequest? {
+        if let failure = providerInstanceID.flatMap({ failures[$0] }) { throw failure }
+        return providerInstanceID.flatMap { records[$0]?.0 }
+    }
     func load(providerInstanceID: String) throws -> DulcetAccountConnectRequest {
+        if let failure = failures[providerInstanceID] { throw failure }
         guard let record = records[providerInstanceID] else { throw DulcetCredentialStoreError.credentialMissing }
         return record.0
     }
@@ -5010,6 +5016,7 @@ final class SavedServerMemoryCredentials: DulcetSavedServerCredentialStoring {
     }
     func save(_ request: DulcetAccountConnectRequest, providerInstanceID: String, serverIdentity: String) throws {
         records[providerInstanceID] = (request, serverIdentity)
+        failures[providerInstanceID] = nil
         if !savedProviderInstanceIDs.contains(providerInstanceID) { savedProviderInstanceIDs.append(providerInstanceID) }
         self.providerInstanceID = providerInstanceID
     }
@@ -5391,6 +5398,68 @@ func learnedLegacyServerIdentityRequiresConsentAndSavedMetadataCannotReplaceIt()
         #expect(credentials.providerInstanceID == "legacy")
         #expect(credentials.serverIdentity.isEmpty)
         #expect(accepted.isEmpty)
+    }
+}
+
+/// Two saved accounts on a device set up from a backup; the active one's Keychain entry is `failure`.
+@MainActor
+private func restoredDevice(_ failure: DulcetCredentialStoreError) throws
+    -> (SavedServerMemoryCredentials, ControlledAccountConnector, DulcetPresentationStore) {
+    let credentials = SavedServerMemoryCredentials()
+    try credentials.save(DulcetAccountConnectRequest(serverURL: "https://other.example.invalid", username: "alice",
+        password: "other", allowLocalHTTP: false), providerInstanceID: "other", serverIdentity: "other-server")
+    try credentials.save(DulcetAccountConnectRequest(serverURL: "https://music.example.invalid", username: "alice",
+        password: "before", allowLocalHTTP: false), providerInstanceID: "restored", serverIdentity: "server")
+    credentials.failures["restored"] = failure
+    let connector = ControlledAccountConnector()
+    let source = DulcetAccountDataSource(connector: connector, credentialStore: credentials,
+        providerInstanceIDFactory: { "new" }, readServerIdentity: { $0 == "restored" ? "server" : "other-server" },
+        readSavedPrincipal: { ($0 == "restored" ? "https://music.example.invalid" : "https://other.example.invalid", "alice") },
+        countAccountDownloads: { _ in 3 })
+    return (credentials, connector, DulcetPresentationStore(source: source))
+}
+
+@Test @MainActor
+func aMissingKeychainEntryNeedsOnlyThePasswordAndKeepsTheAccount() throws {
+    for username in ["alice", "bob"] {
+        let (credentials, connector, store) = try restoredDevice(.credentialMissing)
+        #expect(store.accountServerURL == "https://music.example.invalid")
+        #expect(store.accountUsername == "alice")
+        #expect(store.accountPassword.isEmpty)
+        #expect(Set(store.savedServers.map(\.id)) == ["restored", "other"])
+        store.accountUsername = username
+        store.accountPassword = "after"
+        store.submitAccountConnection()
+        connector.complete(.connected(.init(serverName: "Music", normalizedServerURL: "https://music.example.invalid",
+            canonicalUsername: username, serverIdentity: "server")))
+        #expect(try credentials.load(providerInstanceID: "other").password == "other")
+        if username == "alice" {
+            #expect(store.pendingDownloadRemovalCount == nil)
+            #expect(credentials.providerInstanceID == "restored")
+            #expect(try credentials.load(providerInstanceID: "restored").password == "after")
+            #expect(store.snapshot.accountConnection.isConnected)
+        } else {
+            #expect(store.pendingDownloadRemovalCount == 3, "Another person's sign-in asks first, as with a readable entry")
+        }
+    }
+}
+
+@Test @MainActor
+func aKeychainThatCannotAnswerIsNotTakenForAMissingEntry() throws {
+    for failure in [DulcetCredentialStoreError.unexpectedStatus(errSecInteractionNotAllowed), .malformedRecord] {
+        let (credentials, connector, store) = try restoredDevice(failure)
+        store.accountServerURL = "https://music.example.invalid"
+        store.accountUsername = "alice"
+        store.accountPassword = "after"
+        store.submitAccountConnection()
+        connector.complete(.connected(.init(serverName: "Music", normalizedServerURL: "https://music.example.invalid",
+            canonicalUsername: "alice", serverIdentity: "server")))
+        #expect(!store.snapshot.accountConnection.isConnected)
+        #expect(store.pendingDownloadRemovalCount == nil)
+        #expect(credentials.failures["restored"] == failure, "Nothing was saved over the entry")
+        credentials.failures = [:]
+        #expect(try credentials.load(providerInstanceID: "restored").password == "before")
+        #expect(Set(credentials.savedProviderInstanceIDs) == ["restored", "other"])
     }
 }
 

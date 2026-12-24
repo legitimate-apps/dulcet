@@ -333,6 +333,10 @@ enum DulcetAppleProduction {
                 _ = connections.restore()
                 return seeded
             },
+            readSavedPrincipal: { id in
+                AppleMediaBindingClient.shared.savedPrincipal(databaseName: databaseName, providerInstanceId: id)
+                    .map { (serverURL: $0.serverUrl, username: $0.username) }
+            },
             checkLibrary: { id, savedIdentity, connectedIdentity, request, completion in
                 accountConnector.checkLibrary(databaseName: databaseName, providerInstanceID: id,
                     savedIdentity: savedIdentity, connectedIdentity: connectedIdentity, request: request, completion: completion)
