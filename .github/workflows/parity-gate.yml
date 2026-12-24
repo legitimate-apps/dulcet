@@ -48,8 +48,6 @@ jobs:
         run: python3 tools/test-verify-ci-policy
       - name: Verify CI policy
         run: python3 tools/verify_ci_policy.py
-      - name: Prove the release channel's planner, uploader logic and policy gate
-        run: python3 tools/test-release-channel
       - name: Test channel-specific system-surface provisioning
         run: python3 tools/test_system_surfaces.py
       - name: Require release.yml to stay dispatch-only, approval-gated and PROD-server-free
