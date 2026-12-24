@@ -186,15 +186,19 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
     suspend fun disconnect(userId: String, instance: String) {
         val source = of(userId).firstOrNull { it.instance == instance && it.own } ?: throw SubsonicError.notFound("Service")
         ask(userId, "config/providers/remove") { put("instance_id", source.instance) }
-        put(userId, of(userId).filter { it !== source })
+        // One that is shared with them may take its place, and keeps the songs that were found.
+        try { look() } catch (error: CancellationException) { throw error } catch (_: Exception) { }
+        of(userId).let { left -> if (left.any { it.instance == source.instance }) put(userId, left.filter { it.instance != source.instance }) }
     }
 
     /** Whom the person plays elsewhere, counted on their own device. It replaces what was said before, and nobody else is told. */
     fun plays(userId: String, artists: Map<String, Double>) {
-        ctx.db.write {
-            execute("DELETE FROM service_taste WHERE user_id=?", userId)
-            batch("INSERT INTO service_taste(user_id,artist,weight) VALUES(?,?,?)", artists.map { (name, weight) -> listOf(userId, name, weight) })
+        val known = ctx.db.write {
+            (execute("DELETE FROM service_taste WHERE user_id=?", userId) > 0).also {
+                batch("INSERT INTO service_taste(user_id,artist,weight) VALUES(?,?,?)", artists.map { (name, weight) -> listOf(userId, name, weight) })
+            }
         }
+        if (!known && artists.isNotEmpty()) changed(userId)
     }
 
     // ---- the first time ------------------------------------------------------------------------

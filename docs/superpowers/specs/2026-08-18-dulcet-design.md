@@ -8859,6 +8859,11 @@ the controls that guard credentials, release signing and the PROD channel, self-
 migration fixtures, and the ones that run the apps' own download and account-removal code. Older entries name
 scripts that no longer exist.
 
+**2026-12-24 — Radio on Apple TV (§29.11).** The page, its stations and the songs of a connected service are there as on
+the other Apple platforms, with the request in the heart's place; a service is connected on another device. Its sections
+are now seven, so the bar names them in words, with a glass for Search, as Apple's own apps do. Discover and the Wishlist
+page stay away from it.
+
 **2026-12-23 — Radio plays songs the server doesn't have, from the streaming services each person connects (§29.4.2).** A
 Music Assistant beside the server plays them; Dulcet Server signs on to it as eight UPnP players and passes a song on
 from memory while it plays. Such a song has an id and a table of its own, belongs to one person and is never in
@@ -8867,8 +8872,8 @@ streaming cache. Its node carries `dulcetService` and `isrc`, and where a librar
 request of §30.7. `dulcetStreaming` (docs/dulcet-server/dulcet-streaming-extension.md) lets each person connect their
 own services and put the one to ask first on top; the server makes a user for them at Music Assistant, because a source
 that belongs to nobody there is open to every user (OBSERVED, 2.11.1). An iPhone signs in to Apple Music with the
-system's own question, so the iOS app declares `NSAppleMusicUsageDescription` (§22.3's allowlist); ASSUMED until it has
-been done on a device. Without the setting, or on another server, nothing of this shows.
+system's own question, so the iOS app declares `NSAppleMusicUsageDescription` (§22.3's allowlist; OBSERVED on an
+iPhone 11 Pro Max, iOS 27, 2026-12-24: one Allow, no password). Without the setting, or on another server, nothing of this shows.
 
 **2026-12-23 — The people of a playlist, in the app (`dulcetLibrary` v4, §29.9).** Whoever made a playlist and
 may share adds and removes people who have an account on the server, and each of them can leave. The playlist's
@@ -18275,7 +18280,7 @@ later core/app/conformance controls and pre-PROD conditions.
 
 ### 29.11 Radio in the apps
 
-The Radio tab (iPhone, iPad, Mac; not Apple TV) draws `dulcetRadio`'s sections where the server advertises version 1, and
+The Radio tab (iPhone, iPad, Mac, Apple TV) draws `dulcetRadio`'s sections where the server advertises version 1, and
 otherwise the same page from plain OpenSubsonic: Artist Stations from the artists of `getAlbumList2` `frequent` then
 `random`, Stations by Genre from `getGenres` (at least 25 songs, the twenty largest; the rest with at least 50 are More
 Genres, A to Z),
