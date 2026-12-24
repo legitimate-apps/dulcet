@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Credential-bearing input copied from Swift and never rendered or logged. */
 public class AppleServerAdminAccount(
@@ -71,7 +72,7 @@ public class AppleServerLidarrChange(
     internal fun toCore() = ServerLidarrChange(url, apiKey, rootFolder, qualityProfile, metadataProfile)
 }
 
-/** [value] is null exactly when [errorKind] is set: `passwordNeeded`, `notAllowed`, `setAtStart`, `busy`, `unreachable` or `refused`. */
+/** [value] is null exactly when [errorKind] is set: `passwordNeeded`, `unencrypted`, `notAllowed`, `setAtStart`, `busy`, `unreachable` or `refused`. */
 public class AppleServerAdminOutcome<T : Any> internal constructor(public val value: T?, public val errorKind: String?)
 
 /**
@@ -124,6 +125,13 @@ public class AppleServerAdminClient internal constructor(private val administrat
 
     public fun close(): Unit = administration.close()
 
+    /** Instead of [close], for an account being removed: ends the session on the server too, if that answers soon. */
+    public fun end() {
+        scope.launch {
+            try { withTimeoutOrNull(END_MILLIS) { administration.end() } } catch (_: Throwable) {} finally { administration.close() }
+        }
+    }
+
     private fun <T : Any> run(completion: (AppleServerAdminOutcome<T>) -> Unit, work: suspend () -> T) {
         scope.launch {
             completion(try { AppleServerAdminOutcome(work(), null) }
@@ -135,6 +143,7 @@ public class AppleServerAdminClient internal constructor(private val administrat
 
     private fun ServerAdminFailureKind.apple() = when (this) {
         ServerAdminFailureKind.PasswordNeeded -> "passwordNeeded"
+        ServerAdminFailureKind.Unencrypted -> "unencrypted"
         ServerAdminFailureKind.NotAllowed -> "notAllowed"
         ServerAdminFailureKind.SetAtStart -> "setAtStart"
         ServerAdminFailureKind.Busy -> "busy"
@@ -151,5 +160,7 @@ public class AppleServerAdminClient internal constructor(private val administrat
         unmatched.map { AppleServerUnmatchedAlbumDto(it.wishId, it.title, it.artist) },
     )
 }
+
+private const val END_MILLIS = 5_000L
 
 private object AppleServerDone

@@ -8782,6 +8782,8 @@ password, sent in the body, for the token endpoint's access and refresh token. O
 the `t` and `s` of `/rest` stand in URLs. The limits are the sign-in page's; `admin` stays with
 administrators; the grant can be seen and revoked under `/me/tokens` and ends with the password.
 Announced as `dulcet.session` v1; without it the app shows no administrator's page.
+The stored password goes only over HTTPS by itself; over plain HTTP the person types it. The session is
+kept in the Keychain on that device and revoked on the server when the account is removed.
 
 **2026-12-23 — An added album brings its songs into My Library, and one song can leave alone (§29.9;
 `dulcetLibrary` version 3).** An added album stood under Albums only: its songs were missing under Songs, in

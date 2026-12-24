@@ -32,6 +32,8 @@ import kotlinx.serialization.json.putJsonObject
 internal enum class ServerAdminFailureKind {
     /** The server didn't take the password the app has: ask for it once. */
     PasswordNeeded,
+    /** The stored password isn't sent over an unencrypted connection by itself: ask for it. */
+    Unencrypted,
     NotAllowed,
     /** Set where the server is started, so not changeable from an app. */
     SetAtStart,
@@ -98,6 +100,8 @@ internal class ServerAdminRequest(
     val json: JsonObject? = null,
     val form: Map<String, String>? = null,
     val bearer: String? = null,
+    /** Goes only over an encrypted connection; otherwise [ServerAdminFailureKind.Unencrypted] and nothing is sent. */
+    val encryptedOnly: Boolean = false,
 ) {
     override fun toString(): String = "ServerAdminRequest(<redacted>)"
 }
@@ -138,8 +142,14 @@ internal class ServerAdministration(
             exchange.accountIsAdmin()
     } catch (_: ServerAdminFailure) { false }
 
-    /** Signs in with a password the person just typed. */
-    suspend fun signIn(typedPassword: String) { signingIn.withLock { openSession(typedPassword) } }
+    /** Signs in with a password the person just typed, over whatever connection there is. */
+    suspend fun signIn(typedPassword: String) { signingIn.withLock { openSession(typedPassword, typed = true) } }
+
+    /** The account is being removed: ends the session on the server. One try; without it the session runs out by itself. */
+    suspend fun end() {
+        val token = signingIn.withLock { refreshToken.also { refreshToken = null; accessToken = null } } ?: return
+        exchange.send(ServerAdminRequest(HttpMethod.Post, "/oauth/revoke", form = mapOf("token" to token, "client_id" to CLIENT_ID)))
+    }
 
     suspend fun load(): ServerAdminState {
         val delivery = optional(HttpMethod.Get, "/admin/wish-delivery")?.let(::delivery)
@@ -230,7 +240,7 @@ internal class ServerAdministration(
     }
 
     private suspend fun access(refused: String?): String = signingIn.withLock {
-        accessToken?.takeIf { it != refused } ?: refreshSession() ?: openSession(password)
+        accessToken?.takeIf { it != refused } ?: refreshSession() ?: openSession(password, typed = false)
     }
 
     /** Null when there is no session to go on with; the token is given up only when the server says it is no good. */
@@ -240,20 +250,19 @@ internal class ServerAdministration(
             "grant_type" to "refresh_token", "refresh_token" to token, "client_id" to CLIENT_ID,
         )))
         if (answer.status == 429) throw ServerAdminFailure(ServerAdminFailureKind.Busy)
-        if (answer.status >= 500) throw ServerAdminFailure(ServerAdminFailureKind.Refused)
-        if (answer.status != 200) {
-            forget()
-            return null
-        }
-        return keep(answer)
+        if (answer.status == 200) return keep(answer)
+        // Anything else, a proxy's own answer for one, says nothing about the session.
+        if (answer.status != 400 || answer.body?.text("error") != "invalid_grant") throw ServerAdminFailure(ServerAdminFailureKind.Refused)
+        forget()
+        return null
     }
 
-    private suspend fun openSession(password: String): String {
+    private suspend fun openSession(password: String, typed: Boolean): String {
         val answer = exchange.send(ServerAdminRequest(HttpMethod.Post, "$API/session", json = buildJsonObject {
             put("username", username); put("password", password); put("clientId", CLIENT_ID); put("name", deviceName)
             // Without `offline_access` the server gives no refresh token, and the page would ask for the password again.
             putJsonArray("scopes") { add(JsonPrimitive("admin")); add(JsonPrimitive("offline_access")) }
-        }))
+        }, encryptedOnly = !typed))
         return when (answer.status) {
             200 -> keep(answer)
             401 -> throw ServerAdminFailure(ServerAdminFailureKind.PasswordNeeded)
@@ -309,7 +318,7 @@ internal class ServerAdministration(
 
 /**
  * Sends to the address the account uses now. No redirect is followed, a token rides only in the `Authorization`
- * header, and no request is recorded or logged.
+ * header, and no request is recorded, logged or cached.
  */
 internal class HttpServerAdminExchange(
     private val credentials: AuthenticatedEndpointCredentials,
@@ -320,7 +329,7 @@ internal class HttpServerAdminExchange(
     private val rest = lazy {
         AuthenticatedEndpointClient(credentials, "server.admin", hostResolver = hostResolver, clientTransport = clientTransport)
     }
-    private val client = createAccountHttpClient(clientTransport) {
+    private val client = createAccountHttpClient(clientTransport, keepsResponses = false) {
         expectSuccess = false
         followRedirects = false
         install(HttpTimeout) {
@@ -334,6 +343,7 @@ internal class HttpServerAdminExchange(
         val base = (lease?.baseUrl ?: credentials.normalizedBaseUrl).trimEnd('/')
         try {
             val target = localHttpPolicy.targetFor(base + request.path, credentials.allowLocalHttp)
+            if (request.encryptedOnly && !target.url.startsWith("https://", ignoreCase = true)) throw ServerAdminFailure(ServerAdminFailureKind.Unencrypted)
             return client.prepareRequest(target.url) {
                 method = request.method
                 target.hostHeader?.let { header(HttpHeaders.Host, it) }

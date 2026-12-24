@@ -5,6 +5,8 @@ import SwiftUI
 public enum DulcetServerAdminProblem: String, Error, Sendable {
     /// The server didn't take the password the app has.
     case passwordNeeded
+    /// The connection isn't encrypted, so the password goes only when the person types it.
+    case unencrypted
     case notAllowed
     /// Set where the server is started.
     case setAtStart
@@ -121,6 +123,8 @@ public protocol DulcetServerAdministering: AnyObject {
     func setPublishesPlaylists(_ on: Bool, userID: String) async throws -> DulcetServerPerson
     func setAlbum(_ releaseGroup: String, wishID: String) async throws -> DulcetServerAdminState
     func close()
+    /// Instead of `close`, for an account being removed: ends its session on the server too, without anyone waiting.
+    func end()
 }
 
 @MainActor @Observable
@@ -137,6 +141,8 @@ public final class DulcetServerAdminModel {
     private(set) var problem: DulcetServerAdminProblem?
     private(set) var isWorking = false
     var asksPassword = false
+    /// The password isn't sent by itself, because this connection could be read along the way.
+    private(set) var isUnencrypted = false
 
     // What the Lidarr rows hold while they are typed.
     var picked = "off"
@@ -160,11 +166,19 @@ public final class DulcetServerAdminModel {
             server?.close()
             server = now?.open()
             openedID = now?.id
-            isAvailable = false; state = nil; problem = nil; asksPassword = false; lidarrTest = nil; key = ""
+            isAvailable = false; state = nil; problem = nil; asksPassword = false; isUnencrypted = false; lidarrTest = nil; key = ""
         }
         guard let server, !isAvailable else { return }
         let available = await server.available()
         if self.server === server { isAvailable = available }
+    }
+
+    /// The account is being removed.
+    func end() {
+        let now = account()
+        if now?.id != openedID { server?.close(); server = now?.open() }
+        server?.end()
+        server = nil; openedID = nil; isAvailable = false; state = nil
     }
 
     func load() async {
@@ -178,6 +192,7 @@ public final class DulcetServerAdminModel {
         do {
             try await server.signIn(password: password)
             guard self.server === server else { return }
+            isWorking = false
             await load()
         } catch { fail(error, from: server) }
     }
@@ -271,14 +286,16 @@ public final class DulcetServerAdminModel {
         guard self.server === server else { return }
         let problem = error as? DulcetServerAdminProblem ?? .refused
         self.problem = problem
-        if problem == .passwordNeeded { asksPassword = true }
+        if problem == .unencrypted { isUnencrypted = true }
+        if problem.needsPassword { asksPassword = true }
     }
 }
 
 extension DulcetServerAdminProblem {
+    var needsPassword: Bool { self == .passwordNeeded || self == .unencrypted }
     var text: String {
         switch self {
-        case .passwordNeeded: DulcetStrings.serverProblemPassword
+        case .passwordNeeded, .unencrypted: DulcetStrings.serverProblemPassword
         case .notAllowed: DulcetStrings.serverProblemNotAllowed
         case .setAtStart: DulcetStrings.serverProblemSetAtStart
         case .busy: DulcetStrings.serverProblemBusy
@@ -343,8 +360,8 @@ struct DulcetServerAdminPage: View {
                     ContentUnavailableView {
                         Label(problem.text, systemImage: "server.rack")
                     } actions: {
-                        Button(problem == .passwordNeeded ? DulcetStrings.signIn : DulcetStrings.tryAgain) {
-                            if problem == .passwordNeeded { model.asksPassword = true } else { Task { await model.load() } }
+                        Button(problem.needsPassword ? DulcetStrings.signIn : DulcetStrings.tryAgain) {
+                            if problem.needsPassword { model.asksPassword = true } else { Task { await model.load() } }
                         }
                     }
                 } else {
@@ -360,6 +377,8 @@ struct DulcetServerAdminPage: View {
             SecureField(DulcetStrings.password, text: $password)
             Button(DulcetStrings.signIn) { let typed = password; password = ""; Task { await model.signIn(typed) } }
             Button(DulcetStrings.cancel, role: .cancel) { password = "" }
+        } message: {
+            if model.isUnencrypted { Text(DulcetStrings.serverUnencrypted) }
         }
         .alert(unmatched?.title ?? "", isPresented: Binding(get: { unmatched != nil }, set: { if !$0 { unmatched = nil } }), presenting: unmatched) { album in
             TextField(DulcetStrings.serverAlbumLink, text: $link).autocorrectionDisabled()
@@ -409,19 +428,21 @@ struct DulcetServerAdminPage: View {
     @ViewBuilder private func lidarr(_ state: DulcetServerAdminState) -> some View {
         let fixed = state.lidarr?.setAtStart == true
         Section(DulcetStrings.lidarr) {
-            TextField(DulcetStrings.lidarrAddress, text: $model.address, prompt: Text(verbatim: "http://"))
-                .autocorrectionDisabled()
+            LabeledContent(DulcetStrings.lidarrAddress) {
+                TextField(DulcetStrings.lidarrAddress, text: $model.address, prompt: Text(verbatim: "http://"))
+                    .autocorrectionDisabled()
 #if os(iOS)
-                .keyboardType(.URL)
-                .textInputAutocapitalization(.never)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
 #endif
-                .disabled(fixed)
-                .focused($isTyping)
-                .accessibilityIdentifier("dulcet.server.lidarr.address")
-            SecureField(DulcetStrings.lidarrKey, text: $model.key, prompt: Text(state.lidarr?.hasKey == true ? "••••••••" : DulcetStrings.lidarrKey))
-                .disabled(fixed)
-                .focused($isTyping)
-                .accessibilityIdentifier("dulcet.server.lidarr.key")
+                    .modifier(DulcetServerField(typing: $isTyping, isFixed: fixed))
+                    .accessibilityIdentifier("dulcet.server.lidarr.address")
+            }
+            LabeledContent(DulcetStrings.lidarrKey) {
+                SecureField(DulcetStrings.lidarrKey, text: $model.key, prompt: Text(verbatim: state.lidarr?.hasKey == true ? "••••••••" : ""))
+                    .modifier(DulcetServerField(typing: $isTyping, isFixed: fixed))
+                    .accessibilityIdentifier("dulcet.server.lidarr.key")
+            }
             if let test = model.lidarrTest, test.problem == nil {
                 if test.folders.count > 1 {
                     Picker(DulcetStrings.lidarrFolder, selection: choice(\.folder)) {
@@ -464,6 +485,15 @@ struct DulcetServerAdminPage: View {
         Toggle(person.name, isOn: Binding(get: { person.publishesPlaylists == true }, set: { on in Task { await model.setPublishes(on, person: person) } }))
             .disabled(person.isAdmin)
             .accessibilityIdentifier("dulcet.server.person.\(person.id)")
+    }
+}
+
+/// What is typed stands at the end of its row, like the choices below it; the row says what it is.
+private struct DulcetServerField: ViewModifier {
+    let typing: FocusState<Bool>.Binding
+    let isFixed: Bool
+    func body(content: Content) -> some View {
+        content.labelsHidden().multilineTextAlignment(.trailing).focused(typing).disabled(isFixed)
     }
 }
 #endif

@@ -1032,6 +1032,8 @@ internal class RequestTracePluginConfig {
 internal expect fun createAccountHttpClient(
     transport: AccountClientTransport,
     strictMediaFraming: Boolean = false,
+    /** False: neither requests nor answers go into the system's cache on disk. */
+    keepsResponses: Boolean = true,
     configure: HttpClientConfig<*>.() -> Unit,
 ): HttpClient
 

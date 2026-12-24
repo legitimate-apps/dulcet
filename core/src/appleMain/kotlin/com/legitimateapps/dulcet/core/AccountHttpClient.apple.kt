@@ -22,6 +22,7 @@ import platform.Foundation.NSURLSessionConfiguration
 internal actual fun createAccountHttpClient(
     transport: AccountClientTransport,
     strictMediaFraming: Boolean,
+    keepsResponses: Boolean,
     configure: HttpClientConfig<*>.() -> Unit,
 ): HttpClient = run {
     // Ktor owns the session lifetime. A media-only protocol preserves HTTP/1.1 framing;
@@ -33,6 +34,7 @@ internal actual fun createAccountHttpClient(
         )
         setHTTPCookieStorage(null)
         setURLCredentialStorage(null)
+        if (!keepsResponses) setURLCache(null)
         if (strictMediaFraming) protocolClasses = listOf(StrictMediaProtocol)
         if (transport is AccountClientTransport.ForwardProxy) {
             val proxy = transport.proxy

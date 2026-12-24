@@ -45,6 +45,7 @@ struct DulcetServerAdminTests {
             return try answer()
         }
         func close() { calls.append("close") }
+        func end() { calls.append("end") }
     }
 
     private func opened(_ server: Server) async -> DulcetServerAdminModel {
@@ -110,7 +111,14 @@ struct DulcetServerAdminTests {
         await model.signIn("wrong")
         #expect(model.asksPassword && model.state == nil)
         await model.signIn("right")
-        #expect(model.state != nil && model.problem == nil)
+        #expect(model.state != nil && model.problem == nil && !model.isUnencrypted)
+    }
+
+    @Test func `Removing the account ends its session, also when the page was never opened`() async {
+        let server = Server()
+        let model = DulcetServerAdminModel { .init(id: "one") { server } }
+        model.end()
+        #expect(server.calls == ["end"] && !model.isAvailable)
     }
 
     @Test func `Another account starts over, and one that administers nothing shows nothing`() async {

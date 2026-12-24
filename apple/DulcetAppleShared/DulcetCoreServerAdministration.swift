@@ -81,6 +81,7 @@ final class DulcetCoreServerAdministration: DulcetServerAdministering {
     }
 
     func close() { client.close() }
+    func end() { client.end() }
 
     private func state(_ ask: (@escaping (AppleServerAdminOutcome<AppleServerAdminStateDto>) -> Void) -> Void) async throws -> DulcetServerAdminState {
         try await withCheckedThrowingContinuation { done in

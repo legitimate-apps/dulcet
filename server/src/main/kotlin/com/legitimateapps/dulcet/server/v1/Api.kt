@@ -111,12 +111,13 @@ suspend fun ApplicationCall.send(value: JsonElement, status: Int = 200, etag: St
     // An answer made outside a transaction, with somebody else's server asked in between, goes only to who may still have it.
     if(!deferred && request.httpMethod==HttpMethod.Get) attributes.getOrNull(askedKey)?.let { (p,scopes) -> ctx?.apiAuth?.live(p,*scopes.toTypedArray()) }
     val effectiveTag = etag ?: if (cacheable && request.httpMethod == HttpMethod.Get && status == 200 && ctx != null) "${ctx.journal.instanceId}.${hash(value.toString())}" else null
+    val admin = attributes.getOrNull(askedKey)?.second?.contains("admin") == true
     val quoted = effectiveTag?.let { if (it.startsWith('"')) it else "\"$it\"" }
     if (quoted != null) {
         header(HttpHeaders.ETag, quoted)
-        header(HttpHeaders.CacheControl, "private")
+        header(HttpHeaders.CacheControl, if (admin) "private, no-store" else "private")
         header(HttpHeaders.Vary, "Authorization")
-    }
+    } else if (admin && response.headers[HttpHeaders.CacheControl] == null) header(HttpHeaders.CacheControl, "no-store")
     attributes.getOrNull(syncKey)?.let { header("Dulcet-Sync-Cursor",it) }
     if (quoted != null && request.httpMethod == HttpMethod.Get && request.headers[HttpHeaders.IfNoneMatch]?.split(',')?.map(String::trim)?.any { it == quoted || it == "W/$quoted" || it == "*" } == true) {
         attributes.put(responseKey, CachedResponse("",304,quoted,j()))

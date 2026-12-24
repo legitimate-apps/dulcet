@@ -113,6 +113,12 @@ class ApiAuthTest {
         assertEquals(HttpStatusCode.BadRequest,open(password=null,more=j("t" to Users.md5Hex("password-longsalt"),"s" to "salt")).status)
         assertEquals(HttpStatusCode.Unauthorized,open(password=Users.md5Hex("password-longsalt")).status)
 
+        // Somebody who stops being an administrator doesn't get the old session back with the role.
+        val alice=ctx.db.read { string("SELECT id FROM user WHERE name='alice'") }!!
+        ctx.apiUsers.update(alice,j("roles" to listOf("admin")));val hers=Json.parseToJsonElement(open(user="alice").bodyAsText()).jsonObject
+        ctx.apiUsers.update(alice,j("roles" to emptyList<String>()));ctx.apiUsers.update(alice,j("roles" to listOf("admin")))
+        assertNull(auth.authenticate("Bearer ${hers.text("access_token")}"));assertEquals(HttpStatusCode.BadRequest,refresh(hers.text("refresh_token")).status)
+
         ctx.users.setPassword("root","another-password")
         assertNull(auth.authenticate("Bearer ${Json.parseToJsonElement(next.bodyAsText()).jsonObject.text("access_token")}"),"a new password ends the session")
         val tries=(1..32).map { open(user="root",password="guess-$it-guess").status }

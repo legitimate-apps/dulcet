@@ -2892,6 +2892,10 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                 // filesystem errors, so return does not verify that cached files were erased.
                 // Before this point, failure/cancellation retains the saved credential; artwork
                 // may already be gone if failure occurs after its cleanup attempt.
+#if os(iOS) || os(macOS)
+                // Its token is read from the credential store, so before that is emptied.
+                self.serverAdmin?.end()
+#endif
                 do {
                     try self.credentialStore?.delete()
                 } catch {

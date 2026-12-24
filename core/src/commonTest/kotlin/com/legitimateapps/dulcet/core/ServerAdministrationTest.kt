@@ -20,6 +20,7 @@ class ServerAdministrationTest {
         val sent = mutableListOf<ServerAdminRequest>()
         val asked get() = sent.map { "${it.method.value} ${it.path}" }
         var publishes: String = ""
+        var encrypted = true
         var overrides: Map<String, Pair<Int, String>> = emptyMap()
         private var issued = 0
         private var access: String? = null
@@ -33,6 +34,7 @@ class ServerAdministrationTest {
         private fun answer(status: Int, body: String) = ServerAdminAnswer(status, Json.parseToJsonElement(body) as JsonObject)
         override suspend fun send(request: ServerAdminRequest): ServerAdminAnswer {
             yield()
+            if (request.encryptedOnly && !encrypted) throw ServerAdminFailure(ServerAdminFailureKind.Unencrypted)
             sent += request
             overrides["${request.method.value} ${request.path}"]?.let { return answer(it.first, it.second) }
             return when (request.path) {
@@ -42,6 +44,7 @@ class ServerAdministrationTest {
                     "offline_access" !in request.json!!.getValue("scopes").toString() -> answer(200, """{"access_token":"$access"}""")
                     else -> pair()
                 }
+                "/oauth/revoke" -> { if (request.form!!.getValue("token") == refresh) end(); answer(200, "{}") }
                 "/oauth/token" -> if (request.form!!.getValue("refresh_token") == refresh) pair() else answer(400, """{"error":"invalid_grant"}""")
                 else -> if (request.bearer == null || request.bearer != access) answer(401, "{}") else when (request.path) {
                     "/dulcet/v1/admin/wish-delivery" -> answer(200, """{"to":"${request.json?.get("to")?.jsonPrimitive?.content ?: "off"}","approval":true,"from":"settings","waiting":0}""")
@@ -109,6 +112,32 @@ class ServerAdministrationTest {
         server.expireAccess()
         List(5) { async { client.load() } }.awaitAll()
         assertEquals(1, server.asked.count { it == "POST /oauth/token" })
+    }
+
+    @Test fun anUnencryptedConnectionGetsThePasswordOnlyWhenItIsTyped() = runTest {
+        val server = Server(); server.encrypted = false; val client = client(server)
+        assertEquals(ServerAdminFailureKind.Unencrypted, assertFailsWith<ServerAdminFailure> { client.load() }.kind)
+        assertEquals(emptyList(), server.sent)
+        client.signIn("right"); client.load()
+        assertEquals(1, server.asked.count { it == "POST /dulcet/v1/session" })
+    }
+
+    @Test fun anAnswerFromInBetweenNeitherEndsTheSessionNorSendsThePassword() = runTest {
+        for (status in listOf(302, 400, 403, 502)) {
+            kept.clear(); val server = Server(); val client = client(server); client.load()
+            server.expireAccess(); server.sent.clear(); server.overrides = mapOf("POST /oauth/token" to (status to "{}"))
+            assertEquals(ServerAdminFailureKind.Refused, assertFailsWith<ServerAdminFailure> { client.load() }.kind)
+            assertEquals(listOf<String?>("refresh-1"), kept)
+            assertFalse("POST /dulcet/v1/session" in server.asked)
+        }
+    }
+
+    @Test fun removingTheAccountEndsTheSessionOnTheServer() = runTest {
+        val server = Server(); val client = client(server); client.end()
+        assertEquals(emptyList(), server.asked)
+        client.load(); client.end()
+        assertEquals("POST /oauth/revoke", server.asked.last())
+        assertEquals(ServerAdminFailureKind.Refused, assertFailsWith<ServerAdminFailure> { client(server, saved = "refresh-1", password = "").also { server.overrides = mapOf("POST /dulcet/v1/session" to (422 to "{}")) }.load() }.kind)
     }
 
     @Test fun aBusyServerDoesNotCostTheSession() = runTest {

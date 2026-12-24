@@ -32,6 +32,7 @@ enum DulcetStrings {
     static let serverAlbumUse = text("server.unmatched.use", "Use This Album")
     static let serverPeople = text("server.people", "Can Add Playlists to Server Library")
     static let serverPasswordTitle = text("server.password.title", "Enter Your Password")
+    static let serverUnencrypted = text("server.password.unencrypted", "This connection isn't encrypted.")
     static let serverProblemPassword = text("server.problem.password", "Password needed")
     static let serverProblemNotAllowed = text("server.problem.notAllowed", "Only for administrators")
     static let serverProblemSetAtStart = text("server.problem.setAtStart", "Set on the server")

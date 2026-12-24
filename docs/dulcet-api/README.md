@@ -114,7 +114,8 @@ Many self-hosted servers have no internet, so the server handles three cases:
 - **Unverified.** When the fetch fails, the server may still sign the person in, but the consent
   screen says "Unverified app" and shows where the code will go, and only a loopback redirect or a
   private-use scheme in reverse-DNS form (`com.example.player:/oauth/callback`) is accepted. An
-  unverified client is never granted `admin` or `account`.
+  unverified client is never granted `admin` or `account` this way. `POST /dulcet/v1/session` can
+  grant them, because its caller holds the account's password.
 - **Registered.** A server may offer dynamic client registration (RFC 7591), and may preload the
   metadata of clients it trusts so they show as verified offline. A preloaded client is verified
   under every rule above (exact redirects from its document, `admin` and `account` allowed),
@@ -126,8 +127,8 @@ saying plainly what it could not check.
 
 **`POST /session`** is for an app that signs in to the same server over another protocol with the
 password it keeps. It takes the password itself, never a value derived from it that travels in URLs,
-so nothing found in a log can become a session. It has the sign-in page's limits per address, client
-and account, grants `admin` and `wish:fulfil` only to administrators, and creates an ordinary grant:
+so nothing found in a log can become a session. It is limited per address and per
+account, grants `admin` and `wish:fulfil` only to administrators, and creates an ordinary grant:
 listed under `GET /me/tokens` by the name the app gave, refreshed at `/oauth/token` with the same
 `clientId` as `client_id`, and ended by revoking it or by changing the password.
 
@@ -135,7 +136,8 @@ listed under `GET /me/tokens` by the name the app gave, refreshed at `/oauth/tok
 alphabet, expire with the device code and lock after five wrong entries; the verification page
 shows the client's name, whether it is verified, and the scopes. The polling endpoint answers
 `slow_down` to a client that polls too fast. Sign-in and token endpoints are
-rate-limited per client and per address.
+rate-limited per address and per account. `/session`, `/oauth/token` and `/oauth/revoke` never count by
+`client_id`: it is public, and one caller could use it up for everybody.
 
 ### Tokens
 
