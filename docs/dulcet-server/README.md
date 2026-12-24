@@ -92,6 +92,10 @@ else goes with any of it: no account, no device, nothing of the library. The ser
 It keeps the answers for a while so the same search isn't asked twice. With `wish-delivery=off`, or `discover=off`,
 searching in the app's library sends nothing.
 
+**Which songs an artist is known for.** With a ListenBrainz token set up (`listenbrainz-token`) and `discover` on, the
+server sends the names of the artists in the library to Deezer (`api.deezer.com`), each about once a month, to lead with
+the songs most people know. Nothing about any account goes with it, and no words anybody typed.
+
 An artist's image is chosen in this order: `artist.jpg`, `artist.jpeg` or `artist.png` in the
 artist's folder (the parent of its album folders), in any letter case, which needs no setting (at
 the library root itself only `artist.jpg` and `artist.png`, as before); then the configured sources in

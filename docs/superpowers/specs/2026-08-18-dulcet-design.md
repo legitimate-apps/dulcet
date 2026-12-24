@@ -8798,6 +8798,19 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-24 — An artist's songs lead with the ones most people know (§18.1, §29.4.1).** The order came from ListenBrainz
+alone, whose listeners prefer other songs than most people do. OBSERVED on a library of 44,434 songs (2026-12-24): of the
+first five Top Songs of 12 well-known artists, 41 of 60 were among the first ten held songs of Deezer's list for the
+artist, and for Tyler, The Creator none. Deezer's list now counts two and a half times ListenBrainz's place (`SongOrder`).
+It doesn't decide alone: OBSERVED the same day, it lacked "drivers license" for Olivia Rodrigo and "Supalonely" for BENEE
+and led with Christmas songs for Glen Campbell. With both, the same comparison gives 59 of 60. An artist of the same name at
+Deezer counts only when enough of the songs and albums held here are theirs (`KnownSongs`); otherwise ListenBrainz's order
+stays. Copies such as "(Album Version)" are one song, and another version such as "(Extended Version)" comes after the
+ordinary one where that is held. The number of listeners behind Home and Radio stays ListenBrainz's: an artist's songs
+exchange their figures. Top Songs, search, Home, Radio and the playlist maker follow the one order. `dulcetListens` is
+now the number of listeners times 100, so that a figure an app remembers from an earlier answer, which counted plays,
+doesn't stand above a new one; only comparing two of them means anything.
+
 **2026-12-24 — Dulcet Server draws a playlist's picture from four covers (§29.9).** It answered with the cover of the
 first song that had one, so a playlist looked one way on its tile and another on its own page until the app had read it.
 The Dulcet API's `Playlist` now carries the `artwork` its schema always had.
@@ -17829,8 +17842,8 @@ The core's public shelf ids are available to shells and future system surfaces.
 | `hearTheRest` | album | some but not all songs in the caller's library and the album itself not added; most recently played or added first |
 | `because1` `because2` `because3` | album | from each artist similar to one the caller plays most, their most popular album the caller does not know; most similar first |
 
-Popularity is the number of ListenBrainz listeners of a song, from the stored answers `getTopSongs` uses, matched by
-the same rule; an album's is the median over its songs, with an unmatched song as zero. The figures live in
+Popularity is a number of ListenBrainz listeners. Which of an artist's songs carries which of the artist's figures
+follows the order `getTopSongs` uses, for which Deezer is told the artist's name (§28, 2026-12-24); an album's is the median over its songs, with an unmatched song as zero. The figures live in
 `track_popularity` and `album_popularity`, updated in the background when an artist's answer arrives, after a scan and at
 startup. The first release date behind `newReleases` is the MusicBrainz release group's, found from the album's release id through
 the shared polite queue after a scan and at startup, albums in the window first and one at a time, then every other album

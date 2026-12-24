@@ -333,18 +333,18 @@ private fun starred(ctx: ServerContext, call: Call, container: String): Reply {
 }
 
 /**
- * Marks each song with `dulcetListens`, its worldwide listens from the artist's stored popularity (the signal artist Top
- * Songs use), so a client choosing a Top Result between an original and a cover of one title can lead with the one people
- * play. Songs with no figure are left unmarked. Reads the stored answer only (never a wait on an outside service, never
- * under the database lock): the artist's MusicBrainz id comes from one short read, then the cache is asked per artist.
+ * Marks each song with `dulcetListens`, how well known it is worldwide, so a client can lead with the songs people know and
+ * with the original of a title rather than a cover. Songs with no figure are left unmarked. It is the stored number of
+ * listeners times [LISTENS]: apps remember these figures from earlier answers, which counted plays, and a remembered one
+ * must not stand above a new one.
  */
-private suspend fun withListens(ctx: ServerContext, songs: List<Node>) {
-    val byArtist = songs.filter { it["artistId"] is String }.groupBy({ it["artistId"] as String }) {
-        TopSongs.SongRef(it["id"] as String, it["title"] as? String ?: "", (it["musicBrainzId"] as? String)?.ifEmpty { null })
-    }
-    val listens = listensOf(ctx, byArtist)
-    songs.forEach { song -> listens[song["id"] as String]?.let { song["dulcetListens"] = it } }
+private fun withListens(ctx: ServerContext, songs: List<Node>) {
+    val listeners = songs.map { it["id"] as String }.chunked(500).flatMap { ids ->
+        ctx.db.read { query("SELECT track_id,listeners FROM track_popularity WHERE track_id IN (${ids.joinToString(",") { "?" }})", *ids.toTypedArray()) { it.string("track_id") to it.long("listeners") } }
+    }.toMap()
+    songs.forEach { song -> listeners[song["id"] as String]?.let { song["dulcetListens"] = it * LISTENS } }
 }
+private const val LISTENS = 100
 
 private suspend fun search(ctx: ServerContext, call: Call, container: String): Reply {
     call.param("dulcetSort")?.let { return sortedSongs(ctx, call, container, it) }
@@ -396,7 +396,7 @@ internal fun launchBackground(block: () -> Unit) {
  * listening is used. Without a popularity answer the order is the caller's listening, then the
  * spread across records.
  */
-private suspend fun topSongIds(ctx: ServerContext, userId: String, foldedArtist: String): List<String> {
+private fun topSongIds(ctx: ServerContext, userId: String, foldedArtist: String): List<String> {
     val ofArtist = "t.id IN (SELECT track_id FROM track_artist WHERE role = 'artist' AND artist_id IN (SELECT id FROM artist WHERE search = ?))"
     val visible = ctx.access.catalogPredicate(userId, "track", "t")
     val candidates = ctx.db.read {
@@ -420,12 +420,11 @@ private suspend fun topSongIds(ctx: ServerContext, userId: String, foldedArtist:
         }
     }
     if (candidates.isEmpty()) return emptyList()
+    val artists = ctx.db.read { query("SELECT id,lower(mbz_artist_id) AS mbid FROM artist WHERE search = ?", foldedArtist) { it.string("id") to it.stringOrNull("mbid")?.ifEmpty { null } } }
     // The artist's MusicBrainz id, when exactly one is tagged for the name: two artists sharing a
     // name are not guessed between.
-    val mbid = ctx.db.read {
-        query("SELECT DISTINCT lower(mbz_artist_id) AS mbid FROM artist WHERE search = ? AND mbz_artist_id IS NOT NULL AND mbz_artist_id != ''", foldedArtist) { it.string("mbid") }
-    }.singleOrNull()
-    // Stored popularity only, never a wait on ListenBrainz; a miss queues a background fetch.
-    val popular = mbid?.let { ctx.artistPopularity.cachedTopRecordings(it) }
-    return TopSongs.rank(TopSongs.withPopularity(candidates, popular))
+    val mbid = artists.mapNotNull { it.second }.distinct().singleOrNull()
+    // Only what is stored, never a wait for another service; what is missing is fetched in the background.
+    val order = ctx.artistPopularity.order(artists.map { it.first }, mbid, candidates.map { it.held })
+    return TopSongs.rank(TopSongs.withPopularity(candidates, order))
 }

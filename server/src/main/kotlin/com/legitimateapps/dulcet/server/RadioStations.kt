@@ -82,7 +82,7 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
             val library = ctx.db.read {
                 val visible = ctx.access.catalogPredicate(user, "track", "t")
                 val catalog = "${string("SELECT value FROM meta WHERE key='last_scan'")} ${long("SELECT COUNT(*) FROM track")}"
-                val figures = "${long("SELECT SUM(listeners) FROM track_popularity")} ${long("SELECT COUNT(compilation) FROM album_first_release")}"
+                val figures = "${string("SELECT value FROM meta WHERE key='${com.legitimateapps.dulcet.server.discover.SongPopularity.STAMP}'")} ${long("SELECT COUNT(compilation) FROM album_first_release")}"
                 synchronized(held) {
                     held[visible]?.takeIf { it.catalog == catalog && (it.figures == figures || System.currentTimeMillis() - it.at < FIGURES_AGE) }?.let { return@read it.library }
                     building[visible]?.let {

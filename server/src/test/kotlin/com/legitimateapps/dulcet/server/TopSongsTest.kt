@@ -1,0 +1,119 @@
+package com.legitimateapps.dulcet.server
+
+import com.legitimateapps.dulcet.server.db.Db
+import com.legitimateapps.dulcet.server.discover.DiscoverSettings
+import com.legitimateapps.dulcet.server.discover.HeldSong
+import com.legitimateapps.dulcet.server.discover.PopularRecording
+import com.legitimateapps.dulcet.server.discover.SongOrder
+import io.ktor.server.testing.ApplicationTestBuilder
+import io.ktor.server.testing.testApplication
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+/** What an artist's Play and a search for the artist lead with. Mistakes here are heard, not seen: nothing fails. */
+class TopSongsTest {
+    private val artistMbid = "11111111-2222-4333-8444-555555555555"
+    /** Without anything known the order is each record's opener, newest record first: Cactus, Bamboo, Aardvark. */
+    private val catalog = listOf("Alpha" to listOf("Aardvark", "Abacus", "Acorn"), "Beta" to listOf("Bamboo", "Banjo", "Barn"), "Gamma" to listOf("Cactus", "Cedar", "Cobalt"))
+    private fun titles(vararg names: String) = """{"data":[${names.joinToString { "{\"id\":\"9\",\"title\":\"$it\"}" }}]}"""
+
+    private fun server(name: String, deezer: FixtureDiscoverUpstream.() -> Unit, block: suspend ApplicationTestBuilder.(ServerContext, FixtureDiscoverUpstream) -> Unit) = FixtureDiscoverUpstream().use { outside ->
+        testApplication {
+            val root = Files.createTempDirectory(name)
+            val ctx = ServerContext(
+                Config(
+                    testMode = true, port = 0, bind = "127.0.0.1", musicFolder = root.resolve("music").also(Files::createDirectories), dataFolder = root.resolve("data"),
+                    ffmpeg = Fixtures.ffmpeg, ffprobe = Fixtures.ffprobe, scanOnStart = false, lrclibUrl = null,
+                    discover = DiscoverSettings(
+                        musicBrainzUrl = outside.baseUrl, musicBrainzMinGapMillis = 0, coverArtArchiveUrl = outside.baseUrl, deezerUrl = outside.baseUrl, deezerMinGapMillis = 0,
+                        listenBrainzUrl = outside.baseUrl, listenBrainzLabsUrl = outside.baseUrl, listenBrainzToken = "token-canary",
+                    ),
+                ),
+                Db.temporary(),
+            )
+            ctx.discoverHttp.configureOrigin(outside.baseUrl, 0)
+            outside.json("/1/popularity/top-recordings-for-artist/$artistMbid", """[
+                {"recording_name":"Not Held","total_listen_count":9000,"total_user_count":900},{"recording_name":"Cedar","total_listen_count":5000,"total_user_count":500},
+                {"recording_name":"Banjo","total_listen_count":4000,"total_user_count":400},{"recording_name":"Cobalt (Live)","total_listen_count":3000,"total_user_count":300}]""")
+            outside.deezer()
+            val answered = CountDownLatch(2)
+            ctx.artistPopularity.afterRefresh = { answered.countDown() }
+            ctx.artistPopularity.afterKnown = { answered.countDown() }
+            catalog.forEachIndexed { year, (album, songs) ->
+                songs.forEachIndexed { i, title ->
+                    Fixtures.track(ctx.config.musicFolder.resolve("$album/$i.flac"), seconds = 90.0, tags = mapOf(
+                        "title" to title, "album" to album, "artist" to "Test Artist", "album_artist" to "Test Artist", "track" to "${i + 1}", "date" to "${2018 + year}", "MUSICBRAINZ_ARTISTID" to artistMbid,
+                    ))
+                }
+            }
+            ctx.scanner.scan()
+            assertTrue(answered.await(20, TimeUnit.SECONDS), "both answers after the scan")
+            application { dulcetModule(ctx) }
+            try { block(ctx, outside) } finally { ctx.close(); ctx.db.close() }
+        }
+    }
+
+    private suspend fun ApplicationTestBuilder.titles(user: String, method: String, container: String, vararg query: Pair<String, String>) =
+        client.rest(method, user, "password", *query)[container]!!.jsonObject["song"]!!.jsonArray.map { it.jsonObject["title"]!!.jsonPrimitive.content }
+    private suspend fun ApplicationTestBuilder.top(user: String) = titles(user, "getTopSongs", "topSongs", "artist" to "Test Artist")
+    private suspend fun ApplicationTestBuilder.search(user: String) = titles(user, "search3", "searchResult3", "query" to "test artist", "songCount" to "50")
+
+    @Test fun `the artist's best known songs lead, from the one of that name whose songs are held`() = server("top-known", {
+        json("/search/artist", """{"data":[{"id":"1","name":"Test Artist","nb_fan":9000000},{"id":"2","name":"test artist","nb_fan":50},{"id":"3","name":"Test Artists","nb_fan":10}]}""")
+        // Far better known, and one song happens to have the same name.
+        json("/artist/1/top", titles("Acorn", "Somebody Else's Hit")); json("/artist/1/albums", titles("Their Record"))
+        json("/artist/2/top", titles("Bamboo", "Gone Song", "Abacus (feat. A Guest)", *Array(95) { "Other $it" })); json("/artist/2/albums", titles("Beta"))
+    }) { ctx, outside ->
+        val alice = ctx.users.create("alice", "password", false); val bob = ctx.users.create("bob", "password", false)
+        assertEquals(listOf("Bamboo", "Abacus", "Cedar", "Banjo"), top("alice").take(4))
+        assertEquals(listOf("Bamboo", "Abacus", "Cedar", "Banjo"), search("alice").take(4))
+        // Only the caller's own listening moves the order.
+        fun annotate(user: String, title: String, plays: Int, rating: Int) = ctx.db.write {
+            execute("INSERT INTO annotation(user_id,item_type,item_id,play_count,rating,played) SELECT ?,'song',id,?,?,1000 FROM track WHERE title=?", user, plays, rating, title)
+        }
+        annotate(bob.id, "Barn", 15, 0); annotate(bob.id, "Bamboo", 0, 1)
+        assertEquals(listOf("Bamboo", "Abacus"), top("alice").take(2))
+        assertEquals(listOf("Barn", "Abacus"), top("bob").take(2)); assertEquals("Bamboo", top("bob").last())
+        annotate(alice.id, "Aardvark", 1, 0)
+        assertEquals(listOf("Bamboo", "Abacus", "Cedar", "Banjo", "Aardvark"), top("alice").take(5))
+        // The name is all Deezer is told. Neither pages nor another start ask again.
+        val asked = outside.requests.toList()
+        assertEquals(setOf(mapOf("limit" to "25", "q" to "Test Artist"), mapOf("limit" to "100"), emptyMap()), asked.map { it.query }.toSet())
+        assertTrue(asked.filter { "authorization" in it.headers }.all { it.path.startsWith("/1/popularity/") })
+        assertFalse(asked.any { "alice" in "$it" || "bob" in "$it" })
+        assertEquals(emptyList(), com.legitimateapps.dulcet.server.discover.KnownSongs(ctx.db, ctx.deezer).due())
+    }
+
+    @Test fun `an artist Deezer has only a namesake of keeps ListenBrainz's order`() = server("top-namesake", {
+        json("/search/artist", """{"data":[{"id":"1","name":"Test Artist","nb_fan":9000000}]}""")
+        json("/artist/1/top", titles("Acorn", "Somebody Else's Hit")); json("/artist/1/albums", titles("Their Record"))
+    }) { ctx, _ ->
+        ctx.users.create("alice", "password", false)
+        assertEquals(listOf("Cedar", "Banjo", "Cactus"), top("alice").take(3))
+    }
+
+    @Test fun `the ordinary version leads, copies are one song, and the figures only change hands`() {
+        val held = listOf("Pools (Drank) (extended version)", "Pools (Drank)", "Crush (album version)", "Crush", "Old", "Snow (Live)", "Silent Night", "New")
+            .map { HeldSong(it, it, null) }
+        val heard = listOf("Pools (Drank) (extended version)" to 900L, "Old" to 800L, "Crush" to 700L, "Silent Night" to 5L).map { (title, people) -> PopularRecording(null, title, people, people) }
+        fun order(vararg known: String) = SongOrder.of(held, heard, known.toList()).map { it.copies to it.listeners }
+        val crush = listOf("Crush (album version)", "Crush")
+        assertEquals(listOf(listOf("Pools (Drank)"), listOf("Old"), crush, listOf("Silent Night"), listOf("Pools (Drank) (extended version)")), order().map { it.first })
+        // Two known songs change places with better counted ones, and 5, 700, 800 and 900 still each go to one song.
+        val others = List(95) { "Other $it" }.toTypedArray()
+        assertEquals(
+            listOf(crush to 900L, listOf("New") to 800L, listOf("Silent Night") to 700L, listOf("Pools (Drank)") to 5L, listOf("Old") to 4L, listOf("Pools (Drank) (extended version)") to 3L),
+            order("Silent Night", "New", "Crush - Remastered 2011", *others),
+        )
+        // A list that is all Deezer has, and lacks the biggest hit, doesn't hide it.
+        assertEquals(listOf("Old"), SongOrder.of(held, listOf(PopularRecording(null, "Old", 9, 9)), listOf("New", "Crush")).first().copies)
+    }
+}

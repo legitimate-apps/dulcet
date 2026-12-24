@@ -26,7 +26,7 @@ object SongTitles {
     private val quotes = Regex("['’‘`´]")
     private val between = Regex("\\s*(,|&|;|/|\\+|\\sand\\s|\\sx\\s|\\swith\\s|\\svs\\.?\\s)\\s*", RegexOption.IGNORE_CASE)
     private fun fold(text: String): String {
-        val plain = Normalizer.normalize(Normalizer.normalize(text, Normalizer.Form.NFKD).replace(marks, ""), Normalizer.Form.NFKC)
+        val plain = if (text.all { it.code < 128 }) text else Normalizer.normalize(Normalizer.normalize(text, Normalizer.Form.NFKD).replace(marks, ""), Normalizer.Form.NFKC)
         return normalizeName(plain.replace(quotes, "").replace("&", " and ")).removePrefix("the ").ifEmpty { text.trim().lowercase(Locale.ROOT) }
     }
     private fun isEdition(note: String): Boolean {
@@ -59,4 +59,26 @@ object SongTitles {
     private fun versions(title: String) = normalizeName(title).split(' ').filter { it in versionWords }.toSet()
     /** Equal for two copies of one song: the same work in the same version. */
     fun version(title: String): Any = work(title) to versions(title)
+
+    private val sameRecording = Regex("(album|lp|original|original album|main) (version|mix)|b side|(with|from) .+")
+    private val otherVersion = Regex("\\b(live|remix|mix|demo|acoustic|instrumental|extended|edit|unplugged|alternate|session|sessions|rehearsal)\\b")
+    /** Most titles carry no note at all, and an artist can have a thousand. */
+    private val note = Regex("[(\\[]|\\s[-–—]\\s|\\b(feat|ft|featuring|edition|remastered|deluxe)\\b", RegexOption.IGNORE_CASE)
+    private fun withoutNotes(title: String, drop: (String) -> Boolean): String {
+        val name = bracket.replace(title) { if (drop(fold(it.groupValues[1]))) "" else it.value }.trim()
+        return tail.find(name)?.takeIf { drop(fold(it.groupValues[1])) }?.let { name.take(it.range.first).trim() } ?: name
+    }
+    /**
+     * A song's name for comparing among one artist's songs. "(Album Version)", "(Remastered 2009)" and a guest are left
+     * out, since they name the same song; "(Extended Version)", "(Live)" or "(Part 2)" stay.
+     */
+    fun song(title: String): String = if (!note.containsMatchIn(title)) fold(title).replace(" ", "") else fold(withoutEdition(withoutNotes(title, sameRecording::matches).replace(guest, "").ifBlank { title })).replace(" ", "")
+    /** Whether a title carries a note that [song] leaves out. */
+    fun noted(title: String): Boolean = song(title) != fold(title).replace(" ", "")
+    /** The title of the ordinary version when this is another one, such as live, extended or a remix; otherwise null. */
+    fun ordinary(title: String): String? {
+        if (!note.containsMatchIn(title)) return null
+        val plain = withoutNotes(title, otherVersion::containsMatchIn)
+        return plain.takeIf { it.isNotEmpty() && it != title.trim() }
+    }
 }
