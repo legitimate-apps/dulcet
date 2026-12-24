@@ -78,9 +78,9 @@ private struct DulcetRequestCapsule: View {
         let height = scaledWidth * 2 / 3
         DulcetRequestMark(isAsked: isAsked, drops: drops)
             .frame(width: height * 0.58 * DulcetRequestMark.box.width / DulcetRequestMark.box.height, height: height * 0.58)
-            .dulcetForeground(isAsked ? .accentIconOnAccentTint : .labelOnAccentFill)
+            .dulcetForeground(isAsked ? .requestedIconOnFill : .requestIconOnFill)
             .frame(width: scaledWidth, height: height)
-            .background(Color.dulcetAccent.opacity(isAsked ? 0.15 : 1), in: .capsule)
+            .background(isAsked ? Color.dulcetRequestedFill : Color.dulcetRequest, in: .capsule)
             .background(Color.dulcetWindow, in: .capsule) // It also stands on covers.
     }
 }
