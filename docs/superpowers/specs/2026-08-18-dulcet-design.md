@@ -8818,6 +8818,13 @@ the controls that guard credentials, release signing and the PROD channel, self-
 migration fixtures, and the ones that run the apps' own download and account-removal code. Older entries name
 scripts that no longer exist.
 
+**2026-12-24 — Radio on Android phones (§29.11).** Radio is a fifth tab, between Browse and Search, with the page, the
+stations and the songs of a connected service as on iPhone, and Streaming services is in the account page. A service's
+song is never put in the streaming cache and has the request in the heart's place. A sign-in that a site's cookies end
+opens inside the app and leaves nothing there; every other page opens in a tab of the person's browser. Taste from the
+phone's own library stays Apple's. Five tabs fit a 360 dp phone at 11 sp, so their words no longer grow with the font
+scale there. Android TV keeps its sections.
+
 **2026-12-24 — Radio on Apple TV (§29.11).** The page, its stations and the songs of a connected service are there as on
 the other Apple platforms, with the request in the heart's place; a service is connected on another device. Its sections
 are now seven, so the bar names them in words, with a glass for Search, as Apple's own apps do. Discover and the Wishlist
@@ -18222,7 +18229,7 @@ later core/app/conformance controls and pre-PROD conditions.
 
 ### 29.11 Radio in the apps
 
-The Radio tab (iPhone, iPad, Mac, Apple TV) draws `dulcetRadio`'s sections where the server advertises version 1, and
+The Radio tab (iPhone, iPad, Mac, Apple TV, Android phones) draws `dulcetRadio`'s sections where the server advertises version 1, and
 otherwise the same page from plain OpenSubsonic: Artist Stations from the artists of `getAlbumList2` `frequent` then
 `random`, Stations by Genre from `getGenres` (at least 25 songs, the twenty largest; the rest with at least 50 are More
 Genres, A to Z),
