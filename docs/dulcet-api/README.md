@@ -1227,6 +1227,8 @@ logged, and goes only to the address it was entered for. An artist that Lidarr d
 this one album monitored and nothing else, now or later, so that one request never brings a whole discography.
 What Lidarr already has stays as it is: only the requested album is monitored and searched for. Lidarr takes
 nothing that turns up later for an artist it doesn't monitor, so that one search runs again once a day until the album is there.
+The wish says `unavailable` when the album isn't on its way after an hour, or after a day for an artist Lidarr
+monitors. It is looked for all the same, and says `searching` again once a download runs.
 
 **An album without a MusicBrainz id.** While requests go somewhere, `/discover/search?kind=album` answers from
 Deezer's open catalogue, which is there at once, and from MusicBrainz only when that doesn't answer. Such an
