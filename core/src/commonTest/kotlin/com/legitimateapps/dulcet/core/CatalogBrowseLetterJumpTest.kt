@@ -43,6 +43,31 @@ class CatalogBrowseLetterJumpTest {
         assertEquals(requestsAfterOpen, env.server.log.size)
     }
 
+    /** A letter just before the end of a page comes with the rows under it, or it cannot reach the top of the screen. */
+    @Test
+    fun aLetterAtTheEndOfAPageComesWithTheRowsUnderIt() = readerTest { env ->
+        env.server.albums.clear()
+        ('A'..'Z').forEach { letter ->
+            repeat(19) { env.server.albums += FakeReaderServer.Album("al-$letter-$it", "$letter Album ${it.toString().padStart(2, '0')}", mutableListOf()) }
+        }
+        val reader = env.reader(noLookAhead)
+        reader.connect()
+        val pubs = Publications(env.server)
+        val handle = reader.open(LibraryQuery.AlbumList(AlbumListType.AlphabeticalByName), pubs)
+        advanceUntilIdle()
+        // F begins at 95 of the 100 rows already here, P at 285 and U at 380 of rows that are not.
+        for (letter in listOf("F", "P", "U")) {
+            handle.jumpToLetter(letter)
+            advanceUntilIdle()
+            val chosen = pubs.all.last { it.publication.anchor?.chosen == true }.publication
+            assertEquals("al-$letter-0", chosen.anchor?.itemRawId)
+            assertTrue(chosen.items.size - chosen.items.indexOfFirst { it.rawId == "al-$letter-0" } >= 40, letter)
+        }
+        handle.jumpToLetter("Z")
+        advanceUntilIdle()
+        assertEquals("al-Z-0", pubs.last.anchor?.itemRawId)
+    }
+
     /** A queue started far down a long list reads on there, and the page showing the list keeps its rows. */
     @Test
     fun aQueueReadsOnWithoutMovingThePage() = readerTest { env ->
