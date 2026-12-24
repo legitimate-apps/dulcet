@@ -177,6 +177,8 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
     /// The row that was lit when the mouse button went down: only a click on that one is a second click.
     private var rowLitBeforeClick = -1
     private var isClicking = false
+    /// A chosen row that is lit while its page has not been asked for yet.
+    private var awaitedChoice: DispatchWorkItem?
 
     fileprivate func show(_ updated: [DulcetMacSidebarSection], collapsed: Set<DulcetMacSidebarSection.ID>,
                           selection: DulcetMacSidebarRow?, rowHeight: CGFloat, headingHeight: CGFloat) {
@@ -208,7 +210,8 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
                 match(entryNode(entry.id), isOpen: !collapsed.contains(list.id), at: reshaped, in: outline)
             }
         }
-        select(selection, in: outline)
+        // The store still has the row before the one just chosen.
+        if awaitedChoice == nil || reshaped { select(selection, in: outline) }
         outline.enumerateAvailableRowViews { view, _ in
             (view.view(atColumn: 0) as? DulcetMacSidebarCell)?.redraw(isLit: view.isSelected)
         }
@@ -338,16 +341,23 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
 
     func outlineViewSelectionDidChange(_ notification: Notification) {
         guard !isMatching, let outline, let entry = node(atRow: outline.selectedRow)?.entryID else { return }
-        // The row lights up at the press. Its page is built in the same turn, and would hold that back.
-        outline.layoutSubtreeIfNeeded()
-        outline.displayIfNeeded()
-        CATransaction.flush()
-        onChoose(entry.row, isClicking)
+        // The row lights up at the press. Its page, which can take long to build, begins once that is on
+        // the screen; through a held arrow key only the row it stops on gets one.
+        awaitedChoice?.cancel()
+        let (row, byClick) = (entry.row, isClicking)
+        let choice = DispatchWorkItem { [weak self] in
+            self?.awaitedChoice = nil
+            self?.onChoose(row, byClick)
+        }
+        awaitedChoice = choice
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(20), execute: choice)
     }
 
     /// The end of a click on any row. One on the row that was already lit returns it to its first page.
     @objc fileprivate func clicked(_ sender: NSOutlineView) {
         guard sender.clickedRow == rowLitBeforeClick, let entry = node(atRow: sender.clickedRow)?.entryID else { return }
+        awaitedChoice?.cancel()
+        awaitedChoice = nil
         onChoose(entry.row, true)
     }
 

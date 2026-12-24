@@ -145,7 +145,7 @@ struct DulcetStorefrontView: View {
             if let page { content(page, width: width) }
         }
         .dulcetShelfPage(page)
-        .refreshable { await page?.refresh() }
+        .dulcetRefreshable(store) { await page?.refresh() }
         .dulcetMacRefresh { Task { await page?.refresh() } }
         .accessibilityIdentifier("dulcet.new")
         .dulcetAccountStatusBar(serverReadFailed: page?.serverReadFailed == true, floats: true)

@@ -21,12 +21,21 @@ internal class OfflineLibraryProjection(private val database: DulcetDatabase) {
         val library = database.myLibraryQueries
         // With Automatic Downloads off, only downloaded playlists are projected.
         val members = if (automatic) memberRanks(serverId) else emptyMap()
-        var complete = !automatic || library.selectState(serverId).executeAsOneOrNull()?.complete == 1L
+        val state = library.selectState(serverId).executeAsOneOrNull()
+        // A download is released only while the songs held here are those of the last complete read: a list,
+        // an album page or a saved change may have moved them since (§29.9).
+        var complete = !automatic || state?.complete == 1L && libraryClockNamesSongs(state.library_clock) {
+            library.selectMemberIds(serverId, CacheItemKind.Track.wireName).executeAsList().toSet() +
+                database.seenCacheQueries.selectLibraryAlbumSongs(serverId).executeAsList().map { it.raw_id }
+        }
+        val albumSongs = libraryClockCoversAlbumSongs(state?.library_clock)
         val tracks = mutableMapOf<String, Long>()
         members.forEach { (key, rank) ->
             when (key.first) {
                 "track" -> tracks[key.second] = maxOf(tracks[key.second] ?: Long.MIN_VALUE, rank)
-                "album" -> {
+                // The library's own read named an added album's songs (version 3), so they are among the
+                // tracks above; only an album whose add still waits may have songs not known here.
+                "album" -> if (!albumSongs || rank == Long.MAX_VALUE) {
                     val album = database.seenCacheQueries.selectAlbum(serverId, key.second).executeAsOneOrNull()
                     if (album?.detail_complete != 1L) complete = false
                     database.seenCacheQueries.selectAlbumTracks(serverId, key.second).executeAsList().forEach {
@@ -74,7 +83,7 @@ internal class OfflineLibraryProjection(private val database: DulcetDatabase) {
         val intents = playlistDownloadIntents(serverId)
         val library = database.myLibraryQueries.selectState(serverId).executeAsOneOrNull()
         if (library?.advertised != 1L || library.playlist_libraries != 1L) return { intents[it] != false }
-        val kept = pendingMembership(serverId).filterKeys { it.first == LibraryEntityKind.Playlist.outboxName }.mapKeys { it.key.second }
+        val kept = pendingKept(serverId)
         return { id ->
             intents[id] ?: kept[id]
                 ?: (database.seenCacheQueries.selectPlaylist(serverId, id).executeAsOneOrNull()?.in_library != 0L)
@@ -94,22 +103,51 @@ internal class OfflineLibraryProjection(private val database: DulcetDatabase) {
         return playlistTracks(serverId) { it in wanted }
     }
 
+    /**
+     * My Library's items by kind and id, with this device's pending changes in; from `dulcetLibrary`
+     * version 3 on with the songs of its albums, as [MyLibrarySnapshot] has them.
+     */
     fun memberRanks(serverId: String): Map<Pair<String, String>, Long> {
-        val members = database.myLibraryQueries.selectMembers(serverId).executeAsList()
-            .associate { (it.item_kind to it.raw_id) to it.added_rank }.toMutableMap()
-        pendingMembership(serverId).forEach { (item, added) ->
-            if (added) members[item] = Long.MAX_VALUE else members.remove(item)
+        val seen = database.seenCacheQueries
+        val albumSongs = libraryClockCoversAlbumSongs(database.myLibraryQueries.selectState(serverId).executeAsOneOrNull()?.library_clock)
+        val stored = if (!albumSongs) emptyMap()
+            else seen.selectLibraryAlbumSongs(serverId).executeAsList().groupBy({ it.album_raw_id!! }, { it.raw_id })
+        val library = LibraryMembers(
+            albumSongs,
+            albumOf = { seen.selectTrackAlbum(serverId, it).executeAsOneOrNull()?.album_raw_id },
+            songsOf = { stored[it] ?: seen.selectTrackIdsForAlbum(serverId, it).executeAsList() },
+        )
+        val artists = mutableMapOf<String, LibraryAdded>()
+        database.myLibraryQueries.selectMembers(serverId).executeAsList().forEach {
+            when (it.item_kind) {
+                "album" -> library.albums[it.raw_id] = LibraryAdded(it.added_rank, it.added_at)
+                "track" -> library.songs[it.raw_id] = LibraryAdded(it.added_rank, it.added_at)
+                else -> artists[it.raw_id] = LibraryAdded(it.added_rank, it.added_at)
+            }
         }
-        return members
+        database.protectedReservedDataQueries.selectPendingMutations(serverId).executeAsList().forEach { row ->
+            if (row.field_.endsWith(".inLibrary")) {
+                val kind = LibraryEntityKind.fromWireName(row.field_.substringBefore('.')) ?: return@forEach
+                val value = runCatching { Json.parseToJsonElement(row.value_).jsonObject["value"]?.jsonPrimitive?.intOrNull }.getOrNull()
+                if (value != 0 && value != 1) return@forEach
+                library.apply(kind, row.target_id, value == 1, row.wall_clock)
+                if (kind == LibraryEntityKind.Artist) if (value == 1) artists[row.target_id] = library.pending(row.wall_clock) else artists.remove(row.target_id)
+            }
+        }
+        return buildMap {
+            artists.forEach { (id, added) -> put("artist" to id, added.rank) }
+            library.albums.forEach { (id, added) -> put("album" to id, added.rank) }
+            library.allSongs().forEach { (id, added) -> put("track" to id, added.rank) }
+        }
     }
 
-    /** What was added to My Library here, or taken out, and the server has not confirmed: by outbox kind and id. */
-    private fun pendingMembership(serverId: String): Map<Pair<String, String>, Boolean> =
+    /** Playlists kept with + here, or let go, that the server has not confirmed. */
+    private fun pendingKept(serverId: String): Map<String, Boolean> =
         database.protectedReservedDataQueries.selectPendingMutations(serverId).executeAsList()
-            .filter { it.field_.endsWith(".${MutationField.InLibrary.wireName}") }
+            .filter { it.field_ == "${LibraryEntityKind.Playlist.outboxName}.${MutationField.InLibrary.wireName}" }
             .mapNotNull { row ->
                 val value = runCatching { Json.parseToJsonElement(row.value_).jsonObject["value"]?.jsonPrimitive?.intOrNull }.getOrNull()
-                value?.takeIf { it in 0..1 }?.let { (row.field_.substringBefore('.') to row.target_id) to (it == 1) }
+                value?.takeIf { it in 0..1 }?.let { row.target_id to (it == 1) }
             }.toMap()
 
     /** The account's playlists: its cached index with this device's pending creates and deletes. */

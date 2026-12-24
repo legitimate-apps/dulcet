@@ -69,7 +69,8 @@ enum DulcetStrings {
         formatted("offline.clear.bodySized", "This removes %@ of cached music. Downloaded music stays on this device.", size)
     }
     static func offlineDownloadProgress(completed: Int, remaining: Int) -> String {
-        formatted("offline.downloadProgress", "%1$@ downloaded · %2$@ remaining", groupedNumber(completed), groupedNumber(remaining))
+        if remaining == 0 { return formatted("album.downloadedCount", "%@ downloaded", readerCount(.tracks, completed)) }
+        return formatted("offline.downloadProgress", "%1$@ downloaded · %2$@ remaining", groupedNumber(completed), groupedNumber(remaining))
     }
     static func offlineDownloadWaitingForWiFi(completed: Int, waiting: Int) -> String {
         if completed > 0 {
@@ -748,6 +749,8 @@ enum DulcetStrings {
     static let readerHome = text("reader.section.home", "Home")
     static let readerAlbums = text("reader.section.albums", "Albums")
     static let readerArtists = text("reader.section.artists", "Artists")
+    static let genresChooseOne = text("genres.chooseOne", "Select a Genre")
+    static let findInGenres = text("find.genres", "Find in Genres")
     static let artistsChooseOne = text("artists.chooseOne", "Select an Artist")
     static let miniPlayerWindow = text("miniPlayer.window", "Mini Player")
     static let miniPlayerNothing = text("miniPlayer.nothing", "Not Playing")
@@ -807,9 +810,9 @@ enum DulcetStrings {
     static let readerErrorTLS = text("reader.error.tls", "your server\u{2019}s certificate isn\u{2019}t trusted")
     static let readerErrorAccessRefused = text("reader.error.accessRefused", "your server refused access")
     static let readerErrorServer = text("reader.error.server", "your server couldn\u{2019}t answer")
-    static let readerUnavailableAlbum = text("reader.unavailable.album", "You haven\u{2019}t opened this album on this device.")
-    static let readerUnavailableList = text("reader.unavailable.list", "You haven\u{2019}t opened this on this device.")
-    static let readerUnavailableAlbumTracks = text("reader.unavailable.albumTracks", "This album\u{2019}s songs aren\u{2019}t on this device.")
+    static let readerUnavailableAlbum = text("reader.unavailable.album", "Not Available Offline")
+    static let readerUnavailableList = text("reader.unavailable.list", "Not Available Offline")
+    static let readerUnavailableAlbumTracks = text("reader.unavailable.albumTracks", "Not Available Offline")
     static let readerUnavailableGone = text("reader.unavailable.gone", "This is no longer on your server.")
     static let readerUnavailableInternal = text("reader.unavailable.internal", "Couldn\u{2019}t load this · something went wrong on this device.")
     static let readerUnavailableClosed = text("reader.unavailable.closed", "This screen has closed.")

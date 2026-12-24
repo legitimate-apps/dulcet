@@ -95,6 +95,7 @@ class TestMode(private val ctx:ServerContext) {
         ctx.journal.prune()
         // Existing art signatures must not override a newly shortened lifetime.
         ctx.db.write { execute("DELETE FROM api_artwork_grant") }
+        ctx.apiMedia.forgetGrants()
         return value
     }
     fun checkLimit(call:ApplicationCall) {

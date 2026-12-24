@@ -38,6 +38,7 @@ Each setting can be given as `--name=value` or in the environment as `DULCET_NAM
 | `lrclib-url` | `https://lrclib.net` | LRCLIB endpoint. |
 | `rescan-interval` | `0` (off) | Seconds between quiet change checks. |
 | `scan-on-start` | `true` | Scan once at start. |
+| `covers-ahead` | `on` | Read covers before a page asks for them; `off` turns it off. |
 | `public-url` | request origin | Legacy single-route server origin for metadata behind a proxy; configured routes take precedence. |
 | `routes` | empty | JSON array of exact client-facing HTTPS bases and publication policy; see [connections](connections.md). |
 | `legacy-ownership-anchors` | empty | JSON array attesting exact historical ownership URLs for preserving HTTPS upgrades; never routable alternatives. |
@@ -59,6 +60,30 @@ the server's administrator and serve every user, because their answers are share
 | `integration-emby-url`, `integration-emby-api-key` | absent | An Emby server (the same API shape as Jellyfin). |
 | `integration-artist-images` | `lidarr,jellyfin,emby,lidarr-feed` | The artist-image sources in the order they are asked; `off` asks none. A configured connection left out of the list is not asked for images. Naming a source no configured connection offers stops the server at startup. |
 | `integration-lidarr-image-hosts` | `images.lidarr.audio` | Comma-separated exact host names from which a poster that Lidarr's lookup names may be fetched directly. |
+
+### Requests: albums the server doesn't have
+
+A person can ask for an album that isn't on the server. Where that goes is off until an administrator
+chooses, in the app or at start: to a program of your own ([wish jobs](../dulcet-api/README.md#optional-wish-jobs-version-1)),
+or to Lidarr, which the server can talk to itself.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `wish-delivery` | absent | `off`, `worker` or `lidarr`. Absent leaves the choice to an administrator in the app; set, the app only shows it. |
+| `wish-approval` | `off` | `on`: an administrator sees every request first. Read together with `wish-delivery`. |
+| `deezer-url`, `deezer-images-url` | `https://api.deezer.com`, `https://cdn-images.dzcdn.net` | Where the list of albums the server doesn't have, and its covers, come from. |
+| `wish-lidarr-root-folder`, `wish-lidarr-quality-profile`, `wish-lidarr-metadata-profile` | absent | Where Lidarr puts a new artist: a folder path and two profile numbers. |
+
+Lidarr's address and key are `integration-lidarr-url` and `integration-lidarr-api-key`, or entered in the app.
+
+**What leaves the server.** Once requests go somewhere, a search in the app also looks for albums the server
+doesn't have. The server then sends **the words that were searched for** to Deezer's open catalogue
+(`api.deezer.com`), and to MusicBrainz when Deezer doesn't answer. Covers in that list are fetched by the
+server from Deezer (`cdn-images.dzcdn.net`), never by the app. Once someone asks for an album, the server
+looks it up at MusicBrainz by its barcode, or its title and artist; Lidarr gets its MusicBrainz id. Nothing
+else goes with any of it: no account, no device, nothing of the library. The server doesn't log the words.
+It keeps the answers for a while so the same search isn't asked twice. With `wish-delivery=off`, or `discover=off`,
+searching in the app's library sends nothing.
 
 An artist's image is chosen in this order: `artist.jpg`, `artist.jpeg` or `artist.png` in the
 artist's folder (the parent of its album folders), in any letter case, which needs no setting (at
@@ -238,7 +263,8 @@ Fixed during bring-up, each found by a suite:
 ## Discover and Wishlist
 
 Optional independent version 1 extensions: [dulcetDiscover](dulcet-discover-extension.md) and
-[dulcetWishlist](dulcet-wishlist-extension.md). The contracts include methods, payloads, paging,
+[dulcetWishlist](dulcet-wishlist-extension.md). `dulcetRequests` version 1 has no methods: it is there while
+requests go to a worker or to Lidarr, and tells an app that asking for an album leads somewhere. The contracts include methods, payloads, paging,
 errors, settings and durable offline operation sequences for client implementations.
 
 Server-only verification for these contracts is recorded in
@@ -280,12 +306,21 @@ ctime later adopts the stronger baseline without a library-wide probe. Standalon
 keep their content-digest fallback; on-demand embedded artwork extraction also keeps its existing
 cache identity behavior.
 
+#### Covers are read ahead
+
+After a start and after a scan the server reads the covers it does not know yet, so that the first person
+to open an album does not wait for them: one for every album, then the pictures in all other songs, each
+time those of the newest and the most played albums first. It reads one file at a time and stops while a scan runs or somebody is being answered, so a large library takes
+hours the first time. It goes on after a restart. A file it could not read is tried again after an hour.
+The pictures are kept in the data folder, each different one once, and answer both the Dulcet API and
+`getCoverArt` under `/rest`; that one still makes the size an app asks for the first time. A file that
+changed is read anew. Below 2 GB of free space no more are read. `--covers-ahead=off` turns it off.
+
 #### What a scan holds up
 
 Requests that only read have connections of their own, up to eight at a time, and see the last
 committed state, so they do not wait for a write. Writes take turns, and so does a request that finds
-it has something to store: signing in or renewing a sign-in, the first signed address of a picture, a
-playlist's entries after an OpenSubsonic app changed the list. A scan works out its changes on a
+it has something to store: signing in or renewing a sign-in, a playlist's entries after an OpenSubsonic app changed the list. A scan works out its changes on a
 private copy of the catalog tables in memory first and then writes only the rows that differ, so
 play counts, favourites and playlist edits wait for that short write alone. When the files one scan
 could read the tags of and the ones it no longer finds are together more than 2,000, as in a first

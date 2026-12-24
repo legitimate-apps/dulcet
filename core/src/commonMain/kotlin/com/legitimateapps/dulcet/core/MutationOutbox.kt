@@ -403,7 +403,7 @@ internal class MutationOutbox(
                 LibraryEntityKind.Track -> queries.adoptTrackRating(value, acknowledgedSeq, serverId, rawId)
                 LibraryEntityKind.Playlist -> Unit
             }
-            MutationField.InLibrary -> membership.adopt(change.target, change.value == 1, acknowledgedSeq)
+            MutationField.InLibrary -> membership.adopt(change.target, change.value == 1, acknowledgedSeq, change.wallClock)
         }
         removeIfUnchanged(change)
     }
@@ -602,8 +602,8 @@ internal class LibraryFavourites(
     fun setRating(target: LibraryEntityRef, rating: Int): MutationRecord = change(target, MutationField.Rating, rating)
 
     /** Adds [target] to My Library or removes it (§29.9); [MyLibrary] is the entry point. */
-    internal fun setInLibrary(target: LibraryEntityRef, member: Boolean): MutationRecord =
-        change(target, MutationField.InLibrary, if (member) 1 else 0)
+    internal fun setInLibrary(target: LibraryEntityRef, member: Boolean, serverHolds: Boolean? = null): MutationRecord =
+        change(target, MutationField.InLibrary, if (member) 1 else 0, serverHolds?.let { if (it) 1 else 0 })
 
     /**
      * For the sign-out offer of §14.7: changes that have not reached the server, or null when the
@@ -646,11 +646,12 @@ internal class LibraryFavourites(
         return if (withdrawn.attemptedValues.isEmpty()) MutationRecord.CompactedAway else MutationRecord.AlreadySent
     }
 
-    private fun change(target: LibraryEntityRef, field: MutationField, value: Int): MutationRecord {
+    /** [serverHolds]: the server's value when the caller knows it better than the item's own row says. */
+    private fun change(target: LibraryEntityRef, field: MutationField, value: Int, serverHolds: Int? = null): MutationRecord {
         reader.checkConfined()
         if (!field.isValid(value) || !target.kind.takes(field)) return MutationRecord.Invalid
         val record = try {
-            outbox.record(target, field, value, outbox.serverState(target, field)?.first)
+            outbox.record(target, field, value, serverHolds ?: outbox.serverState(target, field)?.first)
         } catch (failure: Throwable) {
             emit(MutationOutcome.NotRecorded(target, field))
             return MutationRecord.NotRecorded
@@ -763,6 +764,8 @@ internal class LibraryFavourites(
                 }
             }
             val server = outbox.serverState(change.target, change.field)
+                // An album's removal takes its songs too, so it goes out while any of them is still in (§29.9).
+                .takeUnless { change.field == MutationField.InLibrary && change.value == 0 && outbox.membership.holdsSongsOf(change.target) }
             when (val decision = decideDelivery(change, server?.first, server?.second)) {
                 DeliveryDecision.AlreadyApplied -> {
                     outbox.removeIfUnchanged(change)
@@ -787,7 +790,7 @@ internal class LibraryFavourites(
                         // It is an outbox request because [flush] runs in [OutboxRequests].
                         if (change.field == MutationField.InLibrary) {
                             val delivery = membershipDelivery ?: throw ReaderSendRefused()
-                            delivery.setMembership(change.target, change.value == 1)
+                            delivery.setMembership(change.target, change.value == 1, change.wallClock)
                         } else {
                             reader.sendChecked(change.endpoint(), change.parameters())
                         }

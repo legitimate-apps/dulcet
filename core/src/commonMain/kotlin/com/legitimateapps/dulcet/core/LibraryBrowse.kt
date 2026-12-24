@@ -914,6 +914,12 @@ internal data class DulcetLibraryPageBody(
     val showsEverything: Boolean? = null,
     /** `dulcetLibrary` version 4: this account may put playlists in the Server Library. */
     val publishesPlaylists: Boolean = false,
+    /** Version 3 only: the figure over the ids of every song in the library. */
+    val songSet: String? = null,
+    /** Version 3 only: the listed songs that are in through their album alone. */
+    val songsByAlbum: Set<String> = emptySet(),
+    /** Version 3 only: when each listed item came into the library. */
+    val addedAt: Map<Pair<CacheItemKind, String>, Long> = emptyMap(),
     val serverTotals: ServerLibraryTotals? = null,
 )
 
@@ -942,6 +948,16 @@ internal fun parseReaderDulcetLibrary(body: String): DulcetLibraryPageBody {
         "added" -> false
         else -> null
     }
+    val songsByAlbum = mutableSetOf<String>()
+    val addedAt = mutableMapOf<Pair<CacheItemKind, String>, Long>()
+    for ((name, kind) in listOf("artist" to CacheItemKind.Artist, "album" to CacheItemKind.Album, "song" to CacheItemKind.Track)) {
+        library.arrayOrEmpty(name).forEach { element ->
+            val item = element as? JsonObject ?: return@forEach
+            val id = item.string("id") ?: return@forEach
+            item.string("dulcetAdded")?.let(::parseIsoInstantMillis)?.let { addedAt[kind to id] = it }
+            if (item["dulcetInLibraryByAlbum"] == JsonPrimitive(true)) songsByAlbum += id
+        }
+    }
     return DulcetLibraryPageBody(
         libraryClock = library.string("changed")?.takeIf(String::isNotBlank),
         artistCount = count("artistCount"),
@@ -954,6 +970,9 @@ internal fun parseReaderDulcetLibrary(body: String): DulcetLibraryPageBody {
         ),
         showsEverything = showsEverything,
         publishesPlaylists = library.readerBoolean("publishesPlaylists") == true,
+        songSet = library.string("songSet")?.takeIf(String::isNotBlank),
+        songsByAlbum = songsByAlbum,
+        addedAt = addedAt,
         serverTotals = library.serverLibraryTotals(),
     )
 }

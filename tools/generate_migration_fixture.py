@@ -52,7 +52,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tools/migration-fixtures"
 MIGRATIONS = ROOT / "core/src/commonMain/sqldelight/migrations"
 SQLITE_VERSION = "3.51.0"
-SQLITE_VERSION_BY_FIXTURE = {10: "3.54.0", 11: "3.54.0", 12: "3.53.4", 13: "3.54.0", 14: "3.53.4", 15: "3.53.4", 16: "3.54.0", 17: "3.54.0", 18: "3.54.0", 19: "3.54.0", 20: "3.54.0", 21: "3.54.0", 22: "3.54.0"}
+SQLITE_VERSION_BY_FIXTURE = {10: "3.54.0", 11: "3.54.0", 12: "3.53.4", 13: "3.54.0", 14: "3.53.4", 15: "3.53.4", 16: "3.54.0", 17: "3.54.0", 18: "3.54.0", 19: "3.54.0", 20: "3.54.0", 21: "3.54.0", 22: "3.54.0", 23: "3.54.0"}
 PAGE_SIZE = 4096
 
 
@@ -384,19 +384,25 @@ def seed_v20(connection):
 
 
 def seed_v21(connection):
+    """My Library's items with the time each was added, as `dulcetLibrary` version 3 says it."""
+    connection.execute("UPDATE my_library_item SET added_at = 1790000000000 WHERE member = 1")
+
+
+def seed_v22(connection):
     """A song in the seen cache with the genre its row was read with."""
     connection.execute("UPDATE cache_track SET genre = 'Dream Pop' WHERE raw_id = 'track:atmos'")
 
 
-def seed_v22(connection):
+def seed_v23(connection):
     """Playlists as Dulcet Server says them to the person asking, on an account that may publish them."""
     connection.execute(
-        "UPDATE cache_playlist SET owner_name = 'Sam', in_library = 1, shared = 0, may_rename = 1, may_publish = 1, may_delete = 1"
+        "UPDATE cache_playlist SET owner_name = 'Sam', in_library = 1, shared = 0, may_rename = 1, may_publish = 1, may_delete = 1, "
+        "people = 2, added_by = '[[\"user:sam\",\"Sam\",false,[\"track:atmos\"]]]'"
     )
     connection.execute("UPDATE my_library_state SET playlist_libraries = 1, publishes_playlists = 1")
 
 
-SEEDS = {7: seed_v7, 8: seed_v8, 9: seed_v9, 10: seed_v10, 11: seed_v11, 12: seed_v12, 13: seed_v13, 14: seed_v14, 15: seed_v15, 16: seed_v16, 17: seed_v17, 18: seed_v18, 19: seed_v19, 20: seed_v20, 21: seed_v21, 22: seed_v22}
+SEEDS = {7: seed_v7, 8: seed_v8, 9: seed_v9, 10: seed_v10, 11: seed_v11, 12: seed_v12, 13: seed_v13, 14: seed_v14, 15: seed_v15, 16: seed_v16, 17: seed_v17, 18: seed_v18, 19: seed_v19, 20: seed_v20, 21: seed_v21, 22: seed_v22, 23: seed_v23}
 
 
 def require_sqlite_version(version):

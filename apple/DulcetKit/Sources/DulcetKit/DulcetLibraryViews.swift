@@ -1204,6 +1204,10 @@ struct DulcetTrackRow<Trailing: View>: View {
                 .dulcetForeground(drawnSurface.primaryPair)
                 .accessibilityLabel(rowAccessibilityLabel)
                 .accessibilityHint(selection?.accessibilityHint ?? String())
+#if os(iOS)
+                .contentShape(Rectangle())
+                .onTapGesture { store.connectionNotice.say() }
+#endif
         } else if onActivate == nil {
             rowContent
                 .dulcetForeground(drawnSurface.primaryPair)

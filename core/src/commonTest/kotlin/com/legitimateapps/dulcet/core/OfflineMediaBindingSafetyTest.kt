@@ -68,7 +68,7 @@ class OfflineMediaBindingSafetyTest {
         val library = f.store.database.myLibraryQueries
         library.ensureState("account")
         library.updateRead(null, 1, 1, 1, "account")
-        library.upsertItem("account", "artist", "artist-only", 1, 9, 1)
+        library.upsertItem("account", "artist", "artist-only", 1, 9, 1, null)
         val policy = OfflineLibraryPolicy(f.store.database, engine)
         val changes = policy.reconcileFromSeenCache("account", 1, 2)
         assertTrue(changes.queued.isEmpty())
