@@ -1015,7 +1015,10 @@ private struct DulcetCompactShell: View {
                     DispatchQueue.main.async { searchFieldEcho = nil }
                     return
                 }
+                let staysOpen = text.isEmpty && !store.searchQuery.isEmpty && searchFieldFocused && horizontalSizeClass == .regular
                 store.searchQuery = text
+                // OBSERVED on iPadOS 27: the field's clear button also closes the keyboard, where the next words are typed.
+                if staysOpen { Task { @MainActor in if store.searchQuery.isEmpty, !leftSearch { searchFieldFocused = true } } }
             }
         )
     }
