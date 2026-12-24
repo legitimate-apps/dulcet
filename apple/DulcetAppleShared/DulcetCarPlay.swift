@@ -180,7 +180,7 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
             if !succeeded { Self.log.error("now playing not shown: \(String(describing: error), privacy: .public)") }
         }
         if controller.templates.contains(where: { $0 === playing }) { controller.pop(to: playing, animated: true, completion: done) }
-        else { controller.pushTemplate(playing, animated: true, completion: done) }
+        else { push(playing, done: done) }
     }
 
     nonisolated func nowPlayingTemplateUpNextButtonTapped(_ nowPlayingTemplate: CPNowPlayingTemplate) {
@@ -263,9 +263,39 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
     private let covers = DulcetCarPlayCovers()
 
     private func push(_ template: CPTemplate) {
-        controller?.pushTemplate(template, animated: true) { [weak self] succeeded, error in
+        push(template) { [weak self] succeeded, error in
             if !succeeded { self?.show(error ?? DulcetSystemActions.Failure.unavailable) }
         }
+    }
+
+    /// CarPlay ends an app that puts a sixth page on the stack. A list keeps one free, since the system's own
+    /// button can open Now Playing over it, and what Now Playing opens at the end starts over from the tabs.
+    private static let deepest = 5
+
+    fileprivate func push(_ template: CPTemplate, done: @escaping (Bool, (any Error)?) -> Void) {
+        guard let controller else { return }
+        let playing = CPNowPlayingTemplate.shared
+        let overPlaying = controller.topTemplate === playing
+        guard controller.templates.count >= (overPlaying || template === playing ? Self.deepest : Self.deepest - 1) else {
+            return controller.pushTemplate(template, animated: true, completion: done)
+        }
+        controller.popToRootTemplate(animated: false) { [weak self] succeeded, error in
+            // With tabs at the root this says that it failed although it went there, so the stack is asked.
+            guard let self, let controller = self.controller, succeeded || controller.templates.count < Self.deepest - 1 else { return done(false, error) }
+            self.closeLists()
+            guard overPlaying else { return controller.pushTemplate(template, animated: true, completion: done) }
+            controller.pushTemplate(playing, animated: false) { succeeded, error in
+                guard succeeded else { return done(false, error) }
+                controller.pushTemplate(template, animated: true, completion: done)
+            }
+        }
+    }
+
+    /// Lists taken off the stack from under another page never hear that they are gone.
+    private func closeLists() {
+        guard let controller, let root = controller.rootTemplate as? CPTabBarTemplate else { return }
+        let kept = Set((root.templates + controller.templates).map(ObjectIdentifier.init))
+        for (id, list) in lists where !kept.contains(id) { list.close(); lists[id] = nil }
     }
 
     fileprivate func show(_ error: any Error) {
@@ -652,6 +682,7 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
     }
 
     private static func order(_ letter: String) -> String { letter == "#" ? "~" : letter }
+    private static func isLetter(_ letter: String, from first: String) -> Bool { letter != "#" && letter >= first }
 
     /// `items` where every row is here; otherwise the server knows where the letter starts.
     private func chooseLetter(among items: [DulcetReaderItem]?) {
@@ -662,13 +693,18 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
             item.handler = { [weak self, weak owner] _, completion in
                 completion()
                 guard let self else { return }
-                if let items { self.firstID = items.first { Self.order(Self.letter(of: $0.displayTitle)) >= Self.order(letter) }?.id; self.observe() }
+                if let items {
+                    // Names that start with a number or a sign can stand before A as well as after Z.
+                    let row = items.first { letter == "#" ? Self.letter(of: $0.displayTitle) == "#" : Self.isLetter(Self.letter(of: $0.displayTitle), from: letter) }
+                    self.firstID = (row ?? items.last)?.id
+                    self.observe()
+                }
                 else { self.model.jumpToLetter(letter) }
                 owner?.controller?.popTemplate(animated: true) { _, _ in }
             }
             return item
         })])
-        owner.controller?.pushTemplate(template, animated: true) { _, _ in }
+        owner.push(template) { _, _ in }
     }
 }
 
