@@ -50,6 +50,16 @@ struct SongLinkTests {
         #expect(DulcetSongLinkModel.choose(link, in: [other], isFinal: true) == nil)
     }
 
+    /// The server hands the catalogue's search language on, so a title must not end its own field.
+    @MainActor @Test func theCatalogueIsAskedByField() throws {
+        let link = try #require(DulcetSongLink(
+            title: #"Say "Hi" \ Bye (feat. Someone)"#, artists: ["Neon Harbor", "Someone"], album: "Harbor Lights"))
+        let song = #"recording:"Say \"Hi\" \\ Bye" AND artist:"Neon Harbor""#
+        #expect(DulcetSongLinkCatalogue.queries(link) == [
+            song + #" AND release:"Harbor Lights""#, song + " AND status:official AND NOT secondarytype:live",
+        ])
+    }
+
     private func row(_ id: String, _ title: String, _ artist: String, album: String) throws -> DulcetReaderSearchRow {
         try #require(DulcetReaderSearchRow(
             kind: "track", providerInstanceID: "provider-link", rawID: id, title: title,

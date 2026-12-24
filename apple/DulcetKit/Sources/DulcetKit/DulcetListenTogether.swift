@@ -203,7 +203,7 @@ public enum DulcetListenMatch {
 
     /// Titles differ between libraries in guests and remaster years, not in what the song is.
     /// "Live", "Acoustic" and "Remix" stay, because those are other recordings.
-    private static func withoutNotes(_ title: String) -> String {
+    static func withoutNotes(_ title: String) -> String {
         title.replacingOccurrences(
             of: #"\s*(?:[\(\[](?:feat\.?|ft\.?|featuring|with|(?:\d{4}\s+)?remaster(?:ed)?)\b[^\)\]]*[\)\]]|\s-\s(?:\d{4}\s+)?remaster(?:ed)?\b.*$)"#,
             with: "", options: [.regularExpression, .caseInsensitive])
