@@ -597,8 +597,8 @@ extension DulcetStrings {
     }
 
     static func playlistUpdateWith(_ songs: Int) -> String {
-        songs == 1 ? dynamicText("playlist.update.one", fallback: "Update with 1 New Song")
-            : dynamicFormatted("playlist.update.many", fallback: "Update with %@ New Songs", songs.formatted())
+        songs == 1 ? dynamicText("playlist.update.one", fallback: "Update \u{00B7} 1 New Song")
+            : dynamicFormatted("playlist.update.many", fallback: "Update \u{00B7} %@ New Songs", songs.formatted())
     }
 
     /// What goes in, by its name on the page. A kind a later server adds goes by its own word.
