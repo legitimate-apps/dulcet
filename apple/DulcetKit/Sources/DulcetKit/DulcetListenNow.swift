@@ -87,7 +87,7 @@ struct DulcetListenNowView: View {
         .preference(key: DulcetListenNowShelfItems.self, value: page?.drawn.mapValues(\.items) ?? [:])
         .dulcetShelfPage(page, savedSongs: savedSongs)
 #if !os(tvOS)
-        .refreshable { await page?.refresh() }
+        .dulcetRefreshable(store) { await page?.refresh() }
 #endif
         .dulcetMacRefresh { Task { await page?.refresh() } }
         .accessibilityIdentifier("dulcet.listenNow")
@@ -115,7 +115,6 @@ struct DulcetListenNowView: View {
             DulcetStateMessage(
                 symbol: "music.note.house",
                 title: DulcetStrings.homeEmptyTitle,
-                message: DulcetStrings.homeEmptyBody,
                 action: DulcetStateAction(DulcetStrings.findMusic, isDefaultAction: false,
                     accessibilityIdentifier: "dulcet.listenNow.findMusic") { store.navigate(to: .browse) }
             )

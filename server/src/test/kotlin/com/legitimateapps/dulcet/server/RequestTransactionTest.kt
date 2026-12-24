@@ -344,6 +344,64 @@ class RequestTransactionTest {
         whileWriting { paths.forEach { path -> assertEquals(200, promptly { ask("GET", "/dulcet/v1$path", token) }.status, path) } }
     }
 
+    /** A scan may write for a long time, and the songs it wrote last are the ones people open. */
+    @Test fun anAlbumPageAndItsPicturesDoNotWaitForAWriter() = serving {
+        Fixtures.jpeg(ctx.config.musicFolder.resolve("cover.jpg"), 64)
+        db.write { execute("UPDATE album SET folder_art='cover.jpg'") }
+        val old = token(listener)
+        val art = ask("GET", "/dulcet/v1/albums/album", old).json["artwork"]!!.jsonObject["id"]!!.jsonPrimitive.content
+        val token = token(listener)
+        fun addresses() = ask("POST", "/dulcet/v1/media/urls", token, j("requests" to listOf(16, 32).map { j("kind" to "artwork", "id" to art, "size" to it) })).also { assertEquals(200, it.status, it.text) }
+            .json["urls"]!!.jsonArray.map { it.jsonObject["url"]!!.jsonPrimitive.content to it.jsonObject["expiresAt"] }
+        lateinit var first: List<Pair<String, JsonElement?>>
+        whileWriting {
+            assertEquals(200, promptly { ask("GET", "/dulcet/v1/albums/album", token) }.status)
+            first = promptly { addresses() }
+            assertEquals(first, promptly { addresses() }, "The same address before it is written down")
+            assertEquals(200, promptly { ask("GET", "/${first[0].first}") }.status)
+        }
+        assertEquals(first, addresses())
+        assertEquals(2L, db.read { long("SELECT COUNT(*) FROM api_artwork_grant") })
+        db.write { execute("UPDATE api_artwork_grant SET expires=1") }
+        ctx.apiMedia.javaClass.declaredFields.single { it.name == "granted" }.apply { isAccessible = true }.get(ctx.apiMedia).let { (it as MutableMap<*, *>).clear() }
+        assertNotEquals(first, addresses(), "One that ran out is replaced")
+        db.write { revokeAll(listener) }
+        assertEquals(403, ask("GET", "/${first[0].first}").status)
+    }
+
+    /** An address is given out before it is written down, and must not outlive the sign-in it was made for. */
+    @Test fun aPictureAddressEndsWithItsSignInBeforeItIsWrittenDown() = serving {
+        Fixtures.jpeg(ctx.config.musicFolder.resolve("cover.jpg"), 64)
+        db.write { execute("UPDATE album SET folder_art='cover.jpg'") }
+        val art = ask("GET", "/dulcet/v1/albums/album", token(listener)).json["artwork"]!!.jsonObject["id"]!!.jsonPrimitive.content
+        fun address(token: String) = ask("POST", "/dulcet/v1/media/urls", token, j("requests" to listOf(j("kind" to "artwork", "id" to art, "size" to 16))))
+        fun Answer.url() = also { assertEquals(200, it.status, it.text) }.json["urls"]!!.jsonArray[0].jsonObject["url"]!!.jsonPrimitive.content
+        fun written() = db.read { long("SELECT COUNT(*) FROM api_artwork_grant") }
+
+        // Signed, then revoked, then written down: the writer is kept so that the row can't be stored in between.
+        val token = token(listener)
+        val held = db.writers()
+        held.lock()
+        val url = try {
+            val url = promptly { address(token) }.url()
+            assertEquals(200, promptly { ask("GET", "/$url") }.status)
+            DriverManager.getConnection("jdbc:sqlite:${db.file}").use { other -> other.createStatement().use { it.execute("UPDATE api_grant SET revoked=1 WHERE user_id='${listener.id}'") } }
+            assertEquals(403, promptly { ask("GET", "/$url") }.status)
+            assertEquals(401, promptly { address(token) }.status)
+            assertEquals(0L, promptly { written() }, "Refused before it was written down")
+            url
+        } finally { held.unlock() }
+        db.write { }
+        assertEquals(1L, written())
+        assertEquals(403, ask("GET", "/$url").status, "Nor does writing it down bring it back")
+
+        // Revoked after the request was let in and before it signs.
+        val second = token(listener)
+        val late = justBefore("FROM api_artwork_grant", listOf("UPDATE api_grant SET revoked=1 WHERE user_id='${listener.id}'")) { address(second) }
+        if (late.status == 200) assertEquals(403, ask("GET", "/${late.url()}").status) else assertEquals(401, late.status, late.text)
+        assertEquals(401, address(second).status)
+    }
+
     @Test fun historyPastItsTimeIsRefusedBeforeItIsDeleted() = serving {
         val token = token(listener)
         val cursor = ask("GET", "/dulcet/v1/sync/changes?start=now", token).json["nextCursor"]!!.jsonPrimitive.content
@@ -779,7 +837,7 @@ class RequestTransactionTest {
     private companion object {
         const val PASSWORD = "first-password"
         /** Statements about the caller's token and account, which are read before the answer too, and those every transaction makes. */
-        val ACCOUNT_ONLY = listOf("name_search_v1", "FROM api_credential", "FROM api_grant", "FROM user WHERE", "password_", "UPDATE api_grant", "UPDATE api_credential", "total_changes()", "UPDATE api_device", "FROM api_event", "FROM api_webhook",
+        val ACCOUNT_ONLY = listOf("name_search_v2", "FROM api_credential", "FROM api_grant", "FROM user WHERE", "password_", "UPDATE api_grant", "UPDATE api_credential", "total_changes()", "UPDATE api_device", "FROM api_event", "FROM api_webhook",
             "api_journal", "api_visibility", "FROM now_playing", "DELETE FROM api_event", "sqlite_sequence", "INTO api_event_scan_seen", "FROM api_scan s", "wishlist_scan_pending")
     }
 }

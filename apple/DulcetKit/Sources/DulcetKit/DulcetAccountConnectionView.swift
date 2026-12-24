@@ -466,8 +466,9 @@ struct DulcetAccountConnectionView: View {
 #else
             Section {
                 NavigationLink {
+                    // On the form: until it has read them this page has no row a task could hang on.
 #if os(tvOS)
-                    Form {
+                    connectionsKept(Form {
                         Section {
                             Text(DulcetStrings.connectionsTitle)
                                 .font(.title2.weight(.semibold))
@@ -476,7 +477,7 @@ struct DulcetAccountConnectionView: View {
                                 .listRowBackground(Color.clear)
                         }
                         connectionsControls(manager)
-                    }
+                    }, by: manager)
                     .frame(maxWidth: 1200)
                     .frame(maxWidth: .infinity)
                     .background(DulcetTVStationaryTabBar())
@@ -484,7 +485,7 @@ struct DulcetAccountConnectionView: View {
                     .dulcetNavigationTitle(DulcetStrings.connectionsTitle, keepsTVNavigationBar: false)
                     .accessibilityIdentifier("dulcet.connections")
 #else
-                    Form { connectionsControls(manager) }
+                    connectionsKept(Form { connectionsControls(manager) }, by: manager)
                         .formStyle(.grouped)
                         .navigationTitle(DulcetStrings.connectionsTitle)
                         .modifier(DulcetAccountSheetClose(pushed: true))
@@ -505,6 +506,35 @@ struct DulcetAccountConnectionView: View {
     /// controls read as Settings does: the automatic/offline state, the routes as one group, and
     /// the add form as its own group with the privacy note under it.
     private func connectionsControls(_ manager: any DulcetAccountConnectionsManaging, inline: Bool = false) -> some View {
+#if !os(macOS)
+        connectionsRows(manager, inline: inline)
+#else
+        connectionsKept(connectionsRows(manager, inline: inline), by: manager)
+#endif
+    }
+
+    /// Reads the routes when `content` appears and follows them while it shows.
+    private func connectionsKept(_ content: some View, by manager: any DulcetAccountConnectionsManaging) -> some View {
+        content
+        .task(id: manager.currentOwnership) {
+            connectionEnrollmentID = nil
+            enrollingConnections = false
+            connectionHTTPSAddress = ""
+            connectionState = manager.restore()
+            connectionObservation?.cancel()
+            connectionObservation = manager.observeSelection {
+                connectionState = manager.restore().map { refreshed in
+                    connectionState?.mergingRuntimeRefresh(refreshed) ?? refreshed
+                }
+            }
+        }
+        .onDisappear {
+            connectionObservation?.cancel()
+            connectionObservation = nil
+        }
+    }
+
+    private func connectionsRows(_ manager: any DulcetAccountConnectionsManaging, inline: Bool) -> some View {
         Group {
 #if os(tvOS)
             if store.librarySession?.mode == .deviceOnly || store.librarySession?.connectionFailure != nil {
@@ -538,6 +568,18 @@ struct DulcetAccountConnectionView: View {
                         connectionsHeader(inline: inline)
                     }
                 }
+#if os(iOS)
+                // Before HTTPS is added there are no routes, only the address signed in with.
+                if routes.isEmpty {
+                    Section {
+                        Text(connectionState.ownership.anchorURL)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                            .accessibilityIdentifier("dulcet.connections.current")
+                    }
+                }
+#endif
                 if !routes.isEmpty {
                     Section {
                         ForEach(Array(routes.enumerated()), id: \.element.id) { index, route in
@@ -607,22 +649,6 @@ struct DulcetAccountConnectionView: View {
                     DulcetSettingNote(DulcetStrings.connectionsPrivacy)
                 }
             }
-        }
-        .task(id: manager.currentOwnership) {
-            connectionEnrollmentID = nil
-            enrollingConnections = false
-            connectionHTTPSAddress = ""
-            connectionState = manager.restore()
-            connectionObservation?.cancel()
-            connectionObservation = manager.observeSelection {
-                connectionState = manager.restore().map { refreshed in
-                    connectionState?.mergingRuntimeRefresh(refreshed) ?? refreshed
-                }
-            }
-        }
-        .onDisappear {
-            connectionObservation?.cancel()
-            connectionObservation = nil
         }
     }
 

@@ -235,6 +235,18 @@ private let allPlaylists = DulcetReaderRoute.myLibrarySection(.playlists)
 }
 
 @MainActor
+@Test func thePlaylistsStartOpenOnlyWhereTheServersLibraryStaysInSight() {
+    func folded(_ count: Int, hasMyLibrary: Bool = true, room: CGFloat) -> Set<DulcetMacSidebarSection.ID> {
+        DulcetMacSidebarContent(hasMyLibrary: hasMyLibrary, playlists: (0..<count).map { item("playlist", "p\($0)", title: "P\($0)") })
+            .foldedToFit(room: room, rowHeight: 32, headingHeight: 24)
+    }
+    // Four places, six rows of My Library and four of the server's, and the two headings.
+    let rows: CGFloat = 14 * 32 + 2 * (24 + DulcetMetrics.macSidebarHeadingGap)
+    #expect(folded(3, room: rows + 3 * 32).isEmpty)
+    #expect(folded(3, room: rows + 3 * 32 - 1) == [.playlists])
+    #expect(folded(13, hasMyLibrary: false, room: rows).isEmpty, "the only library has nothing under its playlists")
+}
+
 @Test func theSidebarListsLibraryThenPlaylistsByName() {
     func titles(_ content: DulcetMacSidebarContent, _ id: DulcetMacSidebarSection.ID) -> [String]? {
         content.sections.first { $0.id == id }?.entries.map(\.title)
@@ -340,6 +352,34 @@ private final class Drag: NSObject, @preconcurrency NSDraggingInfo {
     #expect(try drop(songs, on: "Mine"))
     #expect(dropped == ["songs:b,a mine"], "in the order they were dragged")
     #expect(try !drop(songs, on: "Mine"), "a drag is dropped once")
+}
+
+@MainActor
+@Test func aChosenRowIsLitBeforeItsPageIsAskedFor() async throws {
+    let content = DulcetMacSidebarContent(playlists: [])
+    var chosen: [DulcetMacSidebarRow] = []
+    let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 240, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    func root() -> some View {
+        DulcetMacSidebarOutline(sections: content.sections, selection: nil, collapsed: [], rowHeight: 24, headingHeight: 24,
+                                onChoose: { row, _ in chosen.append(row) }, onCollapse: { _, _ in }, onDrop: { _, _ in }
+        ) { _, entry, _ in Text(entry?.title ?? "") }
+    }
+    let host = NSHostingView(rootView: root())
+    window.contentView = host
+    host.layoutSubtreeIfNeeded()
+    func outline(in view: NSView?) -> NSOutlineView? { (view as? NSOutlineView) ?? view?.subviews.lazy.compactMap(outline(in:)).first }
+    let sidebar = try #require(outline(in: host))
+
+    sidebar.selectRowIndexes([1], byExtendingSelection: false)
+    sidebar.selectRowIndexes([2], byExtendingSelection: false)
+    #expect(sidebar.selectedRow == 2 && chosen.isEmpty, "lit, and no page asked for in the same turn")
+    host.rootView = root()
+    host.layoutSubtreeIfNeeded()
+    #expect(sidebar.selectedRow == 2, "an update that still has the row before it does not take the light away")
+    while chosen.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(chosen == [try #require(content.sections.first).entries[2].id.row], "passing over a row asks for no page")
 }
 
 @Observable private final class ShownPage { var name = "songs" }

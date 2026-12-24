@@ -132,7 +132,7 @@ class OfflineLibraryPolicyTest {
         cache.writeAlbumDetail(stamp(), CacheAlbumRecord("album", "Album"), listOf(albumSong))
         val library = database.database.myLibraryQueries
         library.ensureState("a")
-        library.upsertItem("a", "album", "album", 1, 1, cache.issue())
+        library.upsertItem("a", "album", "album", 1, 1, cache.issue(), null)
         library.updateRead(null, 1, cache.issue(), 1, "a")
         fun list(key: String, members: List<CacheListMember>, entities: CacheEntities) {
             val write = stamp()
@@ -164,7 +164,7 @@ class OfflineLibraryPolicyTest {
                 CacheTrackRecord("two", "album", "Two", sourceContainer = AudioContainer.Mp3)))
         val library = database.database.myLibraryQueries
         library.ensureState("a")
-        library.upsertItem("a", "album", "album", 1, 1, cache.issue())
+        library.upsertItem("a", "album", "album", 1, 1, cache.issue(), null)
         library.updateRead(null, 1, cache.issue(), 1, "a")
         // An empty, complete playlist index: membership is complete, so a removal can release.
         val index = stamp()
@@ -201,7 +201,7 @@ class OfflineLibraryPolicyTest {
         assertTrue(writes() > queued)
         assertEquals(setOf("one", "two", "three"), engine.records("a").map { it.identity.rawId }.toSet())
         assertFalse(plan().needsReconcile)
-        library.upsertItem("a", "album", "album", 0, 1, cache.issue())
+        library.upsertItem("a", "album", "album", 0, 1, cache.issue(), null)
         assertTrue(plan().needsReconcile)
         policy.reconcileFromSeenCache("a", 1, 4)
         assertTrue(engine.records("a").isEmpty())

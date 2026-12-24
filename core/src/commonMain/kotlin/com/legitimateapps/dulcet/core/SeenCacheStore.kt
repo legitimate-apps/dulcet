@@ -307,6 +307,7 @@ internal data class CacheTrackRecord(
     val atmos: Boolean = false,
     val trackGainDb: Double? = null,
     val trackPeak: Double? = null,
+    val genre: String? = null,
 )
 
 internal data class CachePlaylistRecord(
@@ -762,7 +763,7 @@ internal class BoundSeenCache internal constructor(
                 track.sourceContainer?.cacheWireName(), track.artworkKey, state.starred.asFlag(),
                 state.starredAt, state.userRating?.toLong(), state.playCount, state.played,
                 stamp.fetchedAtWall, stamp.fetchedEpoch, stamp.issueSeq, now(), if (track.atmos) 1L else 0L,
-                track.trackGainDb, track.trackPeak,
+                track.trackGainDb, track.trackPeak, track.genre,
             )
             rowCounts().tracks += 1
         } else {
@@ -781,7 +782,7 @@ internal class BoundSeenCache internal constructor(
                 duration_milliseconds = track.durationMilliseconds,
                 source_container = track.sourceContainer?.cacheWireName(),
                 atmos = if (track.atmos) 1L else 0L,
-                track_gain_db = track.trackGainDb, track_peak = track.trackPeak,
+                track_gain_db = track.trackGainDb, track_peak = track.trackPeak, genre = track.genre,
                 artwork_key = track.artworkKey,
                 starred = state.starred.asFlag(),
                 starred_at = state.starredAt,
@@ -1217,6 +1218,42 @@ internal class BoundSeenCache internal constructor(
     /** Every cached track referencing [albumRawId], including tracks seen via search or playlists. */
     fun trackIdsForAlbum(albumRawId: String): List<String> =
         queries.selectTrackIdsForAlbum(serverId, albumRawId).executeAsList()
+
+    /** The album a cached track is on, or null when the track or its album is not known here. */
+    fun albumRawIdOf(trackRawId: String): String? =
+        queries.selectTrackAlbum(serverId, trackRawId).executeAsOneOrNull()?.album_raw_id
+
+    /** The present songs of My Library's albums, each with its album. */
+    fun libraryAlbumSongs(): Map<String, String> =
+        queries.selectLibraryAlbumSongs(serverId).executeAsList().associate { it.raw_id to it.album_raw_id!! }
+
+    /** The cached songs My Library's rows name, and the present songs of its albums. */
+    fun libraryTracks(): List<LibraryTrack> {
+        val credits = HashMap<String, MutableList<CacheCredit>>()
+        queries.selectLibraryTrackCredits(serverId).executeAsList().forEach {
+            credits.getOrPut(it.owner_raw_id) { ArrayList() } += CacheCredit(creditRoleFromCacheWireName(it.role), it.name, it.artist_raw_id)
+        }
+        return queries.selectLibraryTracks(serverId, ::Cache_track).executeAsList().map {
+            LibraryTrack(it.raw_id, it.album_raw_id, it.gone == 1L, it.toRecord(credits[it.raw_id].orEmpty()))
+        }
+    }
+
+    class LibraryTrack(val rawId: String, val albumRawId: String?, val gone: Boolean, val record: CacheTrackRecord?)
+
+    /**
+     * Puts the songs of My Library's albums as a complete read listed them ([albumBySong]): a song
+     * cached under another album moves, and a cached song of an added album that was not listed is
+     * `gone`, as one absent from its album's detail read is (§16.11 rule 1). Inside a transaction.
+     */
+    fun placeLibraryAlbumSongs(albumBySong: Map<String, String?>, memberAlbums: Set<String>, issueSeq: Long) {
+        val held = libraryAlbumSongs()
+        albumBySong.forEach { (rawId, album) ->
+            if (album != null && album in memberAlbums && held[rawId] != album) queries.updateTrackAlbum(album, serverId, rawId)
+        }
+        held.keys.forEach { rawId ->
+            if (rawId !in albumBySong) queries.markTrackGone(issue_seq = issueSeq, server_id = serverId, raw_id = rawId)
+        }
+    }
 
     /** Every cached track referencing [albumRawId], including tracks marked gone on rescan. */
     fun allTrackIdsForAlbum(albumRawId: String): List<String> =
@@ -1707,24 +1744,26 @@ internal class BoundSeenCache internal constructor(
             .executeAsList().singleOrNull()
     }
 
+    private fun Cache_track.toRecord(credits: List<CacheCredit>): CacheTrackRecord? = title?.let {
+        CacheTrackRecord(
+            rawId = raw_id,
+            albumRawId = album_raw_id,
+            title = it,
+            albumTitle = album_title,
+            credits = credits,
+            discNumber = disc_number?.toInt(),
+            trackNumber = track_number?.toInt(),
+            durationMilliseconds = duration_milliseconds,
+            sourceContainer = source_container?.let(::audioContainerFromCacheWireName),
+            atmos = atmos == 1L,
+            trackGainDb = track_gain_db, trackPeak = track_peak, genre = genre,
+            artworkKey = artwork_key,
+            userState = CacheUserState(starred.asBoolean(), starred_at, user_rating?.toInt(), play_count, played),
+        )
+    }
+
     private fun Cache_track.toCached(credits: List<CacheCredit>) = CachedTrack(
-        record = title?.let {
-            CacheTrackRecord(
-                rawId = raw_id,
-                albumRawId = album_raw_id,
-                title = it,
-                albumTitle = album_title,
-                credits = credits,
-                discNumber = disc_number?.toInt(),
-                trackNumber = track_number?.toInt(),
-                durationMilliseconds = duration_milliseconds,
-                sourceContainer = source_container?.let(::audioContainerFromCacheWireName),
-                atmos = atmos == 1L,
-                trackGainDb = track_gain_db, trackPeak = track_peak,
-                artworkKey = artwork_key,
-                userState = CacheUserState(starred.asBoolean(), starred_at, user_rating?.toInt(), play_count, played),
-            )
-        },
+        record = toRecord(credits),
         rawId = raw_id,
         row = CacheRowState(fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone == 1L),
         artistLinkRawId = artistLinkFor(credits.firstOrNull()),
@@ -1847,7 +1886,7 @@ internal fun backfillSeenCacheNormalization(database: DulcetDatabase) {
 
 private fun SelectListAlbumRows.asTable() = Cache_album(server_id, raw_id, title, normalized_title, artist_name, artist_raw_id, year, genre, duration_milliseconds, song_count, artwork_key, starred, starred_at, user_rating, play_count, played, detail_complete, detail_issue_seq, detail_fetched_epoch, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone)
 private fun SelectListArtistRows.asTable() = Cache_artist(server_id, raw_id, name, normalized_name, album_count, artwork_key, starred, starred_at, user_rating, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone)
-private fun SelectListTrackRows.asTable() = Cache_track(server_id, raw_id, album_raw_id, album_ordinal, title, normalized_title, album_title, normalized_album_title, artist_name, artist_raw_id, disc_number, track_number, duration_milliseconds, source_container, artwork_key, starred, starred_at, user_rating, play_count, played, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone, metadata_missing, atmos, track_gain_db, track_peak)
+private fun SelectListTrackRows.asTable() = Cache_track(server_id, raw_id, album_raw_id, album_ordinal, title, normalized_title, album_title, normalized_album_title, artist_name, artist_raw_id, disc_number, track_number, duration_milliseconds, source_container, artwork_key, starred, starred_at, user_rating, play_count, played, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone, metadata_missing, atmos, track_gain_db, track_peak, genre)
 private fun SelectListPlaylistRows.asTable() = Cache_playlist(server_id, raw_id, name, song_count, duration_milliseconds, owner, artwork_key, detail_complete, detail_issue_seq, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone, comment, is_public, readonly)
 
 private fun Boolean.toLong(): Long = if (this) 1L else 0L
