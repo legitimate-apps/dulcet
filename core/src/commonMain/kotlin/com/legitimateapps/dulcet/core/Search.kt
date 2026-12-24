@@ -1146,7 +1146,7 @@ internal fun rankResultsStably(
         Ranked(it, match, typeRank(it.type), title, known.listens ?: 0, known.plays ?: 0,
             it.year ?: it.albumRawId?.let(albumYears::get) ?: 0, carried = true)
     }.also { ranked ->
-        for (copies in ranked.filter(Ranked::carried).groupBy { it.title to it.item.credits.firstOrNull()?.name }.values) {
+        for (copies in ranked.filter(Ranked::carried).groupBy { Triple(it.match, it.title, it.item.credits.firstOrNull()?.name) }.values) {
             if (copies.size == 1) continue
             val first = copies.minWith(compareBy({ isOtherVersion(it.item) }, { if (it.year > 0) it.year else Int.MAX_VALUE }, { it.item.albumTitle.orEmpty() }, { it.item.id.rawId }))
             copies.forEach { it.isCopy = it !== first }
