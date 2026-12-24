@@ -230,7 +230,11 @@ struct DulcetPlaylistRequestSheet: View {
     @State private var isOpen = false
     @State private var ingredients: [DulcetPlaylistIngredient] = []
 #if os(iOS)
-    @State private var height = PresentationDetent.medium
+    /// How tall its bar, what it shows and the button at its foot are: the sheet is as tall as the three together.
+    @State private var barHeight: CGFloat = 0
+    @State private var contentHeight: CGFloat = 0
+    @State private var footHeight: CGFloat = 0
+    private var height: CGFloat { barHeight + contentHeight + (recipe.isActive ? 0 : footHeight) }
 #else
     @FocusState private var isTyping: Bool
 #endif
@@ -258,14 +262,18 @@ struct DulcetPlaylistRequestSheet: View {
                                 .dulcetForeground(.primaryTextOnWindow)
                                 .accessibilityIdentifier("dulcet.playlist.request.failed")
                         }
-#if os(iOS)
-                        DulcetProminentAction(makeTitle, isEnabled: !maker.sending.contains(recipe.id), isDefaultAction: true, fillsWidth: true,
-                                              controlSize: .large, accessibilityIdentifier: "dulcet.playlist.request.make", action: make)
-#endif
                     }
                 }
                 .padding(DulcetSpacing.lg)
+#if os(iOS)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+#endif
             }
+#if os(iOS)
+            .scrollBounceBehavior(.basedOnSize)
+            .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { barHeight = $0 }
+            .modifier(DulcetSheetFoot { foot })
+#endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(recipe.isActive ? DulcetStrings.playlistDone : DulcetStrings.playlistCancel) { dismiss() }
@@ -287,15 +295,25 @@ struct DulcetPlaylistRequestSheet: View {
             makerID = suggestedMakerID
         }
 #if os(iOS)
-        // As high as what it shows needs, so that Make is always in sight.
-        .presentationDetents([.medium, .large], selection: $height)
-        .presentationDragIndicator(.visible)
-        .onChange(of: isOpen && !recipe.isActive) { _, isLong in height = isLong ? .large : .medium }
+        .modifier(DulcetFittedSheet(height: height))
 #else
         .task { isTyping = true }
         .frame(width: 460, height: recipe.isActive ? 340 : isOpen ? 520 : 236) // design-token: allow the request's own window size on the Mac
 #endif
     }
+
+#if os(iOS)
+    /// Make stays in sight however long the request is, above the keyboard too.
+    @ViewBuilder private var foot: some View {
+        if !recipe.isActive {
+            DulcetProminentAction(makeTitle, isEnabled: !maker.sending.contains(recipe.id), isDefaultAction: true, fillsWidth: true,
+                                  controlSize: .large, accessibilityIdentifier: "dulcet.playlist.request.make", action: make)
+                .padding(.horizontal, DulcetSpacing.lg)
+                .padding(.bottom, DulcetSpacing.lg)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { footHeight = $0 }
+        }
+    }
+#endif
 
     private var head: some View {
         Button { withAnimation(.snappy) { isOpen.toggle() } } label: {
@@ -489,6 +507,38 @@ struct DulcetPlaylistMadeMenuItems: View {
     }
 }
 
+#if os(iOS)
+/// A button that stays at the foot of a sheet's scrolling page.
+private struct DulcetSheetFoot<Foot: View>: ViewModifier {
+    @ViewBuilder let foot: Foot
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.safeAreaBar(edge: .bottom, spacing: 0) { foot }
+        } else {
+            content.safeAreaInset(edge: .bottom, spacing: 0) { foot }
+        }
+    }
+}
+
+/// A sheet as tall as what it shows, on the iPad too, where detents don't count; no taller than the screen has room for.
+private struct DulcetFittedSheet: ViewModifier {
+    /// Zero until it has been laid out once.
+    let height: CGFloat
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content
+                .frame(idealHeight: height > 0 ? height : nil)
+                .presentationSizing(.form.fitted(horizontal: false, vertical: true))
+                .presentationDetents([height > 0 ? .height(height) : .medium])
+        } else {
+            content.presentationDetents([height > 0 ? .height(height) : .medium])
+        }
+    }
+}
+#endif
+
 /// The request's sheet, from wherever it was opened. A playlist that is finished while its sheet is up opens.
 struct DulcetPlaylistRequestPresentation: ViewModifier {
     let store: DulcetPresentationStore
@@ -547,8 +597,8 @@ extension DulcetStrings {
     }
 
     static func playlistUpdateWith(_ songs: Int) -> String {
-        songs == 1 ? dynamicText("playlist.update.one", fallback: "Update with 1 New Song")
-            : dynamicFormatted("playlist.update.many", fallback: "Update with %@ New Songs", songs.formatted())
+        songs == 1 ? dynamicText("playlist.update.one", fallback: "Update \u{00B7} 1 New Song")
+            : dynamicFormatted("playlist.update.many", fallback: "Update \u{00B7} %@ New Songs", songs.formatted())
     }
 
     /// What goes in, by its name on the page. A kind a later server adds goes by its own word.
