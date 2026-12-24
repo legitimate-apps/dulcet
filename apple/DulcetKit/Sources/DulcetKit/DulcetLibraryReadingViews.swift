@@ -1535,6 +1535,7 @@ struct DulcetReaderTrackRow: View {
 #endif
     var albumArtists: [String] = []
     var showsLibraryQuickAction = false
+    var libraryQuickActionOnlyAdds = false
     /// In a playlist several people share: room for who put the song in, known or not.
     var showsAdder = false
     /// The row's collection origin, captured in both menu and drag queue actions.
@@ -1698,7 +1699,7 @@ struct DulcetReaderTrackRow: View {
         )
         .showingArtist(showsArtist)
         .showingDuration(showsDuration)
-        .libraryQuickAction(showsLibraryQuickAction ? item.favouriteTarget : nil)
+        .libraryQuickAction(showsLibraryQuickAction ? item.favouriteTarget : nil, onlyAdds: libraryQuickActionOnlyAdds)
         .showingAdder(showsAdder, item.addedBy)
 #if os(macOS)
         return row.inMacList(macList)
@@ -3294,9 +3295,7 @@ struct DulcetReaderTrackListPage: View {
     }
 
     private static func showsLibraryQuickAction(_ kind: DulcetReaderItemKind) -> Bool {
-#if os(iOS)
-        kind == .genre
-#elseif os(macOS)
+#if os(macOS)
         kind == .album || kind == .genre || kind == .playlist
 #else
         kind == .album || kind == .genre
@@ -3547,7 +3546,8 @@ struct DulcetReaderTrackListPage: View {
                 showsArtwork: kind != .album,
                 showsDuration: Self.showsTrackDuration(kind),
                 albumArtists: albumArtists,
-                showsLibraryQuickAction: Self.showsLibraryQuickAction(kind)
+                showsLibraryQuickAction: Self.showsLibraryQuickAction(kind),
+                libraryQuickActionOnlyAdds: kind == .album
             ) { track in
                 store.playReaderTracks(playable, startingAt: track, sourceKind: sourceKind, sourceID: id, sourceName: title(window))
             }
