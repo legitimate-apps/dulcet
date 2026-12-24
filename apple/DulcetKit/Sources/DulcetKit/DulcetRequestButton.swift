@@ -87,8 +87,8 @@ struct DulcetRequestButton: View {
 
     @ViewBuilder private func mark(_ row: DulcetWishRow) -> some View {
         switch row.wish?.state {
-        case "unavailable": Image(systemName: "xmark").dulcetForeground(.secondaryTextOnWindow)
-        case "fulfilled": Image(systemName: "checkmark").dulcetForeground(.accentIconOnWindow)
+        case "unavailable": Image(systemName: "xmark").dulcetForeground(.secondaryTextOnWindow).dulcetRequestPlate(size)
+        case "fulfilled": Image(systemName: "checkmark").dulcetForeground(.accentIconOnWindow).dulcetRequestPlate(size)
         default: DulcetRequestCapsule(isAsked: true, drops: isNew, size: size)
         }
     }
@@ -109,10 +109,10 @@ enum DulcetRequestSize {
 }
 
 private extension View {
-    /// On a television the capsule itself lifts under focus.
-    @ViewBuilder func dulcetRequestFocusEffect() -> some View {
+    /// On a television a mark without a capsule of its own needs something for the focus to stand on.
+    @ViewBuilder func dulcetRequestPlate(_ size: DulcetRequestSize) -> some View {
 #if os(tvOS)
-        if #available(tvOS 18.0, *) { contentShape(.hoverEffect, .capsule).hoverEffect(.highlight) } else { hoverEffect(.highlight) }
+        modifier(DulcetTVRequestPlate(size: size))
 #else
         self
 #endif
@@ -120,7 +120,7 @@ private extension View {
 
     @ViewBuilder func dulcetRequestButtonStyle() -> some View {
 #if os(tvOS)
-        buttonStyle(.borderless)
+        buttonStyle(DulcetTVRequestButtonStyle())
 #else
         buttonStyle(.plain)
 #endif
@@ -131,7 +131,45 @@ private extension View {
     }
 }
 
+#if os(tvOS)
+/// Lifts as little as the round buttons beside it, so that it touches none of them; what stands in it
+/// turns white, as they do (``DulcetTVActionButtonStyle``).
+private struct DulcetTVRequestButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { Lifted(configuration: configuration) }
+
+    private struct Lifted: View {
+        let configuration: Configuration
+        @Environment(\.isFocused) private var isFocused
+        @Environment(\.colorScheme) private var pageScheme
+
+        var body: some View {
+            configuration.label
+                .environment(\.colorScheme, isFocused ? .light : pageScheme)
+                .scaleEffect(isFocused ? 1.06 : 1)
+                .shadow(color: .black.opacity(isFocused ? 0.45 : 0), radius: isFocused ? 14 : 0, y: isFocused ? 8 : 0)
+                .opacity(configuration.isPressed ? 0.7 : 1)
+                .animation(.easeOut(duration: 0.16), value: isFocused)
+        }
+    }
+}
+
+private struct DulcetTVRequestPlate: ViewModifier {
+    let size: DulcetRequestSize
+    @Environment(\.isFocused) private var isFocused
+
+    func body(content: Content) -> some View {
+        content.frame(width: size.width, height: size.width * 2 / 3)
+            .background(isFocused ? Color.white : Color.primary.opacity(0.14), in: .capsule)
+    }
+}
+#endif
+
 private struct DulcetRequestCapsule: View {
+#if os(tvOS)
+    @Environment(\.isFocused) private var isFocused
+#else
+    private let isFocused = false
+#endif
     let isAsked: Bool
     let drops: Bool
     @ScaledMetric private var scaledWidth: CGFloat
@@ -145,11 +183,10 @@ private struct DulcetRequestCapsule: View {
         let height = scaledWidth * 2 / 3
         DulcetRequestMark(isAsked: isAsked, drops: drops)
             .frame(width: height * 0.58 * DulcetRequestMark.box.width / DulcetRequestMark.box.height, height: height * 0.58)
-            .dulcetForeground(isAsked ? .requestedIconOnFill : .requestIconOnFill)
+            .dulcetForeground(isAsked || isFocused ? .requestedIconOnFill : .requestIconOnFill)
             .frame(width: scaledWidth, height: height)
-            .background(isAsked ? Color.dulcetRequestedFill : Color.dulcetRequest, in: .capsule)
+            .background(isFocused ? .white : isAsked ? Color.dulcetRequestedFill : Color.dulcetRequest, in: .capsule)
             .background(Color.dulcetWindow, in: .capsule) // It also stands on covers.
-            .dulcetRequestFocusEffect()
     }
 }
 
