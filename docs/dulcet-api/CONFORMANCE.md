@@ -234,6 +234,9 @@ Each check has a stable id (`DA-<area>-<n>`) so reports and claims can cite it.
 
 ### Other profiles
 
+- **Session (`dulcet.session`):** `/session` takes only the password, never `/rest`'s token and salt;
+  `admin` only for an administrator; the grant appears in `/me/tokens` and ends when it is revoked or the
+  password changes; the sign-in limits of `/oauth/authorize` apply.
 - **Device:** codes, `authorization_pending`, `slow_down`, expiry, approval (through `autoApprove`)
   and denial. The five-wrong-entries lockout is on the HTML verification page and stays a
   **manual** check, run by a person with the report's checklist.

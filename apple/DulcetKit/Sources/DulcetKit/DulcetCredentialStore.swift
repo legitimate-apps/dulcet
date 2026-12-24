@@ -32,6 +32,15 @@ public protocol DulcetSavedServerCredentialStoring: DulcetProviderInstanceCreden
     func delete(providerInstanceID: String) throws
 }
 
+/// Keeps the session an administrator's settings page signs in with: one token of Dulcet API, for the
+/// credentials the account has now. It goes when they change or the account is removed.
+@MainActor
+public protocol DulcetServerSessionStoring: AnyObject {
+    func serverSession(providerInstanceID: String) -> String?
+    /// Nil removes it. It is not kept for an account that is no longer saved.
+    func saveServerSession(_ session: String?, providerInstanceID: String)
+}
+
 public enum DulcetCredentialStoreError: Error, Equatable {
     case credentialMissing
     case malformedRecord
@@ -166,6 +175,7 @@ public final class DulcetKeychainCredentialStore: DulcetSavedServerCredentialSto
         guard finalStatus == errSecSuccess else {
             throw storeError(for: finalStatus)
         }
+        if previous?.request != request { saveServerSession(nil, providerInstanceID: accountID) }
         var ids = savedProviderInstanceIDs
         if !ids.contains(accountID) { ids.append(accountID) }
         defaults.set(ids, forKey: savedAccountsKey)
@@ -182,6 +192,7 @@ public final class DulcetKeychainCredentialStore: DulcetSavedServerCredentialSto
     }
 
     public func delete(providerInstanceID accountID: String) throws {
+        saveServerSession(nil, providerInstanceID: accountID)
         let status = SecItemDelete(baseQuery(accountID: accountID) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw storeError(for: status)
@@ -208,6 +219,34 @@ public final class DulcetKeychainCredentialStore: DulcetSavedServerCredentialSto
             return .missingDataProtectionKeychainEntitlement
         }
         return .unexpectedStatus(status)
+    }
+}
+
+extension DulcetKeychainCredentialStore: DulcetServerSessionStoring {
+    /// Beside the account's own item, under a name no account has.
+    private func sessionQuery(_ accountID: String) -> [String: Any] { baseQuery(accountID: accountID + ".server-session") }
+
+    public func serverSession(providerInstanceID: String) -> String? {
+        var query = sessionQuery(providerInstanceID)
+        query[kSecReturnData as String] = kCFBooleanTrue
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    public func saveServerSession(_ session: String?, providerInstanceID: String) {
+        let query = sessionQuery(providerInstanceID)
+        guard let session, savedProviderInstanceIDs.contains(providerInstanceID) else {
+            _ = SecItemDelete(query as CFDictionary)
+            return
+        }
+        let data = Data(session.utf8)
+        guard SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary) == errSecItemNotFound else { return }
+        var item = query
+        item[kSecValueData as String] = data
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        _ = SecItemAdd(item as CFDictionary, nil)
     }
 }
 
