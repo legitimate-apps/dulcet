@@ -80,6 +80,8 @@ public struct DulcetListenRows: Equatable, Sendable {
     private var localID: [String: String] = [:]
     private var found: [String: DulcetTrack] = [:]
     private var absent: Set<String> = []
+    /// Every song that has been in the shared queue. The rest of a queue too long for one message never was.
+    private var everShared: Set<String> = []
     private var search: Task<Void, Never>?
     /// The queue here when both were last the same.
     private var last: DulcetListenRows?
@@ -223,6 +225,7 @@ public struct DulcetListenRows: Equatable, Sendable {
 
     private func perform(_ change: DulcetListenChange) {
         guard let state = queue.perform(change) else { return }
+        everShared.formUnion(state.entries.map(\.id))
         shownList = state.list
         shownTurn = state.turn
         onSend?(state)
@@ -240,8 +243,9 @@ public struct DulcetListenRows: Equatable, Sendable {
         let state = queue.state
         guard let player, let current = state.current else { return }
         resolve(state.entries)
+        everShared.formUnion(state.entries.map(\.id))
         guard shownList != state.list || shownTurn != state.turn || last == nil
-                || known(state).map(\.id) != sharedOrder(state) else { return }
+                || known(state).map(\.id) != sharedOrder(state) || !takenOut(of: state).isEmpty else { return }
         if absent.contains(current) {
             if shownTurn != state.turn || shownList != state.list { change { player.listenStepOut() } }
             missing = state.entries.first { $0.id == current }
@@ -287,12 +291,8 @@ public struct DulcetListenRows: Equatable, Sendable {
     }
 
     private func bringListTogether(_ state: DulcetListenState, _ here: [DulcetListenEntry], _ player: any DulcetListenPlaying) {
-        let wanted = Set(here.map(\.id))
-        let rows = player.listenRows
-        let now = rows?.rows.firstIndex { $0.id == rows?.current } ?? -1
-        // Songs already heard may have left the message only because it has a limit.
-        let gone = (rows?.rows ?? []).enumerated().filter { $0.offset > now && !wanted.contains(shared($0.element.id)) }
-        if !gone.isEmpty { player.listenRemove(gone.map(\.element.id)) }
+        let gone = takenOut(of: state)
+        if !gone.isEmpty { player.listenRemove(gone) }
         let new = here.filter { local($0.id) == nil }
         if !new.isEmpty { player.listenAdd(new.compactMap { found[$0.id] }) { learn($0, new) } }
         player.listenArrange(here.compactMap { local($0.id) })
@@ -325,6 +325,14 @@ public struct DulcetListenRows: Equatable, Sendable {
     private func sharedOrder(_ state: DulcetListenState) -> [String] {
         let ids = Set(state.entries.map(\.id))
         return (player?.listenRows?.rows ?? []).map { shared($0.id) }.filter(ids.contains)
+    }
+
+    /// Own entries still to come that somebody has taken out of the shared queue. Songs already heard may
+    /// have left the message only because it has a limit.
+    private func takenOut(of state: DulcetListenState) -> [String] {
+        guard let rows = player?.listenRows, let now = rows.rows.firstIndex(where: { $0.id == rows.current }) else { return [] }
+        let ids = Set(state.entries.map(\.id))
+        return rows.rows[(now + 1)...].map(\.id).filter { everShared.contains(shared($0)) && !ids.contains(shared($0)) }
     }
 
     /// Finds every song on this device's server: at once when the server is the same, otherwise by
