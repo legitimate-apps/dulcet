@@ -1220,9 +1220,9 @@ internal class PlaylistEditor(
         val create = rows.filterIsInstance<PendingPlaylistRow.Create>().firstOrNull()
         // A local id with no create row: created in an earlier session, or its create was undone.
         if (create == null && rawId.startsWith(LOCAL_PLAYLIST_PREFIX)) return PlaylistOverlayView(null, null, deletedLocally = true)
-        if (create != null) return PlaylistOverlayView(localHeader(create), create.songs.map(::trackItem), deletedLocally = false)
+        if (create != null) return PlaylistOverlayView(localHeader(create), trackItems(create.songs), deletedLocally = false)
         val pendingEntries = entriesAfter(rawId, rows)
-        val shownEntries = pendingEntries?.map(::trackItem) ?: entries
+        val shownEntries = pendingEntries?.let(::trackItems) ?: entries
         return PlaylistOverlayView(header?.let { overlayHeader(it, rows, pendingEntries) }, withAdders(rawId, header, shownEntries), deletedLocally = false)
     }
 
@@ -1288,10 +1288,17 @@ internal class PlaylistEditor(
         return total
     }
 
-    private fun trackItem(rawId: String): LibraryItem {
-        val member = CacheListMember(CacheItemKind.Track, rawId)
-        val pending = guarded(emptyMap()) { reader.overlay.pending(cache.serverId, setOf(member)) }[member]
-        val downloaded = guarded(emptySet()) { reader.downloads.localTrackRawIds(cache.serverId) }
+    /** The songs of a list, from one look at the pending changes and at the downloaded files, however long it is. */
+    private fun trackItems(rawIds: List<String>): List<LibraryItem> {
+        val songs = rawIds.toSet()
+        val pending = guarded(emptyMap()) {
+            reader.overlay.pending(cache.serverId, songs.mapTo(mutableSetOf()) { CacheListMember(CacheItemKind.Track, it) })
+        }
+        val downloaded = guarded(emptySet()) { reader.downloads.localTracks(cache.serverId, among = songs) }
+        return rawIds.map { trackItem(it, pending[CacheListMember(CacheItemKind.Track, it)], downloaded) }
+    }
+
+    private fun trackItem(rawId: String, pending: PendingUserState?, downloaded: Set<String>): LibraryItem {
         val playability = reader.trackPlayability(rawId, downloaded)
         return guarded(null) { cache.track(rawId) }?.toItem(pending, playability) ?: LibraryItem.Track(
             rawId = rawId, title = null, albumRawId = null, albumTitle = null, artistName = null, artistRawId = null,

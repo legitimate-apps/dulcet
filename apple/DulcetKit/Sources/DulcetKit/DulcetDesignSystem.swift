@@ -34,6 +34,8 @@ enum DulcetMetrics {
     static let macArtistListWidth: CGFloat = 256
     static let macArtistRowArtworkSize: CGFloat = 36
     static let macArtistListLargeTextWidth: CGFloat = 340
+    /// What a Mac list in the inset style adds above and below a row's content, together.
+    static let macInsetListRowMargins: CGFloat = 8
     static let macArtistListMinWidth: CGFloat = 180
     /// The width a page's covers are kept near. Music's: four across in a window 1,180 points wide, five
     /// at 1,518, and three in the smallest.

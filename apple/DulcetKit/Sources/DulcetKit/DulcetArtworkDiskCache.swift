@@ -695,8 +695,9 @@ public actor DulcetArtworkDiskCache {
     }
 
     private static func digest(_ value: String) -> String {
-        SHA256.hash(data: Data(value.utf8))
-            .map { String(format: "%02x", $0) }
-            .joined()
+        // Thousands of names are made while an account's songs download; String(format:) took most of that time.
+        let digits = Array("0123456789abcdef".utf8)
+        return String(decoding: SHA256.hash(data: Data(value.utf8)).flatMap { [digits[Int($0 >> 4)], digits[Int($0 & 15)]] },
+                      as: UTF8.self)
     }
 }
