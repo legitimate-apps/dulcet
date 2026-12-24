@@ -120,7 +120,8 @@ struct DulcetMoveToFolderMenu: View {
             if !isFolder || !choices.isEmpty {
                 Menu(DulcetStrings.folderMove, systemImage: "folder") {
                     ForEach(choices) { folder in
-                        Toggle(tree.path(to: folder.id).map(\.name).joined(separator: " \u{203A} "),
+                        let path = tree.path(to: folder.id).map(\.name).joined(separator: " \u{203A} ")
+                        Toggle(path,
                                isOn: Binding(get: { folder.id == now }, set: { _ in folders.put(item, into: folder.id) }))
                     }
                     if let current = tree.folder(now) {

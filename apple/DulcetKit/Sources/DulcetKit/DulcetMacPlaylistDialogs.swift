@@ -57,7 +57,7 @@ struct DulcetMacPlaylistDialogs: ViewModifier {
             ) { [renamed = dialogs.renamesFolder] name in
                 if let renamed { store.librarySession?.playlistFolders?.rename(renamed.id.rawID, to: name) }
             }
-            .alert(DulcetStrings.folderDeleteQuestion(dialogs.deletesFolder?.displayTitle ?? ""),
+            .alert(DulcetStrings.folderDeleteQuestion(dialogs.deletesFolder?.displayTitle ?? String()),
                    isPresented: Binding(get: { dialogs.deletesFolder != nil }, set: { if !$0 { dialogs.deletesFolder = nil } }),
                    presenting: dialogs.deletesFolder) { folder in
                 Button(DulcetStrings.folderDelete, role: .destructive) { store.librarySession?.playlistFolders?.delete(folder.id.rawID) }
