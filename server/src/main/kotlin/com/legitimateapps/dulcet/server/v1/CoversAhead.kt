@@ -21,7 +21,9 @@ internal class CoversAhead(private val ctx: ServerContext, private val busy: () 
     @Volatile private var closed = false
     @Volatile private var requested = false
     private var running = false
+    /** Those that could not be read, and when each is tried again. Only [pass] and the thread that calls it. */
     private val skipped = HashMap<String, Long>()
+    private var stopped = false
 
     /** After a start and after each scan. */
     fun request(): Unit = synchronized(wake) {
@@ -41,7 +43,12 @@ internal class CoversAhead(private val ctx: ServerContext, private val busy: () 
             synchronized(wake) { requested = false }
             val finished = runCatching { pass() }.onFailure { if (!closed) log.warn("covers could not be read ahead: {}", it.toString()) }.getOrDefault(false)
             synchronized(wake) {
-                if (!finished && !requested && !closed) { wake.wait(RETRY_MILLIS); requested = true }
+                if (!finished && !requested && !closed) {
+                    // Those left over have a time of their own; a drive or disk that has none for us is asked sooner.
+                    val left = skipped.values.minOrNull()?.let { (it - System.nanoTime()) / 1_000_000 + 1 }
+                    wake.wait(if (stopped || left == null) RETRY_MILLIS else left.coerceIn(RETRY_MILLIS, SKIP_NANOS / 1_000_000))
+                    requested = true
+                }
                 if (closed || !requested) { running = false; return }
             }
         }
@@ -49,11 +56,16 @@ internal class CoversAhead(private val ctx: ServerContext, private val busy: () 
 
     private class Picture(val key: String, val file: Path, val embedded: Boolean, val album: String)
 
-    /** False when it stopped because the drive or the disk has no use for more just now. */
+    /** False when pictures are left to be read later. */
     internal fun pass(): Boolean {
         while (!closed && busy()) Thread.sleep(PAUSE_MILLIS)
-        val pictures = unread().filter { picture -> skipped[picture.key]?.let { System.nanoTime() < it } != true }
-        if (pictures.isEmpty()) return true
+        stopped = true
+        ctx.apiMedia.forgetMissing()
+        skipped.values.removeIf { System.nanoTime() >= it }
+        val unread = unread()
+        skipped.keys.retainAll(unread.mapTo(HashSet()) { it.key })
+        val pictures = unread.filter { it.key !in skipped }
+        if (pictures.isEmpty()) { stopped = false; return skipped.isEmpty() }
         val started = System.nanoTime()
         val read = LinkedHashMap<String, RequestFiles.Art>()
         val none = ArrayList<String>()
@@ -76,10 +88,11 @@ internal class CoversAhead(private val ctx: ServerContext, private val busy: () 
                 }
                 val before = System.nanoTime()
                 val original = ctx.artwork.ahead(picture.file, picture.embedded)
-                val art = original?.let { runCatching { ctx.apiMedia.readAhead(it) }.getOrNull() }
+                val result = original?.let { runCatching { ctx.apiMedia.readAhead(it) } }
+                val art = result?.getOrNull()
                 if (art != null) { read[original.key] = art; total++; failed = 0 }
-                // Read as far as it goes and still the same file: it has no picture. Anything else may pass.
-                else if (original != null && readable(picture.file) && ctx.artwork.ahead(picture.file, picture.embedded)?.key == original.key) { none += original.key; failed = 0 }
+                // Gone through and still the same file, which can be read: it has no picture. Anything else may pass.
+                else if (result?.isSuccess == true && readable(picture.file) && ctx.artwork.ahead(picture.file, picture.embedded)?.key == original.key) { none += original.key; failed = 0 }
                 else {
                     // Others get their turn before this one is tried again.
                     skipped[picture.key] = System.nanoTime() + SKIP_NANOS
@@ -92,7 +105,8 @@ internal class CoversAhead(private val ctx: ServerContext, private val busy: () 
                 // As long again for everybody else.
                 Thread.sleep(((now - before) / 1_000_000).coerceIn(PAUSE_MILLIS, 2_000))
             }
-            return true
+            stopped = false
+            return skipped.isEmpty()
         } finally {
             // The database may be closing too, and then those few are read again.
             if (closed) runCatching { save() } else save()
