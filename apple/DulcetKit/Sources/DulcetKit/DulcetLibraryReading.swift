@@ -1573,6 +1573,9 @@ public final class DulcetLibraryWindowModel {
         if showsLeftContent, window.items.isEmpty, window.freshness == .loading || window.itemsState == .loading { return }
         showsLeftContent = false
 #endif
+        // A list left at a letter is still stored from there on. A page opened again starts at the top,
+        // which is being read; until then it is loading, not a list that begins at P.
+        if self.window == nil, window.leadingOffset > 0, case .cached(.revalidating, _) = window.freshness { return }
         if window.freshness.isConnectionFailure {
             session?.noteSurfaceTransportFailure(from: DulcetReaderSurface(self))
         } else if window.freshness == .live, self.window?.freshness != .live {
@@ -1589,7 +1592,8 @@ public final class DulcetLibraryWindowModel {
         let atStart = self.window?.leadingOffset == 0 && window.leadingOffset == 0
             && visible.values.contains { $0.index == 0 }
         let rowsMoved = placeVisibleRows(in: window) || visible.isEmpty
-        if let request = anchorRequest(for: window, holdsPlace: rowsMoved && !atStart) {
+        // A page with no rows yet has no place to hold.
+        if self.window != nil || window.anchorIsChosen, let request = anchorRequest(for: window, holdsPlace: rowsMoved && !atStart) {
             anchorRequest = request
         }
         // A publication that changes the list's start re-arms load before; load more re-arms on a
