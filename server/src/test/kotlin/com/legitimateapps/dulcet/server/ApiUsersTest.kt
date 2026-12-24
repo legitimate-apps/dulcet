@@ -106,7 +106,7 @@ class ApiUsersTest {
         val admin = ctx.users.create("administrator", "test-admin-password", true)
         val listener = ctx.users.create("listener", "test-listener-password", false)
         val adminToken = ctx.apiAuth.bootstrapPersonal(admin, setOf("admin", "account"))
-        val listenerToken = ctx.apiAuth.bootstrapPersonal(listener, API_SCOPES - "admin")
+        val listenerToken = ctx.apiAuth.bootstrapPersonal(listener, API_SCOPES - setOf("admin", "wish:fulfil"))
         application { dulcetModule(ctx) }
         suspend fun send(method: HttpMethod, path: String, token: String, body: JsonObject? = null) = client.request("/dulcet/v1$path") {
             this.method = method; header(HttpHeaders.Authorization, "Bearer $token")
