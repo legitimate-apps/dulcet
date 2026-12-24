@@ -8801,8 +8801,9 @@ app. The app that opens the link looks for the song in its own library and shows
 and requests nothing without a tap. Where the server takes requests, the album of a song that isn't there can be
 asked for on the same sheet. The id counts only when title and artist agree, because it is only valid on
 one server. The website's button opens the app by a scheme that each channel has for itself, so §22.3's list
-gains a row. The iPhone, iPad and Mac apps of both channels declare `applinks:getdulcet.com`; the widgets have an
-entitlements file of their own without it.
+gains a row; links from the development app carry `x=dev` for that button, and the apps ignore it. The iPhone,
+iPad and Mac apps of both channels declare `applinks:getdulcet.com`; the widgets have an entitlements file of
+their own without it.
 
 **2026-12-23 — The Mac's Songs are as long as the server's list, and the reader can go to a place in it (§16.9, §16.12).**
 Where the server gives a total, the table has a row for every song and one that is not read yet is empty: it

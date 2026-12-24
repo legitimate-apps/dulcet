@@ -23,6 +23,9 @@ public struct DulcetSongLink: Equatable, Hashable, Sendable {
     /// The button on the web page opens `dulcet://song/#...`, because a tap there doesn't open an app through a
     /// web address of the same site. The development app has a scheme of its own, so the two never swap songs.
     static let appSchemes = ["dulcet", "dulcet-dev"]
+    /// Whether this app has the development app's scheme, by its own Info.plist.
+    private static let isDevelopmentApp = (Bundle.main.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]] ?? [])
+        .contains { ($0["CFBundleURLSchemes"] as? [String])?.contains("dulcet-dev") == true }
     static let longestText = 200
     static let mostArtists = 5
     static let longestLink = 8_000
@@ -68,12 +71,16 @@ public struct DulcetSongLink: Equatable, Hashable, Sendable {
         return scheme == "https" && host == Self.host && ["/song", "/song/"].contains(address.path)
     }
 
-    public var url: URL {
+    public var url: URL { url(fromDevelopmentApp: Self.isDevelopmentApp) }
+
+    /// The development app says so in its links, so that the web page's button opens that one. Reading a link ignores it.
+    func url(fromDevelopmentApp: Bool) -> URL {
         var values = [("v", "1"), ("t", title)] + artists.map { ("a", $0) }
         if let album { values.append(("l", album)) }
         if let seconds { values.append(("d", String(seconds))) }
         if let songID { values.append(("i", songID)) }
         if let recordingID { values.append(("m", recordingID)) }
+        if fromDevelopmentApp { values.append(("x", "dev")) }
         var address = URLComponents()
         address.scheme = "https"
         address.host = Self.host
