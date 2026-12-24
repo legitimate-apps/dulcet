@@ -5,7 +5,7 @@
       "id": "library.my_library",
       "platform": "android",
       "reason": "The Browse tab is gone: Library lists My Library over Server Library, and New has the shelves. PhoneMyLibraryTest/aServerWithMyLibraryShowsBothLibrariesAndEachFolds replaces the test of the split between two tabs.",
-      "pr": "#580"
+      "pr": "#655"
     },
     {
       "id": "library.sync",
