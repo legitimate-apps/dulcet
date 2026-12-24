@@ -869,6 +869,7 @@ struct DulcetTrackRowSelection {
 
 struct DulcetTrackRow<Trailing: View>: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.dulcetNumberOnPage) private var numberOnPage
     @Environment(DulcetPresentationStore.self) private var store
     let track: DulcetTrack
     let showAlbum: Bool
@@ -1468,7 +1469,7 @@ struct DulcetTrackRow<Trailing: View>: View {
                         .font(.caption)
                         .dulcetForeground(drawnSurface.primaryPair)
                 } else if showsIndex {
-                    Text(String(track.trackNumber.map { showsArtwork ? index : $0 } ?? index))
+                    Text(String(numberOnPage ?? track.trackNumber.map { showsArtwork ? index : $0 } ?? index))
                         .font(indexFont)
                         .dulcetForeground(drawnSurface.secondaryPair)
                 }

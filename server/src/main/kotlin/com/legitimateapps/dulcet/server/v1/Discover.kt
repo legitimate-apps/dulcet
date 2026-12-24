@@ -22,7 +22,7 @@ class ApiDiscover(private val ctx:ServerContext) {
             intercept(ApplicationCallPipeline.Call) { kotlinx.coroutines.withContext(SomebodyWaits()) { proceed() } }
             get("/search") {
                 val p=call.reader()
-                call.send(pageJson(ctx.discover.search(p.user.id,DiscoverKind.parse(call.required("kind")),call.required("q"),call.page()),::itemJson))
+                call.send(pageJson(ctx.discover.search(p.user.id,DiscoverKind.parse(call.required("kind")),call.required("q"),call.page(),call.request.queryParameters["withSongs"]=="true"),::itemJson))
             }
             get("/shelves/{shelfId}") {
                 val p=call.reader();val id=call.parameters["shelfId"]!!

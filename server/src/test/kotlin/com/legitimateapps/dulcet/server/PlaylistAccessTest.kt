@@ -164,7 +164,7 @@ class PlaylistAccessTest {
             "getSimilarSongs2", "getSimilarSongs", "getBookmarks", "getInternetRadioStations", "getPodcasts", "getNewestPodcasts", "getShares", "stream", "download",
             "getTranscodeDecision", "getTranscodeStream", "getLyricsBySongId", "getLyrics", "getDulcetLibrary", "searchDulcetLyrics", "getDulcetRadio", "getDulcetStation",
             "searchDulcetDiscover", "getDulcetDiscoverShelf", "getDulcetDiscoverArtist", "getDulcetDiscoverArtistAlbums", "getDulcetDiscoverAlbum",
-            "getDulcetDiscoverAlbumTracks", "searchDulcetDiscoverPlaylists", "getDulcetDiscoverPlaylist", "getDulcetDiscoverCoverArt", "getDulcetWishlist", "getDulcetWish",
+            "getDulcetDiscoverAlbumTracks", "getDulcetCompleteAlbum", "searchDulcetDiscoverPlaylists", "getDulcetDiscoverPlaylist", "getDulcetDiscoverCoverArt", "getDulcetWishlist", "getDulcetWish",
             "getDulcetPlaylistMaker", "getDulcetPlaylistRecipes", "getDulcetPlaylistRecipe", "getDulcetPlaylistPeople")
         val quietApi = setOf("/capabilities", "/me/wishes", "/me/wishes/{wishId}", "/admin/wishes", "/discover/search", "/discover/shelves/{shelfId}", "/discover/artists/{mbid}",
             "/discover/artists/{mbid}/albums", "/discover/albums/{mbid}", "/discover/albums/{mbid}/tracks", "/discover/playlists", "/discover/playlists/{mbid}", "/discover/artwork/{artworkId}", "/openapi.yaml", "/me", "/me/tokens", "/me/plays", "/me/devices", "/me/queue", "/me/queue/entries", "/me/queue/playback",

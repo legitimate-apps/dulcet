@@ -11,7 +11,7 @@ public struct DulcetWishlistView: View {
         _model = State(initialValue: DulcetDiscoverModel(reader: reader)); self.openLibrary = openLibrary; self.openMetadata = openMetadata
     }
     private func status(_ publication: DulcetDiscoverPublication) -> DulcetDiscoverStatus {
-        .init(age: nil, error: publication.access.error ?? publication.wishlistError, connection: publication.connection)
+        .init(age: nil, error: publication.access.error ?? publication.wishlistError, connection: publication.connection, hasResults: !publication.wishes.isEmpty)
     }
     public var body: some View {
         VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
@@ -76,7 +76,7 @@ public struct DulcetWishlistView: View {
                     wishRow(row)
                         .accessibilityElement(children: .contain)
                         .accessibilityIdentifier("wishlist.row.\(row.key)").id(row.key)
-                        .contextMenu { remove(row) }
+                        .contextMenu { reject(row); remove(row) }
 #if os(iOS)
                         .swipeActions { remove(row) }
 #endif
@@ -107,47 +107,41 @@ public struct DulcetWishlistView: View {
             }.accessibilityIdentifier("wishlist.state-filter")
         }
     }
+    /// Title, artist and one word for where it stands. A tap opens it: in the library once it is there, its page until then.
     private func wishRow(_ row: DulcetWishRow) -> some View {
         let presentation = DulcetWishlistRowPresentation(row: row)
-        return VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
-            HStack(alignment: .top, spacing: DulcetSpacing.sm) {
-                DulcetDiscoverArtworkView(reader: model.reader, artworkId: presentation.snapshot?.artworkId, title: presentation.snapshot?.title ?? row.key)
-                VStack(alignment: .leading) {
-                    if let destination = presentation.destination, model.publication?.access.discoverAvailable == true {
-                        Button { openMetadata(destination) } label: {
-                            Text(verbatim: presentation.snapshot?.title ?? "").font(.headline)
-                                .multilineTextAlignment(.leading)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                            .accessibilityIdentifier("wishlist.metadata")
-                    } else { Text(verbatim: presentation.snapshot?.title ?? "").font(.headline) }
-                    if let artist = presentation.snapshot?.artist { Text(verbatim: artist).font(.subheadline) }
-                    Text(verbatim: presentation.stateTitle).accessibilityIdentifier("wishlist.state")
+        let title = presentation.snapshot?.title ?? ""
+        let detail = [presentation.snapshot?.artist, presentation.stateTitle].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        let open: (() -> Void)? = if let ref = presentation.arrival { { openLibrary(ref) } }
+            else if let destination = presentation.destination, model.publication?.access.discoverAvailable == true { { openMetadata(destination) } }
+            else { nil }
+        return Button { open?() } label: {
+            HStack(spacing: DulcetSpacing.sm) {
+                DulcetDiscoverArtworkView(reader: model.reader, artworkId: presentation.snapshot?.artworkId, title: title)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(verbatim: title).font(.body)
+                    Text(verbatim: detail).font(.subheadline).dulcetForeground(.secondaryTextOnWindow)
+                    ForEach([presentation.note, presentation.pendingText, presentation.errorText].compactMap { $0 }, id: \.self) {
+                        Text(verbatim: $0).font(.subheadline).dulcetForeground(.secondaryTextOnWindow)
+                    }
                 }
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
-            VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
-                if let note = presentation.note { Text(verbatim: note).fixedSize(horizontal: false, vertical: true) }
-                if let noteAt = row.wish?.noteAt { timestamp(DulcetStrings.wishlistNoteUpdated, noteAt) }
-                if let date = row.wish?.addedAt ?? row.pendingAdd?.actionTime { timestamp(DulcetStrings.wishlistAdded, date) }
-                if let wish = row.wish, wish.updatedAt.formatted(.dateTime) != wish.addedAt.formatted(.dateTime) { timestamp(DulcetStrings.wishlistUpdated, wish.updatedAt) }
-                if let pending = presentation.pendingText { Text(pending).accessibilityIdentifier("wishlist.pending") }
-                if let error = presentation.errorText { Text(error).accessibilityIdentifier("wishlist.error") }
-                if let ref = presentation.arrival {
-                    Button(DulcetStrings.wishlistArrived, systemImage: "play.circle") { openLibrary(ref) }
-                        .accessibilityIdentifier("wishlist.arrival")
-                }
-                if model.publication?.access.canRejectMatch == true, let wish = row.wish, wish.target != nil,
-                   let item = wish.matchCorrectionItem,
-                   let ref = wish.libraryItem ?? wish.availability.libraryItems.first {
-                    Button(DulcetStrings.discoverReject) { model.reject(item, ref: ref, wishId: wish.id) }
-                        .accessibilityIdentifier("wishlist.reject")
-                }
-                remove(row)
-            }
-            .labelStyle(DulcetWishRowLabelStyle())
-            .padding(.leading, 48 + DulcetSpacing.sm)
-        }.padding(.vertical, DulcetSpacing.xs)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(DulcetStrings.readerRowAccessibility(title, detail))
+        .padding(.vertical, DulcetSpacing.xs)
+    }
+    /// The server took this for a copy of what was asked for, and it isn't one.
+    @ViewBuilder private func reject(_ row: DulcetWishRow) -> some View {
+        if model.publication?.access.canRejectMatch == true, let wish = row.wish, wish.target != nil, let item = wish.matchCorrectionItem,
+           let ref = wish.libraryItem ?? wish.availability.libraryItems.first {
+            Button(DulcetStrings.discoverReject, systemImage: "nosign") { model.reject(item, ref: ref, wishId: wish.id) }
+                .accessibilityIdentifier("wishlist.reject")
+        }
     }
     private var historyToggle: some View {
         Toggle(DulcetStrings.wishlistHistory, isOn: $filter.includeFulfilledHistory)
@@ -160,18 +154,6 @@ public struct DulcetWishlistView: View {
             .accessibilityIdentifier("wishlist.refresh")
     }
 #endif
-    private func timestamp(_ label: String, _ date: Date) -> some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: DulcetSpacing.xs) {
-                Text(label)
-                Text(date, format: .dateTime)
-            }.fixedSize(horizontal: true, vertical: true)
-            VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
-                Text(label)
-                Text(date, format: .dateTime).fixedSize(horizontal: false, vertical: true)
-            }
-        }.font(.caption).accessibilityElement(children: .combine)
-    }
     private func remove(_ row: DulcetWishRow) -> some View {
         Button(DulcetStrings.discoverRemoveWish, systemImage: "xmark") {
             DulcetUIProofMarkers.detail("wishlist.remove", context: "key=\(row.key)")
@@ -182,17 +164,6 @@ public struct DulcetWishlistView: View {
             .accessibilityIdentifier("wishlist.remove")
     }
     private func refresh() { model.reader.refreshWishlist(filter) }
-}
-
-/// In a `List` the system's label style gives the icon a column of its own, and at the largest text sizes
-/// it cuts the title's words short with room to spare ("Remov").
-private struct DulcetWishRowLabelStyle: LabelStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: DulcetSpacing.xs) {
-            configuration.icon
-            configuration.title.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-        }
-    }
 }
 
 struct DulcetWishlistDestinationView: View {

@@ -76,7 +76,8 @@ extension DulcetDiscoverItem {
             availability: DulcetDiscoverAvailability(copy: v.availability),
             artistHeld: v.artistHeld,
             artistItem: v.artistItem.map { DulcetDiscoverLibraryRef(copy: $0) },
-            artistTarget: v.artistTarget.map { DulcetDiscoverTarget(copy: $0) }
+            artistTarget: v.artistTarget.map { DulcetDiscoverTarget(copy: $0) },
+            albumTarget: v.albumTarget.map { DulcetDiscoverTarget(copy: $0) }
         )
     }
 }
@@ -400,6 +401,18 @@ extension DulcetCoreLibraryReader: DulcetDiscoverProviding {
         let deliver = lifetime.delivery(completion)
         guard !closed else { return DulcetDiscoverCancellation {} }
         let operation = client.albumTracks(mbid: mbid, releaseId: releaseId, cursor: cursor) { [weak self] response in
+            MainActor.assumeIsolated {
+                guard let self, !self.closed else { return }
+                if let value = response.value { self.remember(value) }
+                deliver(self.result(response.value.map { DulcetDiscoverPage(copy: $0) }, response.error))
+            }
+        }
+        return lifetime.operation { operation.cancel(); deliver(.failure(.init(code: "cancelled"))) }
+    }
+    func completeAlbum(id: String, completion: @escaping @MainActor (Result<DulcetDiscoverPage, DulcetDiscoverFailure>) -> Void) -> any DulcetLibraryReaderCancellable {
+        let deliver = lifetime.delivery(completion)
+        guard !closed else { return DulcetDiscoverCancellation {} }
+        let operation = client.completeAlbum(id: id) { [weak self] response in
             MainActor.assumeIsolated {
                 guard let self, !self.closed else { return }
                 if let value = response.value { self.remember(value) }

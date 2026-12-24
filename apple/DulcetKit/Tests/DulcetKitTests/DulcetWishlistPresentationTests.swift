@@ -181,6 +181,7 @@ import Testing
     func artistAlbums(mbid: String, cursor: String?, completion: @escaping @MainActor (Result<DulcetDiscoverPage, DulcetDiscoverFailure>) -> Void) -> any DulcetLibraryReaderCancellable { token() }
     func album(mbid: String, releaseId: String?, completion: @escaping @MainActor (Result<DulcetDiscoverAlbum, DulcetDiscoverFailure>) -> Void) -> any DulcetLibraryReaderCancellable { albumCompletions.append(completion); return DulcetDiscoverCancellation { self.albumCancellationCount += 1 } }
     func albumTracks(mbid: String, releaseId: String, cursor: String?, completion: @escaping @MainActor (Result<DulcetDiscoverPage, DulcetDiscoverFailure>) -> Void) -> any DulcetLibraryReaderCancellable { token() }
+    func completeAlbum(id: String, completion: @escaping @MainActor (Result<DulcetDiscoverPage, DulcetDiscoverFailure>) -> Void) -> any DulcetLibraryReaderCancellable { token() }
     /// Covers the reader would serve, by artwork id. An id with no entry stays pending, as before.
     var covers: [String: Data] = [:]
     var artworkRequests: [String] = []

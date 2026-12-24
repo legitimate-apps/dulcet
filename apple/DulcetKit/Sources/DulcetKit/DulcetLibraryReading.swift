@@ -1904,7 +1904,14 @@ private struct WindowShape: Equatable {
 @MainActor
 @Observable
 public final class DulcetReaderSearchModel {
-    public private(set) var publication: DulcetReaderSearchPublication?
+    public private(set) var publication: DulcetReaderSearchPublication? {
+        didSet {
+            guard let publication else { previous = nil; return }
+            if !publication.rows.isEmpty { previous = publication } else if publication.scope != .deviceWhileServerPending { previous = nil }
+        }
+    }
+    /// The last answer with rows. The screen keeps it while the next words are looked up, so it doesn't go blank with each letter.
+    public private(set) var previous: DulcetReaderSearchPublication?
     public private(set) var query = ""
 
     @ObservationIgnored private weak var session: DulcetLibrarySession?
@@ -1970,6 +1977,7 @@ public final class DulcetReaderSearchModel {
             return
         }
         self.query = query
+        if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { previous = nil }
         subscription?.updateQuery(query)
     }
 
