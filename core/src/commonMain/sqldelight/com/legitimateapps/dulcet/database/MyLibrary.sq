@@ -5,7 +5,8 @@
 -- so not protected data (§11.4); pending adds and removes live in `mutation_outbox`, never here.
 -- `issue_seq` orders writes exactly as the seen-cache's does: a row is rewritten only by a read or an
 -- acknowledgement issued after the one that wrote it. `added_rank` orders by addition, larger is
--- newer; the server gives no addition time, only newest-first order.
+-- newer. `added_at` is when it was added, epoch milliseconds: the server's time from `dulcetLibrary`
+-- version 3 on, this device's for an add made here until a read brings it; null on older versions.
 
 CREATE TABLE my_library_state (
   server_id TEXT NOT NULL PRIMARY KEY,
@@ -26,6 +27,7 @@ CREATE TABLE my_library_item (
   member INTEGER NOT NULL CHECK (member IN (0, 1)),
   added_rank INTEGER NOT NULL,
   issue_seq INTEGER NOT NULL CHECK (issue_seq >= 0),
+  added_at INTEGER,
   PRIMARY KEY (server_id, item_kind, raw_id)
 );
 
@@ -56,19 +58,19 @@ updateNextRank:
 UPDATE my_library_state SET next_rank = ? WHERE server_id = ?;
 
 selectItem:
-SELECT member, added_rank, issue_seq FROM my_library_item
+SELECT member, added_rank, issue_seq, added_at FROM my_library_item
 WHERE server_id = ? AND item_kind = ? AND raw_id = ?;
 
 selectMembers:
-SELECT item_kind, raw_id, added_rank FROM my_library_item
+SELECT item_kind, raw_id, added_rank, added_at FROM my_library_item
 WHERE server_id = ? AND member = 1;
 
 selectMemberIds:
 SELECT raw_id FROM my_library_item WHERE server_id = ? AND item_kind = ? AND member = 1;
 
 upsertItem:
-INSERT OR REPLACE INTO my_library_item(server_id, item_kind, raw_id, member, added_rank, issue_seq)
-VALUES (?, ?, ?, ?, ?, ?);
+INSERT OR REPLACE INTO my_library_item(server_id, item_kind, raw_id, member, added_rank, issue_seq, added_at)
+VALUES (?, ?, ?, ?, ?, ?, ?);
 
 -- A full read lists every member: a member it did not list, written by something issued before it,
 -- is no longer one. The store selects these and demotes each, rather than binding the listed set.
