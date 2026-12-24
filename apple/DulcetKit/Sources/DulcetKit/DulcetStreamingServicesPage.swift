@@ -135,6 +135,7 @@ private struct DulcetStreamingStepSheet: View {
                 }
             }
             .dulcetNavigationTitle(DulcetStreamedSong.name(of: services.step?.service ?? ""))
+            .toolbarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button(DulcetStrings.cancel) { services.cancel() } }
                 if services.step?.kind == .form, services.step?.isSignIn != true {
