@@ -2,6 +2,9 @@ package com.legitimateapps.dulcet.server.media
 
 import com.legitimateapps.dulcet.server.db.Db
 
+/** Its album's, so that a list needs one picture for all songs of an album and not one from every song file; its own only in an album of [own]. */
+internal fun songCoverArt(song: String, album: String, embedded: Boolean, own: Set<String>): String = if (embedded && album in own) "mf-$song" else "al-$album"
+
 /**
  * The albums whose songs hold different pictures, such as a collection of singles. Only there does a song
  * have a cover of its own; everywhere else it shows its album's. Known from the pictures read so far

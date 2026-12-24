@@ -9436,7 +9436,6 @@ extension DulcetiOSUITests {
     }
 }
 
-// BEGIN_RENAME_INPUT_PROOF
 /// Parses monotonic handler and passive window-touch receipts.
 /// A normally ended touch without a handler remains a proof failure, never a retry.
 enum DulcetRenameInputProof {
@@ -9471,4 +9470,3 @@ enum DulcetRenameInputProof {
         return !began.isEmpty && began == cancelled ? "cancelled-touch" : nil
     }
 }
-// END_RENAME_INPUT_PROOF

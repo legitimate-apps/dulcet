@@ -373,19 +373,16 @@ internal fun Db.Session.ensureAnnotation(userId: String, type: String, id: Strin
 
 data class PlaylistRow(
     val id: String, val ownerId: String, val owner: String, val name: String, val comment: String?, val public: Boolean,
-    val created: Long, val changed: Long, val songCount: Int, val duration: Double,
+    val created: Long, val changed: Long,
 )
 
 internal fun Db.Session.playlistRows(where: String, vararg args: Any?): List<PlaylistRow> = query(
-    """SELECT p.*, u.name AS owner_name,
-         (SELECT COUNT(*) FROM playlist_track pt JOIN track t ON t.id = pt.track_id WHERE pt.playlist_id = p.id) AS song_count,
-         (SELECT COALESCE(SUM(t.duration), 0) FROM playlist_track pt JOIN track t ON t.id = pt.track_id WHERE pt.playlist_id = p.id) AS total_duration
-       FROM playlist p JOIN user u ON u.id = p.owner_id WHERE $where ORDER BY p.name COLLATE NOCASE, p.id""",
+    "SELECT p.*, u.name AS owner_name FROM playlist p JOIN user u ON u.id = p.owner_id WHERE $where ORDER BY p.name COLLATE NOCASE, p.id",
     *args,
 ) {
     PlaylistRow(
         it.string("id"), it.string("owner_id"), it.string("owner_name"), it.string("name"), it.stringOrNull("comment"), it.bool("public"),
-        it.long("created"), it.long("changed"), it.int("song_count"), it.double("total_duration"),
+        it.long("created"), it.long("changed"),
     )
 }
 
@@ -400,7 +397,7 @@ internal fun playlistNode(row: PlaylistRow, viewerId: String, ctx: ServerContext
     this["owner"] = row.owner
     this["created"] = Catalog.iso(row.created)
     this["changed"] = Catalog.iso(row.changed)
-    this["coverArt"] = "pl-${row.id}"
+    this["coverArt"] = ctx.playlistPictures.coverArt(row.id, viewerId)
     val may = ctx.access.playlists.allowed(viewerId, row.id)
     this["readonly"] = PlaylistAction.ChangeSongs !in may
     ctx.db.read { string("SELECT display_name FROM api_profile WHERE user_id = ?", row.ownerId) }?.let { this["dulcetOwnerName"] = it }

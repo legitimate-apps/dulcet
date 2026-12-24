@@ -2404,8 +2404,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         remainingScrolls -= 1
     }
 
-    /// Discover is a page of New, reached from the links at its foot. Kept out of `openDestination`, which
-    /// `tools/test-account-connect-idle-waits` compiles on its own.
+    /// Discover is a page of New, reached from the links at its foot.
     @MainActor
     private func openDiscover(in app: XCUIApplication, compact: Bool) -> Bool {
         openDestination("New", sidebar: "dulcet.sidebar.browse", in: app, compact: compact)

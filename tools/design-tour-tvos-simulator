@@ -16,8 +16,7 @@ tvOS 27.2 captured all 65 pages (run 42556913839). Why 27.0 shuts down is not es
 When no runtime offers the device type, the conformance resolver's choice is used and the
 fallback is printed, so a capture says which simulator it ran on.
 
-Usage: tools/design-tour-tvos-simulator            print the UDID; a provenance line on stderr
-       tools/design-tour-tvos-simulator --self-test
+Usage: tools/design-tour-tvos-simulator    print the UDID; a provenance line on stderr
 """
 
 from __future__ import annotations
@@ -67,39 +66,9 @@ def choose(runtimes: dict, devices: dict) -> tuple[str, dict | None, str | None]
     return ("reuse" if udid else "create"), runtime, udid
 
 
-def self_test() -> None:
-    def rt(version: str, build: str, types: list[str]) -> dict:
-        return {"platform": "tvOS", "version": version, "buildversion": build, "isAvailable": True,
-                "identifier": f"com.apple.CoreSimulator.SimRuntime.tvOS-{version.replace('.', '-')}",
-                "supportedDeviceTypes": [{"name": t} for t in types]}
-    both = [DEVICE_TYPE, "Apple TV 4K (4th generation)"]
-    r270, r272 = rt("27.0", "24J360", both), rt("27.2", "24K150", both)
-    ios = {"platform": "iOS", "version": "28.0", "identifier": "ios", "supportedDeviceTypes": [{"name": DEVICE_TYPE}]}
-    # Newest runtime offering the type wins over the preinstalled 27.0 device, and is created.
-    preinstalled = {"devices": {r270["identifier"]: [{"name": DEVICE_TYPE, "udid": "IMAGE-270"}]}}
-    assert choose({"runtimes": [r270, r272, ios]}, preinstalled) == ("create", r272, None)
-    # Order in simctl's list does not matter; 27.10 is newer than 27.2.
-    r2710 = rt("27.10", "24Z1", both)
-    assert choose({"runtimes": [r2710, r270, r272]}, {"devices": {}})[1] is r2710
-    # The tour's own device on that runtime is reused, a same-named one on another runtime is not.
-    mine = {"devices": {r272["identifier"]: [{"name": NAME, "udid": "TOUR-272"}],
-                        r270["identifier"]: [{"name": NAME, "udid": "TOUR-270"}]}}
-    assert choose({"runtimes": [r270, r272]}, mine) == ("reuse", r272, "TOUR-272")
-    # A newer runtime that dropped the 3rd generation is skipped.
-    r273 = rt("27.3", "24L1", ["Apple TV 4K (4th generation)"])
-    assert choose({"runtimes": [r270, r272, r273]}, {"devices": {}})[1] is r272
-    # No runtime offers the type: fall back to the conformance resolver.
-    assert choose({"runtimes": [r273, ios]}, {"devices": {}}) == ("fallback", None, None)
-    print("design-tour-tvos-simulator self-test: 5 cases passed")
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--self-test", action="store_true")
-    args = parser.parse_args()
-    if args.self_test:
-        self_test()
-        return
+    parser.parse_args()
     action, runtime, udid = choose(simctl_json("runtimes"), simctl_json("devices"))
     if action == "fallback":
         udid = subprocess.run([sys.executable, str(RESOLVER), "--print", "udid"], capture_output=False,

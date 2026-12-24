@@ -11,8 +11,7 @@ Each source is pinned by sha256 below, and the same URL, retrieval date and dige
 the KDoc of the table it produces; this tool refuses a source that does not match its pin, and a
 Kotlin file where either table's own KDoc does not cite its own source exactly. The check is per
 table: a citation that appears only in the other table's KDoc does not count, so changing one
-table's retrieval date fails even though the other still carries the old one
-(tools/test-lyrics-language-tables is the control).
+table's retrieval date fails even though the other still carries the old one.
 
     tools/generate_lyrics_language_tables.py              # download, verify, compare (exit 1 on drift)
     tools/generate_lyrics_language_tables.py --write      # ...and rewrite the two tables in place

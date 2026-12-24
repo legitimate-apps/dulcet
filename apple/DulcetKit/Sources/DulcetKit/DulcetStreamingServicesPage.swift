@@ -162,7 +162,7 @@ private struct DulcetStreamingStepSheet: View {
 
     private func show(_ url: URL?) {
 #if os(iOS)
-        opened = url
+        opened = url.map(Page.init)
 #else
         if let url { openURL(url) }
 #endif

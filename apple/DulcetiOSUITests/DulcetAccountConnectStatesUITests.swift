@@ -1100,8 +1100,7 @@ final class DulcetAccountConnectStatesUITests: XCTestCase {
     }
 
     /// Reveals a credential row and replaces its text. Form geometry and tour photography stay
-    /// here so `replaceText` keeps the self-contained input protocol that
-    /// `tools/test-account-connect-text-entry` compiles and replays on its own.
+    /// here so `replaceText` keeps a self-contained input protocol.
     @MainActor
     private func enterCredential(in field: XCUIElement, with value: String, name: String, secure: Bool = false, app: XCUIApplication) -> Bool {
         // Form virtualizes rows outside its viewport. Reveal the requested credential row
