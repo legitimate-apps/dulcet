@@ -105,10 +105,11 @@ struct DulcetCollectionDownloadAction: View {
         Button(DulcetStrings.removeDownload, systemImage: "minus.circle", role: .destructive, action: remove)
     }
 
-    /// As tall as Shuffle's circle: a line of text, with the mark in it.
+    /// As large as Shuffle's circle: its line of text and its symbol, unseen under the mark.
     private func mark(_ symbol: String) -> some View {
         ZStack {
             Text(verbatim: " ")
+            Image(systemName: "shuffle").hidden()
             Image(systemName: symbol)
         }
         .font(.body.weight(.semibold))
