@@ -15,7 +15,7 @@ rules. Encode query/form values with URL encoding; do not concatenate user text 
 ## Methods
 
 Every `size` defaults to 20, accepts 1 through 100, and rejects values outside that range. `cursor`
-is optional on the first page and opaque thereafter. `mbid` is a canonical MusicBrainz UUID, or for an album `deezer:` and its `deezerAlbumId`;
+is optional on the first page and opaque thereafter. `mbid` is a canonical MusicBrainz UUID, or for an album `deezer:` and its `deezerAlbumId`, or for an artist `deezer:` and the `deezerArtistId`;
 `releaseId` is a MusicBrainz release UUID, whereas album `mbid` is a release-group UUID.
 
 | Method | Parameters beyond auth and format | Response child |

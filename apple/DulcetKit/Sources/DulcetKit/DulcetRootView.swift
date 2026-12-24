@@ -1561,7 +1561,7 @@ struct DulcetSidebar: View {
                         sidebarRow(DulcetStrings.library, symbol: DulcetSidebarDestination.library.symbolName, destination: .library)
                     }
                     if destinations.contains(.library), store.librarySession?.discoverPublication?.access.showsWishlistDestination == true {
-                        sidebarChoice(.wishlist) { Label(DulcetStrings.wishlist, systemImage: "bookmark") }
+                        sidebarChoice(.wishlist) { Label(DulcetStrings.wishlist, systemImage: "arrow.down.to.line") }
                             .accessibilityLabel(DulcetStrings.wishlist)
                             .accessibilityIdentifier("wishlist.destination")
                     }

@@ -23,8 +23,10 @@ class WishlistService(private val ctx:ServerContext,private val clock:()->Long=S
     private fun text(value:String?,max:Int,required:Boolean=false) {
         if((required && value.isNullOrBlank()) || (value!=null && value.codePointCount(0,value.length)>max)) throw ApiProblem(400,"invalid-request","Invalid text length")
     }
-    private fun canonical(input:AddWish):AddWish {
-        val ids=input.externalIds.mapValues { (key,value) -> if(key.startsWith("musicbrainz")) try { canonicalMbid(value) } catch(_:Exception) { throw ApiProblem(400,"invalid-request","Invalid MusicBrainz id") } else value }
+    private fun canonical(asked:AddWish):AddWish {
+        val input=asked.copy(snapshot=asked.snapshot.copy(artworkId=asked.snapshot.artworkId?.let(DiscoverService::plainArtwork)))
+        val ids=input.externalIds.mapValues { (key,value) -> if(key.startsWith("musicbrainz")) try { canonicalMbid(value) } catch(_:Exception) { throw ApiProblem(400,"invalid-request","Invalid MusicBrainz id") } else if(key==SONG_ISRC) isrcOrNull(value) ?: throw ApiProblem(400,"invalid-request","Invalid ISRC") else value }
+        if(SONG_ISRC in ids && input.kind!=DiscoverKind.Song)throw ApiProblem(400,"invalid-request","An ISRC names a song")
         if(ids[DEEZER_ALBUM]?.let { input.kind!=DiscoverKind.Album || !it.matches(Regex("\\d{1,20}")) }==true)throw ApiProblem(400,"invalid-request","Invalid album id")
         if(ids.target(input.kind)==null || ids.size>16 || ids.any { it.key.length>100 || it.value.length>500 })throw ApiProblem(400,"invalid-request","Canonical target id required")
         text(input.snapshot.title,500,true);text(input.snapshot.artist,500);text(input.source.id,500)
@@ -62,7 +64,7 @@ class WishlistService(private val ctx:ServerContext,private val clock:()->Long=S
         return db.write {
             replay(userId,a.operationId,"add",fp)?.let { return@write it }
             val time=(a.actionTime ?: clock()).coerceAtMost(clock());val previous=targetClock(userId,a.kind.wire,target)
-            val existing=store.target(this,userId,a.kind,target) ?: a.externalIds[DEEZER_ALBUM]?.let { store.open(this,userId,it) }
+            val existing=store.target(this,userId,a.kind,target) ?: store.open(this,userId,a.kind,a.externalIds)
             val cancellation=single("SELECT action_time FROM wishlist_operation WHERE user_id=? AND type='remove' AND add_operation_id=?",userId,a.operationId) { it.long("action_time") }
             if(cancellation!=null) {
                 if(existing==null && (previous==null || cancellation>=previous.first))advance(userId,a.kind.wire,target,cancellation,true)
@@ -194,8 +196,8 @@ class WishlistService(private val ctx:ServerContext,private val clock:()->Long=S
         }
     }
 
-    /** An administrator names the album of a wish nothing certain was found for. */
-    fun setAlbum(actor:Principal,wishId:String,ids:ExternalIds,expectedRevision:String?):Wish {
+    /** An administrator names the album of a wish nothing certain was found for. A song's wish says nothing of its album, so [title] does. */
+    fun setAlbum(actor:Principal,wishId:String,ids:ExternalIds,expectedRevision:String?,title:String?=null):Wish {
         if(!ctx.config.discover.wishlistEnabled)throw ApiProblem(404,"not-found")
         requireScopes(actor,"admin")
         val key=DiscoverKind.Album.registryKey
@@ -206,23 +208,27 @@ class WishlistService(private val ctx:ServerContext,private val clock:()->Long=S
             val wish=single("SELECT * FROM wishlist_wish WHERE id=?",wishId,map=store::row) ?: throw ApiProblem(404,"not-found")
             if(expectedRevision!=null && expectedRevision!=wish.revision)throw ApiProblem(412,"precondition-failed")
             if(wish.externalIds[key]!=mbid) {
-                if(wish.kind!=DiscoverKind.Album || wish.externalIds[key]!=null || wish.state=="fulfilled")throw ApiProblem(409,"wish-matched")
+                if((wish.kind!=DiscoverKind.Album && wish.externalIds[SONG_ISRC]==null) || wish.externalIds[key]!=null || wish.state=="fulfilled")throw ApiProblem(409,"wish-matched")
                 // Everyone who asked for the same album has waited for the same answer.
-                val same=wish.externalIds[DEEZER_ALBUM]?.let { album -> query("SELECT * FROM wishlist_wish WHERE kind=? AND state<>'fulfilled'",DiscoverKind.Album.wire,map=store::row)
-                    .filter { it.id!=wish.id && it.externalIds[DEEZER_ALBUM]==album && it.externalIds[key]==null } }.orEmpty()
+                val open=wish.kind.openKey!!
+                val same=wish.externalIds[open]?.let { id -> query("SELECT * FROM wishlist_wish WHERE kind=? AND state<>'fulfilled'",wish.kind.wire,map=store::row)
+                    .filter { it.id!=wish.id && it.externalIds[open]==id && it.externalIds[key]==null } }.orEmpty()
                 for(one in listOf(wish)+same)
-                    ctx.wishJobs.found(this,one,DiscoverItem(kind=DiscoverKind.Album,title=one.snapshot.title,artist=one.snapshot.artist,year=one.snapshot.year,externalIds=mapOf(key to mbid)))
+                    ctx.wishJobs.found(this,one,DiscoverItem(kind=DiscoverKind.Album,title=title ?: one.snapshot.title,artist=one.snapshot.artist,year=one.snapshot.year,externalIds=mapOf(key to mbid)))
             }
             store.read(this,wish.userId,wishId)!!
         }
     }
-    /** The wish now has its MusicBrainz id as well. An earlier wish of the same person for the same album becomes part of it. */
-    internal fun identify(session:Db.Session,wish:Wish,album:DiscoverItem):Wish=with(session) {
-        val mbid=album.externalIds.getValue(DiscoverKind.Album.registryKey)
-        val earlier=store.target(this,wish.userId,DiscoverKind.Album,mbid)?.takeIf { it.id!=wish.id }
+    /** The wish now has its MusicBrainz id as well. An earlier wish of the same person for the same thing becomes part of it. A song also keeps
+     * which album is fetched for it; its recording can stay unknown. */
+    internal fun identify(session:Db.Session,wish:Wish,album:DiscoverItem,recording:String?=null):Wish=with(session) {
+        val albumKey=DiscoverKind.Album.registryKey
+        val found=if(wish.kind==DiscoverKind.Album)album.externalIds else listOfNotNull(albumKey to album.externalIds.getValue(albumKey),recording?.let { wish.kind.registryKey to it }).toMap()
+        val mbid=found[wish.kind.registryKey]
+        val earlier=mbid?.let { store.target(this,wish.userId,wish.kind,it) }?.takeIf { it.id!=wish.id }
         if(earlier!=null)execute("DELETE FROM wishlist_wish WHERE id=?",earlier.id)
-        execute("UPDATE wishlist_wish SET canonical_mbid=?,external_ids=?,added=?,updated=? WHERE id=?",mbid,json((album.externalIds+wish.externalIds).toSortedMap()).toString(),minOf(wish.addedAt,earlier?.addedAt ?: wish.addedAt),clock(),wish.id)
-        advance(wish.userId,DiscoverKind.Album.wire,mbid,wish.addedAt,false)
+        execute("UPDATE wishlist_wish SET canonical_mbid=?,external_ids=?,added=?,updated=? WHERE id=?",mbid ?: wish.target,json((found+wish.externalIds).toSortedMap()).toString(),minOf(wish.addedAt,earlier?.addedAt ?: wish.addedAt),clock(),wish.id)
+        if(mbid!=null)advance(wish.userId,wish.kind.wire,mbid,wish.addedAt,false)
         if(earlier!=null)changed(wish.userId,earlier.id,deleted=true)
         changed(wish.userId,wish.id)
         store.read(this,wish.userId,wish.id)!!

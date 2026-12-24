@@ -8761,6 +8761,14 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-23 — One song can be asked for by its ISRC, and an open album's page says what is here (§30.7).** A wish
+for a song takes `isrc` in `externalIds` (`isrc:` over `/rest`), so a song from the open catalogue or a streaming
+service needs no MusicBrainz id. Its album is the one the person was looking at if that has the song, otherwise the
+original before a collection; only the song goes into the library. The page of an album from the open catalogue says for
+each song whether the server has it, and leads to its artist, `deezer:` in `/discover/artists/{mbid}`. OBSERVED: for one
+Radiohead ISRC Deezer names a collection by several artists, MusicBrainz the studio album. Additive: `isrc` and
+`deezerArtistId` in `externalIds`, `artistItem` on an album page's item.
+
 **2026-12-23 — Albums to ask for come from an open catalogue (§30.7).** Where requests are connected, the album
 search outside the server answers from Deezer's open catalogue instead of MusicBrainz, which stays the answer
 when Deezer fails. OBSERVED from a server's network: 13 of 13 searches answered in 0.27 to 0.58 s, against 5 of 20

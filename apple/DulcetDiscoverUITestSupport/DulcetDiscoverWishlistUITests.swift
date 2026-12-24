@@ -985,8 +985,7 @@ import UIKit
         }
         XCTAssertEqual(edition.value as? String, "Feb\u{00A0}1,\u{00A0}2026 · 12 songs")
         try capture("Album")
-        let open = app.buttons["discover.openLibrary"].firstMatch
-        reveal(open); XCTAssertTrue(open.exists); activate(open)
+        openAlbumInLibrary()
         XCTAssertTrue(app.staticTexts["dulcet.album.title"].waitForExistence(timeout: 30))
         let albums = try XCTUnwrap(rest("getAlbumList2", params: ["type": "alphabeticalByName", "size": "100"])["albumList2"] as? [String: Any])
         let localAlbum = try XCTUnwrap((albums["album"] as? [[String: Any]])?.first { $0["name"] as? String == "Fixture Album 00" })
@@ -1001,6 +1000,17 @@ import UIKit
         XCTAssertTrue(app.buttons["dulcet.mini-player.play-pause"].waitForExistence(timeout: 30))
         assertPlaybackReference(trackId)
         print("DISCOVER_ROUTE scopedAlbumId=\(albumId) scopedPlaybackId=\(trackId)")
+    }
+
+    private func openAlbumInLibrary() {
+        let more = app.descendants(matching: .any)["discover.album.more"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 30)); activate(more)
+#if os(macOS)
+        let open = app.menuItems["Open"].firstMatch
+#else
+        let open = app.buttons["discover.openLibrary"].firstMatch
+#endif
+        XCTAssertTrue(open.waitForExistence(timeout: 10)); activate(open)
     }
 
     func rest(_ endpoint: String, params: [String: String] = [:], other: Bool = false) throws -> [String: Any] {
@@ -1486,8 +1496,7 @@ private final class ResponseBox: @unchecked Sendable { var data: Data?; var ok =
         // The missing album opened from the server: a library page on Search's own stack.
         activate(item("album", 200))
         activate(app.buttons["discover.wish"].firstMatch); try waitForWish("Fixture Album 00", count: 1)
-        let open = app.buttons["discover.openLibrary"].firstMatch
-        XCTAssertTrue(open.waitForExistence(timeout: 30)); reveal(open, inViewport: true); activate(open)
+        openAlbumInLibrary()
         try holds("Search-server-album") { self.showsText("dulcet.album.title", "Fixture Album 00") }
 
         // The other library, with text typed and not submitted.

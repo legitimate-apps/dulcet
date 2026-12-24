@@ -74,7 +74,9 @@ extension DulcetDiscoverItem {
             links: (0..<v.linkCount).compactMap { v.linkAt(index: $0) }.map { DulcetDiscoverLink(copy: $0) },
             wishable: v.wishable,
             availability: DulcetDiscoverAvailability(copy: v.availability),
-            artistHeld: v.artistHeld
+            artistHeld: v.artistHeld,
+            artistItem: v.artistItem.map { DulcetDiscoverLibraryRef(copy: $0) },
+            artistTarget: v.artistTarget.map { DulcetDiscoverTarget(copy: $0) }
         )
     }
 }

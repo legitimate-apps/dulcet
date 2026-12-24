@@ -32,7 +32,7 @@ public struct DulcetDiscoverItemPresentation: Sendable {
         return DulcetStrings.discoverUnknown
     }
     public var libraryReferences: [DulcetDiscoverLibraryRef] {
-        guard item.target?.kind == item.kind, ["artist", "album", "song"].contains(item.kind),
+        guard item.target?.kind == item.kind || (item.kind == "song" && item.target == nil), ["artist", "album", "song"].contains(item.kind),
               ["held", "partlyHeld"].contains(item.availability.status) else { return [] }
         return item.availability.libraryItems
     }
@@ -163,6 +163,21 @@ public struct DulcetDiscoverStatus: Sendable {
         return ((publication?.wishes ?? []) + (publication?.home?.recentWishes ?? [])).first {
             ($0.wish?.target ?? $0.pendingAdd?.target) == target || $0.wish?.matchedTarget == target
         }
+    }
+    /// Whether `item` was asked for and isn't here yet.
+    func isWaiting(for item: DulcetDiscoverItem) -> Bool {
+        guard let row = row(for: item), !row.isRefused else { return false }
+        return !["fulfilled", "unavailable"].contains(row.wish?.state)
+    }
+    /// Where `item` is on the server: known when the page was read, or since its request came true.
+    func references(for item: DulcetDiscoverItem) -> [DulcetDiscoverLibraryRef] {
+        let known = DulcetDiscoverItemPresentation(item: item).libraryReferences
+        guard known.isEmpty, let wish = row(for: item)?.wish, wish.state == "fulfilled", let ref = wish.libraryItem else { return known }
+        return [ref]
+    }
+    /// All of it is here, so there is nothing left to ask for.
+    func isHere(_ item: DulcetDiscoverItem) -> Bool {
+        item.availability.status == "held" || row(for: item)?.wish?.state == "fulfilled"
     }
     func add(_ item: DulcetDiscoverItem, source: DulcetWishSource) {
         mutationError = nil
