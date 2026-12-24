@@ -73,6 +73,8 @@ data class Config(
     val loudnessWorkers: Int = 1,
     /** Read covers before anybody opens the page that shows them. */
     val coversAhead: Boolean = true,
+    /** How many playlists one account may ask for in a day: each costs the owner of the maker a run of a model. */
+    val playlistsPerDay: Int = 30,
     val atmosFolder: Path? = null,
     val integrations: com.legitimateapps.dulcet.server.integrations.IntegrationSettings = com.legitimateapps.dulcet.server.integrations.IntegrationSettings(),
     /** Where requested albums go: `off`, `worker` or `lidarr`. Null leaves it to an administrator in the app; so do the four after it. */
@@ -96,6 +98,7 @@ data class Config(
                 port = value("port", "4533")!!.toInt(),
                 bind = value("bind", "0.0.0.0")!!,
                 coversAhead = value("covers-ahead", "on")!!.also { require(it in setOf("on", "off")) } == "on",
+                playlistsPerDay = value("playlists-per-day", "30")!!.toInt().also { require(it >= 0) },
                 loudnessWorkers = value("loudness-workers", "1")!!.toInt().also { require(it in 0..4) },
                 ffmpeg = value("ffmpeg", "ffmpeg")!!,
                 ffprobe = value("ffprobe", "ffprobe")!!,
@@ -144,6 +147,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     val access = com.legitimateapps.dulcet.server.auth.AccountAccess(db)
     val apiCatalog = com.legitimateapps.dulcet.server.v1.ApiCatalog(this)
     val apiUserData = com.legitimateapps.dulcet.server.v1.ApiUserData(this)
+    val apiPlaylistMaker = com.legitimateapps.dulcet.server.v1.ApiPlaylistMaker(this)
     val apiMedia = com.legitimateapps.dulcet.server.v1.ApiMedia(this)
     val apiEvents = com.legitimateapps.dulcet.server.v1.ApiEvents(this)
     val apiQueue = com.legitimateapps.dulcet.server.v1.ApiQueue(this)
@@ -184,8 +188,9 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     val apiWishlist = com.legitimateapps.dulcet.server.v1.ApiWishlist(this)
     val apiWishJobs = com.legitimateapps.dulcet.server.v1.ApiWishJobs(this)
     val apiDiscover = com.legitimateapps.dulcet.server.v1.ApiDiscover(this)
+    val playlistMaker = com.legitimateapps.dulcet.server.playlists.PlaylistMaker(this)
     val scanner = Scanner(db, config.musicFolder, Probe(config.ffprobe), atmosFolder = config.atmosFolder, afterLyricsScan = { lyricsSearch.request(); coversAhead?.request() }, afterCatalogCommit={ delta -> loudness?.request(); wishFulfilment.enqueue(delta); artistPopularity.refreshLibrary(); firstReleases.refresh(); home.prepare(); radio.prepare(); songOrders.prepare() })
-    override fun close() { mp3Cache.close(); lyricsSearch.close(); loudness?.close(); coversAhead?.close(); integrations.close();wishFulfilment.close();wishJobs.close();lidarrWishes.close();artistPopularity.close();similarArtists.close();firstReleases.close();discoverHttp.close() }
+    override fun close() { playlistMaker.close(); mp3Cache.close(); lyricsSearch.close(); loudness?.close(); coversAhead?.close(); integrations.close();wishFulfilment.close();wishJobs.close();lidarrWishes.close();artistPopularity.close();similarArtists.close();firstReleases.close();discoverHttp.close() }
     val artwork = Artwork(db, config.musicFolder, config.dataFolder.resolve("cache"), config.ffmpeg, access, integrations.takeIf { it.configured }).also { it.kept = apiMedia::picture }
     val transcoder = Transcoder(config.ffmpeg)
     internal val mp3Cache = com.legitimateapps.dulcet.server.media.Mp3Cache(transcoder)
@@ -212,13 +217,14 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
         "songLyrics" to listOf(1, 2),
         "transcodeOffset" to listOf(1),
         "transcoding" to listOf(1),
-        "dulcetLibrary" to listOf(1, 2, 3),
+        "dulcetLibrary" to listOf(1, 2, 3, 4),
         "dulcetAtmos" to listOf(1),
         "dulcetMp3Ranges" to listOf(1),
         "dulcetHome" to listOf(1, 2),
         "dulcetLyricsSearch" to listOf(1),
         "dulcetSongSort" to listOf(1),
         "dulcetRadio" to listOf(1),
+        "dulcetPlaylistMaker" to listOf(1),
     ) + (if(config.routes.isNotEmpty())mapOf("dulcetRoutes" to listOf(1)) else emptyMap()) + (if(config.discover.enabled)mapOf("dulcetDiscover" to listOf(1)) else emptyMap()) +
         (if(config.discover.wishlistEnabled)mapOf("dulcetWishlist" to listOf(1)) else emptyMap())
 
@@ -226,7 +232,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
 
     fun requestScan() = launchBackground { scanner.scan() }
 
-    fun handlers(): Map<String, Handler> = (connections.handlers() + browseHandlers(this) + userDataHandlers(this) + mediaHandlers(this) + com.legitimateapps.dulcet.server.api.discoverHandlers(this) + com.legitimateapps.dulcet.server.api.wishlistHandlers(this)).mapValues { (_, handler) ->
+    fun handlers(): Map<String, Handler> = (connections.handlers() + browseHandlers(this) + userDataHandlers(this) + mediaHandlers(this) + com.legitimateapps.dulcet.server.api.discoverHandlers(this) + com.legitimateapps.dulcet.server.api.wishlistHandlers(this) + com.legitimateapps.dulcet.server.api.playlistMakerHandlers(this)).mapValues { (_, handler) ->
         { call -> com.legitimateapps.dulcet.server.api.authorizeRest(this, call); handler(call) }
     }
 
@@ -341,6 +347,7 @@ private fun serve(ctx: ServerContext) {
     ctx.lyricsSearch.request()
     ctx.startLoudness()
     ctx.startCoversAhead()
+    ctx.playlistMaker.start()
     // Fills the song popularity tables from answers already stored, without waiting for a scan to finish.
     ctx.artistPopularity.refreshLibrary()
     ctx.firstReleases.refresh()

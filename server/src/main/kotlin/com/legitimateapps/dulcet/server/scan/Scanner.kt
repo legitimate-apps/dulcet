@@ -606,7 +606,7 @@ class Scanner(
             play_count = annotation.play_count + excluded.play_count,
             played = MAX(COALESCE(annotation.played,0), COALESCE(excluded.played,0))""", replacement, type, old)
         query("SELECT user_id FROM library_item WHERE item_type = ? AND item_id = ?", type, old) { it.string("user_id") }.forEach { libraryReceived(it, replacement, clock()) }
-        execute("INSERT INTO library_item SELECT user_id, item_type, ?, added FROM library_item WHERE item_type = ? AND item_id = ? ON CONFLICT(user_id,item_type,item_id) DO UPDATE SET added=MIN(library_item.added,excluded.added)", replacement, type, old)
+        execute("INSERT INTO library_item(user_id, item_type, item_id, added) SELECT user_id, item_type, ?, added FROM library_item WHERE item_type = ? AND item_id = ? ON CONFLICT(user_id,item_type,item_id) DO UPDATE SET added=MIN(library_item.added,excluded.added)", replacement, type, old)
         execute("DELETE FROM annotation WHERE item_type = ? AND item_id = ?", type, old)
         execute("DELETE FROM library_item WHERE item_type = ? AND item_id = ?", type, old)
         if (long("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='api_rating'") > 0) {
@@ -713,8 +713,7 @@ class Scanner(
         // The song's own return is journalled by the catalog. A playlist or queue read while it was away
         // listed the row without a song, under a revision that would still be current.
         live {
-        execute("""INSERT INTO api_journal(type,id,user_id,op,at) SELECT 'playlist',id,CASE WHEN public=1 THEN NULL ELSE owner_id END,'upsert',? FROM playlist
-            WHERE id IN (SELECT playlist_id FROM playlist_track WHERE track_id IN (SELECT id FROM track_vanished_v1 WHERE id IN (SELECT id FROM track)))""", now)
+        execute(com.legitimateapps.dulcet.server.db.Schema.playlistChanged("p.id IN (SELECT playlist_id FROM playlist_track WHERE track_id IN (SELECT id FROM track_vanished_v1 WHERE id IN (SELECT id FROM track)))", "$now"))
         if (long("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='api_queue_entry'") > 0)
             execute("""INSERT INTO api_journal(type,id,user_id,op,at) SELECT DISTINCT 'queue','queue',user_id,'upsert',? FROM api_queue_entry
                 WHERE item_id IN (SELECT id FROM track_vanished_v1 WHERE id IN (SELECT id FROM track))""", now)
