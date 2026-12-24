@@ -19,6 +19,7 @@ class ApiDiscover(private val ctx:ServerContext) {
     private fun ApplicationCall.page()=PageRequest(request.queryParameters["limit"]?.let { it.toIntOrNull() ?: throw ApiProblem(400,"invalid-request") } ?: 20,request.queryParameters["cursor"])
     fun install(route:Route)=with(route) {
         route("/discover") {
+            intercept(ApplicationCallPipeline.Call) { kotlinx.coroutines.withContext(SomebodyWaits()) { proceed() } }
             get("/search") {
                 val p=call.reader()
                 call.send(pageJson(ctx.discover.search(p.user.id,DiscoverKind.parse(call.required("kind")),call.required("q"),call.page()),::itemJson))
