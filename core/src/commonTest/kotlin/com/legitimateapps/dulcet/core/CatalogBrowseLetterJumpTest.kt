@@ -536,7 +536,8 @@ class CatalogBrowseLetterJumpTest {
         env.server.lastScan = "2026-09-23T10:00:00.123+02:00"
         reader.refreshEpoch()
         advanceUntilIdle()
-        handle.setViewport(0, 5)
+        val shown = pubs.ids().indexOf("al-P-0")
+        handle.setViewport(shown, shown + 5)
         advanceUntilIdle()
         assertEquals(3, wholePages())
 
