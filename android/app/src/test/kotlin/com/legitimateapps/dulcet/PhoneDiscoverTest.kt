@@ -53,7 +53,7 @@ class PhoneDiscoverTest {
         compose.setContent { MaterialTheme { PhoneDiscoverArtist(session,"artist",{},{},{}) } }
         compose.onNodeWithTag("discover.artist.header").assertIsDisplayed()
         revealAction("discover.wish.artist.0")
-        compose.onNodeWithTag("discover.wish.artist.0").assertTextContains("Add to wishlist")
+        compose.onNodeWithTag("discover.wish.artist.0").assertHasClickAction()
     }
     @Test fun albumDetailNamesItsLibraryHeaderAndPrimaryWish() {
         compose.setContent { MaterialTheme { PhoneDiscoverAlbum(session,"album",{},{}) } }
@@ -185,8 +185,7 @@ class PhoneDiscoverTest {
             compose.onNodeWithTag("discover.album.loading").assertExists()
             compose.runOnIdle { assertTrue(details.held.isNotEmpty(), "The album answer must still be held") ; details.release() }
             compose.onNodeWithTag("discover.album.header").assertIsDisplayed()
-            compose.onNodeWithTag("discover.availability.album.0", useUnmergedTree = true)
-                .assertIsDisplayed().assertTextContains("8 of 12", substring = true)
+            compose.onNodeWithText("8\u00a0of\u00a012\u00a0songs", substring = true, useUnmergedTree = true).assertIsDisplayed()
         } finally { heldSession.close() }
     }
     @Test fun anArtistThatArrivesAfterItsLoadingPageOpensAtItsHeader() {

@@ -56,7 +56,7 @@ internal fun DiscoverItem.isWholeAlbum(wishes: List<WishRow>): Boolean =
 internal fun DiscoverAvailability.songsHere(): String? {
     val here = matchedTrackCount; val total = totalTrackCount
     return if (status != "partlyHeld" || here == null || total == null) null
-        else stringResource(R.string.discover_songs_here, here, pluralStringResource(R.plurals.album_song_count, total, total))
+        else stringResource(R.string.discover_songs_here, here, pluralStringResource(R.plurals.album_song_count, total, total)).replace(" ", "\u00a0")
 }
 
 /** Asked for and not here yet. */
