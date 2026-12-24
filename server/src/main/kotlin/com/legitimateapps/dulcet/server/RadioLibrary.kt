@@ -77,14 +77,14 @@ class RadioLibrary private constructor(
 
     companion object {
         const val LONGEST_SECONDS = 1200.0
-        private val between = Regex("\\b(intro|outro|interlude|skit|commentary|interview)\\b")
+        internal val between = Regex("\\b(intro|outro|interlude|skit|commentary|interview)\\b")
         private val versionNote = Regex("\\b(live|remix\\w*|mix|demos?|acoustic|instrumental|karaoke|a ?cappella|unplugged|rehearsal|outtakes?|take \\d+|alternate|session|sessions|re-?recorded|radio edit|edit|version|reprise)\\b")
         /** An edit or a named version is still the song; these are another performance of it. */
-        private val otherTakeNote = Regex("\\b(live|remix\\w*|(?<!original |extended |album |single )mix|demos?|instrumental|karaoke|a ?cappella|unplugged|rehearsal|outtakes?|take \\d+|alternate|sessions?|reprise)\\b")
-        private val liveAlbum = Regex("(\\b(live|recorded) (at|in|from|on)\\b|[(\\[:-] ?live\\b|\\blive$|\\b(unplugged|demos|remixes|instrumentals?|sessions|karaoke)\\b)")
-        private val collection = Regex("\\b(greatest hits|best of|the best|very best|essentials?|collection|anthology|hits|ultimate|definitive|complete|legends?|legendary|great songs|singles|box set|years)\\b")
+        internal val otherTakeNote = Regex("\\b(live|remix\\w*|(?<!original |extended |album |single )mix|demos?|instrumental|karaoke|a ?cappella|unplugged|rehearsal|outtakes?|take \\d+|alternate|sessions?|reprise)\\b")
+        internal val liveAlbum = Regex("(\\b(live|recorded) (at|in|from|on)\\b|[(\\[:-] ?live\\b|\\blive$|\\b(unplugged|demos|remixes|instrumentals?|sessions|karaoke)\\b)")
+        internal val collection = Regex("\\b(greatest hits|best of|the best|very best|essentials?|collection|anthology|hits|ultimate|definitive|complete|legends?|legendary|great songs|singles|box set|years)\\b")
         /** An album named as a later edition, whose own date is not its songs'. */
-        private val reissue = Regex("\\b(anniversary|remaster(ed)?|reissue|expanded|legacy edition)\\b")
+        internal val reissue = Regex("\\b(anniversary|remaster(ed)?|reissue|expanded|legacy edition)\\b")
         private val christmasGenre = Regex("\\b(christmas|xmas|holiday)\\b")
 
         fun genreKey(name: String): String = SongTitles.normalizeName(name)
@@ -92,11 +92,11 @@ class RadioLibrary private constructor(
         internal fun fame(songs: List<Song>): Double = if (songs.isEmpty()) 0.0 else songs.asSequence().map { it.listeners }.sortedDescending().take(5).sum() / 5
 
         /** What is left of a title once its notes are cut: "Holiday - Demo", "Holiday (Live)" and "Holiday" are one song. */
-        private fun name(title: String): String {
+        internal fun name(title: String): String {
             val note = title.lastIndexOf(" - ")
             return SongTitles.work(if (note > 0 && versionNote.containsMatchIn(fold(title.substring(note)))) title.substring(0, note) else title)
         }
-        private fun note(title: String): String {
+        internal fun note(title: String): String {
             val at = listOf(title.indexOfAny(charArrayOf('(', '['), 1), title.lastIndexOf(" - ")).filter { it > 0 }.minOrNull() ?: return ""
             return fold(title.substring(at))
         }

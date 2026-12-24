@@ -15,10 +15,7 @@ class ApiUsers(private val ctx: ServerContext) {
 
     init {
         db.write {
-            execute("""CREATE TABLE IF NOT EXISTS api_user_access(
-                user_id TEXT PRIMARY KEY REFERENCES user(id) ON DELETE CASCADE,
-                source_ids TEXT,
-                permissions TEXT NOT NULL DEFAULT '{}')""")
+            execute(com.legitimateapps.dulcet.server.db.Schema.USER_ACCESS)
             for ((table, idColumn) in listOf("user" to "id", "api_user_access" to "user_id")) {
                 for ((action, ref, op) in listOf(Triple("INSERT", "NEW", "upsert"), Triple("UPDATE", "NEW", "upsert"), Triple("DELETE", "OLD", "delete"))) {
                     execute("CREATE TRIGGER IF NOT EXISTS api_users_${table}_${action.lowercase()} AFTER $action ON $table BEGIN INSERT INTO api_journal(type,id,user_id,op,at) VALUES('user',$ref.$idColumn,$ref.$idColumn,'$op',CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)); END")
@@ -89,11 +86,12 @@ class ApiUsers(private val ctx: ServerContext) {
         val display = body["displayName"]?.let { string(it) }
         val access = body["sourceIds"]?.let(::sources)
         val permission = body["permissions"]?.let(::permissionPatch) ?: JsonObject(emptyMap())
+        if (permission["publishPlaylists"] == JsonPrimitive(false) && role) administratorsPublish()
         validateSources(access)
         if (long("SELECT COUNT(*) FROM user WHERE name=?", username) > 0) throw ApiProblem(409, "conflict", "Username already exists")
         val user = ctx.users.create(username, password, role)
         execute("INSERT INTO api_profile(user_id,display_name) VALUES(?,?)", user.id, display)
-        execute("INSERT INTO api_user_access VALUES(?,?,?)", user.id, access?.let { jArray(it).toString() }, permission.toString())
+        execute("INSERT INTO api_user_access(user_id,source_ids,permissions) VALUES(?,?,?)", user.id, access?.let { jArray(it).toString() }, permission.toString())
         resource(user.id)!!
     }
 
@@ -104,19 +102,21 @@ class ApiUsers(private val ctx: ServerContext) {
         val display = body["displayName"]?.let { string(it) }
         val newSources = body["sourceIds"]?.let(::sources)
         val permission = body["permissions"]?.let(::permissionPatch)
+        if (permission?.get("publishPlaylists") == JsonPrimitive(false) && (newRole ?: user.isAdmin)) administratorsPublish()
         validateSources(newSources)
         if (user.isAdmin && newRole == false) protectLastAdmin(id)
         val oldSources = sourceIds(id).toSet()
         val oldPermissions = permissions(id)
+        val couldPublish = ctx.access.publishPlaylists(id)
         execute("INSERT OR IGNORE INTO api_user_access(user_id) VALUES(?)", id)
         if (newSources != null) {
             execute("UPDATE api_user_access SET source_ids=? WHERE user_id=?", jArray(newSources).toString(), id)
             if (oldSources != newSources.toSet()) advanceVisibility()
         }
         if (permission != null) {
-            val changed = JsonObject(oldPermissions + permission)
+            val changed = JsonObject(ctx.access.storedPermissions(id) + permission)
             execute("UPDATE api_user_access SET permissions=? WHERE user_id=?", changed.toString(), id)
-            if (oldPermissions["share"] == JsonPrimitive(true) && changed["share"] == JsonPrimitive(false)) {
+            if (oldPermissions["share"] == JsonPrimitive(true) && permission["share"] == JsonPrimitive(false)) {
                 execute("INSERT OR IGNORE INTO api_profile(user_id) VALUES(?)", id)
                 val settings = Json.parseToJsonElement(string("SELECT settings FROM api_profile WHERE user_id=?", id)!!).jsonObject
                 execute("UPDATE api_profile SET settings=? WHERE user_id=?", JsonObject(settings + j("shareNowPlaying" to false)).toString(), id)
@@ -125,6 +125,7 @@ class ApiUsers(private val ctx: ServerContext) {
         if ("displayName" in body) {
             execute("INSERT OR IGNORE INTO api_profile(user_id) VALUES(?)", id)
             execute("UPDATE api_profile SET display_name=? WHERE user_id=?", display, id)
+            makerRenamed(id)
         }
         if (newRole != null && newRole != user.isAdmin) {
             execute("UPDATE user SET is_admin=? WHERE id=?", newRole, id)
@@ -137,6 +138,13 @@ class ApiUsers(private val ctx: ServerContext) {
                 execute("DELETE FROM api_authorization WHERE user_id=? AND (' '||scopes||' ') LIKE '% admin %'", id)
             }
         }
+        // What they may do with a playlist in the Server Library is part of how it is shown to them.
+        val roleChanged = newRole != null && newRole != user.isAdmin
+        if (roleChanged || ctx.access.publishPlaylists(id) != couldPublish) {
+            val person = quoted(id)
+            val theirs = "p.public=1 AND ($roleChanged OR p.owner_id=$person OR EXISTS(SELECT 1 FROM playlist_member t WHERE t.playlist_id=p.id AND t.user_id=$person))"
+            execute(com.legitimateapps.dulcet.server.db.Schema.playlistChanged(theirs, System.currentTimeMillis().toString()))
+        }
         if (newPassword != null) {
             ctx.users.setPassword(user.name, newPassword)
             execute("UPDATE api_credential SET retry_pair=NULL WHERE grant_id IN (SELECT id FROM api_grant WHERE user_id=?)", id)
@@ -144,10 +152,20 @@ class ApiUsers(private val ctx: ServerContext) {
         resource(id)!!
     }
 
+    /** The name somebody goes by is part of how the playlists they made and the songs they added are shown. */
+    internal fun Db.Session.makerRenamed(id: String) = playlistsChanged("p.owner_id=${quoted(id)} OR ${addedTo(id)}")
+    private fun addedTo(id: String) = "p.id IN (SELECT playlist_id FROM api_playlist_adder WHERE user_id=${quoted(id)})"
+    private fun Db.Session.playlistsChanged(which: String) =
+        execute(com.legitimateapps.dulcet.server.db.Schema.playlistChanged(which, System.currentTimeMillis().toString()))
+    private fun quoted(id: String) = "'${id.replace("'", "''")}'"
+    private fun administratorsPublish(): Nothing = throw ApiProblem(422, "invalid-request", "An administrator can always publish playlists")
+
     internal fun remove(id: String) = db.write {
         val user = ctx.users.byId(id) ?: return@write
         if (user.isAdmin) protectLastAdmin(id)
         execute("DELETE FROM now_playing WHERE user_id=?", id)
+        // The songs they added to other people's playlists stay, and nobody is named for them any more.
+        playlistsChanged("p.owner_id<>${quoted(id)} AND ${addedTo(id)}")
         execute("DELETE FROM user WHERE id=?", id)
     }
 
