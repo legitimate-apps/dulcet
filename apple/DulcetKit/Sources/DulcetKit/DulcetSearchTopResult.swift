@@ -57,6 +57,7 @@ struct DulcetSearchTopResultCard<MenuItems: View>: View {
             .accessibilityValue(trackAccessibilityValue)
             .accessibilityIdentifier("dulcet.search.topResult")
             .contextMenu(menuItems: menuItems)
+            .dulcetSongShareHost()
             .modifier(DulcetSearchRowQueueDrag(result: result, isUnavailableOffline: unavailableOffline))
             if let addTarget {
                 DulcetMyLibraryButton(target: addTarget, albumRawID: result.albumID?.rawID, style: .glyph, itemTitle: result.displayTitle)

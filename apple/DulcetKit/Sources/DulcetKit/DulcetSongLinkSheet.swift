@@ -212,22 +212,29 @@ struct DulcetSongLinkSheet: View {
                     .dulcetForeground(.secondaryTextOnWindow)
             }
         } actions: {
-            switch answer {
-            case .looking: actions(row: nil, track: nil)
-            case let .found(row): actions(row: row, track: track)
-            case .missing:
-                message(DulcetStrings.songLinkMissing, detail: nil) {
-                    if let session = store.librarySession, let reader = session.discover,
-                       session.discoverPublication?.access.requestsAvailable == true {
-                        DulcetSongLinkRequest(link: model.link, reader: reader)
+            // What is said instead of the buttons stands in their place, so that the sheet keeps its height.
+            let isMessage = answer == .missing || answer == .unreachable
+            ZStack {
+                actions(row: row, track: track)
+                    .opacity(isMessage ? 0 : 1)
+                    .disabled(isMessage)
+                    .accessibilityHidden(isMessage)
+                switch answer {
+                case .missing:
+                    message(DulcetStrings.songLinkMissing, detail: nil) {
+                        if let session = store.librarySession, let reader = session.discover,
+                           session.discoverPublication?.access.requestsAvailable == true {
+                            DulcetSongLinkRequest(link: model.link, reader: reader)
+                        }
                     }
-                }
-            case .unreachable:
-                message(DulcetStrings.serverUnreachableGenericTitle, detail: DulcetStrings.songLinkLooksAgain) {
-                    Button(DulcetStrings.tryAgain) {
-                        if let session = store.librarySession { model.retry(in: session) }
+                case .unreachable:
+                    message(DulcetStrings.serverUnreachableGenericTitle, detail: DulcetStrings.songLinkLooksAgain) {
+                        Button(DulcetStrings.tryAgain) {
+                            if let session = store.librarySession { model.retry(in: session) }
+                        }
+                        .buttonStyle(.bordered)
                     }
-                    .buttonStyle(.bordered)
+                case .looking, .found: EmptyView()
                 }
             }
         }
@@ -266,8 +273,6 @@ struct DulcetSongLinkSheet: View {
             .fixedSize(horizontal: false, vertical: true)
             action()
         }
-        .padding(.top, DulcetSpacing.xs)
-        .padding(.bottom, DulcetSpacing.md)
     }
 
     // MARK: The buttons, in their places before the song is found
@@ -307,13 +312,16 @@ struct DulcetSongLinkSheet: View {
                 .accessibilityLabel(DulcetStrings.playlistAddToEllipsis)
                 .accessibilityIdentifier("dulcet.songLink.playlist")
             }
-            Button(DulcetStrings.goToAlbum) {
+            Button {
                 guard let albumID else { return }
                 onNavigate()
                 store.showAlbum(albumID)
+            } label: {
+                Text(DulcetStrings.goToAlbum)
+                    .frame(minHeight: DulcetMetrics.minimumTouchTarget)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
-            .frame(minHeight: DulcetMetrics.minimumTouchTarget)
             .disabled(albumID == nil)
             .accessibilityIdentifier("dulcet.songLink.album")
         }
