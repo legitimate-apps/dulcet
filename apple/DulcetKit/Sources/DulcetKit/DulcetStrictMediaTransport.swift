@@ -29,9 +29,97 @@ private final class DulcetUnsupportedMediaProxyProtocol: URLProtocol, @unchecked
     override func stopLoading() {}
 }
 
+/// A connection that may carry one piece of a song after another. A new one costs up to three round trips
+/// before the first byte, and a FLAC's start takes several pieces. It is kept only after an answer that was
+/// exactly the piece asked for and ended by its own length, and anything it says while nobody asks ends it.
+/// Everything here runs on ``DulcetStrictMediaURLProtocol/queue``.
+private final class MediaConnection: @unchecked Sendable {
+    struct Key: Hashable {
+        let scheme, host, hostHeader: String
+        let port: UInt16
+        let cellular, expensive, constrained: Bool
+    }
+    typealias Reader = (Data?, _ eof: Bool, NWError?) -> Void
+    /// Below what servers and routers commonly allow an idle connection.
+    private static let idleSeconds = 15.0
+    private static let keptPerServer = 2
+    nonisolated(unsafe) private static var kept: [MediaConnection] = []
+
+    let key: Key
+    let socket: NWConnection
+    private var reader: Reader?
+    private var isReading = false
+    private var keptAt = Date.distantPast
+
+    init(_ socket: NWConnection, key: Key) { (self.socket, self.key) = (socket, key) }
+
+    static func take(_ key: Key) -> MediaConnection? {
+        guard let index = kept.lastIndex(where: { $0.key == key }) else { return nil }
+        let connection = kept.remove(at: index)
+        // The clock goes on while the app is suspended, the timer below doesn't.
+        let idle = Date().timeIntervalSince(connection.keptAt)
+        if idle >= 0, idle < idleSeconds, connection.socket.state == .ready { return connection }
+        connection.close()
+        return take(key)
+    }
+
+    func keep() {
+        reader = nil
+        keptAt = Date()
+        socket.stateUpdateHandler = { [weak self] state in if state != .ready { self?.dropIfKept() } }
+        socket.viabilityUpdateHandler = { [weak self] viable in if !viable { self?.dropIfKept() } }
+        socket.betterPathUpdateHandler = { [weak self] better in if better { self?.dropIfKept() } }
+        Self.kept.append(self)
+        while Self.kept.count(where: { $0.key == key }) > Self.keptPerServer {
+            Self.kept.first { $0.key == key }?.dropIfKept()
+        }
+        listen()
+        let since = keptAt
+        DulcetStrictMediaURLProtocol.queue.asyncAfter(deadline: .now() + Self.idleSeconds) { [weak self] in
+            if let self, keptAt == since { dropIfKept() }
+        }
+    }
+
+    /// One answer to one call. Bytes nobody asked for find no reader and end the connection.
+    func read(_ reader: @escaping Reader) {
+        self.reader = reader
+        listen()
+    }
+
+    private func listen() {
+        guard !isReading else { return }
+        isReading = true
+        socket.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, eof, error in
+            guard let self else { return }
+            isReading = false
+            guard let reader else { dropIfKept(); return }
+            self.reader = nil
+            reader(data, eof, error)
+        }
+    }
+
+    private func dropIfKept() {
+        guard let index = Self.kept.firstIndex(where: { $0 === self }) else { return }
+        Self.kept.remove(at: index)
+        close()
+    }
+
+    func close() {
+        reader = nil
+        socket.stateUpdateHandler = nil
+        socket.viabilityUpdateHandler = nil
+        socket.betterPathUpdateHandler = nil
+        socket.cancel()
+    }
+}
+
 final class DulcetStrictMediaURLProtocol: URLProtocol, @unchecked Sendable {
-    let queue = DispatchQueue(label: "com.legitimateapps.dulcet.media-framing")
-    private var connection: NWConnection?
+    /// One for all: what a kept connection says and who asks on it next are always in one order.
+    static let queue = DispatchQueue(label: "com.legitimateapps.dulcet.media-framing", qos: .userInitiated)
+    var queue: DispatchQueue { Self.queue }
+    private var connection: MediaConnection?
+    /// This request went out on a kept connection and nothing of its answer was accepted yet.
+    private var isTryingKept = false
     private var timeout: DispatchWorkItem?
     private var timeoutGeneration = 0
     private var finished = false
@@ -45,9 +133,11 @@ final class DulcetStrictMediaURLProtocol: URLProtocol, @unchecked Sendable {
     override func startLoading() { queue.async { self.start() } }
     override func stopLoading() { queue.async { self.finish(error: URLError(.cancelled)) } }
 
-    private func start() {
+    private func start(onlyNew: Bool = false) {
+        guard !finished else { return }
+        let scheme = request.url?.scheme?.lowercased()
         guard let url = request.url, let urlHost = url.host,
-              let rawPort = UInt16(exactly: url.port ?? (url.scheme == "https" ? 443 : 80)),
+              let rawPort = UInt16(exactly: url.port ?? (scheme == "https" ? 443 : 80)),
               let port = NWEndpoint.Port(rawValue: rawPort),
               request.httpMethod == nil || request.httpMethod == "GET" else {
             finish(error: URLError(.unsupportedURL)); return
@@ -61,8 +151,20 @@ final class DulcetStrictMediaURLProtocol: URLProtocol, @unchecked Sendable {
            type != kCFProxyTypeNone as String {
             finish(error: URLError(.cannotConnectToHost)); return
         }
+        let authority = (host.contains(":") ? "[\(host)]" : host) + (url.port.map { ":\($0)" } ?? "")
+        let hostHeader = request.value(forHTTPHeaderField: "Host") ?? authority
+        guard let message = message(to: url, host: hostHeader) else { finish(error: URLError(.badURL)); return }
+        let key = MediaConnection.Key(scheme: scheme ?? "", host: host.lowercased(), hostHeader: hostHeader.lowercased(), port: rawPort,
+            cellular: request.allowsCellularAccess, expensive: request.allowsExpensiveNetworkAccess,
+            constrained: request.allowsConstrainedNetworkAccess)
+        if !onlyNew, piece != nil, let kept = MediaConnection.take(key) {
+            connection = kept
+            isTryingKept = true
+            send(message, on: kept)
+            return
+        }
         let parameters: NWParameters
-        if url.scheme == "https" {
+        if scheme == "https" {
             let tls = NWProtocolTLS.Options()
             sec_protocol_options_add_tls_application_protocol(tls.securityProtocolOptions, "http/1.1")
             parameters = NWParameters(tls: tls)
@@ -70,42 +172,63 @@ final class DulcetStrictMediaURLProtocol: URLProtocol, @unchecked Sendable {
         parameters.prohibitExpensivePaths = !request.allowsExpensiveNetworkAccess
         parameters.prohibitConstrainedPaths = !request.allowsConstrainedNetworkAccess
         if !request.allowsCellularAccess { parameters.prohibitedInterfaceTypes = [.cellular] }
-        let connection = NWConnection(host: NWEndpoint.Host(host), port: port, using: parameters)
+        let connection = MediaConnection(NWConnection(host: NWEndpoint.Host(host), port: port, using: parameters), key: key)
         self.connection = connection
         refreshIdleTimeout()
-        connection.stateUpdateHandler = { [weak self] state in
+        connection.socket.stateUpdateHandler = { [weak self] state in
             guard let self, !finished else { return }
             switch state {
-            case .ready:
-                let components = URLComponents(url: url, resolvingAgainstBaseURL: false)!
-                let path = components.percentEncodedPath.isEmpty ? "/" : components.percentEncodedPath
-                let target = path + (components.percentEncodedQuery.map { "?" + $0 } ?? "")
-                let authority = (host.contains(":") ? "[\(host)]" : host) + (url.port.map { ":\($0)" } ?? "")
-                var headers = request.allHTTPHeaderFields ?? [:]
-                let hostHeader = request.value(forHTTPHeaderField: "Host") ?? authority
-                guard !hostHeader.contains("\r"), !hostHeader.contains("\n") else { finish(error: URLError(.badURL)); return }
-                for name in headers.keys where ["host", "connection", "accept-encoding"].contains(name.lowercased()) {
-                    headers.removeValue(forKey: name)
-                }
-                var wire = "GET \(target) HTTP/1.1\r\nHost: \(hostHeader)\r\nConnection: close\r\nAccept-Encoding: identity\r\n"
-                for (name, value) in headers {
-                    guard !name.contains("\r"), !name.contains("\n"), !value.contains("\r"), !value.contains("\n") else {
-                        finish(error: URLError(.badURL)); return
-                    }
-                    wire += "\(name): \(value)\r\n"
-                }
-                wire += "\r\n"
-                connection.send(content: Data(wire.utf8), completion: .contentProcessed { [weak self] error in
-                    guard let self else { return }
-                    if error != nil { finish(error: URLError(.networkConnectionLost)) } else { refreshIdleTimeout(); receive() }
-                })
+            case .ready: send(message, on: connection)
             case let .failed(error):
                 if case .tls = error { finish(error: URLError(.secureConnectionFailed)) }
                 else { finish(error: URLError(.networkConnectionLost)) }
             default: break
             }
         }
-        connection.start(queue: queue)
+        connection.socket.start(queue: queue)
+    }
+
+    private func message(to url: URL, host: String) -> Data? {
+        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)!
+        let path = components.percentEncodedPath.isEmpty ? "/" : components.percentEncodedPath
+        let target = path + (components.percentEncodedQuery.map { "?" + $0 } ?? "")
+        // Only a piece leaves its connection in a state another request can rely on.
+        var wire = "GET \(target) HTTP/1.1\r\nHost: \(host)\r\nConnection: \(piece == nil ? "close" : "keep-alive")\r\nAccept-Encoding: identity\r\n"
+        guard !host.contains("\r"), !host.contains("\n") else { return nil }
+        for (name, value) in request.allHTTPHeaderFields ?? [:] where !["host", "connection", "accept-encoding"].contains(name.lowercased()) {
+            guard !name.contains("\r"), !name.contains("\n"), !value.contains("\r"), !value.contains("\n") else { return nil }
+            wire += "\(name): \(value)\r\n"
+        }
+        return Data((wire + "\r\n").utf8)
+    }
+
+    /// The bytes this request asks for, when it asks for one stretch with a beginning and an end.
+    private lazy var piece: ClosedRange<Int>? = {
+        guard let field = request.value(forHTTPHeaderField: "Range"), field.hasPrefix("bytes=") else { return nil }
+        let ends = field.dropFirst(6).split(separator: "-", omittingEmptySubsequences: false).map { Int($0) }
+        guard ends.count == 2, let first = ends[0], let last = ends[1], first >= 0, first <= last else { return nil }
+        return first...last
+    }()
+
+    private func send(_ message: Data, on connection: MediaConnection) {
+        refreshIdleTimeout()
+        connection.socket.send(content: message, completion: .contentProcessed { [weak self] error in
+            guard let self, !finished, self.connection === connection else { return }
+            if error != nil { lost(URLError(.networkConnectionLost)) }
+        })
+        // At once: an answer can be here before the word that the question went out.
+        receive()
+    }
+
+    /// A kept connection may have ended just before this request reached it. Nothing of an answer was
+    /// accepted from it, so the request goes out again, once, on a connection of its own.
+    private func lost(_ error: URLError) {
+        guard isTryingKept else { finish(error: error); return }
+        isTryingKept = false
+        connection?.close()
+        connection = nil
+        parser = StrictMediaHTTPParser()
+        start(onlyNew: true)
     }
 
     private func refreshIdleTimeout() {
@@ -114,26 +237,40 @@ final class DulcetStrictMediaURLProtocol: URLProtocol, @unchecked Sendable {
         let generation = timeoutGeneration
         let work = DispatchWorkItem { [weak self] in
             guard let self, generation == timeoutGeneration else { return }
-            finish(error: URLError(.timedOut))
+            lost(URLError(.timedOut))
         }
         timeout = work
-        queue.asyncAfter(deadline: .now() + max(0.01, request.timeoutInterval), execute: work)
+        // After a change of network a kept connection can stay silent instead of ending.
+        let patience = isTryingKept ? min(Self.keptPatience, request.timeoutInterval) : request.timeoutInterval
+        queue.asyncAfter(deadline: .now() + max(0.01, patience), execute: work)
     }
 
+    private static let keptPatience: TimeInterval = 4
+
     private func receive() {
-        connection?.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, eof, error in
+        connection?.read { [weak self] data, eof, error in
             guard let self, !finished else { return }
             do {
                 if let data, !data.isEmpty { refreshIdleTimeout(); try parser.append(data) }
+                if isTryingKept {
+                    if parser.status < 200, !eof, error == nil { receive(); return }
+                    // Whatever isn't this piece, a refusal too, is asked for again on a connection of its own.
+                    guard let piece, parser.isPiece(of: piece) else { lost(URLError(.networkConnectionLost)); return }
+                    isTryingKept = false
+                    refreshIdleTimeout()
+                }
                 deliverReceivedBytes()
                 guard !finished else { return }
-                if parser.complete { finish(error: nil) }
+                if parser.complete {
+                    finish(error: nil, keepsConnection: !eof && error == nil && piece.map { parser.isPiece(of: $0) && parser.leavesConnection } == true)
+                }
                 else if error != nil { finish(error: URLError(.networkConnectionLost)) }
                 else if eof {
                     try parser.endOfConnection()
                     finish(error: nil)
                 } else { receive() }
             } catch {
+                if isTryingKept { lost(URLError(.networkConnectionLost)); return }
                 // A complete refusal header is authoritative even if its body is malformed or cut.
                 // URLSession can discard response metadata when a protocol reports an immediate error.
                 if parser.validatedHeaders, [401, 403, 429].contains(parser.status) { deliverReceivedBytes() }
@@ -180,12 +317,12 @@ final class DulcetStrictMediaURLProtocol: URLProtocol, @unchecked Sendable {
         }
     }
 
-    private func finish(error: Error?, notify: Bool = true) {
+    private func finish(error: Error?, notify: Bool = true, keepsConnection: Bool = false) {
         guard !finished else { return }
         finished = true
         timeout?.cancel()
-        connection?.stateUpdateHandler = nil
-        connection?.cancel()
+        // Before the client hears of the end: its next piece is asked for from there.
+        if keepsConnection { connection?.keep() } else { connection?.close() }
         connection = nil
         guard notify else { return }
         if let error { client?.urlProtocol(self, didFailWithError: error) }
@@ -199,6 +336,7 @@ private struct StrictMediaHTTPParser {
     private var pending = Data()
     private var trailerBytes = 0
     private var informationalResponses = 0
+    private var saysClose = false
     var status = 0
     private(set) var validatedHeaders = false
     var headers: [String: String] = [:]
@@ -206,6 +344,16 @@ private struct StrictMediaHTTPParser {
     var complete: Bool { if case .done = framing { true } else { false } }
     func header(_ name: String) -> String? { headers.first { $0.key.lowercased() == name }?.value }
     private enum Invalid: Error { case framing }
+    /// The answer is [piece] or its beginning, and says how long it is.
+    func isPiece(of piece: ClosedRange<Int>) -> Bool {
+        guard status == 206, let field = header("content-range"), field.lowercased().hasPrefix("bytes "),
+              let length = header("content-length").flatMap({ Int($0) }), header("transfer-encoding") == nil else { return false }
+        let ends = field.dropFirst(6).prefix { $0 != "/" }.split(separator: "-").map { Int($0.trimmingCharacters(in: .whitespaces)) }
+        guard ends.count == 2, let first = ends[0], let last = ends[1] else { return false }
+        return first == piece.lowerBound && last >= first && last <= piece.upperBound && last - first + 1 == length
+    }
+    /// Nothing came after the answer, and the server holds the connection open.
+    var leavesConnection: Bool { complete && pending.isEmpty && !saysClose }
     private static func isHeaderName(_ name: String) -> Bool {
         !name.isEmpty && name.utf8.allSatisfy { byte in
             (48 ... 57).contains(byte) || (65 ... 90).contains(byte) || (97 ... 122).contains(byte)
@@ -239,6 +387,7 @@ private struct StrictMediaHTTPParser {
                     } else { headers[name] = value }
                 }
                 pending.removeSubrange(..<end.upperBound)
+                if first[0] != "HTTP/1.1" || header("connection")?.lowercased().contains("close") == true { saysClose = true }
                 if (100..<200).contains(status) {
                     informationalResponses += 1
                     guard informationalResponses <= 16 else { throw Invalid.framing }
