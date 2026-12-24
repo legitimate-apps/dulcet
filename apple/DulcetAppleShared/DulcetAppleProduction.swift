@@ -25,8 +25,23 @@ enum DulcetAppleProduction {
         #endif
     }
 
+    /// Builds up to 2026-12 let the system keep the server's answers, with the sign-in in their addresses. The files go
+    /// once, before anything connects: emptying the cache instead would leave its rows readable in the file.
+    private static func removeStoredAnswers() {
+        let done = "dulcet.storedAnswersRemoved"
+        guard !UserDefaults.standard.bool(forKey: done), let bundle = Bundle.main.bundleIdentifier,
+              let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return }
+        let folder = caches.appendingPathComponent(bundle, isDirectory: true)
+        let left = ["Cache.db", "Cache.db-wal", "Cache.db-shm", "fsCachedData"].map(folder.appendingPathComponent).filter {
+            try? FileManager.default.removeItem(at: $0)
+            return FileManager.default.fileExists(atPath: $0.path)
+        }
+        if left.isEmpty { UserDefaults.standard.set(true, forKey: done) }
+    }
+
     #if os(macOS)
     static func makeMacComposition() -> DulcetMacProductionComposition {
+        removeStoredAnswers()
         let credentialStore: any DulcetProviderInstanceCredentialStoring
         #if DEBUG
         // The handoff proof runs this app ad hoc signed, without the entitlement the
@@ -45,6 +60,7 @@ enum DulcetAppleProduction {
 
     #if os(iOS)
     static func makeIOSComposition() -> DulcetiOSProductionComposition {
+        removeStoredAnswers()
         let credentialStore: any DulcetProviderInstanceCredentialStoring
         #if DEBUG
         credentialStore = DulcetDebugHandoffCredentialStore.whenProbing() ?? DulcetKeychainCredentialStore()
@@ -73,6 +89,7 @@ enum DulcetAppleProduction {
 
     #if os(tvOS)
     static func makeTVComposition() -> DulcetTVProductionComposition {
+        removeStoredAnswers()
         let credentialStore: any DulcetProviderInstanceCredentialStoring
         #if DEBUG
         credentialStore = DulcetDebugHandoffCredentialStore.whenProbing() ?? DulcetKeychainCredentialStore()
@@ -187,6 +204,9 @@ enum DulcetAppleProduction {
             reachability: reachability,
             foreground: initialForeground
         )
+        #if os(macOS) || os(iOS)
+        librarySession.pageFiles = .production()
+        #endif
         librarySession.wantsPlaybackConnectionRecovery = { [weak playbackController] in
             playbackController?.wantsPlaybackConnectionRecovery == true
         }
@@ -345,6 +365,7 @@ enum DulcetAppleProduction {
         accountSource.onArtworkReplaced = { [weak playbackController] in playbackController?.systemArtworkWasReplaced($0) }
         let store = DulcetPresentationStore(source: accountSource)
         DulcetSystemActions.shared.store = store
+        store.keepQueueGoing(in: .standard)
         DulcetSurfacePublisher.shared.attach(store)
         store.likeCommandDriver = DulcetLikeCommandDriver(store: store)
         store.connectionsManager = connections
@@ -355,6 +376,9 @@ enum DulcetAppleProduction {
         #if os(macOS) || os(iOS)
         store.downloadQualitySetting = downloadQuality
         store.support = makeSupport()
+        let serverAdmin = DulcetCoreServerAdministration.model(credentialStore: credentialStore)
+        store.serverAdmin = serverAdmin
+        accountSource.onAccountEnding = { serverAdmin.end() }
         #endif
         store.listeningSetting = listening
         store.dolbyAtmosSetting = dolbyAtmos
@@ -1095,6 +1119,21 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
         return DulcetCoreWindowSubscription(subscription: subscription, listener: listener)
     }
 
+    func readOn(
+        _ query: DulcetLibraryQuery, after: [String], offset: Int, count: Int, sort: String?, filter: String?,
+        completion: @escaping @MainActor (DulcetListRun?) -> Void
+    ) {
+        _ = client.readOn(
+            request: Self.request(query), after: after, offset: Int32(clamping: offset), count: Int32(clamping: count),
+            sort: sort, filter: filter
+        ) { run in
+            let copy = run.map {
+                DulcetListRun(items: $0.items.compactMap(Self.copy), passed: $0.passed, nextOffset: Int($0.nextOffset), ends: $0.ends)
+            }
+            MainActor.assumeIsolated { completion(copy) }
+        }
+    }
+
     nonisolated fileprivate static func request(_ query: DulcetLibraryQuery) -> AppleLibraryWindowRequest {
         let fields = query.request
         return AppleLibraryWindowRequest(
@@ -1250,7 +1289,8 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
             anchorIndex: publication.anchorIndex?.intValue,
             anchorIsChosen: publication.anchorIsChosen,
             songsOrder: publication.songsOrder.map {
-                DulcetSongsOrder(shown: $0, choosable: publication.songsSortable, whole: publication.songsWhole)
+                DulcetSongsOrder(shown: $0, choosable: publication.songsSortable, whole: publication.songsWhole,
+                                 byServer: publication.songsSortedByServer)
             }
         )
     }
@@ -1448,6 +1488,9 @@ private final class DulcetCoreWindowSubscription: DulcetLibraryWindowSubscribing
     func loadMore() { subscription.loadMore() }
     func loadBefore() { subscription.loadBefore() }
     func jumpToLetter(_ letter: String) { subscription.jumpToLetter(letter: letter) }
+    func jumpToPositions(first: Int, last: Int) {
+        subscription.jumpToPositions(first: Int32(clamping: first), last: Int32(clamping: last))
+    }
     func setViewport(first: Int, last: Int) {
         subscription.setViewport(first: Int32(clamping: first), last: Int32(clamping: last))
     }

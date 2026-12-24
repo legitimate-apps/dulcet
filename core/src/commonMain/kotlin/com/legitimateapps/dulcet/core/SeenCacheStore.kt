@@ -307,6 +307,7 @@ internal data class CacheTrackRecord(
     val atmos: Boolean = false,
     val trackGainDb: Double? = null,
     val trackPeak: Double? = null,
+    val genre: String? = null,
 )
 
 internal data class CachePlaylistRecord(
@@ -324,6 +325,24 @@ internal data class CachePlaylistRecord(
      * Null when the server did not say — never read as "editable" (spec §18.6).
      */
     val readonly: Boolean? = null,
+    /** The maker's name as people know them; [owner] is the account's. */
+    val ownerName: String? = null,
+    /** `dulcetLibrary` version 4, for the person asking; null when the server did not say. */
+    val inLibrary: Boolean? = null,
+    /** Someone shared it with this account by name. */
+    val shared: Boolean? = null,
+    val mayRename: Boolean? = null,
+    /** May flip [isPublic] from what it is now: put it in the Server Library, or take it out. */
+    val mayPublish: Boolean? = null,
+    val mayDelete: Boolean? = null,
+    /** How many people are in it, the maker included; null for a playlist nobody shares. */
+    val people: Int? = null,
+    /** The first of them by name, the maker first. */
+    val peopleNames: List<PlaylistPerson> = emptyList(),
+    /** Someone shared it with this account, which hasn't opened it yet. */
+    val isNew: Boolean = false,
+    /** Who put each song in, by the song's id. Null in a response without the songs, which leaves what is known. */
+    val addedBy: Map<String, PlaylistAdder>? = null,
 )
 
 /** Entities carried by one response, written with it in one transaction. */
@@ -493,6 +512,17 @@ internal fun lyricsSourceFromCacheWireName(value: String): LyricsSource = when (
 
 internal data class SeenCacheCounts(val artists: Long, val albums: Long, val tracks: Long)
 
+/** A song whose cover stands for its album in a playlist's picture (§18.6). */
+internal data class PlaylistCover(val trackRawId: String, val albumRawId: String?, val artworkKey: String?)
+
+/** How many covers a playlist's picture shows. */
+internal const val PLAYLIST_COVERS = 4
+private const val LISTS_AT_ONCE = 400
+
+/** Named covers first, as on the playlist's page; more than four, so an album without a picture can give up its place. */
+internal fun List<PlaylistCover>.onePerAlbum(): List<PlaylistCover> =
+    sortedBy { it.artworkKey == null }.distinctBy { it.albumRawId ?: it.artworkKey ?: it.trackRawId }.take(PLAYLIST_COVERS * 2)
+
 /**
  * One account's namespace. Obtainable only through [SeenCacheStore.bind]; there is no other
  * constructor path, which is what makes the binding check impossible to skip.
@@ -656,9 +686,16 @@ internal class BoundSeenCache internal constructor(
         entities.artists.forEach { if (upsertArtist(stamp, it)) written += it.rawId }
         entities.albums.forEach { if (upsertAlbumSummary(stamp, source, it)) written += it.rawId }
         entities.tracks.forEach { if (upsertTrack(stamp, source, it, albumOrdinal = null)) written += it.rawId }
-        entities.playlists.forEach { if (upsertPlaylist(stamp, it)) written += it.rawId }
+        if (entities.playlists.isNotEmpty()) {
+            // A server with playlists in two libraries leaves `dulcetInLibrary` out where it is false (spec §29.9). Null stays for one that never says.
+            val unsaid = if (keepsTwoPlaylistLists()) false else null
+            entities.playlists.forEach { if (upsertPlaylist(stamp, it.copy(inLibrary = it.inLibrary ?: unsaid))) written += it.rawId }
+        }
         return written
     }
+
+    private fun keepsTwoPlaylistLists(): Boolean =
+        database.myLibraryQueries.selectState(serverId).executeAsOneOrNull()?.let { it.advertised == 1L && it.playlist_libraries == 1L } == true
 
     private fun upsertArtist(stamp: CacheWriteStamp, artist: CacheArtistRecord): Boolean {
         val existing = queries.selectArtistIssueSeq(serverId, artist.rawId).executeAsOneOrNull()
@@ -762,7 +799,7 @@ internal class BoundSeenCache internal constructor(
                 track.sourceContainer?.cacheWireName(), track.artworkKey, state.starred.asFlag(),
                 state.starredAt, state.userRating?.toLong(), state.playCount, state.played,
                 stamp.fetchedAtWall, stamp.fetchedEpoch, stamp.issueSeq, now(), if (track.atmos) 1L else 0L,
-                track.trackGainDb, track.trackPeak,
+                track.trackGainDb, track.trackPeak, track.genre,
             )
             rowCounts().tracks += 1
         } else {
@@ -781,7 +818,7 @@ internal class BoundSeenCache internal constructor(
                 duration_milliseconds = track.durationMilliseconds,
                 source_container = track.sourceContainer?.cacheWireName(),
                 atmos = if (track.atmos) 1L else 0L,
-                track_gain_db = track.trackGainDb, track_peak = track.trackPeak,
+                track_gain_db = track.trackGainDb, track_peak = track.trackPeak, genre = track.genre,
                 artwork_key = track.artworkKey,
                 starred = state.starred.asFlag(),
                 starred_at = state.starredAt,
@@ -816,6 +853,9 @@ internal class BoundSeenCache internal constructor(
                 playlist.durationMilliseconds, playlist.owner, playlist.artworkKey,
                 stamp.fetchedAtWall, stamp.fetchedEpoch, stamp.issueSeq, now(),
                 playlist.comment, playlist.isPublic?.toLong(), playlist.readonly?.toLong(),
+                playlist.ownerName, playlist.inLibrary?.toLong(), playlist.shared?.toLong(),
+                playlist.mayRename?.toLong(), playlist.mayPublish?.toLong(), playlist.mayDelete?.toLong(),
+                playlist.people?.toLong(), playlist.addedBy?.toCacheText(), playlist.peopleNames.toCacheText(), playlist.isNew.toLong(),
             )
             return true
         }
@@ -829,6 +869,17 @@ internal class BoundSeenCache internal constructor(
             comment = playlist.comment,
             is_public = playlist.isPublic?.toLong(),
             readonly = playlist.readonly?.toLong(),
+            owner_name = playlist.ownerName,
+            in_library = playlist.inLibrary?.toLong(),
+            shared = playlist.shared?.toLong(),
+            may_rename = playlist.mayRename?.toLong(),
+            may_publish = playlist.mayPublish?.toLong(),
+            may_delete = playlist.mayDelete?.toLong(),
+            people = playlist.people?.toLong(),
+            added_by = playlist.addedBy?.toCacheText(),
+            people_names = playlist.peopleNames.toCacheText(),
+            // Opened here is opened, whatever a server says that hasn't heard of it.
+            is_new = if (playlist.isNew && existing.is_new == PLAYLIST_OPENED) PLAYLIST_OPENED else playlist.isNew.toLong(),
             fetched_at_wall = stamp.fetchedAtWall,
             fetched_epoch = stamp.fetchedEpoch,
             issue_seq = stamp.issueSeq,
@@ -1151,6 +1202,18 @@ internal class BoundSeenCache internal constructor(
             CachedListPosition(it.position.toInt(), CacheListMember(CacheItemKind.fromWireName(it.item_kind), it.raw_id))
         }
 
+    /** For each of these playlists that was read on this device, one cover for each album among its first songs, in its order. */
+    fun playlistCovers(playlistRawIds: Collection<String>): Map<String, List<PlaylistCover>> {
+        fun among(songs: Long, playlists: Collection<String>) = playlists.chunked(LISTS_AT_ONCE).flatMap { some ->
+            queries.selectListTrackCovers(serverId, some.map(::playlistDetailListKey), songs) { list, track, album, artwork -> list to PlaylistCover(track, album, artwork) }
+                .executeAsList()
+        }.groupBy({ playlistRawIdOfDetailKey(it.first)!! }, { it.second }).mapValues { it.value.onePerAlbum() }
+        val first = among(12, playlistRawIds)
+        // Twelve songs are nearly always enough; the others are looked through further.
+        val short = first.filterValues { covers -> covers.count { it.artworkKey != null } < PLAYLIST_COVERS }.keys
+        return if (short.isEmpty()) first else first + among(60, short)
+    }
+
     fun deleteList(listKey: String) = database.transaction { deleteListInTransaction(listKey) }
 
     private fun deleteListInTransaction(listKey: String) {
@@ -1207,8 +1270,31 @@ internal class BoundSeenCache internal constructor(
     fun track(rawId: String): CachedTrack? =
         queries.selectTrack(serverId, rawId).executeAsOneOrNull()?.toCached(credits("track", rawId))
 
+    /** Who put each song in the playlist, by the song's id, as its songs were last read. */
+    fun playlistAdders(rawId: String): Map<String, PlaylistAdder> =
+        playlistAdders(queries.selectPlaylistAddedBy(serverId, rawId).executeAsOneOrNull()?.added_by)
+
     fun playlist(rawId: String): CachedPlaylist? =
         queries.selectPlaylist(serverId, rawId).executeAsOneOrNull()?.toCached()
+
+    /** Who is in a playlist now, as the server answered a change of it. */
+    fun adoptPlaylistPeople(rawId: String, people: List<PlaylistPerson>, issueSeq: Long) {
+        val named = people.takeIf { it.size > 1 }.orEmpty()
+        queries.adoptPlaylistPeople(named.size.toLong().takeIf { it > 0 }, named.take(PLAYLIST_PEOPLE_NAMED).toCacheText(), issueSeq, serverId, rawId)
+    }
+
+    fun adoptPlaylistLeft(rawId: String, issueSeq: Long) = queries.adoptPlaylistLeft(issueSeq, serverId, rawId)
+
+    /** The person opened it; the server is still to be told ([playlistsOpened]). */
+    fun markPlaylistOpened(rawId: String) = queries.markPlaylistOpened(serverId, rawId)
+
+    fun playlistsOpened(): List<String> = queries.selectPlaylistsOpened(serverId).executeAsList()
+
+    /** The server knows it was opened. A list asked for before that may still say it is new, and is older than [issueSeq]. */
+    fun adoptPlaylistSeen(rawId: String, issueSeq: Long) {
+        val row = queries.selectPlaylistSequences(serverId, rawId).executeAsOneOrNull() ?: return
+        queries.adoptPlaylistSeen(maxOf(row.issue_seq, issueSeq), serverId, rawId)
+    }
 
     /** The album's present tracks in server order (gone tracks excluded). */
     fun albumTracks(albumRawId: String): List<CachedTrack> =
@@ -1335,15 +1421,18 @@ internal class BoundSeenCache internal constructor(
     fun searchArtists(needle: NameQuery): List<CachedArtist> =
         queries.searchCachedArtists(serverId, needle.anchor, needle.text, needle.pattern, needle.compact).executeAsList().map { it.toCached() }
 
-    fun searchAlbums(needle: NameQuery, checkCurrent: () -> Unit): List<CachedAlbum> =
-        queries.searchCachedAlbums(serverId, needle.anchor, needle.text, needle.pattern, needle.compact).executeAsList().chunked(256).flatMap { batch ->
+    /** [holds] leaves rows out before their credits are read. */
+    fun searchAlbums(needle: NameQuery, holds: (rawId: String) -> Boolean, checkCurrent: () -> Unit): List<CachedAlbum> =
+        queries.searchCachedAlbums(serverId, needle.anchor, needle.text, needle.pattern, needle.compact).executeAsList()
+            .filter { holds(it.raw_id) }.chunked(256).flatMap { batch ->
             checkCurrent()
             val credits = searchCredits("album", batch.map { it.raw_id })
             batch.map { it.toCached(credits[it.raw_id].orEmpty()) }
         }
 
-    fun searchTracks(needle: NameQuery, checkCurrent: () -> Unit): List<CachedTrack> =
-        queries.searchCachedTracks(serverId, needle.anchor, needle.text, needle.pattern, needle.compact).executeAsList().chunked(256).flatMap { batch ->
+    fun searchTracks(needle: NameQuery, holds: (rawId: String, albumRawId: String?) -> Boolean, checkCurrent: () -> Unit): List<CachedTrack> =
+        queries.searchCachedTracks(serverId, needle.anchor, needle.text, needle.pattern, needle.compact).executeAsList()
+            .filter { holds(it.raw_id, it.album_raw_id) }.chunked(256).flatMap { batch ->
             checkCurrent()
             val credits = searchCredits("track", batch.map { it.raw_id })
             batch.map { it.toCached(credits[it.raw_id].orEmpty()) }
@@ -1353,20 +1442,50 @@ internal class BoundSeenCache internal constructor(
     fun artistsNamed(names: List<String>): List<CachedArtist> =
         names.chunked(NAMES_PER_READ).flatMap { queries.selectArtistsNamed(serverId, it).executeAsList() }.map { it.toCached() }
 
-    fun albumsNamed(names: List<String>): List<CachedAlbum> =
-        names.chunked(NAMES_PER_READ).flatMap { queries.selectAlbumIdsNamed(serverId, it).executeAsList() }.distinct()
-            .chunked(256).flatMap { ids ->
-                val credits = searchCredits("album", ids)
-                queries.selectAlbumsForSearch(serverId, ids).executeAsList().map { it.toCached(credits[it.raw_id].orEmpty()) }
-            }
+    fun albumsNamed(names: List<String>): List<CachedAlbum> = albumsForSearch(albumIdsNamed(names))
 
     fun tracksNamed(names: List<String>, checkCurrent: () -> Unit): List<CachedTrack> =
+        tracksForSearch(trackIdsNamed(names), checkCurrent)
+
+    fun albumIdsNamed(names: List<String>): List<String> =
+        names.chunked(NAMES_PER_READ).flatMap { queries.selectAlbumIdsNamed(serverId, it).executeAsList() }.distinct()
+
+    fun trackIdsNamed(names: List<String>): List<String> =
         names.chunked(NAMES_PER_READ).flatMap { queries.selectTrackIdsNamed(serverId, it).executeAsList() }.distinct()
-            .chunked(256).flatMap { ids ->
-                checkCurrent()
-                val credits = searchCredits("track", ids)
-                queries.selectTracksForSearch(serverId, ids).executeAsList().map { it.toCached(credits[it.raw_id].orEmpty()) }
-            }
+
+    fun artistsForSearch(rawIds: List<String>): List<CachedArtist> =
+        rawIds.chunked(256).flatMap { queries.selectArtistsForSearch(serverId, it).executeAsList() }.map { it.toCached() }
+
+    fun albumsForSearch(rawIds: List<String>): List<CachedAlbum> = rawIds.chunked(256).flatMap { ids ->
+        val credits = searchCredits("album", ids)
+        queries.selectAlbumsForSearch(serverId, ids).executeAsList().map { it.toCached(credits[it.raw_id].orEmpty()) }
+    }
+
+    fun tracksForSearch(rawIds: List<String>, checkCurrent: () -> Unit): List<CachedTrack> = rawIds.chunked(256).flatMap { ids ->
+        checkCurrent()
+        val credits = searchCredits("track", ids)
+        queries.selectTracksForSearch(serverId, ids).executeAsList().map { it.toCached(credits[it.raw_id].orEmpty()) }
+    }
+
+    /** A row by its name alone: [normalized] is the name as stored for searching. */
+    data class NamedRow(val rawId: String, val name: String, val normalized: String, val albumRawId: String? = null,
+        val artist: ArtistStanding = ArtistStanding.Unknown)
+
+    fun artistNamesBetween(from: String, to: String): List<NamedRow> =
+        queries.selectArtistNamesBetween(serverId, from, to) { id, name, normalized, starred, albums ->
+            NamedRow(id, name, normalized.orEmpty(), artist = ArtistStanding(starred == 1L, albums?.toInt() ?: 0))
+        }.executeAsList()
+
+    fun albumTitlesBetween(from: String, to: String): List<NamedRow> =
+        queries.selectAlbumTitlesBetween(serverId, from, to) { id, title, normalized -> NamedRow(id, title.orEmpty(), normalized.orEmpty()) }.executeAsList()
+
+    fun trackTitlesBetween(from: String, to: String): List<NamedRow> =
+        queries.selectTrackTitlesBetween(serverId, from, to) { id, album, title, normalized ->
+            NamedRow(id, title.orEmpty(), normalized.orEmpty(), album)
+        }.executeAsList()
+
+    fun creditNamesBetween(from: String, to: String): List<String> =
+        queries.selectCreditNamesBetween(serverId, from, to).executeAsList()
 
     // Batch sizes stay below SQLite's 999-variable limit on older devices.
     private fun searchCredits(ownerKind: String, rawIds: List<String>): Map<String, List<CacheCredit>> =
@@ -1722,7 +1841,7 @@ internal class BoundSeenCache internal constructor(
             durationMilliseconds = duration_milliseconds,
             sourceContainer = source_container?.let(::audioContainerFromCacheWireName),
             atmos = atmos == 1L,
-            trackGainDb = track_gain_db, trackPeak = track_peak,
+            trackGainDb = track_gain_db, trackPeak = track_peak, genre = genre,
             artworkKey = artwork_key,
             userState = CacheUserState(starred.asBoolean(), starred_at, user_rating?.toInt(), play_count, played),
         )
@@ -1741,11 +1860,17 @@ internal class BoundSeenCache internal constructor(
         CachePlaylistRecord(
             raw_id, name, song_count?.toInt(), duration_milliseconds, owner, artwork_key,
             comment, is_public?.let { it == 1L }, readonly?.let { it == 1L },
+            owner_name, in_library?.let { it == 1L }, shared?.let { it == 1L },
+            may_rename?.let { it == 1L }, may_publish?.let { it == 1L }, may_delete?.let { it == 1L },
+            people?.toInt(), playlistPeople(people_names), isNew = is_new == 1L,
         ),
         CacheRowState(fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone == 1L),
         detailComplete = detail_complete == 1L,
     )
 }
+
+/** `cache_playlist.is_new` of a playlist opened here that the server still calls new. */
+private const val PLAYLIST_OPENED = 2L
 
 /** The list key under which a playlist's ordered entries are cached (duplicates kept, §18.6). */
 internal fun playlistDetailListKey(playlistRawId: String): String =
@@ -1852,7 +1977,7 @@ internal fun backfillSeenCacheNormalization(database: DulcetDatabase) {
 
 private fun SelectListAlbumRows.asTable() = Cache_album(server_id, raw_id, title, normalized_title, artist_name, artist_raw_id, year, genre, duration_milliseconds, song_count, artwork_key, starred, starred_at, user_rating, play_count, played, detail_complete, detail_issue_seq, detail_fetched_epoch, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone)
 private fun SelectListArtistRows.asTable() = Cache_artist(server_id, raw_id, name, normalized_name, album_count, artwork_key, starred, starred_at, user_rating, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone)
-private fun SelectListTrackRows.asTable() = Cache_track(server_id, raw_id, album_raw_id, album_ordinal, title, normalized_title, album_title, normalized_album_title, artist_name, artist_raw_id, disc_number, track_number, duration_milliseconds, source_container, artwork_key, starred, starred_at, user_rating, play_count, played, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone, metadata_missing, atmos, track_gain_db, track_peak)
-private fun SelectListPlaylistRows.asTable() = Cache_playlist(server_id, raw_id, name, song_count, duration_milliseconds, owner, artwork_key, detail_complete, detail_issue_seq, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone, comment, is_public, readonly)
+private fun SelectListTrackRows.asTable() = Cache_track(server_id, raw_id, album_raw_id, album_ordinal, title, normalized_title, album_title, normalized_album_title, artist_name, artist_raw_id, disc_number, track_number, duration_milliseconds, source_container, artwork_key, starred, starred_at, user_rating, play_count, played, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone, metadata_missing, atmos, track_gain_db, track_peak, genre)
+private fun SelectListPlaylistRows.asTable() = Cache_playlist(server_id, raw_id, name, song_count, duration_milliseconds, owner, artwork_key, detail_complete, detail_issue_seq, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone, comment, is_public, readonly, owner_name, in_library, shared, may_rename, may_publish, may_delete, people, added_by, people_names, is_new)
 
 private fun Boolean.toLong(): Long = if (this) 1L else 0L

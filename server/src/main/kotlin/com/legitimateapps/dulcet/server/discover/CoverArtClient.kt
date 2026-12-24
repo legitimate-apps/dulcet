@@ -15,6 +15,7 @@ class CoverArtClient(private val http:PoliteHttp,private val cache:DiscoverCache
 ) {
     companion object {
         const val MAX_BYTES=5*1024*1024
+        const val TILE=250
         fun imageType(bytes:ByteArray):String {
             fun starts(vararg prefix:Int)=bytes.size>=prefix.size && prefix.indices.all { bytes[it].toInt() and 255==prefix[it] }
             return when {
@@ -71,8 +72,8 @@ class CoverArtClient(private val http:PoliteHttp,private val cache:DiscoverCache
         if(to.toString().length>8192 || to.host==null || to.userInfo!=null || to.fragment!=null || to.port==0 || to.port>65535 || to.scheme.lowercase() !in listOf("http","https") || (from.scheme.equals("https",true) && !to.scheme.equals("https",true))) throw UpstreamUnavailable()
         return to
     }
-    private suspend fun fetch(path:String):UpstreamResponse {
-        var uri=URI(settings.coverArtArchiveUrl.trimEnd('/')+path)
+    private suspend fun fetch(base:String,path:String):UpstreamResponse {
+        var uri=URI(base.trimEnd('/')+path)
         val seen=HashSet<URI>()
         repeat(6) { hop ->
             if(!seen.add(uri)) throw UpstreamUnavailable()
@@ -95,14 +96,16 @@ class CoverArtClient(private val http:PoliteHttp,private val cache:DiscoverCache
         }
         throw UpstreamUnavailable()
     }
-    suspend fun thumbnail(groupMbid:String):DiscoverImage = thumbnailAt("/release-group/${canonicalMbid(groupMbid)}/front-250")
+    suspend fun thumbnail(groupMbid:String,edge:Int=TILE):DiscoverImage = thumbnailAt("/release-group/${canonicalMbid(groupMbid)}/front-$edge")
     /** The front image of one named release: no release-group lookup and redirect before the image. */
-    suspend fun releaseThumbnail(releaseMbid:String):DiscoverImage = thumbnailAt("/release/${canonicalMbid(releaseMbid)}/front-250")
-    private suspend fun thumbnailAt(path:String):DiscoverImage {
+    suspend fun releaseThumbnail(releaseMbid:String,edge:Int=TILE):DiscoverImage = thumbnailAt("/release/${canonicalMbid(releaseMbid)}/front-$edge")
+    /** An album's or artist's picture in Deezer's catalogue. */
+    suspend fun openCover(cover:String,ofArtist:Boolean,edge:Int=TILE):DiscoverImage { require(DeezerClient.COVER.matches(cover));return thumbnailAt("/images/${if(ofArtist)"artist" else "cover"}/$cover/${edge}x$edge-000000-80-0-0.jpg",settings.deezerImagesUrl) }
+    private suspend fun thumbnailAt(path:String,base:String=settings.coverArtArchiveUrl):DiscoverImage {
         try {
-            val cached=cache.read(CacheKey(settings.coverArtArchiveUrl,path,emptyMap()),30*DiscoverCache.DAY,{ bytes ->
+            val cached=cache.read(CacheKey(base,path,emptyMap()),30*DiscoverCache.DAY,{ bytes ->
                 if(bytes.size>MAX_BYTES)throw UpstreamUnavailable(); imageType(bytes);bytes
-            }) { if(!settings.enabled)throw UpstreamUnavailable(reason=UpstreamFailure.CacheOnly);fetch(path) }
+            }) { if(!settings.enabled)throw UpstreamUnavailable(reason=UpstreamFailure.CacheOnly);fetch(base,path) }
             return DiscoverImage(cached.value,imageType(cached.value),cached.age,false)
         } catch(_:UpstreamNotFound) { return placeholderImage() }
           catch(e:UpstreamUnavailable) { if(!settings.enabled)return placeholderImage();throw e }
@@ -113,10 +116,11 @@ class CoverArtClient(private val http:PoliteHttp,private val cache:DiscoverCache
 /** Durable opaque ids; devices cannot turn the artwork endpoint into an arbitrary URL proxy. */
 class DiscoverIdentity(private val db:com.legitimateapps.dulcet.server.db.Db,private val artistImages:Boolean=false) {
     /** What an artwork id resolves to: a release whose front image is known, an album's release group, or an artist. */
-    data class ArtworkSource(val releaseMbid:String?,val groupMbid:String?,val artistMbid:String?=null)
+    data class ArtworkSource(val releaseMbid:String?,val groupMbid:String?,val artistMbid:String?=null,val cover:String?=null,val isArtistCover:Boolean=false)
     init { db.write {
         execute("CREATE TABLE IF NOT EXISTS discover_identity(kind TEXT NOT NULL,mbid TEXT NOT NULL,id TEXT NOT NULL UNIQUE,artwork_id TEXT UNIQUE,art_release TEXT,PRIMARY KEY(kind,mbid))")
         if(query("PRAGMA table_info(discover_identity)") { it.string("name") }.none { it=="art_release" }) execute("ALTER TABLE discover_identity ADD COLUMN art_release TEXT")
+        execute("CREATE TABLE IF NOT EXISTS discover_open_cover(target TEXT PRIMARY KEY,cover TEXT NOT NULL) WITHOUT ROWID")
     } }
     fun register(item:DiscoverItem):DiscoverItem {
         val mbid=item.externalIds[item.kind.registryKey] ?: return item.copy(wishable=false)
@@ -134,8 +138,24 @@ class DiscoverIdentity(private val db:com.legitimateapps.dulcet.server.db.Db,pri
             single("SELECT id,artwork_id FROM discover_identity WHERE kind=? AND mbid=?",item.kind.wire,canonicalMbid(mbid)) { item.copy(id=it.string("id"),artworkId=item.artworkId ?: it.stringOrNull("artwork_id")) }!!
         }
     }
+    /** Albums of Deezer's catalogue, which have no MusicBrainz id yet. Each keeps the id and the picture it was first shown with. */
+    fun registerOpen(albums:List<OpenAlbum>):List<DiscoverItem> = db.write { albums.map { album ->
+        val target=album.item.externalIds.target(DiscoverKind.Album)!!
+        execute("INSERT OR IGNORE INTO discover_identity(kind,mbid,id,artwork_id) VALUES(?,?,?,?)",DiscoverKind.Album.wire,target,"di_"+java.util.UUID.randomUUID(),"da_"+java.util.UUID.randomUUID())
+        if(album.cover!=null)execute("INSERT INTO discover_open_cover(target,cover) VALUES(?,?) ON CONFLICT(target) DO UPDATE SET cover=excluded.cover WHERE cover<>excluded.cover",target,album.cover)
+        single("SELECT id,artwork_id FROM discover_identity WHERE kind=? AND mbid=?",DiscoverKind.Album.wire,target) { album.item.copy(id=it.string("id"),artworkId=if(album.cover==null)null else it.string("artwork_id")) }!!
+    } }
+    fun registerOpenArtist(id:String,picture:String?):Pair<String,String?> = db.write {
+        val target=OPEN_ARTIST+id
+        execute("INSERT OR IGNORE INTO discover_identity(kind,mbid,id,artwork_id) VALUES(?,?,?,?)",DiscoverKind.Artist.wire,target,"di_"+java.util.UUID.randomUUID(),"da_"+java.util.UUID.randomUUID())
+        if(picture!=null)execute("INSERT INTO discover_open_cover(target,cover) VALUES(?,?) ON CONFLICT(target) DO UPDATE SET cover=excluded.cover WHERE cover<>excluded.cover",target,picture)
+        single("SELECT id,artwork_id FROM discover_identity WHERE kind=? AND mbid=?",DiscoverKind.Artist.wire,target) { it.string("id") to if(picture==null)null else it.string("artwork_id") }!!
+    }
+    /** An artist's number in Deezer's catalogue can be an album's too, and pictures are kept by name alone. */
+    private companion object { const val OPEN_ARTIST="deezer-artist:" }
     fun item(id:String):Pair<DiscoverKind,String>?=db.read { single("SELECT kind,mbid FROM discover_identity WHERE id=?",id) { DiscoverKind.parse(it.string("kind")) to it.string("mbid") } }
-    fun artwork(id:String):ArtworkSource?=db.read { single("SELECT kind,mbid,art_release FROM discover_identity WHERE artwork_id=?",id) {
-        ArtworkSource(it.stringOrNull("art_release"),if(it.string("kind")=="album") it.string("mbid") else null,if(it.string("kind")=="artist") it.string("mbid") else null)
+    fun artwork(id:String):ArtworkSource?=db.read { single("SELECT kind,mbid,art_release,(SELECT cover FROM discover_open_cover WHERE target=mbid) AS cover FROM discover_identity WHERE artwork_id=?",id) {
+        if(it.string("mbid").startsWith(OPEN_ARTIST))ArtworkSource(null,null,cover=it.stringOrNull("cover"),isArtistCover=true)
+        else if(deezerId(it.string("mbid"))!=null)ArtworkSource(null,null,cover=it.stringOrNull("cover")) else ArtworkSource(it.stringOrNull("art_release"),if(it.string("kind")=="album") it.string("mbid") else null,if(it.string("kind")=="artist") it.string("mbid") else null)
     } }
 }

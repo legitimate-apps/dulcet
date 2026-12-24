@@ -2,11 +2,15 @@ package com.legitimateapps.dulcet.server
 
 import com.legitimateapps.dulcet.server.api.SongOrders
 import com.legitimateapps.dulcet.server.api.SongOrders.Sort
+import com.legitimateapps.dulcet.server.media.RequestFiles
 import java.nio.file.Path
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
 import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
@@ -138,6 +142,39 @@ class SongOrdersTest {
             now += 10 * 60_000
             assertEquals(listOf("s4"), orders.page(user, Sort.RecentlyPlayed, 1, 1).ids, "ten minutes later it is made again")
         } finally { ctx.close() }
+    }
+
+    @Test fun requestsGiveTheirReadersBackWhileAnOrderIsWorkedOut() {
+        val ctx = context(createTempDirectory("dulcet-song-orders"))
+        val threads = Executors.newCachedThreadPool()
+        val finish = CountDownLatch(1)
+        try {
+            val user = ctx.users.create("reader", "reader-password", false).id
+            val started = CountDownLatch(1)
+            val maker = AtomicReference<Thread>()
+            // The second look at the clock is at the end of making it.
+            val looks = AtomicInteger()
+            val orders = SongOrders(ctx.db, ctx.access) {
+                if (Thread.currentThread() === maker.get() && looks.incrementAndGet() == 2) { started.countDown(); finish.await() }
+                0L
+            }
+            fun ask(begin: () -> Unit) = threads.submit<List<String>> {
+                runBlocking {
+                    RequestFiles.answer { ctx.db.read { RequestFiles.attempt { begin(); orders.page(user, Sort.Genre, 0, 9).ids } } }
+                }
+            }
+            val first = ask { maker.set(Thread.currentThread()) }
+            assertTrue(started.await(20, TimeUnit.SECONDS))
+            // More than there are readers: each gets one only if those before it do not sit on theirs.
+            val arrived = CountDownLatch(20)
+            val others = List(20) { ask { arrived.countDown() } }
+            assertTrue(arrived.await(20, TimeUnit.SECONDS), "requests wait for an order with a reader in hand")
+            finish.countDown()
+            val whole = first.get(20, TimeUnit.SECONDS)
+            assertEquals(5, whole.size)
+            others.forEach { assertEquals(whole, it.get(20, TimeUnit.SECONDS)) }
+            assertEquals(1, orders.made)
+        } finally { finish.countDown(); threads.shutdownNow(); ctx.close() }
     }
 
     @Test fun genresAreCountedOnceForAScanAndForWhatAnAccountMaySee() {

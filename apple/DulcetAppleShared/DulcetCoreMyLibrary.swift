@@ -86,18 +86,23 @@ extension DulcetCoreLibraryReader: DulcetMyLibraryReading {
                   sourceContainer: String? = nil, playability: String? = nil,
                   hasAtmosMix: Bool = false,
                   trackGainDb: Double? = nil,
-                  trackPeak: Double? = nil) -> DulcetReaderItem {
+                  trackPeak: Double? = nil,
+                  genre: String? = nil, playCount: Int64? = nil, lastPlayed: Date? = nil) -> DulcetReaderItem {
             DulcetReaderItem(kind: kind, providerInstanceID: serverID, rawID: id, title: title,
                 artistName: artist, artistRawID: artistID, albumTitle: album, albumRawID: albumID,
-                year: year, genre: nil, durationMilliseconds: duration, songCount: songCount,
+                year: year, genre: genre, durationMilliseconds: duration, songCount: songCount,
                 albumCount: albumCount, discNumber: nil, trackNumber: nil, sourceContainer: sourceContainer,
-                artworkKey: artwork, owner: nil, favourite: nil, rating: nil, playCount: nil,
+                artworkKey: artwork, owner: nil, favourite: nil, rating: nil, playCount: playCount,
                 playability: playability, detailComplete: false, metadataMissing: false,
                 hasAtmosMix: hasAtmosMix,
                 trackGainDb: trackGainDb,
-                trackPeak: trackPeak)!
+                trackPeak: trackPeak,
+                lastPlayed: lastPlayed)!
         }
-        return DulcetMyLibrarySnapshot(
+        func date(_ milliseconds: KotlinLong?) -> Date? {
+            milliseconds.map { Date(timeIntervalSince1970: $0.doubleValue / 1000) }
+        }
+        var library = DulcetMyLibrarySnapshot(
             availability: DulcetMyLibraryAvailability(rawValue: publication.availability) ?? .unknown,
             syncState: publication.syncState,
             error: publication.errorKind.map { DulcetReaderErrorKind(coreName: $0) },
@@ -118,15 +123,23 @@ extension DulcetCoreLibraryReader: DulcetMyLibraryReading {
                      sourceContainer: $0.sourceContainer, playability: $0.playability,
                      hasAtmosMix: $0.atmos,
                      trackGainDb: $0.trackGainDb?.doubleValue,
-                     trackPeak: $0.trackPeak?.doubleValue)
+                     trackPeak: $0.trackPeak?.doubleValue,
+                     genre: $0.genre, playCount: $0.playCount >= 0 ? $0.playCount : nil,
+                     lastPlayed: date($0.playedAtEpochMillis))
             },
             savedSongCounts: publication.memberSongCounts.mapValues { $0.intValue },
             showsEverything: publication.showsEverything,
             canChooseShows: publication.canChooseShows,
+            hasServerPlaylists: publication.playlistLibraries,
+            publishesPlaylists: publication.publishesPlaylists,
             server: publication.serverSongCount < 0 ? nil : DulcetServerLibraryTotals(
                 artists: Int(publication.serverArtistCount), albums: Int(publication.serverAlbumCount),
                 songs: Int(publication.serverSongCount), genres: Int(publication.serverGenreCount),
                 playlists: Int(publication.serverPlaylistCount)))
+        for album in publication.albums {
+            library.albumsAddedAt[album.rawId] = date(album.addedAtEpochMillis)
+        }
+        return library
     }
 }
 

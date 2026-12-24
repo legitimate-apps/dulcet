@@ -94,6 +94,42 @@ class SearchTyposTest {
         assertEquals(order, songs("radiohaed"), "and under a mistyped name")
     }
 
+    @Test fun aTitleTypedBesideItsArtistLeads() = withCache { cache ->
+        cache.write(
+            albums = listOf(CacheAlbumRecord("album:The Discovery", "The Discovery", credits = listOf(CacheCredit(CreditRole.AlbumArtist, "Radiohead", "artist:Radiohead")))),
+            tracks = listOf(song("a", "Avalanche", "The Discovery", track = 3), song("b", "Bones", "The Discovery", track = 1), song("c", "Creep (Acoustic)"),
+                song("d", "Creep"), song("e", "Creeping Up", "Creep Songs"), song("f", "Weird Fishes/ Arpeggi")),
+        )
+        fun lead(query: String): String? {
+            val rows = SeenCacheSearch(cache).search(query).items.map { LibrarySearchRow(it, SearchResultSource.Device, null, null) }
+            return topResultIndex(query, rows)?.let { rows[it].item.id.rawId }
+        }
+        assertEquals(listOf("d", "c", "e"), SeenCacheSearch(cache).search("radiohead creep").items.map { it.id.rawId })
+        assertEquals("d", lead("creep radiohead")); assertEquals("f", lead("weird fishes radiohead"))
+        assertEquals(listOf("The Discovery", "Bones", "Avalanche"), cache.titles("discovery radiohead"), "the album, then its songs as on the record")
+        assertEquals("album:The Discovery", lead("the discovery radiohead"))
+    }
+
+    @Test fun aSongCalledLikeAnArtistGoesByListensAmongTheArtistsOwn() = withCache { cache ->
+        cache.write(listOf(CacheArtistRecord("artist:Queen", "Queen"), CacheArtistRecord("artist:Creep", "Creep")),
+            tracks = listOf(song("own", "Queen", artist = "Somebody"), song("big", "Bohemian Rhapsody", artist = "Queen"), song("small", "Seaside", artist = "Queen"),
+                song("rh", "Creep"), song("cr", "Echoes", artist = "Creep")))
+        fun songs(query: String) = SeenCacheSearch(cache).search(query).items.filter { it.type == SearchResultType.Track }.map { it.id.rawId }
+        assertEquals("own", songs("queen").first(), "nothing known about listens")
+        cache.rememberListens(mapOf("big" to 900L, "own" to 5L, "rh" to 800L, "cr" to 3L), 1)
+        for (typed in listOf("queen", "queeen")) assertEquals(listOf("big", "own", "small"), songs(typed), typed)
+        assertEquals(listOf("rh", "cr"), songs("creep"))
+    }
+
+    @Test fun aSongHereTwiceStandsOnceAmongItsArtistsSongs() = withCache { cache ->
+        cache.write(
+            albums = listOf("OK Computer" to 1997, "The Best Of" to 2008).map { (name, year) -> CacheAlbumRecord("album:$name", name, credits = emptyList(), year = year) },
+            tracks = listOf(song("best", "No Surprises", "The Best Of"), song("album", "No Surprises", "OK Computer", track = 10), song("lucky", "Lucky", "OK Computer", track = 11)),
+        )
+        cache.rememberListens(mapOf("best" to 900L, "album" to 900L, "lucky" to 5L), 1)
+        assertEquals(listOf("album", "lucky", "best"), SeenCacheSearch(cache).search("radiohead").items.filter { it.type == SearchResultType.Track }.map { it.id.rawId })
+    }
+
     @Test fun listensSurviveARelaunch() {
         val store = DulcetDatabaseStore.open(createTestDriver())
         try {
@@ -111,8 +147,8 @@ class SearchTyposTest {
                 null, 1, i % 5, null, null, null, albumRawId = "id-${i % 4 * 10}")
         }
         val standing = { id: String -> SongStanding(id.last().digitToInt().takeIf { it > 6 }?.toLong(), id.length.toLong()) }
-        val once = rankResultsStably("radiohead", rows, standing)
-        repeat(20) { assertEquals(once, rankResultsStably("radiohead", rows.shuffled(kotlin.random.Random(it)), standing)) }
+        val once = rankResultsStably("radiohead", rows, standing = standing)
+        repeat(20) { assertEquals(once, rankResultsStably("radiohead", rows.shuffled(kotlin.random.Random(it)), standing = standing)) }
         assertTrue(once.isNotEmpty())
     }
 }

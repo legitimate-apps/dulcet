@@ -679,6 +679,8 @@ extension View {
 
 /// The song row's scaled columns, shared with its separator so the hairline meets the title.
 struct DulcetSongRowMetrics: DynamicProperty {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     /// The title of a row that leads with a cover, and the line under it: songs in a list, every
     /// kind of search result, and a playlist's songs while it is edited.
     static let coverRowTitleFont: Font = .callout.weight(.medium)
@@ -687,6 +689,7 @@ struct DulcetSongRowMetrics: DynamicProperty {
     @ScaledMetric(relativeTo: .body) private var scaledArtworkSize = DulcetMetrics.rowArtworkSize
     @ScaledMetric(relativeTo: .callout) private var scaledIndexColumnWidth = DulcetMetrics.songRowIndexColumnWidth
     @ScaledMetric(relativeTo: .caption) private var scaledStatusGlyphSize = DulcetMetrics.songRowStatusGlyphSize
+    @ScaledMetric(relativeTo: .caption) private var scaledPersonSize = DulcetMetrics.songRowPersonSize
 
     /// Artwork scales with text on iPhone and iPad up to `rowArtworkMaxSize`; Mac and TV fix it.
     var artworkSize: CGFloat {
@@ -701,6 +704,9 @@ struct DulcetSongRowMetrics: DynamicProperty {
 
     /// The download glyph grows with text only up to `songRowStatusGlyphMaxSize`.
     var statusGlyphSize: CGFloat { min(scaledStatusGlyphSize, DulcetMetrics.songRowStatusGlyphMaxSize) }
+
+    /// Who put a song into a shared playlist. Beside the title it keeps its size, so the title keeps its room.
+    var personSize: CGFloat { dynamicTypeSize.isAccessibilitySize ? scaledPersonSize : DulcetMetrics.songRowPersonSize }
 
     /// Only a row without artwork has a number column: an album's tracklist. A row with
     /// artwork marks the current song on the artwork, as Music's do, so no row of a list
@@ -887,6 +893,8 @@ struct DulcetTrackRow<Trailing: View>: View {
     /// stacks and it sits on the meta line under the full-width title instead of crowding it.
     let trailing: Trailing
     private var libraryQuickTarget: DulcetFavouriteTarget?
+    private var showsAdder = false
+    private var adder: DulcetPerson?
 #if os(tvOS)
     @State private var trackMenuPresented = false
 #endif
@@ -942,6 +950,14 @@ struct DulcetTrackRow<Trailing: View>: View {
         var copy = self
         copy.libraryQuickTarget = target
         return copy
+    }
+
+    /// Who put the song into a playlist several people share. A row whose adder nobody knows keeps the room, so the columns line up.
+    func showingAdder(_ shows: Bool, _ person: DulcetPerson?) -> Self {
+        var row = self
+        row.showsAdder = shows
+        row.adder = person
+        return row
     }
 
     /// The main row can explain an offline song while More remains a separate control.
@@ -1117,6 +1133,7 @@ struct DulcetTrackRow<Trailing: View>: View {
                         target: libraryQuickTarget,
                         albumRawID: store.libraryAlbumID(for: track)?.rawID,
                         style: .inline,
+                        offersOnlyAdding: true,
                         itemTitle: track.title
                     )
                 }
@@ -1188,6 +1205,10 @@ struct DulcetTrackRow<Trailing: View>: View {
                 .dulcetForeground(drawnSurface.primaryPair)
                 .accessibilityLabel(rowAccessibilityLabel)
                 .accessibilityHint(selection?.accessibilityHint ?? String())
+#if os(iOS)
+                .contentShape(Rectangle())
+                .onTapGesture { store.connectionNotice.say() }
+#endif
         } else if onActivate == nil {
             rowContent
                 .dulcetForeground(drawnSurface.primaryPair)
@@ -1370,6 +1391,9 @@ struct DulcetTrackRow<Trailing: View>: View {
 #else
             statusSlot
 #endif
+            if showsAdder {
+                adderDisc.frame(width: metrics.personSize)
+            }
             durationOrOffline
         }
     }
@@ -1398,6 +1422,7 @@ struct DulcetTrackRow<Trailing: View>: View {
                 titleStack
                 HStack(alignment: .center, spacing: DulcetSpacing.xs) {
                     statusGlyph
+                    adderDisc
                     // Leading-aligned under the title: the inline row's fixed column would
                     // right-align the time inside it and open a gap after the status glyph.
                     durationText(fixedColumn: false)
@@ -1405,6 +1430,11 @@ struct DulcetTrackRow<Trailing: View>: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    @ViewBuilder
+    private var adderDisc: some View {
+        if showsAdder, let adder { DulcetPersonDisc(person: adder, size: metrics.personSize) }
     }
 
     /// A fixed-width slot before the duration. Without a status there is no slot: no glyph is no view.
@@ -1636,7 +1666,9 @@ struct DulcetTrackRow<Trailing: View>: View {
 
     private var rowAccessibilityLabel: String {
         if let searchPresentation { return searchPresentation.label }
-        return isCurrent ? DulcetStrings.currentTrackAccessibility(accessibilityLabel) : accessibilityLabel
+        let label = isCurrent ? DulcetStrings.currentTrackAccessibility(accessibilityLabel) : accessibilityLabel
+        guard showsAdder, let adder else { return label }
+        return DulcetStrings.readerRowAccessibility(label, adder.isMe ? DulcetStrings.playlistAddedByYou : DulcetStrings.playlistAddedBy(adder.name))
     }
 
     private var rowAccessibilityValue: String {

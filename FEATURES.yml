@@ -6514,6 +6514,159 @@
       }
     },
     {
+      "id": "playlists.libraries",
+      "title": "Playlists in My Library and in the Server Library: keep somebody else's, and put one's own there with the right to",
+      "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#299-my-library-in-the-apps",
+      "gates": [
+        "account:authenticated",
+        "extension:dulcetLibrary:4"
+      ],
+      "conformance": [],
+      "platforms": {
+        "macos": {
+          "status": "partial",
+          "reason": "Core: PlaylistLibrariesTest (each library's own list, a server playlist kept and let go, kept without the server and sent on reconnect, one's own put on the server with the right to and taken out without it, a server with one list), PlaylistDownloadTest and PlaylistColumnsMigrationTest in :core:jvmTest. Both lists, + and \u2713, the menu's Add to and Remove from Server Library and a new playlist on the server were used in the Mac app against a disposable Dulcet Server, with and without the right to publish; not yet a UI test.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "playlist-libraries-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server with two accounts, put a playlist into the Server Library on this platform, keep it from the other account and leave it again, and read each step back from the server."
+          }
+        },
+        "ios": {
+          "status": "partial",
+          "reason": "Core: PlaylistLibrariesTest (each library's own list, a server playlist kept and let go, kept without the server and sent on reconnect, one's own put on the server with the right to and taken out without it, a server with one list), PlaylistDownloadTest and PlaylistColumnsMigrationTest in :core:jvmTest. Both lists, + and \u2713 and the menu's Add to and Remove from Server Library were used on an iPhone 18 Pro simulator against a disposable Dulcet Server; not yet a UI test.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "playlist-libraries-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server with two accounts, put a playlist into the Server Library on this platform, keep it from the other account and leave it again, and read each step back from the server."
+          }
+        },
+        "ipados": {
+          "status": "partial",
+          "reason": "Core: PlaylistLibrariesTest (each library's own list, a server playlist kept and let go, kept without the server and sent on reconnect, one's own put on the server with the right to and taken out without it, a server with one list), PlaylistDownloadTest and PlaylistColumnsMigrationTest in :core:jvmTest. On an iPad Pro 11-inch simulator against a disposable Dulcet Server, both libraries stood in the sidebar, a playlist was opened from it, and somebody's server playlist was kept and let go; not yet a UI test.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "playlist-libraries-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server with two accounts, put a playlist into the Server Library on this platform, keep it from the other account and leave it again, and read each step back from the server."
+          }
+        },
+        "tvos": {
+          "status": "planned",
+          "reason": "Apple TV keeps one list of every playlist the account may read this round (spec 29.9)."
+        },
+        "android": {
+          "status": "planned",
+          "reason": "Android keeps one list of every playlist the account may read this round (spec 29.9)."
+        },
+        "androidtv": {
+          "status": "planned",
+          "reason": "Android TV keeps one list of every playlist the account may read this round (spec 29.9)."
+        }
+      }
+    },
+    {
+      "id": "playlists.people",
+      "title": "The people of a playlist: its maker adds and removes them, each can leave, and one that somebody shared is new until it is opened",
+      "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#299-my-library-in-the-apps",
+      "gates": [
+        "account:authenticated",
+        "extension:dulcetLibrary:4"
+      ],
+      "conformance": [],
+      "platforms": {
+        "macos": {
+          "status": "partial",
+          "reason": "Core: PlaylistPeopleTest in :core:jvmTest (someone added is on the page and in the list before the server answers and gone again when it refuses; a shared playlist opened without a connection is new no longer, the server hears it at the next one, and a list read later doesn't bring it back). DulcetKit: thePeopleOfAPlaylistAreNamedInOneLine in PlaylistLibrariesTests (the line of names for two, three and many, with the person first on the page and last in a list). Not yet looked at in the app, and not yet a UI test.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "playlist-people-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server with two accounts, add a person to a playlist on this platform, open it from the other account and leave it again, and read each step back from the server."
+          }
+        },
+        "ios": {
+          "status": "partial",
+          "reason": "Core: PlaylistPeopleTest in :core:jvmTest (someone added is on the page and in the list before the server answers and gone again when it refuses; a shared playlist opened without a connection is new no longer, the server hears it at the next one, and a list read later doesn't bring it back). DulcetKit: thePeopleOfAPlaylistAreNamedInOneLine in PlaylistLibrariesTests (the line of names for two, three and many, with the person first on the page and last in a list). The names on a playlist's page and in the list, New and the number on Library's tab, adding, removing, stopping and leaving were used on an iPhone 18 Pro simulator against a disposable Dulcet Server with made-up accounts, in light and dark; not yet a UI test.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "playlist-people-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server with two accounts, add a person to a playlist on this platform, open it from the other account and leave it again, and read each step back from the server."
+          }
+        },
+        "ipados": {
+          "status": "partial",
+          "reason": "Core: PlaylistPeopleTest in :core:jvmTest (someone added is on the page and in the list before the server answers and gone again when it refuses; a shared playlist opened without a connection is new no longer, the server hears it at the next one, and a list read later doesn't bring it back). DulcetKit: thePeopleOfAPlaylistAreNamedInOneLine in PlaylistLibrariesTests (the line of names for two, three and many, with the person first on the page and last in a list). Not yet looked at in the app, and not yet a UI test.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "playlist-people-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server with two accounts, add a person to a playlist on this platform, open it from the other account and leave it again, and read each step back from the server."
+          }
+        },
+        "tvos": {
+          "status": "planned",
+          "reason": "Apple TV names the people and marks a new playlist, and changes nothing about them; not yet run there."
+        },
+        "android": {
+          "status": "planned",
+          "reason": "Android shows nothing of who is in a playlist yet."
+        },
+        "androidtv": {
+          "status": "planned",
+          "reason": "Android TV shows nothing of who is in a playlist yet."
+        }
+      }
+    },
+    {
+      "id": "playlists.made",
+      "title": "Playlists made on request by a model outside the server: from an idea, an artist's Essentials or one's own words; updated in place, undone once, copied to a playlist that stays",
+      "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#306-optional-playlists-made-on-request",
+      "gates": [
+        "account:authenticated",
+        "extension:dulcetPlaylistMaker:1"
+      ],
+      "conformance": [],
+      "platforms": {
+        "macos": {
+          "status": "partial",
+          "reason": "Server: PlaylistMakerTest in :server:test. Core: PlaylistMakerTest in :core:jvmTest (a request read with everything the maker said, a new one kept before it is made, one this version cannot read left out, nothing else asked of a server without a maker, outlines there before any request and none for an artist with few songs, a made playlist in the lists once its request says so). Ideas, the request with what goes in, Undo Update and an artist's Essentials were used in the Mac app against a disposable Dulcet Server with a real worker; not yet a UI test.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "playlist-maker-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server with a scripted worker in place of a model, make a playlist from an idea and from typed words on this platform, update it, undo that and copy it."
+          }
+        },
+        "ios": {
+          "status": "partial",
+          "reason": "Server: PlaylistMakerTest in :server:test. Core: PlaylistMakerTest in :core:jvmTest (a request read with everything the maker said, a new one kept before it is made, one this version cannot read left out, nothing else asked of a server without a maker, outlines there before any request and none for an artist with few songs, a made playlist in the lists once its request says so). On an iPhone 18 Pro simulator against a disposable Dulcet Server with a real worker, playlists were made from an idea and from typed words, updated and copied; not yet a UI test.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "playlist-maker-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server with a scripted worker in place of a model, make a playlist from an idea and from typed words on this platform, update it, undo that and copy it."
+          }
+        },
+        "ipados": {
+          "status": "partial",
+          "reason": "Server: PlaylistMakerTest in :server:test. Core: PlaylistMakerTest in :core:jvmTest (a request read with everything the maker said, a new one kept before it is made, one this version cannot read left out, nothing else asked of a server without a maker, outlines there before any request and none for an artist with few songs, a made playlist in the lists once its request says so). On an iPad Pro 11-inch simulator against a disposable Dulcet Server with a real worker, a playlist was made from an idea; not yet a UI test.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "playlist-maker-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server with a scripted worker in place of a model, make a playlist from an idea and from typed words on this platform, update it, undo that and copy it."
+          }
+        },
+        "tvos": {
+          "status": "planned",
+          "reason": "Apple TV shows made playlists like any other; asking for one is not offered there (spec 30.6)."
+        },
+        "android": {
+          "status": "planned",
+          "reason": "Android shows made playlists like any other; asking for one is not offered there yet (spec 30.6)."
+        },
+        "androidtv": {
+          "status": "planned",
+          "reason": "Android TV shows made playlists like any other; asking for one is not offered there (spec 30.6)."
+        }
+      }
+    },
+    {
       "id": "playback.equalizer",
       "title": "EQ presets for stereo playback",
       "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#1215-equalizer",
@@ -8170,6 +8323,56 @@
         "androidtv": {
           "status": "n/a",
           "reason": "Support is not offered on a television (spec 18.13)."
+        }
+      }
+    },
+    {
+      "id": "server.administration",
+      "title": "Server settings in the app for an administrator: where requests go, the Lidarr connection, requests that need an album, and who may add playlists to the server library",
+      "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#30-dulcet-api",
+      "gates": [
+        "server:dulcet.session:1"
+      ],
+      "conformance": [],
+      "platforms": {
+        "macos": {
+          "status": "partial",
+          "reason": "The page is compiled and wired into Settings for an administrator of a Dulcet Server. ServerAdministrationTest (core) covers the sign-in, the kept session, an unencrypted connection and its end; DulcetServerAdminTests (DulcetKit) covers the page's model; ApiAuthTest covers the server's side. OBSERVED on macOS: not yet looked at.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "server-administration-ui-proof",
+            "reason": "A UI test on a Mac must open Settings, Server against the local disposable Dulcet Server, connect a stand-in for Lidarr and read the state back."
+          }
+        },
+        "ios": {
+          "status": "partial",
+          "reason": "The page is compiled and wired into Settings for an administrator of a Dulcet Server. ServerAdministrationTest (core) covers the sign-in, the kept session, an unencrypted connection and its end; DulcetServerAdminTests (DulcetKit) covers the page's model; ApiAuthTest covers the server's side. OBSERVED 2026-12-23 on an iPhone simulator against a local disposable Dulcet Server: choosing Lidarr, connecting to a stand-in for it, and the list of requests that need an album.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "server-administration-ui-proof",
+            "reason": "A UI test on iPhone must open Settings, Server against the local disposable Dulcet Server, connect a stand-in for Lidarr and read the state back."
+          }
+        },
+        "ipados": {
+          "status": "partial",
+          "reason": "The page is compiled and wired into Settings for an administrator of a Dulcet Server. ServerAdministrationTest (core) covers the sign-in, the kept session, an unencrypted connection and its end; DulcetServerAdminTests (DulcetKit) covers the page's model; ApiAuthTest covers the server's side. OBSERVED 2026-12-23 on an iPad simulator against a local disposable Dulcet Server: the page and the list of requests that need an album.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "server-administration-ui-proof",
+            "reason": "A UI test on iPad must open Settings, Server against the local disposable Dulcet Server, connect a stand-in for Lidarr and read the state back."
+          }
+        },
+        "tvos": {
+          "status": "n/a",
+          "reason": "Server settings are offered on iPhone, iPad and Mac, never on a television."
+        },
+        "android": {
+          "status": "planned",
+          "reason": "The page is Apple only for now."
+        },
+        "androidtv": {
+          "status": "n/a",
+          "reason": "Server settings are not offered on a television."
         }
       }
     }

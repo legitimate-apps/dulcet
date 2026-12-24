@@ -20,7 +20,8 @@ Compatibility is proven by the suite in CONFORMANCE.md.
   Offline servers accept an unverified client (loopback or reverse-DNS scheme redirect only).
   Token prefixes: dulcet_at_, dulcet_rt_, dulcet_pat_.
 - Scopes: catalog:read, media:read, user:read, user:write, user:delete (removals: delete playlist or
-  entries, remove from My Library, delete a play), plays:write, account, admin, offline_access.
+  entries, remove from My Library, delete a play), plays:write, playlist:make (a playlist worker's
+  only scope), account, admin, offline_access.
 - Names: "sources" are the server's top-level folders (/sources, sourceId); "library" means only the
   user's My Library (/me/library, scope=library).
 - Ids: opaque strings, unique across all types, stable across retags and moves, never reused (even
@@ -59,6 +60,7 @@ Compatibility is proven by the suite in CONFORMANCE.md.
   POST /media/urls signs artwork or original-file URLs. GET /media/{grant} serves bytes with Range.
   Asking for a URL never records a play.
 - My Library: GET /me/library; PUT (user:write) | DELETE (user:delete) /me/library/{itemId}.
+  Takes playlists too. Own and shared-by-name playlists belong already and are not listed there.
   Per item, no cascade; idempotent.
 - Favourites/ratings: PUT|DELETE /me/favorites/{itemId}; PUT|DELETE /me/ratings/{itemId} {rating}.
   Offline outbox: POST /me/batch {operations[]}.
@@ -68,6 +70,9 @@ Compatibility is proven by the suite in CONFORMANCE.md.
   count); GET /now-playing (other users only if they turned on settings.shareNowPlaying).
 - Playlists: /playlists, /playlists/{id}, /playlists/{id}/items (entries have entryId, itemIds in
   bodies), revision + If-Match. Deleting a playlist or entries needs user:delete.
+  Private: its maker and the users it is shared with read it and change its items. Public: everyone
+  reads it; admins, and maker/shared users with permissions.publishPlaylists, change it. Each playlist
+  says what you may do: readOnly, sharedWithMe, peopleCount and people (its people only), permissions{editDetails,changeVisibility,delete}.
 - Queue: one per user, shared by all devices, one active device (like Spotify Connect).
   PUT /me/devices/{deviceId} to register; send Dulcet-Device-Id on every request.
   GET|PUT|PATCH /me/queue (revision; PUT/PATCH need If-Match, 412 returns current);
@@ -87,6 +92,8 @@ Compatibility is proven by the suite in CONFORMANCE.md.
   only), nowPlaying, scan, revoked, heartbeat (>= every 30 s). Data schemas: EventData.
 - Webhooks: /webhooks (scope account), Standard Webhooks signatures (webhook-id, webhook-timestamp,
   webhook-signature, HMAC-SHA256).
+- Sessions: POST /session (capability dulcet.session) with {username, password, scopes, clientId, name} answers like
+  /oauth/token; refresh there with client_id = clientId. For apps that already keep the password.
 - Account: GET|PATCH /me, POST /me/password, DELETE /me (account + user:delete + recent sign-in),
   /me/tokens, DELETE /me/tokens/{id}, GET /me/export (JSON Lines).
 - Admin: /users, /users/{id}, /admin/scans.
@@ -142,6 +149,25 @@ Fulfilled comes only from a complete scan match plus My Library; partial/unknown
 30-day default-list aging does not delete a wish. Rejection persists per user and reopens linked arrival.
 Discover returns age/stale; uncached outage503, generation expiry410. Images only from the server.
 Core, native readers/outboxes and app UI are later work; optional conformance profiles remain planned.
+
+Optional playlist maker v1: check capability dulcet.playlistMaker. A listener's request becomes a playlist
+made by a language model that runs outside the server. Client: GET /me/playlist-maker (makers seen, about,
+never, timeZone), GET|POST /me/playlist-recipes, GET|PATCH|DELETE /me/playlist-recipes/{id}, GET .../ingredients
+(everything the model will be told), POST .../make (202; again on a made one: update in place), .../questions,
+.../cancel, .../undo. Any artist with ten songs has an outline at artist:{artistId}. Event playlistRecipe says
+read again. POST /playlists/{id}/copy makes a copy no update touches; it needs no worker.
+Worker: token with playlist:make alone. POST /playlist-jobs/claim {makers:[{id,name}]} -> 204, or a job {id, kind,
+maker, system, prompt, tools:{url,token}|null, aliveEverySeconds}. Run the model with system, prompt and the MCP
+server in tools (Bearer token of that job) and no other tools, since titles and lyrics are untrusted text; POST
+.../alive while it runs, then POST .../finish {outcome, text}. 429 on make: the account's playlists for today are used up.
+The list is what the model saved with its tools. For ideas and questions, text is the answer. A second finish
+changes nothing. Event playlistJob says something is waiting; ask once a minute as well.
+A request, and what a model was told, is its owner's alone, also when the playlist is shared.
+
+Optional wish jobs v1: check capability dulcet.wishJobs. Scope wish:fulfil (admins grant it) opens /wish-jobs only.
+claim -> alive every aliveEverySeconds -> finish taken|unavailable|failed; PATCH reports requested|searching|unavailable.
+One job per album, never says who asked. Look before you add; after a lost answer GET the job, never repeat blindly.
+Only a server scan makes a job done. Delivery is off until PUT /admin/wish-delivery.
 
 ## Verified connections (compatibility stage)
 

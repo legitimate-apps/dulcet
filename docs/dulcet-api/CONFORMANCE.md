@@ -58,6 +58,7 @@ test mode:
 ```sh
 ./gradlew :dulcet-api-conformance:fatJar
 export DULCET_TOKEN=...          # user A: catalog:read media:read user:read user:write user:delete plays:write account
+                                 # DA-PL-3 publishes a playlist: on a server with permissions.publishPlaylists, turn it on for user A
 export DULCET_TOKEN_B=...        # user B, a second ordinary user
 export DULCET_ADMIN_TOKEN=...    # an admin, for scans, source visibility and the test hooks
 java -jar dulcet-api-conformance/build/dist/dulcet-api-conformance.jar \
@@ -234,6 +235,9 @@ Each check has a stable id (`DA-<area>-<n>`) so reports and claims can cite it.
 
 ### Other profiles
 
+- **Session (`dulcet.session`):** `/session` takes only the password, never `/rest`'s token and salt;
+  `admin` only for an administrator; the grant appears in `/me/tokens` and ends when it is revoked or the
+  password changes; the sign-in limits of `/oauth/authorize` apply.
 - **Device:** codes, `authorization_pending`, `slow_down`, expiry, approval (through `autoApprove`)
   and denial. The five-wrong-entries lockout is on the HTML verification page and stays a
   **manual** check, run by a person with the report's checklist.
@@ -350,6 +354,27 @@ zero new calls. Server JUnit evidence does not establish core or native app beha
 The existing runnable MCP profile does filter optional tool definitions by advertised capability
 version as well as scope. This preserves scope-only checks for all existing tools and prevents
 optional Discover/Wishlist tools from becoming mandatory on other Dulcet API servers.
+
+## Planned optional playlist maker profile
+
+`DA-PLAYLISTS-1` is a planned profile name, not a runnable profile or an earned compatibility claim.
+This lane supplies server fixture tests and a complete contract. A future profile must run against a
+disposable local fixture with a scripted worker in place of a model, and test: that a `playlist:make`
+token opens the three job routes and nothing else, that a job token opens only its own job and ends
+with it, that a second finish changes nothing, that an update keeps what the listener put in and leaves
+out what they took out, that undo restores the list, and that a request is never visible to anyone but
+its owner.
+
+## Planned optional wish jobs profile
+
+`DA-WISHJOBS-1` is a planned profile name, not a runnable profile or an earned compatibility claim. A
+future profile must run against a disposable local fixture with a scripted worker and an imitation of any
+outside program, and test: that a `wish:fulfil` token opens the job routes and nothing else; that a second
+worker can neither update nor finish a job it didn't take; that a claim in vain writes nothing; that two
+wishes for one album make one job and an artist wish none; that a silent worker loses its job; that a
+second finish changes nothing; that a new wish, or a wish set back to `wanted`, makes an unavailable job wait
+again with its failures counted from zero; that a job never says who asked; that only a scan makes a job `done`; and
+that a stored key never appears in an answer, an error or a log.
 
 ## Verified connections phase 1
 

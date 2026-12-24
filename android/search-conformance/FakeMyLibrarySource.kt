@@ -92,6 +92,7 @@ class FakeMyLibrarySource(
             AndroidLibraryEntityKind.Track -> if (songs.none { it.rawId == target.rawId }) {
                 songs += MyLibrarySong(target.rawId, target.rawId, null, null, null, -1, null, pending = true)
             } else songs.replaceAll { if (it.rawId == target.rawId) it.copy(pending = true) else it }
+            AndroidLibraryEntityKind.Playlist -> Unit
         }
         republish()
         return true
@@ -108,6 +109,7 @@ class FakeMyLibrarySource(
             }
             AndroidLibraryEntityKind.Artist -> artists.removeAll { it.rawId == target.rawId }
             AndroidLibraryEntityKind.Track -> songs.removeAll { it.rawId == target.rawId }
+            AndroidLibraryEntityKind.Playlist -> Unit
         }
         republish()
         return true

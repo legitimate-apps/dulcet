@@ -35,7 +35,7 @@ fun j(vararg fields: Pair<String, Any?>): JsonObject = JsonObject(fields.associa
 fun iso(at: Long): String = DateTimeFormatterBuilder().appendInstant(3).toFormatter().format(Instant.ofEpochMilli(at))
 fun hash(text: String): String = hash(text.toByteArray())
 fun hash(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
-val API_SCOPES = setOf("catalog:read", "media:read", "user:read", "user:write", "user:delete", "plays:write", "account", "admin", "offline_access")
+val API_SCOPES = setOf("catalog:read", "media:read", "user:read", "user:write", "user:delete", "plays:write", "playlist:make", "account", "admin", "wish:fulfil", "offline_access")
 private val bodyKey = AttributeKey<JsonObject>("dulcet.api.body")
 private val contextKey = AttributeKey<ServerContext>("dulcet.api.context")
 private val syncKey = AttributeKey<String>("dulcet.api.sync")
@@ -69,7 +69,10 @@ internal suspend fun ApplicationCall.reply(answer:CachedResponse) {
 internal suspend fun ApplicationCall.receiveBody() {
     if(receivedKey !in attributes) attributes.put(receivedKey,try { Result.success(bodyText()) } catch(e:ApiProblem) { Result.failure(e) })
 }
+/** A request that names neither a length nor an encoding has no body (RFC 9112, 6.3). Asked for one all the same, the engine waits until the client hangs up. */
+internal fun ApplicationRequest.hasBody() = HttpHeaders.ContentLength in headers || HttpHeaders.TransferEncoding in headers
 private suspend fun ApplicationCall.bodyText(): String {
+    if (!request.hasBody()) return ""
     val length = request.headers[HttpHeaders.ContentLength]?.toLongOrNull()
     if (length != null && length > 1024 * 1024) throw ApiProblem(413,"invalid-request", "Body exceeds 1 MiB")
     val channel=receiveChannel()
@@ -111,12 +114,13 @@ suspend fun ApplicationCall.send(value: JsonElement, status: Int = 200, etag: St
     // An answer made outside a transaction, with somebody else's server asked in between, goes only to who may still have it.
     if(!deferred && request.httpMethod==HttpMethod.Get) attributes.getOrNull(askedKey)?.let { (p,scopes) -> ctx?.apiAuth?.live(p,*scopes.toTypedArray()) }
     val effectiveTag = etag ?: if (cacheable && request.httpMethod == HttpMethod.Get && status == 200 && ctx != null) "${ctx.journal.instanceId}.${hash(value.toString())}" else null
+    val admin = attributes.getOrNull(askedKey)?.second?.contains("admin") == true
     val quoted = effectiveTag?.let { if (it.startsWith('"')) it else "\"$it\"" }
     if (quoted != null) {
         header(HttpHeaders.ETag, quoted)
-        header(HttpHeaders.CacheControl, "private")
+        header(HttpHeaders.CacheControl, if (admin) "private, no-store" else "private")
         header(HttpHeaders.Vary, "Authorization")
-    }
+    } else if (admin && response.headers[HttpHeaders.CacheControl] == null) header(HttpHeaders.CacheControl, "no-store")
     attributes.getOrNull(syncKey)?.let { header("Dulcet-Sync-Cursor",it) }
     if (quoted != null && request.httpMethod == HttpMethod.Get && request.headers[HttpHeaders.IfNoneMatch]?.split(',')?.map(String::trim)?.any { it == quoted || it == "W/$quoted" || it == "*" } == true) {
         attributes.put(responseKey, CachedResponse("",304,quoted,j()))
@@ -202,8 +206,10 @@ class DulcetApi(private val ctx: ServerContext) {
                     operation=="/me/tokens" || operation=="/me/password" -> arrayOf("account")
                     operation=="/playlists" || operation=="/me/batch" || operation.startsWith("/playlists/") -> if(operation=="/me/batch") emptyArray() else arrayOf("user:write")
                     operation=="/me/plays" -> arrayOf("plays:write")
+                    operation.startsWith("/me/playlist-") -> arrayOf("user:write")
                     operation=="/playback/decisions" -> arrayOf("media:read")
                     operation.startsWith("/admin/") || operation=="/users" -> arrayOf("admin")
+                    operation.startsWith("/wish-jobs") -> arrayOf("wish:fulfil")
                     operation.startsWith("/me/queue") -> arrayOf("user:write")
                     operation.startsWith("/webhooks") -> arrayOf("account")
                     else -> emptyArray()
@@ -263,8 +269,8 @@ class DulcetApi(private val ctx: ServerContext) {
             whole(ctx).get("/capabilities") {
                 val header=call.request.headers[HttpHeaders.Authorization]
                 val p=header?.let { call.principal(ctx) }
-                val fields=j("apiVersion" to "1.0","server" to serverInfo(),"capabilities" to j("dulcet.sync" to j("versions" to listOf(1)),"dulcet.home" to j("versions" to listOf(1))).let { kotlinx.serialization.json.JsonObject(it + (if(ctx.config.routes.isNotEmpty()) j("dulcet.routes" to j("versions" to listOf(1))) else j()) + (if(ctx.config.discover.enabled) j("dulcet.discover" to j("versions" to listOf(1))) else j()) + (if(ctx.config.discover.wishlistEnabled) j("dulcet.wishlist" to j("versions" to listOf(1))) else j())) },"limits" to j("maxPageSize" to 500,"maxBatchSize" to 500,"maxAlbumTracks" to 500,"syncRetentionDays" to 90,"maxTokenLifetimeDays" to 365,"mediaUrlTtlSeconds" to 21600,"artworkUrlTtlSeconds" to 604800),"auth" to j("flows" to listOf("authorization_code","device_code","refresh_token","personal_token"),"scopes" to API_SCOPES.toList()))
-                call.send(if(p==null) fields else JsonObject(fields+j("permissions" to j("scopes" to p.scopes.toList(),"download" to ("media:read" in p.scopes && ctx.apiUsers.download(p.user.id)),"admin" to ("admin" in p.scopes)))))
+                val fields=j("apiVersion" to "1.0","server" to serverInfo(),"capabilities" to j("dulcet.sync" to j("versions" to listOf(1)),"dulcet.session" to j("versions" to listOf(1)),"dulcet.home" to j("versions" to listOf(1)),"dulcet.playlistMaker" to j("versions" to listOf(1))).let { kotlinx.serialization.json.JsonObject(it + (if(ctx.config.routes.isNotEmpty()) j("dulcet.routes" to j("versions" to listOf(1))) else j()) + (if(ctx.config.discover.enabled) j("dulcet.discover" to j("versions" to listOf(1))) else j()) + (if(ctx.config.discover.wishlistEnabled) j("dulcet.wishlist" to j("versions" to listOf(1)),"dulcet.wishJobs" to j("versions" to listOf(1))) else j())) },"limits" to j("maxPageSize" to 500,"maxBatchSize" to 500,"maxAlbumTracks" to 500,"syncRetentionDays" to 90,"maxTokenLifetimeDays" to 365,"mediaUrlTtlSeconds" to 21600,"artworkUrlTtlSeconds" to 604800),"auth" to j("flows" to listOf("authorization_code","device_code","refresh_token","personal_token"),"scopes" to API_SCOPES.toList()))
+                call.send(if(p==null) fields else JsonObject(fields+j("permissions" to j("scopes" to p.scopes.toList(),"download" to ("media:read" in p.scopes && ctx.apiUsers.download(p.user.id)),"admin" to ("admin" in p.scopes),"publishPlaylists" to ("user:write" in p.scopes && ctx.access.publishPlaylists(p.user.id))))))
             }
             get("/openapi.yaml") { call.respondText(DulcetApi::class.java.classLoader.getResourceAsStream("dulcet-api/openapi.yaml")!!.bufferedReader().use { it.readText() },ContentType.parse("application/yaml")) }
             ctx.apiAuth.install(this)
@@ -281,9 +287,11 @@ class DulcetApi(private val ctx: ServerContext) {
                 call.send(j("shelves" to shelves))
             }
             ctx.apiWishlist.install(this)
+            ctx.apiWishJobs.install(this)
             ctx.apiDiscover.install(this)
             ctx.apiCatalog.install(this)
             ctx.apiUserData.install(this)
+            ctx.apiPlaylistMaker.install(this)
             ctx.apiMedia.install(this)
             ctx.apiSync.install(this)
             ctx.apiQueue.install(this)

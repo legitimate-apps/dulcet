@@ -3419,7 +3419,10 @@ and reconciliation against a changed server item. The platform owns the **execut
   says it resumes, and it asks only about a row whose transfer ended and was recorded (`queued` or
   `interrupted`); a row still `downloading` with no task died mid-write, and its file is always
   deleted (§28, 2026-10-05). Apple resumes none; Android resumes a row of its own account that holds
-  `Range` resume data.
+  `Range` resume data. A row recorded `complete` or `stale` whose file has its recorded length stands:
+  the file is not opened and the row is not written. A missing file, or one of another length, is
+  handled as before. Playback validates the file it opens. On Apple, signing in to the account this
+  launch has already reconciled does not reconcile it again (§28, 2026-12-23).
 - **Apple: a process that dies with a download outstanding (§28, 2026-10-07).** The background
   session finishes the transfer without the app, and the next process to launch reconciles it into the
   downloaded row with the same `downloadId`. That launch may be the system's or the person's, and a
@@ -4944,7 +4947,8 @@ offline on Android; on Apple only over an empty list); `unverified(changing)` (t
 1. every list page a screen requested and received, plus at most **one page of look-ahead** past the
    viewport;
 2. every album, artist and playlist the person **opened** (the detail read, with tracks or entries);
-3. **detail look-ahead** (below): the `getAlbum` of albums in or next to the viewport;
+3. **detail look-ahead** (below): the `getAlbum` of albums in or next to the viewport, and once the
+   `getPlaylist` of playlists there;
 4. every entity returned by a search the person ran (the entities, not the result list);
 5. the metadata of every track that was queued or played — already cached by (1)–(4), because a
    track can only be queued from a screen that read it — **pinned** while it is in the queue;
@@ -4967,6 +4971,9 @@ the next viewport-height beyond it, most-central first, subject to all of:
 - online only, and not on a network the platform reports as constrained or expensive (Low Data Mode,
   a metered connection);
 - cancelled as soon as its album leaves the look-ahead region.
+
+A list of playlists reads ahead the same way, each playlist only while its songs were never read on this
+device: its row or tile shows the covers of its first songs, the same picture as its page (§18.6).
 
 At the sizes measured in §16.9 (~3 KB and ~5 ms per `getAlbum` on a LAN — a two-track album; real
 albums are larger, ASSUMED under 20 KB), a settled viewport costs under 0.5 MB and is bounded by
@@ -5058,7 +5065,7 @@ or "sync".
 | surface | offline |
 |---|---|
 | a list window that was read | its cached pages, `cached(offline)`, with coverage |
-| a list never read (a sort order never chosen, a genre never opened) | the **local view** of the cached entities of that kind, sorted locally and labelled "Available offline"; `unavailable` only when there are none |
+| a list never read (a sort order never chosen, a genre never opened) | the **local view** of the cached entities known to belong in that list, sorted locally and labelled "Available offline"; `unavailable` when there are none. A genre shows its own albums, years theirs, Recently and Most Played those with a known play; when an album was added is not cached, so Newest has no local view |
 | an album that was opened or looked ahead | its tracks, each with playability |
 | an album seen only in a grid | its cached summary (title, artist, year, artwork if cached), and `unavailable` for the track list — distinguished from an album with no tracks by `detail_complete`, never by `songCount` (§16.11) |
 | downloads | always complete: pinned metadata and artwork |
@@ -6338,6 +6345,7 @@ with the artist's own songs. Album and playlist headers use the same own-collect
   `getPlaylist`, one response each, cached as seen with the entries in the server's order. A
   playlist's header carries its owner, song count, duration, cover art, comment, visibility, and
   whether this account may edit it.
+  A server with a list in each library (§29.9) also says whose library a playlist is in and who may do what.
 
 **Adding songs in one pass.** Add Songs holds an ordered pending selection while the person searches and switches
 between Search and Library. Activating a song toggles it: a picked row shows a check and speaks Added, and activating
@@ -8297,7 +8305,8 @@ routes existed for `DulcetMacRelease`). `tools/verify_release_policy.py` now hol
   (OBSERVED 2026-09-26): the bare scheme prefixes in UI copy, `www.apple.com` (plist DTDs),
   `support.apple.com`, `music.example.com` (a placeholder), `music.example.invalid` and
   `query.invalid` (reserved names in shared code), `localhost` and `127.0.0.1` (Ktor's default and a
-  loopback pattern), and `ktor.io` and `youtrack.jetbrains.com` (library diagnostics). The authority
+  loopback pattern), and `ktor.io` and `youtrack.jetbrains.com` (library diagnostics). Since then
+  `musicbrainz.org` is on it: its album search, opened in the browser from the Server page. The authority
   is captured, then parsed rather than merely matched: userinfo up to the last `@` is dropped, a
   bracketed IPv6 literal is a host of its own, percent-escapes are decoded, and a *captured*
   authority that parses to neither a hostname nor an IP literal is refused. The capture is an
@@ -8775,11 +8784,98 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-23 — The people of a playlist, in the app (`dulcetLibrary` v4, §29.9).** Whoever made a playlist and
+may share adds and removes people who have an account on the server, and each of them can leave. The playlist's
+page and its row in My Library name them, and one that somebody shared is new until the person opens it. A change
+shows before the server answers and is taken back when it refuses. The word that a playlist was opened is the
+only one that waits for a connection; everything else about people needs the server. Version 4 covers these calls,
+so the app asks for nothing else. The core keeps the names and the "new" on `cache_playlist` (SQLDelight schema
+v24) and a playlist's page of people as it was last read. **OBSERVED** in `PlaylistPeopleTest`, against an
+in-process server that answers by the wire contract.
+
+**2026-12-23 — The Mac's Songs are as long as the server's list, and the reader can go to a place in it (§16.9, §16.12).**
+Where the server gives a total, the table has a row for every song and one that is not read yet is empty: it
+takes no selection, menu, play or drag, and VoiceOver passes over it. When the table rests on such rows, the
+reader reads the window anew at their positions with the page after it (`jumpToPositions`); a newer place ends
+the read for an older one. Offline, with words typed or without a total the table has the rows it has. While
+another order is read whose first rows are not here, the rows of the order left stay.
+
+**2026-12-23 — A music folder that goes away during a scan is not taken for deleted songs (§29.2).** A
+drive that dropped out while Dulcet Server walked it, or a folder it could not look into, used to take
+its songs out of the catalog. What a walk did not find is now looked for again before it counts as
+deleted. A drive mounted below the music folder that is away for the whole scan still looks like an
+empty folder. A separate Atmos folder is not checked this way.
+
+**2026-12-23 — Dulcet API v1 gains `POST /session` (§30).** The apps use `/rest` with the password they
+keep, and an administrator's page needs Dulcet API. A second sign-in in a browser would only be in the
+person's way, and an administrator's rights must not ride in a `/rest` query. So an app may exchange the
+password, sent in the body, for the token endpoint's access and refresh token. Only the password counts:
+the `t` and `s` of `/rest` stand in URLs. The limits are the sign-in page's; `admin` stays with
+administrators; the grant can be seen and revoked under `/me/tokens` and ends with the password.
+Announced as `dulcet.session` v1; without it the app shows no administrator's page.
+The stored password goes only over HTTPS by itself; over plain HTTP the person types it. The session is
+kept in the Keychain on that device and revoked on the server when the account is removed.
+**2026-12-23 — Playlists stand in My Library and in the Server Library (`dulcetLibrary` v4, §18.6, §29.9).**
+A Dulcet Server that advertises version 4 says of every playlist whose library it is in. My Library lists the
+person's own, those shared with them by name and those they kept with +; the Server Library lists what somebody
+put there for everyone (`public`), with the maker's name. It is one playlist in either: keeping one, letting it
+go, putting it on the server and taking it out never makes a copy. Who may change the songs, the name, the
+visibility and who may delete is the server's answer per playlist and person, and the app does not work it out.
+Servers without version 4 keep the one list. In the core (SQLDelight schema v23) these facts stand on
+`cache_playlist`, and `my_library_state` holds whether the server keeps two lists and whether the account may
+publish. **OBSERVED** in `PlaylistLibrariesTest`, against an in-process server that answers by the wire contract.
+**2026-12-23 — Dulcet API v1 gains playlists made on request (§30.6).** An optional capability,
+`dulcet.playlistMaker` v1: a listener writes or picks a request, a language model outside the server makes
+the playlist from the music on it, and the result is an ordinary playlist that can be updated in place,
+undone once and copied. Nothing is made unasked. The model runs in a worker with a token of its own, for
+which the scope `playlist:make` is new; a job's tools open only to that job's token. Two event types,
+`playlistRecipe` and `playlistJob`, are new. `POST /playlists/{playlistId}/copy` works for every playlist and
+needs no worker. A client that uses `/rest` finds the listener's side there, as the extension `dulcetPlaylistMaker`
+v1. Additive: a client that knows none of it sees ordinary playlists, and the tables are separate, so the server
+version before this one runs on the same database.
+
+**2026-12-23 — Dulcet Server: a private playlist is private from admins too, and one rule decides who may read
+and change a playlist (§29.4).** The rule used to be written out at each place that needed it, and `/rest` treated
+an admin as a reader of everything, as Navidrome does. The rule now lives in one function, a playlist can have
+members beside its maker, and existing databases get new change triggers with schema 16. Naming members has no
+route yet. An admin can now change a public playlist of somebody else. Publishing takes the new account permission
+`publishPlaylists`, off by default and set by an admin, where `share` used to be enough; whoever had a public playlist and may share
+gets it once, in the upgrade. A readable playlist can be kept in My Library
+(`dulcetLibrary` version 4), and the server remembers who added each song of a playlist, for the people of that
+playlist only.
+
+**2026-12-23 — A scan takes nothing out of a library (§29).** When a scan divided an album, whoever had added
+it kept a row for an album that was gone, and so lost its songs, their favourite and their rating; a song that
+left an added album was lost to them too. Now each song that goes to another album stays in their library as a
+song, with the time the album was added. The new albums are not added, since they may hold many songs the
+person never chose. That holds for songs whose files are away during that scan, for songs that go on as another
+edition, and for an album that joins one that was there already, unless the person had added that one too. Two
+copies of one release still become one, and an album that only gets another name stays added. The favourite, the
+rating and the play count of a divided album go to the part with most of its songs, of equal parts the one with
+the lowest id. The library clock `changed` moves for each person whose rows a scan rewrites.
+**2026-12-23 — One song can be asked for by its ISRC, and an open album's page says what is here (§30.7).** A wish
+for a song takes `isrc` in `externalIds` (`isrc:` over `/rest`), so a song from the open catalogue or a streaming
+service needs no MusicBrainz id. Its album is the one the person was looking at if that has the song, otherwise the
+original before a collection; only the song goes into the library. The page of an album from the open catalogue says for
+each song whether the server has it, and leads to its artist, `deezer:` in `/discover/artists/{mbid}`. OBSERVED: for one
+Radiohead ISRC Deezer names a collection by several artists, MusicBrainz the studio album. Additive: `isrc` and
+`deezerArtistId` in `externalIds`, `artistItem` on an album page's item.
+
+**2026-12-23 — A start no longer opens every downloaded file, and Home's stored page keeps its covers (§14.5,
+§16.14).** Reconciliation read the first 64 KiB of each finished download, checked them, and wrote the row
+again; on Apple on the main thread, once at launch and once more after signing in. OBSERVED in the iOS simulator
+with 58 songs, optimized build, five starts on a heavily loaded computer: the main thread did not rest between
+Home's first and second frame (0.46 to 0.73 s), and 0.10 to 0.33 s of that was this work. The effect on an
+iPhone is not measured yet. A finished file at its recorded length now stands without being read, and the same
+account is reconciled once. The stored page now also holds covers the app made itself and covers it had in
+another size, remembers which cards have none, and is written a second after a change and when the app leaves
+the foreground.
+
 **2026-12-23 — An added album brings its songs into My Library, and one song can leave alone (§29.9;
 `dulcetLibrary` version 3).** An added album stood under Albums only: its songs were missing under Songs, in
 their count and in Shuffle, and removing one song removed the album. With `albumSongs=true` the server lists
 and counts them, worked out on every read and stored nowhere, so a song a scan brings is in at once. Removing
-one song replaces the album's row by rows for its other songs. A scan moves no library clock, so the answer
+one song replaces the album's row by rows for its other songs. A scan that brings songs moves no library clock, so the answer
 also has a figure over the song ids (`songSet`), which the app compares and checks its own set against. The
 probe the app sends at each start used to compare the clock alone. The answer says when each item was added
 too (`dulcetAdded`), and Recently Added goes by it. The server's tables stay as they are, the device keeps the
@@ -8794,12 +8890,18 @@ person's own albums, artists and songs, and in their counts. A download still wr
 
 **2026-12-23 — Dulcet Server reads covers before they are asked for (§29).** The first page to show an
 album waited until each of its songs' pictures had been read. After a start and after a scan the server
-now reads the ones it does not know, one file at a time at the lowest priority, the newest and the most
-played albums first. It waits while a scan runs, music is transcoded or a request is being answered, a
+now reads the ones it does not know, one file at a time at the lowest priority: one for every album, then the
+rest, each time the newest and the most played albums first. It waits while a scan runs, music is transcoded or a request is being answered, a
 long download for its first half minute. What was read is remembered by the file's identity, so a restart
 goes on where it stopped, and a file without a picture is asked once until it changes. A page that meets
 an unread cover reads it as before. The address of a picture is given out before it is written down, so
 asking for addresses no longer waits for a scan to finish writing.
+**2026-12-23 — Offline, a list never read shows only what belongs under its name (§16.14).** Every album list
+never read fell back to all cached albums by title. A genre opened for the first time without the server
+showed the albums of other genres under its own name (OBSERVED in the Mac app), and Recently Played and Newest
+an alphabetical list. The local view now keeps the albums known to belong: by genre, by year, by a known
+rating, favourite or play, the played ones in the order the list promises. Where none is known the page says it
+is unavailable. The alphabetical lists and Random still show every cached album.
 
 **2026-12-23 — On Apple, Next plays the song that is prepared already (§12.8).** Every Next used to throw the
 preloaded item away and open the same song again, so on a slow link the listener waited for bytes that had just
@@ -8820,6 +8922,29 @@ one scan and for exactly the folders an account may see, and both are read again
 unknown value is refused, not ignored, so a client never shows a list under the wrong heading. No index was
 added: each one would lengthen the write that ends a scan. The contract is in
 `docs/dulcet-server/dulcet-song-sort-extension.md`.
+
+**2026-12-23 — Albums to ask for come from an open catalogue (§30.7).** Where requests are connected, the album
+search outside the server answers from Deezer's open catalogue instead of MusicBrainz, which stays the answer
+when Deezer fails. OBSERVED from a server's network: 13 of 13 searches answered in 0.27 to 0.58 s, against 5 of 20
+within 2 s before. An artist's name
+brings that artist's own albums, best known first (OBSERVED: 20 searches in 0.24 to 0.73 s, the first 2.6 s). The MusicBrainz id is looked up after someone asked: by barcode, by MusicBrainz's own link to
+the album's page, or by exact title and artist when only one album fits (OBSERVED: 10 and 3 of 13 by barcode and
+name). Without a certain album nothing is fetched, and an administrator can name it. Additive: `deezerAlbumId` in
+`externalIds`, `match` on `Wish`, `externalIds` on the admin's PATCH.
+
+**2026-12-23 — Dulcet API v1 gains wish jobs (§30.7).** An optional capability, `dulcet.wishJobs` v1: a
+requested album becomes a job that a program outside the server takes, and the people who asked see what
+became of it. New are the scope `wish:fulfil`, the event `wishJob`, the webhook `wishJob.waiting`, four MCP
+tools and the settings `/admin/wish-delivery` and `/admin/connections/lidarr`. Delivery is off until an
+administrator turns it on. Additive: `wishlist.requested` and the wish routes are unchanged, `Wish` gains the
+optional `waitingForApproval`, and the tables are separate, so the server version before this one runs on the
+same database.
+
+**2026-12-23 — iPhone and iPad say a server that is away for a few seconds, not for as long as it is away
+(§16.14).** The message appears when the connection goes and leaves after five seconds (twenty with VoiceOver,
+which also reads it out). It returns when someone asks for the server: a tap on a song that is not on the device,
+a pull to refresh, a search. Songs that cannot play stay pale. A page with nothing to show carries the message
+and Try Again itself. Apple TV and the Mac are unchanged.
 
 **2026-12-23 — Home stands with held places from its first frame at a cold start (§16.9, §16.14).** Home's
 stored shelves are read first and by themselves; New's, and the artists of its cards, follow. OBSERVED on an
@@ -17485,6 +17610,10 @@ Work already admitted can overlap a new scan or transcode.
 - Rescans are incremental: only files whose size, mtime or sidecar changed are probed again.
 - An unreadable or missing root/subfolder, or a scan that would leave no usable tracks, refuses
   the scan, keeps the catalog and scan clock, and reports the refusal. `force` does not bypass this.
+  *Since 2026-12-23* a catalog song the walk did not find is looked for again: if it is there, the
+  folder is walked again, up to three times in all, and then the scan is refused. It is refused too
+  when that look fails for any reason but the song being gone, or when a folder above the song is no
+  longer on the drive the walk began on.
 - `lastScan` is the clients' equality-only scan clock (TRAPS 19). The periodic check
   (`--rescan-interval`) writes nothing, and leaves `lastScan` alone, when no file, sidecar or folder
   image changed. A forced scan (at start or `startScan`) always advances it.
@@ -17515,11 +17644,33 @@ Work already admitted can overlap a new scan or transcode.
 - Each user has their own stars, ratings, play counts and last-played times. A scrobble counts
   toward the song, the album and the artist. A scrobble of an id the server does not hold is
   accepted and dropped.
-- Playlists are per user:
-  - `readonly` is true when the requesting user is not the owner.
-  - An admin sees every user's playlists, read-only.
+- Who may see and change a playlist is one rule for every protocol (`auth/PlaylistAccess.kt`). A playlist is
+  in the Server Library when it is `public`; `playlist_member` holds the people its maker named.
+  - Its maker and members read it, and everyone does while it is public. An admin does not see somebody
+    else's private playlist: it is not listed and answers code 70. This differs from Navidrome 0.63.2 on
+    purpose (§18.6), which lists every user's playlists for an admin; who made a playlist private meant it.
+  - Songs: while it is private, the maker and members change them. While it is public, admins do, and those of
+    the maker and members who may publish.
+  - Name and description: the maker while it is private; while it is public, admins and a maker who may publish.
+  - Making it public takes its maker and that permission. Its maker and admins may always take it back.
+    Only its maker names people and deletes it. An admin always has the permission.
+  - The permission is `publishPlaylists`: off until an admin turns it on for an account (Dulcet API
+    `/users`), never by the account itself. What is stored is only what an admin set, so the right that
+    comes with the role ends with it. Playlists already public stay public.
+  - `share` is the right to let other people see something of one's own: what they are playing now, and playlists
+    they share by name. Without it a maker cannot add people and does not see who else has an account, because a
+    server can have people on it who don't know each other. Taking people off and leaving need no right.
+  - Every playlist says what the requesting user may do with it, from the function that decides the writes
+    (`dulcet-library-extension.md`, Playlists; Dulcet API `readOnly`, `sharedWithMe` and `permissions`).
+  - `readonly` is true when the requesting user may not change its songs.
+  - A value sent back as it already is counts as no change. A refusal is code 50.
+  - A change is journalled for the maker and each member, or for everyone while it is public. Whoever is taken
+    off gets a `delete` with reason `hidden`. Making one private expires the sync cursors, as before.
   - An empty `name` on update is ignored, and an empty `comment` clears the comment.
   - A replace with no `songId` changes nothing.
+  - Playlists in My Library are one's own, those shared by name, and those kept from the Server Library, which
+    are rows of `library_item`. Triggers remove such a row as soon as its user can no longer read the
+    playlist, and move the library clock.
 - My Library is per user: the `dulcetLibrary` extension
   (`docs/dulcet-server/dulcet-library-extension.md`). The apps' split per account is My Library
   plus Browse. Browse is the whole catalog, which every server already offers. My Library is
@@ -17819,7 +17970,7 @@ difference are recorded in `docs/dulcet-server/README.md`.
 
 ### 29.9 My Library in the apps
 
-The client side of `dulcetLibrary` v1 to v3. Code: `core/.../MyLibrary.kt` (detection, refresh, read
+The client side of `dulcetLibrary` v1 to v4. Code: `core/.../MyLibrary.kt` (detection, refresh, read
 model, presentation), the favourites outbox (`MutationField.InLibrary`), `AppleMyLibraryClient` and
 `AndroidMyLibrary`. Tests: `MyLibraryTest`, against an in-process server that follows the wire
 contract.
@@ -17845,6 +17996,33 @@ defines 70 as requested data not found and 0 as generic; 0 does not establish en
 A server advertising only a later version is treated as not advertising one this client
 implements. `CapabilitySet.dulcetLibraryVersion()`
 gives the same answer from a negotiated capability set.
+
+**Playlists in both libraries (version 4).** The app reads `getPlaylists` once and shows views of it:
+`playlists.mine`, `playlists.server`, and all of it where a person picks a playlist to add to. `.page` after a
+name is the list's own page, the only one that follows the text typed there. On each playlist the server states,
+for the person asking: `dulcetInLibrary` (own, shared with them by name, or kept), `dulcetShared`,
+`dulcetOwnerName`, `readonly` (the songs), `dulcetMayRename`, `dulcetMayDelete`, and `dulcetMayPublish`, which
+is whether they may flip `public` from what it is now. A field left out is false. `getDulcetLibrary` answers
+`publishesPlaylists` for an account that may put playlists in the Server Library. Somebody else's playlist is
+kept and let go with `addToDulcetLibrary` and `removeFromDulcetLibrary` and `playlistId`; its change waits in
+the favourites outbox with every other add and remove, under a key of its own, because keys that begin with
+`playlist.` are playlist edits. `public` is an ordinary detail of a playlist edit. A playlist is never listed by
+`getDulcetLibrary`, never a favourite and never rated. The first time a server says it keeps both lists, and
+whenever the right or the library clock moves, the list is read again; until then one's own playlists are
+taken to be in My Library.
+
+A playlist shared with people by name says so to those in it: `dulcetPeople` is how many they are, its maker
+included, and `getPlaylist` names who added each song (`dulcetAddedBy`, `dulcetAddedById`, `dulcetAddedByMe`).
+Its rows then end in a small disc with that person's initial, "Y" on one's own. A song whose adder the server
+doesn't know has none, and nobody outside the playlist is told any of this.
+
+`dulcetPeopleNames` names the first five of them, the maker first, and `dulcetNew` marks a playlist that somebody
+shared and the person hasn't opened. `getDulcetPlaylistPeople` answers who is in it and, for a maker who may
+share, who could be added; only then does the app offer to change anything. `updateDulcetPlaylistPeople` adds and
+removes, or leaves, and its answer goes into the cached playlist, so no list has to be read again for it. After
+leaving, the list is read anew. `seenDulcetPlaylist` follows when the person opens the page; opened without a
+connection, the mark goes at once and the call is sent with the outboxes at the next one, and a list read before
+that doesn't bring it back. People are told apart by id, because two can have one name.
 
 **One seam for the wire.** Detection, paging and add/remove go through `MyLibraryTransport`.
 `OpenSubsonicMyLibraryTransport` is the only implementation; another protocol can replace it
@@ -18134,3 +18312,54 @@ MCP tools search_discover, list_wishes and add_wish require both scope and the a
 capability version. Existing tools retain scope-only gating. There is no admin Wishlist tool.
 The registry and existing MCP conformance check understand optional tools. Planned profiles
 DA-DISCOVER-1 and DA-WISHLIST-1 are documented, but are not runnable profile claims in this lane.
+
+### 30.6 Optional playlists made on request
+
+`dulcet.playlistMaker` v1. The [API guide](../../dulcet-api/README.md#optional-playlist-maker-version-1) has the
+routes, scopes and events, and [dulcetPlaylistMaker](../../dulcet-server/dulcet-playlist-maker-extension.md) the
+listener's side of it for clients that use `/rest`; this section has the reasons.
+
+**The server knows the library, the worker knows the model.** The server writes the prompts, holds the tools and
+checks the list, so that a worker is a few lines: fetch a job, run a model with its prompt and its MCP server, say
+that it is done. Whoever hosts the server chooses the model and pays for it, and a server without a worker offers
+nothing and loses nothing. The prompts and the words of the tools are resources of the server
+(`server/src/main/resources/playlists`), written in the listener's voice and about nobody in particular.
+
+**A model writes one thing.** Its only write hands over a list for the job it was given. The server refuses a
+song that doesn't exist, that the listener may not hear or never wants, or that is there twice, and says so in
+words the model can act on. For an update it also refuses a list that drops what the listener put in or brings
+back what they took out.
+
+**Numbers instead of ids.** The model names songs by a short number that holds for one job, over a view of the
+library with one entry for each recording; live takes, remixes and demos are entries of their own and marked, so
+that nobody gets one unasked. The view is read when it is first needed and let go half an hour after its last use.
+
+**A request goes with its playlist.** It is private to its owner and never part of what is shared: the words
+someone used to ask for a playlist, and what a model was told about them, are not the playlist. The playlist is
+ordinary in every way, also over `/rest`, and hand edits are found by comparing it with what was last made.
+
+**Out of date is counted, not judged.** After a scan has settled the server counts, for each made playlist, the
+songs by its artists that arrived since. No model runs until the listener asks.
+
+### 30.7 Optional wish jobs
+
+`dulcet.wishJobs` v1. The [API guide](../../dulcet-api/README.md#optional-wish-jobs-version-1) has the routes,
+scopes and states; this section has the reasons.
+
+**The server knows what is wanted, a worker knows where to get it.** The server keeps the wishes, joins those for
+one album and watches its own scans. A worker takes an album and hands it to another program. Neither knows
+how the other works, so a different program needs a different worker and no change here.
+
+**Lidarr is the first worker, not a special case.** The part of the server that talks to Lidarr claims, finishes
+and updates jobs through the same calls as a worker outside, and the wish code doesn't mention it.
+
+**An album is asked for once.** The worker looks before it adds, and after a lost answer it looks again and never
+repeats blindly. Lidarr turns down everything it finds later for an artist it doesn't monitor, so an artist new to
+it is added monitored, with the requested album named as the only one to monitor and none that come out later.
+What it already has is somebody's own choice and stays: for an artist it knows and doesn't monitor, only the one
+album is monitored, and searched for again once a day until it is there.
+
+**Arrival is seen, not reported.** Only a scan that finds the complete album ends a job as `done` and fulfils its
+wishes. A worker that says it is finished has only passed the album on.
+
+**A worker learns little.** Its token reaches jobs and nothing else, and a job never says who asked.

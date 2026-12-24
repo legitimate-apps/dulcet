@@ -182,7 +182,7 @@ internal fun sortLibraryItems(items: List<LibraryItem>, sort: String, filter: St
     }
     fun artistSortKey(item: LibraryItem): String = when (item) {
         is LibraryItem.Album -> catalogSortKey(item.artistName.orEmpty(), stripArticles = false)
-        is LibraryItem.Track -> catalogSortKey(item.artistName.orEmpty(), stripArticles = false)
+        is LibraryItem.Track -> catalogSortKey(item.artistName.orEmpty(), stripArticles = true)
         else -> sortKey(item)
     }
     val order = sort.lowercase()
@@ -194,6 +194,9 @@ internal fun sortLibraryItems(items: List<LibraryItem>, sort: String, filter: St
         val song = item as? LibraryItem.Track
         val album = if (order in setOf("album", "albumdescending")) catalogSortKey(song?.albumTitle.orEmpty(), stripArticles = true) else ""
         val plays = song?.playCount ?: (item as? LibraryItem.Album)?.playCount ?: 0
+        val genre = if (order in setOf("genre", "genredescending")) song?.genre?.trim().orEmpty() else ""
+        val genreKey = if (genre.isEmpty()) "" else catalogSortKey(genre)
+        val played = if (order in setOf("lastplayed", "lastplayedascending")) song?.played?.let(::parseIsoInstantMillis) ?: 0L else 0L
     }
     val comparator = when (order) {
         "titledescending" -> compareByDescending<Row> { it.name }
@@ -204,6 +207,11 @@ internal fun sortLibraryItems(items: List<LibraryItem>, sort: String, filter: St
         "artistdescending" -> compareByDescending<Row> { it.artist }.thenBy { it.name }
         "time" -> compareBy<Row> { it.song?.durationMilliseconds ?: 0 }.thenBy { it.name }
         "timedescending" -> compareByDescending<Row> { it.song?.durationMilliseconds ?: 0 }.thenBy { it.name }
+        // Songs without a genre are last either way.
+        "genre" -> compareBy<Row> { it.genre.isEmpty() }.thenBy { it.genreKey }.thenBy { it.name }
+        "genredescending" -> compareBy<Row> { it.genre.isEmpty() }.thenByDescending { it.genreKey }.thenBy { it.name }
+        "lastplayed" -> compareByDescending<Row> { it.played }.thenBy { it.name }
+        "lastplayedascending" -> compareBy<Row> { it.played }.thenBy { it.name }
         // An album's songs stay together and in the album's own order, whichever way the albums run.
         "album", "albumdescending" -> (if (order == "album") compareBy<Row> { it.album } else compareByDescending { it.album })
             .thenBy { it.song?.albumRawId.orEmpty() }.thenBy { it.song?.discNumber ?: 0 }.thenBy { it.song?.trackNumber ?: 0 }
@@ -357,8 +365,20 @@ internal fun LibraryReader.applyCategory(
         saved != null -> state.filter(category)
         else -> fallbackFilter
     }
+    return arrangeCategory(items, category, sort, chosen, preserveServerTitleOrder, keepsOrder)
+}
+
+/** [items] in the order [sort], and only those [chosen] lets through. */
+internal fun LibraryReader.arrangeCategory(
+    items: List<LibraryItem>,
+    category: String,
+    sort: String,
+    chosen: String,
+    preserveServerTitleOrder: Boolean = false,
+    keepsOrder: Boolean = false,
+): List<LibraryItem> {
     // Playlists are filtered by typed text alone: "favorites" there is part of a name.
-    val filter = if (category.lowercase() == "playlists" && chosen.lowercase() !in setOf("", "all")) {
+    val filter = if (category.lowercase().endsWith("playlists") && chosen.lowercase() !in setOf("", "all")) {
         "text:" + chosen.removePrefix("text:")
     } else chosen
     // A server-ordered window already carries the server's title order; re-sorting one page

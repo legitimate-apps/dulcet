@@ -8,6 +8,37 @@ enum DulcetStrings {
     static let signIn = text("account.signIn", "Sign In")
     static let playbackSettings = text("settings.playback", "Playback")
     static let downloadsStorage = text("settings.downloadsStorage", "Downloads & Storage")
+    static let serverSettings = text("settings.server", "Server")
+    static let serverRequests = text("server.requests", "Requests")
+    static let serverSendTo = text("server.requests.sendTo", "Send to")
+    static let serverSendOff = text("server.requests.off", "Off")
+    static let serverSendProgram = text("server.requests.program", "Another Program")
+    static let lidarr = text("server.lidarr", "Lidarr")
+    static let lidarrAddress = text("server.lidarr.address", "Address")
+    static let lidarrKey = text("server.lidarr.key", "API Key")
+    static let lidarrFolder = text("server.lidarr.folder", "Folder")
+    static let lidarrQuality = text("server.lidarr.quality", "Quality")
+    static let lidarrMetadata = text("server.lidarr.metadata", "Metadata")
+    static let lidarrConnect = text("server.lidarr.connect", "Connect")
+    static let lidarrTest = text("server.lidarr.test", "Test")
+    static let lidarrConnected = text("server.lidarr.connected", "Connected")
+    static let lidarrWrongKey = text("server.lidarr.wrongKey", "Wrong API key")
+    static let lidarrNotLidarr = text("server.lidarr.notLidarr", "That isn't Lidarr")
+    static let lidarrTooOld = text("server.lidarr.tooOld", "Lidarr is too old")
+    static let lidarrNoAnswer = text("server.lidarr.noAnswer", "No answer")
+    static let serverUnmatched = text("server.unmatched", "Needs an Album")
+    static let serverAlbumLink = text("server.unmatched.link", "MusicBrainz Album Link")
+    static let serverAlbumSearch = text("server.unmatched.search", "Search MusicBrainz")
+    static let serverAlbumUse = text("server.unmatched.use", "Use This Album")
+    static let serverPeople = text("server.people", "Can Add Playlists to Server Library")
+    static let serverPasswordTitle = text("server.password.title", "Enter Your Password")
+    static let serverUnencrypted = text("server.password.unencrypted", "This connection isn't encrypted.")
+    static let serverProblemPassword = text("server.problem.password", "Password needed")
+    static let serverProblemNotAllowed = text("server.problem.notAllowed", "Only for administrators")
+    static let serverProblemSetAtStart = text("server.problem.setAtStart", "Set on the server")
+    static let serverProblemBusy = text("server.problem.busy", "Try again in a minute")
+    static let serverProblemUnreachable = text("server.problem.unreachable", "Server not reached")
+    static let serverProblemRefused = text("server.problem.refused", "Didn't work")
     static let accountShortFooter = text("account.shortFooter", "Your credentials are stored securely in Keychain.")
     static let noServerTitle = text("library.noServer", "No Server Connected")
     static let noServerBody = text("library.noServerBody", "Connect a server to start listening.")
@@ -69,7 +100,8 @@ enum DulcetStrings {
         formatted("offline.clear.bodySized", "This removes %@ of cached music. Downloaded music stays on this device.", size)
     }
     static func offlineDownloadProgress(completed: Int, remaining: Int) -> String {
-        formatted("offline.downloadProgress", "%1$@ downloaded · %2$@ remaining", groupedNumber(completed), groupedNumber(remaining))
+        if remaining == 0 { return formatted("album.downloadedCount", "%@ downloaded", readerCount(.tracks, completed)) }
+        return formatted("offline.downloadProgress", "%1$@ downloaded · %2$@ remaining", groupedNumber(completed), groupedNumber(remaining))
     }
     static func offlineDownloadWaitingForWiFi(completed: Int, waiting: Int) -> String {
         if completed > 0 {
@@ -209,6 +241,11 @@ enum DulcetStrings {
     static func playlistDownloading(_ completed: Int, of total: Int) -> String {
         formatted("download.playlist.progress", "Downloading %1$@ of %2$@", groupedNumber(completed), groupedNumber(total))
     }
+    /// The person looking at a playlist several people share, and the first letter on their disc.
+    static let you = text("person.you", "You")
+    /// Said after a song's own words, for the disc at the end of its row.
+    static let playlistAddedByYou = text("playlist.addedBy.you", "added by you")
+    static func playlistAddedBy(_ name: String) -> String { formatted("playlist.addedBy", "added by %@", name) }
     static let playlistDownloadWaiting = text("download.playlist.waiting", "Waiting to Download")
     static let downloadWaitingForWiFi = text("download.state.waitingForWiFi", "Downloads on Wi-Fi")
     static let downloadNow = text("action.download.now", "Download Now")
@@ -556,6 +593,7 @@ enum DulcetStrings {
     static let dolbyAtmos = text("settings.dolbyAtmos.title", "Dolby Atmos")
     static let dolbyAtmosSwitchTitle = text("player.dolbyAtmosSwitch", "Songs with a Dolby Atmos mix")
     static let stereo = text("player.stereo", "Stereo")
+    static let lossless = text("player.lossless", "Lossless")
     static let dolbyAtmosAutomatic = text("settings.dolbyAtmos.automatic", "Automatic")
     static let dolbyAtmosAlwaysOn = text("settings.dolbyAtmos.alwaysOn", "Always On")
     static let dolbyAtmosOff = text("settings.dolbyAtmos.off", "Off")
@@ -691,13 +729,6 @@ enum DulcetStrings {
         volume.formatted(.percent.precision(.fractionLength(0)))
     }
 
-    static func audioFormat(codec: String, sampleRateKilohertz: Double) -> String {
-        let rate = sampleRateKilohertz.formatted(
-            .number.precision(.fractionLength(0...1))
-        )
-        return formatted("player.audioFormat", "%1$@ · %2$@ kHz", codec, rate)
-    }
-
     static func playingOn(_ outputName: String) -> String {
         formatted("player.playingOnOutput", "Playing on %@", outputName)
     }
@@ -743,6 +774,8 @@ enum DulcetStrings {
     static let readerHome = text("reader.section.home", "Home")
     static let readerAlbums = text("reader.section.albums", "Albums")
     static let readerArtists = text("reader.section.artists", "Artists")
+    static let genresChooseOne = text("genres.chooseOne", "Select a Genre")
+    static let findInGenres = text("find.genres", "Find in Genres")
     static let artistsChooseOne = text("artists.chooseOne", "Select an Artist")
     static let miniPlayerWindow = text("miniPlayer.window", "Mini Player")
     static let miniPlayerNothing = text("miniPlayer.nothing", "Not Playing")
@@ -756,10 +789,15 @@ enum DulcetStrings {
     static let findInAlbum = text("find.album", "Find in Album")
     static let findInAlbums = text("find.albums", "Find in Albums")
     static let findInRecentlyAdded = text("find.recentlyAdded", "Find in Recently Added")
+    static let addedThisWeek = text("added.thisWeek", "This Week")
+    static let addedThisMonth = text("added.thisMonth", "This Month")
+    static let addedLastThreeMonths = text("added.lastThreeMonths", "Last 3 Months")
+    static let addedLastSixMonths = text("added.lastSixMonths", "Last 6 Months")
+    static let addedThisYear = text("added.thisYear", "This Year")
     static let findInArtists = text("find.artists", "Find in Artists")
     static let findInFavorites = text("find.favorites", "Find in Favorites")
     static let findInPlaylist = text("find.playlist", "Find in Playlist")
-    static let findInPlaylists = text("find.playlists", "Find in All Playlists")
+    static let findInPlaylists = text("find.playlists", "Find in Playlists")
     static let readerGenres = text("reader.section.genres", "Genres")
     static let readerPlaylists = text("reader.section.playlists", "Playlists")
     static let readerFavorites = text("reader.section.favorites", "Favorites")
@@ -770,7 +808,9 @@ enum DulcetStrings {
     static let readerSortBy = text("reader.sort", "Sort By")
     static let readerSortTitle = text("reader.sort.title", "Title")
     static let songColumnTime = text("songs.column.time", "Time")
+    static let songColumnGenre = text("songs.column.genre", "Genre")
     static let songColumnPlays = text("songs.column.plays", "Plays")
+    static let songColumnLastPlayed = text("songs.column.lastPlayed", "Last Played")
     static func songColumnReversed(_ heading: String) -> String { formatted("songs.column.reversed", "%@, Reversed", heading) }
     static let readerSortName = text("reader.sort.name", "Name")
     static let readerSortArtist = text("reader.sort.artist", "Artist")
@@ -800,9 +840,9 @@ enum DulcetStrings {
     static let readerErrorTLS = text("reader.error.tls", "your server\u{2019}s certificate isn\u{2019}t trusted")
     static let readerErrorAccessRefused = text("reader.error.accessRefused", "your server refused access")
     static let readerErrorServer = text("reader.error.server", "your server couldn\u{2019}t answer")
-    static let readerUnavailableAlbum = text("reader.unavailable.album", "You haven\u{2019}t opened this album on this device.")
-    static let readerUnavailableList = text("reader.unavailable.list", "You haven\u{2019}t opened this on this device.")
-    static let readerUnavailableAlbumTracks = text("reader.unavailable.albumTracks", "This album\u{2019}s songs aren\u{2019}t on this device.")
+    static let readerUnavailableAlbum = text("reader.unavailable.album", "Not Available Offline")
+    static let readerUnavailableList = text("reader.unavailable.list", "Not Available Offline")
+    static let readerUnavailableAlbumTracks = text("reader.unavailable.albumTracks", "Not Available Offline")
     static let readerUnavailableGone = text("reader.unavailable.gone", "This is no longer on your server.")
     static let readerUnavailableInternal = text("reader.unavailable.internal", "Couldn\u{2019}t load this · something went wrong on this device.")
     static let readerUnavailableClosed = text("reader.unavailable.closed", "This screen has closed.")

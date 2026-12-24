@@ -106,6 +106,12 @@ private class RecordingReader: DulcetLibraryReading, DulcetMyLibraryReading, Dul
         return window
     }
 
+    private(set) var runs: [(query: DulcetLibraryQuery, after: [String], offset: Int, answer: @MainActor (DulcetListRun?) -> Void)] = []
+    func readOn(
+        _ query: DulcetLibraryQuery, after: [String], offset: Int, count: Int, sort: String?, filter: String?,
+        completion: @escaping @MainActor (DulcetListRun?) -> Void
+    ) { runs.append((query, after, offset, completion)) }
+
     func subscribeSearch(
         onPublication: @escaping @MainActor (DulcetReaderSearchPublication) -> Void
     ) -> any DulcetLibrarySearchSubscribing {
@@ -590,6 +596,7 @@ func queriesNameTheFacadeRequestKinds() {
     #expect(DulcetLibraryQuery.homeRow(.favourites).request.listType == "favourites")
     #expect(DulcetLibraryQuery.homeRow(.recentlyPlayed).request.listType == "recent")
     #expect(DulcetLibraryQuery.songsByGenre("Jazz").request.genre == "Jazz")
+    #expect(DulcetLibraryQuery.albumsByGenre("Jazz").request == ("albumList", nil, "byGenre", "Jazz"))
     #expect(DulcetLibraryQuery.album(rawID: "al-1").request.rawID == "al-1")
 }
 
@@ -4294,8 +4301,8 @@ func playOnAListOfAlbumsKeepsTheirOrderWhicheverIsReadFirst() async throws {
     list.publish(window([albums[11]], sequence: 2, leadingOffset: 11))
     before = reader.windows.count
     store.playAlbums(from: model, sourceName: "Albums")
-    #expect(reader.windows.count == before + 1, "moved down the list, it first reads the top again")
-    try #require(reader.windows.last).publish(window([albums[0]]))
+    #expect(reader.windows.count == before, "moved down the list, it first reads the top, and the page stays")
+    try #require(reader.runs.last).answer(DulcetListRun(items: [albums[0]], passed: ["album-1"], nextOffset: 1, ends: false))
     try #require(reader.windows.last).publish(window([item("track", "top")]))
     #expect(source.queues.last?.tracks.map(\.id.rawID) == ["top"])
 }
@@ -4320,7 +4327,7 @@ func playOnSongsStartsAtTheFirstSongAfterAJump() async throws {
     let queued = source.queues.count
     store.playSongs(from: model, sourceName: "Songs")
     #expect(source.queues.count == queued, "the letter's own songs are not the start of the list")
-    try #require(reader.windows.last).publish(window([item("track", "a"), item("track", "b")]))
+    try #require(reader.runs.last).answer(DulcetListRun(items: songs(["a", "b"]), passed: ["a", "b"], nextOffset: 2, ends: false))
     #expect(source.queues.last?.tracks.map(\.id.rawID) == ["a", "b"])
 }
 
@@ -4936,4 +4943,98 @@ func downloadedAlbumAsksForTheDownloadedSongsOfTheAlbum() {
     let complete = DulcetLibraryQuery.album(rawID: "al-7")
     #expect(complete.request.listType == nil)
     #expect(!complete.isDownloaded)
+}
+
+// A queue started from a whole list goes on past the songs it was handed.
+
+@MainActor
+private final class FeederRig {
+    let factory = RecordingReaderFactory()
+    let session: DulcetLibrarySession
+    let reader: RecordingReader
+    let feeder: DulcetQueueFeeder
+    private(set) var added: [[String]] = []
+
+    init(feeder: DulcetQueueFeeder = DulcetQueueFeeder()) throws {
+        session = DulcetLibrarySession(factory: factory)
+        session.open(account: readerAccount, mode: .connected)
+        reader = try #require(factory.made.first)
+        self.feeder = feeder
+    }
+
+    func begin(_ source: DulcetQueueFeeder.Source, _ raw: [String]) {
+        feeder.begin(source, named: "Songs", queued: raw.compactMap { item("track", $0).playableTrack },
+                     endingAt: .init(passed: raw, offset: 700 + raw.count), in: session)
+    }
+
+    /// The queue as it now is; songs land after a turn, as they do in the store.
+    func queue(_ raw: [String], playing: Int) async {
+        feeder.queueChanged(.init(songs: raw.map { item("track", $0).id }, playing: playing), in: session) { [weak self] tracks, _ in
+            self?.added.append(tracks.map(\.id.rawID))
+        }
+        await settle()
+    }
+
+    func settle() async { for _ in 0..<8 { await Task.yield() } }
+}
+
+private func songs(_ raw: [String]) -> [DulcetReaderItem] { raw.map { item("track", $0) } }
+
+@Test @MainActor
+func anAnswerForAQueueThatIsGoneAddsNothing() async throws {
+    let next = DulcetListRun(items: songs(["b"]), passed: ["b"], nextOffset: 702, ends: false)
+    // Something else was played.
+    let rig = try FeederRig()
+    rig.begin(.songs(.songs), ["a"])
+    await rig.queue(["a"], playing: 0)
+    let late = try #require(rig.reader.runs.last)
+    rig.feeder.stop()
+    late.answer(next)
+    await rig.settle()
+    #expect(rig.added.isEmpty)
+
+    // Something else plays although nobody said so, and a cleared player.
+    for now in [["other"], []] {
+        rig.begin(.songs(.songs), ["a"])
+        await rig.queue(["a"], playing: 0)
+        let read = try #require(rig.reader.runs.last)
+        await rig.queue(now, playing: 0)
+        read.answer(next)
+        await rig.settle()
+        #expect(rig.added.isEmpty)
+    }
+
+    // Another account.
+    rig.begin(.songs(.songs), ["a"])
+    let other = DulcetLibraryReaderAccount(providerInstanceID: "provider-other", normalizedServerURL: "https://other.example.invalid",
+                                           username: "listener", password: "secret", allowLocalHTTP: false)
+    rig.session.open(account: other, mode: .connected)
+    await rig.queue(["a"], playing: 0)
+    #expect(rig.added.isEmpty && !rig.feeder.isFed)
+}
+
+@Test @MainActor
+func aRestoredQueueGoesOnWhereItWas() async throws {
+    let name = "queue-feeder-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    let first = try FeederRig()
+    first.feeder.remember(in: defaults)
+    let sources: [(DulcetQueueFeeder.Source, DulcetLibraryQuery)] = [
+        (.songs(.songs), .songs), (.songs(.songsFound("rain")), .songsFound("rain")), (.albums(.albums(.newest)), .albums(.newest)),
+    ]
+    for (source, query) in sources {
+        first.begin(source, ["a", "b"])
+        let again = try FeederRig()
+        again.feeder.remember(in: defaults)
+        await again.queue([], playing: 0)
+        #expect(again.feeder.isFeeding, "the player is still empty while the app opens")
+        await again.queue(["a", "b"], playing: 1)
+        let read = try #require(again.reader.runs.last)
+        #expect(read.query == query && read.after == ["b", "a"] && read.offset == 702)
+    }
+    first.feeder.stop()
+    let cleared = try FeederRig()
+    cleared.feeder.remember(in: defaults)
+    #expect(!cleared.feeder.isFed)
 }

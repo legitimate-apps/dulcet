@@ -95,9 +95,12 @@ struct DulcetNowPlayingView: View {
         GeometryReader { geometry in
             let width = geometry.size.width
             let padding = horizontalPadding(for: width)
-            if sideBySide(width: width) {
+            if sideBySide(geometry.size) {
+                let showsSideColumn = showingLyrics || !hidingSideColumn
                 let artworkSize = Self.fittedArtworkSize(
-                    widthLimit: 520,
+                    // Half the room at most, or a narrow window squeezes the queue beside the cover.
+                    widthLimit: showsSideColumn
+                        ? min(520, (width - 2 * padding - Self.playerToQueueSpacing) / 2) : 520,
                     availableHeight: geometry.size.height - 2 * DulcetSpacing.xl,
                     chromeHeight: playerChromeHeight,
                     minimum: Self.sideBySideMinimumArtwork,
@@ -127,7 +130,7 @@ struct DulcetNowPlayingView: View {
                     // The artwork's shadow reaches past the column; clipping it drew a band.
                     .scrollClipDisabled()
                     .frame(maxWidth: 520)
-                    if showingLyrics || !hidingSideColumn {
+                    if showsSideColumn {
                         sideColumn
                         .frame(maxWidth: 520)
                         .frame(height: Self.sideBySideQueueHeight(
@@ -174,7 +177,7 @@ struct DulcetNowPlayingView: View {
                 .padding(.horizontal, padding)
                 .padding(.top, DulcetSpacing.sm)
                 .padding(.bottom, oneColumnBottomPadding)
-                .frame(maxWidth: Self.oneColumnLyricsMaxWidth)
+                .frame(maxWidth: oneColumnWidth(for: width))
                 .frame(maxWidth: .infinity)
                 .modifier(DulcetPlayerPanelPage(height: geometry.size.height))
 
@@ -208,7 +211,7 @@ struct DulcetNowPlayingView: View {
                         .padding(.horizontal, padding)
                         .padding(.bottom, oneColumnBottomPadding)
                 }
-                .frame(maxWidth: Self.oneColumnLyricsMaxWidth)
+                .frame(maxWidth: oneColumnWidth(for: width))
                 .frame(maxWidth: .infinity)
                 .modifier(DulcetPlayerPanelPage(height: geometry.size.height))
 #endif
@@ -242,26 +245,27 @@ struct DulcetNowPlayingView: View {
                 let bottomPadding = oneColumnBottomPadding
                 let panelHeight = geometry.size.height - verticalPadding - bottomPadding
                 let stackedCover = stackedArtworkSize(
-                    innerWidth: max(0, min(Self.oneColumnLyricsMaxWidth, width) - 2 * padding),
+                    innerWidth: max(0, min(oneColumnWidth(for: width), width) - 2 * padding),
                     availableHeight: panelHeight
                 )
                 ScrollView {
                     playerPanel(
                         artworkSize: stackedCover,
-                        coverTopInset: presentation == .sheet
+                        coverTopInset: fillsPage
                             ? Self.sheetCoverTopInset(
                                 availableHeight: panelHeight,
                                 chromeHeight: playerChromeHeight,
                                 coverSize: stackedCover
                             )
                             : 0,
-                        alignment: presentation == .sheet ? .leading : .center,
+                        alignment: fillsPage ? .leading : .center,
+                        controlsAtBottom: fillsPage,
                         showsQueueToggle: true
                     )
-                    .frame(maxWidth: max(0, Self.oneColumnLyricsMaxWidth - 2 * padding))
-                    // On a sheet the controls sit at the bottom, where Up Next and lyrics keep
+                    .frame(maxWidth: max(0, oneColumnWidth(for: width) - 2 * padding))
+                    // The controls sit at the bottom, where Up Next and lyrics keep
                     // theirs, so toggling a panel does not move them under the thumb.
-                    .frame(minHeight: presentation == .sheet
+                    .frame(minHeight: fillsPage
                         ? max(0, geometry.size.height - verticalPadding - bottomPadding) : nil, alignment: .top)
                     .padding(.horizontal, padding)
                     .padding(.top, verticalPadding)
@@ -286,7 +290,7 @@ struct DulcetNowPlayingView: View {
         .environment(\.colorScheme, .dark)
         .onChange(of: player.current.id) { _, _ in lyricsAreKnownAbsent = false }
         .dulcetNavigationTitle(presentation == .destination ? DulcetStrings.nowPlaying : "")
-        .onGeometryChange(for: Bool.self) { sideBySide(width: $0.size.width) } action: {
+        .onGeometryChange(for: Bool.self) { sideBySide($0.size) } action: {
             regularLayout = $0
         }
 #if os(tvOS)
@@ -481,18 +485,35 @@ struct DulcetNowPlayingView: View {
         min(windowHeight, playerHeight ?? windowHeight)
     }
 
-    private func sideBySide(width: CGFloat) -> Bool {
+    private func sideBySide(_ size: CGSize) -> Bool {
 #if os(tvOS)
         false
 #else
         // A phone's sheet stays one column however wide a landscape phone is: its queue is one
         // tap away, and a split sheet leaves both halves too short to use.
         presentation != .sheet
+            && !(fillsPage && size.height > size.width)
             && Self.usesSideBySideLayout(
-                width: width,
+                width: size.width,
                 accessibilitySize: dynamicTypeSize.isAccessibilitySize
             )
 #endif
+    }
+
+    /// One column takes the whole page, the cover as large as fits and the controls at the bottom:
+    /// a phone, and an iPad held upright, as the system player.
+    private var fillsPage: Bool {
+#if os(iOS)
+        presentation != .destination
+#else
+        presentation == .sheet
+#endif
+    }
+
+    /// Margins included. An iPad's column grows with the page, to the share the system player takes.
+    private func oneColumnWidth(for width: CGFloat) -> CGFloat {
+        guard fillsPage, presentation != .sheet else { return Self.oneColumnLyricsMaxWidth }
+        return max(Self.oneColumnLyricsMaxWidth, (width * 0.81).rounded() + 2 * horizontalPadding(for: width))
     }
 
     private func horizontalPadding(for width: CGFloat) -> CGFloat {
@@ -746,7 +767,7 @@ struct DulcetNowPlayingView: View {
                     .scrollContentBackground(.hidden)
                     // The header starts where the empty queue's does, and rows leave through a
                     // fade rather than a cut, with room to scroll the last one clear of it.
-                    .contentMargins(.top, 0, for: .scrollContent)
+                    .contentMargins(.top, DulcetUpNextList.topMargin, for: .scrollContent)
                     .contentMargins(.bottom, Self.queueFadeHeight, for: .scrollContent)
                     .mask {
                         VStack(spacing: 0) {
@@ -790,7 +811,7 @@ struct DulcetNowPlayingView: View {
         // scrubber -- as the system player's does; a wider window keeps the cover from
         // outgrowing the lines of text beside it.
         let cap: CGFloat = dynamicTypeSize.isAccessibilitySize ? 220
-            : presentation == .sheet ? .infinity : 360
+            : fillsPage ? .infinity : 360
         let widthLimit = max(Self.stackedMinimumArtwork, min(innerWidth, cap))
         return Self.fittedArtworkSize(
             widthLimit: widthLimit,
@@ -805,6 +826,7 @@ struct DulcetNowPlayingView: View {
         artworkSize: CGFloat,
         coverTopInset: CGFloat = 0,
         alignment: HorizontalAlignment,
+        controlsAtBottom: Bool = false,
         showsQueueToggle: Bool
     ) -> some View {
         VStack(alignment: alignment, spacing: Self.coverToTitleSpacing) {
@@ -831,7 +853,7 @@ struct DulcetNowPlayingView: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
                 playerChromeHeight = $0
             }
-            .frame(maxHeight: presentation == .sheet ? .infinity : nil, alignment: .bottom)
+            .frame(maxHeight: controlsAtBottom ? .infinity : nil, alignment: .bottom)
         }
     }
 
@@ -1198,6 +1220,12 @@ struct DulcetNowPlayingView: View {
                         && (player.progressBegan || player.phase == .paused)) {
                         DulcetDolbyAtmosSwitch(playsMix: player.audioFormat.isDolbyAtmos)
                         Spacer()
+                    } else if player.audioFormat.isLossless {
+                        Text(DulcetStrings.lossless)
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .accessibilityIdentifier("dulcet.now-playing.lossless")
+                        Spacer()
                     }
 #endif
                 }
@@ -1362,30 +1390,21 @@ struct DulcetNowPlayingView: View {
 struct DulcetNowPlayingMoreMenu: View, Equatable {
     @Environment(DulcetPresentationStore.self) private var store
     let track: DulcetTrack
-    let audioFormat: DulcetAudioFormat
     let sleepTimer: DulcetSleepTimerState?
     let onNavigate: () -> Void
 
     init(player: DulcetNowPlaying, onNavigate: @escaping () -> Void) {
         track = player.current
-        audioFormat = player.audioFormat
         sleepTimer = player.sleepTimer
         self.onNavigate = onNavigate
     }
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.track == rhs.track && lhs.audioFormat == rhs.audioFormat && lhs.sleepTimer == rhs.sleepTimer
+        lhs.track == rhs.track && lhs.sleepTimer == rhs.sleepTimer
     }
 
     var body: some View {
         Menu {
-            Text(audioFormat.sampleRateKilohertz > 0
-                ? DulcetStrings.audioFormat(codec: audioFormat.codec,
-                    sampleRateKilohertz: audioFormat.sampleRateKilohertz)
-                : audioFormat.codec)
-                .font(.callout.weight(.medium))
-                .dulcetForeground(.primaryTextOnRegularMaterial)
-                .accessibilityAddTraits(.isHeader)
             DulcetTrackMenuItems(
                 track: track.replacingDownloadState(store.downloadState(for: track)),
                 onPlay: nil, queueAddition: nil, offersAlbum: true, publishedRating: nil,

@@ -348,6 +348,9 @@ public class AppleDownloadClient(
     /** A known replacement stays closed until account negotiation constructs a new client. */
     public fun rejectServerIdentity() { identityRejected = true }
 
+    /** False once the server's identity was rejected, also after a later one was accepted: that needs a new client. */
+    public val isServerIdentityAccepted: Boolean get() = !identityRejected
+
     /** Sets the download quality applied to transfers that start afterwards; finished downloads stay as they are. */
     public fun setDownloadQuality(qualityWireName: String) {
         downloadQuality = DownloadQuality.decode(qualityWireName)

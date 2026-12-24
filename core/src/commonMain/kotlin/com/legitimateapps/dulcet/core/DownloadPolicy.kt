@@ -395,7 +395,14 @@ internal class DownloadPolicyEngine(
             }
 
             if (files.destinationExists(row)) {
-                if (recoverDestination(row)) {
+                // A file recorded complete was validated before it got its name. At its recorded length
+                // it stands, as in [verifyStoredFiles]: this runs before a library of thousands of files
+                // can be used, on Apple on the main thread, and playback validates what it opens.
+                val isSettled = (row.state == DownloadState.Complete || row.state == DownloadState.Stale) &&
+                    row.exactByteLength != null
+                if (isSettled && files.destinationMatchesMetadata(row)) {
+                    recovered += row.downloadId
+                } else if (recoverDestination(row)) {
                     recovered += row.downloadId
                 } else {
                     store.clearResumeData(row.downloadId)

@@ -693,6 +693,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     private var artworkReplacedHandler: (@MainActor () -> Void)?
     /// The Lock Screen's copy of a replaced picture is the player's to refresh.
     public var onArtworkReplaced: (@MainActor (DulcetArtworkChange) -> Void)?
+    /// The account is about to leave this device; its credentials are still there.
+    public var onAccountEnding: (@MainActor () -> Void)?
     private var artworkGeneration = 0
     private var installingAuthenticatedAccount = false
     private var rejectedArtworkServerIDs: Set<String> = []
@@ -1215,6 +1217,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         case let .editQueue(intent):
             guard let editor = playbackController as? any DulcetQueueEditing else { return }
             // Adding to an empty player plays the tracks instead: that is its own feedback.
+            if case .goOn = intent { editor.edit(intent); return }
             let addsToAQueue = playbackController?.currentPresentation.nowPlaying != nil
             if !editor.edit(intent) {
                 // Said out loud on the next publication: a swipe or a drag that changed nothing
@@ -1545,6 +1548,9 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                 }
                 self.forgetArtworkOwners()
                 self.artworkMemoryCache.remove(serverID: retiringID)
+#if !os(tvOS)
+                DulcetCollage.shown.remove(serverID: retiringID)
+#endif
                 if let remover = self.artworkFetcher as? any DulcetArtworkCacheRemoving {
                     await remover.removeCachedArtwork(serverID: retiringID)
                 }
@@ -2871,6 +2877,9 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                 }
                 if let removedServerID {
                     self?.artworkMemoryCache.remove(serverID: removedServerID)
+#if !os(tvOS)
+                    DulcetCollage.shown.remove(serverID: removedServerID)
+#endif
                     if let cacheRemover { await cacheRemover.removeCachedArtwork(serverID: removedServerID) }
                 }
                 guard !Task.isCancelled else {
@@ -2892,6 +2901,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                 // filesystem errors, so return does not verify that cached files were erased.
                 // Before this point, failure/cancellation retains the saved credential; artwork
                 // may already be gone if failure occurs after its cleanup attempt.
+                self.onAccountEnding?()
                 do {
                     try self.credentialStore?.delete()
                 } catch {
@@ -3231,10 +3241,33 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
                 guard let data = await read(key),
                       let image = await DulcetArtworkMemoryCache.decodeOffMain(data, maximumPixelSize: key.sizeBucket.rawValue)
                 else { return found.add(nil) }
-                found.add((key, data, image))
+                found.add(DulcetReadPicture(key: key, data: data, image: image))
             }
         }
-        for (key, data, image) in found.pictures(within: limit) { artworkMemoryCache.insert(data, image: image, for: key) }
+        for picture in found.pictures(within: limit) { artworkMemoryCache.insert(picture.data, image: picture.image, for: picture.key) }
+    }
+
+    public func artworkData(_ reference: DulcetArtworkReference, sizeBucket: DulcetArtworkSizeBucket) -> (key: DulcetArtworkCacheKey, data: Data)? {
+        guard reference.serverID == providerInstanceID, accountRemovalID == nil,
+              let key = pictureKey(for: reference, bucket: sizeBucket, otherSizes: true),
+              let data = artworkMemoryCache.data(for: key) else { return nil }
+        return (key, data)
+    }
+
+    public func bringArtwork(_ pictures: [DulcetReadPicture]) {
+        guard accountRemovalID == nil else { return }
+        for picture in pictures where picture.key.serverID == providerInstanceID {
+            if artworkMemoryCache.data(for: picture.key) == nil {
+                artworkMemoryCache.insert(picture.data, image: picture.image, for: picture.key)
+            }
+            guard let owner = picture.owner else { continue }
+            if !picture.key.isMade {
+                if ownerArtworkKeys[owner] == nil { ownerArtworkKeys[owner] = picture.key.artworkKey }
+            } else if case let .album(album) = owner, madeCovers[album.rawID] == nil {
+                // Not settled: once connected, the album is asked again whether it has a cover by now.
+                madeCovers[album.rawID] = (picture.key.artworkKey, false)
+            }
+        }
     }
 
     private func pictureKey(for reference: DulcetArtworkReference, bucket: DulcetArtworkSizeBucket,

@@ -12,6 +12,51 @@ class DiscoverMatcher(private val db:Db,private val access:AccountAccess,private
     private fun sameVersion(a:String,b:String)=SongTitles.sameVersion(a,b)
     private fun identifier(value:String?)=mbidOrNull(value)
     private data class Track(val id:String,val albumId:String,val title:String,val artist:String,val album:String,val albumArtist:String,val recording:String?,val release:String?,val group:String?,val disc:Int?,val position:Int?)
+    private class Held(val ref:LibraryRef,val name:String,val artist:String,val tracks:Int)
+    /** What the server has of albums that carry no MusicBrainz id, by name and artist in a simplified form. It never says less than it has: only a plain album
+     * of which most songs are missing is partly held. */
+    internal fun openAlbums(userId:String,albums:List<OpenAlbum>):List<Availability> {
+        val names=albums.map { SongTitles.album(it.item.title) }.toSet()
+        val held=db.read { query("SELECT t.album_id,t.album,t.album_artist,COUNT(*) AS tracks FROM track t WHERE ${access.catalogPredicate(userId,"track","t")} GROUP BY t.album_id") {
+            Held(LibraryRef(it.string("album_id"),"album"),it.string("album"),it.string("album_artist"),it.int("tracks"))
+        } }.filter { SongTitles.album(it.name) in names }.groupBy { SongTitles.album(it.name) }
+        return albums.map { album ->
+            val same=held[SongTitles.album(album.item.title)].orEmpty().filter { SongTitles.sameArtist(it.artist,album.item.artist.orEmpty()) }
+            val few=album.tracks!=null && SongTitles.plain(album.item.title) && same.all { it.tracks*2<=album.tracks }
+            when {
+                same.isEmpty() -> Availability()
+                few -> Availability("partlyHeld",same.map { it.ref },"name",matchedTrackCount=same.maxOf { it.tracks },totalTrackCount=album.tracks)
+                else -> Availability("held",same.map { it.ref },"name")
+            }
+        }
+    }
+    /** An album whose songs are known, and for each song the copy to play. With fewer tracks here than it has, and songs of it missing, it is partly held. */
+    internal fun openAlbum(userId:String,page:OpenAlbumPage):Pair<Availability,List<LibraryRef?>> {
+        val known=openAlbums(userId,listOf(page.album)).single();val own=known.libraryItems.map { it.id }.toSet()
+        val songs=openSongs(userId,page.album.item,own,page.songs);val count=songs.count { it!=null }
+        if(own.isEmpty() || count==songs.size)return known.copy(status=if(own.isEmpty())known.status else "held") to songs
+        val tracks=db.read { own.maxOf { long("SELECT COUNT(*) FROM track WHERE album_id=?",it) } }
+        return (if(tracks<songs.size)known.copy(status="partlyHeld",matchedTrackCount=count,totalTrackCount=songs.size,completeness="known") else known) to songs
+    }
+    /** For each song the copy this person can play: on [album] itself, or else on another of the artist's, unless that is a live album or the like. */
+    private fun openSongs(userId:String,album:DiscoverItem,own:Set<String>,songs:List<EditionTrack>):List<LibraryRef?> {
+        data class Copy(val id:String,val albumId:String,val title:String,val artist:String,val album:String)
+        val wanted=songs.map { SongTitles.version(it.title) }.toSet()
+        val byArtist=HashMap<String,Boolean>();val names=(songs.map { it.artist }+album.artist.orEmpty()).distinct().filter(String::isNotBlank)
+        val copies=db.read { query("SELECT t.id,t.album_id,t.title,t.artist,t.album FROM track t WHERE ${access.catalogPredicate(userId,"track","t")} ORDER BY t.id") {
+            Copy(it.string("id"),it.string("album_id"),it.string("title"),it.string("artist"),it.string("album"))
+        } }.filter { copy -> byArtist.getOrPut(copy.artist) { names.any { SongTitles.sameArtist(it,copy.artist) } } }.groupBy { SongTitles.version(it.title) }.filterKeys { it in wanted }
+        return songs.map { song ->
+            val same=copies[SongTitles.version(song.title)].orEmpty()
+            (same.firstOrNull { it.albumId in own } ?: same.firstOrNull { SongTitles.sameVersion(it.album,album.title) })?.let { LibraryRef(it.id,"track") }
+        }
+    }
+    /** The artist in this person's library: by MusicBrainz id where both have one, otherwise by name. */
+    internal fun artist(userId:String,name:String?,mbid:String?):LibraryRef? {
+        val found=db.read { query("SELECT a.id,a.name,a.mbz_artist_id FROM artist a WHERE ${access.catalogPredicate(userId,"artist","a")} ORDER BY a.id") { Triple(it.string("id"),it.string("name"),identifier(it.stringOrNull("mbz_artist_id"))) } }
+        val wanted=name?.let(SongTitles::artist)
+        return (found.firstOrNull { mbid!=null && it.third==mbid } ?: found.firstOrNull { (mbid==null || it.third==null) && wanted!=null && SongTitles.artist(it.second)==wanted })?.let { LibraryRef(it.first,"artist") }
+    }
     /** One request owns one lazy visible-catalog snapshot, never shared across users or requests. */
     fun session(userId:String)=MatchingSession(userId)
     fun match(userId:String,item:DiscoverItem,editions:List<Edition>?=null):Availability = session(userId).match(item,editions)
@@ -29,7 +74,15 @@ class DiscoverMatcher(private val db:Db,private val access:AccountAccess,private
             }
         } }
         private val albums by lazy { tracks.groupBy { it.albumId }.values }
+        /** A song asked for by its ISRC: any recording of it on the album that was fetched for it. */
+        private fun song(item:DiscoverItem):Availability? {
+            val album=identifier(item.externalIds[DiscoverKind.Album.registryKey]) ?: return null
+            val here=tracks.filter { identifier(it.group)==album && SongTitles.version(it.title)==SongTitles.version(item.title) && SongTitles.sameArtist(it.artist,item.artist.orEmpty()) }
+                .map { LibraryRef(it.id,"track") }.filterNot { rejection(item,it) }
+            return if(here.isEmpty())null else Availability("held",here,"mbid")
+        }
         fun match(item:DiscoverItem,editions:List<Edition>?=null):Availability {
+        if(item.kind==DiscoverKind.Song && item.externalIds[SONG_ISRC]!=null)song(item)?.let { return it }
         val target=item.externalIds[item.kind.registryKey]?.let(::identifier) ?: return Availability()
         if(item.kind==DiscoverKind.Artist) {
             val matches=artists.mapNotNull { (id,name,mbid) ->

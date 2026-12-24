@@ -43,9 +43,10 @@ public class AppleLibraryPlaylistClient(private val reader: AppleLibraryReaderCl
     public fun create(
         name: String,
         songRawIds: List<String>,
+        inServerLibrary: Boolean,
         completion: (AppleLibraryPlaylistEditResult) -> Unit,
     ): AppleLibraryReaderOperation = edit(completion) { session ->
-        val created = session.playlists.create(name, songRawIds)
+        val created = session.playlists.create(name, songRawIds, isPublic = true.takeIf { inServerLibrary })
         AppleLibraryPlaylistEditResult(created.record.appleKind(), created.localId, null)
     }
 
@@ -55,6 +56,13 @@ public class AppleLibraryPlaylistClient(private val reader: AppleLibraryReaderCl
         name: String,
         completion: (AppleLibraryPlaylistEditResult) -> Unit,
     ): AppleLibraryReaderOperation = record(completion) { it.rename(playlistId, name) }
+
+    /** Puts the playlist in the Server Library, where everyone on the server has it, or takes it out. It stays the same playlist. */
+    public fun setInServerLibrary(
+        playlistId: String,
+        inServerLibrary: Boolean,
+        completion: (AppleLibraryPlaylistEditResult) -> Unit,
+    ): AppleLibraryReaderOperation = record(completion) { it.setPublic(playlistId, inServerLibrary) }
 
     /** Appends [songRawIds] at the end: never positional, so it needs no view. */
     public fun append(

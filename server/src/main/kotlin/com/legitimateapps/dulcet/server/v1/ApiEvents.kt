@@ -2,6 +2,7 @@ package com.legitimateapps.dulcet.server.v1
 
 import com.legitimateapps.dulcet.server.ServerContext
 import com.legitimateapps.dulcet.server.auth.User
+import com.legitimateapps.dulcet.server.playlists.PlaylistMaker
 import io.ktor.http.*
 import io.ktor.server.application.*
 import io.ktor.server.request.*
@@ -101,14 +102,17 @@ class ApiEvents(private val ctx: ServerContext, private val clock: () -> Long = 
             }
         }
         rows.distinctBy { Triple(it.type,it.id,it.user) }.forEach { row ->
-            val resourceOwner=row.user ?: if(row.type=="playlist") ctx.db.read { string("SELECT owner_id FROM playlist WHERE id=?",row.id) } else null
-            val user=resourceOwner?.let { id -> ctx.db.read { single("SELECT id,name,is_admin FROM user WHERE id=?",id) { User(it.string("id"),it.string("name"),it.bool("is_admin")) } } }
+            // A change to a public playlist is journalled for everyone; its maker and the people they named are told by name.
+            val people=row.user?.let(::listOf) ?: if(row.type=="playlist") ctx.db.read { query("SELECT owner_id AS id FROM playlist WHERE id=? UNION SELECT user_id FROM playlist_member WHERE playlist_id=?",row.id,row.id) { it.string("id") } } else emptyList()
+            people.forEach { person ->
+            val user=person.let { id -> ctx.db.read { single("SELECT id,name,is_admin FROM user WHERE id=?",id) { User(it.string("id"),it.string("name"),it.bool("is_admin")) } } }
             val p=user?.let { Principal(it,"",null,API_SCOPES) }
             if(p!=null && row.type in setOf("itemState","play","playlist") && row.op=="upsert") {
                 ctx.apiUserData.resource(row.type,row.id,p)?.let { value ->
                     val name=when(row.type) { "play"->"play.recorded";"itemState"->"itemState.changed";else->"playlist.changed" }
-                    publish(resourceOwner,name,value,setOf("user:read"))
+                    publish(person,name,value,setOf("user:read"))
                 }
+            }
             }
             if(row.type=="nowPlaying" && row.user!=null) {
                 val payload=ctx.db.read {
@@ -156,7 +160,10 @@ class ApiEvents(private val ctx: ServerContext, private val clock: () -> Long = 
         addAll(listOf("revoked","heartbeat"))
         if("catalog:read" in p.scopes || "user:read" in p.scopes) add("changes")
         if("user:read" in p.scopes) addAll(listOf("queue","playback","command","nowPlaying"))
+        if("user:read" in p.scopes) add("playlistRecipe")
+        if(PlaylistMaker.MAKE in p.scopes) add("playlistJob")
         if("admin" in p.scopes && p.user.isAdmin) add("scan")
+        if("wish:fulfil" in p.scopes) add("wishJob")
     }
     private fun data(p:Principal,e:Event):JsonObject = if(e.type=="changes") {
         val types=e.data["types"]?.jsonArray?.filter { it.jsonPrimitive.content in syncTypes(p).split(',') } ?: JsonArray(emptyList())
@@ -171,7 +178,7 @@ class ApiEvents(private val ctx: ServerContext, private val clock: () -> Long = 
             // Whatever is revoked from here on finds the connection, whatever was revoked before is seen here.
             val connection=ctx.db.exclusive {
             val p=ctx.apiAuth.live(asked)
-            if(p.scopes.none { it in setOf("catalog:read","user:read") }) throw ApiProblem(403,"insufficient-scope",extra=j("requiredScopes" to listOf("catalog:read","user:read")))
+            if(p.scopes.none { it in READS }) throw ApiProblem(403,"insufficient-scope",extra=j("requiredScopes" to READS.toList()))
             val permitted=allowed(p)
             val requested=call.request.queryParameters["types"]?.split(',')?.filter(String::isNotEmpty)?.toSet() ?: permitted
             if(requested.any { it !in allTypes }) throw ApiProblem(400,"invalid-request","Unknown event type")
@@ -223,7 +230,7 @@ class ApiEvents(private val ctx: ServerContext, private val clock: () -> Long = 
                             execute("DELETE FROM now_playing WHERE at<=?",clock()-120000)
                         }
                         val live=ctx.apiAuth.currentPrincipal(p)
-                        if(live==null || live.scopes.none { it in setOf("catalog:read","user:read") }) {
+                        if(live==null || live.scopes.none { it in READS }) {
                             emit(Event("ev_revoked",p.user.id,"revoked",j("reason" to "Token revoked, expired or no longer permitted to read events"),emptySet()));break
                         }
                         val received=withTimeoutOrNull(1000) { channel.receiveCatching() }
@@ -237,6 +244,8 @@ class ApiEvents(private val ctx: ServerContext, private val clock: () -> Long = 
     companion object {
         private val catalogTypes=setOf("artist","album","track","genre","source")
         private val userTypes=setOf("itemState","playlist","play","queue","wish")
-        private val allTypes=setOf("changes","queue","playback","command","nowPlaying","scan","revoked","heartbeat")
+        private val allTypes=setOf("changes","queue","playback","command","nowPlaying","scan","playlistRecipe","playlistJob","wishJob","revoked","heartbeat")
+        /** Any of these opens the stream; which events it carries, [allowed] says. */
+        private val READS=linkedSetOf("catalog:read","user:read","wish:fulfil",PlaylistMaker.MAKE)
     }
 }

@@ -15,7 +15,7 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalCoroutinesApi::class)
 class SongsOrderTest {
     private class Song(val id: String, val title: String, val artist: String = "Artist", val albumId: String = "al-1", val plays: Int = 0, val starred: Boolean = false,
-        val seconds: Int = 180, val track: Int = 1)
+        val seconds: Int = 180, val track: Int = 1, val genre: String? = null, val played: String? = null)
 
     /** In the order a server without a title order would hold them: as they were added. */
     private val added = listOf(
@@ -48,7 +48,7 @@ class SongsOrderTest {
     }
 
     private fun json(song: Song) = """{"id":"${song.id}","title":"${song.title}","album":"${song.albumId}","albumId":"${song.albumId}",""" +
-        """"artist":"${song.artist}","artistId":"ar-${song.artist}","duration":${song.seconds},"track":${song.track},"suffix":"flac","playCount":${song.plays}${if (song.starred) ""","starred":"2026-01-01T00:00:00Z"""" else ""}}"""
+        """"artist":"${song.artist}","artistId":"ar-${song.artist}","duration":${song.seconds},"track":${song.track},"suffix":"flac","playCount":${song.plays}${song.genre?.let { ""","genre":"$it"""" }.orEmpty()}${song.played?.let { ""","played":"$it"""" }.orEmpty()}${if (song.starred) ""","starred":"2026-01-01T00:00:00Z"""" else ""}}"""
 
     private fun answer(payload: String) =
         LibraryEndpointResponse(200, """{"subsonic-response":{"status":"ok",$payload}}""", "<redacted>")
@@ -172,6 +172,32 @@ class SongsOrderTest {
         assertEquals(listOf("o1", "o2", "n1", "n2"), sort("albumDescending"))
     }
 
+    @Test fun genreAndLastPlayedAreKeptWithTheSongAndSortIt() = readerTest { env ->
+        env.serveSongs({ listOf(
+            Song("a", "Alone", genre = "Rock", played = "2026-12-20T10:00:00Z"),
+            Song("b", "Bird"),
+            Song("c", "Cloud", genre = "Électro", played = "2026-12-22T08:30:00.250Z"),
+            Song("d", "Day", genre = "dream pop"),
+        ) })
+        val reader = env.reader(config = whole)
+        val (_, pubs) = open(env, reader)
+        suspend fun sort(sort: String): List<String> {
+            reader.changeLibraryDepth { it.cache.setLibraryCategory("songs", sort, "all") }
+            advanceUntilIdle()
+            return pubs.ids()
+        }
+        assertEquals(listOf("d", "c", "a", "b"), sort("genre"))
+        assertEquals(listOf("a", "c", "d", "b"), sort("genreDescending"), "songs without a genre are last either way")
+        assertEquals(listOf("c", "a", "b", "d"), sort("lastPlayed"))
+        assertEquals(listOf("b", "d", "a", "c"), sort("lastPlayedAscending"))
+
+        reader.setOnline(false)
+        val offline = Publications(env.server)
+        env.reader(config = whole).also { it.setOnline(false) }.open(LibraryQuery.Songs(), offline)
+        val song = offline.last.items.single { it.rawId == "c" } as LibraryItem.Track
+        assertEquals("Électro" to "2026-12-22T08:30:00.250Z", song.genre to song.played)
+    }
+
     @Test fun tooManySongsStayInTheServersOrderAndSaySo() = readerTest { env ->
         env.serveSongs({ added })
         val reader = env.reader(config = whole.copy(wholeSongsLimit = 6))
@@ -247,6 +273,195 @@ class SongsOrderTest {
         val (_, pubs) = open(env, reader)
         assertEquals(byTitle.take(2), pubs.titles())
         assertEquals(LibrarySongsOrder("title", choosable = false, whole = false), pubs.last.songsOrder)
+    }
+
+    /** Dulcet Server with `dulcetSongSort`: `search3` by title, or in the order asked for. */
+    private fun ReaderEnv.serveSorted(songs: () -> List<Song> = { added }, refuses: Boolean = false) {
+        serveSongs({ songs().sortedBy { byTitle.indexOf(it.title) } }, total = true)
+        val byTitleOnly = assertNotNull(server.responseOverride)
+        server.responseOverride = { request ->
+            val sort = request.parameters["dulcetSort"]
+            when {
+                request.endpoint == "getOpenSubsonicExtensions" -> answer(""""openSubsonicExtensions":[{"name":"dulcetSongSort","versions":[1]}]""")
+                request.endpoint != "search3" || sort == null -> byTitleOnly(request)
+                refuses -> LibraryEndpointResponse(200, """{"subsonic-response":{"status":"failed","error":{"code":0,"message":"Unknown dulcetSort"}}}""", "<redacted>")
+                else -> {
+                    val sorted = when (sort) {
+                        "artist" -> songs().sortedWith(compareBy<Song> { it.artist }.thenBy { byTitle.indexOf(it.title) })
+                        "mostPlayed" -> songs().sortedWith(compareByDescending<Song> { it.plays }.thenBy { byTitle.indexOf(it.title) })
+                        "time" -> songs().sortedWith(compareBy<Song> { it.seconds }.thenBy { byTitle.indexOf(it.title) })
+                        else -> error("not an order of these tests: $sort")
+                    }
+                    val offset = request.parameters.getValue("songOffset").toInt()
+                    answer(""""searchResult3":{"song":[${sorted.drop(offset).take(request.parameters.getValue("songCount").toInt()).joinToString(",", transform = ::json)}]}""")
+                        .copy(totalCount = sorted.size)
+                }
+            }
+        }
+    }
+
+    private fun ReaderEnv.sorts() = server.log.filter { it.endpoint == "search3" }.map { it.parameters["dulcetSort"] }
+
+    private fun choose(reader: LibraryReader, sort: String, filter: String = "all") =
+        reader.changeLibraryDepth { it.cache.setLibraryCategory("songs", sort, filter) }
+
+    private val long = whole.copy(wholeSongsLimit = 6)
+
+    @Test fun aLongListTakesTheOrderFromAServerThatMakesIt() = readerTest { env ->
+        env.serveSorted()
+        val reader = env.reader(config = long, dulcetServer = true)
+        val (window, pubs) = open(env, reader)
+        assertEquals(byTitle.take(2), pubs.titles())
+        assertEquals(LibrarySongsOrder("title", choosable = true, whole = false, byServer = true), pubs.last.songsOrder)
+
+        val before = pubs.all.size
+        choose(reader, "artist")
+        advanceUntilIdle()
+        assertEquals(listOf("s4", "s1"), pubs.ids())
+        assertEquals(LibrarySongsOrder("artist", choosable = true, whole = false, byServer = true), pubs.last.songsOrder)
+        assertEquals(LibraryFreshness.Live, pubs.last.freshness)
+        // Until the first page is here the old rows stay, under their own heading: never an empty list.
+        for (seen in pubs.all.drop(before)) {
+            assertEquals(if (seen.publication.songsOrder?.shown == "artist") listOf("s4", "s1") else listOf("s7", "s3"), pubs.ids(seen.publication))
+        }
+        while (pubs.last.coverage != LibraryCoverage.Complete) {
+            window.setViewport(pubs.ids().lastIndex, pubs.ids().lastIndex)
+            window.loadMore()
+            advanceUntilIdle()
+        }
+        assertEquals(listOf("s4", "s1", "s3", "s6", "s7", "s5", "s2"), pubs.ids())
+
+        // Back to an order read before: its rows are there at once.
+        val back = pubs.all.size
+        choose(reader, "title")
+        assertEquals("title", pubs.last.songsOrder?.shown)
+        assertEquals(byTitle.take(2), pubs.titles())
+        assertTrue(pubs.all.size > back)
+        advanceUntilIdle()
+        assertEquals(LibraryFreshness.Live, pubs.last.freshness)
+        assertEquals(1, env.server.count("getOpenSubsonicExtensions"))
+        assertNull(env.uncaught.firstOrNull())
+    }
+
+    /** Its kept rows start deeper down: online they wait for the top, offline they are all there is. */
+    @Test fun anOrderLeftFurtherDownStartsAtItsTopAndOfflineShowsWhatItKept() = readerTest { env ->
+        env.serveSorted()
+        val reader = env.reader(config = long, dulcetServer = true)
+        val (window, pubs) = open(env, reader)
+        choose(reader, "artist")
+        advanceUntilIdle()
+        window.jumpToPositions(4, 4)
+        advanceUntilIdle()
+        assertEquals(4 to listOf("s7", "s5", "s2"), pubs.last.leadingOffset to pubs.ids())
+        window.refresh()
+        advanceUntilIdle()
+        assertEquals(4, pubs.last.leadingOffset, "reading it again keeps the place")
+
+        choose(reader, "title")
+        advanceUntilIdle()
+        val back = pubs.all.size
+        choose(reader, "artist")
+        advanceUntilIdle()
+        assertEquals("s4", pubs.ids().first())
+        assertTrue(pubs.all.drop(back).none { it.publication.songsOrder?.shown == "artist" && it.publication.leadingOffset > 0 })
+
+        window.jumpToPositions(4, 4)
+        advanceUntilIdle()
+        choose(reader, "title")
+        advanceUntilIdle()
+        reader.setOnline(false)
+        choose(reader, "artist")
+        advanceUntilIdle()
+        assertEquals("artist", pubs.last.songsOrder?.shown)
+        assertEquals(4 to listOf("s7", "s5", "s2"), pubs.last.leadingOffset to pubs.ids())
+    }
+
+    @Test fun theOrderLastChosenIsTheOneALongListOpensIn() = readerTest { env ->
+        env.serveSorted()
+        val first = env.reader(config = long, dulcetServer = true)
+        val (window, _) = open(env, first)
+        choose(first, "artist")
+        advanceUntilIdle()
+        window.close()
+        val sent = env.sorts().size
+        val (_, pubs) = open(env, env.reader(config = long, dulcetServer = true))
+        assertEquals(setOf<String?>("artist"), pubs.all.mapTo(mutableSetOf()) { it.publication.songsOrder?.shown }, "in its first frame too")
+        assertEquals(setOf<String?>("artist"), env.sorts().drop(sent).toSet())
+    }
+
+    @Test fun nothingOfAnOrderLeftLandsInTheNextOne() = readerTest { env ->
+        env.serveSorted()
+        env.server.holdMatching = { it.parameters["dulcetSort"] == "artist" }
+        val reader = env.reader(config = long, dulcetServer = true)
+        val (window, pubs) = open(env, reader)
+        choose(reader, "artist")
+        advanceUntilIdle()
+        assertEquals(1, env.server.heldCount)
+        // Rows of the order left are still on screen: looking at them asks for nothing.
+        window.setViewport(1, 1)
+        window.loadMore()
+        choose(reader, "mostPlayed")
+        advanceUntilIdle()
+        env.server.release()
+        advanceUntilIdle()
+        assertEquals(listOf("s2", "s1"), pubs.ids())
+        assertEquals("mostPlayed", pubs.last.songsOrder?.shown)
+        assertTrue(pubs.all.none { it.publication.songsOrder?.shown == "artist" })
+        assertEquals(LibraryFreshness.Live, pubs.last.freshness)
+        assertNull(env.uncaught.firstOrNull())
+    }
+
+    @Test fun aServerThatRefusesAnOrderItOffersIsListedByTitle() = readerTest { env ->
+        env.serveSorted(refuses = true)
+        val reader = env.reader(config = long, dulcetServer = true)
+        val (_, pubs) = open(env, reader)
+        choose(reader, "artist")
+        advanceUntilIdle()
+        assertEquals(byTitle.take(2), pubs.titles())
+        assertEquals(LibrarySongsOrder("title", choosable = false, whole = false), pubs.last.songsOrder)
+        assertEquals(LibraryFreshness.Live, pubs.last.freshness, "no failure to read about")
+        choose(reader, "time")
+        advanceUntilIdle()
+        assertEquals(1, env.sorts().count { it != null }, "it is not asked again")
+        assertEquals(byTitle.take(2), pubs.titles())
+    }
+
+    @Test fun anOrderByPlaysShowsWhatItKeptAndIsReadAgainAtEveryOpening() = readerTest { env ->
+        var songs = added
+        env.serveSorted({ songs })
+        val reader = env.reader(config = long, dulcetServer = true)
+        val (window, pubs) = open(env, reader)
+        choose(reader, "mostPlayed")
+        advanceUntilIdle()
+        window.setViewport(1, 1)
+        window.loadMore()
+        advanceUntilIdle()
+        assertEquals(listOf("s2", "s1", "s7", "s3"), pubs.ids())
+        window.close()
+        songs = added.map { if (it.id == "s3") Song(it.id, it.title, it.artist, it.albumId, plays = 40) else it }
+        val (_, again) = open(env, reader)
+        assertEquals(listOf("s2", "s1", "s7", "s3"), again.ids(again.all.first().publication))
+        assertEquals(listOf("s3", "s2"), again.ids(), "the new first page, with nothing of the old order behind it")
+
+        // Any other order keeps the rule of every list: read a moment ago, it is not read again.
+        choose(reader, "artist")
+        advanceUntilIdle()
+        val sent = env.sorts().size
+        open(env, reader)
+        assertEquals(sent, env.sorts().size)
+    }
+
+    @Test fun aFilterTakesNoOrderFromTheServer() = readerTest { env ->
+        env.serveSorted()
+        val reader = env.reader(config = long, dulcetServer = true)
+        val (_, pubs) = open(env, reader)
+        choose(reader, "artist", "favorites")
+        advanceUntilIdle()
+        assertEquals(listOf("s5", "s2"), pubs.ids())
+        assertTrue(env.sorts().all { it == null })
+        choose(reader, "artist")
+        advanceUntilIdle()
+        assertEquals(listOf("s4", "s1"), pubs.ids())
     }
 
     @Test fun aServerThatAnswersShorterPagesIsStillReadToItsEnd() = readerTest { env ->

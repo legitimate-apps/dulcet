@@ -12,7 +12,7 @@ No new app request is appropriate on a plain server without these extensions.
 |---|---|---|
 | `getDulcetWishlist` | optional `kind`, `state`, `includeFulfilledHistory=false`, `size=20`, `cursor` | `dulcetWishlist` with `wish[]`, optional `nextCursor`, `changed` |
 | `getDulcetWish` | required opaque `id` | `dulcetWish` |
-| `addToDulcetWishlist` | required `kind`, canonical `mbid`, `title`, `sourceType`, UUID `operationId`; optional `artist`, integer `year`, opaque `artworkId`, `sourceId`, `actionTime` | `dulcetWishMutation` |
+| `addToDulcetWishlist` | required `kind`, canonical `mbid` (for an album also `deezer:` and its `deezerAlbumId`, for a song `isrc:` and its ISRC), `title`, `sourceType`, UUID `operationId`; optional `artist`, integer `year`, opaque `artworkId`, `sourceId`, `actionTime` | `dulcetWishMutation` |
 | `removeFromDulcetWishlist` | exactly one of opaque `id` or UUID `addOperationId`; required UUID `operationId`; optional `actionTime` | `dulcetWishMutation` |
 | `rejectDulcetDiscoverMatch` | required `kind`, canonical `mbid`, `libraryType`, `libraryId`, UUID `operationId`; optional `wishId` | `dulcetWishMutation` |
 

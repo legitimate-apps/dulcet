@@ -175,7 +175,11 @@ internal fun discoverLinks(body: JsonObject): List<DiscoverLink> = body.discover
 internal fun parseDiscoverTarget(body: JsonObject, kind: String): DiscoverTarget? {
     val type = DiscoverKind.entries.firstOrNull { it.wire == kind } ?: return null
     val key = when(type) { DiscoverKind.Artist -> "musicbrainzArtistId"; DiscoverKind.Album -> "musicbrainzReleaseGroupId"; DiscoverKind.Song -> "musicbrainzRecordingId" }
-    return (body["externalIds"] as? JsonObject)?.discoverText(key)?.takeIf { it.isNotBlank() }?.let { DiscoverTarget(type,it) }
+    val ids = body["externalIds"] as? JsonObject
+    // What comes from the server's open catalogue goes by its number or ISRC there, also after its MusicBrainz id is known, so a wish keeps its name.
+    val (openKey, prefix) = when(type) { DiscoverKind.Artist -> "deezerArtistId" to "deezer:"; DiscoverKind.Album -> "deezerAlbumId" to "deezer:"; DiscoverKind.Song -> "isrc" to "isrc:" }
+    ids?.discoverText(openKey)?.takeIf { it.isNotBlank() }?.let { return DiscoverTarget(type,prefix + it) }
+    return ids?.discoverText(key)?.takeIf { it.isNotBlank() }?.let { DiscoverTarget(type,it) }
 }
 internal fun parseDiscoverRef(body: JsonObject, provider: String) = DiscoverLibraryRef(provider,body.discoverRequired("type"),body.discoverRequired("id"))
 internal fun parseDiscoverAvailability(body: JsonObject, provider: String) = DiscoverAvailability(
@@ -187,5 +191,6 @@ internal fun parseDiscoverItem(body: JsonObject, provider: String): DiscoverItem
     return DiscoverItem(body.discoverRequired("id"),kind,target,body.discoverRequired("title"),body.discoverText("artist"),body.discoverInteger("year"),body.discoverText("releaseDate"),
         body.discoverText("artworkId"),body.discoverInteger("disc"),body.discoverInteger("position"),body.discoverLong("listenCount"),body.discoverText("primaryType"),discoverLinks(body),
         body.discoverFlag("wishable") == true && target != null,parseDiscoverAvailability(body.discoverObj("availability"),provider),
-        body.discoverFlag("artistHeld") == true)
+        body.discoverFlag("artistHeld") == true,(body["artistItem"] as? JsonObject)?.let { parseDiscoverRef(it,provider) },
+        if (kind == DiscoverKind.Album.wire) parseDiscoverTarget(body,DiscoverKind.Artist.wire) else null)
 }

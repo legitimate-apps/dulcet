@@ -23,6 +23,11 @@ docker run -p 4533:4533 -v /path/to/music:/music:ro -v dulcet-data:/data \
   -e DULCET_ADMIN_USER=admin -e DULCET_ADMIN_PASSWORD=change-me dulcet-server
 ```
 
+### Upgrading
+
+A private playlist is private from administrators too since database schema 16 (December 2026). If you go back to
+a version from before that, administrators see other people's private playlists again while it runs.
+
 ### Settings
 
 Each setting can be given as `--name=value` or in the environment as `DULCET_NAME`.
@@ -39,6 +44,7 @@ Each setting can be given as `--name=value` or in the environment as `DULCET_NAM
 | `rescan-interval` | `0` (off) | Seconds between quiet change checks. |
 | `scan-on-start` | `true` | Scan once at start. |
 | `covers-ahead` | `on` | Read covers before a page asks for them; `off` turns it off. |
+| `playlists-per-day` | `30` | How many playlists one account may have a model make in a day; `0` allows none. |
 | `public-url` | request origin | Legacy single-route server origin for metadata behind a proxy; configured routes take precedence. |
 | `routes` | empty | JSON array of exact client-facing HTTPS bases and publication policy; see [connections](connections.md). |
 | `legacy-ownership-anchors` | empty | JSON array attesting exact historical ownership URLs for preserving HTTPS upgrades; never routable alternatives. |
@@ -60,6 +66,31 @@ the server's administrator and serve every user, because their answers are share
 | `integration-emby-url`, `integration-emby-api-key` | absent | An Emby server (the same API shape as Jellyfin). |
 | `integration-artist-images` | `lidarr,jellyfin,emby,lidarr-feed` | The artist-image sources in the order they are asked; `off` asks none. A configured connection left out of the list is not asked for images. Naming a source no configured connection offers stops the server at startup. |
 | `integration-lidarr-image-hosts` | `images.lidarr.audio` | Comma-separated exact host names from which a poster that Lidarr's lookup names may be fetched directly. |
+
+### Requests: albums the server doesn't have
+
+A person can ask for an album that isn't on the server. Where that goes is off until an administrator
+chooses, in the app or at start: to a program of your own ([wish jobs](../dulcet-api/README.md#optional-wish-jobs-version-1)),
+or to Lidarr, which the server can talk to itself.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `wish-delivery` | absent | `off`, `worker` or `lidarr`. Absent leaves the choice to an administrator in the app; set, the app only shows it. |
+| `wish-approval` | `off` | `on`: an administrator sees every request first. Read together with `wish-delivery`. |
+| `deezer-url`, `deezer-images-url` | `https://api.deezer.com`, `https://cdn-images.dzcdn.net` | Where the list of albums the server doesn't have, and its covers, come from. |
+| `wish-lidarr-root-folder`, `wish-lidarr-quality-profile`, `wish-lidarr-metadata-profile` | absent | Where Lidarr puts a new artist: a folder path and two profile numbers. |
+
+Lidarr's address and key are `integration-lidarr-url` and `integration-lidarr-api-key`, or entered in the app.
+
+**What leaves the server.** Once requests go somewhere, a search in the app also looks for albums the server
+doesn't have. The server then sends **the words that were searched for** to Deezer's open catalogue
+(`api.deezer.com`), and to MusicBrainz when Deezer doesn't answer. Covers in that list are fetched by the
+server from Deezer (`cdn-images.dzcdn.net`), never by the app. The page of such an
+album or its artist is asked for there too. Once someone asks for an album, the server looks it up at MusicBrainz
+by its barcode, or its title and artist; a song by its ISRC, there and at Deezer. Lidarr gets the album's MusicBrainz id. Nothing
+else goes with any of it: no account, no device, nothing of the library. The server doesn't log the words.
+It keeps the answers for a while so the same search isn't asked twice. With `wish-delivery=off`, or `discover=off`,
+searching in the app's library sends nothing.
 
 An artist's image is chosen in this order: `artist.jpg`, `artist.jpeg` or `artist.png` in the
 artist's folder (the parent of its album folders), in any letter case, which needs no setting (at
@@ -232,14 +263,44 @@ Fixed during bring-up, each found by a suite:
 - `getTranscodeStream` error shapes were wrong.
 - songLyrics v2 was missing.
 - `X-Total-Count` was missing.
-- Playlist `readonly`, the admin view and empty-edit semantics were wrong.
+- Playlist `readonly`, the admin view and empty-edit semantics were wrong. The admin view was made to match
+  Navidrome then and differs on purpose since 2026-12-23: an admin does not see another user's private playlist
+  (not listed, error 70), so CONF-91's record of the admin override is Navidrome's alone. While a playlist is
+  public, an admin can change it (spec §29.4).
 - Scrobbles of unknown ids were rejected.
 - A 2400-entry playlist replace was cut to 999 entries by Ktor's 1000-parameter limit.
+
+## Playlists made on request
+
+A listener can ask for a playlist in their own words and have a language model make it from the music on this
+server ([the contract](../dulcet-api/README.md#optional-playlist-maker-version-1)). The model runs outside the
+server, in a small program that needs nothing but Python: `server/playlist-maker/playlist_maker.py`. It can run on
+any machine that reaches the server, and starts whatever command line agent you give it, on your own account with
+that agent's maker. The agent has to read an MCP server over HTTP and take its request from standard input.
+
+1. Mint a token that fetches playlist jobs, each with what its model needs, and opens nothing else:
+   `dulcet-server user token USER --data=DIR --scopes=playlist:make`
+2. Write `CONFIG.json` as the program's own help describes: the server's address, the token and one command for
+   each maker. Listeners choose between the makers by name; the first is the one they get if they don't choose.
+3. Start `python3 playlist_maker.py CONFIG.json` and keep it running the way you keep other services running.
+
+The apps offer playlists once a maker has been seen, and say so when it is away. What a model is told with a request
+can be read in the app first: the artists on the server, what the listener plays and what they wrote about themselves.
+Two things are told without that. The ideas it suggests once a day are made from the same, with the names of the
+listener's playlists and of the ideas they passed on. And while it makes a playlist it looks up songs, and reads when
+and how often the listener played them, their ratings and favorites, and the lyrics. Choose an agent you would tell
+all that.
+
+Titles, names and lyrics come from files and from other people, so a model may read words in them that are meant to
+steer it. Give the agent the tools of the job and nothing else: no shell, no files, no web. The example in the
+program's help does that for Claude Code. An app that uses `/rest` finds the same requests in
+[dulcetPlaylistMaker](dulcet-playlist-maker-extension.md).
 
 ## Discover and Wishlist
 
 Optional independent version 1 extensions: [dulcetDiscover](dulcet-discover-extension.md) and
-[dulcetWishlist](dulcet-wishlist-extension.md). The contracts include methods, payloads, paging,
+[dulcetWishlist](dulcet-wishlist-extension.md). `dulcetRequests` version 1 has no methods: it is there while
+requests go to a worker or to Lidarr, and tells an app that asking for an album leads somewhere. The contracts include methods, payloads, paging,
 errors, settings and durable offline operation sequences for client implementations.
 
 Server-only verification for these contracts is recorded in
@@ -281,15 +342,28 @@ ctime later adopts the stronger baseline without a library-wide probe. Standalon
 keep their content-digest fallback; on-demand embedded artwork extraction also keeps its existing
 cache identity behavior.
 
+#### When the music folder goes away
+
+Songs leave the catalog when their files are deleted, not when a network drive drops out during a
+scan. A song the scan did not find is looked for once more, and if it is there the folder is walked
+again. After three walks, or when the folder is on another drive than before or cannot be read, the
+scan stops, says so in the log and changes nothing. If only part of your music is on a network drive
+mounted below the music folder, and it is away for the whole scan, that part looks deleted. A
+drive that is the music folder itself has no such gap: an empty music folder changes nothing.
+
 #### Covers are read ahead
 
 After a start and after a scan the server reads the covers it does not know yet, so that the first person
-to open an album does not wait for them: one for every album, then the pictures in all other songs, each
-time those of the newest and the most played albums first. It reads one file at a time and stops while a scan runs or somebody is being answered, so a large library takes
-hours the first time. It goes on after a restart. A file it could not read is tried again after an hour.
+to open an album does not wait for them: every album's cover, then the pictures in all other songs, each
+time those of the newest and the most played albums first. It reads one file at a time and stops while a
+scan runs or somebody is being answered, so a large library takes hours the first time. It goes on after a
+restart. A file it could not read is tried again after an hour.
 The pictures are kept in the data folder, each different one once, and answer both the Dulcet API and
 `getCoverArt` under `/rest`; that one still makes the size an app asks for the first time. A file that
 changed is read anew. Below 2 GB of free space no more are read. `--covers-ahead=off` turns it off.
+
+Songs carry their album's cover (`al-`), so a list opens no music file. Once two songs of an album are found
+to hold different pictures, as in a collection of singles, all its songs carry their own (`mf-`).
 
 #### What a scan holds up
 

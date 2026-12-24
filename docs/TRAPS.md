@@ -41,7 +41,8 @@ subsystem you are about to touch. Numbers are stable references, not an order of
 11. **Media3 has no position-progress callback.** The Android adapter owns a periodic sampler on the
     monotonic clock; "the core never polls" refers to the core, not the adapter.
 12. **Credentials are in the query string.** Redact the whole query string before anything reaches a
-    log, an error or a diagnostic. Fresh CSPRNG salt (16 bytes / 32 hex) per request. Never log
+    log, an error or a diagnostic, or the disk: no session of an account keeps a `URLCache`, whose file holds
+    every address. Fresh CSPRNG salt (16 bytes / 32 hex) per request. Never log
     password, token or salt. Wrap AVFoundation/ExoPlayer errors before surfacing them — both can carry
     the URL. **Strip credentials on cross-origin redirects; never follow an HTTPS-to-HTTP downgrade.**
     Test with **canary values**, not a hex-pattern scan — Navidrome ids are themselves hash-like.

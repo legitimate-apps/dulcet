@@ -5,8 +5,9 @@ import UIKit
 
 /// The few taps a listener should feel, and no others: the system player answers play/pause, a
 /// skip, a swipe that lands, a reordered or removed queue row and a heart with a light touch, a
-/// purchase that went through with the system's own success, and leaves every other control silent. A haptic on every button would make none of them mean
-/// anything.
+/// purchase that went through and a playlist finished while the person waited with the system's own
+/// success, and leaves every other control silent. A haptic on every button would make none of them
+/// mean anything.
 ///
 /// Fired by the handler that performs the action, not by a value changing, so a track that
 /// arrives already favourited, or a queue the server reorders, is not felt as the person's own
@@ -32,6 +33,8 @@ enum DulcetHaptic: String {
     case library
     /// A tip or a monthly plan bought.
     case support
+    /// The playlist whose request is on screen is finished.
+    case playlistMade
 
     @MainActor
     func play() {
@@ -50,7 +53,7 @@ enum DulcetHaptic: String {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         case .favorite:
             UISelectionFeedbackGenerator().selectionChanged()
-        case .support:
+        case .support, .playlistMade:
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         }
 #endif

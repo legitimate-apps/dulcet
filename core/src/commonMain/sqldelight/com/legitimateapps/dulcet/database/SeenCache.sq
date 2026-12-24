@@ -106,6 +106,7 @@ CREATE TABLE cache_track (
   atmos INTEGER NOT NULL DEFAULT 0,
   track_gain_db REAL,
   track_peak REAL,
+  genre TEXT,
   PRIMARY KEY (server_id, raw_id),
   CHECK (metadata_missing = 1 OR title IS NOT NULL)
 );
@@ -133,6 +134,21 @@ CREATE TABLE cache_playlist (
   comment TEXT,
   is_public INTEGER,
   readonly INTEGER,
+  -- Added by migrations/22.sqm: what Dulcet Server says of a playlist for the person asking
+  -- (`dulcetLibrary` version 4). NULL is "not stated", as above.
+  owner_name TEXT,
+  in_library INTEGER,
+  shared INTEGER,
+  may_rename INTEGER,
+  may_publish INTEGER,
+  may_delete INTEGER,
+  -- How many people are in it, from two up, and who put each song in (`PlaylistAdder.kt`).
+  people INTEGER,
+  added_by TEXT,
+  -- Added by migrations/23.sqm: the first of those people by name (`PlaylistPeople.kt`), and whether it was
+  -- shared with this account and not opened yet: 1, or 2 once it was opened here and the server isn't told.
+  people_names TEXT,
+  is_new INTEGER,
   PRIMARY KEY (server_id, raw_id)
 );
 
@@ -311,9 +327,9 @@ INSERT INTO cache_track(
   normalized_album_title, artist_name, artist_raw_id, disc_number, track_number,
   duration_milliseconds, source_container, artwork_key, starred, starred_at, user_rating,
   play_count, played, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone,
-  metadata_missing, atmos, track_gain_db, track_peak
+  metadata_missing, atmos, track_gain_db, track_peak, genre
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?);
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?);
 
 updateTrack:
 UPDATE cache_track SET
@@ -324,7 +340,7 @@ UPDATE cache_track SET
   normalized_album_title = :normalized_album_title, artist_name = :artist_name,
   artist_raw_id = :artist_raw_id, disc_number = :disc_number, track_number = :track_number,
   duration_milliseconds = :duration_milliseconds, source_container = :source_container, atmos = :atmos,
-  track_gain_db = :track_gain_db, track_peak = :track_peak,
+  track_gain_db = :track_gain_db, track_peak = :track_peak, genre = :genre,
   artwork_key = :artwork_key, starred = :starred, starred_at = :starred_at,
   user_rating = :user_rating, play_count = :play_count, played = :played,
   fetched_at_wall = :fetched_at_wall, fetched_epoch = :fetched_epoch, issue_seq = :issue_seq,
@@ -408,23 +424,53 @@ ORDER BY coalesce(album_ordinal, 2147483647), raw_id;
 -- Playlists ---------------------------------------------------------------------------------------
 
 selectPlaylistSequences:
-SELECT issue_seq, detail_issue_seq FROM cache_playlist WHERE server_id = ? AND raw_id = ?;
+SELECT issue_seq, detail_issue_seq, is_new FROM cache_playlist WHERE server_id = ? AND raw_id = ?;
 
 insertPlaylist:
 INSERT INTO cache_playlist(
   server_id, raw_id, name, song_count, duration_milliseconds, owner, artwork_key,
   detail_complete, detail_issue_seq, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall,
-  gone, comment, is_public, readonly
+  gone, comment, is_public, readonly, owner_name, in_library, shared, may_rename, may_publish, may_delete,
+  people, added_by, people_names, is_new
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, 0, ?, ?, ?);
+VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 updatePlaylist:
 UPDATE cache_playlist SET
   name = :name, song_count = :song_count, duration_milliseconds = :duration_milliseconds,
   owner = :owner, artwork_key = :artwork_key, comment = :comment, is_public = :is_public,
-  readonly = :readonly, fetched_at_wall = :fetched_at_wall,
+  readonly = :readonly, owner_name = :owner_name, in_library = :in_library, shared = :shared,
+  may_rename = :may_rename, may_publish = :may_publish, may_delete = :may_delete,
+  people = :people, added_by = COALESCE(:added_by, added_by), people_names = :people_names, is_new = :is_new,
+  fetched_at_wall = :fetched_at_wall,
   fetched_epoch = :fetched_epoch, issue_seq = :issue_seq, gone = 0
 WHERE server_id = :server_id AND raw_id = :raw_id AND issue_seq < :issue_seq;
+
+selectPlaylistAddedBy:
+SELECT added_by FROM cache_playlist WHERE server_id = ? AND raw_id = ?;
+
+-- Adopt-on-echo for a playlist kept in My Library or let go again (§16.20 rule 5).
+adoptPlaylistInLibrary:
+UPDATE cache_playlist SET in_library = :in_library, issue_seq = :issue_seq
+WHERE server_id = :server_id AND raw_id = :raw_id AND issue_seq < :issue_seq;
+
+-- The same for who is in it, after its maker changed that here, and for having left it.
+adoptPlaylistPeople:
+UPDATE cache_playlist SET people = :people, people_names = :people_names, issue_seq = :issue_seq
+WHERE server_id = :server_id AND raw_id = :raw_id AND issue_seq < :issue_seq;
+
+adoptPlaylistLeft:
+UPDATE cache_playlist SET people = NULL, people_names = NULL, is_new = 0, shared = 0, in_library = 0, issue_seq = :issue_seq
+WHERE server_id = :server_id AND raw_id = :raw_id AND issue_seq < :issue_seq;
+
+markPlaylistOpened:
+UPDATE cache_playlist SET is_new = 2 WHERE server_id = ? AND raw_id = ? AND is_new = 1;
+
+selectPlaylistsOpened:
+SELECT raw_id FROM cache_playlist WHERE server_id = ? AND is_new = 2;
+
+adoptPlaylistSeen:
+UPDATE cache_playlist SET is_new = 0, issue_seq = :issue_seq WHERE server_id = :server_id AND raw_id = :raw_id;
 
 markPlaylistDetail:
 UPDATE cache_playlist SET detail_complete = 1, detail_issue_seq = :detail_issue_seq, gone = 0
@@ -587,6 +633,13 @@ SELECT m.position, t.* FROM cache_list_member AS m
 JOIN cache_track AS t ON t.server_id = m.server_id AND t.raw_id = m.raw_id
 WHERE m.server_id = ? AND m.list_key = ? AND m.item_kind = 'track' AND t.gone = 0
 ORDER BY m.position;
+
+-- What the pictures of lists can be made of: their first songs, with the albums they are on.
+selectListTrackCovers:
+SELECT m.list_key, t.raw_id, t.album_raw_id, t.artwork_key FROM cache_list_member AS m
+JOIN cache_track AS t ON t.server_id = m.server_id AND t.raw_id = m.raw_id
+WHERE m.server_id = ? AND m.list_key IN ? AND m.position < :songs AND m.item_kind = 'track' AND t.gone = 0
+ORDER BY m.list_key, m.position;
 
 selectListPlaylistRows:
 SELECT m.position, p.* FROM cache_list_member AS m
@@ -801,6 +854,26 @@ WHERE rowid > :after AND +server_id = :server_id ORDER BY rowid LIMIT :limit;
 selectCreditNamesAfter:
 SELECT rowid AS row, normalized_name AS name FROM cache_credit
 WHERE rowid > :after AND +server_id = :server_id ORDER BY rowid LIMIT :limit;
+
+-- What a first letter or two can begin, in name order and by index, without the rows themselves.
+selectArtistNamesBetween:
+SELECT raw_id, name, normalized_name, starred, album_count FROM cache_artist
+WHERE server_id = :server_id AND normalized_name >= :from AND normalized_name < :to AND gone = 0;
+
+selectAlbumTitlesBetween:
+SELECT raw_id, title, normalized_title FROM cache_album
+WHERE server_id = :server_id AND normalized_title >= :from AND normalized_title < :to AND gone = 0;
+
+selectTrackTitlesBetween:
+SELECT raw_id, album_raw_id, title, normalized_title FROM cache_track
+WHERE server_id = :server_id AND normalized_title >= :from AND normalized_title < :to AND gone = 0 AND metadata_missing = 0;
+
+selectCreditNamesBetween:
+SELECT DISTINCT ifnull(normalized_name, '') AS name FROM cache_credit
+WHERE server_id = :server_id AND normalized_name >= :from AND normalized_name < :to;
+
+selectArtistsForSearch:
+SELECT * FROM cache_artist WHERE server_id = :server_id AND raw_id IN :raw_ids AND gone = 0 ORDER BY raw_id;
 
 -- What carries one of a mistyped search's possible names, by index.
 selectArtistsNamed:

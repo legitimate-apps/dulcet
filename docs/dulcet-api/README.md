@@ -97,10 +97,11 @@ path where every tool can see it.
 |---|---|
 | Phone, desktop and web apps | OAuth 2.1 authorization code with PKCE (`S256` only). The app opens the server's own sign-in page in a system browser or authentication session. |
 | TV, set-top box, command line | OAuth 2.0 device authorization grant (RFC 8628). The device shows a short code and a QR code; the person approves on their phone. |
+| An app that already keeps the account's password | `POST /session`, where `/capabilities` lists `dulcet.session`: user name, password and scopes in the body, the token endpoint's answer back. |
 | Scripts and integrations | A personal access token, created by the user with `POST /me/tokens` or in the server's UI, with only the scopes it needs. |
 | AI agents (MCP clients) | The same OAuth flows, discovered through `/.well-known/oauth-protected-resource` (RFC 9728). |
 
-The app never sees the password. The authorization response carries `iss` (RFC 9207), and the
+With the first two flows the app never sees the password. The authorization response carries `iss` (RFC 9207), and the
 client checks it against the server it started with, so one server cannot answer for another.
 
 **Client identity, online or not.** A client identifies itself with a **client id metadata
@@ -113,7 +114,8 @@ Many self-hosted servers have no internet, so the server handles three cases:
 - **Unverified.** When the fetch fails, the server may still sign the person in, but the consent
   screen says "Unverified app" and shows where the code will go, and only a loopback redirect or a
   private-use scheme in reverse-DNS form (`com.example.player:/oauth/callback`) is accepted. An
-  unverified client is never granted `admin` or `account`.
+  unverified client is never granted `admin` or `account` this way. `POST /dulcet/v1/session` can
+  grant them, because its caller holds the account's password.
 - **Registered.** A server may offer dynamic client registration (RFC 7591), and may preload the
   metadata of clients it trusts so they show as verified offline. A preloaded client is verified
   under every rule above (exact redirects from its document, `admin` and `account` allowed),
@@ -123,11 +125,19 @@ Many self-hosted servers have no internet, so the server handles three cases:
 consent screen show a verifiable name when it can, and a server with no internet still works,
 saying plainly what it could not check.
 
+**`POST /session`** is for an app that signs in to the same server over another protocol with the
+password it keeps. It takes the password itself, never a value derived from it that travels in URLs,
+so nothing found in a log can become a session. It is limited per address and per
+account, grants `admin` and `wish:fulfil` only to administrators, and creates an ordinary grant:
+listed under `GET /me/tokens` by the name the app gave, refreshed at `/oauth/token` with the same
+`clientId` as `client_id`, and ended by revoking it or by changing the password.
+
 **Hardening.** The device grant's user codes carry at least 20 bits of entropy from an unambiguous
 alphabet, expire with the device code and lock after five wrong entries; the verification page
 shows the client's name, whether it is verified, and the scopes. The polling endpoint answers
 `slow_down` to a client that polls too fast. Sign-in and token endpoints are
-rate-limited per client and per address.
+rate-limited per address and per account. `/session`, `/oauth/token` and `/oauth/revoke` never count by
+`client_id`: it is public, and one caller could use it up for everybody.
 
 ### Tokens
 
@@ -162,6 +172,8 @@ tokens buy nothing and make revocation harder.
 | `user:write` | Add and change: favourites, ratings, My Library additions, playlists (create, rename, insert, move), the queue and playback. |
 | `user:delete` | Remove what cannot be put back exactly: delete a playlist or its entries, remove from My Library, delete a play. |
 | `plays:write` | Record plays and report now playing. Nothing else. |
+| `playlist:make` | Fetch playlist jobs for this account and hand back what a model made of them. A job carries what its model needs: what the listener plays and wrote about themselves, and tools to look through what they may hear. No other reading, no other writing. |
+| `wish:fulfil` | Fetch the albums people asked for and say what became of them. Nothing else: no reading the library, no names. Granted only to admins. |
 | `account` | Manage the user's own profile, tokens, app sessions and webhooks. Deleting the account also needs `user:delete` and a sign-in within the last 10 minutes. |
 | `admin` | Manage users, scans and settings. Granted only to admins. |
 | `offline_access` | Receive a refresh token. |
@@ -225,7 +237,9 @@ every source that exists then; an empty list means none, so the user sees no cat
   client already holds for something else.
 - **Merges are explicit.** When two items become one (duplicate albums merged), the old id answers
   `308 Permanent Redirect` to the survivor, and the change feed carries a tombstone with
-  `reason: merged` and `replacedBy`. A split lists every successor. Two albums that come to carry
+  `reason: merged` and `replacedBy`. A split lists every successor. Whoever
+  had added the split album keeps its songs as songs. Its favourite, rating and play count go to the
+  successor with most of them, of equal ones to the lowest id. Two albums that come to carry
   the same MusicBrainz release id after a scan are always merged, and the survivor is the id issued
   first; a server may merge in other cases it can justify, never across different release ids. The server keeps this mapping
   for as long as it runs, not only for the feed's retention, so a device offline for a year still
@@ -430,7 +444,7 @@ OpenSubsonic offers no change token, so a client has to infer change. What that 
 
 ## 8. My Library
 
-My Library is the user's personal collection: the artists, albums and tracks they have added,
+My Library is the user's personal collection: the artists, albums, tracks and playlists they have added,
 separate from everything the server holds (Browse). It belongs to the user, like favourites, and
 adding an album to one user's library changes nothing for anyone else.
 
@@ -445,6 +459,10 @@ adding an album to one user's library changes nothing for anyone else.
   is "my albums, by title", including an album where only one song was added. Search takes the
   same `scope`.
 - `GET /me/library` lists direct members, newest first, with whole-library counts.
+- **Playlists.** The user's own playlists and those shared with them by name (`sharedWithMe`) belong to
+  My Library without being added, so `/me/library` does not list them and adding or removing one changes
+  nothing. Another playlist the user can read can be added. It leaves by itself, with an `itemState` change,
+  when it is deleted or the user can no longer read it. Search for playlists with `scope=library` finds all three.
 - Every catalog item's `userState.libraryAddedAt` is set when it is a direct member.
 - Membership changes travel in the change feed as `itemState`, with tombstone-free semantics: an
   `itemState` upsert with `libraryAddedAt: null` means removed. *This fixes the extension's one
@@ -641,6 +659,9 @@ a token in the URL is not allowed.) Event types:
 | `command` | A remote-control command, sent only to the active device's stream. |
 | `nowPlaying` | A device the user can see started, paused, moved or stopped. |
 | `scan` | A library scan started, progressed or finished. |
+| `playlistRecipe` | A request for a playlist changed, or its maker got further. |
+| `playlistJob` | A playlist job is waiting. Only for tokens with `playlist:make`. |
+| `wishJob` | A requested album is waiting, or was withdrawn. Only for tokens with `wish:fulfil`. |
 | `revoked` | The token was revoked; the stream then closes. |
 | `heartbeat` | Sent at least every 30 seconds so proxies keep the connection. |
 
@@ -1101,6 +1122,133 @@ their scope-only behavior. Search/list are read-only; add is a non-destructive i
 No admin Wishlist tool exists. Client `/rest` contracts are
 [dulcetDiscover](../dulcet-server/dulcet-discover-extension.md) and
 [dulcetWishlist](../dulcet-server/dulcet-wishlist-extension.md).
+
+## Optional playlist maker, version 1
+
+`dulcet.playlistMaker` lets a listener ask for a playlist in their own words and have a language
+model make it from the music on the server. Nothing is made unasked. The model runs outside the
+server, in a **worker** that anyone can write and point at a model of their choice; the server holds
+the requests, tells the worker what goes with each, answers what the model looks up, checks the list
+and puts it in place. *Why outside:* which model, on whose account and at what cost is the listener's
+decision, and a server without a worker is a complete server.
+
+| Resource | Scope |
+|---|---|
+| GET, PATCH `/me/playlist-maker` | user:read, user:write |
+| POST `/me/playlist-maker/listening`, DELETE `/me/playlist-maker/listening/{source}` | user:write, user:delete |
+| GET, POST `/me/playlist-recipes` | user:read, user:write |
+| GET, PATCH, DELETE `/me/playlist-recipes/{recipeId}` | user:read, user:write, user:delete |
+| GET `/me/playlist-recipes/{recipeId}/ingredients` | user:read |
+| POST `/me/playlist-recipes/{recipeId}/make`, `/questions`, `/cancel`, `/undo` | user:write |
+| POST `/playlist-jobs/claim`, `/playlist-jobs/{jobId}/alive`, `/finish` | playlist:make |
+| POST `/playlist-jobs/{jobId}/mcp` | the token of that job |
+
+**Requests.** A `PlaylistRecipe` is an *outline* while nobody has made it: a title and a sentence the
+listener can read, change and make. Outlines come from three places. A maker suggests a few, at most
+once a day and only for someone who has listened since the last ones; that is one short call without
+tools, and the songs each idea names are its `seeds`, so that a client can show their covers. Every
+artist with at least ten songs has one of their own, `artist:{artistId}`, which needs no model. And
+the listener writes their own, if they like after the maker asked back (`/questions`). A made playlist
+is an ordinary playlist, also over `/rest`; its request stays with it, private to its owner, and goes
+when it goes.
+
+**What goes in.** `/ingredients` returns, in the words the model gets them, the instructions, what the
+listener says about themselves, what they play, the artists on the server and what the request points
+at. Play counts from another player can be brought in, matched by artist and title.
+
+**Updating.** Making a request again updates its playlist in place: the maker gets the list as it is
+now, what the listener put in or took out by hand, and what has come to the library since. What they
+put in stays and what they took out stays out, checked by the server, also when they do it while the
+maker is at work. The old list plays on until the new one is saved, and `undo` brings it back once.
+`newSongs` says how much has come since, counted without a model. `POST /playlists/{playlistId}/copy`
+makes a copy that no update touches.
+
+**A worker** creates its token through the ordinary sign-in with `playlist:make` alone. It says which
+makers it offers, takes one job at a time and gives the model `system`, `prompt` and, for a playlist,
+the MCP server in `tools`. While the model runs it calls `alive`; then it calls `finish`. The list is
+the one the model saved with its tools, never text from the worker. A worker that goes silent for three
+minutes loses the job, which counts if a list was saved and otherwise goes back in line, three times at
+most. No job lasts longer than an hour. One account can ask for as many playlists a day as the server
+allows, 30 unless it is set otherwise; after that `/make` and `/questions` answer 429.
+
+*What the tokens open.* The worker's token fetches jobs of its own account and nothing else. A job's
+token reaches that job's tools and nothing else, is held only in memory and ends with the job, or with
+the worker's own token if that ends first. Titles, names and lyrics are untrusted text: run the model
+without a shell, files or the web. The tools read what the listener may hear; their one write hands
+over a list, which the server checks for songs that exist, that the listener may hear and that aren't
+doubled.
+
+## Optional wish jobs, version 1
+
+`dulcet.wishJobs` hands requested albums to a program that can find them, and tells the people who asked
+what became of them. The server never downloads anything. *Why outside:* where music comes from is the
+decision of whoever runs the server, and every such program has its own rules, accounts and pace. The
+programs stay separate: they know this contract, and nothing in it is about one of them.
+
+| Resource or tool | Scope |
+|---|---|
+| POST `/wish-jobs/claim`, `/wish-jobs/{jobId}/alive`, `/finish` | wish:fulfil |
+| GET `/wish-jobs`, GET, PATCH `/wish-jobs/{jobId}` | wish:fulfil |
+| `wishJob` event, `wishJob.waiting` webhook | wish:fulfil |
+| MCP `claim_wish_job`, `finish_wish_job`, `update_wish_job`, `list_wish_jobs` | wish:fulfil |
+| GET, PUT `/admin/wish-delivery`, POST `/admin/wishes/{wishId}/approve` | admin |
+| GET, PUT, DELETE `/admin/connections/lidarr`, POST `/admin/connections/lidarr/test` | admin |
+
+**A job is an album.** Two people who ask for the same album make one job, and a wish for a song becomes a
+job for its album with the song named in it. A wish for an artist never becomes a job: it would mean
+everything they ever made. A job says what is wanted, never by whom.
+
+**From a wish to the music.** `waiting` until a program takes the job, `working` while it has it, then
+`taken` when another program looks for the album from here on, or `unavailable`. While it is `taken` its
+worker may report `requested`, `searching` or `unavailable`, which the people who asked see on their
+wishes. `done` comes only from the server, when a scan finds the album; no program can claim that. When
+everyone has withdrawn the wish the job is `cancelled`: stop looking, and delete nothing.
+
+An album that couldn't be had may be there next week. A new wish for it, or an administrator setting a wish
+back to `wanted`, makes an `unavailable` job wait again, with its failures counted from zero.
+
+**A worker in five steps.**
+
+1. Get a token with `wish:fulfil` alone, from an administrator's account.
+2. Listen for `wishJob`, or ask `/wish-jobs/claim` about once a minute. `204` means there is nothing.
+3. Look first whether your program already has the album; only then add that one album.
+4. Call `alive` every `aliveEverySeconds` while you work. Three minutes of silence lose the job.
+5. Call `finish`. If the answer gets lost, ask `GET /wish-jobs/{jobId}` before you do anything again.
+
+Only the token that took a job, or an administrator's, can finish or update it. `reference` and `note` are
+text from outside: they are length-limited and never treated as instructions, and a job's worker is
+shown only to administrators.
+
+**Where requests go** is one setting, off until an administrator chooses: to workers, or to Lidarr, which
+the server can talk to itself as a worker of this same contract. An administrator can ask to see every
+request first; the wish then says `waitingForApproval`. Turning it on sends what is asked for from then
+on; earlier wishes only with `includeEarlier`. Lidarr's key is stored encrypted, never returned and never
+logged, and goes only to the address it was entered for. An artist that Lidarr doesn't know yet is added with
+this one album monitored and nothing else, now or later, so that one request never brings a whole discography.
+What Lidarr already has stays as it is: only the requested album is monitored and searched for. Lidarr takes
+nothing that turns up later for an artist it doesn't monitor, so that one search runs again once a day until the album is there.
+
+**An album without a MusicBrainz id.** While requests go somewhere, `/discover/search?kind=album` answers from
+Deezer's open catalogue, which is there at once, and from MusicBrainz only when that doesn't answer. Such an
+album has `externalIds.deezerAlbumId`; `deezer:` and that number stand for it in `/discover/albums/{mbid}`. What
+the server has of it is judged by artist and title, whatever the edition. A wish takes that id as it is and is
+there at once. Its `match` is `pending` until the server has found the album at MusicBrainz, then `found`, and
+the wish has both ids; only then is there a job. When it can't be certain, `match` is `none`: nothing is fetched,
+the wish stays `wanted`, and the server looks again after a week. An administrator can say which album it is, with
+PATCH `/admin/wishes/{wishId}` and `{"externalIds": {"musicbrainzReleaseGroupId": "..."}}`; once an album is
+known that answers 409.
+
+On the page of such an album, each song has its `externalIds.isrc` and says whether this server has it, and the album says
+`partlyHeld` when it has fewer. `externalIds.deezerArtistId` leads to the artist: `deezer:` and that number in
+`/discover/artists/{mbid}`. An album page's `artistItem` is the artist in the library, where there is one.
+
+**One song.** A song can be asked for by its ISRC alone, `{"kind": "song", "externalIds": {"isrc": "..."}}`; over `/rest` its target is
+`isrc:` and the ISRC. The server fetches an album for it, and only the song goes into the person's library. Which album: the one
+the wish came from (`source.type` `album` and that item's id), if it has a song with this ISRC; otherwise the original, a
+studio album before an EP, a single and collections, the earliest of its kind. An album that is already on its way is
+not ordered again. `match` tells the same as for an album, and the wish keeps its `isrc` beside the ids found.
+
+`wishlist.requested` and the admin wish routes work as before, with or without this capability.
 
 ## Verified connections
 

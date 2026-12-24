@@ -134,7 +134,6 @@
       "frame": 2
     },
     "apple/DulcetKit/Sources/DulcetKit/DulcetDiscoverViews.swift": {
-      "artwork-size": 1,
       "frame": 1
     },
     "apple/DulcetKit/Sources/DulcetKit/DulcetLibraryDepth.swift": {
@@ -253,7 +252,7 @@
       "frame": 3,
       "local-metric": 1,
       "padding": 1,
-      "stack-spacing": 4
+      "stack-spacing": 3
     },
     "apple/DulcetKit/Sources/DulcetKit/DulcetWishlistViews.swift": {
       "padding": 1

@@ -54,12 +54,14 @@ internal class CoversAhead(private val ctx: ServerContext, private val busy: () 
         }
     }
 
-    private class Picture(val key: String, val file: Path, val embedded: Boolean, val album: String)
+    /** [cover] is the one its album shows, and with it the album's songs. */
+    private class Picture(val key: String, val file: Path, val embedded: Boolean, val album: String, val cover: Boolean)
 
     /** False when pictures are left to be read later. */
     internal fun pass(): Boolean {
         while (!closed && busy()) Thread.sleep(PAUSE_MILLIS)
         stopped = true
+        ctx.songPictures.refresh()
         ctx.apiMedia.forgetMissing()
         skipped.values.removeIf { System.nanoTime() >= it }
         val unread = unread()
@@ -109,7 +111,7 @@ internal class CoversAhead(private val ctx: ServerContext, private val busy: () 
             return skipped.isEmpty()
         } finally {
             // The database may be closing too, and then those few are read again.
-            if (closed) runCatching { save() } else save()
+            if (closed) runCatching { save() } else { save(); if (total > 0) ctx.songPictures.refresh() }
             log.info("covers read ahead: {} of {} files in {} s", total, pictures.size, (System.nanoTime() - started) / 1_000_000_000)
         }
     }
@@ -124,11 +126,12 @@ internal class CoversAhead(private val ctx: ServerContext, private val busy: () 
         val folders = string("SELECT value FROM meta WHERE key=?", Scanner.FOLDER_ART_SOURCES)?.let { Json.parseToJsonElement(it).jsonObject }.orEmpty()
         val covers = query("SELECT id,folder_art FROM album WHERE folder_art IS NOT NULL") { it.string("id") to it.string("folder_art") }.mapNotNull { (album, art) ->
             val source = folders[art.substringBeforeLast('/', "")]?.jsonPrimitive?.contentOrNull
-            source?.takeIf { it.startsWith(art.substringAfterLast('/') + ":") }?.let { Picture(it.substringAfterLast(':'), root.resolve(art), false, album) }
+            source?.takeIf { it.startsWith(art.substringAfterLast('/') + ":") }?.let { Picture(it.substringAfterLast(':'), root.resolve(art), false, album, cover = true) }
         }.distinctBy { it.key }.filter { long("SELECT EXISTS(SELECT 1 FROM api_artwork_source WHERE key=?) OR EXISTS(SELECT 1 FROM api_artwork_none WHERE key=?)", it.key, it.key) == 0L }
-        val songs = query("""SELECT t.path,t.album_id,'embedded|'||i.identity AS key FROM track t JOIN track_file_identity_v2 i ON i.path=t.path WHERE t.has_embedded_art=1
+        val songs = query("""SELECT t.path,t.album_id,'embedded|'||i.identity AS key,al.folder_art IS NULL AND al.art_track_id=t.id AS cover
+            FROM track t JOIN track_file_identity_v2 i ON i.path=t.path JOIN album al ON al.id=t.album_id WHERE t.has_embedded_art=1
             AND NOT EXISTS(SELECT 1 FROM api_artwork_source s WHERE s.key='embedded|'||i.identity) AND NOT EXISTS(SELECT 1 FROM api_artwork_none n WHERE n.key='embedded|'||i.identity)
-            ORDER BY t.album_id,t.disc_no,t.track_no,t.id""") { Picture(it.string("key"), root.resolve(it.string("path")), true, it.string("album_id")) }
+            ORDER BY t.album_id,t.disc_no,t.track_no,t.id""") { Picture(it.string("key"), root.resolve(it.string("path")), true, it.string("album_id"), it.bool("cover")) }
         if (covers.isEmpty() && songs.isEmpty()) return@read emptyList()
         val newest = query("SELECT id FROM album ORDER BY created DESC,id") { it.string("id") }.withIndex().associate { it.value to it.index }
         val played = query("""SELECT t.album_id AS id FROM annotation a JOIN track t ON t.id=a.item_id WHERE a.item_type='song' AND a.play_count>0
@@ -136,9 +139,9 @@ internal class CoversAhead(private val ctx: ServerContext, private val busy: () 
         fun place(album: String) = minOf(newest[album] ?: Int.MAX_VALUE, played[album] ?: Int.MAX_VALUE)
         // Both lists are in order already and the sort keeps it: an album's own cover, then its songs'.
         val sorted = (covers + songs).sortedWith(compareBy({ place(it.album) }, { it.album }))
-        // One for every album first: that is what pages of albums show. Reading all songs takes hours.
-        val seen = HashSet<String>()
-        val (first, others) = sorted.partition { seen.add(it.album) }
+        // Every album's cover first: that is what lists show. Reading all songs takes hours, and every scan starts a new
+        // pass, so an album whose cover is known must not come before one without.
+        val (first, others) = sorted.partition { it.cover }
         // No more than are remembered, or a library larger than that would be read over and over.
         (first + others).let { all ->
             all.take((MOST - long("SELECT COUNT(*) FROM api_artwork_source WHERE key IN (SELECT 'embedded|'||identity FROM track_file_identity_v2)")).coerceIn(0, all.size.toLong()).toInt())

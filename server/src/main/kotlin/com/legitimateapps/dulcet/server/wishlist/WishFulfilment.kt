@@ -58,9 +58,15 @@ class WishFulfilment(private val ctx:ServerContext,private val clock:()->Long=Sy
             else execute("UPDATE wishlist_scan_pending SET next_attempt=? WHERE scan_id=?",clock()+retry!!,pending.scanId)
         }
     }
+    /** Whether the server has what is wished for by now, whichever scan brought it. */
+    internal suspend fun onServer(wish:Wish):Availability? {
+        if(wish.kind!=DiscoverKind.Album)return ctx.discoverMatcher.match(wish.userId,DiscoverItem(kind=wish.kind,title=wish.snapshot.title,artist=wish.snapshot.artist,year=wish.snapshot.year,externalIds=wish.externalIds))
+        val albums=ctx.db.read { query("SELECT DISTINCT album_id FROM track WHERE mbz_release_group_id=? COLLATE NOCASE OR album=? COLLATE NOCASE",wish.externalIds.getValue(wish.kind.registryKey),wish.snapshot.title) { it.string("album_id") } }.toSet()
+        return if(albums.isEmpty())null else evaluate(wish,ScanDelta("",emptySet(),albums,emptySet()))
+    }
     private suspend fun evaluate(wish:Wish,delta:ScanDelta):Availability? {
         val item=DiscoverItem(kind=wish.kind,title=wish.snapshot.title,artist=wish.snapshot.artist,year=wish.snapshot.year,externalIds=wish.externalIds)
-        val target=wish.externalIds.getValue(wish.kind.registryKey)
+        val target=wish.externalIds[wish.kind.registryKey]
         if(wish.kind!=DiscoverKind.Album) {
             val result=ctx.discoverMatcher.match(wish.userId,item)
             val candidates=if(wish.kind==DiscoverKind.Artist)delta.artistIds else delta.trackIds
@@ -82,6 +88,16 @@ class WishFulfilment(private val ctx:ServerContext,private val clock:()->Long=Sy
         val candidate=local.filter { row ->
             if(!row.group.isNullOrBlank())mbidOrNull(row.group)==target
             else same(row.artist,wish.snapshot.artist) && (same(row.name,wish.snapshot.title) || !row.release.isNullOrBlank())
+        }
+        if(target==null) {
+            val here=local.filter { SongTitles.album(it.name)==SongTitles.album(wish.snapshot.title) && SongTitles.sameArtist(it.artist,wish.snapshot.artist.orEmpty()) }.map { LibraryRef(it.albumId,"album") }.distinct()
+            // Asked for because part of it was missing: until its own id is known, a part of it is not the album.
+            // An album Deezer no longer lists has nothing left to count it against: what is here is the album.
+            val whole=wish.externalIds[DEEZER_ALBUM]?.let { id ->
+                val page=try { ctx.deezer.album(id).value } catch(_:UpstreamNotFound) { return@let true }
+                ctx.discoverMatcher.openAlbum(wish.userId,page).first.status!="partlyHeld"
+            } ?: true
+            return if(here.isEmpty() || !whole)null else Availability("held",here,"name")
         }
         if(candidate.isEmpty())return null
         val associated=candidate.filter { row ->

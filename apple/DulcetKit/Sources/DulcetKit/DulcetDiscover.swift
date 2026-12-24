@@ -82,7 +82,10 @@ public struct DulcetDiscoverItem: Sendable, Hashable {
     public var availability: DulcetDiscoverAvailability
     /// The server holds one of its artists. False from a server that does not say.
     public var artistHeld: Bool
-    public init(id: String, kind: String, target: DulcetDiscoverTarget? = nil, title: String, artist: String? = nil, year: Int? = nil, releaseDate: String? = nil, artworkId: String? = nil, disc: Int? = nil, position: Int? = nil, listenCount: Int64? = nil, primaryType: String? = nil, links: [DulcetDiscoverLink] = [], wishable: Bool = false, availability: DulcetDiscoverAvailability, artistHeld: Bool = false) {
+    /// Where an album's artist is: in the library, and in the catalogue the album comes from.
+    public var artistItem: DulcetDiscoverLibraryRef?
+    public var artistTarget: DulcetDiscoverTarget?
+    public init(id: String, kind: String, target: DulcetDiscoverTarget? = nil, title: String, artist: String? = nil, year: Int? = nil, releaseDate: String? = nil, artworkId: String? = nil, disc: Int? = nil, position: Int? = nil, listenCount: Int64? = nil, primaryType: String? = nil, links: [DulcetDiscoverLink] = [], wishable: Bool = false, availability: DulcetDiscoverAvailability, artistHeld: Bool = false, artistItem: DulcetDiscoverLibraryRef? = nil, artistTarget: DulcetDiscoverTarget? = nil) {
         self.id = id
         self.kind = kind
         self.target = target
@@ -99,6 +102,14 @@ public struct DulcetDiscoverItem: Sendable, Hashable {
         self.wishable = wishable
         self.availability = availability
         self.artistHeld = artistHeld
+        self.artistItem = artistItem
+        self.artistTarget = artistTarget
+    }
+
+    /// A song from anywhere that names its ISRC, to ask for with `DulcetRequestButton`.
+    public static func song(isrc: String, title: String, artist: String?) -> Self {
+        .init(id: "isrc:\(isrc)", kind: "song", target: .init(kind: "song", mbid: "isrc:\(isrc)"), title: title, artist: artist,
+              wishable: true, availability: .init(status: "notHeld", completeness: "unknown"))
     }
 }
 
@@ -197,7 +208,9 @@ public struct DulcetDiscoverWish: Sendable, Hashable {
     public var libraryItem: DulcetDiscoverLibraryRef?
     public var availability: DulcetDiscoverAvailability
     public var revision: String
-    public init(id: String, userId: String, target: DulcetDiscoverTarget? = nil, kind: String, snapshot: DulcetWishSnapshot, source: DulcetWishSource, addedAt: Date, updatedAt: Date, state: String, note: String? = nil, noteAt: Date? = nil, fulfilledAt: Date? = nil, libraryItem: DulcetDiscoverLibraryRef? = nil, availability: DulcetDiscoverAvailability, revision: String) {
+    /// The MusicBrainz name, once found for a wish made from the open catalogue or by a song's ISRC.
+    public var matchedTarget: DulcetDiscoverTarget?
+    public init(id: String, userId: String, target: DulcetDiscoverTarget? = nil, kind: String, snapshot: DulcetWishSnapshot, source: DulcetWishSource, addedAt: Date, updatedAt: Date, state: String, note: String? = nil, noteAt: Date? = nil, fulfilledAt: Date? = nil, libraryItem: DulcetDiscoverLibraryRef? = nil, availability: DulcetDiscoverAvailability, revision: String, matchedTarget: DulcetDiscoverTarget? = nil) {
         self.id = id
         self.userId = userId
         self.target = target
@@ -213,6 +226,7 @@ public struct DulcetDiscoverWish: Sendable, Hashable {
         self.libraryItem = libraryItem
         self.availability = availability
         self.revision = revision
+        self.matchedTarget = matchedTarget
     }
 }
 
@@ -282,6 +296,8 @@ public struct DulcetPendingWishAdd: Sendable, Hashable {
 }
 
 public struct DulcetWishRow: Sendable, Hashable {
+    /// The server turned it down for good, so nothing has been asked for and it can be asked for again.
+    public var isRefused: Bool { wish == nil && !pending && error != nil }
     public var key: String
     public var wish: DulcetDiscoverWish?
     public var pendingAdd: DulcetPendingWishAdd?

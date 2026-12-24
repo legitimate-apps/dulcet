@@ -354,6 +354,7 @@ public enum DulcetSettingsPane: String, CaseIterable, Hashable, Sendable {
     case account
     case playback
     case downloadsStorage
+    case server
     case support
 }
 
@@ -394,6 +395,13 @@ public struct DulcetSettingsView: View {
                 .frame(width: Self.paneWidth)
                 .tabItem { Label(DulcetStrings.downloadsStorage, systemImage: "arrow.down.circle") }
                 .tag(DulcetSettingsPane.downloadsStorage)
+            if let admin = store.serverAdmin, admin.isAvailable {
+                DulcetSettingsPaneFit(width: Self.paneWidth, least: DulcetMetrics.macServerPaneMinHeight, most: Self.accountPaneHeight(on: NSScreen.main)) {
+                    DulcetServerAdminPage(model: admin)
+                }
+                    .tabItem { Label(DulcetStrings.serverSettings, systemImage: "server.rack") }
+                    .tag(DulcetSettingsPane.server)
+            }
             if let support = store.settingsSupport, let row = support.row {
                 DulcetSupportPage(support: support)
                     .frame(width: Self.paneWidth)
@@ -404,6 +412,10 @@ public struct DulcetSettingsView: View {
         .fixedSize(horizontal: false, vertical: true)
         .environment(store)
         .modifier(DulcetSupportRefresh(support: store.support))
+        .modifier(DulcetServerAdminLook(store: store))
+        .onChange(of: store.serverAdmin?.isAvailable) { _, there in
+            if there != true, selectedPane == .server { selectedPane = .account }
+        }
         .onChange(of: store.settingsSupport?.row) { _, row in
             // The pane goes when there is nothing left to show in it; never leave it selected.
             if row == nil, selectedPane == .support { selectedPane = .account }

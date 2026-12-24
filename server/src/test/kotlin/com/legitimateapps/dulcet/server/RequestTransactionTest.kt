@@ -49,7 +49,7 @@ class RequestTransactionTest {
         private val http = HttpClient.newHttpClient()
         val owner = ctx.users.find("owner") ?: ctx.users.create("owner", PASSWORD, true)
         val listener = ctx.users.find("listener") ?: ctx.users.create("listener", PASSWORD, false)
-        fun token(user: User, scopes: Set<String> = API_SCOPES - if (user.isAdmin) emptySet() else setOf("admin")) = ctx.apiAuth.bootstrapPersonal(user, scopes)
+        fun token(user: User, scopes: Set<String> = API_SCOPES - if (user.isAdmin) emptySet() else setOf("admin", "wish:fulfil")) = ctx.apiAuth.bootstrapPersonal(user, scopes)
 
         fun ask(method: String, path: String, token: String? = null, body: JsonObject? = null, vararg headers: Pair<String, String>): Answer {
             val request = HttpRequest.newBuilder(URI("http://127.0.0.1:$port$path"))
@@ -262,7 +262,7 @@ class RequestTransactionTest {
     @Test fun aPlaylistMadePrivateDoesNotGiveOutItsNewSongs() = serving {
         playlist(owner, tracks = arrayOf("t1"))
         val change = listOf("UPDATE playlist SET public=0 WHERE id='list'", "INSERT INTO playlist_track VALUES('list',1,'t2')")
-        val answer = justBefore("SELECT track_id FROM playlist_track WHERE playlist_id = ? ORDER BY position", change) { Answer(200, rest("getPlaylist", listener, "id" to "list").toString(), java.net.http.HttpHeaders.of(emptyMap()) { _, _ -> true }) }
+        val answer = justBefore("SELECT track_id FROM playlist_track WHERE playlist_id=? ORDER BY position", change) { Answer(200, rest("getPlaylist", listener, "id" to "list").toString(), java.net.http.HttpHeaders.of(emptyMap()) { _, _ -> true }) }
         assertEquals(listOf("t1"), answer.json["playlist"]!!.jsonObject["entry"]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content })
     }
 

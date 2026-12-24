@@ -53,6 +53,10 @@ security:
   - personalToken: []
 
 tags:
+  - name: Playlist maker
+    description: Optional. Playlists made on request by a model outside the server, and the jobs a worker fetches for it.
+  - name: Wish jobs
+    description: Optional. Requested albums, handed to a program that can find them.
   - name: Wishlist
     description: Optional per-user wishes for outside music, with scan fulfilment.
   - name: Discover
@@ -282,6 +286,8 @@ paths:
                   dulcet.home: {versions: [1]}
                   dulcet.discover: {versions: [1]}
                   dulcet.wishlist: {versions: [1]}
+                  dulcet.playlistMaker: {versions: [1]}
+                  dulcet.wishJobs: {versions: [1]}
                   dulcet.sync: {versions: [1]}
                   dulcet.events: {versions: [1]}
                   dulcet.webhooks: {versions: [1]}
@@ -301,7 +307,7 @@ paths:
                   artworkUrlTtlSeconds: 604800
                 auth:
                   flows: [authorization_code, device_code, refresh_token, personal_token]
-                  scopes: [catalog:read, media:read, user:read, user:write, user:delete, plays:write, account, admin, offline_access]
+                  scopes: [catalog:read, media:read, user:read, user:write, user:delete, plays:write, playlist:make, wish:fulfil, account, admin, offline_access]
                 permissions:
                   scopes: [catalog:read, media:read, user:read, user:write, plays:write]
                   download: true
@@ -365,7 +371,7 @@ paths:
                 token_endpoint_auth_methods_supported: [none]
                 client_id_metadata_document_supported: true
                 authorization_response_iss_parameter_supported: true
-                scopes_supported: [catalog:read, media:read, user:read, user:write, user:delete, plays:write, account, admin, offline_access]
+                scopes_supported: [catalog:read, media:read, user:read, user:write, user:delete, plays:write, playlist:make, wish:fulfil, account, admin, offline_access]
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -397,7 +403,7 @@ paths:
                 resource: https://music.example.com/dulcet/v1
                 authorization_servers: [https://music.example.com]
                 bearer_methods_supported: [header]
-                scopes_supported: [catalog:read, media:read, user:read, user:write, user:delete, plays:write, account, admin, offline_access]
+                scopes_supported: [catalog:read, media:read, user:read, user:write, user:delete, plays:write, playlist:make, wish:fulfil, account, admin, offline_access]
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -677,6 +683,51 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OAuthError'
+        default:
+          $ref: '#/components/responses/Default'
+
+  /session:
+    post:
+      tags: [Auth]
+      operationId: createSession
+      summary: Sign in with the account's password
+      description: |
+        For an app that already keeps the password of the account it uses on this server. Offered where
+        `/capabilities` lists `dulcet.session`. The answer is the token endpoint's; ask for
+        `offline_access` to get a refresh token, and refresh at `/oauth/token` with `clientId` as
+        `client_id`. The grant is listed under `/me/tokens` by `name`. `401` for a wrong name or
+        password, `403` for scopes the account may not have. Rate limited like the sign-in page.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SessionCreate'
+            example:
+              username: alice
+              password: a long password
+              scopes: [admin, offline_access]
+              clientId: org.example.player
+              name: Player on iPhone
+      responses:
+        '200':
+          description: Tokens.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         default:
           $ref: '#/components/responses/Default'
 
@@ -1784,7 +1835,7 @@ paths:
         - $ref: '#/components/parameters/Limit'
         - name: types
           in: query
-          description: 'Comma-separated. Known values: `artist`, `album`, `track`. Default: all.'
+          description: 'Comma-separated. Known values: `artist`, `album`, `track`, `playlist`. Default: all.'
           schema: {type: string}
       responses:
         '200':
@@ -1800,7 +1851,7 @@ paths:
                 items:
                   - {item: {id: alb_7d, type: album, name: Night Lines}, libraryAddedAt: '2026-09-01T12:00:00.000Z'}
                 nextCursor: null
-                counts: {artist: 1, album: 2, track: 14}
+                counts: {artist: 1, album: 2, track: 14, playlist: 1}
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1812,10 +1863,13 @@ paths:
     put:
       tags: [My Library]
       operationId: addToMyLibrary
-      summary: Add an artist, album or track to My Library
+      summary: Add an artist, album, track or playlist to My Library
       description: |
         Idempotent. Adding a member keeps its original `libraryAddedAt`. Membership is per item:
         adding an album does not add its tracks, and adding a track does not add its album.
+        A playlist takes being able to read it. The user's own playlists and those shared with them by name
+        belong to their library already: adding or removing one succeeds and changes nothing. A kept
+        playlist leaves the library by itself when the user can no longer read it.
       security:
         - oauth2: [user:write]
         - personalToken: [user:write]
@@ -3562,10 +3616,11 @@ paths:
         - oauth2: [user:read]
         - personalToken: [catalog:read]
         - personalToken: [user:read]
+        - personalToken: ['wish:fulfil']
       parameters:
         - name: types
           in: query
-          description: 'Comma-separated event types; default all the token may read. Known values: `changes`, `queue`, `playback`, `command`, `nowPlaying`, `scan`, `revoked`, `heartbeat`.'
+          description: 'Comma-separated event types; default all the token may read. Known values: `changes`, `queue`, `playback`, `command`, `nowPlaying`, `scan`, `playlistRecipe`, `playlistJob`, `wishJob`, `revoked`, `heartbeat`.'
           schema: {type: string}
         - name: Last-Event-ID
           in: header
@@ -3856,7 +3911,7 @@ paths:
                 $ref: '#/components/schemas/UserPage'
               example:
                 items:
-                  - {id: usr_01, username: robin, displayName: Robin, roles: [admin], permissions: {download: true, share: true}, sourceIds: [src_main], createdAt: '2026-10-01T09:00:00.000Z'}
+                  - {id: usr_01, username: robin, displayName: Robin, roles: [admin], permissions: {download: true, share: true, publishPlaylists: true}, sourceIds: [src_main], createdAt: '2026-10-01T09:00:00.000Z'}
                 nextCursor: null
         '401':
           $ref: '#/components/responses/Unauthorized'
@@ -4545,8 +4600,7 @@ paths:
         required: true
         schema:
           type: string
-          format: uuid
-        description: MusicBrainz artist, release-group or playlist UUID as specified by this path.
+        description: MusicBrainz artist UUID, or `deezer:` and an artist's deezerArtistId.
       - $ref: '#/components/parameters/IfNoneMatch'
       responses:
         '200':
@@ -4614,8 +4668,7 @@ paths:
         required: true
         schema:
           type: string
-          format: uuid
-        description: MusicBrainz artist, release-group or playlist UUID as specified by this path.
+        description: MusicBrainz artist UUID, or `deezer:` and an artist's deezerArtistId.
       - $ref: '#/components/parameters/DiscoverLimit'
       - $ref: '#/components/parameters/Cursor'
       - $ref: '#/components/parameters/IfNoneMatch'
@@ -4685,8 +4738,7 @@ paths:
         required: true
         schema:
           type: string
-          format: uuid
-        description: MusicBrainz artist, release-group or playlist UUID as specified by this path.
+        description: MusicBrainz release-group UUID, or `deezer:` and an album's deezerAlbumId.
       - name: releaseId
         in: query
         required: false
@@ -5047,6 +5099,596 @@ paths:
         default:
           $ref: '#/components/responses/Default'
 
+  /me/playlist-maker:
+    get:
+      tags: [Playlist maker]
+      operationId: getPlaylistMaker
+      summary: Who makes playlists here and what they know about the listener
+      description: |
+        Optional `dulcet.playlistMaker` version 1. `makers` lists what a worker of this account offered in the
+        last 14 days; with none, a client shows no outlines and offers no request.
+      security:
+        - oauth2: [user:read]
+        - personalToken: [user:read]
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaylistMaker'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Default'
+    patch:
+      tags: [Playlist maker]
+      operationId: describeListener
+      summary: Change what a maker is told about the listener
+      description: |
+        Omitted fields are unchanged. `about` is free text in the listener's own words. `never` names artists
+        that must not come up. `timeZone` is an IANA name; a request says what day and hour it is there.
+      security:
+        - oauth2: [user:write]
+        - personalToken: [user:write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PlaylistMakerUpdate'
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaylistMaker'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Default'
+  /me/playlist-maker/listening:
+    post:
+      tags: [Playlist maker]
+      operationId: bringListening
+      summary: Bring listening from elsewhere
+      description: |
+        Play counts from another player or service, so that a maker knows the listener from the first day.
+        At most 5,000 songs a request, as many requests as it takes. A song told again under the same
+        `source` replaces what was said of it. These counts are told to makers and change nothing else.
+      security:
+        - oauth2: [user:write]
+        - personalToken: [user:write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ListeningImport'
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaylistMaker'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Default'
+  /me/playlist-maker/listening/{source}:
+    delete:
+      tags: [Playlist maker]
+      operationId: forgetListening
+      summary: Forget the listening brought from one source
+      security:
+        - oauth2: [user:delete]
+        - personalToken: [user:delete]
+      parameters:
+        - {name: source, in: path, required: true, schema: {type: string}}
+      responses:
+        '204':
+          description: Forgotten.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Default'
+  /me/playlist-recipes:
+    get:
+      tags: [Playlist maker]
+      operationId: listPlaylistRecipes
+      summary: Outlines to choose from, and the requests behind made playlists
+      description: |
+        An outline is a request nobody has made yet (`state: open`). Suggested ones come first, newest first,
+        and only while they suit. Not paged; a client reads it again when a `playlistRecipe` event says so.
+      security:
+        - oauth2: [user:read]
+        - personalToken: [user:read]
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaylistRecipeList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Default'
+    post:
+      tags: [Playlist maker]
+      operationId: createPlaylistRecipe
+      summary: Write a request
+      description: |
+        With `make: true` it goes in line at once.
+      security:
+        - oauth2: [user:write]
+        - personalToken: [user:write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PlaylistRecipeCreate'
+      responses:
+        '201':
+          description: The request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaylistRecipe'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          $ref: '#/components/responses/Default'
+  /me/playlist-recipes/{recipeId}:
+    get:
+      tags: [Playlist maker]
+      operationId: getPlaylistRecipe
+      summary: One request, with the notes of its playlist
+      description: |
+        The id `artist:{{artistId}}` names the outline on an artist's own page, "… Essentials". It exists for
+        every artist with at least 10 songs and is stored once it is changed or made.
+      security:
+        - oauth2: [user:read]
+        - personalToken: [user:read]
+      parameters:
+        - $ref: '#/components/parameters/PlaylistRecipeId'
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaylistRecipe'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Default'
+    patch:
+      tags: [Playlist maker]
+      operationId: updatePlaylistRecipe
+      summary: Change a request before it is made, or for the next time
+      description: Answers `409` while its playlist is being made.
+      security:
+        - oauth2: [user:write]
+        - personalToken: [user:write]
+      parameters:
+        - $ref: '#/components/parameters/PlaylistRecipeId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PlaylistRecipeUpdate'
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaylistRecipe'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Default'
+    delete:
+      tags: [Playlist maker]
+      operationId: passPlaylistRecipe
+      summary: Pass on an outline
+      description: |
+        A suggested one is not suggested again. A request that belongs to a playlist goes with the playlist
+        and answers `409` here.
+      security:
+        - oauth2: [user:delete]
+        - personalToken: [user:delete]
+      parameters:
+        - $ref: '#/components/parameters/PlaylistRecipeId'
+      responses:
+        '204':
+          description: Gone.
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Default'
+  /me/playlist-recipes/{recipeId}/ingredients:
+    get:
+      tags: [Playlist maker]
+      operationId: listPlaylistIngredients
+      summary: What a maker is given with this request
+      description: |
+        Everything that would go to the model, in the words it gets. The first read after a scan takes a few
+        seconds.
+      security:
+        - oauth2: [user:read]
+        - personalToken: [user:read]
+      parameters:
+        - $ref: '#/components/parameters/PlaylistRecipeId'
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaylistIngredients'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Default'
+  /me/playlist-recipes/{recipeId}/make:
+    post:
+      tags: [Playlist maker]
+      operationId: makePlaylist
+      summary: Make the playlist, or bring it up to date
+      description: |
+        Goes in line and returns at once. A request without a playlist gets one. One whose playlist was made
+        from the same words is updated: what the listener put in stays, what they took out stays out, and the
+        list they have stays as it is until the new one is saved. With changed words it is made again in the
+        same place. The body may change the request on the way. While a job is waiting or working, asking again
+        changes nothing. With a UUID its client made as `recipeId`, and a `request`, it takes a new one: asked for
+        again, because the answer was lost on the way, it is still one playlist. A playlist in the Server Library is updated only for a listener who may change its songs
+        there, else the answer is 403 `permission-denied`. Once an account's playlists for the day are used up, the
+        answer is 429.
+      security:
+        - oauth2: [user:write]
+        - personalToken: [user:write]
+      parameters:
+        - $ref: '#/components/parameters/PlaylistRecipeId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PlaylistRecipeUpdate'
+      responses:
+        '202':
+          description: In line.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaylistRecipe'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          $ref: '#/components/responses/Default'
+  /me/playlist-recipes/{recipeId}/questions:
+    post:
+      tags: [Playlist maker]
+      operationId: askAboutPlaylist
+      summary: Have the maker ask back first
+      description: |
+        For a few typed words. The answer arrives in `questions`: up to three questions with a few answers
+        each, and the request with the maker's own guesses filled in.
+      security:
+        - oauth2: [user:write]
+        - personalToken: [user:write]
+      parameters:
+        - $ref: '#/components/parameters/PlaylistRecipeId'
+      responses:
+        '202':
+          description: In line.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaylistRecipe'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          $ref: '#/components/responses/Default'
+  /me/playlist-recipes/{recipeId}/cancel:
+    post:
+      tags: [Playlist maker]
+      operationId: cancelPlaylist
+      summary: Stop waiting for it
+      security:
+        - oauth2: [user:write]
+        - personalToken: [user:write]
+      parameters:
+        - $ref: '#/components/parameters/PlaylistRecipeId'
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaylistRecipe'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Default'
+  /me/playlist-recipes/{recipeId}/undo:
+    post:
+      tags: [Playlist maker]
+      operationId: undoPlaylistUpdate
+      summary: Put the list back as it was before the last update
+      description: |
+        Once, and only while the list is as the update left it (`canUndo`).
+        A name or a description the listener has given it since stays.
+      security:
+        - oauth2: [user:write]
+        - personalToken: [user:write]
+      parameters:
+        - $ref: '#/components/parameters/PlaylistRecipeId'
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaylistRecipe'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Default'
+  /playlist-jobs/claim:
+    post:
+      tags: [Playlist maker]
+      operationId: claimPlaylistJob
+      summary: Fetch the next job
+      description: |
+        For a worker that runs a model. It serves the account its token belongs to, says which makers it
+        offers and gets one job at a time, or `204`. A `playlistJob` event says when there is one; asking once
+        a minute as well covers a missed event. Asking in vain writes nothing. A job whose worker is silent for
+        three minutes goes back in line.
+      security:
+        - oauth2: [playlist:make]
+        - personalToken: [playlist:make]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PlaylistJobClaim'
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaylistJob'
+        '204':
+          description: Nothing to do now.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Default'
+  /playlist-jobs/{jobId}/alive:
+    post:
+      tags: [Playlist maker]
+      operationId: keepPlaylistJob
+      summary: Say that a job is still being worked on
+      description: |
+        Every `aliveEverySeconds`. Any state but `working` means the worker stops.
+      security:
+        - oauth2: [playlist:make]
+        - personalToken: [playlist:make]
+      parameters:
+        - $ref: '#/components/parameters/PlaylistJobId'
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaylistJobState'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Default'
+  /playlist-jobs/{jobId}/finish:
+    post:
+      tags: [Playlist maker]
+      operationId: finishPlaylistJob
+      summary: Hand a job back
+      description: |
+        `text` is the last thing the model said. For a playlist the list counts that it saved with its tools;
+        for ideas and questions the text is the answer. Finishing twice changes nothing.
+      security:
+        - oauth2: [playlist:make]
+        - personalToken: [playlist:make]
+      parameters:
+        - $ref: '#/components/parameters/PlaylistJobId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PlaylistJobFinish'
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaylistJobState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Default'
+  /playlist-jobs/{jobId}/mcp:
+    post:
+      tags: [Playlist maker]
+      operationId: playlistJobTools
+      summary: The tools of one job, over MCP
+      description: |
+        Streamable HTTP without a session: every answer is JSON. It takes the token that came with the job and
+        no other, and that token opens nothing else. The tools let a model look through the library as the
+        listener knows it and hand over one list, which the server checks. Which tools there are and what
+        they say is not part of this contract: a worker passes on what `tools/list` answers.
+      security:
+        - playlistJobToken: []
+      parameters:
+        - $ref: '#/components/parameters/PlaylistJobId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, description: A JSON-RPC 2.0 message.}
+      responses:
+        '200':
+          description: The JSON-RPC answer.
+          content:
+            application/json:
+              schema: {type: object}
+        '202':
+          description: A notification was taken.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        default:
+          $ref: '#/components/responses/Default'
+  /playlists/{playlistId}/copy:
+    post:
+      tags: [Playlists]
+      operationId: copyPlaylist
+      summary: Copy a playlist to a new one of your own
+      description: |
+        The copy has the songs the caller may hear, in the same order, and goes its own way from there: nothing
+        that later happens to the first one changes it. Anyone who can see a playlist may copy it.
+      security:
+        - oauth2: [user:write]
+        - personalToken: [user:write]
+      parameters:
+        - $ref: '#/components/parameters/PlaylistId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: {type: string, minLength: 1, maxLength: 200, description: Default the same name.}
+      responses:
+        '201':
+          description: The copy.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Playlist'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Default'
   /me/wishes:
     get:
       tags:
@@ -5471,6 +6113,11 @@ paths:
         schema:
           type: boolean
           default: false
+      - name: match
+        in: query
+        description: Only wishes with this match. `none` lists what an administrator has to give an album.
+        schema:
+          type: string
       - name: userId
         in: query
         schema:
@@ -5519,7 +6166,7 @@ paths:
         '412':
           description: If-Match revision changed.
         '409':
-          description: Fulfilled wish cannot leave fulfilled through admin.
+          description: Fulfilled wish cannot leave fulfilled through admin, and an album that is known stays (`wish-matched`).
       parameters:
       - name: wishId
         in: path
@@ -5533,6 +6180,422 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/WishStateUpdate'
+  /wish-jobs:
+    get:
+      tags: [Wish jobs]
+      operationId: listWishJobs
+      summary: Jobs that are open, and those this token took
+      description: |
+        Newest first. A token with `wish:fulfil` sees every open job and the jobs it took; an administrator's
+        token sees all of them, with `worker`.
+      security:
+        - oauth2: [wish:fulfil]
+        - personalToken: [wish:fulfil]
+      parameters:
+        - {name: state, in: query, schema: {type: string, description: 'One of the job states. Default: all but `done` and `cancelled`.'}}
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WishJobList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Default'
+  /wish-jobs/claim:
+    post:
+      tags: [Wish jobs]
+      operationId: claimWishJob
+      summary: Take the next album to look for
+      description: |
+        One job at a time, oldest first, or `204`. A `wishJob` event says when there is one; asking once a minute as
+        well covers a missed event. Asking in vain writes nothing. An album that has come to the server meanwhile is
+        closed as `done` and not handed out. A job whose worker is silent for three minutes goes back in line.
+        Answers `204` while the administrator has requests go elsewhere (`WishDelivery.to`).
+      security:
+        - oauth2: [wish:fulfil]
+        - personalToken: [wish:fulfil]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WishJobClaim'
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WishJob'
+        '204':
+          description: Nothing to do now.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Default'
+  /wish-jobs/{jobId}:
+    get:
+      tags: [Wish jobs]
+      operationId: getWishJob
+      summary: One job
+      description: |
+        Its state says whether it is still wanted.
+      security:
+        - oauth2: [wish:fulfil]
+        - personalToken: [wish:fulfil]
+      parameters:
+        - $ref: '#/components/parameters/WishJobId'
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WishJob'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Default'
+    patch:
+      tags: [Wish jobs]
+      operationId: updateWishJob
+      summary: Say how an album is coming along
+      description: |
+        For a job this token has finished as `taken`: a download can take days. The state and the note are copied to
+        every wish for the album. Whether the music has arrived is never reported: the server sees that itself in
+        its next scan. `409` when the job isn't this token's, or is `cancelled` or `done`; an administrator's token
+        may update any.
+      security:
+        - oauth2: [wish:fulfil]
+        - personalToken: [wish:fulfil]
+      parameters:
+        - $ref: '#/components/parameters/WishJobId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WishJobUpdate'
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WishJob'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Default'
+  /wish-jobs/{jobId}/alive:
+    post:
+      tags: [Wish jobs]
+      operationId: keepWishJob
+      summary: Say that a job is still being worked on
+      description: |
+        Every `aliveEverySeconds`. Any state but `working` means the worker stops.
+      security:
+        - oauth2: [wish:fulfil]
+        - personalToken: [wish:fulfil]
+      parameters:
+        - $ref: '#/components/parameters/WishJobId'
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WishJobState'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Default'
+  /wish-jobs/{jobId}/finish:
+    post:
+      tags: [Wish jobs]
+      operationId: finishWishJob
+      summary: Hand a job back
+      description: |
+        `taken`: another program has the album now and looks for it; its wishes become `requested`. `unavailable`: it
+        can't be had; its wishes say so. `failed`: something went wrong; the job goes back in line and is handed out
+        again after 1, 5, 30 and 120 minutes, and after a fifth failure becomes `unavailable`. A new wish for the
+        album, or an administrator setting a wish back to `wanted`, makes it wait again from zero. Finishing twice
+        changes nothing.
+      security:
+        - oauth2: [wish:fulfil]
+        - personalToken: [wish:fulfil]
+      parameters:
+        - $ref: '#/components/parameters/WishJobId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WishJobFinish'
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WishJobState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Default'
+  /admin/wish-delivery:
+    get:
+      tags: [Wish jobs]
+      operationId: getWishDelivery
+      summary: Where requests go
+      description: |
+        Off until an administrator sets it up.
+      security:
+        - oauth2: [admin]
+        - personalToken: [admin]
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WishDelivery'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Default'
+    put:
+      tags: [Wish jobs]
+      operationId: setWishDelivery
+      summary: Choose where requests go
+      description: |
+        Only wishes made from then on become jobs; `includeEarlier: true` sends the open ones too. `409` for a
+        connection that isn't set up. Values the server was started with win and are refused here with `409`.
+      security:
+        - oauth2: [admin]
+        - personalToken: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WishDeliveryUpdate'
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WishDelivery'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Default'
+  /admin/wishes/{wishId}/approve:
+    post:
+      tags: [Wish jobs]
+      operationId: approveWish
+      summary: Let a waiting wish go out
+      description: |
+        Only with `WishDelivery.approval`. To say no, set the wish to `unavailable`.
+      security:
+        - oauth2: [admin]
+        - personalToken: [admin]
+      parameters:
+        - {name: wishId, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Wish'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Default'
+  /admin/connections/lidarr:
+    get:
+      tags: [Wish jobs]
+      operationId: getLidarrConnection
+      summary: The connection to Lidarr
+      description: |
+        The API key is never returned.
+      security:
+        - oauth2: [admin]
+        - personalToken: [admin]
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LidarrConnection'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Default'
+    put:
+      tags: [Wish jobs]
+      operationId: setLidarrConnection
+      summary: Connect Lidarr
+      description: |
+        An omitted `apiKey` keeps the stored one, but only for the same address. Connecting doesn't send anything: that
+        is `/admin/wish-delivery`. `409` when the server was started with these values.
+      security:
+        - oauth2: [admin]
+        - personalToken: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LidarrConnectionUpdate'
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LidarrConnection'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Default'
+    delete:
+      tags: [Wish jobs]
+      operationId: removeLidarrConnection
+      summary: Disconnect Lidarr
+      description: |
+        Forgets the address and the key. Requests that go to Lidarr are switched off.
+      security:
+        - oauth2: [admin]
+        - personalToken: [admin]
+      responses:
+        '204':
+          description: Gone.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Default'
+  /admin/connections/lidarr/test:
+    post:
+      tags: [Wish jobs]
+      operationId: testLidarrConnection
+      summary: Try a connection and list its choices
+      description: |
+        With the values in the body, or the stored ones for what is omitted; the stored key goes only to the stored
+        address. Reads from Lidarr and changes nothing there. No redirects are followed, and `problem` is this
+        server's own word, never text from the other side.
+      security:
+        - oauth2: [admin]
+        - personalToken: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LidarrConnectionUpdate'
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LidarrConnectionTest'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Default'
 
 webhooks:
   delivery:
@@ -5585,8 +6648,10 @@ components:
             user:write: Add to and change the user's favourites, ratings, My Library, playlists and queue, and control playback. Never deletes a playlist, a playlist entry, a My Library member or a play.
             user:delete: Delete playlists and playlist entries, remove My Library members, delete plays. Granted separately from user:write.
             plays:write: Record plays and report now playing. Nothing else.
+            wish:fulfil: Fetch the albums people asked for and report what became of them. Never says who asked. Only granted to admins.
             account: Manage the user's profile, personal access tokens, app sessions and webhooks. Never granted to an unverified client.
             admin: Manage users, scans and server settings. Only granted to admins.
+            'playlist:make': Fetch playlist jobs for this account and hand back what a model made of them. Nothing else.
             offline_access: Receive a refresh token.
     personalToken:
       type: http
@@ -5596,8 +6661,15 @@ components:
         Tokens start with `dulcet_pat_`, access tokens with `dulcet_at_` and refresh tokens with
         `dulcet_rt_`, so secret scanners can find a leaked one. The required scopes listed on each
         operation apply to personal tokens too.
+    playlistJobToken:
+      type: http
+      scheme: bearer
+      description: |
+        Comes with one playlist job, starts with `dulcet_job_`, opens that job's tools and nothing else, and
+        ends with the job.
 
   parameters:
+    WishJobId: {name: jobId, in: path, required: true, schema: {type: string}}
     DiscoverLimit:
       name: limit
       in: query
@@ -5650,10 +6722,21 @@ components:
       name: itemId
       in: path
       required: true
-      description: Any artist, album, track or (for favourites) playlist id. Ids are unique across types, so the type is implied.
+      description: Any artist, album, track or playlist id. Ids are unique across types, so the type is implied.
       schema: {type: string}
     PlaylistId:
       name: playlistId
+      in: path
+      required: true
+      schema: {type: string}
+    PlaylistRecipeId:
+      name: recipeId
+      in: path
+      required: true
+      description: From the list, or `artist:{artistId}` for the outline on an artist's own page.
+      schema: {type: string}
+    PlaylistJobId:
+      name: jobId
       in: path
       required: true
       schema: {type: string}
@@ -6158,6 +7241,7 @@ components:
               items: {type: string}
             download: {type: boolean}
             share: {type: boolean}
+            publishPlaylists: {type: boolean, description: 'As in `UserPermissions`, and the token holds `user:write`.'}
             admin: {type: boolean}
 
     Capability:
@@ -6229,6 +7313,19 @@ components:
         device_code: {type: string}
         scope: {type: string, description: 'On refresh, an equal or narrower scope.'}
         resource: {type: string, format: uri}
+
+    SessionCreate:
+      type: object
+      required: [username, password, scopes, clientId, name]
+      properties:
+        username: {type: string, maxLength: 256}
+        password: {type: string, maxLength: 1024, format: password, writeOnly: true}
+        scopes:
+          type: array
+          minItems: 1
+          items: {type: string}
+        clientId: {type: string, maxLength: 200, description: 'The app, the same on every device.'}
+        name: {type: string, maxLength: 100, description: 'What the person sees in the list of their sessions.'}
 
     TokenResponse:
       type: object
@@ -6350,7 +7447,15 @@ components:
       type: object
       properties:
         download: {type: boolean, description: May download original files.}
-        share: {type: boolean, description: May make playlists visible to others and share now playing.}
+        share: {type: boolean, description: 'May let other people see something of theirs: what they are playing now, and playlists they share with people by name.'}
+        publishPlaylists:
+          type: boolean
+          description: |
+            May make their own playlists public, and change public ones that they made or that are shared with
+            them. False until an administrator turns it on, always true for an administrator. A user cannot change it
+            for themselves. `false` for an account that is an administrator after the change answers 422
+            `invalid-request`. The right that comes with the role ends with it. Playlists that are already public
+            stay public when it is turned off. A server without this field is older.
       additionalProperties: {type: boolean}
 
     Me:
@@ -6548,6 +7653,7 @@ components:
       properties:
         id: {type: string}
         name: {type: string}
+        displayName: {type: string, description: Left out when the user has none.}
 
     AlbumRef:
       type: object
@@ -7061,6 +8167,7 @@ components:
                 artist: {type: integer}
                 album: {type: integer}
                 track: {type: integer}
+                playlist: {type: integer}
 
     FavoritePage:
       allOf:
@@ -7228,7 +8335,22 @@ components:
         owner:
           $ref: '#/components/schemas/UserRef'
         visibility: {type: string, description: 'Known values: `private`, `public`.'}
-        readOnly: {type: boolean, description: True when the requesting user cannot edit it.}
+        readOnly: {type: boolean, description: True when the requesting user cannot change its items.}
+        sharedWithMe: {type: boolean, description: True when somebody else made it and shared it with the requesting user by name.}
+        peopleCount: {type: integer, minimum: 2, description: 'How many people are in it, the maker included. Only from two up and only for one of them, otherwise left out.'}
+        people:
+          type: array
+          maxItems: 5
+          description: The first five of them, the maker first, then in the order they were named. Left out when `peopleCount` is.
+          items: {$ref: '#/components/schemas/UserRef'}
+        permissions:
+          type: object
+          description: What else the requesting user may do with it now. The same rule decides the writes.
+          properties:
+            editDetails: {type: boolean, description: Change its name and description.}
+            changeVisibility: {type: boolean, description: 'Change `visibility` from what it is now: make a private playlist public, or a public one private.'}
+            delete: {type: boolean}
+          additionalProperties: {type: boolean}
         itemCount: {type: integer}
         durationMs: {type: integer}
         artwork:
@@ -7261,6 +8383,11 @@ components:
           description: Present only when the token holds `catalog:read`.
           $ref: '#/components/schemas/Track'
         addedAt: {type: string, format: date-time}
+        addedBy:
+          description: >
+            Who added this song. Only for the playlist's maker and the people it is shared with, and left out
+            when nobody is known for it.
+          $ref: '#/components/schemas/UserRef'
 
     PlaylistItemPage:
       allOf:
@@ -7499,6 +8626,9 @@ components:
         - $ref: '#/components/schemas/CommandEvent'
         - $ref: '#/components/schemas/NowPlayingEvent'
         - $ref: '#/components/schemas/ScanEvent'
+        - $ref: '#/components/schemas/PlaylistRecipeEvent'
+        - $ref: '#/components/schemas/PlaylistJobEvent'
+        - $ref: '#/components/schemas/WishJobEvent'
         - $ref: '#/components/schemas/RevokedEvent'
         - $ref: '#/components/schemas/HeartbeatEvent'
 
@@ -7562,11 +8692,39 @@ components:
           type: object
           additionalProperties: {type: integer}
 
+    PlaylistRecipeEvent:
+      type: object
+      required: [recipeId]
+      description: '`playlistRecipe`: a request changed; read it again. With no `recipeId`, the list of outlines did.'
+      properties:
+        recipeId: {type: [string, 'null']}
+        state: {type: string, description: 'Only while working, with `progress`, so that a client need not read at every step.'}
+        progress:
+          type: object
+          properties:
+            step: {type: object}
+            considered: {type: integer}
+
+    PlaylistJobEvent:
+      type: object
+      required: [waiting]
+      description: '`playlistJob`: something is waiting for a worker. Sent only to tokens with `playlist:make`.'
+      properties:
+        waiting: {type: boolean}
+
     RevokedEvent:
       type: object
       description: '`revoked`: the token behind this stream was revoked. The stream closes after this event.'
       properties:
         reason: {type: string}
+
+    WishJobEvent:
+      type: object
+      description: '`wishJob`: a job is waiting to be claimed, or was cancelled. Also the data of the webhook `wishJob.waiting`, sent for waiting jobs only. Needs `wish:fulfil`.'
+      required: [id, state]
+      properties:
+        id: {type: string}
+        state: {type: string, description: '`waiting` or `cancelled`. Open set.'}
 
     HeartbeatEvent:
       type: object
@@ -7588,12 +8746,19 @@ components:
           then:
             properties:
               data: {$ref: '#/components/schemas/WishlistRequestedEvent'}
+        - if:
+            properties:
+              type: {const: wishJob.waiting}
+            required: [type]
+          then:
+            properties:
+              data: {$ref: '#/components/schemas/WishJobEvent'}
       type: object
       description: The body of every webhook delivery. Unknown `type` values are skipped by receivers.
       required: [id, type, timestamp, data]
       properties:
         id: {type: string, description: Equal to the `webhook-id` header; a receiver dedupes on it.}
-        type: {type: string, description: 'Known values: `wishlist.changed` (user:read, owner only), `wishlist.requested` (admin, all owners), `play.recorded`, `nowPlaying.changed`, `itemState.changed`, `playlist.changed`, `queue.changed`, `catalog.changed`, `scan.completed`, `ping`.'}
+        type: {type: string, description: 'Known values: `wishlist.changed` (user:read, owner only), `wishlist.requested` (admin, all owners), `wishJob.waiting` (wish:fulfil), `play.recorded`, `nowPlaying.changed`, `itemState.changed`, `playlist.changed`, `queue.changed`, `catalog.changed`, `scan.completed`, `ping`.'}
         timestamp: {type: string, format: date-time}
         userId: {type: string}
         data:
@@ -7604,6 +8769,7 @@ components:
             `catalog.changed`: a `ChangesEvent`. `scan.completed`: a `Scan`. `ping`: empty.
             `wishlist.changed`: a `WishlistChangedEvent` (user:read, owner only).
             `wishlist.requested`: a `WishlistRequestedEvent` (admin, all owners).
+            `wishJob.waiting`: a `WishJobEvent` (wish:fulfil).
 
     Webhook:
       type: object
@@ -7613,7 +8779,7 @@ components:
         url: {type: string, format: uri}
         events:
           type: array
-          description: 'Known values: `wishlist.changed` (user:read, owner only), `wishlist.requested` (admin, all owners), `play.recorded`, `nowPlaying.changed`, `itemState.changed`, `playlist.changed`, `queue.changed`, `catalog.changed`, `scan.completed`, `ping`. `*` for all the creating token may read.'
+          description: 'Known values: `wishlist.changed` (user:read, owner only), `wishlist.requested` (admin, all owners), `wishJob.waiting` (wish:fulfil), `play.recorded`, `nowPlaying.changed`, `itemState.changed`, `playlist.changed`, `queue.changed`, `catalog.changed`, `scan.completed`, `ping`. `*` for all the creating token may read.'
           items: {type: string}
         description: {type: string}
         active: {type: boolean}
@@ -7827,7 +8993,18 @@ components:
           description: Open MusicBrainz release-group primary type.
         artistHeld:
           type: boolean
-          description: newReleases only. The caller can see one of the item's artists on this server. False when absent.
+          description: newReleases and album pages. The caller can see one of the item's artists on this server. False when absent.
+        artistItem:
+          type: object
+          description: An album page's artist in the library. Absent when there is none.
+          required:
+          - id
+          - type
+          properties:
+            id:
+              type: string
+            type:
+              type: string
     DiscoverPlaylistSummary:
       type: object
       required:
@@ -7996,6 +9173,214 @@ components:
           maxLength: 500
       required:
       - type
+    PlaylistMaker:
+      type: object
+      required: [makers, about, never, listening]
+      properties:
+        makers:
+          type: array
+          description: What workers offer, with when they last asked for work. The first is the one to suggest; those that are away come last. `here` is false after 15 minutes of silence; a request then waits until one is back.
+          items:
+            type: object
+            required: [id, name, seenAt, here]
+            properties:
+              id: {type: string}
+              name: {type: string, description: What people read., example: Opus 5.6}
+              seenAt: {type: string, format: date-time}
+              here: {type: boolean}
+        about: {type: string}
+        never: {type: array, items: {type: string}}
+        timeZone: {type: [string, 'null']}
+        listening:
+          type: array
+          items:
+            type: object
+            required: [source, songs, plays]
+            properties:
+              source: {type: string}
+              songs: {type: integer}
+              plays: {type: integer}
+    PlaylistMakerUpdate:
+      type: object
+      properties:
+        about: {type: string, maxLength: 10000}
+        never: {type: array, maxItems: 500, items: {type: string, maxLength: 200}}
+        timeZone: {type: string}
+    ListeningImport:
+      type: object
+      required: [source, items]
+      properties:
+        source: {type: string, description: 'Where it was, in a word such as `apple-music`.', pattern: '^[a-z0-9][a-z0-9.-]*$', maxLength: 40}
+        items:
+          type: array
+          maxItems: 5000
+          items:
+            type: object
+            required: [artist, title]
+            properties:
+              artist: {type: string, maxLength: 500}
+              title: {type: string, maxLength: 500}
+              plays: {type: integer, minimum: 0, default: 0}
+              lastPlayedAt: {type: string, format: date-time}
+              addedAt: {type: string, format: date-time}
+              favorite: {type: boolean, default: false}
+    PlaylistSeed:
+      type: object
+      description: Something the request is about. What the listener may not see is left out.
+      required: [type, id]
+      properties:
+        type: {type: string, enum: [artist, album, track, playlist]}
+        id: {type: string}
+    PlaylistRecipeUpdate:
+      type: object
+      properties:
+        title: {type: string, maxLength: 200}
+        request:
+          type: string
+          maxLength: 2000
+          description: |
+            What the listener asks for, in plain words. A part in square brackets is one they may want
+            different: the choice that counts, then others, split by `|`. A maker reads the first of each.
+          example: Songs [to cook to|for the drive] with [a groove|big choruses], [about an hour|two hours].
+        seeds: {type: array, maxItems: 12, items: {$ref: '#/components/schemas/PlaylistSeed'}}
+        maker: {type: string, description: The id of the maker that should do it. Default any.}
+    PlaylistRecipeCreate:
+      allOf:
+        - $ref: '#/components/schemas/PlaylistRecipeUpdate'
+        - type: object
+          required: [request]
+          properties:
+            make: {type: boolean, default: false}
+    PlaylistRecipe:
+      type: object
+      description: |
+        A request for a playlist and, once made, what belongs to that playlist: it goes when the playlist goes.
+        Only its owner ever sees it, also when the playlist is shared.
+      required: [id, type, origin, request, seeds, state, newSongs, canUndo, createdAt]
+      properties:
+        id: {type: string}
+        type: {type: string, const: playlistRecipe}
+        origin: {type: string, description: 'Known values: `suggested`, `artist`, `asked`.'}
+        title: {type: [string, 'null'], description: 'The name of the playlist, once made. Before that, what it will be called, or null when that is left to the maker.'}
+        request: {type: string}
+        seeds: {type: array, items: {$ref: '#/components/schemas/PlaylistSeed'}}
+        because: {type: [string, 'null'], description: A few words on why it is suggested now.}
+        maker: {type: [string, 'null']}
+        state: {type: string, description: 'Known values: `open`, `waiting`, `working`, `failed`, `made`. A made one whose update went wrong stays `made`, with a `problem`.'}
+        kind: {type: [string, 'null'], description: 'What is being done while waiting or working. Known values: `make`, `update`, `questions`.'}
+        progress:
+          type: [object, 'null']
+          properties:
+            startedAt: {type: string, format: date-time}
+            step:
+              type: object
+              description: 'What the maker is doing, for the client to put in words. Known kinds: `thinking`, `lookup` (`count`), `artists` (`names`), `library` (`names` of tags), `similar`, `lyrics` (`count`), `listening`, `order`, `saving`.'
+              required: [kind]
+              properties:
+                kind: {type: string}
+                count: {type: integer}
+                names: {type: array, items: {type: string}}
+            considered: {type: integer, description: Songs looked at so far.}
+            trackIds: {type: array, items: {type: string}, description: The last of them.}
+        problem: {type: [string, 'null'], description: 'What went wrong the last time. Known values: `maker-failed`, `maker-stopped`, `no-playlist`, `no-answer`, `not-allowed`, `server-error`.'}
+        questions:
+          type: [object, 'null']
+          properties:
+            questions:
+              type: array
+              items:
+                type: object
+                required: [question, answers]
+                properties:
+                  question: {type: string}
+                  answers: {type: array, items: {type: string}, description: The maker's own guess first.}
+            request: {type: [string, 'null'], description: The request with those guesses filled in.}
+        playlistId: {type: [string, 'null']}
+        madeAt: {type: [string, 'null'], format: date-time}
+        newSongs: {type: integer, description: 'Songs by the artists in the list that came to the library since it was made. Counted after a scan, without a model.'}
+        canUndo: {type: boolean, description: False too after an update that left every song as it was.}
+        createdAt: {type: string, format: date-time}
+        expiresAt: {type: [string, 'null'], format: date-time}
+        notes:
+          type: array
+          description: Only when reading one request. What the maker said about each song.
+          items:
+            type: object
+            required: [entryId, trackId, note]
+            properties:
+              entryId: {type: string}
+              trackId: {type: string}
+              note: {type: string}
+        missing:
+          type: array
+          description: Only when reading one request. Songs the maker wanted that the library lacks.
+          items:
+            type: object
+            required: [artist, title]
+            properties:
+              artist: {type: string}
+              title: {type: string}
+    PlaylistRecipeList:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/PlaylistRecipe'}}
+    PlaylistIngredients:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [kind, text]
+            properties:
+              kind: {type: string, description: 'Known values: `artist`, `album`, `track`, `playlist`, `christmas`, `now` (the list as it is), `new` (what has come since it was made), `listening`, `about`, `library`, `instructions`.'}
+              name: {type: [string, 'null']}
+              count: {type: [integer, 'null'], description: 'Songs, or artists for `library`.'}
+              text: {type: string}
+    PlaylistJobClaim:
+      type: object
+      required: [makers]
+      properties:
+        makers:
+          type: array
+          description: Every maker this worker can start, the usual one first; it takes the place of what the same token offered before. A job without `maker` is for the usual one.
+          minItems: 1
+          maxItems: 8
+          items:
+            type: object
+            required: [id, name]
+            properties:
+              id: {type: string, pattern: '^[a-z0-9][a-z0-9.-]*$', maxLength: 40}
+              name: {type: string, maxLength: 80}
+    PlaylistJob:
+      type: object
+      required: [id, kind, system, prompt, tools, aliveEverySeconds]
+      properties:
+        id: {type: string}
+        kind: {type: string, description: 'Known values: `make`, `update`, `questions`, `ideas`. The last two are short calls without tools.'}
+        maker: {type: [string, 'null'], description: The maker asked for; null when any will do.}
+        system: {type: string, description: The system prompt. It changes only with the listener and suits a prompt cache.}
+        prompt: {type: string}
+        tools:
+          type: [object, 'null']
+          description: An MCP server for this job alone. Its token ends with the job.
+          properties:
+            url: {type: string, format: uri}
+            token: {type: string}
+        aliveEverySeconds: {type: integer}
+    PlaylistJobFinish:
+      type: object
+      required: [outcome]
+      properties:
+        outcome: {type: string, enum: [done, failed]}
+        text: {type: string, maxLength: 100000}
+    PlaylistJobState:
+      type: object
+      required: [state]
+      properties:
+        state: {type: string, description: 'Known values: `waiting`, `working`, `done`, `failed`, `cancelled`.'}
     Wish:
       type: object
       properties:
@@ -8010,7 +9395,7 @@ components:
           type: object
           additionalProperties:
             type: string
-          description: 'Canonical MusicBrainz UUID for the kind: musicbrainzArtistId, musicbrainzReleaseGroupId or musicbrainzRecordingId.'
+          description: 'Canonical MusicBrainz UUID for the kind: musicbrainzArtistId, musicbrainzReleaseGroupId or musicbrainzRecordingId. An album may have deezerAlbumId instead, or as well, a song isrc.'
         snapshot:
           $ref: '#/components/schemas/WishSnapshot'
         source:
@@ -8051,6 +9436,12 @@ components:
             - id
             - type
           - type: 'null'
+        waitingForApproval:
+          type: boolean
+          description: An administrator has to let it go out first (`dulcet.wishJobs`). Absent when that isn't asked for.
+        match:
+          type: string
+          description: 'For a wish made with deezerAlbumId or isrc: `pending`, `found`, or `none` when an administrator has to say which album it is. Open output set.'
         availability:
           $ref: '#/components/schemas/DiscoverAvailability'
         revision:
@@ -8095,7 +9486,7 @@ components:
           type: object
           additionalProperties:
             type: string
-          description: 'Canonical MusicBrainz UUID for the kind: musicbrainzArtistId, musicbrainzReleaseGroupId or musicbrainzRecordingId.'
+          description: 'Canonical MusicBrainz UUID for the kind: musicbrainzArtistId, musicbrainzReleaseGroupId or musicbrainzRecordingId. An album may have deezerAlbumId instead, or as well, a song isrc.'
         snapshot:
           $ref: '#/components/schemas/WishSnapshot'
         source:
@@ -8136,6 +9527,124 @@ components:
       - applied
       - wish
       - removed
+    WishJob:
+      type: object
+      description: One album to be found, whoever asked for it and however many did. It never says who.
+      required: [id, state, album, song, reference, note, createdAt, updatedAt, aliveEverySeconds]
+      properties:
+        id: {type: string}
+        state:
+          type: string
+          description: 'Open set: `waiting`, `working`, `taken`, `unavailable`, `cancelled` (everyone withdrew it: stop, and delete nothing), `done` (it is on the server).'
+        album:
+          type: object
+          required: [musicbrainzReleaseGroupId, title]
+          properties:
+            musicbrainzReleaseGroupId: {type: string, format: uuid}
+            title: {type: string}
+            artist: {type: string}
+            musicbrainzArtistId: {type: string, format: uuid}
+            year: {type: integer}
+        song:
+          type: [object, 'null']
+          description: The song that was asked for, when it wasn't the whole album.
+          required: [musicbrainzRecordingId, title]
+          properties:
+            musicbrainzRecordingId: {type: string, format: uuid}
+            title: {type: string}
+        reference: {type: [string, 'null'], description: The worker's own name for it.}
+        note: {type: [string, 'null']}
+        worker:
+          type: [object, 'null']
+          description: Who took it. Only for administrators.
+          properties:
+            id: {type: string}
+            name: {type: string}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        aliveEverySeconds: {type: integer}
+    WishJobList:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, maxItems: 500, items: {$ref: '#/components/schemas/WishJob'}}
+    WishJobClaim:
+      type: object
+      required: [worker]
+      properties:
+        worker:
+          type: object
+          required: [id, name]
+          properties:
+            id: {type: string, pattern: '^[a-z0-9][a-z0-9.-]*$', maxLength: 40}
+            name: {type: string, minLength: 1, maxLength: 80}
+    WishJobState:
+      type: object
+      required: [state]
+      properties:
+        state: {type: string}
+    WishJobFinish:
+      type: object
+      required: [outcome]
+      properties:
+        outcome: {type: string, enum: [taken, unavailable, failed]}
+        reference: {type: string, maxLength: 200}
+        note: {type: string, maxLength: 1000}
+    WishJobUpdate:
+      type: object
+      required: [state]
+      properties:
+        state: {type: string, enum: [requested, searching, unavailable]}
+        note: {type: [string, 'null'], maxLength: 1000, description: Omit to keep the note.}
+    WishDelivery:
+      type: object
+      required: [to, approval, from, waiting]
+      properties:
+        to: {type: string, description: 'Open set: `off`, `worker` (programs with `wish:fulfil`), `lidarr`.'}
+        approval: {type: boolean, description: An administrator lets each wish of someone else go out.}
+        from: {type: string, enum: [settings, start], description: '`start`: set when the server was started, and not changeable here.'}
+        waiting: {type: integer, description: Wishes waiting for an administrator.}
+    WishDeliveryUpdate:
+      type: object
+      required: [to]
+      properties:
+        to: {type: string, enum: ['off', worker, lidarr]}
+        approval: {type: boolean, default: false}
+        includeEarlier: {type: boolean, default: false}
+    LidarrConnection:
+      type: object
+      required: [url, hasKey, rootFolder, qualityProfile, metadataProfile, from]
+      properties:
+        url: {type: [string, 'null']}
+        hasKey: {type: boolean}
+        rootFolder: {type: [string, 'null']}
+        qualityProfile: {type: [integer, 'null']}
+        metadataProfile: {type: [integer, 'null']}
+        from: {type: string, enum: [settings, start]}
+    LidarrConnectionUpdate:
+      type: object
+      properties:
+        url: {type: string, maxLength: 500}
+        apiKey: {type: string, maxLength: 200, writeOnly: true}
+        rootFolder: {type: string, maxLength: 500}
+        qualityProfile: {type: integer}
+        metadataProfile: {type: integer}
+    LidarrConnectionTest:
+      type: object
+      required: [ok, problem, version, rootFolders, qualityProfiles, metadataProfiles]
+      properties:
+        ok: {type: boolean}
+        problem: {type: [string, 'null'], description: 'Open set: `unreachable`, `refused-key`, `not-lidarr`, `too-old`.'}
+        version: {type: [string, 'null']}
+        rootFolders: {type: array, items: {type: string}}
+        qualityProfiles: {type: array, items: {$ref: '#/components/schemas/LidarrProfile'}}
+        metadataProfiles: {type: array, items: {$ref: '#/components/schemas/LidarrProfile'}}
+    LidarrProfile:
+      type: object
+      required: [id, name]
+      properties:
+        id: {type: integer}
+        name: {type: string}
     WishStateUpdate:
       type: object
       properties:
@@ -8152,8 +9661,16 @@ components:
           - 'null'
           maxLength: 1000
           description: Omit to preserve note and noteAt. Explicit null clears both. A string sets note and refreshes noteAt, even when unchanged.
-      required:
-      - state
+        externalIds:
+          type: object
+          additionalProperties: false
+          required: [musicbrainzReleaseGroupId]
+          properties:
+            musicbrainzReleaseGroupId: {type: string, format: uuid}
+          description: Which album a wish means that has no MusicBrainz id yet.
+      anyOf:
+      - required: [state]
+      - required: [externalIds]
     WishRejectMatch:
       type: object
       properties:
