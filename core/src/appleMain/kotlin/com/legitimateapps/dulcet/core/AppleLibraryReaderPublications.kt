@@ -154,6 +154,7 @@ public class AppleLibraryReaderItem internal constructor(
  *   and no letter means a place in it (§16.9). [songsSortable]: whether another sort can be chosen.
  *   [songsSortedByServer]: the orders to choose from are the server's, which has none by release date.
  *   [songsWhole]: every song is here, so the list neither grows nor waits for a letter.
+ * - [playlistFolders]: lists of the person's playlists only: their folders, null where the server keeps none.
  */
 public class AppleLibraryWindowPublication internal constructor(
     public val sequence: Int,
@@ -172,6 +173,7 @@ public class AppleLibraryWindowPublication internal constructor(
     public val songsSortable: Boolean = true,
     public val songsWhole: Boolean = false,
     public val songsSortedByServer: Boolean = false,
+    public val playlistFolders: PlaylistFolderTree? = null,
 )
 
 /**

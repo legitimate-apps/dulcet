@@ -26,7 +26,7 @@ public data class PlaylistFolderTree(public val folders: List<PlaylistFolder> = 
     internal fun folder(id: String?): PlaylistFolder? = folders.firstOrNull { it.id == id }
 
     /** Whether [id] is [around] itself or somewhere in it. */
-    internal fun isWithin(id: String?, around: String): Boolean = generateSequence(folder(id)) { folder(it.parent) }.take(folders.size).any { it.id == around }
+    public fun isWithin(id: String?, around: String): Boolean = generateSequence(folder(id)) { folder(it.parent) }.take(folders.size).any { it.id == around }
 
     internal fun after(row: PendingFolderRow): PlaylistFolderTree = when (row) {
         is PendingFolderRow.Place -> copy(places = if (row.folder == null) places - row.target else places + (row.target to row.folder))

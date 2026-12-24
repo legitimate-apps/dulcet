@@ -5,11 +5,8 @@ package com.legitimateapps.dulcet.core
  * lists at once, with the folders beside the playlists, and is sent when there is a connection. No Kotlin exception crosses.
  */
 public class ApplePlaylistFoldersClient(private val reader: AppleLibraryReaderClient) {
-    /** [completion] gets the new folder's id, or null where the server keeps none. */
-    public fun create(name: String, parent: String?, playlistIds: List<String>, completion: (String?) -> Unit): AppleLibraryReaderOperation =
-        reader.operation(completion, failed = { null }) { session ->
-            session.playlistFolders.create(name, parent)?.also { id -> if (playlistIds.isNotEmpty()) session.playlistFolders.put(playlistIds, id) }
-        }
+    public fun create(name: String, parent: String?, playlistIds: List<String>): AppleLibraryReaderOperation =
+        change { folders -> folders.create(name, parent)?.let { id -> if (playlistIds.isNotEmpty()) folders.put(playlistIds, id) } }
 
     public fun rename(id: String, name: String): AppleLibraryReaderOperation = change { it.rename(id, name) }
 
