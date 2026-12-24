@@ -40,12 +40,17 @@ struct DulcetMyLibraryButton: View {
         case row
         /// A small symbol in a Mac's song rows, no taller than they are.
         case inline
+        /// The bare symbol of a Mac page's toolbar.
+        case toolbar
     }
     var style: Style? = nil
+    /// Draws nothing for what is already in My Library. What is added here keeps its check while on screen.
+    var offersOnlyAdding = false
     var itemTitle: String? = nil
     /// What the last tap asked for, drawn until the Library publishes it: the change is recorded at
     /// once, but the whole Library is read again before it says so.
     @State private var answered: Bool?
+    @State private var addedHere = false
     private static let answerHolds: Duration = .seconds(5)
 
     static func title(membership: DulcetMyLibraryMembership, trackHasOnlyAlbumMembership: Bool) -> String {
@@ -68,14 +73,20 @@ struct DulcetMyLibraryButton: View {
             if let style {
                 let shown = answered ?? on
                 let title = answered.map { $0 ? DulcetStrings.removeFromLibrary : DulcetStrings.addToLibrary } ?? title
+                let hidden = offersOnlyAdding && shown && !addedHere
                 Button {
                     guard session.setMyLibraryMembership(target, added: !shown, albumRawID: albumRawID) else { return }
                     DulcetHaptic.library.play()
+                    addedHere = !shown
                     withAnimation(.snappy) { answered = !shown }
                 } label: {
                     DulcetLibraryMark(style: style, isOn: shown)
                 }
                 .buttonStyle(.borderless)
+                // It keeps its room, so the times above and below it stay in line.
+                .opacity(hidden ? 0 : 1)
+                .disabled(hidden)
+                .accessibilityHidden(hidden)
                 .onChange(of: on) { _, published in if published == answered { answered = nil } }
                 .task(id: answered) {
                     // A change the Library never takes, such as one the server refused, shows as it is.
@@ -144,6 +155,8 @@ struct DulcetLibraryMark: View {
         case .inline:
             Image(systemName: isOn ? "checkmark" : "plus").font(.callout.weight(.medium))
                 .dulcetForeground(isOn ? .accentIconOnWindow : .secondaryTextOnWindow)
+        case .toolbar:
+            Image(systemName: isOn ? "checkmark" : "plus")
         }
     }
 }

@@ -1125,7 +1125,31 @@ public final class DulcetLibrarySession {
 
     /// Records the favourite state of every entity a screen was shown, so surfaces that hold an
     /// older copy of a track -- Now Playing, the lock screen -- say what the screens say.
+#if os(macOS)
+    /// Albums the pages have shown, so that one opened from there has its name and cover in its first picture.
+    @ObservationIgnored private var albumsSeen: [DulcetProviderItemID: DulcetReaderItem] = [:]
+    private static let albumsSeenLimit = 1_000
+
+    private func noteSeen(_ album: DulcetReaderItem) {
+        if albumsSeen.count >= Self.albumsSeenLimit { albumsSeen.removeAll(keepingCapacity: true) }
+        albumsSeen[album.id] = album
+    }
+
+    /// An album's page before its songs are read. Nil for one no page has shown.
+    func pageBeforeItIsRead(_ query: DulcetLibraryQuery) -> DulcetLibraryWindow? {
+        guard case let .album(rawID) = query, let account else { return nil }
+        let id = DulcetProviderItemID(providerInstanceID: account.providerInstanceID, rawID: rawID)
+        guard let album = albumsSeen[id] ?? myLibrary.albums.first(where: { $0.id == id }) else { return nil }
+        return DulcetLibraryWindow(sequence: 0, freshness: .loading, coverage: nil, total: nil, leadingOffset: 0,
+                                   header: album, items: [], itemsState: "loading", order: "server",
+                                   anchorRawID: nil, anchorIndex: nil)
+    }
+#endif
+
     func observe(_ items: [DulcetReaderItem]) {
+#if os(macOS)
+        for item in items where item.kind == .album { noteSeen(item) }
+#endif
         var tracks: [DulcetTrack] = []
         for item in items where item.kind == .track || item.kind == .album || item.kind == .artist {
             if item.kind == .track, let track = item.playableTrack { tracks.append(track) }
@@ -1139,6 +1163,11 @@ public final class DulcetLibrarySession {
     }
 
     func observe(_ rows: [DulcetReaderSearchRow]) {
+#if os(macOS)
+        for row in rows where row.result.kind == .album {
+            if let album = DulcetReaderItem(found: row.result, row: row) { noteSeen(album) }
+        }
+#endif
         for row in rows {
             recordPublishedRating(row.rating, for: row.id)
             guard let favourite = row.isFavourite, knownFavourites[row.id] != favourite else { continue }
@@ -1542,10 +1571,11 @@ public final class DulcetLibraryWindowModel {
     /// Whose rows these are. The session names a new account before the page has let go of the old one's rows.
     @ObservationIgnored private var rowsOwner: String?
 
-    /// Gives a window that has no rows yet what the page last showed.
+    /// Gives a window that has no rows yet what the page last showed, or an album's name and cover.
     func startWhereLeft(in session: DulcetLibrarySession) {
         guard window == nil,
-              let left = session.leftContent.window(for: query, of: session.account?.providerInstanceID) else { return }
+              let left = session.leftContent.window(for: query, of: session.account?.providerInstanceID)
+                  ?? session.pageBeforeItIsRead(query) else { return }
         window = left
         showsLeftContent = true
     }

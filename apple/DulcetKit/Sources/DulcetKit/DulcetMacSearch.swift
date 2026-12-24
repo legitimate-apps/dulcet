@@ -11,6 +11,12 @@ enum DulcetMacSearchMetrics {
     static let artistWidth: CGFloat = 120
     /// The matches of one kind on the page of everything found. See All shows the rest.
     static let shownPerKind = 12
+    /// The list under the field: at most so many rows, as wide as the field within these bounds, and clear
+    /// of the player bar.
+    static let listRows = 8
+    static let listMinWidth: CGFloat = 280
+    static let listMaxWidth: CGFloat = 380
+    static let listBottomRoom: CGFloat = 80
 
     static func tileWidth(_ kind: DulcetSearchResultKind) -> CGFloat { kind == .artist ? artistWidth : albumWidth }
 
