@@ -125,6 +125,8 @@ extension DulcetMetrics {
     /// The Mac sidebar's rows and headings, as tall as Music's, before Dynamic Type scaling.
     static let macSidebarRowHeight: CGFloat = 32
     static let macSidebarHeadingHeight: CGFloat = 24
+    /// What AppKit leaves free above a heading in a sidebar.
+    static let macSidebarHeadingGap: CGFloat = 13
     /// The Mac sidebar's symbol column, and a playlist's cover in it.
     static let macSidebarIconColumnWidth: CGFloat = 24
     static let macSidebarArtworkSize: CGFloat = 20
