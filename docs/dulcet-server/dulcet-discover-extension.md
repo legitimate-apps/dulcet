@@ -99,8 +99,8 @@ no source can picture answers not-found, and the client keeps its monogram; when
 an outage it answers unavailable instead. The server resolves a
 song's release cover first and falls back to its release group's.
 
-`getDulcetDiscoverCoverArt` returns the already sized `front-250` thumbnail bytes without decoding
-or resizing; an artist image is scaled by the server to at most 500 pixels on its long side. It requires JPEG, PNG, GIF or WebP magic and at most 5 MiB. Structural checks require
+`getDulcetDiscoverCoverArt` returns the already sized `front-250` thumbnail bytes (`front-500` for the
+album a page is about) without decoding or resizing; an artist image is scaled by the server to at most 500 pixels on its long side. It requires JPEG, PNG, GIF or WebP magic and at most 5 MiB. Structural checks require
 JPEG SOI/EOI boundaries, a PNG IHDR first and zero-length IEND last with complete chunks and image
 data, a GIF trailer last, and a WebP RIFF length matching the body with complete padded chunks and
 image data. A malformed body is a temporary upstream failure: a last good cached image can still
