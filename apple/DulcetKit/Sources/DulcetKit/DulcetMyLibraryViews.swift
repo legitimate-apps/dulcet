@@ -276,10 +276,8 @@ struct DulcetMyLibraryCollection: View {
 
     var body: some View {
         switch section {
-        case .recent:
-            tiles(library.albums, observesWidth: true)
-            tiles(library.artists)
-            tracks(library.songs)
+        // A song added on its own brings its album into the list.
+        case .recent: tiles(library.albums, observesWidth: true)
         case .albums: tiles(library.albums)
         case .artists:
 #if os(iOS)
