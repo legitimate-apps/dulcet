@@ -210,9 +210,9 @@ class PlaylistDownloadTest {
         f.policy.reconcileFromSeenCache("a", 1, 2)
         assertEquals(setOf("m1", "t1"), f.ids(), "nothing goes before the server has said whose they are")
 
-        f.index("mine", "theirs", notAdded = setOf("theirs"))
+        f.index("mine", "theirs", added = setOf("mine"))
         f.policy.reconcileFromSeenCache("a", 1, 3)
-        assertEquals(setOf("m1"), f.ids())
+        assertEquals(setOf("m1"), f.ids(), "the server leaves the flag out where it is false")
         assertFalse(f.policy.playlistDownloadSummary("a", "theirs").wanted)
 
         MutationOutbox(f.database.database, f.cache)
@@ -258,9 +258,12 @@ class PlaylistDownloadTest {
             cache.writeWholeList(write, CacheEntitySource.ListPage,
                 CachedListState(key, null, null, 0, members.size, members.size, CacheCoverage.Complete, 1, 1, write.issueSeq), members, entities)
         }
-        fun index(vararg playlists: String, notAdded: Set<String> = emptySet()) = list(canonicalListKey("getPlaylists", emptyMap()),
-            playlists.map { CacheListMember(CacheItemKind.Playlist, it) },
-            CacheEntities(playlists = playlists.map { CachePlaylistRecord(it, it, inLibrary = if (it in notAdded) false else null) }))
+        /** What `getPlaylists` answers: a server with two libraries marks the playlists in this person's own, and says nothing of the others. */
+        fun index(vararg playlists: String, added: Set<String> = emptySet()) {
+            val rows = playlists.joinToString(",") { "{\"id\":\"$it\",\"name\":\"$it\"${if (it in added) ",\"dulcetInLibrary\":true" else ""}}" }
+            list(canonicalListKey("getPlaylists", emptyMap()), playlists.map { CacheListMember(CacheItemKind.Playlist, it) }, CacheEntities(playlists =
+                parseReaderPlaylists("{\"subsonic-response\":{\"status\":\"ok\",\"version\":\"1.16.1\",\"playlists\":{\"playlist\":[$rows]}}}")))
+        }
         fun detail(playlist: String, vararg songs: String) {
             list(playlistDetailListKey(playlist), songs.map { CacheListMember(CacheItemKind.Track, it) },
                 CacheEntities(tracks = songs.map { CacheTrackRecord(it, null, it, sourceContainer = AudioContainer.Mp3) }))

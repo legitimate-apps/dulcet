@@ -45,7 +45,9 @@ private class TwoLibrariesServer(val inner: FakePlaylistServer, var versions: Li
             "getDulcetLibrary" -> {
                 inner.log += FakePlaylistServer.Request(endpoint, parameters, formPost)
                 val right = if (publishes && 4 in versions) ""","publishesPlaylists":true""" else ""
-                return ok(""","dulcetLibrary":{"artistCount":0,"albumCount":0,"songCount":0,"shows":"added","changed":"2026-12-23T18:04:${10 + clock}.000Z"$right}""")
+                val figure = inner.playlists.map { listOf(it.id, it.name, it.entries.size, it.isPublic, it.id in kept, it.id in sharedByName) }.hashCode()
+                val set = if (4 in versions) ""","playlistSet":"$figure"""" else ""
+                return ok(""","dulcetLibrary":{"artistCount":0,"albumCount":0,"songCount":0,"shows":"added","changed":"2026-12-23T18:04:${10 + clock}.000Z"$right$set}""")
             }
             "addToDulcetLibrary", "removeFromDulcetLibrary" -> {
                 inner.log += FakePlaylistServer.Request(endpoint, parameters, formPost)

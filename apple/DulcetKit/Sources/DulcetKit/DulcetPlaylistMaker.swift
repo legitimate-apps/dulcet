@@ -4,18 +4,6 @@ import Observation
 // Playlists made on request by a model the person's server knows (spec §30.6). A request is an outline until
 // somebody has it made. What it becomes is an ordinary playlist; the request stays with it for the next update.
 
-/// What a request starts from.
-public struct DulcetPlaylistSeed: Sendable, Hashable {
-    /// `artist`, `album`, `track` or `playlist`.
-    public let kind: String
-    public let rawID: String
-
-    public init(kind: String, rawID: String) {
-        self.kind = kind
-        self.rawID = rawID
-    }
-}
-
 /// A request for a playlist, as the server keeps it.
 public struct DulcetPlaylistRecipe: Identifiable, Sendable, Hashable {
     public enum State: String, Sendable { case open, waiting, working, failed, made }
@@ -45,6 +33,8 @@ public struct DulcetPlaylistRecipe: Identifiable, Sendable, Hashable {
     /// The last attempt came to nothing.
     public let failed: Bool
     public let playlistID: DulcetProviderItemID?
+    /// When its playlist was made or updated last, as the server writes it.
+    public let madeAt: String?
     /// Songs that came to the server since it was made, by the artists in it.
     public let newSongs: Int
     public let canUndo: Bool
@@ -54,7 +44,7 @@ public struct DulcetPlaylistRecipe: Identifiable, Sendable, Hashable {
     public internal(set) var missing: [Missing]
 
     public init(id: String, state: String, isSuggested: Bool = false, title: String? = nil, request: String = "", makerID: String? = nil,
-                covers: [String] = [], serverID: String, considered: Int = 0, failed: Bool = false, playlistRawID: String? = nil,
+                covers: [String] = [], serverID: String, considered: Int = 0, failed: Bool = false, playlistRawID: String? = nil, madeAt: String? = nil,
                 newSongs: Int = 0, canUndo: Bool = false, notes: [String: String] = [:], missing: [Missing] = []) {
         self.id = id
         // A state a later server adds is shown as what it was before: a playlist, or an outline.
@@ -67,6 +57,7 @@ public struct DulcetPlaylistRecipe: Identifiable, Sendable, Hashable {
         self.considered = considered
         self.failed = failed
         playlistID = playlistRawID.map { DulcetProviderItemID(providerInstanceID: serverID, rawID: $0) }
+        self.madeAt = madeAt
         self.newSongs = newSongs
         self.canUndo = canUndo
         self.notes = notes
@@ -81,15 +72,11 @@ public struct DulcetPlaylistRecipe: Identifiable, Sendable, Hashable {
 
 /// What a request says; nil leaves it as the server has it.
 public struct DulcetPlaylistRequest: Sendable, Hashable {
-    public var title: String?
     public var request: String?
-    public var seeds: [DulcetPlaylistSeed]?
     public var makerID: String?
 
-    public init(title: String? = nil, request: String? = nil, seeds: [DulcetPlaylistSeed]? = nil, makerID: String? = nil) {
-        self.title = title
+    public init(request: String? = nil, makerID: String? = nil) {
         self.request = request
-        self.seeds = seeds
         self.makerID = makerID
     }
 }
@@ -153,7 +140,7 @@ public protocol DulcetPlaylistMaking: AnyObject {
     /// The request afterwards; nil when it isn't there any more, or an artist has too few songs for one.
     func callPlaylistRecipe(_ call: DulcetPlaylistRecipeCall,
                             completion: @escaping @MainActor (Result<DulcetPlaylistRecipe?, DulcetPlaylistMakerFailure>) -> Void)
-    func readPlaylistIngredients(id: String?, asked: DulcetPlaylistRequest,
+    func readPlaylistIngredients(id: String, asked: DulcetPlaylistRequest,
                                  completion: @escaping @MainActor ([DulcetPlaylistIngredient]?) -> Void)
 }
 
@@ -168,8 +155,8 @@ public struct DulcetPlaylistMakerFailure: Error, Sendable, Hashable {
 @Observable
 public final class DulcetPlaylistMaker {
     @ObservationIgnored private let making: any DulcetPlaylistMaking
-    @ObservationIgnored private let delays: any DulcetDelayScheduling
-    @ObservationIgnored private var nextLook: (any DulcetLibraryReaderCancellable)?
+    /// Says something over the page.
+    @ObservationIgnored private let post: @MainActor (String) -> Void
     @ObservationIgnored private var closed = false
 
     /// Empty where nobody makes playlists: nothing about them is shown then.
@@ -183,18 +170,18 @@ public final class DulcetPlaylistMaker {
     public var opened: DulcetPlaylistRecipe?
     /// Asked for and not answered yet.
     public private(set) var sending: Set<String> = []
-    /// Why the last thing asked of a request did not reach the server.
-    public private(set) var failures: [String: DulcetReaderErrorKind] = [:]
+    /// What went wrong with the last thing asked of a request, in the words for it.
+    public private(set) var problems: [String: String] = [:]
     /// The playlist that was finished last while the app looked.
     public private(set) var finished: DulcetPlaylistRecipe?
     /// Words of the person's own are on their way to the server.
     public private(set) var isAsking = false
-    /// Why they did not get there.
-    public private(set) var askFailure: DulcetReaderErrorKind?
+    /// What went wrong with them.
+    public private(set) var askProblem: String?
 
-    public init(making: any DulcetPlaylistMaking, delays: any DulcetDelayScheduling = DulcetTaskDelayScheduler()) {
+    public init(making: any DulcetPlaylistMaking, post: @escaping @MainActor (String) -> Void) {
         self.making = making
-        self.delays = delays
+        self.post = post
         making.readPlaylistMaker(cached: true) { [weak self] page in
             if let self, let page, self.listed.isEmpty { self.take(page) }
         }
@@ -202,8 +189,6 @@ public final class DulcetPlaylistMaker {
 
     public func close() {
         closed = true
-        nextLook?.cancel()
-        nextLook = nil
         opened = nil
     }
 
@@ -230,19 +215,52 @@ public final class DulcetPlaylistMaker {
             refresh()
         }
     }
-    /// With its notes, which the list leaves out.
-    public func look(at id: String) { call(.read(id), on: id) }
+
+    /// The last question about a request that is being made.
+    private struct Look {
+        var began: ContinuousClock.Instant?
+        var isOpen = false
+        var failures = 0
+
+        /// Two seconds after the last one, later after each that had no answer, and never while one is open.
+        var isDue: Bool {
+            guard let began else { return true }
+            return !isOpen && began.duration(to: .now) > .seconds(min(30, 2 << min(failures, 4))) - .milliseconds(200)
+        }
+    }
+    @ObservationIgnored private var looks: [String: Look] = [:]
+
+    /// Asks how it is going with `id` while it is being made. Run by what shows it, as its `task`, so nobody is asked once it has
+    /// left the screen, and once for all of them however many show it.
+    public func follow(_ id: String) async {
+        while !closed, recipes[id]?.isActive == true {
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            guard looks[id, default: Look()].isDue else { continue }
+            looks[id, default: Look()].began = .now
+            looks[id]?.isOpen = true
+            making.callPlaylistRecipe(.read(id)) { [weak self] result in
+                guard let self, !self.closed else { return }
+                self.looks[id]?.isOpen = false
+                if case let .success(recipe) = result {
+                    self.looks[id]?.failures = 0
+                    self.take(recipe, for: id)
+                } else {
+                    self.looks[id]?.failures += 1
+                }
+            }
+        }
+    }
 
     /// Has `recipe` made as it stands or as `asked` changes it, and updates it when it is made.
     public func make(_ recipe: DulcetPlaylistRecipe, asked: DulcetPlaylistRequest = .init()) {
-        call(.make(id: recipe.id, asked), on: recipe.id, sends: true)
+        call(.make(id: recipe.id, asked), on: recipe.id, orSay: Self.notMade(recipe))
     }
 
     /// Has a new one made of what the person said, and opens it. `sent`: the server has it, so the words can go.
     public func make(words: String, sent: @escaping @MainActor () -> Void) {
         guard !isAsking else { return }
         isAsking = true
-        askFailure = nil
+        askProblem = nil
         making.callPlaylistRecipe(.make(id: nil, DulcetPlaylistRequest(request: words))) { [weak self] result in
             guard let self, !self.closed else { return }
             self.isAsking = false
@@ -250,16 +268,17 @@ public final class DulcetPlaylistMaker {
             case let .success(recipe?):
                 self.take(recipe, for: recipe.id)
                 self.opened = recipe
+                // Asked before without an answer, it can be there by now.
+                if recipe.state == .made { self.finished = recipe }
                 sent()
-            case .success(nil): self.askFailure = .server
-            case let .failure(failure): self.askFailure = failure.kind
+            case .success(nil): self.askProblem = DulcetStrings.playlistMakeFailed
+            case let .failure(failure): self.askProblem = Self.words(for: failure, else: DulcetStrings.playlistMakeFailed)
             }
-            self.watch()
         }
     }
 
-    public func cancel(_ recipe: DulcetPlaylistRecipe) { call(.cancel(recipe.id), on: recipe.id, sends: true) }
-    public func undo(_ recipe: DulcetPlaylistRecipe) { call(.undo(recipe.id), on: recipe.id, sends: true) }
+    public func cancel(_ recipe: DulcetPlaylistRecipe) { call(.cancel(recipe.id), on: recipe.id, orSay: DulcetStrings.playlistCancelFailed) }
+    public func undo(_ recipe: DulcetPlaylistRecipe) { call(.undo(recipe.id), on: recipe.id, orSay: DulcetStrings.playlistUndoFailed) }
 
     public func remove(_ recipe: DulcetPlaylistRecipe) {
         listed.removeAll { $0 == recipe.id }
@@ -274,20 +293,35 @@ public final class DulcetPlaylistMaker {
 
     private static func artistRecipe(_ rawID: String) -> String { "artist:" + rawID }
 
-    private func call(_ call: DulcetPlaylistRecipeCall, on id: String, sends: Bool = false) {
-        if sends {
+    static func notMade(_ recipe: DulcetPlaylistRecipe) -> String {
+        recipe.isOutline ? DulcetStrings.playlistMakeFailed : DulcetStrings.playlistUpdateFailed
+    }
+
+    /// The server's limit is the one answer that asking again soon doesn't change.
+    private static func words(for failure: DulcetPlaylistMakerFailure, else words: String) -> String {
+        failure.kind == .serverBusy ? DulcetStrings.playlistTooMany : words
+    }
+
+    /// `orSay`: something the person asked for, and what to tell them when it came to nothing.
+    private func call(_ call: DulcetPlaylistRecipeCall, on id: String, orSay words: String? = nil) {
+        if words != nil {
             guard sending.insert(id).inserted else { return }
-            failures[id] = nil
+            problems[id] = nil
         }
         making.callPlaylistRecipe(call) { [weak self] result in
             guard let self, !self.closed else { return }
-            if sends { self.sending.remove(id) }
+            if words != nil { self.sending.remove(id) }
             switch result {
             case let .success(recipe): self.take(recipe, for: id)
-            case let .failure(failure): if sends { self.failures[id] = failure.kind }
+            case let .failure(failure): if let words { self.say(Self.words(for: failure, else: words), of: id) }
             }
-            self.watch()
         }
+    }
+
+    /// On the request's sheet while that is up, else over the page.
+    private func say(_ problem: String, of id: String) {
+        problems[id] = problem
+        if opened?.id != id { post(problem) }
     }
 
     private func take(_ page: DulcetPlaylistMakerPage) {
@@ -303,7 +337,6 @@ public final class DulcetPlaylistMaker {
             recipes[recipe.id] = recipe
         }
         listed = page.recipes.map(\.id)
-        watch()
     }
 
     private func take(_ recipe: DulcetPlaylistRecipe?, for id: String) {
@@ -311,18 +344,17 @@ public final class DulcetPlaylistMaker {
         recipes[id] = recipe
         guard let recipe else { return }
         if opened?.id == id { opened = recipe }
-        if before?.isActive == true, recipe.state == .made, !recipe.failed { finished = recipe }
         if !id.hasPrefix("artist:"), !listed.contains(id) { listed.insert(id, at: 0) }
+        guard before?.isActive == true, !recipe.isActive else { return }
+        // An update that was cancelled leaves the list, and when it was made, as they were.
+        if recipe.failed { say(Self.notMade(recipe), of: id) } else if recipe.state == .made, recipe.madeAt != before?.madeAt { finished = recipe }
     }
+}
 
-    /// Looks again in two seconds while anything is being made.
-    private func watch() {
-        guard nextLook == nil, !closed, recipes.values.contains(where: \.isActive) else { return }
-        nextLook = delays.schedule(after: .seconds(2)) { [weak self] in
-            guard let self else { return }
-            self.nextLook = nil
-            for recipe in self.recipes.values where recipe.isActive { self.look(at: recipe.id) }
-            self.watch()
-        }
-    }
+extension DulcetStrings {
+    static let playlistMakeFailed = dynamicText("playlist.make.failed", fallback: "It couldn\u{2019}t be made.")
+    static let playlistUpdateFailed = dynamicText("playlist.update.failed", fallback: "It couldn\u{2019}t be updated.")
+    static let playlistUndoFailed = dynamicText("playlist.undo.failed", fallback: "It couldn\u{2019}t be undone.")
+    static let playlistCancelFailed = dynamicText("playlist.cancel.failed", fallback: "It couldn\u{2019}t be canceled.")
+    static let playlistTooMany = dynamicText("playlist.make.tooMany", fallback: "Too many playlists for now.")
 }

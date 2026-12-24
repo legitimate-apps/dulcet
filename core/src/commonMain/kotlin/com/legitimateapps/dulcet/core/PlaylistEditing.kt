@@ -1176,14 +1176,13 @@ internal class PlaylistEditor(
 
     override fun isLocal(rawId: String): Boolean = resolve(rawId).startsWith(LOCAL_PLAYLIST_PREFIX)
 
-    override fun item(cached: CachedPlaylist, pending: PendingUserState?): LibraryItem.Playlist {
-        val item = cached.toItem()
+    override fun item(cached: CachedPlaylist, pending: PendingUserState?, covers: List<PlaylistCover>): LibraryItem.Playlist {
+        val item = cached.toItem().copy(covers = covers)
         return guarded(item) {
             val record = cached.record
             val own = isThisAccount(record.owner)
             val twoLibraries = reader.playlistLibraries() != null
             item.copy(
-                covers = cache.playlistCovers(record.rawId),
                 editable = editable(record),
                 own = own,
                 twoLibraries = twoLibraries,
@@ -1253,7 +1252,7 @@ internal class PlaylistEditor(
             isPublic = details[PlaylistDetailField.Public]?.value?.toBooleanStrict() ?: item.isPublic,
             songCount = entries?.size ?: appendOnlyUnknown?.let { (item.songCount ?: 0) + it.suffix.size } ?: item.songCount,
             durationMilliseconds = if (entries != null) duration(entries) else item.durationMilliseconds,
-            covers = if (entries != null) covers(entries) else item.covers,
+            covers = if (entries != null && item.twoLibraries) covers(entries) else item.covers,
             pendingChanges = rows.isNotEmpty(),
         )
     }

@@ -15,24 +15,14 @@ public class ApplePlaylistMakerClient(private val reader: AppleLibraryReaderClie
 
     public fun page(completion: (ApplePlaylistMakerOutcome) -> Unit): AppleLibraryReaderOperation = page(completion) { it.page() }
 
-    /** What the listener says of themselves; null leaves one of the two as it is. The answer has no requests in it. */
-    public fun describe(about: String?, never: List<String>?, completion: (ApplePlaylistMakerOutcome) -> Unit): AppleLibraryReaderOperation =
-        page(completion) { it.describe(about, never) }
-
     /** The outline on an artist's page, or the request behind the playlist made of it. */
     public fun artist(rawId: String, completion: (ApplePlaylistRecipeOutcome) -> Unit): AppleLibraryReaderOperation = recipe(completion) { it.artist(rawId) }
 
     public fun recipe(id: String, completion: (ApplePlaylistRecipeOutcome) -> Unit): AppleLibraryReaderOperation = recipe(completion) { it.recipe(id) }
 
-    /** Keeps a request, a new one without [id], and has nothing made. */
-    public fun save(id: String?, asked: PlaylistRequest, completion: (ApplePlaylistRecipeOutcome) -> Unit): AppleLibraryReaderOperation =
-        recipe(completion) { it.save(id, asked) }
-
+    /** A new one without [id]. */
     public fun make(id: String?, asked: PlaylistRequest, completion: (ApplePlaylistRecipeOutcome) -> Unit): AppleLibraryReaderOperation =
         recipe(completion) { it.make(id, asked) }
-
-    public fun ask(id: String?, asked: PlaylistRequest, completion: (ApplePlaylistRecipeOutcome) -> Unit): AppleLibraryReaderOperation =
-        recipe(completion) { it.ask(id, asked) }
 
     public fun cancel(id: String, completion: (ApplePlaylistRecipeOutcome) -> Unit): AppleLibraryReaderOperation = recipe(completion) { it.cancel(id) }
 
@@ -40,7 +30,7 @@ public class ApplePlaylistMakerClient(private val reader: AppleLibraryReaderClie
 
     public fun remove(id: String, completion: (ApplePlaylistRecipeOutcome) -> Unit): AppleLibraryReaderOperation = recipe(completion) { it.remove(id); null }
 
-    public fun ingredients(id: String?, asked: PlaylistRequest, completion: (ApplePlaylistIngredientsOutcome) -> Unit): AppleLibraryReaderOperation =
+    public fun ingredients(id: String, asked: PlaylistRequest, completion: (ApplePlaylistIngredientsOutcome) -> Unit): AppleLibraryReaderOperation =
         answer(completion, ::ApplePlaylistIngredientsOutcome) { it.ingredients(id, asked) }
 
     private fun page(completion: (ApplePlaylistMakerOutcome) -> Unit, work: suspend (PlaylistMakerReader) -> PlaylistMakerPage?) =
@@ -54,7 +44,7 @@ public class ApplePlaylistMakerClient(private val reader: AppleLibraryReaderClie
             try {
                 outcome(work(session.playlistMaker), null)
             } catch (failure: LibraryRequestFailure) {
-                outcome(null, failure.error.appleLibraryKind())
+                outcome(null, failure.error.readerErrorKind())
             }
         }
 }

@@ -8788,6 +8788,12 @@ reader reads the window anew at their positions with the page after it (`jumpToP
 the read for an older one. Offline, with words typed or without a total the table has the rows it has. While
 another order is read whose first rows are not here, the rows of the order left stay.
 
+**2026-12-23 — A music folder that goes away during a scan is not taken for deleted songs (§29.2).** A
+drive that dropped out while Dulcet Server walked it, or a folder it could not look into, used to take
+its songs out of the catalog. What a walk did not find is now looked for again before it counts as
+deleted. A drive mounted below the music folder that is away for the whole scan still looks like an
+empty folder. A separate Atmos folder is not checked this way.
+
 **2026-12-23 — Dulcet API v1 gains `POST /session` (§30).** The apps use `/rest` with the password they
 keep, and an administrator's page needs Dulcet API. A second sign-in in a browser would only be in the
 person's way, and an administrator's rights must not ride in a `/rest` query. So an app may exchange the
@@ -17575,6 +17581,10 @@ Work already admitted can overlap a new scan or transcode.
 - Rescans are incremental: only files whose size, mtime or sidecar changed are probed again.
 - An unreadable or missing root/subfolder, or a scan that would leave no usable tracks, refuses
   the scan, keeps the catalog and scan clock, and reports the refusal. `force` does not bypass this.
+  *Since 2026-12-23* a catalog song the walk did not find is looked for again: if it is there, the
+  folder is walked again, up to three times in all, and then the scan is refused. It is refused too
+  when that look fails for any reason but the song being gone, or when a folder above the song is no
+  longer on the drive the walk began on.
 - `lastScan` is the clients' equality-only scan clock (TRAPS 19). The periodic check
   (`--rescan-interval`) writes nothing, and leaves `lastScan` alone, when no file, sidecar or folder
   image changed. A forced scan (at start or `startScan`) always advances it.
@@ -17617,7 +17627,10 @@ Work already admitted can overlap a new scan or transcode.
     Only its maker names people and deletes it. An admin always has the permission.
   - The permission is `publishPlaylists`: off until an admin turns it on for an account (Dulcet API
     `/users`), never by the account itself. What is stored is only what an admin set, so the right that
-    comes with the role ends with it. Playlists already public stay public. `share` is for now playing alone.
+    comes with the role ends with it. Playlists already public stay public.
+  - `share` is the right to let other people see something of one's own: what they are playing now, and playlists
+    they share by name. Without it a maker cannot add people and does not see who else has an account, because a
+    server can have people on it who don't know each other. Taking people off and leaving need no right.
   - Every playlist says what the requesting user may do with it, from the function that decides the writes
     (`dulcet-library-extension.md`, Playlists; Dulcet API `readOnly`, `sharedWithMe` and `permissions`).
   - `readonly` is true when the requesting user may not change its songs.
