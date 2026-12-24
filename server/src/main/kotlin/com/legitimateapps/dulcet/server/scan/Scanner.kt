@@ -36,6 +36,8 @@ class Scanner(
     private val afterLyricsScan: () -> Unit = {},
     private val afterCatalogCommit:(ScanDelta)->Unit = {},
     private val rehearsedChanges: Int = REHEARSED_CHANGES,
+    /** The drive a folder is on, asked for each folder just before it is listed. */
+    private val deviceOf: (Path) -> Any? = { MissingSongs.deviceOf(it) },
 ) {
     init { db.write { execute("CREATE TABLE IF NOT EXISTS track_file_identity_v2(path TEXT PRIMARY KEY,identity TEXT NOT NULL)"); execute("DROP TABLE IF EXISTS track_file_identity_v1"); execute("CREATE TABLE IF NOT EXISTS wishlist_scan_pending(id TEXT PRIMARY KEY,scan_id TEXT NOT NULL,track_ids TEXT NOT NULL,album_ids TEXT NOT NULL,artist_ids TEXT NOT NULL,next_attempt INTEGER NOT NULL DEFAULT 0)"); execute("CREATE TABLE IF NOT EXISTS track_vanished_v1(id TEXT PRIMARY KEY,path TEXT NOT NULL,title TEXT NOT NULL,artist TEXT NOT NULL,album TEXT NOT NULL,album_id TEXT NOT NULL,mbz_album_id TEXT,track_no INTEGER,disc_no INTEGER,duration REAL NOT NULL,created INTEGER NOT NULL,gone INTEGER NOT NULL)")
         // Issuance order must outlive journal retention and cannot be inferred from UUID order.
@@ -90,8 +92,8 @@ class Scanner(
     private fun executeRun(run:Run):ScanResult {
         try {
             while(true) {
-                val result=try { scanOnce(run.force) } catch (_:java.io.IOException) {
-                    log.warn("scan refused: music folder could not be read; catalog retained")
+                val result=try { scanOnce(run.force) } catch (error:java.io.IOException) {
+                    log.warn("scan refused: music folder could not be read ({}); catalog retained", error.javaClass.simpleName)
                     ScanResult(0,0,0,0,1,"Music folder could not be read; catalog retained")
                 }
                 val repeat=synchronized(lifecycle) {
@@ -120,13 +122,22 @@ class Scanner(
         val files = ArrayList<FileEntry>()
         val folderArt = HashMap<String, String>()
         val mixesRoot = atmosFolder?.let { runCatching { it.toRealPath() }.getOrDefault(it) }
-        walk(root, root, files, folderArt, mixesRoot)
+        val missing = MissingSongs(root, mixesRoot, deviceOf)
+        walk(root, root, files, folderArt, mixesRoot, missing)
 
         data class Existing(val id: String, val mtime: Long, val size: Long, val sidecar: String?, val created: Long)
         val existing = db.read {
             query("SELECT id, path, mtime, size, lyrics_sidecar, created FROM track") { row ->
                 row.string("path") to Existing(row.string("id"), row.long("mtime"), row.long("size"), row.stringOrNull("lyrics_sidecar"), row.long("created"))
             }.toMap()
+        }
+        // What a walk did not find is looked for once more, and walked for again if it is there.
+        fun missed() = existing.keys - files.mapTo(HashSet()) { it.relative }
+        var walks = 1
+        while (files.isNotEmpty() && !missing.areGone(missed())) {
+            if (walks++ == WALKS) throw java.io.IOException("Songs come and go while the music folder is read")
+            files.clear(); folderArt.clear()
+            walk(root, root, files, folderArt, mixesRoot, missing)
         }
         if (files.isEmpty() && existing.isNotEmpty()) {
             log.warn("scan refused: no music files found; catalog retained")
@@ -606,7 +617,7 @@ class Scanner(
             play_count = annotation.play_count + excluded.play_count,
             played = MAX(COALESCE(annotation.played,0), COALESCE(excluded.played,0))""", replacement, type, old)
         query("SELECT user_id FROM library_item WHERE item_type = ? AND item_id = ?", type, old) { it.string("user_id") }.forEach { libraryReceived(it, replacement, clock()) }
-        execute("INSERT INTO library_item SELECT user_id, item_type, ?, added FROM library_item WHERE item_type = ? AND item_id = ? ON CONFLICT(user_id,item_type,item_id) DO UPDATE SET added=MIN(library_item.added,excluded.added)", replacement, type, old)
+        execute("INSERT INTO library_item(user_id, item_type, item_id, added) SELECT user_id, item_type, ?, added FROM library_item WHERE item_type = ? AND item_id = ? ON CONFLICT(user_id,item_type,item_id) DO UPDATE SET added=MIN(library_item.added,excluded.added)", replacement, type, old)
         execute("DELETE FROM annotation WHERE item_type = ? AND item_id = ?", type, old)
         execute("DELETE FROM library_item WHERE item_type = ? AND item_id = ?", type, old)
         if (long("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='api_rating'") > 0) {
@@ -713,8 +724,7 @@ class Scanner(
         // The song's own return is journalled by the catalog. A playlist or queue read while it was away
         // listed the row without a song, under a revision that would still be current.
         live {
-        execute("""INSERT INTO api_journal(type,id,user_id,op,at) SELECT 'playlist',id,CASE WHEN public=1 THEN NULL ELSE owner_id END,'upsert',? FROM playlist
-            WHERE id IN (SELECT playlist_id FROM playlist_track WHERE track_id IN (SELECT id FROM track_vanished_v1 WHERE id IN (SELECT id FROM track)))""", now)
+        execute(com.legitimateapps.dulcet.server.db.Schema.playlistChanged("p.id IN (SELECT playlist_id FROM playlist_track WHERE track_id IN (SELECT id FROM track_vanished_v1 WHERE id IN (SELECT id FROM track)))", "$now"))
         if (long("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='api_queue_entry'") > 0)
             execute("""INSERT INTO api_journal(type,id,user_id,op,at) SELECT DISTINCT 'queue','queue',user_id,'upsert',? FROM api_queue_entry
                 WHERE item_id IN (SELECT id FROM track_vanished_v1 WHERE id IN (SELECT id FROM track))""", now)
@@ -740,7 +750,8 @@ class Scanner(
 
     private data class FileEntry(val relative: String, val parent: String, val name: String, val mtime: Long, val size: Long, val sidecar: String?)
 
-    private fun walk(root: Path, directory: Path, files: MutableList<FileEntry>, folderArt: MutableMap<String, String>, mixesRoot: Path?) {
+    private fun walk(root: Path, directory: Path, files: MutableList<FileEntry>, folderArt: MutableMap<String, String>, mixesRoot: Path?, missing: MissingSongs) {
+        missing.entering(directory)
         val children = Files.list(directory).use { stream -> stream.toList() }
         val relativeDir = root.relativize(directory).toString().replace('\\', '/')
         val names = children.filter { com.legitimateapps.dulcet.server.musicFile(root, it) != null }.associateBy { it.name.lowercase() }
@@ -749,7 +760,7 @@ class Scanner(
         for (child in children.sortedBy { it.name }) {
             if (child.name.startsWith(".")) continue
             if (child.isDirectory()) {
-                if (!Files.isSymbolicLink(child) && child != mixesRoot) walk(root, child, files, folderArt, mixesRoot)
+                if (!Files.isSymbolicLink(child) && child != mixesRoot) walk(root, child, files, folderArt, mixesRoot, missing)
                 continue
             }
             val suffix = child.name.substringAfterLast('.', "").lowercase()
@@ -944,6 +955,7 @@ class Scanner(
         private const val ARTIST_ART_SOURCES = "artist_art_sources_v2"
         /** Beyond this many files a scan is an import, and is not worked out before it is written. */
         private const val REHEARSED_CHANGES = 2_000
+        private const val WALKS = 3
         private val UNREADABLE_WAITS = listOf(1L, 24L, 7 * 24L).map { it * 60 * 60 * 1000 }
         private val PROBE_THREADS = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
         val ART_NAMES = listOf("cover.jpg", "cover.jpeg", "cover.png", "folder.jpg", "folder.jpeg", "folder.png", "front.jpg", "front.jpeg", "front.png", "album.jpg", "album.png", "albumart.jpg", "albumart.png")

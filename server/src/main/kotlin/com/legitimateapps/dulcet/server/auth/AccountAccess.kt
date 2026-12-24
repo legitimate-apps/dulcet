@@ -17,14 +17,21 @@ class AccountAccess(private val db: Db) {
         else Json.parseToJsonElement(configured).jsonArray.map { it.jsonPrimitive.content }
     }
 
+    /** What holds now: what was set for the account, the defaults, and what comes with being an administrator. */
     fun permissions(userId: String): JsonObject = db.read {
-        val policy = policy(userId) ?: return@read JsonObject(mapOf("download" to JsonPrimitive(false), "share" to JsonPrimitive(false)))
-        val configured = policy.permissions
-            ?.let { Json.parseToJsonElement(it).jsonObject } ?: JsonObject(emptyMap())
-        JsonObject(mapOf("download" to JsonPrimitive(true), "share" to JsonPrimitive(true)) + configured)
+        val policy = policy(userId) ?: return@read JsonObject(listOf("download", "share", "publishPlaylists").associateWith { JsonPrimitive(false) })
+        val admin = long("SELECT COUNT(*) FROM user WHERE id=? AND is_admin=1", userId) > 0
+        JsonObject(mapOf("download" to JsonPrimitive(true), "share" to JsonPrimitive(true), "publishPlaylists" to JsonPrimitive(false)) +
+            stored(policy) + if (admin) mapOf("publishPlaylists" to JsonPrimitive(true)) else emptyMap())
     }
+    /** Only what an administrator set. A change starts from this, so that no default and no role is written into the account. */
+    fun storedPermissions(userId: String): JsonObject = db.read { policy(userId)?.let(::stored) ?: JsonObject(emptyMap()) }
+    private fun stored(policy: Policy) = policy.permissions?.let { Json.parseToJsonElement(it).jsonObject } ?: JsonObject(emptyMap())
     fun download(userId: String): Boolean = permissions(userId)["download"]!!.jsonPrimitive.boolean
     fun share(userId: String): Boolean = permissions(userId)["share"]!!.jsonPrimitive.boolean
+    /** Whether they may put a playlist where everyone sees it, and change it there. An administrator always may. */
+    fun publishPlaylists(userId: String): Boolean = permissions(userId)["publishPlaylists"]!!.jsonPrimitive.boolean
+    val playlists = PlaylistAccess(db, ::publishPlaylists)
     fun canReadSource(userId: String, sourceId: String): Boolean = sourceId in sourceIds(userId)
 
     fun isUnrestricted(userId: String): Boolean = db.read {
@@ -77,7 +84,7 @@ class AccountAccess(private val db: Db) {
         val typed = listOf("al-" to "album", "mf-" to "track", "ar-" to "artist", "pl-" to "playlist").firstOrNull { id.startsWith(it.first) }
         val bare = typed?.let { id.removePrefix(it.first) }?.let { if (typed.second == "artist") com.legitimateapps.dulcet.server.media.artistArtworkTarget(it) { a -> long("SELECT COUNT(*) FROM artist WHERE id=?", a) > 0 } else it } ?: id
         val type = typed?.second ?: listOf("album", "track", "artist", "playlist").firstOrNull { long("SELECT COUNT(*) FROM $it WHERE id=?", bare)>0 } ?: return@read false
-        if(type=="playlist") long("SELECT COUNT(*) FROM playlist WHERE id=? AND (owner_id=? OR public=1 OR ?=1)", bare,user.id,user.isAdmin)>0
+        if(type=="playlist") playlists.may(user.id,bare,PlaylistAction.Read)
         else canReadCatalog(user.id,type,bare)
     }
 }

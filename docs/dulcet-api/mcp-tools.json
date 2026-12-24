@@ -361,7 +361,8 @@
               "enum": [
                 "artist",
                 "album",
-                "track"
+                "track",
+                "playlist"
               ]
             }
           },
@@ -1399,7 +1400,7 @@
     {
       "name": "add_to_my_library",
       "title": "Add to my library",
-      "description": "Add an artist, album or track to My Library.",
+      "description": "Add an artist, album, track or playlist to My Library.",
       "x-dulcet-scope": "user:write",
       "inputSchema": {
         "type": "object",

@@ -110,7 +110,7 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         if(user != null && !access.canReadArtwork(user,id)) return null
         val playlistId = if (id.startsWith("pl-")) id.removePrefix("pl-") else id.takeIf { exists("playlist", it) }
         if (playlistId != null) {
-            val visible = user != null && db.read { long("SELECT COUNT(*) FROM playlist WHERE id = ? AND (owner_id = ? OR public = 1 OR ? = 1)", playlistId, user.id, user.isAdmin) > 0 }
+            val visible = user != null && access.playlists.may(user.id, playlistId, com.legitimateapps.dulcet.server.auth.PlaylistAction.Read)
             if (!visible) return null
         }
         var cacheSeconds: Long? = null
