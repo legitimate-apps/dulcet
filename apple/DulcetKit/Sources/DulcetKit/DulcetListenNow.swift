@@ -123,9 +123,7 @@ struct DulcetListenNowView: View {
         }
 #if !os(tvOS)
         DulcetOutsideShelf(page: page, shelf: .similarArtists, width: width)
-#if os(iOS)
         DulcetListenNowServerShelf(page: page, width: width)
-#endif
         Color.clear.frame(height: 0).accessibilityHidden(true).dulcetShelfPagePlace(nil, in: page)
         DulcetShelfPageFoot()
 #endif
@@ -146,7 +144,7 @@ struct DulcetListenNowView: View {
     }
 }
 
-#if os(iOS)
+#if !os(tvOS)
 /// The server's newest albums, at the foot of a Home that has little of the listener's own yet. It
 /// waits until every shelf has answered: it is the last thing on the page, so nothing moves for it.
 private struct DulcetListenNowServerShelf: View {
