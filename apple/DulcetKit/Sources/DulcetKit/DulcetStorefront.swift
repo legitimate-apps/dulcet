@@ -190,17 +190,62 @@ struct DulcetStorefrontView: View {
                 .font(.title2.bold())
                 .accessibilityAddTraits(.isHeader)
                 .padding(.bottom, DulcetSpacing.xs)
+#if os(macOS)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: DulcetMetrics.macPlaceMinimumWidth), spacing: DulcetSpacing.sm)],
+                      spacing: DulcetSpacing.sm) {
+                ForEach([DulcetLibrarySection.genres, .artists, .albums]) { section in
+                    DulcetMacPlaceButton(title: section.title,
+                        identifier: "dulcet.reader.section.\(section.rawValue)") { store.pushReaderPage(.section(section)) }
+                }
+                DulcetMacPlaceButton(title: DulcetStrings.librarySongs, identifier: "dulcet.library.songs") { store.pushReaderPage(.songs) }
+            }
+#else
             ForEach([DulcetLibrarySection.genres, .artists, .albums]) { section in
                 DulcetReaderHomeLink(title: section.title, symbolName: section.symbolName,
                     identifier: "dulcet.reader.section.\(section.rawValue)") { store.pushReaderPage(.section(section)) }
             }
             DulcetReaderHomeLink(title: DulcetStrings.librarySongs, symbolName: "music.note",
                 identifier: "dulcet.library.songs") { store.pushReaderPage(.songs) }
+#endif
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dulcet.new.explore")
     }
 }
+
+#if os(macOS)
+/// What a place at the foot of New and Radio stands on, several across as in Music's More to Explore.
+struct DulcetMacPlacePlate: ViewModifier {
+    func body(content: Content) -> some View {
+        content.background(Color.dulcetPlate, in: RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius, style: .continuous))
+    }
+}
+
+private struct DulcetMacPlaceButton: View {
+    let title: String
+    let identifier: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack {
+                Text(title).dulcetForeground(.accentTextOnWindow).lineLimit(1)
+                Spacer(minLength: DulcetSpacing.xs)
+                Image(systemName: "chevron.forward")
+                    .font(.footnote.weight(.semibold))
+                    .dulcetForeground(.secondaryTextOnWindow)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, DulcetSpacing.md)
+            .frame(minHeight: DulcetMetrics.macPlaceHeight)
+            .modifier(DulcetMacPlacePlate())
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(identifier)
+    }
+}
+#endif
 
 /// The wide cards that page sideways at the top of New.
 private struct DulcetStorefrontCards: View {

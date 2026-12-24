@@ -26,7 +26,11 @@ enum DulcetListenNowHeroMetrics {
     /// The width of one card on a page `pageWidth` wide with `inset` margins, never wider than
     /// `maximumCardWidth`. The accessibility sizes take the width of the phone but a peek.
     static func cardWidth(pageWidth: CGFloat, inset: CGFloat, accessibilityText: Bool = false) -> CGFloat {
-        max(200, min(maximumCardWidth, accessibilityText ? pageWidth - inset * 2 - nextCardPeek : pageWidth * cardWidthPerPage))
+#if os(macOS)
+        // As in Music, three and a bit across, whatever the window's size: a small one still shows the shelf below.
+        if !accessibilityText { return max(180, min(maximumCardWidth, pageWidth * 0.31)) }
+#endif
+        return max(200, min(maximumCardWidth, accessibilityText ? pageWidth - inset * 2 - nextCardPeek : pageWidth * cardWidthPerPage))
     }
 
     /// The row's scale for a top edge `offset` points below where it rests: up to grow on a pull,
@@ -132,6 +136,9 @@ private struct DulcetListenNowPickCard: View {
                     .padding(DulcetSpacing.sm)
             }
             .frame(width: width)
+#if os(macOS)
+            .contextMenu { menuItems }
+#endif
             .dulcetZoomSource(zoomID, in: zoom)
         }
     }
@@ -261,6 +268,28 @@ private struct DulcetListenNowPickCard: View {
               item.playbackSourceKind != .library else { return nil }
         return .collection(item.playbackSourceKind, id)
     }
+
+#if os(macOS)
+    /// An album's or playlist's own menu; a mix, which is on no server, plays and queues.
+    @ViewBuilder private var menuItems: some View {
+        switch pick.content {
+        case let .collection(item):
+            DulcetReaderItemMenuItems(item: item)
+        case .mix:
+            let tracks = pick.playableMixTracks
+            if !tracks.isEmpty {
+                Section {
+                    Button(DulcetStrings.play, systemImage: "play") { play() }
+                    Button(DulcetStrings.shuffle, systemImage: "shuffle") {
+                        store.playReaderTracks(tracks, shuffle: true, sourceKind: .library, sourceID: nil, sourceName: pick.title)
+                    }
+                }
+                Section { DulcetQueueInsertionMenuItems(addition: DulcetQueueAddition(
+                    tracks: tracks, sourceKind: .library, sourceID: nil, sourceDisplayName: pick.title)) }
+            }
+        }
+    }
+#endif
 
     private func play() {
         switch pick.content {
