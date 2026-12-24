@@ -1180,7 +1180,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // their metadata, as AutoPlay's, so a relaunch names every row.
         let transition = intent.station == nil
             ? queueClient.replaceAndStart(request: request, allowUnavailable: permitsRemoteProbe)
-            : queueClient.replaceAndStart(request: request, account: account, tracks: intent.tracks.map(Self.autoplayTrack),
+            : queueClient.replaceAndStart(request: request, account: account, tracks: Self.remembered(intent.tracks),
                                           allowUnavailable: permitsRemoteProbe)
         guard transition.errorKind == nil else {
             publishFailure()
@@ -2725,11 +2725,17 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         if let station = outcome.station {
             applyEdit(queueClient.appendStationPage(key: key, items: tracks.map(Self.queueItem),
                                                     returned: Int32(clamping: station.returned), session: station.session,
-                                                    account: account, tracks: tracks.map(Self.autoplayTrack)))
+                                                    account: account, tracks: Self.remembered(tracks)))
             return
         }
         applyEdit(queueClient.appendAutoplay(key: key, items: tracks.map(Self.queueItem), account: account,
-                                             tracks: tracks.map(Self.autoplayTrack)))
+                                             tracks: Self.remembered(tracks)))
+    }
+
+    /// What this device remembers of a station's songs. One from a streaming service is not part of
+    /// the library, so a relaunch asks the server for it again.
+    private static func remembered(_ tracks: [DulcetTrack]) -> [ApplePlaybackAutoplayTrackDto] {
+        tracks.filter { $0.streamed == nil }.map(autoplayTrack)
     }
 
     private static func autoplayTrack(_ track: DulcetTrack) -> ApplePlaybackAutoplayTrackDto {
@@ -4846,7 +4852,8 @@ extension DulcetReaderItem {
             hasAtmosMix: item.atmos,
             trackGainDb: item.trackGainDb?.doubleValue,
             trackPeak: item.trackPeak?.doubleValue,
-            lastPlayed: item.playedAtMilliseconds.map { Date(timeIntervalSince1970: $0.doubleValue / 1_000) }
+            lastPlayed: item.playedAtMilliseconds.map { Date(timeIntervalSince1970: $0.doubleValue / 1_000) },
+            streamed: DulcetStreamedSong(service: item.service, isrc: item.isrc)
         )
     }
 

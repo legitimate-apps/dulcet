@@ -240,6 +240,8 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable {
     public let trackPeak: Double?
     /// Tracks only: when this account last played it, as the server last said.
     public let lastPlayed: Date?
+    /// Tracks only: set for a song the server does not have.
+    public let streamed: DulcetStreamedSong?
 
     /// Returns nil for a kind outside the vocabulary: the core never publishes one, and an item
     /// that cannot be named is not drawn as some other kind.
@@ -280,7 +282,8 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable {
         hasAtmosMix: Bool = false,
         trackGainDb: Double? = nil,
         trackPeak: Double? = nil,
-        lastPlayed: Date? = nil
+        lastPlayed: Date? = nil,
+        streamed: DulcetStreamedSong? = nil
     ) {
         guard let itemKind = DulcetReaderItemKind(rawValue: kind) else { return nil }
         self.kind = itemKind
@@ -288,6 +291,7 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable {
         self.trackGainDb = trackGainDb
         self.trackPeak = trackPeak
         self.lastPlayed = lastPlayed
+        self.streamed = streamed
         id = DulcetProviderItemID(providerInstanceID: providerInstanceID, rawID: rawID)
         self.title = title
         self.artistName = artistName
@@ -389,7 +393,8 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable {
             albumID: albumID,
             hasAtmosMix: hasAtmosMix,
             trackGainDb: trackGainDb,
-            trackPeak: trackPeak
+            trackPeak: trackPeak,
+            streamed: streamed
         )
     }
 }
