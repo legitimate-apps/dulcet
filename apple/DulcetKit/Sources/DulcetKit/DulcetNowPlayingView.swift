@@ -542,6 +542,7 @@ struct DulcetNowPlayingView: View {
                 track: player.current,
                 elapsed: elapsed,
                 isPlaying: player.isPlaying,
+                lineColor: .primaryTextOnArtworkTint,
                 canSeek: player.seekability == .seekable,
                 presentationState: lyricsPresentation,
                 onSeek: { onControl(.seek($0)) },

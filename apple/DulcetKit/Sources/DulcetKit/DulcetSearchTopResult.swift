@@ -7,6 +7,8 @@ struct DulcetSearchTopResultCard<MenuItems: View>: View {
     let row: DulcetReaderSearchRow
     let lyric: DulcetSearchLyric?
     let accessibilityLabel: String
+    var addTarget: DulcetFavouriteTarget?
+    let marksOnDevice: Bool
     let onOpen: () -> Void
     let onPlay: () -> Void
     /// The card's own music is sounding: its button reads Pause and pauses.
@@ -56,13 +58,17 @@ struct DulcetSearchTopResultCard<MenuItems: View>: View {
             .accessibilityIdentifier("dulcet.search.topResult")
             .contextMenu(menuItems: menuItems)
             .modifier(DulcetSearchRowQueueDrag(result: result, isUnavailableOffline: unavailableOffline))
+            if let addTarget {
+                DulcetMyLibraryButton(target: addTarget, albumRawID: result.albumID?.rawID, style: .glyph, itemTitle: result.displayTitle)
+            }
             if hasPlay {
                 Button(action: onPlay) {
                     Image(systemName: isPlaying ? "pause.fill" : "play.fill")
                         .font(.body.weight(.semibold))
                         .frame(width: DulcetMetrics.minimumTouchTarget, height: DulcetMetrics.minimumTouchTarget)
                 }
-                .modifier(DulcetTopResultPlayStyle())
+                .buttonStyle(.dulcetProminentGlass)
+                .buttonBorderShape(.circle)
                 .accessibilityLabel(isPlaying ? DulcetStrings.pause : DulcetStrings.play)
                 .accessibilityIdentifier("dulcet.search.topResult.play")
             }
@@ -82,18 +88,8 @@ struct DulcetSearchTopResultCard<MenuItems: View>: View {
         if unavailableOffline { return DulcetStrings.readerNotAvailableOffline }
         return [
             result.duration == nil ? nil : result.duration.dulcetDuration,
-            row.source == .device ? DulcetStrings.readerSearchRowDevice : nil,
+            marksOnDevice ? DulcetStrings.readerSearchRowDevice : nil,
         ].compactMap { $0 }.joined(separator: ", ")
-    }
-}
-
-private struct DulcetTopResultPlayStyle: ViewModifier {
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content.buttonStyle(.glassProminent).buttonBorderShape(.circle)
-        } else {
-            content.buttonStyle(.borderedProminent).buttonBorderShape(.circle)
-        }
     }
 }
 #endif

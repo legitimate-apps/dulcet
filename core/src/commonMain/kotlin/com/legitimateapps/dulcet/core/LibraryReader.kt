@@ -1033,8 +1033,8 @@ internal class LibraryReader(
     fun open(query: LibraryQuery, listener: (LibraryPublication) -> Unit): LibraryWindowHandle {
         checkConfined()
         val handle: ReaderHandle = when (query) {
-            LibraryQuery.Downloaded, LibraryQuery.DownloadedAlbums, LibraryQuery.DownloadedArtists,
-            LibraryQuery.DownloadedPlaylists, LibraryQuery.Pinned, is LibraryQuery.ArtistTopSongs ->
+            LibraryQuery.Downloaded, LibraryQuery.DownloadedAlbums, LibraryQuery.DownloadedAlbumsRecent, LibraryQuery.DownloadedArtists,
+            LibraryQuery.DownloadedPlaylists, LibraryQuery.Pinned, LibraryQuery.RecentlySearched, is LibraryQuery.ArtistTopSongs ->
                 LibraryDepthWindow(this, query, listener)
             is LibraryQuery.Album -> AlbumDetailWindow(this, query, listener)
             is LibraryQuery.Artist -> CollectionDetailWindow(this, query, listener)
@@ -1333,8 +1333,19 @@ internal class LibraryReader(
         return ReaderConnectionOutcome.Read(epoch)
     }
 
-    /** The session reading, read now if this session has none (a window cannot open without one). */
-    internal suspend fun ensureEpoch(): CatalogEpoch? = sessionEpoch ?: readEpoch()
+    private var firstEpoch: Deferred<Result<CatalogEpoch?>>? = null
+
+    /**
+     * The session reading, read now if this session has none (a window cannot open without one).
+     * A page opens many windows at once: they share one reading. It belongs to the reader, so a
+     * window closed while it runs does not take it away from the others.
+     */
+    internal suspend fun ensureEpoch(): CatalogEpoch? {
+        sessionEpoch?.let { return it }
+        val reading = firstEpoch?.takeIf { it.isActive }
+            ?: scope.async { runCatching { readEpoch() } }.also { firstEpoch = it }
+        return reading.await().getOrThrow()
+    }
 
     /**
      * A page's *after* reading. Every successful one becomes the session's reading — it is the
@@ -1645,9 +1656,14 @@ internal sealed interface LibraryQuery {
     data object Downloaded : LibraryQuery
     /** Downloaded, browsed by album, artist or playlist: each derived from the downloaded songs. */
     data object DownloadedAlbums : LibraryQuery
+
+    /** The same albums, the one with the latest download first. */
+    data object DownloadedAlbumsRecent : LibraryQuery
     data object DownloadedArtists : LibraryQuery
     data object DownloadedPlaylists : LibraryQuery
     data object Pinned : LibraryQuery
+    /** What was opened from Search on this device, the latest first. */
+    data object RecentlySearched : LibraryQuery
     data class ArtistTopSongs(val rawId: String) : LibraryQuery
     data object Genres : LibraryQuery
     data class SongsByGenre(val genre: String, val musicFolderId: String? = null) : LibraryQuery
@@ -2030,7 +2046,12 @@ internal data class PlaylistOverlayView(
  * track whose file is on the device and playable, [downloaded] is the subset the person's download
  * policy keeps (a cache-only row is local but never downloaded).
  */
-internal data class DownloadedTrackSets(val local: Set<String>, val downloaded: Set<String>) {
+internal data class DownloadedTrackSets(
+    val local: Set<String>,
+    val downloaded: Set<String>,
+    /** [downloaded], the latest one first ([OnDeviceMedia.newestFirst]). */
+    val newestFirst: List<String> = downloaded.toList(),
+) {
     companion object {
         val Empty = DownloadedTrackSets(emptySet(), emptySet())
     }

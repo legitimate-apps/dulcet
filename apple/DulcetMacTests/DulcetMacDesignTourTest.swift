@@ -431,7 +431,7 @@ final class DulcetMacDesignTourTest: XCTestCase {
         }
         await step("first-run-search") {
             store.selectDestination(.search)
-            return (try? await waitForSearchToolbarItem(in: window)) != nil
+            return (try? await waitForSearchToolbarField(in: window)) != nil
         }
         await step("now-playing-empty") {
             store.selectDestination(.nowPlaying)
@@ -1200,7 +1200,7 @@ final class DulcetMacDesignTourTest: XCTestCase {
         await step("search-landing") {
             store.selectDestination(.search)
             store.searchQuery = ""
-            return (try? await waitForSearchToolbarItem(in: window)) != nil
+            return (try? await waitForSearchToolbarField(in: window)) != nil
         }
         await step("search") {
             store.selectDestination(.search)
@@ -1208,9 +1208,10 @@ final class DulcetMacDesignTourTest: XCTestCase {
             return await self.find("dulcet.search.result.0", seconds: 20) != nil
         }
         await step("search-recents") {
-            session.rememberSearch("Threshold")
+            guard let albumID = store.snapshot.nowPlaying?.current.albumID else { return false }
+            session.rememberSearched(.album, rawID: albumID.rawID)
             store.searchQuery = ""
-            return await self.find("dulcet.search.recent.Threshold", seconds: 10) != nil
+            return await self.find("dulcet.search.searched.0", seconds: 10) != nil
         }
         await step("search-empty") {
             store.searchQuery = "BaselineAbsentQuery75319"

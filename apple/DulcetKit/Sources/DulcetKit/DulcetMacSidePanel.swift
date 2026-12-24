@@ -1,4 +1,5 @@
 #if os(macOS)
+import AppKit
 import SwiftUI
 
 /// What the player bar opens beside the page, one at a time, as in Music.
@@ -33,6 +34,7 @@ extension DulcetPresentationStore {
 struct DulcetMacSidePanelColumn: ViewModifier {
     let store: DulcetPresentationStore
     @State private var available: CGFloat = 0
+    @State private var room = DulcetMacPanelRoom()
 
     private var panel: DulcetMacSidePanel? {
         store.selectedDestination == .nowPlaying || !store.readerOwnsLibrary ? nil : store.sidePanel
@@ -44,16 +46,85 @@ struct DulcetMacSidePanelColumn: ViewModifier {
             if let panel {
                 Divider().ignoresSafeArea()
                 DulcetMacPanelContent(store: store, panel: panel)
-                    .frame(width: min(DulcetMetrics.macSidePanelMaxWidth,
-                                      max(DulcetMetrics.macSidePanelMinWidth, available * DulcetMetrics.macSidePanelShare)))
+                    .frame(width: DulcetMacPanelRoom.panelWidth(windowWidth: available))
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("dulcet.side-panel.\(panel.rawValue)")
             }
         }
         .background(Color.dulcetWindow)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { available = $0 }
-        .onAppear { if store.sidePanel == nil { store.sidePanel = store.sidebarMemory?.sidePanel } }
+        .background { DulcetMacWindowReader { room.window = $0 }.accessibilityHidden(true) }
+        .onAppear {
+            guard store.sidePanel == nil, let panel = store.sidebarMemory?.sidePanel else { return }
+            // The window comes back as wide as it was with its panel.
+            room.panelComesBack = true
+            store.sidePanel = panel
+        }
+        .onChange(of: store.sidePanel != nil) { _, isOpen in room.panelChanged(isOpen: isOpen) }
     }
+}
+
+/// The window makes room for the panel at its edge, as Music's does, so the page keeps its width. It
+/// gives the room back when the panel closes, unless someone has resized the window since.
+@MainActor
+final class DulcetMacPanelRoom {
+    weak var window: NSWindow?
+    var panelComesBack = false
+    private var made: (width: CGFloat, windowWidth: CGFloat)?
+
+    static func panelWidth(windowWidth: CGFloat) -> CGFloat {
+        min(DulcetMetrics.macSidePanelMaxWidth, max(DulcetMetrics.macSidePanelMinWidth, windowWidth * DulcetMetrics.macSidePanelShare))
+    }
+
+    /// The window's frame with a panel beside the page, nil when the screen has no room for it.
+    static func frame(making room: CGFloat, beside frame: CGRect, on screen: CGRect) -> CGRect? {
+        guard frame.width + room <= screen.width else { return nil }
+        var wider = frame
+        wider.size.width += room
+        wider.origin.x = max(screen.minX, min(frame.minX, screen.maxX - wider.width))
+        return wider
+    }
+
+    func panelChanged(isOpen: Bool) {
+        guard !panelComesBack else { return panelComesBack = false }
+        guard let window, window.isVisible, !window.styleMask.contains(.fullScreen), let screen = window.screen else { return }
+        if isOpen {
+            // The panel's share is of the window with the panel in it.
+            let share = DulcetMetrics.macSidePanelShare
+            let room = Self.panelWidth(windowWidth: window.frame.width / (1 - share)).rounded()
+            guard let frame = Self.frame(making: room, beside: window.frame, on: screen.visibleFrame) else { return }
+            window.setFrame(frame, display: true)
+            made = (room, frame.width)
+        } else {
+            defer { made = nil }
+            guard let made, abs(window.frame.width - made.windowWidth) < 1 else { return }
+            var frame = window.frame
+            frame.size.width -= made.width
+            window.setFrame(frame, display: true)
+        }
+    }
+}
+
+/// The window a view is in.
+private struct DulcetMacWindowReader: NSViewRepresentable {
+    let found: (NSWindow?) -> Void
+
+    final class Probe: NSView {
+        var found: (NSWindow?) -> Void = { _ in }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            found(window)
+        }
+    }
+
+    func makeNSView(context: Context) -> Probe {
+        let view = Probe()
+        view.found = found
+        return view
+    }
+
+    func updateNSView(_ view: Probe, context: Context) {}
 }
 
 /// What a panel holds.
@@ -75,6 +146,7 @@ struct DulcetMacPanelContent: View {
                     track: player.current,
                     elapsed: elapsed,
                     isPlaying: player.isPlaying,
+                    lineColor: .primaryTextOnWindow,
                     canSeek: player.seekability == .seekable,
                     onSeek: { store.sendPlaybackControl(.seek($0)) }
                 )
@@ -129,6 +201,8 @@ private struct DulcetMacSidePanelMenuItems: View {
     var body: some View {
         item(.queue).keyboardShortcut("u", modifiers: [.command, .option])
         item(.lyrics).keyboardShortcut("u", modifiers: [.command, .control])
+        Divider()
+        DulcetMacRefreshMenuItem(store: store)
         Divider()
     }
 

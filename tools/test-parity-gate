@@ -9,8 +9,9 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tempfile
 from typing import Callable
+
+from gate_clones import CloneRoot
 
 
 REPOSITORY = Path(__file__).resolve().parent.parent
@@ -59,7 +60,8 @@ def restore_signed_mac_gap_cell(document: dict[str, object]) -> None:
     })
 
 
-def materialize(root: Path) -> None:
+def populate_base(root: Path) -> None:
+    """The one base copy of the fixture's sources, built once per run and never written to."""
     for relative in (
         "FEATURES.yml",
         ".github/required-checks.json",
@@ -129,7 +131,16 @@ def materialize(root: Path) -> None:
         (root / "tools/parity_gate.py").write_text(subprocess.check_output(
             ["git", "show", f"{reference}:tools/parity_gate.py"], cwd=REPOSITORY, text=True,
         ))
+
+
+def materialize(root: Path) -> None:
+    """One case's fixture: its own clone of the base copy, with its git history made here."""
+    GATE_CLONES.clone_base(root)
     commit_fixture_base(root)
+
+
+GATE_CLONES = CloneRoot("dulcet-parity-gate-run-")
+GATE_CLONES.build_base(populate_base)
 
 
 def invoke(root: Path, base_ref: str | None = "main") -> subprocess.CompletedProcess[str]:
@@ -308,7 +319,7 @@ def expect_rejection(
     change: Callable[[dict[str, object]], None],
     expected: str,
 ) -> None:
-    with tempfile.TemporaryDirectory(prefix="dulcet-parity-gate-") as directory:
+    with GATE_CLONES.case("dulcet-parity-gate-") as directory:
         root = Path(directory)
         materialize(root)
         mutate(root, change)
@@ -320,7 +331,7 @@ def expect_rejection(
             )
 
 
-with tempfile.TemporaryDirectory(prefix="dulcet-parity-display-name-") as directory:
+with GATE_CLONES.case("dulcet-parity-display-name-") as directory:
     root = Path(directory)
     materialize(root)
     result = invoke(root)
@@ -381,7 +392,7 @@ def coverage_control(root: Path, label: str) -> None:
 
 
 def review_control(label: str) -> None:
-    with tempfile.TemporaryDirectory(prefix="dulcet-parity-review-") as directory:
+    with GATE_CLONES.case("dulcet-parity-review-") as directory:
         root = Path(directory)
         materialize(root)
         if label in COVERAGE_CONTROLS:
@@ -437,7 +448,7 @@ for review_label in (*REVIEW_CONTROLS, *COVERAGE_CONTROLS):
     review_control(review_label)
 
 
-with tempfile.TemporaryDirectory(prefix="dulcet-parity-gate-") as directory:
+with GATE_CLONES.case("dulcet-parity-gate-") as directory:
     root = Path(directory)
     materialize(root)
     baseline = invoke(root)
@@ -486,7 +497,7 @@ expect_rejection(
 
 
 def expect_acceptance(label: str, change: Callable[[dict[str, object]], None]) -> None:
-    with tempfile.TemporaryDirectory(prefix="dulcet-parity-gate-") as directory:
+    with GATE_CLONES.case("dulcet-parity-gate-") as directory:
         root = Path(directory)
         materialize(root)
         mutate(root, change)
@@ -503,7 +514,7 @@ def expect_comparison(
     arrange: Callable[[dict[str, object], dict[str, object]], None],
     expected: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    with tempfile.TemporaryDirectory(prefix="dulcet-parity-comparison-") as directory:
+    with GATE_CLONES.case("dulcet-parity-comparison-") as directory:
         root = Path(directory)
         materialize(root)
         base, current = comparison_documents()
@@ -1458,7 +1469,7 @@ passing_report = (
     + passing_cases
     + '</testsuite>\n'
 )
-with tempfile.TemporaryDirectory(prefix="dulcet-parity-execution-") as directory:
+with GATE_CLONES.case("dulcet-parity-execution-") as directory:
     root = Path(directory)
     materialize(root)
     result = invoke_execution(root, passing_report)
@@ -1618,7 +1629,7 @@ for alias in ("DulcetMyLibraryIPhoneUITests", "DulcetMyLibraryIPadUITests", "Dul
         )
 
 for label, (report, expected) in execution_rejections.items():
-    with tempfile.TemporaryDirectory(prefix="dulcet-parity-execution-") as directory:
+    with GATE_CLONES.case("dulcet-parity-execution-") as directory:
         root = Path(directory)
         materialize(root)
         result = invoke_execution(root, report)
@@ -1642,7 +1653,7 @@ def invoke_discover_execution(root: Path, report: str, workflow: str) -> subproc
 
 
 for workflow in ("apple-ci", "core-ci"):
-    with tempfile.TemporaryDirectory(prefix="dulcet-discover-execution-") as directory:
+    with GATE_CLONES.case("dulcet-discover-execution-") as directory:
         root = Path(directory)
         materialize(root)
         result = invoke_discover_execution(root, passing_report, workflow)
@@ -1659,7 +1670,7 @@ for workflow, alias, methods in DISCOVER_EXECUTION_CASES:
             "evidence test did not pass",
         ) for terminal in ("failure", "error", "skipped")]
         for report, expected in mutations:
-            with tempfile.TemporaryDirectory(prefix="dulcet-discover-execution-") as directory:
+            with GATE_CLONES.case("dulcet-discover-execution-") as directory:
                 root = Path(directory)
                 materialize(root)
                 result = invoke_discover_execution(root, report, workflow)
@@ -1678,7 +1689,7 @@ for original, replacement, key in (
     ('"promotion_condition": {', '"promotion_condition": {}, "promotion_condition": {', 'promotion_condition'),
     ('"blocked_on":', '"blocked_on": "discarded", "blocked_on":', 'blocked_on'),
 ):
-    with tempfile.TemporaryDirectory(prefix="dulcet-duplicate-key-") as directory:
+    with GATE_CLONES.case("dulcet-duplicate-key-") as directory:
         root = Path(directory)
         materialize(root)
         path = root / "FEATURES.yml"
@@ -1689,7 +1700,7 @@ for original, replacement, key in (
         assert result.returncode != 0 and f"duplicate JSON key: {key}" in result.stdout, result.stdout
 
 # Historical duplicate repair must still enforce the effective baseline's regression guard.
-with tempfile.TemporaryDirectory(prefix="dulcet-duplicate-base-") as directory:
+with GATE_CLONES.case("dulcet-duplicate-base-") as directory:
     root = Path(directory)
     materialize(root)
     base, current = comparison_documents()
@@ -1768,7 +1779,7 @@ def receipt_case(
     expected: str | None,
     arrange: Callable[[Path], None] = lambda root: write_receipt(root, fixture_receipt(root)),
 ) -> None:
-    with tempfile.TemporaryDirectory(prefix="dulcet-parity-receipt-") as directory:
+    with GATE_CLONES.case("dulcet-parity-receipt-") as directory:
         root = Path(directory)
         materialize(root)
         arrange(root)
@@ -1985,7 +1996,7 @@ def receipt_comparison(
     expected: str | None,
     receipts: Callable[[Path], None] = lambda root: write_receipt(root, fixture_receipt(root)),
 ) -> None:
-    with tempfile.TemporaryDirectory(prefix="dulcet-parity-receipt-comparison-") as directory:
+    with GATE_CLONES.case("dulcet-parity-receipt-comparison-") as directory:
         root = Path(directory)
         materialize(root)
         receipts(root)
@@ -2052,4 +2063,5 @@ receipt_comparison(
     "evidence and named gaps must cover each declared conformance id exactly once",
 )
 
+GATE_CLONES.assert_base_untouched()
 print("parity-gate mutation and executed-evidence tests pass")

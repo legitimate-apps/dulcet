@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.server.v1
 
+import com.legitimateapps.dulcet.server.media.RequestFiles
 import com.legitimateapps.dulcet.server.ServerContext
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.request.httpMethod
@@ -25,7 +26,8 @@ internal suspend fun <T> ServerContext.whole(write: Boolean, block: suspend () -
     if (db.heldByCurrentThread()) return block()
     return apiMedia.withCovers {
         // What a write did for an answer that still lacks covers goes back, and is done again with them.
-        if (write) db.write { runBlocking { block() }.also { apiMedia.requireCovers() } } else db.read { runBlocking { block() } }
+        fun answer() = RequestFiles.attempt { runBlocking { block() } }
+        if (write) db.write { answer() } else db.read { answer() }
     }
 }
 

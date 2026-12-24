@@ -93,6 +93,17 @@ enum DulcetStackRoute: Hashable {
     case library(DulcetLibraryRoute)
 }
 
+/// The arrow at a row's end, as faint on iPhone and iPad as the system's own.
+struct DulcetRowArrow: ViewModifier {
+    func body(content: Content) -> some View {
+#if os(iOS)
+        content.opacity(0.5)
+#else
+        content
+#endif
+    }
+}
+
 struct DulcetReaderNavigationLink: View {
 #if os(iOS)
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -104,6 +115,8 @@ struct DulcetReaderNavigationLink: View {
     let symbol: String
     let route: DulcetReaderRoute
     let identifier: String
+    /// How much the page has, at the row's end on iPhone and iPad.
+    var count: Int? = nil
     var body: some View {
 #if os(macOS)
         // The Mac's list keeps a navigation link's row selected after Back, and a click on the row it has
@@ -133,20 +146,41 @@ struct DulcetReaderNavigationLink: View {
                 // At accessibility sizes, give the destination name the whole row.
                 // Inline glyphs can split a single word and leave its continuation
                 // under the icon instead of aligned with the name.
-                Label(title, systemImage: symbol)
-                    .labelStyle(.titleOnly)
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 0) {
+                    Label(title, systemImage: symbol)
+                        .labelStyle(.titleOnly)
+                        .fixedSize(horizontal: false, vertical: true)
+                    countLabel
+                }
             } else {
-                destinationLabel
+                HStack(spacing: DulcetSpacing.xs) {
+                    destinationLabel
+                    Spacer(minLength: 0)
+                    countLabel
+                }
             }
         }
         .accessibilityIdentifier(identifier)
 #endif
     }
 
+#if os(iOS)
+    @ViewBuilder private var countLabel: some View {
+        if let count {
+            Text(count, format: .number)
+                .monospacedDigit()
+                .dulcetForeground(.secondaryTextOnWindow)
+        }
+    }
+#endif
+
     private var destinationLabel: some View {
         Label { Text(title) } icon: {
+#if os(iOS)
+            Image(systemName: symbol).dulcetForeground(.primaryTextOnWindow)
+#else
             Image(systemName: symbol).dulcetForeground(.accentIconOnWindow)
+#endif
         }
     }
 }
@@ -206,6 +240,32 @@ extension EnvironmentValues {
     }
 }
 
+private struct DulcetScrollTouchedKey: EnvironmentKey {
+    static let defaultValue: @MainActor () -> Void = {}
+}
+
+extension EnvironmentValues {
+    /// Told when a person puts a finger or the pointer's wheel to a page or to a shelf of it.
+    var dulcetScrollTouched: @MainActor () -> Void {
+        get { self[DulcetScrollTouchedKey.self] }
+        set { self[DulcetScrollTouchedKey.self] = newValue }
+    }
+}
+
+/// Goes on a scroll view itself. Earlier systems don't say; there only scrolling the page counts.
+struct DulcetScrollTouchReader: ViewModifier {
+    @Environment(\.dulcetScrollTouched) private var touched
+    func body(content: Content) -> some View {
+#if os(tvOS)
+        content
+#else
+        if #available(iOS 18.0, macOS 15.0, *) {
+            content.onScrollPhaseChange { _, phase in if phase == .tracking || phase == .interacting { touched() } }
+        } else { content }
+#endif
+    }
+}
+
 /// Native scroll edges veil content under system chrome. Only a person's scrolling may
 /// minimize the tab bar; a push or a restored offset must arrive with all destinations visible.
 struct DulcetSystemScrollChrome: ViewModifier {
@@ -236,19 +296,38 @@ struct DulcetSystemScrollChrome: ViewModifier {
     }
 }
 
+/// The room a page ends with for the status that floats at its foot.
+private struct DulcetPageStatusRoom: View {
+    @ScaledMetric(relativeTo: .subheadline) private var height = DulcetSpacing.xxl
+    var body: some View { Color.clear.frame(height: height).accessibilityHidden(true).allowsHitTesting(false) }
+}
+
 /// The account's status (offline, connection failed) as a bar over the page's top edge. On the
 /// 26 systems content starts below it and scrolls under it with the native scroll-edge effect;
 /// earlier systems inset the page the same way, under an opaque status.
+///
+/// `floats`: the page has content the status may not push down when it comes by itself. It then
+/// stands on a material at the page's foot, above the player and the tabs, and takes no room of its own.
 private struct DulcetAccountStatusBar: ViewModifier {
     let serverReadFailed: Bool
+    let floats: Bool
     func body(content: Content) -> some View {
+        inset(content)
+            .overlay(alignment: .bottom) {
+                if floats {
+                    DulcetReaderAccountBanner(style: .floating, serverReadFailed: serverReadFailed)
+                }
+            }
+    }
+
+    @ViewBuilder private func inset(_ content: Content) -> some View {
         if #available(iOS 26.0, macOS 26.0, tvOS 26.0, *) {
             content.safeAreaBar(edge: .top, spacing: 0) {
-                DulcetReaderAccountBanner(opaque: false, serverReadFailed: serverReadFailed)
+                if !floats { DulcetReaderAccountBanner(style: .clear, serverReadFailed: serverReadFailed) }
             }
         } else {
             content.safeAreaInset(edge: .top, spacing: 0) {
-                DulcetReaderAccountBanner(serverReadFailed: serverReadFailed)
+                if !floats { DulcetReaderAccountBanner(serverReadFailed: serverReadFailed) }
             }
         }
     }
@@ -264,6 +343,7 @@ struct DulcetEdgeToEdgeShelf: ViewModifier {
     init(pageWidth: CGFloat) { inset = DulcetLibraryMetrics.horizontalInset(forWidth: pageWidth) }
     func body(content: Content) -> some View {
         content
+            .modifier(DulcetScrollTouchReader())
             .contentMargins(.horizontal, inset, for: .scrollContent)
             .scrollClipDisabled()
             .padding(.horizontal, -inset)
@@ -273,8 +353,20 @@ struct DulcetEdgeToEdgeShelf: ViewModifier {
 extension View {
     /// `hidden` while the page shows a `DulcetStateMessage` that already states the account's
     /// condition and offers its retry, so the page says it once.
-    func dulcetAccountStatusBar(serverReadFailed: Bool = false) -> some View {
-        modifier(DulcetAccountStatusBar(serverReadFailed: serverReadFailed))
+    func dulcetAccountStatusBar(serverReadFailed: Bool = false, floats: Bool = false) -> some View {
+        modifier(DulcetAccountStatusBar(serverReadFailed: serverReadFailed, floats: floats))
+    }
+
+    /// A line about the page that comes and goes by itself. Where fingers and pointers aim at the
+    /// rows it floats at the page's foot, so it moves none of them, and the page always ends with
+    /// room for it. Apple TV, which has a focus and no pointer, states it above the page.
+    func dulcetPageStatus<Status: View>(keepsRoom: Bool = true, @ViewBuilder _ status: () -> Status) -> some View {
+#if os(tvOS)
+        safeAreaInset(edge: .top, spacing: 0, content: status)
+#else
+        safeAreaInset(edge: .bottom, spacing: 0) { if keepsRoom { DulcetPageStatusRoom() } }
+            .overlay(alignment: .bottom, content: status)
+#endif
     }
 }
 
@@ -358,6 +450,8 @@ struct DulcetDestinationStatus: View {
     var identifier = "dulcet.destination.status"
     var retryIdentifier = "dulcet.destination.retry"
     var retryEnabled = true
+    /// Over the page's content on a material, only as wide as its words, rather than across the page.
+    var floats = false
     var retry: (() -> Void)?
     var body: some View {
         Group {
@@ -373,7 +467,7 @@ struct DulcetDestinationStatus: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: floats ? nil : .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(identifier)
     }
@@ -385,7 +479,7 @@ struct DulcetDestinationStatus: View {
 #else
             .font(.subheadline)
 #endif
-            .dulcetForeground(.secondaryTextOnWindow)
+            .dulcetForeground(floats ? .primaryTextOnRegularMaterial : .secondaryTextOnWindow)
             .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -491,6 +585,19 @@ private struct DulcetShelfHeaderAccessibility: ViewModifier {
         .accessibilityLabel(DulcetStrings.readerRowAccessibility(title, DulcetStrings.readerSeeAll))
         .accessibilityIdentifier(identifier ?? "dulcet.shelf.seeAll")
         .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// What a setting does, in a sentence, on the Mac alone: on iPhone and iPad its name says it.
+struct DulcetSettingNote: View {
+    let text: String
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+#if os(macOS)
+        Text(text)
+#endif
     }
 }
 

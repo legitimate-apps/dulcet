@@ -104,6 +104,11 @@ internal class SeenCacheStore(
     }
 }
 
+private const val LISTENS_CATEGORY = "search.listens"
+/** Each read binds the names up to three times. */
+private const val NAMES_PER_READ = 250
+private const val SEARCH_NAMES_STEP = 2_000L
+
 /** Row counts of one namespace (see [SeenCacheStore]). */
 internal class CacheRowCounts(var albums: Long, var tracks: Long, var artists: Long, var lists: Long) {
     fun measureFrom(other: CacheRowCounts) {
@@ -514,6 +519,50 @@ internal class BoundSeenCache internal constructor(
         depthQueries.putEntry(serverId, category, rawId, value, sequence)
         if (category == "albumMetadata") releaseMetadata[rawId] = decodeAlbumMetadata(value)
     }
+    /** Worldwide listens by song id, as search answers stated them (`dulcetListens`), kept for the next search and for offline. */
+    private val listens by lazy {
+        depthQueries.selectSearchListens(serverId).executeAsList()
+            .mapNotNull { row -> row.value_.toLongOrNull()?.let { row.raw_id to it } }.toMap(HashMap())
+    }
+    fun listens(trackRawId: String): Long? = listens[trackRawId]
+    fun rememberListens(stated: Map<String, Long>, issueSeq: Long) {
+        val changed = stated.filter { (id, count) -> listens[id] != count }
+        if (changed.isEmpty()) return
+        database.transaction { changed.forEach { (id, count) -> depthPut(LISTENS_CATEGORY, id, count.toString(), issueSeq) } }
+        listens.putAll(changed)
+    }
+
+    /** The names here, for a mistyped search. Read by [learnSearchNames]. */
+    val searchNames = SearchNames()
+    private val namesReadTo = LongArray(4)
+
+    /**
+     * Reads one step of the names not yet in [searchNames], also those another connection wrote.
+     * False when there are none left. A first full read takes many steps, so the caller can let
+     * a keystroke in between two.
+     */
+    fun learnSearchNames(): Boolean {
+        fun step(table: Int, query: (after: Long) -> List<Pair<Long, String?>>): Boolean {
+            val rows = query(namesReadTo[table])
+            var before: String? = null
+            for ((_, name) in rows) {
+                if (name != null && name != before) searchNames.add(name)
+                before = name
+            }
+            rows.lastOrNull()?.let { namesReadTo[table] = it.first }
+            return rows.size >= SEARCH_NAMES_STEP
+        }
+        return step(0) { queries.selectArtistNamesAfter(it, serverId, SEARCH_NAMES_STEP) { row, name -> row to name }.executeAsList() } ||
+            step(1) { queries.selectAlbumNamesAfter(it, serverId, SEARCH_NAMES_STEP) { row, name -> row to name }.executeAsList() } ||
+            step(2) { queries.selectCreditNamesAfter(it, serverId, SEARCH_NAMES_STEP) { row, name -> row to name }.executeAsList() } ||
+            step(3) { queries.selectTrackNamesAfter(it, serverId, SEARCH_NAMES_STEP) { row, name -> row to name }.executeAsList() }
+    }
+
+    /** A row already read may have a new name. Before the first read there is nothing to keep up. */
+    private fun noteSearchName(name: String) {
+        if (!searchNames.isEmpty) searchNames.add(normalizeSearchText(name))
+    }
+
     internal fun depthValue(category: String, rawId: String): String? =
         depthQueries.selectEntry(serverId, category, rawId).executeAsOneOrNull()
     internal fun localTracks(): List<CachedTrack> = depthQueries.localTracks(serverId).executeAsList()
@@ -627,6 +676,7 @@ internal class BoundSeenCache internal constructor(
             return true
         }
         if (existing >= stamp.issueSeq) return false
+        noteSearchName(artist.name)
         queries.updateArtist(
             name = artist.name,
             normalized_name = normalizeSearchText(artist.name),
@@ -664,6 +714,7 @@ internal class BoundSeenCache internal constructor(
             rowCounts().albums += 1
         } else {
             if (existing.issue_seq >= stamp.issueSeq) return false
+            noteSearchName(album.title)
             queries.updateAlbumSummary(
                 title = album.title,
                 normalized_title = normalizeSearchText(album.title),
@@ -716,6 +767,7 @@ internal class BoundSeenCache internal constructor(
             rowCounts().tracks += 1
         } else {
             if (existing >= stamp.issueSeq) return false
+            noteSearchName(track.title)
             queries.updateTrack(
                 album_raw_id = track.albumRawId,
                 title = track.title,
@@ -790,6 +842,7 @@ internal class BoundSeenCache internal constructor(
         queries.deleteCredits(serverId, ownerKind, ownerRawId)
         credits.groupBy { it.role }.forEach { (role, forRole) ->
             forRole.forEachIndexed { ordinal, credit ->
+                noteSearchName(credit.name)
                 queries.insertCredit(
                     serverId, ownerKind, ownerRawId, role.cacheWireName(), ordinal.toLong(),
                     credit.name, credit.artistRawId, normalizeSearchText(credit.name),
@@ -1165,6 +1218,42 @@ internal class BoundSeenCache internal constructor(
     fun trackIdsForAlbum(albumRawId: String): List<String> =
         queries.selectTrackIdsForAlbum(serverId, albumRawId).executeAsList()
 
+    /** The album a cached track is on, or null when the track or its album is not known here. */
+    fun albumRawIdOf(trackRawId: String): String? =
+        queries.selectTrackAlbum(serverId, trackRawId).executeAsOneOrNull()?.album_raw_id
+
+    /** The present songs of My Library's albums, each with its album. */
+    fun libraryAlbumSongs(): Map<String, String> =
+        queries.selectLibraryAlbumSongs(serverId).executeAsList().associate { it.raw_id to it.album_raw_id!! }
+
+    /** The cached songs My Library's rows name, and the present songs of its albums. */
+    fun libraryTracks(): List<LibraryTrack> {
+        val credits = HashMap<String, MutableList<CacheCredit>>()
+        queries.selectLibraryTrackCredits(serverId).executeAsList().forEach {
+            credits.getOrPut(it.owner_raw_id) { ArrayList() } += CacheCredit(creditRoleFromCacheWireName(it.role), it.name, it.artist_raw_id)
+        }
+        return queries.selectLibraryTracks(serverId, ::Cache_track).executeAsList().map {
+            LibraryTrack(it.raw_id, it.album_raw_id, it.gone == 1L, it.toRecord(credits[it.raw_id].orEmpty()))
+        }
+    }
+
+    class LibraryTrack(val rawId: String, val albumRawId: String?, val gone: Boolean, val record: CacheTrackRecord?)
+
+    /**
+     * Puts the songs of My Library's albums as a complete read listed them ([albumBySong]): a song
+     * cached under another album moves, and a cached song of an added album that was not listed is
+     * `gone`, as one absent from its album's detail read is (§16.11 rule 1). Inside a transaction.
+     */
+    fun placeLibraryAlbumSongs(albumBySong: Map<String, String?>, memberAlbums: Set<String>, issueSeq: Long) {
+        val held = libraryAlbumSongs()
+        albumBySong.forEach { (rawId, album) ->
+            if (album != null && album in memberAlbums && held[rawId] != album) queries.updateTrackAlbum(album, serverId, rawId)
+        }
+        held.keys.forEach { rawId ->
+            if (rawId !in albumBySong) queries.markTrackGone(issue_seq = issueSeq, server_id = serverId, raw_id = rawId)
+        }
+    }
+
     /** Every cached track referencing [albumRawId], including tracks marked gone on rescan. */
     fun allTrackIdsForAlbum(albumRawId: String): List<String> =
         queries.selectAllTrackIdsForAlbum(serverId, albumRawId).executeAsList()
@@ -1259,6 +1348,25 @@ internal class BoundSeenCache internal constructor(
             val credits = searchCredits("track", batch.map { it.raw_id })
             batch.map { it.toCached(credits[it.raw_id].orEmpty()) }
         }
+
+    /** What carries one of [names] (normalized) as its own name, its album's or a credit, read by index. */
+    fun artistsNamed(names: List<String>): List<CachedArtist> =
+        names.chunked(NAMES_PER_READ).flatMap { queries.selectArtistsNamed(serverId, it).executeAsList() }.map { it.toCached() }
+
+    fun albumsNamed(names: List<String>): List<CachedAlbum> =
+        names.chunked(NAMES_PER_READ).flatMap { queries.selectAlbumIdsNamed(serverId, it).executeAsList() }.distinct()
+            .chunked(256).flatMap { ids ->
+                val credits = searchCredits("album", ids)
+                queries.selectAlbumsForSearch(serverId, ids).executeAsList().map { it.toCached(credits[it.raw_id].orEmpty()) }
+            }
+
+    fun tracksNamed(names: List<String>, checkCurrent: () -> Unit): List<CachedTrack> =
+        names.chunked(NAMES_PER_READ).flatMap { queries.selectTrackIdsNamed(serverId, it).executeAsList() }.distinct()
+            .chunked(256).flatMap { ids ->
+                checkCurrent()
+                val credits = searchCredits("track", ids)
+                queries.selectTracksForSearch(serverId, ids).executeAsList().map { it.toCached(credits[it.raw_id].orEmpty()) }
+            }
 
     // Batch sizes stay below SQLite's 999-variable limit on older devices.
     private fun searchCredits(ownerKind: String, rawIds: List<String>): Map<String, List<CacheCredit>> =
@@ -1396,6 +1504,7 @@ internal class BoundSeenCache internal constructor(
                 // left behind would be reachable by nothing but a stale id.
                 database.lyricsCacheQueries.deleteLyrics(serverId, rawId)
                 queries.deleteTrack(serverId, rawId)
+                depthQueries.deleteEntry(serverId, LISTENS_CATEGORY, rawId)
                 known.tracks -= 1
                 tracks += rawId
             },
@@ -1601,24 +1710,26 @@ internal class BoundSeenCache internal constructor(
             .executeAsList().singleOrNull()
     }
 
+    private fun Cache_track.toRecord(credits: List<CacheCredit>): CacheTrackRecord? = title?.let {
+        CacheTrackRecord(
+            rawId = raw_id,
+            albumRawId = album_raw_id,
+            title = it,
+            albumTitle = album_title,
+            credits = credits,
+            discNumber = disc_number?.toInt(),
+            trackNumber = track_number?.toInt(),
+            durationMilliseconds = duration_milliseconds,
+            sourceContainer = source_container?.let(::audioContainerFromCacheWireName),
+            atmos = atmos == 1L,
+            trackGainDb = track_gain_db, trackPeak = track_peak,
+            artworkKey = artwork_key,
+            userState = CacheUserState(starred.asBoolean(), starred_at, user_rating?.toInt(), play_count, played),
+        )
+    }
+
     private fun Cache_track.toCached(credits: List<CacheCredit>) = CachedTrack(
-        record = title?.let {
-            CacheTrackRecord(
-                rawId = raw_id,
-                albumRawId = album_raw_id,
-                title = it,
-                albumTitle = album_title,
-                credits = credits,
-                discNumber = disc_number?.toInt(),
-                trackNumber = track_number?.toInt(),
-                durationMilliseconds = duration_milliseconds,
-                sourceContainer = source_container?.let(::audioContainerFromCacheWireName),
-                atmos = atmos == 1L,
-                trackGainDb = track_gain_db, trackPeak = track_peak,
-                artworkKey = artwork_key,
-                userState = CacheUserState(starred.asBoolean(), starred_at, user_rating?.toInt(), play_count, played),
-            )
-        },
+        record = toRecord(credits),
         rawId = raw_id,
         row = CacheRowState(fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone == 1L),
         artistLinkRawId = artistLinkFor(credits.firstOrNull()),

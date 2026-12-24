@@ -28,6 +28,8 @@ enum DulcetSpacing {
 
 enum DulcetMetrics {
     static let sidebarMinWidth: CGFloat = 210
+    /// Keeps a list from touching the sidebar, so that it ends there and does not run on beneath it.
+    static let listSidebarGap: CGFloat = 1
     /// The Mac's list of artists beside an artist's page.
     static let macArtistListWidth: CGFloat = 256
     static let macArtistRowArtworkSize: CGFloat = 36
@@ -78,6 +80,12 @@ extension DulcetMetrics {
     static let rowArtworkSize: CGFloat = 48
 #endif
     static let rowArtworkMaxSize: CGFloat = 88
+    /// A playlist's cover in a list of playlists on iPhone and iPad.
+    static let playlistRowArtworkSize: CGFloat = 64
+    /// The circle at the top of the page of an artist without a photo.
+    static let artistPlainArtworkSize: CGFloat = 140
+    /// Play and Shuffle over a list keep to the width of a phone on iPad.
+    static let listActionsMaxWidth: CGFloat = 440
     /// Between the mark and the word of a collection's Play or Pause on iPhone and iPad. Grows with text.
     static let playLabelGap: CGFloat = 6
     /// A row's artwork when it stacks above the text at accessibility sizes.
@@ -117,9 +125,17 @@ extension DulcetMetrics {
     /// The Mac sidebar's rows and headings, as tall as Music's, before Dynamic Type scaling.
     static let macSidebarRowHeight: CGFloat = 32
     static let macSidebarHeadingHeight: CGFloat = 24
+    /// What AppKit leaves free above a heading in a sidebar.
+    static let macSidebarHeadingGap: CGFloat = 13
     /// The Mac sidebar's symbol column, and a playlist's cover in it.
     static let macSidebarIconColumnWidth: CGFloat = 24
     static let macSidebarArtworkSize: CGFloat = 20
+    /// An artist's albums in My Library on the Mac: the cover above the songs, or, with this much room, beside them.
+    static let macLibraryArtistCover: CGFloat = 100
+    static let macLibraryArtistWideCover: CGFloat = 160
+    static let macLibraryArtistWideWidth: CGFloat = 600
+    /// The arrow that folds a list in the Mac sidebar, and the + beside it.
+    static let macSidebarControlWidth: CGFloat = 22
     /// The Mac's player bar, as wide and tall as Music's. Its song area keeps room for a few words.
     static let macPlayerBarMaxWidth: CGFloat = 700
     static let macPlayerBarButtonSize: CGFloat = 32
@@ -136,6 +152,17 @@ extension DulcetMetrics {
     /// The Mac's Songs table: rows and type as dense as Music's, before Dynamic Type scaling.
     static let macSongTableRowHeight: CGFloat = 22
     static let macSongTableFontSize: CGFloat = 12
+    static let macFavoriteTileWidth: CGFloat = 150
+    static let macPageHeadingSize: CGFloat = 34
+    static let macPageHeadingLineHeight: CGFloat = 41
+    /// How far a page's heading reaches up into the page's margin, to stand as close under the toolbar as Music's.
+    static let macPageHeadingRise: CGFloat = 24
+    /// A playlist's songs on the Mac, in columns once the page is wide enough: what Artist and Album take of
+    /// it. The system's list keeps `macListRowMargin` free on both sides of a row by itself.
+    static let macListColumnsMinWidth: CGFloat = 620
+    static let macListArtistShare: CGFloat = 0.22
+    static let macListAlbumShare: CGFloat = 0.28
+    static let macListRowMargin: CGFloat = 8
     /// Lyrics or Up Next beside a page on the Mac.
     static let macSidePanelMinWidth: CGFloat = 220
     static let macMiniPlayerWidth: CGFloat = 300
@@ -182,6 +209,16 @@ extension DulcetMetrics {
 
     /// A detail header's artwork beside its text at regular width (`DulcetDetailHeader`).
     static let detailHeaderArtworkSize: CGFloat = 220
+    /// The same on a Mac page at least `macWideDetailWidth` wide, as large as Music's.
+    static let macWideDetailArtworkSize: CGFloat = 270
+    static let macWideDetailWidth: CGFloat = 760
+    static let macSmallestWindow = CGSize(width: 900, height: 600)
+    /// An artist without a photo gets a band of colour across the Mac's page, and no less than that with one.
+    static let macArtistBandHeight: CGFloat = 240
+    /// How much of what a wide page cuts from an artist's photo comes off its top.
+    static let macArtistPhotoCutFromTop: CGFloat = 0.25
+    /// Play and Shuffle on a Mac detail page keep one width whatever they say.
+    static let macDetailActionMinWidth: CGFloat = 88
     /// The largest a stacked detail header's artwork grows, above its centred text.
     static let detailHeaderStackedArtworkMaxSize: CGFloat = 260
     /// The stacked artwork's cap at accessibility text sizes, so Play stays on a phone's first screen.
@@ -225,6 +262,8 @@ extension Color {
     static let dulcetControl = Color(nsColor: .controlBackgroundColor)
     /// The system's grey for a selection while the keyboard is elsewhere.
     static let dulcetUnfocusedSelection = Color(nsColor: .unemphasizedSelectedContentBackgroundColor)
+    /// What a best match or a recent search stands on: a quiet fill, as a selection's grey was too heavy there.
+    static let dulcetPlate = Color(nsColor: .tertiarySystemFill)
     /// The sidebar's lit row as AppKit draws it, sampled on macOS 27.3. Only its text's contrast is
     /// measured against this; nothing is filled with it.
     static let dulcetSidebarSelection = Color(nsColor: DulcetContrastColor.sidebarSelection)
@@ -354,6 +393,9 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
     /// The selected song's row while the keyboard is elsewhere.
     case primaryTextOnUnfocusedSelection = "primary-text/unfocused-selection"
     case secondaryTextOnUnfocusedSelection = "secondary-text/unfocused-selection"
+    /// Search's best matches and recent searches.
+    case primaryTextOnPlate = "primary-text/plate"
+    case secondaryTextOnPlate = "secondary-text/plate"
     /// The lit row of the sidebar.
     case accentTextOnSidebarSelection = "accent-text/sidebar-selection"
 #endif
@@ -386,9 +428,9 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
         case .labelOnAccentFill:
             .dulcetWindow
 #if os(macOS)
-        case .primaryTextOnUnfocusedSelection:
+        case .primaryTextOnUnfocusedSelection, .primaryTextOnPlate:
             .primary
-        case .secondaryTextOnUnfocusedSelection:
+        case .secondaryTextOnUnfocusedSelection, .secondaryTextOnPlate:
             .dulcetSecondaryText
         case .accentTextOnSidebarSelection:
             .dulcetAccent
@@ -432,6 +474,8 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
 #if os(macOS)
         case .primaryTextOnUnfocusedSelection, .secondaryTextOnUnfocusedSelection:
             [AnyShapeStyle(Color.dulcetWindow), AnyShapeStyle(Color.dulcetUnfocusedSelection)]
+        case .primaryTextOnPlate, .secondaryTextOnPlate:
+            [AnyShapeStyle(Color.dulcetWindow), AnyShapeStyle(Color.dulcetPlate)]
         case .accentTextOnSidebarSelection:
             [AnyShapeStyle(Color.dulcetSidebarSelection)]
 #endif

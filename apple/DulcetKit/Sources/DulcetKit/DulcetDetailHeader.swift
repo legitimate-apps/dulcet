@@ -20,6 +20,9 @@ enum DulcetDetailHeaderArrangement: Equatable {
     func artworkSize(width: CGFloat, accessibilitySize: Bool) -> CGFloat {
         switch self {
         case .sideBySide:
+#if os(macOS)
+            if width >= DulcetMetrics.macWideDetailWidth { return DulcetMetrics.macWideDetailArtworkSize }
+#endif
             return DulcetMetrics.detailHeaderArtworkSize
         case .stacked:
             let cap = accessibilitySize
@@ -72,12 +75,13 @@ struct DulcetDetailHeaderLabelStyle: LabelStyle {
 /// Anatomy, in order: artwork, title, an optional credit (the album's artists), one metadata line,
 /// an optional accessory (a playlist's sync status), then the actions.
 /// - Side by side: artwork `DulcetMetrics.detailHeaderArtworkSize`, `DulcetSpacing.md`, then the
-///   text column aligned to the artwork's top. The title is `.largeTitle` bold.
+///   text column aligned to the artwork's top (on the Mac larger artwork, `DulcetSpacing.lg`, and the
+///   text at its bottom). The title is `.largeTitle` bold. Pass a size of zero with no artwork.
 /// - Stacked: one centred column; the title is `.title2` bold.
 ///
 /// The actions slot holds the paired Play and Shuffle and nothing else: pass them through
 /// `DulcetCollectionActions`. Page-level secondary actions --
-/// Edit, Rename, Delete, Pin, Favorite, Add to Library -- belong in the toolbar's More menu, never
+/// Edit, Rename, Delete, Pin, Favorite, Add to My Library -- belong in the toolbar's More menu, never
 /// in the header (Apple TV, whose pages hide the navigation bar, puts its More here instead).
 struct DulcetDetailHeader<Artwork: View, Credit: View, Accessory: View, Actions: View>: View {
     /// Nil when the navigation bar's large title already names the page (a genre).
@@ -123,13 +127,19 @@ struct DulcetDetailHeader<Artwork: View, Credit: View, Accessory: View, Actions:
             }
             .frame(maxWidth: .infinity)
         case .sideBySide:
-            HStack(alignment: .top, spacing: DulcetSpacing.md) {
+            HStack(alignment: .top, spacing: Self.columnSpacing) {
                 artwork(artworkSize)
                 // The identity holds the artwork's top and the actions its bottom edge, so the
-                // header reads as one block and the list starts under both columns.
-                VStack(alignment: .leading, spacing: DulcetSpacing.md) {
+                // header reads as one block and the list starts under both columns. The Mac's larger
+                // artwork keeps the words with the actions, at its bottom, as Music does.
+                VStack(alignment: .leading, spacing: Self.columnSpacing) {
+#if os(macOS)
+                    Spacer(minLength: 0)
+                    identity(alignment: .leading)
+#else
                     identity(alignment: .leading)
                     Spacer(minLength: 0)
+#endif
                     actions().frame(maxWidth: DulcetMetrics.detailHeaderActionsMaxWidth, alignment: .leading)
                 }
                 .frame(maxWidth: .infinity, minHeight: artworkSize, alignment: .topLeading)
@@ -140,6 +150,12 @@ struct DulcetDetailHeader<Artwork: View, Credit: View, Accessory: View, Actions:
             }
         }
     }
+
+#if os(macOS)
+    private static var columnSpacing: CGFloat { DulcetSpacing.lg }
+#else
+    private static var columnSpacing: CGFloat { DulcetSpacing.md }
+#endif
 
     private func identity(alignment: HorizontalAlignment) -> some View {
         let textAlignment: TextAlignment = alignment == .leading ? .leading : .center

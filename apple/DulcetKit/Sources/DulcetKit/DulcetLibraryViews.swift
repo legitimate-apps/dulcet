@@ -741,6 +741,8 @@ enum DulcetTrackRowSurface {
 #if os(macOS)
     /// The same row while the keyboard is elsewhere.
     case unfocusedSelection
+    /// Search's best matches and recent searches.
+    case plate
 #endif
 
     var primaryPair: DulcetRegisteredContrastPair {
@@ -751,6 +753,7 @@ enum DulcetTrackRowSurface {
         case .selection: .labelOnAccentFill
 #if os(macOS)
         case .unfocusedSelection: .primaryTextOnUnfocusedSelection
+        case .plate: .primaryTextOnPlate
 #endif
         }
     }
@@ -763,6 +766,7 @@ enum DulcetTrackRowSurface {
         case .selection: .labelOnAccentFill
 #if os(macOS)
         case .unfocusedSelection: .secondaryTextOnUnfocusedSelection
+        case .plate: .secondaryTextOnPlate
 #endif
         }
     }
@@ -899,12 +903,20 @@ struct DulcetTrackRow<Trailing: View>: View {
     private var selection: DulcetTrackRowSelection?
     private var moreIdentifier = "dulcet.track.more"
     private var searchPresentation: SearchPresentation?
+#if os(macOS)
+    private var macList: DulcetMacListRow?
+
+    /// The row of a list that chooses its rows itself: clicks, keys and the menu are the list's.
+    func inMacList(_ list: DulcetMacListRow?) -> Self {
+        var row = self
+        row.macList = list
+        return row
+    }
+#endif
 
     private struct SearchPresentation {
         let deviceOnly: Bool
         let label: String
-        /// The native table drives row selection when it supplies this value.
-        let tableSelection: Bool?
         let subtitleKind: String?
         let lyric: DulcetSearchLyric?
         let menu: AnyView
@@ -914,20 +926,17 @@ struct DulcetTrackRow<Trailing: View>: View {
     func searchPresentation<MenuItems: View>(
         deviceOnly: Bool,
         label: String,
-        tableSelection: Bool?,
         subtitleKind: String?,
         lyric: DulcetSearchLyric?,
         @ViewBuilder menu: () -> MenuItems
     ) -> Self {
         var row = self
         row.searchPresentation = SearchPresentation(
-            deviceOnly: deviceOnly, label: label, tableSelection: tableSelection,
+            deviceOnly: deviceOnly, label: label,
             subtitleKind: subtitleKind, lyric: lyric, menu: AnyView(menu())
         )
         return row
     }
-
-    private var managedByTable: Bool { searchPresentation?.tableSelection != nil }
 
     func libraryQuickAction(_ target: DulcetFavouriteTarget?) -> Self {
         var copy = self
@@ -1054,10 +1063,10 @@ struct DulcetTrackRow<Trailing: View>: View {
 
     var body: some View {
 #if os(macOS)
-        if managedByTable {
-            rowControls
-        } else {
+        if macList == nil {
             rowControls.contextMenu { trackMenuItems }
+        } else {
+            rowControls
         }
 #else
         rowControls
@@ -1103,6 +1112,14 @@ struct DulcetTrackRow<Trailing: View>: View {
                 .accessibilityIdentifier(selection.identifier)
             } else {
 #if os(macOS)
+                if let libraryQuickTarget {
+                    DulcetMyLibraryButton(
+                        target: libraryQuickTarget,
+                        albumRawID: store.libraryAlbumID(for: track)?.rawID,
+                        style: .inline,
+                        itemTitle: track.title
+                    )
+                }
                 DulcetMacRowMore(title: track.title, pair: drawnSurface.secondaryPair,
                                  identifier: moreIdentifier) {
                     trackMenuItems
@@ -1142,7 +1159,7 @@ struct DulcetTrackRow<Trailing: View>: View {
             if isSelectedMacRow {
                 // Past the text on both sides, as Music draws it, so the row's columns do not move.
                 RoundedRectangle(cornerRadius: DulcetMetrics.macRowSelectionCornerRadius, style: .continuous)
-                    .fill(showsKeyboardSelection ? Color.dulcetAccent : Color.dulcetUnfocusedSelection)
+                    .fill(drawnSurface == .selection ? Color.dulcetAccent : Color.dulcetUnfocusedSelection)
                     .padding(.horizontal, -DulcetSpacing.xs)
             }
         }
@@ -1151,7 +1168,7 @@ struct DulcetTrackRow<Trailing: View>: View {
 
     @ViewBuilder
     private var identifiedRow: some View {
-        if let activationIdentifier, !managedByTable {
+        if let activationIdentifier {
             labelledRow.accessibilityIdentifier(activationIdentifier)
         } else {
             labelledRow
@@ -1160,9 +1177,7 @@ struct DulcetTrackRow<Trailing: View>: View {
 
     @ViewBuilder
     private var labelledRow: some View {
-        if managedByTable {
-            rowContent
-        } else if unavailableOffline, let onUnavailable {
+        if unavailableOffline, let onUnavailable {
             Button(action: onUnavailable) { rowContent.contentShape(Rectangle()) }
                 .dulcetRowButtonStyle()
                 .dulcetForeground(drawnSurface.primaryPair)
@@ -1213,14 +1228,17 @@ struct DulcetTrackRow<Trailing: View>: View {
     private var macRow: DulcetMacSongSelection.Row { .init(song: track.id, index: index) }
 
     private var isSelectedMacRow: Bool {
-        selection == nil && onActivate != nil && !managedByTable && store.songSelection.selected == macRow
+        if let macList { return macList.surface != .window }
+        return selection == nil && onActivate != nil && store.songSelection.selected == macRow
     }
 
     @ViewBuilder
     private var playableMacRow: some View {
         let row = rowContent
             .dulcetMacSongRow(macRow, in: store.songSelection, focus: $rowFocused, play: performActivation)
-        if allowsTrackDrag {
+        if macList != nil {
+            rowContent.modifier(macRowAccessibility)
+        } else if allowsTrackDrag {
             row.dulcetMacPlaylistDragSource(store: store, id: track.id, artwork: track.artwork,
                                             addition: .songs([track.id.rawID], title: track.title))
                 .modifier(macRowAccessibility)
@@ -1259,6 +1277,7 @@ struct DulcetTrackRow<Trailing: View>: View {
     /// The selected row's text sits on the selection's fill, any other on the list's own surface.
     private var drawnSurface: DulcetTrackRowSurface {
 #if os(macOS)
+        if let macList { return macList.surface }
         if isSelectedMacRow { return showsKeyboardSelection ? .selection : .unfocusedSelection }
 #endif
         return surface
@@ -1286,6 +1305,19 @@ struct DulcetTrackRow<Trailing: View>: View {
 
     @ViewBuilder
     private var trackMenuItems: some View {
+#if os(macOS)
+        if let macList {
+            macList.menu
+        } else {
+            songMenuItems
+        }
+#else
+        songMenuItems
+#endif
+    }
+
+    @ViewBuilder
+    private var songMenuItems: some View {
         if let searchPresentation {
             searchPresentation.menu
         } else {
@@ -1319,12 +1351,37 @@ struct DulcetTrackRow<Trailing: View>: View {
             if showsArtwork {
                 artwork
             }
+#if os(macOS)
+            if let columns = macList?.columns, let artist = columns.artist, let album = columns.album {
+                styledTitle.frame(maxWidth: .infinity, alignment: .leading)
+                columnText(DulcetStrings.artistNames(track.artistNames)).frame(width: artist, alignment: .leading)
+                columnText(track.albumTitle ?? String()).frame(width: album, alignment: .leading)
+            } else {
+                titleStack
+                Spacer(minLength: DulcetSpacing.xs)
+            }
+#else
             titleStack
             Spacer(minLength: DulcetSpacing.xs)
+#endif
+#if os(macOS)
+            // In a list with columns the slot stays, or the columns before it would move over.
+            if macList != nil { ZStack { statusGlyph }.frame(width: DulcetMetrics.trailingStatusSlotWidth) } else { statusSlot }
+#else
             statusSlot
+#endif
             durationOrOffline
         }
     }
+
+#if os(macOS)
+    private func columnText(_ text: String) -> some View {
+        Text(text)
+            .font(.callout)
+            .dulcetForeground(drawnSurface.secondaryPair)
+            .lineLimit(1)
+    }
+#endif
 
     /// At the accessibility sizes the number or artwork tops the first title line, and the
     /// duration and status share a line under the title.
@@ -1350,8 +1407,7 @@ struct DulcetTrackRow<Trailing: View>: View {
         }
     }
 
-    /// A fixed-width slot before the duration, empty without a status, so every duration in a
-    /// list ends on one edge.
+    /// A fixed-width slot before the duration. Without a status there is no slot: no glyph is no view.
     private var statusSlot: some View {
         statusGlyph
             .frame(width: DulcetMetrics.trailingStatusSlotWidth)
@@ -1396,7 +1452,7 @@ struct DulcetTrackRow<Trailing: View>: View {
     /// is, and Pause on the song that is playing.
     private var showsHoverPlay: Bool {
 #if os(macOS)
-        hovering && selection == nil && onActivate != nil && !managedByTable && !unavailableOffline
+        hovering && selection == nil && onActivate != nil && !unavailableOffline
 #else
         false
 #endif
@@ -1456,14 +1512,7 @@ struct DulcetTrackRow<Trailing: View>: View {
 
     private var titleStack: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if managedByTable, let searchPresentation {
-                styledTitle
-                    .accessibilityLabel(searchPresentation.label)
-                    .accessibilityValue(rowAccessibilityValue)
-                    .dulcetOptionalAccessibilityIdentifier(activationIdentifier)
-            } else {
-                styledTitle
-            }
+            styledTitle
             if showsArtwork || showsArtistLine {
                 subtitleText
                     .font(DulcetSongRowMetrics.coverRowDetailFont)
@@ -1501,7 +1550,9 @@ struct DulcetTrackRow<Trailing: View>: View {
             Text(trackSubtitle)
         }
 #else
-        Text(trackSubtitle)
+        Text(searchPresentation?.subtitleKind.map {
+            DulcetStrings.searchResultSubtitle(kind: $0, detail: DulcetStrings.artistNames(track.artistNames))
+        } ?? trackSubtitle)
 #endif
     }
 

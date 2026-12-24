@@ -559,7 +559,11 @@ struct DulcetNowPlayingBarPlacement: ViewModifier {
                         DulcetPlaybackNoticeStack(notices: notices)
                     }
                 }
-            })
+            }
+#if os(macOS)
+            .dulcetLibraryNotices(store: store)
+#endif
+            )
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : .snappy, value: store.showsNowPlayingBar)
     }
 

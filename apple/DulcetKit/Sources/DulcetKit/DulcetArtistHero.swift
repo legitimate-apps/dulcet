@@ -16,6 +16,14 @@ enum DulcetArtistHeroLayout {
         max(260, min(width, screenHeight * 0.55))
     }
 
+#if os(macOS)
+    /// The Mac's picture runs across the detail column: nearly half as tall as that is wide, never so
+    /// tall that the page beneath it is out of sight.
+    static func macHeight(width: CGFloat, pageHeight: CGFloat) -> CGFloat {
+        max(DulcetMetrics.macArtistBandHeight, min(width * 0.45, pageHeight * 0.6))
+    }
+#endif
+
     /// The navigation bar takes the artist's name only once the name on the hero has scrolled
     /// up under the bar. Both edges are measured from the top of the screen, which is where the
     /// hero's scroll view starts.
@@ -35,6 +43,9 @@ enum DulcetArtistHeroLayout {
     static func identityOpacity(identityTop: CGFloat, barBottom: CGFloat) -> Double {
         Double(min(1, max(0, (identityTop - barBottom) / fadeDistance)))
     }
+
+    /// How far out of focus the picture is behind the name.
+    static let nameGroundBlur: CGFloat = 18 // design-token: allow focus of a picture, not layout
 
     /// How dark the scrim behind white text has to be over a picture whose brightest part
     /// under the text has relative luminance `luminance` (0-1).
@@ -110,6 +121,7 @@ struct DulcetArtistHeroPage<Hero: View, Content: View>: View {
     @ViewBuilder let hero: (_ width: CGFloat, _ height: CGFloat, _ barBottom: CGFloat) -> Hero
     @ViewBuilder let content: (CGFloat) -> Content
     @State private var titleInBar = false
+    @State private var hasNoPhoto = false
 
     var body: some View {
         GeometryReader { geometry in
@@ -139,9 +151,10 @@ struct DulcetArtistHeroPage<Hero: View, Content: View>: View {
                 let inBar = DulcetArtistHeroLayout.titleBelongsInBar(nameBottom: bottom, barBottom: barBottom)
                 if inBar != titleInBar { titleInBar = inBar }
             }
+            .onPreferenceChange(DulcetArtistHasNoPhoto.self) { hasNoPhoto = $0 }
         }
         .background(Color.dulcetWindow)
-        .modifier(DulcetArtistHeroBar(title: title, titleInBar: titleInBar))
+        .modifier(DulcetArtistHeroBar(title: title, titleInBar: titleInBar, standsOnPhoto: !titleInBar && !hasNoPhoto))
     }
 }
 
@@ -152,6 +165,7 @@ private struct DulcetArtistHeroBar: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let title: String
     let titleInBar: Bool
+    let standsOnPhoto: Bool
 
     func body(content: Content) -> some View {
         let bar = content
@@ -160,7 +174,7 @@ private struct DulcetArtistHeroBar: ViewModifier {
             .toolbarBackground(titleInBar ? Color.dulcetWindow : .clear, for: .navigationBar)
             .toolbarBackground(titleInBar ? .visible : .hidden, for: .navigationBar)
             // White status bar and bar glyphs over the picture; the window's own once it is gone.
-            .toolbarColorScheme(titleInBar ? colorScheme : .dark, for: .navigationBar)
+            .toolbarColorScheme(standsOnPhoto ? .dark : colorScheme, for: .navigationBar)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: titleInBar)
         if #available(iOS 26.0, *) {
             // The bar's soft edge blurred the top of the picture while the hero was under it.
@@ -171,6 +185,9 @@ private struct DulcetArtistHeroBar: ViewModifier {
     }
 }
 
+#endif
+
+#if os(iOS) || os(macOS)
 /// The hero itself: the picture, its scrims, the name and the actions.
 struct DulcetArtistHero<Actions: View>: View {
     @Environment(DulcetPresentationStore.self) private var store
@@ -184,6 +201,8 @@ struct DulcetArtistHero<Actions: View>: View {
     let fallback: DulcetArtwork?
     let height: CGFloat
     let barBottom: CGFloat
+    /// The top of the page when the artist has no photo; without one, the newest cover stands in, blurred.
+    var withoutPhoto: AnyView? = nil
     @ViewBuilder let actions: () -> Actions
     @State private var picture = DulcetArtistHeroPicture()
     @State private var identityHeight: CGFloat = 120 // design-token: allow first-frame guess, replaced by the measured height
@@ -191,10 +210,29 @@ struct DulcetArtistHero<Actions: View>: View {
     @State private var heroMinY: CGFloat = 0
 
     private var resolvedHeight: CGFloat {
-        DulcetArtistHeroLayout.resolvedHeight(heroHeight: height, identityHeight: identityHeight, barBottom: barBottom)
+#if os(macOS)
+        // Across a window, a blurred cover standing in for the artist is only a field of colour: a band is enough.
+        let height = picture.isFallback || artwork.remoteReference == nil
+            ? min(height, DulcetMetrics.macArtistBandHeight) : height
+#endif
+        return DulcetArtistHeroLayout.resolvedHeight(heroHeight: height, identityHeight: identityHeight, barBottom: barBottom)
     }
 
     var body: some View {
+        Group {
+            if picture.hasNoPhoto, let withoutPhoto {
+                withoutPhoto.preference(key: DulcetArtistHasNoPhoto.self, value: true)
+            } else {
+                photo
+            }
+        }
+        .onAppear { picture.load(artwork: artwork, fallback: fallback, pixelHeight: height * 3, store: store) }
+        .onChange(of: artwork) { _, _ in picture.load(artwork: artwork, fallback: fallback, pixelHeight: height * 3, store: store) }
+        .onChange(of: fallback) { _, _ in picture.load(artwork: artwork, fallback: fallback, pixelHeight: height * 3, store: store) }
+        .onDisappear { picture.cancel() }
+    }
+
+    private var photo: some View {
         GeometryReader { proxy in
             let minY = proxy.frame(in: .named(DulcetArtistHeroLayout.scrollSpace)).minY
             // Pulled down past the top: the picture grows to fill the gap, anchored to its bottom.
@@ -219,10 +257,6 @@ struct DulcetArtistHero<Actions: View>: View {
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.frame(in: .named(DulcetArtistHeroLayout.scrollSpace)).minY
         } action: { heroMinY = $0 }
-        .onAppear { picture.load(artwork: artwork, fallback: fallback, pixelHeight: height * 3, store: store) }
-        .onChange(of: artwork) { _, _ in picture.load(artwork: artwork, fallback: fallback, pixelHeight: height * 3, store: store) }
-        .onChange(of: fallback) { _, _ in picture.load(artwork: artwork, fallback: fallback, pixelHeight: height * 3, store: store) }
-        .onDisappear { picture.cancel() }
     }
 
     private var backdrop: some View {
@@ -231,14 +265,19 @@ struct DulcetArtistHero<Actions: View>: View {
             // that shows when neither the artist nor any album has a picture.
             DulcetPlayerBackdrop(artwork: fallback ?? artwork)
             if let image = picture.image {
-                Image(decorative: image, scale: 1, orientation: .up)
-                    .resizable()
-                    .scaledToFill()
+                filling(Image(decorative: image, scale: 1, orientation: .up))
                     // A cover standing in for the artist is not their photo: blurred to a field
                     // of its colours, it reads as the page's colour rather than as an album.
                     .blur(radius: picture.isFallback ? 36 : 0, opaque: true)
                     .saturation(picture.isFallback ? 1.15 : 1)
                     .transition(.opacity)
+                if !picture.isFallback {
+                    // Words printed on the picture ran through the name. Out of focus they are only colour.
+                    filling(Image(decorative: image, scale: 1, orientation: .up))
+                        .blur(radius: DulcetArtistHeroLayout.nameGroundBlur, opaque: true)
+                        .mask(alignment: .bottom) { nameGround(of: .black).frame(height: nameGroundHeight) }
+                        .transition(.opacity)
+                }
             }
             // Behind the status bar and the back button.
             LinearGradient(
@@ -251,26 +290,49 @@ struct DulcetArtistHero<Actions: View>: View {
         .accessibilityHidden(true)
     }
 
+    /// The picture over the whole hero. A window is much wider than it is tall, and a face is above a
+    /// photo's middle, so the Mac cuts more from the photo's bottom than from its top.
+    private func filling(_ image: Image) -> some View {
+#if os(macOS)
+        let shown = resolvedHeight
+        return Color.clear.overlay(alignment: .top) {
+            image.resizable().scaledToFill()
+                .alignmentGuide(.top) { max(0, $0.height - shown) * DulcetMetrics.macArtistPhotoCutFromTop }
+        }
+#else
+        return image.resizable().scaledToFill()
+#endif
+    }
+
     /// Sized from the text block it sits under, and as dark as the picture under it needs.
     private var bottomScrim: some View {
-        let opacity = DulcetArtistHeroLayout.scrimOpacity(luminance: picture.bottomLuminance)
-        let band = min(resolvedHeight, identityHeight + DulcetSpacing.xl * 2)
-        let solid = max(0, min(1, identityHeight / band))
-        return LinearGradient(
+        nameGround(of: .black.opacity(DulcetArtistHeroLayout.scrimOpacity(luminance: picture.bottomLuminance)))
+            .frame(height: nameGroundHeight)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    private var nameGroundHeight: CGFloat { min(resolvedHeight, identityHeight + DulcetSpacing.xl * 2) }
+
+    /// `color` in full from the name's first line down, and fading out above it.
+    private func nameGround(of color: Color) -> LinearGradient {
+        LinearGradient(
             stops: [
-                .init(color: .black.opacity(0), location: 0),
-                .init(color: .black.opacity(opacity * 0.7), location: 1 - solid),
-                .init(color: .black.opacity(opacity), location: 1),
+                .init(color: color.opacity(0), location: 0),
+                .init(color: color, location: 1 - max(0, min(1, identityHeight / nameGroundHeight))),
+                .init(color: color, location: 1),
             ],
             startPoint: .top, endPoint: .bottom
         )
-        .frame(height: band)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
     }
 
     private var identity: some View {
+#if os(macOS)
+        // Beside the sidebar the far corner is a long way from the name, so the actions stay under it.
+        let stacked = true
+#else
         let stacked = dynamicTypeSize.isAccessibilitySize
+#endif
         let layout = stacked
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: DulcetSpacing.sm))
             : AnyLayout(HStackLayout(alignment: .bottom, spacing: DulcetSpacing.sm))
@@ -298,13 +360,21 @@ struct DulcetArtistHero<Actions: View>: View {
                 .accessibilityElement(children: .contain)
                 .accessibilitySortPriority(1)
         }
+#if os(macOS)
+        .padding(.horizontal, DulcetMetrics.contentMargin(forWidth: 0))
+        .padding(.bottom, DulcetSpacing.lg)
+#else
         .padding(.horizontal, DulcetSpacing.md)
         .padding(.bottom, DulcetSpacing.md)
+#endif
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { identityHeight = $0 }
         .accessibilityElement(children: .contain)
     }
 }
 
+#endif
+
+#if os(iOS)
 /// Play and Shuffle on the hero, at the bottom right of the picture where a thumb rests: Play
 /// the larger and prominent, Shuffle beside it on glass.
 struct DulcetArtistHeroActions: View {
@@ -317,59 +387,80 @@ struct DulcetArtistHeroActions: View {
     var body: some View {
         HStack(spacing: DulcetSpacing.sm) {
             Button(action: shuffle) {
-                Image(systemName: "shuffle")
-                    .font(.title3.weight(.semibold))
-                    .dulcetForeground(.primaryTextOnArtworkTint)
-                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                    .frame(width: DulcetMetrics.heroSecondaryGlyphFrame, height: DulcetMetrics.heroSecondaryGlyphFrame)
+                DulcetHeroGlyph("shuffle", style: .title3, frame: DulcetMetrics.heroSecondaryGlyphFrame,
+                    pair: .primaryTextOnArtworkTint)
             }
             .modifier(DulcetHeroButtonStyle(prominent: false))
-            .accessibilityShowsLargeContentViewer()
             .accessibilityLabel(DulcetStrings.shuffle)
             .accessibilityIdentifier("dulcet.artist.shuffle")
             .accessibilitySortPriority(0)
-            Button(action: play) { playGlyph }
+            Button(action: play) {
+                DulcetHeroGlyph(isPlaying ? "pause.fill" : "play.fill", style: .title2,
+                    frame: DulcetMetrics.heroPlayGlyphFrame,
+                    pair: DulcetArtistHeroLayout.prominentGlyphPair(isEnabled: isEnabled))
+            }
             .modifier(DulcetHeroButtonStyle(prominent: true))
-            .accessibilityShowsLargeContentViewer()
             .accessibilityLabel(isPlaying ? DulcetStrings.pause : DulcetStrings.play)
             .accessibilityIdentifier("dulcet.artist.play")
             // VoiceOver reaches Play before Shuffle, as it reads every other page's pair.
             .accessibilitySortPriority(1)
         }
+        // Past this size the circles would stand out more than the name. Here Play is about as tall as an
+        // album page's Play at the largest text.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility3)
         .disabled(!isEnabled)
-    }
-
-    private var playGlyph: some View {
-        let glyph = Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-            .font(.title2.weight(.semibold))
-            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-        return Group {
-            if let pair = DulcetArtistHeroLayout.prominentGlyphPair(isEnabled: isEnabled) {
-                glyph.dulcetForeground(pair)
-            } else {
-                glyph
-            }
-        }
-        .frame(width: DulcetMetrics.heroPlayGlyphFrame, height: DulcetMetrics.heroPlayGlyphFrame)
     }
 }
 
-private struct DulcetHeroButtonStyle: ViewModifier {
+/// A symbol in a frame that grows with the text as the symbol does, so its circle keeps its shape.
+private struct DulcetHeroGlyph: View {
+    let symbol: String
+    let style: Font.TextStyle
+    @ScaledMetric private var frame: CGFloat
+    let pair: DulcetRegisteredContrastPair?
+
+    init(_ symbol: String, style: Font.TextStyle, frame: CGFloat, pair: DulcetRegisteredContrastPair?) {
+        self.symbol = symbol
+        self.style = style
+        _frame = ScaledMetric(wrappedValue: frame, relativeTo: style)
+        self.pair = pair
+    }
+
+    var body: some View {
+        let glyph = Image(systemName: symbol).font(.system(style).weight(.semibold))
+        Group {
+            if let pair { glyph.dulcetForeground(pair) } else { glyph }
+        }
+        .frame(width: frame, height: frame)
+    }
+}
+
+#endif
+
+#if os(iOS) || os(macOS)
+struct DulcetHeroButtonStyle: ViewModifier {
     let prominent: Bool
+    var shape = ButtonBorderShape.circle
 
     func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
+        if #available(iOS 26.0, macOS 26.0, *) {
             if prominent {
-                content.buttonStyle(.glassProminent).buttonBorderShape(.circle)
+                content.buttonStyle(.dulcetProminentGlass).buttonBorderShape(shape)
             } else {
-                content.buttonStyle(.glass).buttonBorderShape(.circle).environment(\.colorScheme, .dark)
+                content.buttonStyle(.glass).buttonBorderShape(shape).environment(\.colorScheme, .dark)
             }
         } else if prominent {
-            content.buttonStyle(.dulcetProminent).buttonBorderShape(.circle)
+            content.buttonStyle(.dulcetProminentGlass).buttonBorderShape(shape)
         } else {
-            content.buttonStyle(.bordered).buttonBorderShape(.circle).tint(.white).environment(\.colorScheme, .dark)
+            content.buttonStyle(.bordered).buttonBorderShape(shape).tint(.white).environment(\.colorScheme, .dark)
         }
     }
+}
+
+/// An artist without a photo: the bar then stands on the page's own colour.
+struct DulcetArtistHasNoPhoto: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
 }
 
 /// Loads the hero's picture: the artist's own, or, when the server has none (no reference, no
@@ -379,6 +470,8 @@ private struct DulcetHeroButtonStyle: ViewModifier {
 final class DulcetArtistHeroPicture {
     private(set) var image: CGImage?
     private(set) var isFallback = false
+    /// The server has no photo of the artist.
+    private(set) var hasNoPhoto = false
     /// The brightest luminance behind the status bar and behind the name; until a picture
     /// arrives, the tint behind them, which the backdrop holds at 0.14 or below.
     private(set) var topLuminance = 0.14
@@ -392,6 +485,7 @@ final class DulcetArtistHeroPicture {
         cancel()
         let bucket = DulcetArtworkSizeBucket.containing(pixelSize: pixelHeight)
         fetch(artwork.remoteReference, bucket: bucket, isFallback: false) { [weak self] in
+            self?.hasNoPhoto = true
             self?.fetch(fallback?.remoteReference, bucket: .pixels512, isFallback: true, otherwise: {})
         }
     }
@@ -413,6 +507,7 @@ final class DulcetArtistHeroPicture {
             if !isFallback, DulcetStockArtistImage.isStock(image) { return otherwise() }
             self.image = image
             self.isFallback = isFallback
+            self.hasNoPhoto = isFallback
             let bands = DulcetArtistHeroLayout.bandLuminance(image) ?? (top: 0.5, bottom: 0.5)
             self.topLuminance = bands.top
             self.bottomLuminance = bands.bottom

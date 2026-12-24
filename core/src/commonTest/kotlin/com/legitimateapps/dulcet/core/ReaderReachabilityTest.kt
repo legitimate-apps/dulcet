@@ -328,7 +328,7 @@ class ReaderReachabilityTest {
         val session = primed(env)
         session.setOnline(false)
         val pubs = Recorder<LibrarySearchPublication>(env.server)
-        session.openSearch(LibrarySearchConfig(debounceMillis = 0), pubs).updateQuery("Album 002")
+        session.openSearch(LibrarySearchConfig(debounceMillis = 0), listener = pubs).updateQuery("Album 002")
         advanceUntilIdle()
         assertIs<SearchScope.DeviceOffline>(pubs.last.scope, "fixture: the search opened offline")
         env.server.base.holdMatching = { it.endpoint == "getScanStatus" }

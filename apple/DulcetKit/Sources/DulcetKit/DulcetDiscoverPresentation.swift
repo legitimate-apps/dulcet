@@ -1,13 +1,6 @@
 import Foundation
 import Observation
 
-public enum DulcetDiscoverSearchScope: String, CaseIterable, Sendable {
-    case server, everywhere
-    public func update(_ query: String, local: (String) -> Void, discover: (String) -> Void) {
-        switch self { case .server: local(query); case .everywhere: discover(query) }
-    }
-}
-
 public enum DulcetDiscoverDestination: Hashable, Sendable {
     case artist(mbid: String)
     case album(mbid: String, releaseId: String?)
@@ -27,7 +20,8 @@ public enum DulcetDiscoverDestination: Hashable, Sendable {
 public struct DulcetDiscoverItemPresentation: Sendable {
     public let item: DulcetDiscoverItem
     public init(item: DulcetDiscoverItem) { self.item = item }
-    public var canWish: Bool { item.wishable && item.target?.kind == item.kind && ["artist", "album", "song"].contains(item.kind) }
+    /// A whole artist is never one request: its page lists the albums.
+    public var canWish: Bool { item.wishable && item.target?.kind == item.kind && ["album", "song"].contains(item.kind) }
     public var availabilityText: String {
         let availability = item.availability
         if availability.status == "partlyHeld", let count = availability.matchedTrackCount, let total = availability.totalTrackCount {
@@ -142,6 +136,7 @@ public struct DulcetDiscoverStatus: Sendable {
     @ObservationIgnored private var subscription: (any DulcetLibraryReaderCancellable)?
     @ObservationIgnored private var operations: [any DulcetLibraryReaderCancellable] = []
     @ObservationIgnored private var active = false
+    var isOpen: Bool { active }
     init(reader: any DulcetDiscoverReading, initialPublication: DulcetDiscoverPublication? = nil) {
         self.reader = reader
         self.publication = initialPublication

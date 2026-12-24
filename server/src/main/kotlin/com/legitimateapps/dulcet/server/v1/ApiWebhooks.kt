@@ -161,18 +161,20 @@ class ApiWebhooks(
         return values
     }
     private fun description(body:JsonObject):String? = body["description"]?.let { if(it == JsonNull) null else (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content?.takeIf { d -> d.length <= 2000 } ?: throw ApiProblem(400,"invalid-request") }
-    fun create(p:Principal,body:JsonObject):JsonObject {
+    fun create(p:Principal,body:JsonObject):JsonObject = prepareCreate(p,body)()
+
+    private fun prepareCreate(p:Principal,body:JsonObject):()->JsonObject {
         if("account" !in p.scopes) throw ApiProblem(403,"insufficient-scope")
         val url=(body["url"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: throw ApiProblem(400,"invalid-request","url is required")
         val subscribed=events(body,p.scopes,true)!!;val desc=description(body)
         // Looks a name up, so not in the transaction.
         transport.validate(url)
         val secret="whsec_"+Base64.getEncoder().encodeToString(ByteArray(32).also(SecureRandom()::nextBytes));val id="wh_"+UUID.randomUUID()
-        return db.write {
+        return { db.write {
             val now=ctx.apiAuth.live(p,"account");events(body,now.scopes,true)
             execute("INSERT INTO api_webhook(id,user_id,grant_id,url,scopes,events,description,active,created,secret) VALUES(?,?,?,?,?,?,?,1,?,?)",id,p.user.id,p.tokenId,url,now.scopes.sorted().joinToString(" "),json(subscribed.sorted()).toString(),desc,clock(),vault.seal(secret))
             JsonObject(resource(owned(p,id))+j("secret" to secret))
-        }
+        } }
     }
     fun list(p:Principal):JsonObject = j("items" to db.read { query("SELECT id FROM api_webhook WHERE user_id=? ORDER BY created,id",p.user.id) { it.string("id") }.mapNotNull { hook(this,it) }.filter { ctx.apiAuth.isActive(it.grant) }.map(::resource) })
     fun get(p:Principal,id:String):JsonObject = resource(owned(p,id))
@@ -297,7 +299,16 @@ class ApiWebhooks(
     }
     fun install(route:Route) = with(route) {
         whole(ctx).get("/webhooks") { call.send(list(call.principal(ctx,"account"))) }
-        post("/webhooks") { val value=create(call.principal(ctx,"account"),call.body());call.header(HttpHeaders.Location,call.apiLocation("/dulcet/v1/webhooks/${value["id"]!!.jsonPrimitive.content}"));call.send(value,201) }
+        post("/webhooks") {
+            val create = prepareCreate(call.principal(ctx,"account"),call.body())
+            val keep = call.keeping()
+            call.reply(call.buffered { ctx.whole(true) {
+                val value = create()
+                call.header(HttpHeaders.Location,call.apiLocation("/dulcet/v1/webhooks/${value["id"]!!.jsonPrimitive.content}"))
+                call.send(value,201)
+                call.finishedAnswer().also { keep?.invoke(it) }
+            } })
+        }
         whole(ctx).get("/webhooks/{webhookId}") { call.send(get(call.principal(ctx,"account"),call.parameters["webhookId"]!!)) }
         patch("/webhooks/{webhookId}") { call.send(update(call.principal(ctx,"account"),call.parameters["webhookId"]!!,call.body())) }
         delete("/webhooks/{webhookId}") { remove(call.principal(ctx,"account"),call.parameters["webhookId"]!!);call.send(JsonNull,204) }

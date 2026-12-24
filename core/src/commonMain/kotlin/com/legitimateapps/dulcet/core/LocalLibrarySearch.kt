@@ -77,20 +77,24 @@ internal class SeenCacheSearch(
 ) {
     data class Matches(val items: List<SearchResultItem>, val userStates: Map<CacheListMember, CacheUserState>)
 
-    fun search(query: String, checkCurrent: () -> Unit = {}): Matches {
+    /** [library] limits the search to My Library, before typing mistakes are considered. */
+    fun search(query: String, library: MyLibrarySearchable? = null, checkCurrent: () -> Unit = {}): Matches {
         val trimmed = query.trim()
         val normalized = nameSearchKey(trimmed)
         if (normalized.isEmpty()) return Matches(emptyList(), emptyMap())
         val needle = NameQuery(normalized)
         val provider = cache.serverId
         val userStates = mutableMapOf<CacheListMember, CacheUserState>()
-        val artists = cache.searchArtists(needle).filter { normalized.matchesField(it.record.name) }.map {
+        val artists = cache.searchArtists(needle).filter {
+            library.holds(SearchResultType.Artist, it.record.rawId) && normalized.matchesField(it.record.name)
+        }.map {
             userStates[CacheListMember(CacheItemKind.Artist, it.record.rawId)] = it.record.userState
             it.record.toSearchResult(provider)
         }
         checkCurrent()
         val albums = cache.searchAlbums(needle, checkCurrent).filter { cached ->
-            normalized.matchesField(cached.record.title) || cached.record.credits.any { normalized.matchesField(it.name) }
+            library.holds(SearchResultType.Album, cached.record.rawId) &&
+                (normalized.matchesField(cached.record.title) || cached.record.credits.any { normalized.matchesField(it.name) })
         }.map {
             userStates[CacheListMember(CacheItemKind.Album, it.record.rawId)] = it.record.userState
             it.record.toSearchResult(provider)
@@ -98,8 +102,9 @@ internal class SeenCacheSearch(
         checkCurrent()
         val matches = cache.searchTracks(needle, checkCurrent).filter { cached ->
             val track = cached.record ?: return@filter false
-            normalized.matchesField(track.title) || normalized.matchesField(track.albumTitle) ||
-                track.credits.any { normalized.matchesField(it.name) }
+            library.holds(SearchResultType.Track, track.rawId, track.albumRawId) &&
+                (normalized.matchesField(track.title) || normalized.matchesField(track.albumTitle) ||
+                    track.credits.any { normalized.matchesField(it.name) })
         }
         val downloaded = if (matches.isEmpty()) {
             emptySet()
@@ -109,7 +114,68 @@ internal class SeenCacheSearch(
         val tracks = collapseDuplicateRecordings(matches, downloaded, provider)
         checkCurrent()
         tracks.forEach { userStates[CacheListMember(CacheItemKind.Track, it.rawId)] = it.userState }
-        return Matches(rankResultsStably(trimmed, artists + albums + tracks.mapNotNull { it.record?.toSearchResult(provider) }), userStates)
+        val typed = artists + albums + tracks.mapNotNull { it.record?.toSearchResult(provider) }
+        val found = if (typed.size >= SearchTypos.ENOUGH_ROWS) typed else {
+            // Also the copies collapsed above: they are the same songs, not further ones.
+            val already = typed.mapTo(HashSet()) { it.id.rawId }.apply { matches.mapTo(this) { it.rawId } }
+            typed + mistyped(trimmed, already, userStates, library, checkCurrent)
+        }
+        return Matches(
+            rankResultsStably(trimmed, found) { id ->
+                SongStanding(cache.listens(id), userStates[CacheListMember(CacheItemKind.Track, id)]?.playCount)
+            },
+            userStates,
+        )
+    }
+
+    /**
+     * What a search that found hardly anything may have meant: rows that hold every typed word,
+     * each as typed or a typing mistake away ([SearchTypos]). The names holding the typed word that
+     * the fewest names hold are read; [TypedName] checks the other words.
+     */
+    private fun mistyped(
+        query: String,
+        already: Set<String>,
+        userStates: MutableMap<CacheListMember, CacheUserState>,
+        library: MyLibrarySearchable?,
+        checkCurrent: () -> Unit,
+    ): List<SearchResultItem> {
+        val typed = TypedName(query)
+        while (cache.learnSearchNames()) checkCurrent()
+        val known = cache.searchNames
+        val provider = cache.serverId
+        fun lookUp(correctKnownWords: Boolean): List<SearchResultItem> {
+            val narrowest = typed.words.mapIndexed { at, word ->
+                val uses = known.uses(word)
+                val itself = if (uses > 0) listOf(word) else emptyList()
+                if (uses >= SearchTypos.ENOUGH_ROWS && !correctKnownWords) itself
+                else itself + known.near(word, last = at == typed.words.lastIndex, limit = NEAREST_WORDS)
+            }.filter { it.isNotEmpty() }.minByOrNull { it.sumOf(known::uses) } ?: return emptyList()
+            val names = known.holding(narrowest, limit = NEAREST_NAMES)
+            checkCurrent()
+            fun means(item: SearchResultItem) = item.id.rawId !in already &&
+                library.holds(item.type, item.id.rawId, item.albumRawId) && typed.rank(item) != null
+            val artists = cache.artistsNamed(names).mapNotNull { artist ->
+                artist.record.toSearchResult(provider).takeIf(::means)?.also {
+                    userStates[CacheListMember(CacheItemKind.Artist, it.id.rawId)] = artist.record.userState
+                }
+            }
+            val albums = cache.albumsNamed(names).mapNotNull { album ->
+                album.record.toSearchResult(provider).takeIf(::means)?.also {
+                    userStates[CacheListMember(CacheItemKind.Album, it.id.rawId)] = album.record.userState
+                }
+            }
+            val songs = cache.tracksNamed(names, checkCurrent).filter { it.record?.toSearchResult(provider)?.let(::means) == true }
+            val downloaded = if (songs.isEmpty()) emptySet() else {
+                runCatching { downloads.localTrackRawIds(cache.serverId) }.getOrDefault(emptySet())
+            }
+            val tracks = collapseDuplicateRecordings(songs, downloaded, provider)
+            tracks.forEach { userStates[CacheListMember(CacheItemKind.Track, it.rawId)] = it.userState }
+            return artists + albums + tracks.mapNotNull { it.record?.toSearchResult(provider) }
+        }
+        val found = lookUp(correctKnownWords = false)
+        // "john lenin": both words exist, together they name nothing.
+        return if (found.isEmpty() && already.isEmpty() && typed.words.size > 1) lookUp(correctKnownWords = true) else found
     }
 
     /**
@@ -175,6 +241,13 @@ internal class SeenCacheSearch(
     /** What this device has seen, for the offline label: "1,204 albums and 9,870 tracks". */
     fun counts(): SeenCacheCounts = cache.counts()
 }
+
+/** Everything belongs to a search that is not of My Library. */
+private fun MyLibrarySearchable?.holds(type: SearchResultType, rawId: String, albumRawId: String? = null): Boolean =
+    this == null || holds(type, rawId, albumRawId)
+
+private const val NEAREST_WORDS = 3
+private const val NEAREST_NAMES = 250
 
 // One mapping from a cached record to a search row, used for BOTH halves: a server row and the
 // local row it replaces are built by the same code from the same fields, so replacing one with the

@@ -83,29 +83,60 @@ enum DulcetMacSongColumn: String, CaseIterable {
 struct DulcetMacSongTable: View {
     @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    let model: DulcetLibraryWindowModel
-    let window: DulcetLibraryWindow
+    /// The reader's window, which can hold a part of the list. My Library's songs are all here and have none.
+    private let model: DulcetLibraryWindowModel?
+    private let window: DulcetLibraryWindow?
+    private let items: [DulcetReaderItem]
+    private let order: DulcetSongsOrder?
+    /// The list whose order a heading changes.
+    private let category: String
     /// What the queue says it plays from.
-    let sourceName: String
-    /// The window's songs that the typed words are in, while something is typed.
-    var found: [DulcetReaderItem]? = nil
-    var typed = String()
+    private let sourceName: String
+    private let typed: String
     @ScaledMetric(relativeTo: .callout) private var rowHeight = DulcetMetrics.macSongTableRowHeight
     @ScaledMetric(relativeTo: .callout) private var fontSize = DulcetMetrics.macSongTableFontSize
+
+    /// `found` holds the window's songs that the typed words are in, while something is typed.
+    init(model: DulcetLibraryWindowModel, window: DulcetLibraryWindow, sourceName: String,
+         found: [DulcetReaderItem]? = nil, typed: String = "") {
+        self.model = model
+        self.window = window
+        items = found ?? window.items
+        order = window.songsOrder
+        category = "songs"
+        self.sourceName = sourceName
+        self.typed = typed
+    }
+
+    /// Songs that are all here, in the order chosen for `category`.
+    init(songs: [DulcetReaderItem], sort: String, category: String, sourceName: String, typed: String = "") {
+        model = nil
+        window = nil
+        items = songs
+        order = DulcetSongsOrder(shown: sort, choosable: true, whole: true)
+        self.category = category
+        self.sourceName = sourceName
+        self.typed = typed
+    }
 
     var body: some View {
         GeometryReader { geometry in
             DulcetMacSongTableView(
                 model: model,
                 window: window,
-                items: found ?? window.items,
+                items: items,
+                order: order,
+                category: category,
                 typed: typed,
-                anchorRequest: model.anchorRequest,
+                anchorRequest: model?.anchorRequest,
                 store: store,
                 sourceName: sourceName,
                 marks: .init(playing: store.snapshot.nowPlaying?.current.id,
                              isPlaying: store.snapshot.nowPlaying?.isPlaying == true,
-                             downloads: store.downloadStateRevision),
+                             downloads: store.downloadStateRevision,
+                             library: model == nil || !store.libraryIsPicked ? nil : store.librarySession.map {
+                                 .init(readAt: $0.myLibrary.lastReadAt, albums: $0.myLibrary.albums.count, songs: $0.myLibrary.songs.count)
+                             }),
                 songToReveal: store.songSelection.songToReveal,
                 rowHeight: rowHeight.rounded(),
                 fontSize: fontSize,
@@ -123,12 +154,23 @@ private struct DulcetMacSongMarks: Equatable {
     var playing: DulcetProviderItemID?
     var isPlaying = false
     var downloads = 0
+    /// Set on a list of the server's: its rows say what is in My Library and add to it.
+    var library: Library?
+
+    /// Another reading of My Library can change any row's mark.
+    struct Library: Equatable {
+        var readAt: Date?
+        var albums = 0
+        var songs = 0
+    }
 }
 
 private struct DulcetMacSongTableView: NSViewRepresentable {
-    let model: DulcetLibraryWindowModel
-    let window: DulcetLibraryWindow
+    let model: DulcetLibraryWindowModel?
+    let window: DulcetLibraryWindow?
     let items: [DulcetReaderItem]
+    let order: DulcetSongsOrder?
+    let category: String
     let typed: String
     let anchorRequest: DulcetListAnchorRequest?
     let store: DulcetPresentationStore
@@ -186,8 +228,9 @@ private struct DulcetMacSongTableView: NSViewRepresentable {
         }
         let coordinator = context.coordinator
         coordinator.sourceName = sourceName
+        coordinator.category = category
         coordinator.dynamicTypeSize = dynamicTypeSize
-        coordinator.show(window, items: items, typed: typed, marks: marks, rowHeight: rowHeight, fontSize: fontSize)
+        coordinator.show(window, items: items, order: order, typed: typed, marks: marks, rowHeight: rowHeight, fontSize: fontSize)
         coordinator.follow(anchorRequest)
         coordinator.reveal(songToReveal)
     }
@@ -199,15 +242,17 @@ private struct DulcetMacSongTableView: NSViewRepresentable {
 
 @MainActor
 final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
-    private let model: DulcetLibraryWindowModel
+    private let model: DulcetLibraryWindowModel?
     private let store: DulcetPresentationStore
     fileprivate var sourceName = String()
+    fileprivate var category = "songs"
     fileprivate var dynamicTypeSize = DynamicTypeSize.large
 
     private weak var table: DulcetMacSongNSTableView?
     private weak var scroll: NSScrollView?
     private let menuHost = DulcetMacSongMenuHost(rootView: AnyView(EmptyView()))
     private var window: DulcetLibraryWindow?
+    private var order: DulcetSongsOrder?
     private var typed = String()
     private var items: [DulcetReaderItem] = []
     private var marks = DulcetMacSongMarks()
@@ -219,8 +264,10 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
     private var fittedWidth: CGFloat = 0
     /// A letter was typed for a name that is not read yet: the row the reader finds takes the selection.
     private var awaitsLetter = false
+    /// What a press on + or the check asked for, drawn until My Library says the same.
+    private var asked: [DulcetProviderItemID: Bool] = [:]
 
-    init(model: DulcetLibraryWindowModel, store: DulcetPresentationStore) {
+    init(model: DulcetLibraryWindowModel?, store: DulcetPresentationStore) {
         self.model = model
         self.store = store
     }
@@ -252,7 +299,7 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
 
     // MARK: Following the reader
 
-    fileprivate func show(_ window: DulcetLibraryWindow, items: [DulcetReaderItem], typed: String,
+    fileprivate func show(_ window: DulcetLibraryWindow?, items: [DulcetReaderItem], order: DulcetSongsOrder?, typed: String,
                           marks: DulcetMacSongMarks, rowHeight: CGFloat, fontSize: CGFloat) {
         guard let table else { return }
         isMatching = true
@@ -262,12 +309,13 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
         self.fontSize = fontSize
         if table.rowHeight != rowHeight { table.rowHeight = rowHeight }
 
-        if self.window != window || self.typed != typed {
-            let order = self.window?.songsOrder?.shown
-            let startsOver = (order != nil && order != window.songsOrder?.shown) || self.typed != typed
+        // A window says itself when it changed; a list without one is compared.
+        if self.window != window || self.typed != typed || self.order != order || (window == nil && self.items != items) {
+            let startsOver = (self.order != nil && self.order?.shown != order?.shown) || self.typed != typed
             self.window = window
+            self.order = order
             self.typed = typed
-            showSort(window.songsOrder)
+            showSort(order)
             place(items, startsOver: startsOver)
         }
         if redraws { redrawVisibleRows() }
@@ -347,7 +395,7 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
 
     @objc private func scrolled() {
         guard let table, let rows = Range(table.rows(in: table.visibleRect)), !rows.isEmpty else { return }
-        model.showsRows(rows)
+        model?.showsRows(rows)
     }
 
     /// The columns fill the page, and all of them stay in view when it gets narrower.
@@ -422,8 +470,30 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
         if column == .title {
             cell.showMarks(playing: marks.playing == item.id ? (marks.isPlaying ? .playing : .paused) : nil,
                            download: track.map(store.downloadState(for:)) ?? .notDownloaded)
+            cell.showLibrary(isAdded: isAdded(item), of: item.displayTitle) { [weak self] in self?.toggleLibrary(item) }
         }
         return cell
+    }
+
+    /// Whether a song of the server's is in My Library; nil in a list that does not say it.
+    private func isAdded(_ item: DulcetReaderItem) -> Bool? {
+        guard marks.library != nil, let session = store.librarySession, let target = item.favouriteTarget else { return nil }
+        let isAdded = session.myLibraryMembership(target, albumRawID: item.albumID?.rawID) == .added
+        if asked[item.id] == isAdded { asked[item.id] = nil }
+        return asked[item.id] ?? isAdded
+    }
+
+    private func toggleLibrary(_ item: DulcetReaderItem) {
+        guard let isAdded = isAdded(item), let session = store.librarySession, let target = item.favouriteTarget,
+              session.setMyLibraryMembership(target, added: !isAdded, albumRawID: item.albumID?.rawID) else { return }
+        asked[item.id] = !isAdded
+        redrawVisibleRows()
+        Task { [weak self] in
+            // A change the Library never takes, such as one the server refused, shows as it is.
+            try? await Task.sleep(for: .seconds(5))
+            guard let self, self.asked.removeValue(forKey: item.id) != nil else { return }
+            self.redrawVisibleRows()
+        }
     }
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { DulcetMacSongRowView() }
@@ -441,7 +511,7 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
 
     func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
         guard !isMatching, let sort = tableView.sortDescriptors.first.flatMap(DulcetMacSongColumn.sort(for:)) else { return }
-        store.librarySession?.setLibraryCategory("songs", sort: sort)
+        store.librarySession?.setLibraryCategory(category, sort: sort)
     }
 
     @objc private func doubleClicked() {
@@ -494,7 +564,7 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
         if let window, window.growsAtEnd || window.leadingOffset > 0, let letter = searchString.first,
            DulcetCatalogIndex.isAvailable(for: .songs, songsSort: window.songsOrder?.shown ?? "title") {
             awaitsLetter = true
-            model.jumpToLetter(letter.isLetter ? String(letter).folding(options: .diacriticInsensitive, locale: nil).uppercased() : "#")
+            model?.jumpToLetter(letter.isLetter ? String(letter).folding(options: .diacriticInsensitive, locale: nil).uppercased() : "#")
         }
         return -1
     }
@@ -538,16 +608,17 @@ private final class DulcetMacSongMenuHost: NSHostingView<AnyView> {
 }
 
 /// One song's menu, the one its row has in every other list.
-private struct DulcetMacSongMenu: View {
+struct DulcetMacSongMenu: View {
     @Environment(DulcetPresentationStore.self) private var store
     let song: DulcetReaderItem
+    var queueAddition: DulcetQueueAddition? = nil
     let onPlay: () -> Void
 
     var body: some View {
         if let track = song.playableTrack {
             DulcetTrackMenuItems(
                 track: track.replacingDownloadState(store.downloadState(for: track)),
-                onPlay: song.isUnavailableOffline ? nil : onPlay, queueAddition: nil, offersAlbum: true,
+                onPlay: song.isUnavailableOffline ? nil : onPlay, queueAddition: queueAddition, offersAlbum: true,
                 publishedRating: song.rating, onDownload: store.downloadAction(for: track), onNavigate: {},
                 unavailableOffline: song.isUnavailableOffline
             )
@@ -558,10 +629,12 @@ private struct DulcetMacSongMenu: View {
 }
 
 /// The menu of several selected songs. Each action is for all of them.
-private struct DulcetMacSongsMenu: View {
+struct DulcetMacSongsMenu: View {
     @Environment(DulcetPresentationStore.self) private var store
     let songs: [DulcetReaderItem]
     let sourceName: String
+    var sourceKind = DulcetPlaybackQueueSourceKind.library
+    var sourceID: DulcetProviderItemID? = nil
 
     var body: some View {
         let playable = songs.filter { !$0.isUnavailableOffline }.compactMap(\.playableTrack)
@@ -570,19 +643,15 @@ private struct DulcetMacSongsMenu: View {
             Section {
                 if !playable.isEmpty {
                     Button(DulcetStrings.play, systemImage: "play") {
-                        store.playReaderTracks(playable, sourceKind: .library, sourceID: nil, sourceName: sourceName)
+                        store.playReaderTracks(playable, sourceKind: sourceKind, sourceID: sourceID, sourceName: sourceName)
                     }
                     DulcetQueueInsertionMenuItems(addition: DulcetQueueAddition(
-                        tracks: playable, sourceKind: .library, sourceID: nil, sourceDisplayName: sourceName))
+                        tracks: playable, sourceKind: sourceKind, sourceID: sourceID, sourceDisplayName: sourceName))
                 }
             }
             Section {
                 downloads(tracks)
-                if let editor = store.playlistEditor, tracks.allSatisfy({ store.isSessionItem($0.id) }) {
-                    Button(DulcetStrings.playlistAddToEllipsis, systemImage: "text.badge.plus") {
-                        editor.addition = .songs(tracks.map(\.id.rawID), title: DulcetStrings.trackCount(tracks.count))
-                    }
-                }
+                DulcetMacSongsPlaylistMenuItem(tracks: tracks)
             }
             Section { favorites }
         }
@@ -650,9 +719,16 @@ private final class DulcetMacSongCell: NSTableCellView {
     enum Playing { case playing, paused }
 
     private let label = NSTextField(labelWithString: String())
-    private let playing = NSImageView()
-    private let download = NSImageView()
+    /// Made when a row first needs one: most cells never do, and a page of rows has more than a hundred.
+    private var playing: NSImageView?
+    private var download: NSImageView?
+    private var library: NSButton?
+    private var onLibrary: () -> Void = {}
+    private var isAdded = false
     private var isAvailable = true
+    /// Every cell's text has the one height its font has.
+    private static var heights: [NSFont: CGFloat] = [:]
+    private static var symbols: [String: NSImage] = [:]
 
     init() {
         super.init(frame: .zero)
@@ -660,9 +736,7 @@ private final class DulcetMacSongCell: NSTableCellView {
         label.cell?.truncatesLastVisibleLine = true
         label.allowsExpansionToolTips = true
         textField = label
-        for view in [label, playing, download] { addSubview(view) }
-        playing.isHidden = true
-        download.isHidden = true
+        addSubview(label)
         color()
     }
 
@@ -680,19 +754,59 @@ private final class DulcetMacSongCell: NSTableCellView {
     }
 
     func showMarks(playing state: Playing?, download downloadState: DulcetDownloadState) {
-        playing.isHidden = state == nil
-        if let state {
-            playing.image = NSImage(systemSymbolName: state == .playing ? "speaker.wave.2.fill" : "speaker.fill",
-                                    accessibilityDescription: DulcetStrings.nowPlaying)
-        }
+        let symbol = state.map { $0 == .playing ? "speaker.wave.2.fill" : "speaker.fill" }
+        playing = mark(playing, symbol, says: DulcetStrings.nowPlaying)
         // A download on its way keeps the waiting mark: a table of spinning rows is hard to read.
-        let mark = DulcetDownloadIndicator(downloadState).map { $0.systemImage ?? DulcetDownloadIndicator.waiting.systemImage }
-        download.isHidden = mark == nil
-        if case let symbol?? = mark {
-            download.image = NSImage(systemSymbolName: symbol, accessibilityDescription: downloadState == .downloaded
-                ? DulcetStrings.downloaded : DulcetStrings.download)
-        }
+        let kept = DulcetDownloadIndicator(downloadState).flatMap { $0.systemImage ?? DulcetDownloadIndicator.waiting.systemImage }
+        download = mark(download, kept, says: downloadState == .downloaded ? DulcetStrings.downloaded : DulcetStrings.download)
+        color()
         needsLayout = true
+    }
+
+    /// + or a check at the title's end, always there in a list of the server's.
+    func showLibrary(isAdded: Bool?, of title: String, press: @escaping () -> Void) {
+        guard let isAdded else {
+            library?.isHidden = true
+            return
+        }
+        let button = library ?? {
+            let button = NSButton(title: String(), target: self, action: #selector(pressedLibrary))
+            button.isBordered = false
+            button.imagePosition = .imageOnly
+            button.setAccessibilityIdentifier("dulcet.membership.quick")
+            addSubview(button)
+            library = button
+            return button
+        }()
+        self.isAdded = isAdded
+        onLibrary = press
+        let says = isAdded ? DulcetStrings.removeFromLibrary : DulcetStrings.addToLibrary
+        let symbol = isAdded ? "checkmark" : "plus"
+        let image = Self.symbols[symbol] ?? NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        Self.symbols[symbol] = image
+        button.image = image
+        button.toolTip = says
+        button.setAccessibilityLabel(DulcetStrings.readerRowAccessibility(says, title))
+        button.isHidden = false
+        color()
+        needsLayout = true
+    }
+
+    @objc private func pressedLibrary() { onLibrary() }
+
+    private func mark(_ view: NSImageView?, _ symbol: String?, says: String) -> NSImageView? {
+        guard let symbol else {
+            view?.isHidden = true
+            return view
+        }
+        let key = symbol + says
+        let image = Self.symbols[key] ?? NSImage(systemSymbolName: symbol, accessibilityDescription: says)
+        Self.symbols[key] = image
+        let shown = view ?? NSImageView()
+        if view == nil { addSubview(shown) }
+        shown.image = image
+        shown.isHidden = false
+        return shown
     }
 
     override var backgroundStyle: NSView.BackgroundStyle {
@@ -704,23 +818,30 @@ private final class DulcetMacSongCell: NSTableCellView {
         let isLit = backgroundStyle == .emphasized
         let secondary = DulcetContrastColor.secondaryText
         label.textColor = isLit ? .windowBackgroundColor : isAvailable ? .labelColor : secondary
-        playing.contentTintColor = isLit ? .windowBackgroundColor : DulcetContrastColor.accent
-        download.contentTintColor = isLit ? .windowBackgroundColor : secondary
+        playing?.contentTintColor = isLit ? .windowBackgroundColor : DulcetContrastColor.accent
+        download?.contentTintColor = isLit ? .windowBackgroundColor : secondary
+        library?.contentTintColor = isLit ? .windowBackgroundColor : isAdded ? DulcetContrastColor.accent : secondary
     }
 
     override func layout() {
         super.layout()
         var words = bounds
         let side = DulcetMetrics.songRowStatusGlyphSize + DulcetSpacing.xxs
-        if !playing.isHidden {
+        if let playing, !playing.isHidden {
             playing.frame = NSRect(x: words.minX, y: (bounds.height - side) / 2, width: side, height: side)
             words = NSRect(x: words.minX + side + DulcetSpacing.xxs, y: 0, width: words.width - side - DulcetSpacing.xxs, height: words.height)
         }
-        if !download.isHidden {
+        if let library, !library.isHidden {
+            let width = DulcetMetrics.macRowMoreButtonSize
+            library.frame = NSRect(x: words.maxX - width, y: 0, width: width, height: bounds.height)
+            words.size.width -= width + DulcetSpacing.xxs
+        }
+        if let download, !download.isHidden {
             download.frame = NSRect(x: words.maxX - side, y: (bounds.height - side) / 2, width: side, height: side)
             words.size.width -= side + DulcetSpacing.xxs
         }
-        let height = label.fittingSize.height
+        let height = label.font.flatMap { Self.heights[$0] } ?? label.fittingSize.height
+        if let font = label.font { Self.heights[font] = height }
         label.frame = NSRect(x: words.minX, y: ((bounds.height - height) / 2).rounded(), width: max(0, words.width), height: height)
     }
 }

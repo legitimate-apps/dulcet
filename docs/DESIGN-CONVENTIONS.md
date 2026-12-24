@@ -230,11 +230,12 @@ A screen picks a text style; it never sets a point or sp size.
   at most one action.
 - **Content shown, but offline, stale or failed to refresh:** one status per page. Apple:
   `DulcetDestinationStatus` (`DulcetNativeFoundation.swift`), a `Label` with "Try Again" inline as a small
-  bordered button; on Mac, refresh is also a toolbar item with Command-R. Android: one `DulcetNotice` as
+  bordered button; on Mac, refresh is View > Refresh (Command-R), never a button on the page. Android: one `DulcetNotice` as
   the first item inside the scrolling content; TV `TvNotice` in `TvPageNoticeSlot`. A page never draws a
   status per shelf.
 - **Primary action:** Apple uses `DulcetProminentAction` or `.buttonStyle(.dulcetProminent)`
-  (`DulcetProminentAction.swift`), never `.borderedProminent` directly.
+  (`DulcetProminentAction.swift`), never `.borderedProminent` or `.glassProminent` directly: the system's label
+  colour follows the text around the button. A button on its own, such as a round Play, uses `.dulcetProminentGlass`.
 - **Recovery words:** "Try Again" when the server is unreachable and "Sign In Again" when credentials
   were refused (Apple Title Case; Android writes "Try again" and "Sign in again"). A retry appears only
   when retrying can help.
@@ -244,6 +245,36 @@ A screen picks a text style; it never sets a point or sp size.
 - **Dialogs on Android TV:** every dialog is `TvDialogShell`, which owns its padding, width and overscan
   bound. A confirm is `TvConfirmDialog` (safe answer first and focused, destructive answer to its right);
   a single choice is `TvChoiceDialog`; a third answer uses `TvMessageDialog` with `TvDialogButton`.
+
+## Pages of shelves: Home and New
+
+Nothing that is on the screen moves because an answer came. On iPhone, iPad and Mac
+`DulcetShelfPageLayout` keeps that promise, and `ShelfPageTests` and `ShelfPageHostingTests` check it with
+the answers in every order:
+
+- **A page this device has shown before** opens with its last content and pictures, and is refreshed in place.
+  The page the app opens on is read first and alone. No frame waits for that read: until it is there the
+  page shows the places it holds, never an empty window.
+- **A page it has never shown** holds quiet shapes of the shelves' own heights, and each shelf fills its place
+  the moment its own answer is there, whatever is above it. At the accessibility text sizes words wrap and no
+  height can be known, so there the page fills from the top.
+- **What is played here** leads Recently Played at the next look at Home: after the player, another tab or the
+  background, without waiting for the server. While Home is in sight and untouched, only that shelf moves the
+  album to its front, gently; the large cards wait for the next look.
+- **New's large cards** go up with their albums' covers. An artist's photo fades in over the cover when it is
+  known; no card waits for one, and none changes places for one during a visit.
+- **A place whose shelf has nothing** closes at once below the screen. On the screen it closes gently, and only
+  until the listener touches or scrolls the page; after that at the next visit.
+- **A shelf comes or goes** only below the screen; anywhere else at the next visit. The cards at the top
+  keep their order for a visit and may only grow at their end.
+- **What closes a page** ("More to Explore") waits until everything above it is decided.
+- **The account's status** comes by itself, so on every page it floats on the notices' material at the page's
+  foot, above the player and the tabs (`dulcetPageStatus`), and the page ends with room for it. A Home with
+  nothing to show says it at the top, and so does Apple TV, which has no pointer to miss a row with.
+- **A station card** ("From Your Artists") keeps its songs while the app is open, although some servers draw
+  them anew for every reading, until a reading is mostly about other artists.
+- Pulling to refresh is the person's own change, so it may take everything at once.
+- No spinner, and no view that measures itself to decide what the page shows.
 
 ## Dark mode and the largest text sizes
 

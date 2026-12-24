@@ -1,7 +1,7 @@
 #if os(macOS)
 import SwiftUI
 
-/// All Playlists on the Mac: their covers in a grid, as in Music.
+/// Playlists on the Mac: their covers in a grid, as in Music.
 struct DulcetMacPlaylistsPage: View {
     @Environment(DulcetPresentationStore.self) private var store
     @State private var naming = false
@@ -9,7 +9,7 @@ struct DulcetMacPlaylistsPage: View {
 
     var body: some View {
         DulcetReaderScreen(query: .playlists, showsDestinationStatus: true) { model in
-            DulcetReaderPage(title: DulcetStrings.playlistsAll) { width in
+            DulcetReaderPage(title: DulcetStrings.readerPlaylists) { width in
                 DulcetReaderListBody(model: model, emptyState: emptyState) { window in
                     let found = DulcetMacTypedWords(text).find(in: window.items)
                     if found.isEmpty, !window.items.isEmpty {
@@ -22,16 +22,12 @@ struct DulcetMacPlaylistsPage: View {
                 }
             }
             .dulcetMacFind($text, title: DulcetStrings.findInPlaylists)
-            .toolbar {
-                if store.playlistEditor != nil {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button(DulcetStrings.playlistNewEllipsis, systemImage: "plus") { naming = true }
-                            .help(DulcetStrings.playlistNewEllipsis)
-                            .accessibilityIdentifier("dulcet.playlists.new")
-                    }
-                }
-                ToolbarItem(placement: .primaryAction) { sortMenu.disabled(model.window?.items.isEmpty != false) }
+            .dulcetPageBarItem(.action, isShown: store.playlistEditor != nil) {
+                Button(DulcetStrings.playlistNewEllipsis, systemImage: "plus") { naming = true }
+                    .help(DulcetStrings.playlistNewEllipsis)
+                    .accessibilityIdentifier("dulcet.playlists.new")
             }
+            .dulcetPageBarItem(.sort) { sortMenu.disabled(model.window?.items.isEmpty != false) }
         }
         .dulcetPlaylistNamePrompt(isPresented: $naming, title: DulcetStrings.playlistNew, initial: "",
                                   confirm: DulcetStrings.playlistCreate) { name in

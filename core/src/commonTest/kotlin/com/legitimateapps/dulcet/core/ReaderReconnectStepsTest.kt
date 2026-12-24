@@ -34,7 +34,7 @@ class ReaderReconnectStepsTest {
 
     private suspend fun TestScope.offlineSearch(session: LibraryReaderSession, env: SessionEnv): Recorder<LibrarySearchPublication> {
         val pubs = Recorder<LibrarySearchPublication>(env.server)
-        session.openSearch(LibrarySearchConfig(debounceMillis = 0), pubs).updateQuery("Album 002")
+        session.openSearch(LibrarySearchConfig(debounceMillis = 0), listener = pubs).updateQuery("Album 002")
         advanceUntilIdle()
         assertIs<SearchScope.DeviceOffline>(pubs.last.scope, "fixture: the search says offline")
         return pubs
@@ -501,7 +501,7 @@ class ReaderReconnectStepsTest {
     fun anEpochChangeSeenByTheCadenceReReadsAnOpenSearch() = sessionTest { env ->
         val session = primed(env)
         val pubs = Recorder<LibrarySearchPublication>(env.server)
-        session.openSearch(LibrarySearchConfig(debounceMillis = 0), pubs).updateQuery("Album 002")
+        session.openSearch(LibrarySearchConfig(debounceMillis = 0), listener = pubs).updateQuery("Album 002")
         advanceUntilIdle()
         assertEquals(SearchScope.ServerAndDevice, pubs.last.scope, "fixture")
         val mark = env.server.log.size
@@ -524,7 +524,7 @@ class ReaderReconnectStepsTest {
         // No deadline (delay(Long.MAX_VALUE) is never scheduled), so advanceUntilIdle leaves the
         // search waiting at the reconnect; the deadline's own reconnect case is the next test.
         val config = LibrarySearchConfig(debounceMillis = 0, serverAnswerDeadlineMillis = Long.MAX_VALUE)
-        val search = session.openSearch(config, pubs)
+        val search = session.openSearch(config, listener = pubs)
         env.server.holdBeforeApply += "search3"
         search.updateQuery("Album 002")
         advanceUntilIdle()
@@ -552,7 +552,7 @@ class ReaderReconnectStepsTest {
         val session = primed(env)
         val pubs = Recorder<LibrarySearchPublication>(env.server)
         val config = LibrarySearchConfig(debounceMillis = 0)
-        val search = session.openSearch(config, pubs)
+        val search = session.openSearch(config, listener = pubs)
         env.server.holdBeforeApply += "search3"
         search.updateQuery("Album 002")
         advanceTimeBy(config.serverAnswerDeadlineMillis + 1)
@@ -583,7 +583,7 @@ class ReaderReconnectStepsTest {
         val session = env.session()
         session.reader.connect()
         val pubs = Recorder<LibrarySearchPublication>(env.server)
-        val search = session.openSearch(LibrarySearchConfig(debounceMillis = 0), pubs)
+        val search = session.openSearch(LibrarySearchConfig(debounceMillis = 0), listener = pubs)
         env.server.searchExcludes += (10..14).map(::albumId)
         search.updateQuery("Album 001") // the device learns albums 15..19 only
         advanceUntilIdle()

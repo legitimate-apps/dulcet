@@ -459,6 +459,32 @@ public struct DulcetLibraryWindow: Sendable, Hashable {
         self.anchorIsChosen = anchorIsChosen
     }
 
+    /// The same window over other items: those of Recently Played with what was just played first.
+    func showing(_ items: [DulcetReaderItem]) -> DulcetLibraryWindow {
+        guard items != self.items else { return self }
+        return DulcetLibraryWindow(sequence: sequence, freshness: freshness, coverage: coverage, total: total,
+            leadingOffset: leadingOffset, header: header, items: items, itemsState: .present, order: order,
+            anchorID: anchorID, anchorIndex: anchorIndex, anchorIsChosen: anchorIsChosen, songsOrder: songsOrder)
+    }
+
+    private init(sequence: Int, freshness: DulcetReaderFreshness, coverage: DulcetReaderCoverage?, total: Int?,
+                 leadingOffset: Int, header: DulcetReaderItem?, items: [DulcetReaderItem], itemsState: DulcetReaderItemsState,
+                 order: DulcetReaderItemsOrder, anchorID: String?, anchorIndex: Int?, anchorIsChosen: Bool, songsOrder: DulcetSongsOrder?) {
+        self.sequence = sequence
+        self.freshness = freshness
+        self.coverage = coverage
+        self.total = total
+        self.leadingOffset = leadingOffset
+        self.header = header
+        self.items = items
+        self.itemsState = itemsState
+        self.order = order
+        self.anchorID = anchorID
+        self.anchorIndex = anchorIndex
+        self.anchorIsChosen = anchorIsChosen
+        self.songsOrder = songsOrder
+    }
+
     /// Whether the list may still grow at its end, so a screen near its end asks for the next page:
     /// an open window, and one read while the server scans or reports no stamp, which append
     /// unguarded and say so (§16.12: refusing to append would freeze scrolling for as long as a scan
@@ -542,9 +568,13 @@ public enum DulcetLibraryQuery: Sendable, Hashable {
     case downloaded
     /// Downloaded, browsed by album, artist or playlist (spec §14.5.2).
     case downloadedAlbums
+    /// The same albums, the latest download first.
+    case downloadedAlbumsRecent
     case downloadedArtists
     case downloadedPlaylists
     case pinned
+    /// What was opened from Search on this device, the latest first.
+    case recentlySearched
     case artistTopSongs(rawID: String)
     case artist(rawID: String)
     case album(rawID: String)
@@ -563,7 +593,7 @@ public enum DulcetLibraryQuery: Sendable, Hashable {
     /// What is on this device, whichever way it is browsed.
     public var isDownloaded: Bool {
         switch self {
-        case .downloaded, .downloadedAlbums, .downloadedArtists, .downloadedPlaylists, .downloadedAlbum: true
+        case .downloaded, .downloadedAlbums, .downloadedAlbumsRecent, .downloadedArtists, .downloadedPlaylists, .downloadedAlbum: true
         default: false
         }
     }
@@ -581,9 +611,11 @@ public enum DulcetLibraryQuery: Sendable, Hashable {
         case .shuffleSongs: ("shuffleSongs", nil, nil, nil)
         case .downloaded: ("downloaded", nil, nil, nil)
         case .downloadedAlbums: ("downloaded.albums", nil, nil, nil)
+        case .downloadedAlbumsRecent: ("downloaded.albums.recent", nil, nil, nil)
         case .downloadedArtists: ("downloaded.artists", nil, nil, nil)
         case .downloadedPlaylists: ("downloaded.playlists", nil, nil, nil)
         case .pinned: ("pinned", nil, nil, nil)
+        case .recentlySearched: ("searched", nil, nil, nil)
         case let .artistTopSongs(rawID): ("artistTopSongs", rawID, nil, nil)
         case let .artist(rawID): ("artist", rawID, nil, nil)
         case let .album(rawID): ("album", rawID, nil, nil)
@@ -726,6 +758,9 @@ public struct DulcetReaderSearchPublication: Sendable, Hashable {
     public let scope: DulcetReaderSearchScope
     public let rows: [DulcetReaderSearchRow]
     let rowsByID: [DulcetSearchResult.ID: DulcetReaderSearchRow]
+    /// Every row in the core's ranking, for the lists people see: `rows` keeps the order rows arrived in.
+    let rankedRows: [DulcetReaderSearchRow]
+    let rankedResults: [DulcetSearchResult]
     /// The place in `rows` of the core's best match for the query, or nil when none leads. The
     /// core chooses it (`topResultIndex`); the rows keep their order.
     public let topResultIndex: Int?
@@ -739,6 +774,10 @@ public struct DulcetReaderSearchPublication: Sendable, Hashable {
         self.scope = scope
         self.rows = rows
         self.rowsByID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        self.rankedRows = rows.enumerated()
+            .sorted { ($0.element.relevanceRank ?? Int.max, $0.offset) < ($1.element.relevanceRank ?? Int.max, $1.offset) }
+            .map(\.element)
+        self.rankedResults = rankedRows.map(\.result)
         self.topResultIndex = topResultIndex
     }
 
@@ -748,12 +787,16 @@ public struct DulcetReaderSearchPublication: Sendable, Hashable {
         return rows[topResultIndex]
     }
 
+    /// Whether `row` says it is on this device: only while the server cannot be reached, where it
+    /// tells what still plays. Otherwise where a row was found is nobody's concern (§16.15).
+    func marksOnDevice(_ row: DulcetReaderSearchRow) -> Bool {
+        scope.isConnectionFailure && row.source == .device && !row.isUnavailableOffline
+    }
+
     /// The lead is shown once in its own card. Remaining matches follow the core's ranking.
     var mixedResults: [DulcetSearchResult] {
         let leadID = topResult?.id
-        return rows.filter { $0.id != leadID }
-            .sorted { ($0.relevanceRank ?? Int.max) < ($1.relevanceRank ?? Int.max) }
-            .map(\.result)
+        return rankedResults.filter { $0.id != leadID }
     }
 }
 

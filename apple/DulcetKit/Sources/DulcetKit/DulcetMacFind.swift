@@ -1,4 +1,3 @@
-#if os(macOS)
 import SwiftUI
 
 /// What was typed into a page's find field: a row is found by every word, anywhere in the names it shows.
@@ -19,6 +18,8 @@ struct DulcetMacTypedWords: Equatable {
         isEmpty ? items : items.filter { matches(Self.names(of: $0)) }
     }
 
+    func matches(_ item: DulcetReaderItem) -> Bool { matches(Self.names(of: item)) }
+
     fileprivate func matches(_ names: String) -> Bool { words.allSatisfy { names.contains($0) } }
 
     fileprivate static func names(of item: DulcetReaderItem) -> String {
@@ -30,6 +31,7 @@ struct DulcetMacTypedWords: Equatable {
     }
 }
 
+#if os(macOS)
 /// The names of a long list, made ready once and not again for every letter typed.
 @MainActor
 final class DulcetMacFoundSongs {
@@ -63,13 +65,14 @@ private struct DulcetMacFindField: ViewModifier {
     @Environment(DulcetPresentationStore.self) private var store
     @Binding var text: String
     let title: String
-    @State private var isPresented = false
+    @State private var requests = 0
     @State private var id = UUID()
 
     func body(content: Content) -> some View {
         content
-            .searchable(text: $text, isPresented: $isPresented, placement: .toolbar, prompt: Text(title))
-            .onAppear { store.findInPage = DulcetMacFindInPage(id: id, title: title) { isPresented = true } }
+            .transformPreference(DulcetMacPageBar.self) { $0.find = .init(text: $text, title: title) }
+            .background { DulcetMacToolbarFieldFocus(prompt: title, requests: requests) }
+            .onAppear { store.findInPage = DulcetMacFindInPage(id: id, title: title) { requests += 1 } }
             .onDisappear { if store.findInPage?.id == id { store.findInPage = nil } }
     }
 }
@@ -139,16 +142,30 @@ struct DulcetMacNothingFound: View {
 /// Songs on the Mac: the table, and in the toolbar the field that finds in it.
 struct DulcetMacSongsPage: View {
     let model: DulcetLibraryWindowModel
-    let window: DulcetLibraryWindow
+    let window: DulcetLibraryWindow?
     let title: String
     @State private var text = ""
     @State private var found = DulcetMacFoundSongs()
 
-    private var holdsEverySong: Bool { window.leadingOffset == 0 && !window.growsAtEnd }
+    /// Whether this is the page for `window`. Rows still on their way belong here too: the general list would
+    /// build its own toolbar and rows first, only for the table to replace them.
+    static func shows(_ window: DulcetLibraryWindow?) -> Bool {
+        guard let window else { return true }
+        return window.hasContent || window.freshness == .loading || window.itemsState == .loading
+    }
 
     var body: some View {
-        let typed = DulcetMacTypedWords(text)
         Group {
+            if let window, window.hasContent { songs(window) } else { DulcetMacRowsOnTheirWay() }
+        }
+        .dulcetMacTypingGoesToList()
+        .dulcetMacFind($text, title: DulcetStrings.findInSongs)
+    }
+
+    private func songs(_ window: DulcetLibraryWindow) -> some View {
+        let holdsEverySong = window.leadingOffset == 0 && !window.growsAtEnd
+        let typed = DulcetMacTypedWords(text)
+        return Group {
             if typed.isEmpty || (!holdsEverySong && !typed.isEnoughForServer) {
                 DulcetMacSongTable(model: model, window: window, sourceName: title)
             } else if holdsEverySong {
@@ -164,8 +181,46 @@ struct DulcetMacSongsPage: View {
                 }
             }
         }
+    }
+}
+
+/// The songs of the person's own library: the same table, with all of its songs here.
+struct DulcetMacMyLibrarySongsPage: View {
+    @Environment(DulcetPresentationStore.self) private var store
+    let songs: [DulcetReaderItem]
+    let title: String
+    @State private var text = ""
+    static let category = "myLibrary.songs"
+
+    var body: some View {
+        let typed = DulcetMacTypedWords(text)
+        let found = typed.find(in: songs)
+        Group {
+            if found.isEmpty {
+                DulcetMacNothingFound()
+            } else {
+                DulcetMacSongTable(songs: found, sort: store.librarySession?.libraryDepth.sorts[Self.category] ?? "title",
+                                   category: Self.category, sourceName: title, typed: typed.text)
+            }
+        }
         .dulcetMacTypingGoesToList()
         .dulcetMacFind($text, title: DulcetStrings.findInSongs)
+    }
+}
+
+/// Turns only when the rows take longer than a page change does, so an ordinary one shows no spinner.
+private struct DulcetMacRowsOnTheirWay: View {
+    @State private var takesLong = false
+
+    var body: some View {
+        Group {
+            if takesLong { ProgressView() } else { Color.clear }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task {
+            try? await Task.sleep(for: .milliseconds(400))
+            takesLong = !Task.isCancelled
+        }
     }
 }
 
@@ -175,13 +230,16 @@ struct DulcetMacSongsPage: View {
 struct DulcetMacAlbumsPage: View {
     let type: DulcetAlbumListType
     let title: String
+    /// The list the Sort menu orders; nil for one with an order of its own.
+    var category: String? = "albums"
+    var find = DulcetStrings.findInAlbums
     @State private var text = ""
 
     var body: some View {
         let typed = DulcetMacTypedWords(text)
         Group {
             if typed.isEmpty || !typed.isEnoughForServer {
-                DulcetReaderAlbumGridView(type: type, title: title, category: "albums").id(type)
+                DulcetReaderAlbumGridView(type: type, title: title, category: category).id(type)
             } else {
                 DulcetMacServerFind(typed: typed, query: { .albumsFound($0) }) { model, _ in
                     DulcetReaderPage(title: title, windowModel: model) { width in
@@ -193,7 +251,35 @@ struct DulcetMacAlbumsPage: View {
             }
         }
         .dulcetNavigationTitle(title)
-        .dulcetMacFind($text, title: DulcetStrings.findInAlbums)
+        .dulcetMacFind($text, title: find)
+    }
+}
+
+/// The albums of the person's own library, all of them here: the grid, with the same find field.
+struct DulcetMacMyLibraryAlbumsPage: View {
+    let albums: [DulcetReaderItem]
+    var find = DulcetStrings.findInAlbums
+    @State private var text = ""
+
+    var body: some View {
+        let found = DulcetMacTypedWords(text).find(in: albums)
+        return GeometryReader { geometry in
+            if found.isEmpty {
+                DulcetMacNothingFound()
+            } else {
+                let inset = DulcetLibraryMetrics.horizontalInset(forWidth: geometry.size.width)
+                ScrollView {
+                    DulcetArtworkGrid(items: found, width: geometry.size.width) { item, _, size in
+                        DulcetReaderTile(item: item, width: size)
+                    }
+                    .padding(.horizontal, inset)
+                    .padding(.vertical, DulcetSpacing.lg)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .modifier(DulcetSystemScrollChrome())
+            }
+        }
+        .dulcetMacFind($text, title: find)
     }
 }
 #endif

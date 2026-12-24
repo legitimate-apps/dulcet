@@ -3,7 +3,6 @@ import SwiftUI
 
 public struct DulcetWishlistView: View {
     @Environment(DulcetPresentationStore.self) private var store: DulcetPresentationStore?
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var model: DulcetDiscoverModel
     @State private var filter = DulcetWishFilter()
     private let openLibrary: (DulcetDiscoverLibraryRef) -> Void
@@ -11,10 +10,13 @@ public struct DulcetWishlistView: View {
     public init(reader: any DulcetDiscoverReading, openLibrary: @escaping (DulcetDiscoverLibraryRef) -> Void, openMetadata: @escaping (DulcetDiscoverDestination) -> Void) {
         _model = State(initialValue: DulcetDiscoverModel(reader: reader)); self.openLibrary = openLibrary; self.openMetadata = openMetadata
     }
+    private func status(_ publication: DulcetDiscoverPublication) -> DulcetDiscoverStatus {
+        .init(age: nil, error: publication.access.error ?? publication.wishlistError, connection: publication.connection)
+    }
     public var body: some View {
         VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
             if let publication = model.publication {
-                DulcetDiscoverStatusView(status: .init(age: nil, error: publication.access.error ?? publication.wishlistError, connection: publication.connection), retry: refresh)
+                DulcetDiscoverStatusView(status: status(publication), retry: refresh)
                     .padding(.horizontal, DulcetSpacing.md)
                 if let error = model.mutationError, error.code != "cancelled" { Text(DulcetStrings.discoverNotSaved).accessibilityIdentifier("wishlist.save-error") }
                 if publication.wishlistLoading {
@@ -42,6 +44,7 @@ public struct DulcetWishlistView: View {
             }
         }
         .buttonStyle(.borderless)
+        .dulcetDiscoverConnection(model.publication.map(status) ?? .init(age: nil, error: nil, connection: "online"), retry: refresh)
         .dulcetForeground(.primaryTextOnWindow)
         .navigationTitle(DulcetStrings.wishlist)
         .toolbar {
@@ -55,9 +58,12 @@ public struct DulcetWishlistView: View {
                           ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
                 }
                 .accessibilityIdentifier("wishlist.filters")
+#if !os(macOS)
                 refreshButton
+#endif
             }
         }
+        .dulcetMacRefresh(refresh)
         .onAppear { model.open(); refresh() }
         .onDisappear { model.close() }
         .onChange(of: filter) { _, _ in refresh() }
@@ -139,19 +145,21 @@ public struct DulcetWishlistView: View {
                 }
                 remove(row)
             }
-            // Beside the cover, a narrow window has less room than "Remove" needs at the largest text sizes.
-            .padding(.leading, dynamicTypeSize.isAccessibilitySize ? 0 : 48 + DulcetSpacing.sm)
+            .labelStyle(DulcetWishRowLabelStyle())
+            .padding(.leading, 48 + DulcetSpacing.sm)
         }.padding(.vertical, DulcetSpacing.xs)
     }
     private var historyToggle: some View {
         Toggle(DulcetStrings.wishlistHistory, isOn: $filter.includeFulfilledHistory)
             .fixedSize(horizontal: false, vertical: true)
     }
+#if !os(macOS)
     private var refreshButton: some View {
         Button(DulcetStrings.wishlistRefresh, systemImage: "arrow.clockwise", action: refresh)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityIdentifier("wishlist.refresh")
     }
+#endif
     private func timestamp(_ label: String, _ date: Date) -> some View {
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .firstTextBaseline, spacing: DulcetSpacing.xs) {
@@ -174,6 +182,17 @@ public struct DulcetWishlistView: View {
             .accessibilityIdentifier("wishlist.remove")
     }
     private func refresh() { model.reader.refreshWishlist(filter) }
+}
+
+/// In a `List` the system's label style gives the icon a column of its own, and at the largest text sizes
+/// it cuts the title's words short with room to spare ("Remov").
+private struct DulcetWishRowLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: DulcetSpacing.xs) {
+            configuration.icon
+            configuration.title.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+        }
+    }
 }
 
 struct DulcetWishlistDestinationView: View {

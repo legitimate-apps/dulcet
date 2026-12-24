@@ -19,6 +19,16 @@ public enum DulcetListenNowShelf: String, CaseIterable, Sendable, Hashable, Iden
 #endif
     }
 
+#if !os(tvOS)
+    /// New's shelves, in the order they are drawn, under its cards.
+    static let storefront: [Self] = [.newSongs, .newReleases, .newest, .essentials, .topSongs, .christmas, .hiRes]
+
+    /// Whether this shelf lists songs, for the shape that holds its place until it has answered.
+    var isUsuallySongs: Bool {
+        [.newSongs, .topSongs, .dailyMix, .favourites, .artistStation, .genreStation].contains(self)
+    }
+#endif
+
     var title: String {
         switch self {
         case .recent: DulcetStrings.homeRecent
@@ -67,72 +77,60 @@ public enum DulcetListenNowShelf: String, CaseIterable, Sendable, Hashable, Iden
 
 struct DulcetListenNowView: View {
     @Environment(DulcetPresentationStore.self) private var store
-    @State private var recentItems: [DulcetProviderItemID] = []
-    @State private var shownShelves: Set<DulcetListenNowShelf> = []
-    @State private var serverReadFailed = false
-    /// What each shown shelf drew, from which the Top Picks are chosen.
-    @State private var shownItems: [DulcetListenNowShelf: [DulcetReaderItem]] = [:]
-#if !os(tvOS)
-    @State private var outcomes: [DulcetListenNowShelf: DulcetShelfOutcome] = [:]
-#endif
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     var body: some View {
-#if os(tvOS)
-        let picks: [DulcetListenNowPick] = []
-#else
-        let picks = DulcetListenNowPicks.plan(shownItems, savedSongs: savedSongs)
-#endif
-        let zoomOwners = zoomOwners(picks)
-        DulcetReaderPage(title: DulcetSidebarDestination.listenNow.windowTitle, sectionSpacing: 0) { width in
-#if !os(tvOS)
-            // Apple TV keeps its shelves first: its remote arrives on the first shelf's first tile.
-            DulcetListenNowHero(picks: picks, width: width)
-            DulcetShelfPageState(outcomes: outcomes, shelves: DulcetListenNowShelf.home) {
-                DulcetStateMessage(
-                    symbol: "music.note.house",
-                    title: DulcetStrings.homeEmptyTitle,
-                    message: DulcetStrings.homeEmptyBody,
-                    action: DulcetStateAction(DulcetStrings.findMusic, isDefaultAction: false,
-                        accessibilityIdentifier: "dulcet.listenNow.findMusic") { store.navigate(to: .browse) }
-                )
-                .embeddedInScrollingPage()
-            }
-#endif
-            ForEach(DulcetListenNowShelf.home) { shelf in
-                DulcetListenNowShelfView(shelf: shelf, width: width, recentItems: recentItems,
-                    takesArrivalFocus: shelf == arrivalShelf,
-                    zoomedElsewhere: { zoomOwners[$0].map { $0 != shelf } ?? false },
-                    savedSongs: savedSongs,
-                    shownAbove: DulcetListenNowPicks.shownAbove(shelf, picks: picks, shelves: shownItems))
-            }
-#if !os(tvOS)
-            DulcetListenNowFeed(shelf: .newReleases)
-#endif
+        let page = store.librarySession?.homePage
+        DulcetReaderPage(title: DulcetSidebarDestination.listenNow.windowTitle, sectionSpacing: 0, titleHeadsPage: true) { width in
+            if let page { content(page, width: width) }
         }
-        .onPreferenceChange(DulcetRecentlyPlayedItems.self) { recentItems = $0 }
-        .onPreferenceChange(DulcetListenNowShelfItems.self) { items in
-            if items != shownItems { shownItems = items }
-        }
-        .onPreferenceChange(DulcetShownListenNowShelves.self) { shownShelves = $0 }
-        .onPreferenceChange(DulcetReaderServerFailure.self) { serverReadFailed = $0 }
+        .preference(key: DulcetListenNowShelfItems.self, value: page?.drawn.mapValues(\.items) ?? [:])
+        .dulcetShelfPage(page, savedSongs: savedSongs)
 #if !os(tvOS)
-        .onPreferenceChange(DulcetShelfOutcomes.self) { if $0 != outcomes { outcomes = $0 } }
-        .refreshable { store.librarySession?.reconnect() }
+        .refreshable { await page?.refresh() }
 #endif
-#if os(macOS)
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button(DulcetStrings.homeRefresh, systemImage: "arrow.clockwise") { store.librarySession?.reconnect() }
-                    .keyboardShortcut("r", modifiers: .command)
-                    .accessibilityIdentifier("dulcet.listenNow.refresh")
-            }
-        }
-#endif
+        .dulcetMacRefresh { Task { await page?.refresh() } }
         .accessibilityIdentifier("dulcet.listenNow")
-        // Content passes under the account's status as it does under the bars, and starts below
-        // it at rest: an overlay drew the status over the first shelf's heading.
-        .dulcetAccountStatusBar(serverReadFailed: serverReadFailed)
+        // The status comes by itself, so over shelves it floats. A Home with none says it at the top.
+        .dulcetAccountStatusBar(serverReadFailed: page?.serverReadFailed == true, floats: page?.statusFloats == true)
         .environment(\.dulcetAccountMessageShown,
-            store.readerConnectionIndicator(serverReadFailed: serverReadFailed) != nil)
+            store.readerConnectionIndicator(serverReadFailed: page?.serverReadFailed == true) != nil)
+    }
+
+    @ViewBuilder private func content(_ page: DulcetShelfPageModel, width: CGFloat) -> some View {
+#if os(tvOS)
+        let zoomOwners = zoomOwners([], page)
+#else
+        // Before anything of the page is read: its first frame is made of what the device has.
+        let _ = page.showStored(store: store, width: width, scale: displayScale,
+                                accessibilityText: dynamicTypeSize.isAccessibilitySize)
+        let zoomOwners = zoomOwners(page.picks, page)
+        DulcetShelfPageTop(page: page)
+        DulcetShelfPagePictures(page: page, next: store.librarySession?.newPage, width: width)
+#endif
+#if !os(tvOS)
+        // Apple TV keeps its shelves first: its remote arrives on the first shelf's first tile.
+        DulcetShelfPagePart(page: page, slot: .cards, width: width) { DulcetListenNowHero(picks: page.picks, width: width) }
+        DulcetShelfPageState(page: page, shelves: DulcetListenNowShelf.home) {
+            DulcetStateMessage(
+                symbol: "music.note.house",
+                title: DulcetStrings.homeEmptyTitle,
+                action: DulcetStateAction(DulcetStrings.findMusic, isDefaultAction: false,
+                    accessibilityIdentifier: "dulcet.listenNow.findMusic") { store.navigate(to: .browse) }
+            )
+            .embeddedInScrollingPage()
+        }
+#endif
+        ForEach(DulcetListenNowShelf.home) { shelf in
+            DulcetListenNowShelfView(page: page, shelf: shelf, width: width,
+                takesArrivalFocus: shelf == arrivalShelf(page),
+                zoomedElsewhere: { zoomOwners[$0].map { $0 != shelf } ?? false },
+                savedSongs: savedSongs)
+        }
+#if !os(tvOS)
+        Color.clear.frame(height: 0).accessibilityHidden(true).dulcetShelfPagePlace(nil, in: page)
+        DulcetShelfPageFoot()
+#endif
     }
 
     /// How many songs of each album are in the Library, by the album's id. A Library that shows
@@ -143,11 +141,11 @@ struct DulcetListenNowView: View {
 
     /// Which shelf a page opened from Home zooms out of when several show the same album. Nil is a
     /// Top Pick's card, which comes first; two sources for one page would zoom from the wrong one.
-    private func zoomOwners(_ picks: [DulcetListenNowPick]) -> [DulcetReaderRoute: DulcetListenNowShelf?] {
+    private func zoomOwners(_ picks: [DulcetListenNowPick], _ page: DulcetShelfPageModel) -> [DulcetReaderRoute: DulcetListenNowShelf?] {
         var owners: [DulcetReaderRoute: DulcetListenNowShelf?] = [:]
         for route in picks.compactMap(\.route) { owners[route] = .some(nil) }
         for shelf in DulcetListenNowShelf.home {
-            for route in (shownItems[shelf] ?? []).compactMap(\.route) where owners[route] == nil { owners[route] = shelf }
+            for route in (page.drawn[shelf]?.items ?? []).compactMap(\.route) where owners[route] == nil { owners[route] = shelf }
         }
         return owners
     }
@@ -155,8 +153,8 @@ struct DulcetListenNowView: View {
     /// Apple TV has no Refresh control (the section refreshes when it is entered, see
     /// `DulcetTVSectionNavigation`). Arrival focus lands on the first tile of the first shelf on
     /// the page instead.
-    private var arrivalShelf: DulcetListenNowShelf? {
-        DulcetListenNowShelf.home.first(where: shownShelves.contains)
+    private func arrivalShelf(_ page: DulcetShelfPageModel) -> DulcetListenNowShelf? {
+        DulcetListenNowShelf.home.first { page.layout.shown.contains(.shelf($0)) }
     }
 }
 
@@ -166,28 +164,17 @@ enum DulcetShelfOutcome: Hashable, Sendable {
     case unavailable(DulcetReaderUnavailableReason)
 }
 
-struct DulcetShelfOutcomes: PreferenceKey {
-    static let defaultValue: [DulcetListenNowShelf: DulcetShelfOutcome] = [:]
-    static func reduce(value: inout [DulcetListenNowShelf: DulcetShelfOutcome],
-                       nextValue: () -> [DulcetListenNowShelf: DulcetShelfOutcome]) {
-        value.merge(nextValue()) { _, next in next }
-    }
-}
-
 #if !os(tvOS)
-/// What a page of shelves shows while none of them has anything: a spinner until every one has
-/// answered, then why, or `empty`. Nothing at all once a shelf is up.
+/// What a page of shelves says when every one has answered and none has anything: why, or `empty`.
 struct DulcetShelfPageState<Empty: View>: View {
-    let outcomes: [DulcetListenNowShelf: DulcetShelfOutcome]
+    let page: DulcetShelfPageModel
     let shelves: [DulcetListenNowShelf]
     @ViewBuilder let empty: () -> Empty
 
     var body: some View {
-        let answers = shelves.map { outcomes[$0] ?? .waiting }
-        if !answers.contains(.shown) {
-            if answers.contains(.waiting) {
-                ProgressView().frame(maxWidth: .infinity, minHeight: DulcetListenNowShelfMetrics.waitingHeight)
-            } else if let reason = answers.lazy.compactMap({ answer -> DulcetReaderUnavailableReason? in
+        let answers = shelves.map { page.outcomes[$0] ?? .waiting }
+        if page.layout.isComplete, page.layout.shown.isEmpty, !answers.contains(.shown), !answers.contains(.waiting) {
+            if let reason = answers.lazy.compactMap({ answer -> DulcetReaderUnavailableReason? in
                 if case let .unavailable(reason) = answer { reason } else { nil }
             }).first {
                 // The account's own status at the top of the page speaks for a connection failure.
@@ -195,21 +182,6 @@ struct DulcetShelfPageState<Empty: View>: View {
             } else {
                 empty()
             }
-        }
-    }
-}
-
-/// Reads a shelf that another page draws, for the cards at the top of this one.
-struct DulcetListenNowFeed: View {
-    @Environment(DulcetPresentationStore.self) private var store
-    let shelf: DulcetListenNowShelf
-    var body: some View {
-        DulcetReaderScreen(query: .listenNow(shelf)) { model in
-            let offline = store.librarySession?.ownsConnectionMessage == true
-            Color.clear.frame(height: 0)
-                .accessibilityHidden(true)
-                .preference(key: DulcetListenNowShelfItems.self,
-                    value: model.window.flatMap { $0.hasContent && !offline ? [shelf: $0.items] : nil } ?? [:])
         }
     }
 }
@@ -239,14 +211,6 @@ struct DulcetListenNowShelfItems: PreferenceKey {
     static func reduce(value: inout [DulcetListenNowShelf: [DulcetReaderItem]],
                        nextValue: () -> [DulcetListenNowShelf: [DulcetReaderItem]]) {
         value.merge(nextValue()) { _, next in next }
-    }
-}
-
-/// The shelves that drew content, so the page knows which one is first.
-struct DulcetShownListenNowShelves: PreferenceKey {
-    static let defaultValue: Set<DulcetListenNowShelf> = []
-    static func reduce(value: inout Set<DulcetListenNowShelf>, nextValue: () -> Set<DulcetListenNowShelf>) {
-        value.formUnion(nextValue())
     }
 }
 
@@ -338,78 +302,65 @@ private struct DulcetListenNowDefaultFocus: ViewModifier {
 }
 #endif
 
-private struct DulcetRecentlyPlayedItems: PreferenceKey {
-    static let defaultValue: [DulcetProviderItemID] = []
-    static func reduce(value: inout [DulcetProviderItemID], nextValue: () -> [DulcetProviderItemID]) {
-        let next = nextValue()
-        if !next.isEmpty { value = next }
-    }
-}
-
 /// One shelf of Home or New, read, cached and hidden the same way on both.
 struct DulcetListenNowShelfView: View {
     @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.dulcetListenNowZoom) private var zoom
     @State private var missingMixPictures: Set<DulcetArtworkReference> = []
+    let page: DulcetShelfPageModel
     let shelf: DulcetListenNowShelf
     let width: CGFloat
-    var recentItems: [DulcetProviderItemID] = []
     var takesArrivalFocus = false
     /// Whether a page already zooms out of a Top Pick or an earlier shelf; this tile then leaves it to them.
     var zoomedElsewhere: (DulcetReaderRoute) -> Bool = { _ in false }
     /// How many songs of an album are in the Library, by the album's id, for Hear the Rest.
     var savedSongs: [String: Int] = [:]
     /// Albums this page has drawn higher up: the shelf keeps them, after the rest.
-    var shownAbove: Set<DulcetProviderItemID> = []
+    private var shownAbove: Set<DulcetProviderItemID> { page.above[shelf] ?? [] }
     var body: some View {
-        DulcetReaderScreen(query: .listenNow(shelf)) { model in
-            // Keep a concrete view alive before the first publication. An EmptyView does not
-            // receive the reader's onAppear, so it can never open the query that would fill it.
-            VStack(alignment: .leading, spacing: 0) {
-            if let window = model.window {
-                // A shelf the server doesn't offer, or has nothing for, takes no space.
-                if shows(window) {
-                    VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
-                        DulcetShelfHeader(title: DulcetListenNowPicks.shelfTitle(shelf, items: window.items),
-                            identifier: "dulcet.listenNow.\(shelf.rawValue).all") {
-                            store.pushReaderPage(.listenNowShelf(shelf))
-                        }
-#if !os(tvOS)
-                        // Songs are rows wherever they are: a cover on its own looks like an album, and opens one.
-                        if window.items.allSatisfy({ $0.kind == .track }) {
-                            DulcetShelfSongGrid(window: window, shelf: shelf, width: width)
-                        } else {
-                            tiles(window, model: model)
-                        }
-#else
-                        tiles(window, model: model)
-#endif
-                    }
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("dulcet.listenNow.\(shelf.rawValue)")
-                    .dulcetReaderFreshness(window.freshness)
-                    .dulcetReleasesFarCovers()
-                    // Only a shown shelf is spaced: hidden ones between two shelves once added
-                    // a stack gap each, three of them about 50 points of blank page.
-                    .padding(.bottom, DulcetSpacing.md)
+        DulcetShelfPagePart(page: page, slot: .shelf(shelf), width: width) { content }
+    }
+
+    @ViewBuilder private var content: some View {
+        // The page decides whether this shelf is up. One the server doesn't offer, or has nothing
+        // for, takes no space.
+        if page.layout.shown.contains(.shelf(shelf)), let window = page.drawn[shelf], let model = page.windows[shelf] {
+            VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
+                DulcetShelfHeader(title: DulcetListenNowPicks.shelfTitle(shelf, items: window.items),
+                    identifier: "dulcet.listenNow.\(shelf.rawValue).all") {
+                    store.pushReaderPage(.listenNowShelf(shelf))
                 }
-            }
-#if os(tvOS)
-            if shelf == .newest, model.window.map(shows) != true { tvNewestState(model.window) }
+#if !os(tvOS)
+                // One line, as its place had. The accessibility sizes let it wrap.
+                .lineLimit(textSize.isAccessibilitySize ? nil : 1)
+#endif
+#if !os(tvOS)
+                // Songs are rows wherever they are: a cover on its own looks like an album, and opens one.
+                if window.items.allSatisfy({ $0.kind == .track }) {
+                    DulcetShelfSongGrid(window: window, shelf: shelf, width: width)
+                } else {
+                    tiles(window, model: model)
+                }
+#else
+                tiles(window, model: model)
 #endif
             }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("dulcet.listenNow.\(shelf.rawValue)")
+            .dulcetReaderFreshness(window.freshness)
+            .dulcetReleasesFarCovers()
+            // Only a shown shelf is spaced: hidden ones between two shelves once added
+            // a stack gap each, three of them about 50 points of blank page.
+            .padding(.bottom, DulcetSpacing.md)
+#if os(tvOS)
+            .dulcetShelfPagePlace(.shelf(shelf), in: page)
+#endif
             .onChange(of: store.librarySession?.isOnline) { _, _ in missingMixPictures = [] }
-            .preference(key: DulcetRecentlyPlayedItems.self,
-                value: shelf == .recent ? model.window?.items.map(\.id) ?? [] : [])
-            .preference(key: DulcetReaderServerFailure.self, value: model.window?.freshness.isConnectionFailure == true)
-            .preference(key: DulcetShelfOutcomes.self, value: [shelf: outcome(model.window)])
-            .preference(key: DulcetShownListenNowShelves.self,
-                value: model.window.map(shows) == true ? [shelf] : [])
-            // The hero can still open a saved shelf whose standalone row is hidden offline.
-            .preference(key: DulcetListenNowShelfItems.self,
-                value: model.window.flatMap { $0.hasContent ? [shelf: $0.items] : nil } ?? [:])
         }
+#if os(tvOS)
+        if shelf == .newest, !page.layout.shown.contains(.shelf(shelf)) { tvNewestState(page.windows[shelf]?.window) }
+#endif
     }
     private func tiles(_ window: DulcetLibraryWindow, model: DulcetLibraryWindowModel) -> some View {
         let seeds = shelf.seedArtist(in: window.items) == nil ? 0 : 1
@@ -460,18 +411,6 @@ struct DulcetListenNowShelfView: View {
         return items.filter(hasCandidate) + items.filter { !hasCandidate($0) }
     }
 
-    private func shows(_ window: DulcetLibraryWindow) -> Bool {
-        let offline = store.librarySession?.ownsConnectionMessage == true
-#if os(tvOS)
-        if offline && shelf == .newest { return false }
-#endif
-        if offline && [.random, .rediscover].contains(shelf) { return false }
-        return !shelfItems(window.items).isEmpty && !repeatsThePage(window) && !(shelf == .frequent && window.items.map(\.id) == recentItems)
-    }
-    /// Hear the Rest with nothing on it that the page has not already shown higher up.
-    private func repeatsThePage(_ window: DulcetLibraryWindow) -> Bool {
-        shelf == .hearTheRest && window.items.allSatisfy { shownAbove.contains($0.id) }
-    }
 #if os(tvOS)
     /// Apple TV's page has no state of its own: its newest shelf stands in for the page.
     @ViewBuilder private func tvNewestState(_ window: DulcetLibraryWindow?) -> some View {
@@ -482,16 +421,6 @@ struct DulcetListenNowShelfView: View {
         }
     }
 #endif
-
-    private func outcome(_ window: DulcetLibraryWindow?) -> DulcetShelfOutcome {
-        guard let window else { return .waiting }
-        if shows(window) || (window.hasContent && repeatsThePage(window)) { return .shown }
-        switch window.freshness {
-        case .loading: return .waiting
-        case let .unavailable(reason): return .unavailable(reason)
-        case .live, .cached: return .empty
-        }
-    }
 
     /// "3 of 10 songs" under the artist, once the Library says how many it has.
     private func detail(_ item: DulcetReaderItem) -> String? {

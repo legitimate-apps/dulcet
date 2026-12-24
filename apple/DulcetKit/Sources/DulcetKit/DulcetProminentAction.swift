@@ -12,8 +12,8 @@ struct DulcetPlayLabel: View {
 }
 
 /// The one prominent (accent-filled) action. Every filled button in the app is this component:
-/// `tools/verify_design_tokens.py` rejects `.buttonStyle(.borderedProminent)` anywhere else, so the
-/// label colour, size and keyboard default are decided once.
+/// `tools/verify_contrast_foreground_policy.py` rejects the system's prominent styles anywhere else, so
+/// the label colour, size and keyboard default are decided once.
 ///
 /// Label colour: on the accent fill the label takes the registered `labelOnAccentFill` pair -- the
 /// window colour, light on the dark accent of light mode and dark on the light accent of dark
@@ -96,18 +96,42 @@ extension PrimitiveButtonStyle where Self == DulcetProminentButtonStyle {
     static var dulcetProminent: DulcetProminentButtonStyle { DulcetProminentButtonStyle() }
 }
 
+#if os(iOS) || os(macOS)
+/// The prominent style in glass on the 26 systems, and filled before them, for a button that stands on
+/// its own such as a round Play: set its `.buttonBorderShape(_:)` beside it. Left to the system, the
+/// symbol took the text colour around the button and drew black on blue.
+struct DulcetProminentGlassButtonStyle: PrimitiveButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        DulcetProminentButtonBody(configuration: configuration, isGlass: true)
+    }
+}
+
+extension PrimitiveButtonStyle where Self == DulcetProminentGlassButtonStyle {
+    static var dulcetProminentGlass: DulcetProminentGlassButtonStyle { DulcetProminentGlassButtonStyle() }
+}
+#endif
+
 private struct DulcetProminentButtonBody: View {
     let configuration: PrimitiveButtonStyleConfiguration
+    var isGlass = false
     @Environment(\.isEnabled) private var isEnabled
 #if os(macOS)
     @Environment(\.controlActiveState) private var controlActiveState
 #endif
 
-    var body: some View {
-        Button(role: configuration.role, action: configuration.trigger) {
+    @ViewBuilder var body: some View {
+        let button = Button(role: configuration.role, action: configuration.trigger) {
             configuration.label.dulcetProminentLabelStyle(labelPair)
         }
-        .buttonStyle(.borderedProminent)
+#if os(iOS) || os(macOS)
+        if #available(iOS 26.0, macOS 26.0, *), isGlass {
+            button.buttonStyle(.glassProminent)
+        } else {
+            button.buttonStyle(.borderedProminent)
+        }
+#else
+        button.buttonStyle(.borderedProminent)
+#endif
     }
 
     /// Nil leaves the label to the system.
@@ -139,7 +163,7 @@ struct DulcetHeaderPlayAction: View {
     private var shownSymbol: String { isPlaying ? "pause.fill" : "play.fill" }
 
     private var collectionControlSize: ControlSize {
-#if os(iOS)
+#if os(iOS) || os(macOS)
         .large
 #else
         .regular
@@ -159,6 +183,8 @@ struct DulcetHeaderPlayAction: View {
             )
 #if os(iOS)
             .labelStyle(DulcetCollectionPlayLabelStyle())
+#else
+            .labelStyle(DulcetMacCollectionActionLabelStyle())
 #endif
         } else {
             Button(action: action) {
@@ -211,8 +237,21 @@ private struct DulcetCollectionPlayLabelStyle: LabelStyle {
 }
 #endif
 
+#if os(macOS)
+/// Play and Shuffle side by side, as wide as each other, and as wide with Pause as with Play.
+struct DulcetMacCollectionActionLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: DulcetSpacing.xxs) {
+            configuration.icon.accessibilityHidden(true)
+            configuration.title
+        }
+        .frame(minWidth: DulcetMetrics.macDetailActionMinWidth)
+    }
+}
+#endif
+
 /// Shuffle has its own label on Mac and TV. The recognizable symbol gets a touch target and
-/// a spoken label on iPhone and iPad.
+/// a spoken label on iPhone and iPad, and grows with the text as Play beside it does.
 struct DulcetHeaderShuffleAction: View {
     let isEnabled: Bool
     let action: () -> Void
@@ -220,9 +259,12 @@ struct DulcetHeaderShuffleAction: View {
     var body: some View {
         Button(action: action) {
 #if os(iOS)
-            Image(systemName: "shuffle")
-                .font(.body.weight(.semibold))
-                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            // A line of text, as in Play: the symbol alone is lower, and so was its circle.
+            ZStack {
+                Text(verbatim: " ")
+                Image(systemName: "shuffle")
+            }
+            .font(.body.weight(.semibold))
 #else
             Label(DulcetStrings.shuffle, systemImage: "shuffle")
                 .lineLimit(1)
@@ -232,7 +274,9 @@ struct DulcetHeaderShuffleAction: View {
 #if os(iOS)
         .controlSize(.large)
         .buttonBorderShape(.circle)
-        .accessibilityShowsLargeContentViewer()
+#elseif os(macOS)
+        .controlSize(.large)
+        .labelStyle(DulcetMacCollectionActionLabelStyle())
 #endif
         .accessibilityLabel(DulcetStrings.shuffle)
         .disabled(!isEnabled)

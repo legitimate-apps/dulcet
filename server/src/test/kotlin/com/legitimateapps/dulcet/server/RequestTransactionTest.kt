@@ -3,6 +3,7 @@ package com.legitimateapps.dulcet.server
 import com.legitimateapps.dulcet.server.auth.AuthOutcome
 import com.legitimateapps.dulcet.server.auth.User
 import com.legitimateapps.dulcet.server.db.Db
+import com.legitimateapps.dulcet.server.media.RequestFiles
 import com.legitimateapps.dulcet.server.scan.Probe
 import com.legitimateapps.dulcet.server.scan.Scanner
 import com.legitimateapps.dulcet.server.v1.API_SCOPES
@@ -11,6 +12,7 @@ import com.legitimateapps.dulcet.server.v1.Principal
 import com.legitimateapps.dulcet.server.v1.WebhookResult
 import com.legitimateapps.dulcet.server.v1.WebhookTransport
 import com.legitimateapps.dulcet.server.v1.j
+import com.legitimateapps.dulcet.server.v1.whole
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.embeddedServer
 import kotlinx.coroutines.runBlocking
@@ -45,8 +47,8 @@ class RequestTransactionTest {
     private inner class Server(val ctx: ServerContext, private val port: Int) {
         val db get() = ctx.db
         private val http = HttpClient.newHttpClient()
-        val owner = ctx.users.create("owner", PASSWORD, true)
-        val listener = ctx.users.create("listener", PASSWORD, false)
+        val owner = ctx.users.find("owner") ?: ctx.users.create("owner", PASSWORD, true)
+        val listener = ctx.users.find("listener") ?: ctx.users.create("listener", PASSWORD, false)
         fun token(user: User, scopes: Set<String> = API_SCOPES - if (user.isAdmin) emptySet() else setOf("admin")) = ctx.apiAuth.bootstrapPersonal(user, scopes)
 
         fun ask(method: String, path: String, token: String? = null, body: JsonObject? = null, vararg headers: Pair<String, String>): Answer {
@@ -115,9 +117,13 @@ class RequestTransactionTest {
                 execute("INSERT INTO album_artist(album_id,artist_id,name,position) VALUES('album','artist','Artist',0)")
                 for (i in 1..3) for (role in listOf("artist", "albumartist")) execute("INSERT INTO track_artist(track_id,role,artist_id,name,position) VALUES(?,?,'artist','Artist',0)", "t$i", role)
             }
-            val server = embeddedServer(CIO, port = 0, host = "127.0.0.1") { dulcetModule(ctx) }.start(wait = false)
-            try { Server(ctx, runBlocking { server.engine.resolvedConnectors().first().port }).test() } finally { server.stop(0, 1000) }
+            runServer(ctx, test)
         }
+    }
+
+    private fun runServer(ctx: ServerContext, test: Server.() -> Unit) {
+        val server = embeddedServer(CIO, port = 0, host = "127.0.0.1") { dulcetModule(ctx) }.start(wait = false)
+        try { Server(ctx, runBlocking { server.engine.resolvedConnectors().first().port }).test() } finally { server.stop(0, 1000) }
     }
 
     private fun Server.playlist(owner: User, id: String = "list", public: Boolean = true, vararg tracks: String) = db.write {
@@ -338,6 +344,64 @@ class RequestTransactionTest {
         whileWriting { paths.forEach { path -> assertEquals(200, promptly { ask("GET", "/dulcet/v1$path", token) }.status, path) } }
     }
 
+    /** A scan may write for a long time, and the songs it wrote last are the ones people open. */
+    @Test fun anAlbumPageAndItsPicturesDoNotWaitForAWriter() = serving {
+        Fixtures.jpeg(ctx.config.musicFolder.resolve("cover.jpg"), 64)
+        db.write { execute("UPDATE album SET folder_art='cover.jpg'") }
+        val old = token(listener)
+        val art = ask("GET", "/dulcet/v1/albums/album", old).json["artwork"]!!.jsonObject["id"]!!.jsonPrimitive.content
+        val token = token(listener)
+        fun addresses() = ask("POST", "/dulcet/v1/media/urls", token, j("requests" to listOf(16, 32).map { j("kind" to "artwork", "id" to art, "size" to it) })).also { assertEquals(200, it.status, it.text) }
+            .json["urls"]!!.jsonArray.map { it.jsonObject["url"]!!.jsonPrimitive.content to it.jsonObject["expiresAt"] }
+        lateinit var first: List<Pair<String, JsonElement?>>
+        whileWriting {
+            assertEquals(200, promptly { ask("GET", "/dulcet/v1/albums/album", token) }.status)
+            first = promptly { addresses() }
+            assertEquals(first, promptly { addresses() }, "The same address before it is written down")
+            assertEquals(200, promptly { ask("GET", "/${first[0].first}") }.status)
+        }
+        assertEquals(first, addresses())
+        assertEquals(2L, db.read { long("SELECT COUNT(*) FROM api_artwork_grant") })
+        db.write { execute("UPDATE api_artwork_grant SET expires=1") }
+        ctx.apiMedia.javaClass.declaredFields.single { it.name == "granted" }.apply { isAccessible = true }.get(ctx.apiMedia).let { (it as MutableMap<*, *>).clear() }
+        assertNotEquals(first, addresses(), "One that ran out is replaced")
+        db.write { revokeAll(listener) }
+        assertEquals(403, ask("GET", "/${first[0].first}").status)
+    }
+
+    /** An address is given out before it is written down, and must not outlive the sign-in it was made for. */
+    @Test fun aPictureAddressEndsWithItsSignInBeforeItIsWrittenDown() = serving {
+        Fixtures.jpeg(ctx.config.musicFolder.resolve("cover.jpg"), 64)
+        db.write { execute("UPDATE album SET folder_art='cover.jpg'") }
+        val art = ask("GET", "/dulcet/v1/albums/album", token(listener)).json["artwork"]!!.jsonObject["id"]!!.jsonPrimitive.content
+        fun address(token: String) = ask("POST", "/dulcet/v1/media/urls", token, j("requests" to listOf(j("kind" to "artwork", "id" to art, "size" to 16))))
+        fun Answer.url() = also { assertEquals(200, it.status, it.text) }.json["urls"]!!.jsonArray[0].jsonObject["url"]!!.jsonPrimitive.content
+        fun written() = db.read { long("SELECT COUNT(*) FROM api_artwork_grant") }
+
+        // Signed, then revoked, then written down: the writer is kept so that the row can't be stored in between.
+        val token = token(listener)
+        val held = db.writers()
+        held.lock()
+        val url = try {
+            val url = promptly { address(token) }.url()
+            assertEquals(200, promptly { ask("GET", "/$url") }.status)
+            DriverManager.getConnection("jdbc:sqlite:${db.file}").use { other -> other.createStatement().use { it.execute("UPDATE api_grant SET revoked=1 WHERE user_id='${listener.id}'") } }
+            assertEquals(403, promptly { ask("GET", "/$url") }.status)
+            assertEquals(401, promptly { address(token) }.status)
+            assertEquals(0L, promptly { written() }, "Refused before it was written down")
+            url
+        } finally { held.unlock() }
+        db.write { }
+        assertEquals(1L, written())
+        assertEquals(403, ask("GET", "/$url").status, "Nor does writing it down bring it back")
+
+        // Revoked after the request was let in and before it signs.
+        val second = token(listener)
+        val late = justBefore("FROM api_artwork_grant", listOf("UPDATE api_grant SET revoked=1 WHERE user_id='${listener.id}'")) { address(second) }
+        if (late.status == 200) assertEquals(403, ask("GET", "/${late.url()}").status) else assertEquals(401, late.status, late.text)
+        assertEquals(401, address(second).status)
+    }
+
     @Test fun historyPastItsTimeIsRefusedBeforeItIsDeleted() = serving {
         val token = token(listener)
         val cursor = ask("GET", "/dulcet/v1/sync/changes?start=now", token).json["nextCursor"]!!.jsonPrimitive.content
@@ -347,6 +411,259 @@ class RequestTransactionTest {
         assertEquals(rows, db.read { long("SELECT COUNT(*) FROM api_journal WHERE at=1") }, "Only maintenance deletes")
         ctx.journal.prune()
         assertEquals(410, ask("GET", "/dulcet/v1/sync/changes?cursor=$cursor", token).status)
+    }
+
+    @Test fun upgradedReadRunsOnlyTheCommittedAction() = serving {
+        val actions = mutableListOf<Int>()
+        var attempts = 0
+        runBlocking {
+            ctx.whole(false) {
+                val attempt = ++attempts
+                RequestFiles.afterAnswer { actions.add(attempt) }
+                db.write { execute("UPDATE meta SET value=value WHERE key='nothing'") }
+            }
+        }
+        assertEquals(2, attempts)
+        assertEquals(listOf(2), actions)
+    }
+
+    @Test fun simultaneousRadioRequestsBuildOnce() = serving {
+        val start = java.util.concurrent.CyclicBarrier(12)
+        var builds = 0
+        db.workObserver = object : Db.WorkObserver {
+            override fun transaction(write: Boolean) {}
+            override fun statement(sql: String) {
+                if ("SELECT g.track_id,g.genre FROM track_genre" in sql) builds++
+            }
+        }
+        try {
+            val requests = List(12) {
+                CompletableFuture.supplyAsync({
+                    start.await()
+                    runBlocking { ctx.whole(false) { ctx.radio.page(listener.id) } }
+                }, { thread(block = it::run) })
+            }
+            requests.forEach { it.get(10, TimeUnit.SECONDS) }
+            assertEquals(1, builds)
+        } finally { db.workObserver = null }
+    }
+
+    @Test fun exportSpoolsDuringTheReadWithoutArtwork() = serving {
+        playlist(listener, "first")
+        playlist(listener, "second")
+        db.write { execute("UPDATE playlist SET comment=? WHERE id='first'", "x".repeat(64 * 1024)) }
+        val token = token(listener)
+        var spooled = false
+        db.workObserver = object : Db.WorkObserver {
+            override fun transaction(write: Boolean) {}
+            override fun statement(sql: String) {
+                if ("SELECT p.*,u.name AS owner_name" in sql) {
+                    Files.newDirectoryStream(ctx.config.dataFolder, "api-export-*.ndjson").use { files ->
+                        if (files.any { Files.size(it) > 0 }) spooled = true
+                    }
+                }
+            }
+        }
+        val answer = try { ask("GET", "/dulcet/v1/me/export", token) } finally { db.workObserver = null }
+        assertEquals(200, answer.status)
+        assertTrue(spooled, "First playlist should already be on disk when reading the second")
+        assertFalse("artwork" in answer.text)
+    }
+
+    private fun Server.albumPictures(): List<String> {
+        val answer = ask("GET", "/dulcet/v1/albums?limit=100", token(owner))
+        assertEquals(200, answer.status, answer.text)
+        return answer.json.getValue("items").jsonArray.map {
+            it.jsonObject.getValue("artwork").jsonObject.getValue("id").jsonPrimitive.content
+        }
+    }
+
+    @Test fun fortySlowColdCoversAllArrive() = serving {
+        val root = ctx.config.musicFolder
+        Fixtures.jpeg(root.resolve("0.jpg"), 64)
+        db.write {
+            execute("UPDATE album SET folder_art='0.jpg'")
+            for (i in 1..39) {
+                Files.copy(root.resolve("0.jpg"), root.resolve("$i.jpg"))
+                execute("""INSERT INTO album(id,name,sort_name,album_artist,artist_id,compilation,song_count,duration,size,created,search,folder_art)
+                    VALUES(?,?,?,'Artist','artist',0,1,60,10,1,'album',?)""", "a$i", "Album $i", "Album $i", "$i.jpg")
+                execute("""INSERT INTO track(id,path,folder_id,parent_dir,mtime,size,title,album,album_id,artist,artist_id,album_artist,album_artist_id,duration,bitrate,suffix,content_type,created,updated,search)
+                    VALUES(?,?,1,'',0,10,'Song','Album',?,'Artist','artist','Artist','artist',60,100000,'flac','audio/flac',1,1,'song')""", "song$i", "song$i.flac", "a$i")
+            }
+        }
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        ctx.artwork.onPictureRead = { reads.incrementAndGet(); Thread.sleep(300) }
+        assertEquals(40, albumPictures().size)
+        assertEquals(40, reads.get())
+    }
+
+    @Test fun slowActiveCoverSurvivesWhileOtherCoversFinish() = runBlocking {
+        val slow = Path.of("slow")
+        val pulse = Path.of("pulse")
+        val result = RequestFiles.answer {
+            RequestFiles.attempt {
+                val stamps = checkNotNull(RequestFiles.current).stamps
+                fun read(path: Path, millis: Long) = try {
+                    stamps.get(path) { Thread.sleep(millis); path.toString() }
+                } catch (_: RequestFiles.Missing) { null }
+                read(slow, 5500) to read(pulse, 2500)
+            }
+        }
+        assertEquals("slow" to "pulse", result)
+    }
+
+    @Test fun onlyRealPicturesPersistAndTheOldestKeysExpire() = serving {
+        albumPictures()
+        assertEquals(0L, db.read { long("SELECT COUNT(*) FROM api_artwork_source") })
+        db.write {
+            execute("INSERT INTO api_artwork VALUES('old','image/jpeg')")
+            execute("""WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100000)
+                INSERT INTO api_artwork_source SELECT i,'old','image/jpeg' FROM n""")
+            execute("UPDATE album SET folder_art='cover.jpg'")
+        }
+        Fixtures.jpeg(ctx.config.musicFolder.resolve("cover.jpg"), 64)
+        val id = albumPictures().single()
+        db.write {
+            assertEquals(100000L, long("SELECT COUNT(*) FROM api_artwork_source"))
+            assertEquals(0L, long("SELECT COUNT(*) FROM api_artwork_source WHERE key='1'"))
+            assertEquals(1L, long("SELECT COUNT(*) FROM api_artwork_source WHERE artwork_id=?", id))
+            execute("DELETE FROM api_artwork WHERE id=?", id)
+            assertEquals(0L, long("SELECT COUNT(*) FROM api_artwork_source WHERE artwork_id=?", id))
+        }
+    }
+
+    @Test fun restartReusesPicturesUntilTheFileChanges() {
+        val root = createTempDirectory("restart-art")
+        val config = Config(musicFolder = Files.createDirectories(root.resolve("music")),
+            dataFolder = Files.createDirectories(root.resolve("data")), scanOnStart = false,
+            port = 0, bind = "127.0.0.1", ffmpeg = Fixtures.ffmpeg, ffprobe = Fixtures.ffprobe, lrclibUrl = null,
+            discover = com.legitimateapps.dulcet.server.discover.DiscoverSettings(enabled = false))
+        fun reopen() = ServerContext(config, Db.open(config.dataFolder.resolve("library.db")))
+        val cover = config.musicFolder.resolve("cover.jpg")
+        Fixtures.jpeg(cover, 64)
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        lateinit var original: String
+        serving(reopen()) {
+            db.write { execute("UPDATE album SET folder_art='cover.jpg'") }
+            ctx.artwork.onPictureRead = { reads.incrementAndGet() }
+            original = albumPictures().single()
+            assertEquals(1, reads.getAndSet(0))
+        }
+        reopen().use { context ->
+            context.db.use {
+                runServer(context) {
+                    ctx.artwork.onPictureRead = { reads.incrementAndGet() }
+                    assertEquals(original, albumPictures().single())
+                    assertEquals(0, reads.get())
+                    Fixtures.jpeg(cover, 128)
+                    assertNotEquals(original, albumPictures().single())
+                    assertEquals(1, reads.get())
+                }
+            }
+        }
+    }
+
+    @Test fun waitedRadioBuildLeavesAllThreeColdArtistLookups() = serving {
+        val radio = RadioStations(ctx)
+        Fixtures.jpeg(ctx.config.musicFolder.resolve("Artist/artist.jpg"), 64)
+        db.write { execute("UPDATE track SET parent_dir='Artist/Album'") }
+        val building = CountDownLatch(1)
+        val waiting = CountDownLatch(1)
+        db.workObserver = object : Db.WorkObserver {
+            override fun transaction(write: Boolean) {}
+            override fun statement(sql: String) {
+                if ("SELECT g.track_id,g.genre FROM track_genre" in sql) {
+                    // Db serializes observer callbacks. The waiter needs to open a reader.
+                    db.workObserver = null
+                    building.countDown()
+                    check(waiting.await(10, TimeUnit.SECONDS))
+                }
+            }
+        }
+        try {
+            val build = CompletableFuture.supplyAsync { radio.page(listener.id) }
+            assertTrue(building.await(10, TimeUnit.SECONDS))
+            var passes = 0
+            val picture = runBlocking {
+                ctx.whole(false) {
+                    passes++
+                    RequestFiles.onAbort { waiting.countDown() }
+                    radio.page(listener.id)
+                    ctx.apiMedia.artworkRef("artist", Principal(listener, "", null, API_SCOPES))
+                }
+            }
+            build.get(10, TimeUnit.SECONDS)
+            assertEquals(5, passes)
+            assertNotNull(picture)
+        } finally {
+            waiting.countDown()
+            db.workObserver = null
+        }
+    }
+
+    @Test fun stalledCoversLeaveAudioAndLyricsFreeAndExpireWithoutArtwork() = serving {
+        db.write { execute("DELETE FROM track") }
+        val root = ctx.config.musicFolder
+        val picture = root.resolve("picture.jpg").also { Fixtures.jpeg(it, 64) }
+        for (i in 1..5) Fixtures.track(root.resolve("$i/1.flac"), 0.3,
+            mapOf("title" to "Song $i", "album" to "Album $i", "artist" to "Artist $i"), picture)
+        Files.writeString(root.resolve("1/1.txt"), "silver oars")
+        ctx.scanner.scan()
+        ctx.lyricsSearch.awaitIdle()
+        val token = token(owner)
+        val albums = db.read { query("SELECT DISTINCT album_id FROM track") { it.string("album_id") } }
+        assertEquals(5, albums.size)
+        val song = db.read { string("SELECT id FROM track LIMIT 1")!! }
+        val entered = CountDownLatch(4)
+        val release = CountDownLatch(1)
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val identity = ctx.artwork.identity
+        ctx.artwork.identity = {
+            calls.incrementAndGet()
+            entered.countDown()
+            release.await(20, TimeUnit.SECONDS)
+            identity(it)
+        }
+        fun <T> launch(work: () -> T) = CompletableFuture.supplyAsync(work, { thread(block = it::run) })
+        fun album(id: String) = launch { ask("GET", "/dulcet/v1/albums/$id", token) }
+        fun noPicture(answer: Answer) {
+            assertEquals(200, answer.status)
+            assertFalse("artwork" in answer.json)
+        }
+        try {
+            val active = albums.take(4).map(::album)
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            val start = System.nanoTime()
+            fun remaining(ms: Long) = ms - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
+            val queued = album(albums.last())
+            val sync = launch { ask("GET", "/dulcet/v1/sync/changes?start=snapshot&types=album", token) }
+            val media = launch {
+                val grant = ask("POST", "/dulcet/v1/media/urls", token, j("requests" to listOf(j("kind" to "original", "id" to song))))
+                val url = grant.json.getValue("urls").jsonArray.single().jsonObject.getValue("url").jsonPrimitive.content
+                ask("GET", "/$url")
+            }
+            val decision = launch { ask("POST", "/dulcet/v1/playback/decisions", token,
+                j("trackId" to song, "profile" to j("directPlay" to listOf(j("container" to "flac", "codec" to "flac"))))) }
+            val lyrics = launch { rest("searchDulcetLyrics", listener, "query" to "silver oars") }
+            CompletableFuture.allOf(media, decision, lyrics).get(2, TimeUnit.SECONDS)
+            assertTrue(media.get().text.startsWith("fLaC"))
+            assertEquals(200, decision.get().status)
+            assertTrue("silver oars" in lyrics.get().toString())
+            noPicture(queued.get(remaining(6000), TimeUnit.MILLISECONDS))
+            assertTrue(remaining(4500) <= 0)
+            val failed = sync.get(remaining(6000), TimeUnit.MILLISECONDS)
+            assertEquals(503, failed.status, failed.text)
+            assertEquals("5", failed.headers.firstValue("Retry-After").get())
+            assertTrue("upstream-unavailable" in failed.text)
+            assertFalse("nextCursor" in failed.text)
+            CompletableFuture.allOf(*active.toTypedArray()).get(remaining(6000), TimeUnit.MILLISECONDS)
+            active.forEach { noPicture(it.get()) }
+            noPicture(album(albums.last()).get(2500, TimeUnit.MILLISECONDS))
+            assertEquals(4, calls.get())
+        } finally {
+            release.countDown()
+            ctx.artwork.identity = identity
+        }
     }
 
     @Test fun coversNobodyHasReadYetDoNotTakeEveryReader() {
@@ -391,6 +708,77 @@ class RequestTransactionTest {
             val covers = answers.map { it.get(60, TimeUnit.SECONDS).json["artwork"]!!.jsonObject["id"]!!.jsonPrimitive.content }
             assertEquals(200, ask("GET", "/dulcet/v1/artwork/${covers.first()}", token).status)
         }
+    }
+
+    @Test fun stalledCoverMetadataLeavesReadersFree() = serving {
+        val token = token(listener)
+        val image = java.awt.image.BufferedImage(8, 8, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        javax.imageio.ImageIO.write(image, "png", ctx.config.musicFolder.resolve("cover.png").toFile())
+        db.write { execute("UPDATE album SET folder_art='cover.png'") }
+        val paths = listOf("albums", "albums/album", "search?q=album", "artists/artist")
+        fun page(path: String) = ask("GET", "/dulcet/v1/$path", token)
+        paths.forEach { assertTrue("\"artwork\"" in page(it).text, it) }
+        val started = CountDownLatch(4)
+        val release = CountDownLatch(1)
+        val held = AtomicBoolean()
+        val identity = ctx.artwork.identity
+        ctx.artwork.identity = {
+            if (db.heldByCurrentThread()) held.set(true)
+            started.countDown()
+            release.await(30, TimeUnit.SECONDS)
+            identity(it)
+        }
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(25)
+        val pages = List(12) { i -> pool.submit<Answer> { page(paths[i % paths.size]) } }
+        try {
+            assertTrue(started.await(10, TimeUnit.SECONDS))
+            fun quick(request: () -> Unit) = pool.submit<Unit> { request() }.get(2, TimeUnit.SECONDS)
+            quick { assertEquals("ok", rest("ping", listener)["status"]!!.jsonPrimitive.content) }
+            val lists = List(12) { pool.submit<JsonObject> { rest("getAlbumList2", listener, "type" to "newest") } }
+            quick { assertEquals(200, page("sync/changes?start=now").status) }
+            lists.forEach { assertEquals("ok", it.get(10, TimeUnit.SECONDS)["status"]!!.jsonPrimitive.content) }
+            quick { assertEquals("ok", rest("star", listener, "id" to "t1")["status"]!!.jsonPrimitive.content) }
+            quick { assertTrue("Track 1" in page("me/favorites").text) }
+            quick { assertTrue("favorite" in page("me/export").text) }
+            assertFalse(held.get())
+        } finally {
+            release.countDown()
+            pool.shutdown()
+            pages.forEach { assertEquals(200, it.get(30, TimeUnit.SECONDS).status) }
+        }
+    }
+
+    @Test fun theLastRoundOmitsAnUnresolvedPictureEvenInAWrite() = serving {
+        val principal = Principal(listener, "", null, API_SCOPES)
+        for (i in 1..4) Files.write(ctx.config.musicFolder.resolve("cover-$i.png"), byteArrayOf(i.toByte()))
+        var rounds = 0
+        val result = runBlocking {
+            ctx.whole(true) {
+                rounds++
+                db.write { execute("UPDATE track SET title=title || '!' WHERE id='t1'") }
+                // A different file on every pass, even after the last lookup.
+                db.write { execute("UPDATE album SET folder_art=?", "cover-$rounds.png") }
+                ctx.apiMedia.artworkRef("album", principal)
+            }
+        }
+        assertNull(result)
+        assertEquals(4, rounds)
+        assertEquals("Track 1!", db.read { string("SELECT title FROM track WHERE id='t1'") })
+        assertEquals("cover-4.png", db.read { string("SELECT folder_art FROM album") })
+    }
+
+    @Test fun randomPagesKeepTheirCursorSeedWhilePicturesLoad() = serving {
+        val principal = Principal(listener, "", null, API_SCOPES)
+        val cursors = mutableListOf<JsonElement>()
+        val result = runBlocking {
+            ctx.whole(false) {
+                ctx.apiCatalog.page("track", principal, mapOf("sort" to "random", "limit" to "1"))
+                    .also { cursors += it.getValue("nextCursor") }
+            }
+        }
+        assertTrue(cursors.size > 1)
+        assertEquals(1, cursors.distinct().size)
+        assertTrue("artwork" in result.getValue("items").jsonArray.single().jsonObject)
     }
 
     /** An album page used to look at every song there is while it held a reader. */
@@ -449,7 +837,7 @@ class RequestTransactionTest {
     private companion object {
         const val PASSWORD = "first-password"
         /** Statements about the caller's token and account, which are read before the answer too, and those every transaction makes. */
-        val ACCOUNT_ONLY = listOf("name_search_v1", "FROM api_credential", "FROM api_grant", "FROM user WHERE", "password_", "UPDATE api_grant", "UPDATE api_credential", "total_changes()", "UPDATE api_device", "FROM api_event", "FROM api_webhook",
+        val ACCOUNT_ONLY = listOf("name_search_v2", "FROM api_credential", "FROM api_grant", "FROM user WHERE", "password_", "UPDATE api_grant", "UPDATE api_credential", "total_changes()", "UPDATE api_device", "FROM api_event", "FROM api_webhook",
             "api_journal", "api_visibility", "FROM now_playing", "DELETE FROM api_event", "sqlite_sequence", "INTO api_event_scan_seen", "FROM api_scan s", "wishlist_scan_pending")
     }
 }

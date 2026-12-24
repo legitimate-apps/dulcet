@@ -445,18 +445,18 @@ func searchFieldUsesTheNativeWindowToolbarAcrossFlexibleContentStates() async th
         window.makeKeyAndOrderFront(nil)
         defer { window.close() }
 
-        var searchItem: NSSearchToolbarItem?
+        var searchField: NSSearchField?
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
         repeat {
             view.superview?.layoutSubtreeIfNeeded()
-            searchItem = window.toolbar?.items.compactMap { $0 as? NSSearchToolbarItem }.first
-            if let field = searchItem?.searchField, field.window === window, field.frame.height > 0 {
+            searchField = window.toolbar?.items.lazy.compactMap(\.dulcetSearchField).first
+            if let field = searchField, field.window === window, field.frame.height > 0 {
                 break
             }
             try await Task.sleep(for: .milliseconds(50))
         } while ContinuousClock.now < deadline
 
-        let field = try #require(searchItem?.searchField, "\(state.rawValue) must publish a native search toolbar item")
+        let field = try #require(searchField, "\(state.rawValue) must publish a native search field in the toolbar")
         #expect(field.window === window)
         #expect(field.placeholderString == DulcetStrings.searchPrompt)
         #expect(field.frame.height >= field.intrinsicContentSize.height)
@@ -658,6 +658,19 @@ func renderedFixtureStatesExerciseEveryRegisteredContrastPair() {
         selectedRow.frame = NSRect(x: 0, y: 0, width: 480, height: 60)
         selectedRow.layoutSubtreeIfNeeded()
         selectedRow.displayIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+    }
+
+    // Search's best matches need a reader's answer: a song's row on their plate draws both of its pairs.
+    if let track = selecting.snapshot.albums.first?.tracks.first {
+        let card = NSHostingView(rootView: DulcetMacSearchCard {
+            DulcetTrackRow(track: track, showAlbum: true, index: 2, surface: .plate, onActivate: {})
+        }
+        .environment(selecting)
+        .onDulcetRegisteredContrastPairs { observed.formUnion($0) })
+        card.frame = NSRect(x: 0, y: 0, width: 480, height: 60)
+        card.layoutSubtreeIfNeeded()
+        card.displayIfNeeded()
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
     }
 

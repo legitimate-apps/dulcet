@@ -66,7 +66,7 @@ class MobileGroupedSearchTest {
                         credits = emptyList(), albumTitle = null, year = null, duration = null, discNumber = null,
                         trackNumber = null, sourceContainer = null, mediaSourceId = null, artworkKey = null,
                     ),
-                    index = 0, account = null, deviceOnly = false, unavailableOffline = false,
+                    index = 0, account = null, unavailableOffline = false,
                     onActivate = {}, onPlay = {}, onQueue = {},
                 )
             }

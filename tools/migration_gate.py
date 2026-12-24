@@ -1439,6 +1439,9 @@ def main() -> None:
          ("download_policy_state: compared cache rows changed",)),
     )
     prove_negative_controls(fixtures[20], 20, current, download_format_controls)
+    library_added_controls = (("my_library_added_time_erased", "UPDATE my_library_item SET added_at = NULL;",
+                               ("my_library_item: compared cache rows changed",)),)
+    prove_negative_controls(fixtures[21], 21, current, library_added_controls)
     context_controls = (("playlist_context_erased", "UPDATE scrobble_outbox SET playlist_raw_id = NULL;",
                          ("scrobble_outbox: protected rows changed",)),)
     prove_negative_controls(fixtures[current], current, current, context_controls)
@@ -1453,7 +1456,7 @@ def main() -> None:
     prove_negative_controls(fixtures[current], current, current, queue_controls)
     control_count = (
         len(context_controls) + len(queue_controls) + len(loudness_controls)
-        + len(library_shows_controls) + len(download_format_controls)
+        + len(library_shows_controls) + len(download_format_controls) + len(library_added_controls)
         +         len(NEGATIVE_CONTROLS)
         + len(PIN_NEGATIVE_CONTROLS)
         + len(PROTECTED_PIN_NEGATIVE_CONTROLS)

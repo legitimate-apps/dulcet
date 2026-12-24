@@ -887,8 +887,8 @@ internal fun parseReaderSearch3(body: String): CacheEntities {
 /**
  * The `dulcetListens` figure of each song in a `search3` answer: its worldwide listens, written by Dulcet Server from the
  * artist's stored popularity (spec §28, 2026-11-26). Songs without the field, and every other server, are absent from the
- * map, never zero. It is never stored in the seen-cache: it only orders one search's Top Result, so a malformed figure
- * is skipped rather than failing the search.
+ * map, never zero. It only orders search results ([BoundSeenCache.rememberListens] keeps it for the next search), so a
+ * malformed figure is skipped rather than failing the search.
  */
 internal fun parseReaderSearch3Listens(body: String): Map<String, Long> {
     val result = parseLibraryEnvelope(body)?.payload?.get("searchResult3") as? JsonObject ?: return emptyMap()
@@ -909,7 +909,30 @@ internal data class DulcetLibraryPageBody(
     val songCount: Int,
     val entities: CacheEntities,
     val showsEverything: Boolean? = null,
+    /** Version 3 only: the figure over the ids of every song in the library. */
+    val songSet: String? = null,
+    /** Version 3 only: the listed songs that are in through their album alone. */
+    val songsByAlbum: Set<String> = emptySet(),
+    /** Version 3 only: when each listed item came into the library. */
+    val addedAt: Map<Pair<CacheItemKind, String>, Long> = emptyMap(),
+    val serverTotals: ServerLibraryTotals? = null,
 )
+
+/** How much music is on the server that this account may see. */
+internal data class ServerLibraryTotals(val artists: Int, val albums: Int, val songs: Int, val genres: Int, val playlists: Int)
+
+/** Null unless the server states all of them: Dulcet Server does since it counts them once for each scan. */
+private fun JsonObject.serverLibraryTotals(): ServerLibraryTotals? {
+    val server = this["server"] as? JsonObject ?: return null
+    fun count(name: String): Int? = server.int(name)?.takeIf { it >= 0 }
+    return ServerLibraryTotals(
+        artists = count("artistCount") ?: return null,
+        albums = count("albumCount") ?: return null,
+        songs = count("songCount") ?: return null,
+        genres = count("genreCount") ?: return null,
+        playlists = count("playlistCount") ?: return null,
+    )
+}
 
 internal fun parseReaderDulcetLibrary(body: String): DulcetLibraryPageBody {
     val payload = parseLibraryEnvelope(body)?.payload ?: malformed()
@@ -919,6 +942,16 @@ internal fun parseReaderDulcetLibrary(body: String): DulcetLibraryPageBody {
         "everything" -> true
         "added" -> false
         else -> null
+    }
+    val songsByAlbum = mutableSetOf<String>()
+    val addedAt = mutableMapOf<Pair<CacheItemKind, String>, Long>()
+    for ((name, kind) in listOf("artist" to CacheItemKind.Artist, "album" to CacheItemKind.Album, "song" to CacheItemKind.Track)) {
+        library.arrayOrEmpty(name).forEach { element ->
+            val item = element as? JsonObject ?: return@forEach
+            val id = item.string("id") ?: return@forEach
+            item.string("dulcetAdded")?.let(::parseIsoInstantMillis)?.let { addedAt[kind to id] = it }
+            if (item["dulcetInLibraryByAlbum"] == JsonPrimitive(true)) songsByAlbum += id
+        }
     }
     return DulcetLibraryPageBody(
         libraryClock = library.string("changed")?.takeIf(String::isNotBlank),
@@ -931,6 +964,10 @@ internal fun parseReaderDulcetLibrary(body: String): DulcetLibraryPageBody {
             tracks = library.arrayOrEmpty("song").map { (it as? JsonObject ?: malformed()).readerTrack(null) }.distinctBy { it.rawId },
         ),
         showsEverything = showsEverything,
+        songSet = library.string("songSet")?.takeIf(String::isNotBlank),
+        songsByAlbum = songsByAlbum,
+        addedAt = addedAt,
+        serverTotals = library.serverLibraryTotals(),
     )
 }
 
