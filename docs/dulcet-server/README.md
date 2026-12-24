@@ -125,7 +125,8 @@ server from Deezer (`cdn-images.dzcdn.net`), never by the app. The page of such 
 album or its artist is asked for there too. Once someone asks for an album, the server looks it up at MusicBrainz
 by its barcode, or its title and artist; a song by its ISRC, there and at Deezer. Lidarr gets the album's MusicBrainz id.
 When someone opens an album whose track numbers skip some, the server asks Deezer for **that album's title and artist**
-to find the complete one, and keeps the answer until the album's songs change. Nothing
+to find the complete one, and keeps the answer until the album's songs change. It asks Deezer the same about an
+album somebody opens in New when MusicBrainz takes longer than a second to name the songs. Nothing
 else goes with any of it: no account, no device, nothing else of the library. The server doesn't log the words.
 It keeps the answers for a while so the same search isn't asked twice. With `wish-delivery=off` the words go to
 MusicBrainz only; with `discover=off` they go nowhere.
