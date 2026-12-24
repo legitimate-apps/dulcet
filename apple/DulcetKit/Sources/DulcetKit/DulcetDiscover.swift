@@ -64,7 +64,7 @@ public struct DulcetDiscoverAvailability: Sendable, Hashable {
     }
 }
 
-public struct DulcetDiscoverItem: Sendable, Hashable {
+public struct DulcetDiscoverItem: Identifiable, Sendable, Hashable {
     public var id: String
     public var kind: String
     public var target: DulcetDiscoverTarget?

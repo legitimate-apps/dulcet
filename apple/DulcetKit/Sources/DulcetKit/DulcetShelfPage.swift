@@ -103,7 +103,10 @@ enum DulcetHeldCards {
 @Observable
 final class DulcetShelfPageModel {
     enum Kind { case home, new }
-    enum Slot: Hashable, Sendable { case cards, shelf(DulcetListenNowShelf), notOnServer }
+    enum Slot: Hashable, Sendable { case cards, shelf(DulcetListenNowShelf), requests, outside(DulcetDiscoverShelf)
+        /// How high it is, nobody knows before it comes.
+        var isPlaceless: Bool { switch self { case .requests, .outside: true; case .cards, .shelf: false } }
+    }
 
     let kind: Kind
     /// False until the stored page has been read. Until then the page shows the places it holds.
@@ -121,7 +124,9 @@ final class DulcetShelfPageModel {
     /// The newest choice of cards, which may still be waiting for the next visit.
     private(set) var plannedCards: [DulcetStorefrontCard] = []
     private(set) var photos: [DulcetProviderItemID: DulcetArtistPhoto] = [:]
-    private(set) var releases: DulcetDiscoverShelfPage?
+    /// The last answers of the shelves whose music may not be on the server.
+    private(set) var outside: [DulcetDiscoverShelf: DulcetDiscoverShelfPage] = [:]
+    private(set) var requests: [DulcetWishRow] = []
     private(set) var discover: DulcetDiscoverModel?
     /// Covers a mix's collage passes over: the server has no picture for them.
     private(set) var coverless: Set<DulcetArtworkReference> = []
@@ -178,8 +183,9 @@ final class DulcetShelfPageModel {
         DulcetListenNowShelf.home.map(Slot.shelf)
 #else
         switch kind {
-        case .home: [.cards] + DulcetListenNowShelf.home.map(Slot.shelf)
-        case .new: [.cards] + DulcetListenNowShelf.storefront.map(Slot.shelf) + [.notOnServer, .shelf(.random)]
+        case .home: [.cards] + DulcetListenNowShelf.home.map(Slot.shelf) + [.outside(.similarArtists)]
+        case .new: [.cards, .requests] + DulcetListenNowShelf.storefront.map(Slot.shelf)
+            + [.outside(.topSongs), .outside(.topAlbums), .outside(.newReleases), .outside(.topPlaylists), .shelf(.random)]
         }
 #endif
     }
@@ -200,7 +206,7 @@ final class DulcetShelfPageModel {
     init(kind: Kind, session: DulcetLibrarySession) {
         self.kind = kind
         self.session = session
-        layout = DulcetShelfPageLayout(Self.slots(kind), placeless: [.notOnServer])
+        layout = DulcetShelfPageLayout(Self.slots(kind), placeless: Set(Self.slots(kind).filter(\.isPlaceless)))
         for shelf in Self.reads(kind) {
             let model = DulcetLibraryWindowModel(query: .listenNow(shelf))
             model.onPublication = { [weak self] in self?.update() }
@@ -395,9 +401,11 @@ final class DulcetShelfPageModel {
         let failed = windows.values.contains { $0.window?.freshness.isConnectionFailure == true }
         if failed != serverReadFailed { serverReadFailed = failed }
 #if !os(tvOS)
-        if let page = releasesState?.page, !DulcetStorefrontNotOnServer.shown(page.items).isEmpty, page != releases {
-            releases = page
+        for case let .outside(shelf) in layout.slots {
+            if let page = outsideState(shelf)?.page, shelf.hasContent(page), page != outside[shelf] { outside[shelf] = page }
         }
+        let rows = DulcetRequestsShelf.shown(session?.discoverPublication?.home?.recentWishes ?? [])
+        if !rows.isEmpty, rows != requests { requests = rows }
 #endif
     }
 
@@ -427,11 +435,17 @@ final class DulcetShelfPageModel {
 #else
                 answers[slot] = cardsAnswer(outcomes)
 #endif
-            case .notOnServer:
+            case let .outside(shelf):
 #if os(tvOS)
                 answers[slot] = .nothing
 #else
-                answers[slot] = releasesAnswer
+                answers[slot] = outsideAnswer(shelf)
+#endif
+            case .requests:
+#if os(tvOS)
+                answers[slot] = .nothing
+#else
+                answers[slot] = requestsAnswer
 #endif
             case let .shelf(shelf):
                 answers[slot] = switch trailing[shelf] ?? .waiting {
@@ -551,25 +565,30 @@ final class DulcetShelfPageModel {
 
     // MARK: Not on this server
 
-    private var releasesState: DulcetDiscoverShelfState? {
-        guard kind == .new else { return nil }
-        return session?.discoverPublication?.home?.shelves.first { $0.id == DulcetDiscoverShelf.newReleases.rawValue }
+    private func outsideState(_ shelf: DulcetDiscoverShelf) -> DulcetDiscoverShelfState? {
+        session?.discoverPublication?.home?.shelves.first { $0.id == shelf.rawValue }
     }
 
-    private var releasesAnswer: DulcetShelfPageLayout<Slot>.Answer {
+    private var requestsAnswer: DulcetShelfPageLayout<Slot>.Answer {
+        guard let home = session?.discoverPublication?.home else { return outsideAnswer(.newReleases) == .nothing ? .nothing : .waiting }
+        if !DulcetRequestsShelf.shown(home.recentWishes).isEmpty { return .content }
+        return home.wishesSettled || !home.wishesLoading ? .nothing : .waiting
+    }
+
+    private func outsideAnswer(_ shelf: DulcetDiscoverShelf) -> DulcetShelfPageLayout<Slot>.Answer {
         let open: DulcetShelfPageLayout<Slot>.Answer = session?.isSettledOffline == true ? .nothing : .waiting
         guard session?.discover != nil else { return .nothing }
         guard let publication = session?.discoverPublication else { return open }
         guard publication.access.discoverAvailable else {
             return publication.access.detection == "known" || publication.access.error != nil ? .nothing : open
         }
-        guard let state = releasesState else { return open }
-        if let page = state.page, !DulcetStorefrontNotOnServer.shown(page.items).isEmpty { return .content }
+        guard let state = outsideState(shelf) else { return open }
+        if let page = state.page, shelf.hasContent(page) { return .content }
         return state.loading && state.page == nil ? open : .nothing
     }
 
     private func openDiscover() {
-        guard kind == .new, visits > 0, let session, session.discoverPublication?.access.discoverAvailable == true,
+        guard visits > 0, let session, session.discoverPublication?.access.discoverAvailable == true,
               let reader = session.discover else { return }
         let model = discover ?? DulcetDiscoverModel(reader: reader, initialPublication: session.discoverPublication)
         if discover == nil { discover = model }
@@ -610,7 +629,7 @@ final class DulcetShelfPageModel {
                                                               shownAbove: above[shelf] ?? [])
                     pictures += shown.prefix(across).map { ($0.artwork, tile) }
                 }
-            case .notOnServer: break
+            case .requests, .outside: break
             }
         }
         return pictures
@@ -935,7 +954,7 @@ private struct DulcetShelfPagePlaceholder: View {
                 // An album with songs of it in the Library says how many, on a line of its own.
                 DulcetShelfPlaceholder(isSongs: shelf.isUsuallySongs, width: width,
                                        captions: shelf == .hearTheRest && !page.savedSongs.isEmpty ? 2 : 1)
-            case .notOnServer: EmptyView()
+            case .requests, .outside: EmptyView()
             }
         }
         .accessibilityHidden(true)

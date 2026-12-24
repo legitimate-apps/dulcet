@@ -503,7 +503,7 @@ extension DulcetCoreLibraryReader: DulcetLibrarySongLookingUp {
 
 extension DulcetDiscoverPlaylistSummary {
     init(copy v: AppleDiscoverPlaylistSummary) {
-        self.init(id: v.id, title: v.title, creator: v.creator, trackCount: v.trackCount?.intValue)
+        self.init(id: v.id, title: v.title, creator: v.creator, trackCount: v.trackCount?.intValue, artworkId: v.artworkId)
     }
 }
 extension DulcetDiscoverPlaylistEntry {

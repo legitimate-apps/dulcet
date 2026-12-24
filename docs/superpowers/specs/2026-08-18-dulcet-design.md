@@ -8794,6 +8794,15 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-24 — The Discover page is gone; New and Home have its shelves (§18.1).** Where requests go somewhere, New shows
+Top Songs Today, Top Albums Today and Popular Playlists (new shelf ids `topSongs`, `topAlbums`, `topPlaylists`), and what
+the person asked for with its state. The two charts are Apple Music's public lists of one country, looked up at Deezer by
+title and artist and kept for six hours, for two days when no answer comes; an entry not found for certain is left out.
+A playlist's id is `deezer:` and a number. A song the server has plays from the server. "Not on Your Server Yet" opens a
+list of its own, without records dated in the future, broadcasts or the same title twice. Artists You Might Like is on
+Home. ListenBrainz's trending and public playlists aren't shown any more; the server still answers for older apps. An
+album Lidarr never finds is searched for again after 1, 2, 4 and 8 days, then every eight days.
+
 **2026-12-24 — What still changed on Home after its first frame comes with the stored page (§14.5, §16.14).**
 OBSERVED on an iPhone 11 Pro Max, optimized build, 136 downloads, medians of five starts after closing the app,
 seconds after the process began: with 2026-12-23's change Home's first frame was the whole page at 0.70, where the
@@ -18545,7 +18554,7 @@ and updates jobs through the same calls as a worker outside, and the wish code d
 repeats blindly. Lidarr turns down everything it finds later for an artist it doesn't monitor, so an artist new to
 it is added monitored, with the requested album named as the only one to monitor and none that come out later.
 What it already has is somebody's own choice and stays: for an artist it knows and doesn't monitor, only the one
-album is monitored, and searched for again once a day until it is there.
+album is monitored, and searched for again after 1, 2, 4 and 8 days, then every eight days, until it is there.
 
 **Arrival is seen, not reported.** Only a scan that finds the complete album ends a job as `done` and fulfils its
 wishes. A worker that says it is finished has only passed the album on.

@@ -115,6 +115,7 @@ or to Lidarr, which the server can talk to itself.
 | `wish-delivery` | absent | `off`, `worker` or `lidarr`. Absent leaves the choice to an administrator in the app; set, the app only shows it. |
 | `wish-approval` | `off` | `on`: an administrator sees every request first. Read together with `wish-delivery`. |
 | `deezer-url`, `deezer-images-url` | `https://api.deezer.com`, `https://cdn-images.dzcdn.net` | Where the list of albums the server doesn't have, and its covers, come from. |
+| `charts-url`, `charts-country` | `https://rss.marketingtools.apple.com`, `us` | Where the charts in New come from, and which country's they are. |
 | `wish-lidarr-root-folder`, `wish-lidarr-quality-profile`, `wish-lidarr-metadata-profile` | absent | Where Lidarr puts a new artist: a folder path and two profile numbers. |
 
 Lidarr's address and key are `integration-lidarr-url` and `integration-lidarr-api-key`, or entered in the app.
@@ -127,7 +128,10 @@ album or its artist is asked for there too. Once someone asks for an album, the 
 by its barcode, or its title and artist; a song by its ISRC, there and at Deezer. Lidarr gets the album's MusicBrainz id.
 When someone opens an album whose track numbers skip some, the server asks Deezer for **that album's title and artist**
 to find the complete one, and keeps the answer until the album's songs change. It asks Deezer the same about an
-album somebody opens in New when MusicBrainz takes longer than a second to name the songs. Nothing
+album somebody opens in New when MusicBrainz takes longer than a second to name the songs. Top Songs Today and
+Top Albums Today in New are Apple Music's public charts: the server fetches two lists by **the country in
+`charts-country`** from `rss.marketingtools.apple.com` every six hours, and asks Deezer for each entry by title and
+artist. Popular Playlists and their songs are Deezer's own. Nothing
 else goes with any of it: no account, no device, nothing else of the library. The server doesn't log the words.
 It keeps the answers for a while so the same search isn't asked twice. With `wish-delivery=off` the words go to
 MusicBrainz only; with `discover=off` they go nowhere.

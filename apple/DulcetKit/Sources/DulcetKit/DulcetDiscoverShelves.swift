@@ -1,15 +1,17 @@
 import Foundation
 
-public struct DulcetDiscoverPlaylistSummary: Sendable, Hashable {
+public struct DulcetDiscoverPlaylistSummary: Identifiable, Sendable, Hashable {
     public var id: String
     public var title: String
     public var creator: String?
     public var trackCount: Int?
-    public init(id: String, title: String, creator: String? = nil, trackCount: Int? = nil) {
+    public var artworkId: String?
+    public init(id: String, title: String, creator: String? = nil, trackCount: Int? = nil, artworkId: String? = nil) {
         self.id = id
         self.title = title
         self.creator = creator
         self.trackCount = trackCount
+        self.artworkId = artworkId
     }
 }
 

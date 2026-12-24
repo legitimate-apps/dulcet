@@ -6,7 +6,7 @@ import kotlinx.serialization.Serializable
 
 @HiddenFromObjC
 @Serializable
-data class DiscoverPlaylistSummary(val id: String, val title: String, val creator: String?, val trackCount: Int?)
+data class DiscoverPlaylistSummary(val id: String, val title: String, val creator: String?, val trackCount: Int?, val artworkId: String? = null)
 @HiddenFromObjC
 @Serializable
 data class DiscoverPlaylistEntry(val position: Int, val item: DiscoverItem)
@@ -31,7 +31,9 @@ data class DiscoverHome(val shelves: List<DiscoverShelfState>, val recentWishes:
     val wishesLoading: Boolean, val wishesSettled: Boolean, val wishesError: DiscoverFailure?)
 
 /** Ordering is shared by all shells. Server ordering within each shelf remains intact. */
-internal val discoverShelfIds = listOf("trendingArtists", "trendingAlbums", "trendingSongs", "newReleases", "similarArtists", "publicPlaylists")
+internal val discoverShelfIds = listOf("topSongs", "topAlbums", "topPlaylists", "newReleases", "similarArtists")
+/** What many people play today. The server sends each of these whole. */
+internal val discoverCharts = setOf("topSongs", "topAlbums", "topPlaylists")
 internal fun recentDiscoverWishes(rows: List<WishRow>): List<WishRow> = rows.sortedWith(
     compareByDescending<WishRow> { it.pendingAdd?.actionTimeMillis ?: it.wish?.addedAtMillis ?: Long.MIN_VALUE }.thenBy { it.key }
-).take(6)
+).take(12)

@@ -164,7 +164,7 @@ private struct DulcetTVRequestPlate: ViewModifier {
 }
 #endif
 
-private struct DulcetRequestCapsule: View {
+struct DulcetRequestCapsule: View {
 #if os(tvOS)
     @Environment(\.isFocused) private var isFocused
 #else

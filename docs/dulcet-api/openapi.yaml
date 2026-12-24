@@ -4538,7 +4538,10 @@ paths:
         required: true
         schema:
           type: string
-        description: trendingArtists, trendingAlbums, trendingSongs, newReleases, similarArtists or publicPlaylists.
+        description: >-
+          topSongs, topAlbums, topPlaylists, newReleases, similarArtists, trendingArtists, trendingAlbums,
+          trendingSongs or publicPlaylists. The first three are what many people play today; they come in one page and
+          are empty while requests go nowhere. topPlaylists and publicPlaylists hold playlists.
       - $ref: '#/components/parameters/DiscoverLimit'
       - $ref: '#/components/parameters/Cursor'
       - $ref: '#/components/parameters/IfNoneMatch'
@@ -9185,8 +9188,7 @@ components:
       properties:
         id:
           type: string
-          format: uuid
-          description: ListenBrainz playlist UUID.
+          description: A ListenBrainz playlist's UUID, or `deezer:` and the number of a playlist there.
         title:
           type: string
         creator:
@@ -9197,6 +9199,11 @@ components:
           type:
           - integer
           - 'null'
+        artworkId:
+          type:
+          - string
+          - 'null'
+          description: The playlist's picture. Absent when it has none.
     DiscoverPlaylistEntry:
       type: object
       required:

@@ -193,7 +193,7 @@ Use the existing `POST /control/scenario {"name":"..."}` and require its `armed`
 
 | Scenario | Observed response |
 |---|---|
-| `shelves-mixed` | Trending artists, new releases and public playlists have rows; trending albums are stale at 7200 seconds; trending songs fail upstream-unavailable; similar artists are empty. Each shelf records an effect. |
+| `shelves-mixed` | New releases have rows and are stale at 7200 seconds; today's top songs fail upstream-unavailable; similar artists are empty. Each shelf records an effect. |
 | `shelves-empty` | Explicit successful empty item/playlist/entry arrays with no continuation cursor. |
 | `shelves-stale` | Successful non-empty rows with stale=true, ageSeconds=7200 and the original fetched timestamp. |
 | `shelves-unavailable` | Ordinary failure envelope with reason=upstream-unavailable and retryAfterSeconds=60. Never empty success. |

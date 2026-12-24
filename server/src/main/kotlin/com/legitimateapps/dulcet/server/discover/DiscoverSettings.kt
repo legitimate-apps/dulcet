@@ -15,10 +15,14 @@ data class DiscoverSettings(
     val deezerUrl: String = "https://api.deezer.com",
     val deezerImagesUrl: String = "https://cdn-images.dzcdn.net",
     val deezerMinGapMillis: Long = 120,
+    /** Where the charts come from, and whose: two letters, as in "us" or "de". */
+    val chartsUrl: String = "https://rss.marketingtools.apple.com",
+    val chartsCountry: String = "us",
 ) {
     init {
-        listOf(musicBrainzUrl, coverArtArchiveUrl, listenBrainzUrl, listenBrainzLabsUrl, deezerUrl, deezerImagesUrl).forEach(::validateBase)
+        listOf(musicBrainzUrl, coverArtArchiveUrl, listenBrainzUrl, listenBrainzLabsUrl, deezerUrl, deezerImagesUrl, chartsUrl).forEach(::validateBase)
         require(musicBrainzMinGapMillis >= 0)
+        require(chartsCountry.matches(Regex("[a-z]{2}"))) { "charts-country is a country's two letters, as in us" }
         if (URI(musicBrainzUrl).host.equals("musicbrainz.org", true) || URI(musicBrainzUrl).host.endsWith(".musicbrainz.org", true))
             require(musicBrainzMinGapMillis >= 1000) { "Public MusicBrainz requires at least 1000 ms between requests" }
     }
@@ -40,6 +44,8 @@ data class DiscoverSettings(
             musicBrainzUrl = value("musicbrainz-url", "https://musicbrainz.org")!!,
             deezerUrl = value("deezer-url", "https://api.deezer.com")!!,
             deezerImagesUrl = value("deezer-images-url", "https://cdn-images.dzcdn.net")!!,
+            chartsUrl = value("charts-url", "https://rss.marketingtools.apple.com")!!,
+            chartsCountry = value("charts-country", "us")!!.lowercase(),
             coverArtArchiveUrl = value("cover-art-archive-url", "https://coverartarchive.org")!!,
             listenBrainzUrl = value("listenbrainz-url", "https://api.listenbrainz.org")!!,
             listenBrainzLabsUrl = value("listenbrainz-labs-url", "https://labs.api.listenbrainz.org")!!,

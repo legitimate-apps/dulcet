@@ -73,11 +73,8 @@ internal class DiscoverPages(
     fun needsHomeRefresh(page: DiscoverShelfPage?, nowMillis: Long): Boolean =
         page == null || page.age.stale || page.refreshError != null ||
             nowMillis - page.age.receivedAtMillis >= HOME_SNAPSHOT_MAX_AGE_MILLIS ||
-            page.items.any { item ->
-                val artworkId = item.artworkId
-                if (artworkId != null) !store.hasRead("artwork:$artworkId")
-                else item.kind == "artist" && item.target != null
-            }
+            homeArtwork(page).any { !store.hasRead("artwork:$it") } ||
+            page.items.any { it.artworkId == null && it.kind == "artist" && it.target != null }
 
     private fun shelfKey(id: String, cursor: String?, limit: Int) = "shelf:${id.length}:$id:${cursor?.let { "${it.length}:$it" } ?: "null"}:$limit"
     private fun listKey(type: String, id: String, cursor: String?) = shelfKey("$type:$id", cursor, 20)
@@ -85,11 +82,12 @@ internal class DiscoverPages(
      * How many of a shelf Home reads. New releases are sorted with the artists the server holds first, and New shows only
      * those, so it reads past the first dozen: a live server held the artists of 16 (2026-12-19).
      */
-    fun homeLimit(id: String) = if(id == "newReleases") 40 else HOME_ITEMS
+    fun homeLimit(id: String) = when(id) { "newReleases" -> 40; in discoverCharts -> 50; else -> HOME_ITEMS }
     /** The covers Home saves ahead of scrolling: the first dozen, and every one New can show. */
-    fun homeArtwork(items: List<DiscoverItem>) = items.filterIndexed {index,item -> index < HOME_ITEMS || item.artistHeld}.mapNotNull {it.artworkId}
+    fun homeArtwork(page: DiscoverShelfPage) = page.items.filterIndexed {index,item -> index < HOME_ITEMS || item.artistHeld}.mapNotNull {it.artworkId} +
+        page.playlists.take(HOME_ITEMS).mapNotNull {it.artworkId}
     private companion object {const val HOME_ITEMS = 12}
-    fun shelf(id: String, cursor: String?, completion: (DiscoverResult<DiscoverShelfPage>)->Unit, limit: Int = 20,
+    fun shelf(id: String, cursor: String?, completion: (DiscoverResult<DiscoverShelfPage>)->Unit, limit: Int = if(id in discoverCharts) homeLimit(id) else 20,
         valid: ()->Boolean = {true}): DiscoverOperation = json(
         shelfKey(id,cursor,limit), DiscoverShelfPage.serializer(), {it.copy(age=it.age.copy(fromDeviceCache=true))}, completion,
         valid=valid, cachedFailure={value,error -> value.copy(age=value.age.copy(fromDeviceCache=true),refreshError=error)}) {transport.shelf(id,cursor,limit)}
