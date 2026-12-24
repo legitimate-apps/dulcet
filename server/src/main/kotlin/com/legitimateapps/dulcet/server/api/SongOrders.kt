@@ -4,8 +4,9 @@ import com.legitimateapps.dulcet.server.ServerContext
 import com.legitimateapps.dulcet.server.auth.AccountAccess
 import com.legitimateapps.dulcet.server.catalogSortKey
 import com.legitimateapps.dulcet.server.db.Db
-import java.util.concurrent.ExecutionException
-import java.util.concurrent.FutureTask
+import com.legitimateapps.dulcet.server.media.RequestFiles
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
 
 /**
  * The orders all songs can be listed in (`dulcetSongSort`). An order is worked out once and kept as
@@ -37,7 +38,12 @@ internal class SongOrders(
 
     private data class Key(val sort: Sort, val visible: String, val userId: String?)
     private class Order(val scan: String?, val rows: IntArray)
-    private class Kept(val work: FutureTask<Order>, val madeAt: Long)
+    private class Kept {
+        /** Written before [order], which is null while it is being worked out. */
+        @Volatile var madeAt = 0L
+        @Volatile var order: Order? = null
+        val done = CompletableDeferred<Unit>()
+    }
 
     /** Least recently used first. */
     private val kept = LinkedHashMap<Key, Kept>(16, 0.75f, true)
@@ -51,8 +57,7 @@ internal class SongOrders(
 
     /**
      * After a scan every kept order is out of date: works out the one asked for last, before it is asked for again.
-     * It takes its reader first. Requests hold theirs while they wait for an order, so an order that is
-     * announced before it has a reader could wait for them for good.
+     * It takes its reader first: nobody should wait for an order that is itself waiting for a reader.
      */
     fun prepare() { lastAsked?.let { (userId, sort) -> db.read { page(userId, sort, 0, 0) } } }
 
@@ -68,7 +73,7 @@ internal class SongOrders(
                 else Page(ids(order.rows, offset, limit, visible), order.rows.size)
             }
             if (page != null) return page
-            synchronized(kept) { if (kept[key]?.work?.isDone == true) kept.remove(key) }
+            synchronized(kept) { if (kept[key]?.order != null) kept.remove(key) }
         }
         // Scans that end faster than an order is made: what was asked for, from one snapshot, kept for no one.
         return db.read {
@@ -80,27 +85,38 @@ internal class SongOrders(
 
     /** The kept order, or a new one. Whoever asks for one that is being worked out waits for it. */
     private fun order(key: Key, fresh: Boolean): Order {
-        val now = clock()
-        val (entry, isMine) = synchronized(kept) {
-            // Only plays change an order between scans; a scan or other folders are seen by [page].
-            kept.entries.removeIf { (key, it) -> key.sort.personal && it.work.isDone && now - it.madeAt >= KEPT_MILLIS }
-            val held = kept[key]
-            // A person's plays change with every song, so the first page of those orders is made anew.
-            if (held != null && !(fresh && held.work.isDone && now - held.madeAt >= FRESH_MILLIS)) {
-                held to false
-            } else {
-                val mine = Kept(FutureTask { db.read { Order(scan(), workOut(key)) } }, now)
-                kept[key] = mine
-                while (kept.size > MOST_KEPT) kept.remove(kept.keys.first())
-                mine to true
+        while (true) {
+            val now = clock()
+            val (entry, isMine) = synchronized(kept) {
+                // Only plays change an order between scans; a scan or other folders are seen by [page].
+                kept.entries.removeIf { (key, it) -> key.sort.personal && it.order != null && now - it.madeAt >= KEPT_MILLIS }
+                val held = kept[key]
+                // A person's plays change with every song, so the first page of those orders is made anew.
+                if (held != null && !(fresh && held.order != null && now - held.madeAt >= FRESH_MILLIS)) {
+                    held to false
+                } else {
+                    val mine = Kept()
+                    kept[key] = mine
+                    while (kept.size > MOST_KEPT) kept.remove(kept.keys.first())
+                    mine to true
+                }
             }
-        }
-        if (isMine) entry.work.run()
-        try {
-            return entry.work.get()
-        } catch (failure: ExecutionException) {
-            synchronized(kept) { if (kept[key] === entry) kept.remove(key) }
-            throw failure.cause ?: failure
+            if (isMine) {
+                try {
+                    val order = db.read { Order(scan(), workOut(key)) }
+                    // Counted from here: whoever waited for it starts over and must find it fresh.
+                    entry.madeAt = clock()
+                    entry.order = order
+                    return order
+                } finally {
+                    if (entry.order == null) synchronized(kept) { if (kept[key] === entry) kept.remove(key) }
+                    entry.done.complete(Unit)
+                }
+            }
+            entry.order?.let { return it }
+            // A request gives its reader back, and starts over on a new snapshot once the order is there.
+            RequestFiles.current?.waitFor(entry) { entry.done.await() }
+            runBlocking { entry.done.await() }
         }
     }
 
