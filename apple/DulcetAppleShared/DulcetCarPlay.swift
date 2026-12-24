@@ -104,8 +104,8 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
     }
 
     private func list(_ title: String, query: DulcetLibraryQuery,
-                      local: KeyPath<DulcetMyLibrarySnapshot, [DulcetReaderItem]>? = nil, inFolder folder: String? = nil) -> CPListTemplate {
-        let list = DulcetCarPlayList(title: title, query: query, local: local, folder: folder, owner: self)
+                      local: KeyPath<DulcetMyLibrarySnapshot, [DulcetReaderItem]>? = nil, inFolder folder: String? = nil, cover: DulcetArtwork? = nil) -> CPListTemplate {
+        let list = DulcetCarPlayList(title: title, query: query, local: local, folder: folder, cover: cover, owner: self)
         lists[ObjectIdentifier(list.template)] = list
         return list.template
     }
@@ -142,7 +142,7 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
         case .genre: .albumsByGenre(item.id.rawID)
         case .track, .playlistFolder: nil
         }
-        if let query { push(list(item.displayTitle, query: query)) }
+        if let query { push(list(item.displayTitle, query: query, cover: item.artwork)) }
     }
 
     func tabBarTemplate(_ tabBarTemplate: CPTabBarTemplate, didSelect selectedTemplate: CPTemplate) {
@@ -306,6 +306,25 @@ private extension CPListTemplate {
     func sayUnreachable() { say("Can't reach your server", "This opens when it answers.") }
 }
 
+/// A page's wait for its rows. A driver isn't left with a spinner: after five seconds the page says the
+/// server can't be reached, and it still fills when the rows come.
+@MainActor
+private final class DulcetCarPlayPatience {
+    private var task: Task<Void, Never>?
+
+    func wait(_ template: CPListTemplate, online: Bool) {
+        guard online else { end(); return template.sections.isEmpty ? template.sayUnreachable() : () }
+        guard task == nil else { return }
+        template.wait()
+        task = Task { [weak template] in
+            guard (try? await Task.sleep(for: .seconds(5))) != nil, let template, template.sections.isEmpty else { return }
+            template.sayUnreachable()
+        }
+    }
+
+    func end() { task?.cancel(); task = nil }
+}
+
 /// The Radio page in the car: the phone's stations under the same headings, and a tap plays one.
 @MainActor
 private final class DulcetCarPlayRadio: DulcetCarPlayPage {
@@ -316,6 +335,7 @@ private final class DulcetCarPlayRadio: DulcetCarPlayPage {
     private var pictures: [(CPListItem, DulcetArtwork, Bool)] = []
     private var rows: [DulcetStationKey: CPListItem] = [:]
     private var shown: [DulcetRadioSection]?
+    private let patience = DulcetCarPlayPatience()
     private var closed = false
     private var visible = true
     /// The reader, the connection and the reconnection the list was last read with.
@@ -331,7 +351,7 @@ private final class DulcetCarPlayRadio: DulcetCarPlayPage {
 
     func appeared() { visible = true; model.read(in: session); loadPictures() }
     func disappeared() { visible = false; covers.cancel() }
-    func close() { closed = true; covers.cancel(); model.close(in: session) }
+    func close() { closed = true; covers.cancel(); patience.end(); model.close(in: session) }
     func mark(playing: DulcetNowPlaying?) { for (key, item) in rows where item.isPlaying != (key == playing?.stationID) { item.isPlaying = key == playing?.stationID } }
 
     private func loadPictures() { if visible { covers.load(pictures, scale: owner?.controller?.carTraitCollection.displayScale) } }
@@ -363,7 +383,8 @@ private final class DulcetCarPlayRadio: DulcetCarPlayPage {
         let sections = model.sections, failed = model.hasFailed
         // Stations are made on the server as they play. A list that is open stays through a gap in the connection.
         guard session.isOnline && !failed || shown != nil else { return template.sayUnreachable() }
-        guard let sections else { return template.wait() }
+        guard let sections else { return patience.wait(template, online: true) }
+        patience.end()
         guard sections.contains(where: { !$0.stations.isEmpty }) else { shown = nil; return template.say("No Stations Yet") }
         guard sections != shown else { return }
         shown = sections
@@ -430,6 +451,9 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
     private var answeredLetter = 0
     private var letter: String?
     private var shown: Shown?
+    private let patience = DulcetCarPlayPatience()
+    /// The picture of the row that opened this list, for the time its own can't be had.
+    private let cover: DulcetArtwork?
     private var tracks: [DulcetProviderItemID: CPListItem] = [:]
     /// Rows for Play, Shuffle, letters, Previous and More share the car's limit.
     private var capacity: Int { max(1, min(100, CPListTemplate.maximumItemCount - 5)) }
@@ -437,8 +461,9 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
     private struct Shown: Equatable { var items: [DulcetReaderItem], header: DulcetReaderItem?, first: Int, more: Bool }
 
     init(title: String, query: DulcetLibraryQuery, local: KeyPath<DulcetMyLibrarySnapshot, [DulcetReaderItem]>?, folder: String?,
-         owner: DulcetCarPlaySceneDelegate) {
+         cover: DulcetArtwork?, owner: DulcetCarPlaySceneDelegate) {
         self.title = title
+        self.cover = cover
         self.local = local
         self.folder = folder
         self.owner = owner
@@ -448,7 +473,7 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         observe()
     }
 
-    func close() { closed = true; covers.cancel(); model.close() }
+    func close() { closed = true; covers.cancel(); patience.end(); model.close() }
     func appeared() { visible = true; loadPictures() }
     func disappeared() { visible = false; covers.cancel() }
     func mark(playing: DulcetNowPlaying?) { for (id, item) in tracks where item.isPlaying != (id == playing?.current.id) { item.isPlaying = id == playing?.current.id } }
@@ -490,7 +515,8 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         let own = localItems(session)
         let window = own == nil ? model.window : nil
         guard var items = own ?? window?.playlists(in: folder, on: session.account?.providerInstanceID), own != nil || window?.freshness != .loading,
-              !(window?.items.isEmpty == true && window?.itemsState == .loading) else { return template.wait() }
+              !(window?.items.isEmpty == true && window?.itemsState == .loading) else { return patience.wait(template, online: session.isOnline) }
+        patience.end()
         guard !items.isEmpty else {
             shown = nil
             if case .unavailable = window?.freshness { return template.sayUnreachable() }
@@ -591,7 +617,10 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
                                                       title: header.displayTitle, subtitle: details.isEmpty ? nil : details, actionButtons: buttons)
         shownHeader.wantsAdaptiveBackgroundStyle = true
         template.listHeader = shownHeader
-        DulcetCarPlayCovers.picture(header.artwork, round: false, size: .pixels512) { shownHeader.thumbnail = CPThumbnailImage(image: $0) }
+        let show: @MainActor (UIImage) -> Void = { shownHeader.thumbnail = CPThumbnailImage(image: $0) }
+        var isLarge = false
+        DulcetCarPlayCovers.picture(header.artwork, round: false, size: .pixels512) { isLarge = true; show($0) }
+        if !isLarge, let cover { DulcetCarPlayCovers.picture(cover, round: false, size: covers.rowSize(scale: owner.controller?.carTraitCollection.displayScale)) { if !isLarge { show($0) } } }
         return []
     }
 
@@ -662,11 +691,13 @@ private final class DulcetCarPlayCovers {
 
     func cancel() { task?.cancel(); task = nil }
 
+    func rowSize(scale: CGFloat?) -> DulcetArtworkSizeBucket { .containing(pixelSize: CPListItem.maximumImageSize.width * (scale ?? 2)) }
+
     func load(_ pictures: [(CPListItem, DulcetArtwork, Bool)], scale: CGFloat?) {
         cancel()
         let missing = pictures.filter { !done.contains(ObjectIdentifier($0.0)) }
         guard !missing.isEmpty else { return }
-        let size = DulcetArtworkSizeBucket.containing(pixelSize: CPListItem.maximumImageSize.width * (scale ?? 2))
+        let size = rowSize(scale: scale)
         task = Task { [weak self] in
             for start in stride(from: 0, to: missing.count, by: 4) {
                 let few = missing[start ..< min(start + 4, missing.count)]
