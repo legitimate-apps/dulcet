@@ -240,6 +240,7 @@ struct DulcetStateAction {
 
 /// The single prominent action slot of `DulcetStateMessage`, at the large control size.
 struct DulcetStateMessageAction: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let action: DulcetStateAction?
 
     var body: some View {
@@ -254,6 +255,10 @@ struct DulcetStateMessageAction: View {
             )
             .labelStyle(.titleAndIcon)
             .accessibilityLabel(action.accessibilityLabel ?? action.title)
+#if os(iOS)
+            // A title of three lines makes a capsule a circle, with the words at its edge.
+            .buttonBorderShape(dynamicTypeSize.isAccessibilitySize ? .roundedRectangle : .automatic)
+#endif
         }
     }
 }
