@@ -162,6 +162,11 @@ The list is what the model saved with its tools. For ideas and questions, text i
 changes nothing. Event playlistJob says something is waiting; ask once a minute as well.
 A request, and what a model was told, is its owner's alone, also when the playlist is shared.
 
+Optional wish jobs v1: check capability dulcet.wishJobs. Scope wish:fulfil (admins grant it) opens /wish-jobs only.
+claim -> alive every aliveEverySeconds -> finish taken|unavailable|failed; PATCH reports requested|searching|unavailable.
+One job per album, never says who asked. Look before you add; after a lost answer GET the job, never repeat blindly.
+Only a server scan makes a job done. Delivery is off until PUT /admin/wish-delivery.
+
 ## Verified connections (compatibility stage)
 
 Read connections.md: dulcetRoutes:1 is authenticated form POST /rest/getDulcetConnections.view,

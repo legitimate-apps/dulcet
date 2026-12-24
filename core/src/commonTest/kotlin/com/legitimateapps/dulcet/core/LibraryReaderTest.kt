@@ -92,7 +92,7 @@ class LibraryReaderTest {
         val reader = primeGrid(env, keepReader = true)
         reader.setOnline(false)
         val pubs = Publications(env.server)
-        reader.open(LibraryQuery.AlbumList(AlbumListType.Newest), pubs)
+        reader.open(LibraryQuery.AlbumList(AlbumListType.AlphabeticalByArtist), pubs)
         assertEquals(LibraryItemsOrder.LocalView, pubs.last.order)
         assertEquals(100, pubs.last.items.size)
     }

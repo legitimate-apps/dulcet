@@ -5058,7 +5058,7 @@ or "sync".
 | surface | offline |
 |---|---|
 | a list window that was read | its cached pages, `cached(offline)`, with coverage |
-| a list never read (a sort order never chosen, a genre never opened) | the **local view** of the cached entities of that kind, sorted locally and labelled "Available offline"; `unavailable` only when there are none |
+| a list never read (a sort order never chosen, a genre never opened) | the **local view** of the cached entities known to belong in that list, sorted locally and labelled "Available offline"; `unavailable` when there are none. A genre shows its own albums, years theirs, Recently and Most Played those with a known play; when an album was added is not cached, so Newest has no local view |
 | an album that was opened or looked ahead | its tracks, each with playability |
 | an album seen only in a grid | its cached summary (title, artist, year, artwork if cached), and `unavailable` for the track list — distinguished from an album with no tracks by `detail_complete`, never by `songCount` (§16.11) |
 | downloads | always complete: pinned metadata and artwork |
@@ -8793,11 +8793,21 @@ route yet. An admin can now change a public playlist of somebody else. Publishin
 `publishPlaylists`, off by default and set by an admin, where `share` used to be enough. A readable playlist can be kept in My Library
 (`dulcetLibrary` version 4).
 
+**2026-12-23 — A scan takes nothing out of a library (§29).** When a scan divided an album, whoever had added
+it kept a row for an album that was gone, and so lost its songs, their favourite and their rating; a song that
+left an added album was lost to them too. Now each song that goes to another album stays in their library as a
+song, with the time the album was added. The new albums are not added, since they may hold many songs the
+person never chose. That holds for songs whose files are away during that scan, for songs that go on as another
+edition, and for an album that joins one that was there already, unless the person had added that one too. Two
+copies of one release still become one, and an album that only gets another name stays added. The favourite, the
+rating and the play count of a divided album go to the part with most of its songs, of equal parts the one with
+the lowest id. The library clock `changed` moves for each person whose rows a scan rewrites.
+
 **2026-12-23 — An added album brings its songs into My Library, and one song can leave alone (§29.9;
 `dulcetLibrary` version 3).** An added album stood under Albums only: its songs were missing under Songs, in
 their count and in Shuffle, and removing one song removed the album. With `albumSongs=true` the server lists
 and counts them, worked out on every read and stored nowhere, so a song a scan brings is in at once. Removing
-one song replaces the album's row by rows for its other songs. A scan moves no library clock, so the answer
+one song replaces the album's row by rows for its other songs. A scan that brings songs moves no library clock, so the answer
 also has a figure over the song ids (`songSet`), which the app compares and checks its own set against. The
 probe the app sends at each start used to compare the clock alone. The answer says when each item was added
 too (`dulcetAdded`), and Recently Added goes by it. The server's tables stay as they are, the device keeps the
@@ -8812,12 +8822,18 @@ person's own albums, artists and songs, and in their counts. A download still wr
 
 **2026-12-23 — Dulcet Server reads covers before they are asked for (§29).** The first page to show an
 album waited until each of its songs' pictures had been read. After a start and after a scan the server
-now reads the ones it does not know, one file at a time at the lowest priority, the newest and the most
-played albums first. It waits while a scan runs, music is transcoded or a request is being answered, a
+now reads the ones it does not know, one file at a time at the lowest priority: one for every album, then the
+rest, each time the newest and the most played albums first. It waits while a scan runs, music is transcoded or a request is being answered, a
 long download for its first half minute. What was read is remembered by the file's identity, so a restart
 goes on where it stopped, and a file without a picture is asked once until it changes. A page that meets
 an unread cover reads it as before. The address of a picture is given out before it is written down, so
 asking for addresses no longer waits for a scan to finish writing.
+**2026-12-23 — Offline, a list never read shows only what belongs under its name (§16.14).** Every album list
+never read fell back to all cached albums by title. A genre opened for the first time without the server
+showed the albums of other genres under its own name (OBSERVED in the Mac app), and Recently Played and Newest
+an alphabetical list. The local view now keeps the albums known to belong: by genre, by year, by a known
+rating, favourite or play, the played ones in the order the list promises. Where none is known the page says it
+is unavailable. The alphabetical lists and Random still show every cached album.
 
 **2026-12-23 — On Apple, Next plays the song that is prepared already (§12.8).** Every Next used to throw the
 preloaded item away and open the same song again, so on a slow link the listener waited for bytes that had just
@@ -8838,6 +8854,29 @@ one scan and for exactly the folders an account may see, and both are read again
 unknown value is refused, not ignored, so a client never shows a list under the wrong heading. No index was
 added: each one would lengthen the write that ends a scan. The contract is in
 `docs/dulcet-server/dulcet-song-sort-extension.md`.
+
+**2026-12-23 — Albums to ask for come from an open catalogue (§30.7).** Where requests are connected, the album
+search outside the server answers from Deezer's open catalogue instead of MusicBrainz, which stays the answer
+when Deezer fails. OBSERVED from a server's network: 13 of 13 searches answered in 0.27 to 0.58 s, against 5 of 20
+within 2 s before. An artist's name
+brings that artist's own albums, best known first (OBSERVED: 20 searches in 0.24 to 0.73 s, the first 2.6 s). The MusicBrainz id is looked up after someone asked: by barcode, by MusicBrainz's own link to
+the album's page, or by exact title and artist when only one album fits (OBSERVED: 10 and 3 of 13 by barcode and
+name). Without a certain album nothing is fetched, and an administrator can name it. Additive: `deezerAlbumId` in
+`externalIds`, `match` on `Wish`, `externalIds` on the admin's PATCH.
+
+**2026-12-23 — Dulcet API v1 gains wish jobs (§30.7).** An optional capability, `dulcet.wishJobs` v1: a
+requested album becomes a job that a program outside the server takes, and the people who asked see what
+became of it. New are the scope `wish:fulfil`, the event `wishJob`, the webhook `wishJob.waiting`, four MCP
+tools and the settings `/admin/wish-delivery` and `/admin/connections/lidarr`. Delivery is off until an
+administrator turns it on. Additive: `wishlist.requested` and the wish routes are unchanged, `Wish` gains the
+optional `waitingForApproval`, and the tables are separate, so the server version before this one runs on the
+same database.
+
+**2026-12-23 — iPhone and iPad say a server that is away for a few seconds, not for as long as it is away
+(§16.14).** The message appears when the connection goes and leaves after five seconds (twenty with VoiceOver,
+which also reads it out). It returns when someone asks for the server: a tap on a song that is not on the device,
+a pull to refresh, a search. Songs that cannot play stay pale. A page with nothing to show carries the message
+and Try Again itself. Apple TV and the Mac are unchanged.
 
 **2026-12-23 — Home stands with held places from its first frame at a cold start (§16.9, §16.14).** Home's
 stored shelves are read first and by themselves; New's, and the artists of its cards, follow. OBSERVED on an
@@ -17907,6 +17946,10 @@ for equality only, offset paging is not a snapshot, and `lastScan` is never read
    sizes make them equal. Any removal fails the check. From version 3 on a scan can also take a song
    away and bring another, which sizes cannot show, so for the songs the device works out `songSet`
    over what it then holds and accepts the read only if that is the server's figure.
+   A list or album page that says a held member is none does not remove it from version 3 on; it starts
+   this refresh. The server may have put an album's songs in the album's place, which only the library's
+   own read names. Automatic Downloads releases a file only while the songs held are those of the last
+   complete read (their `songSet`), so nothing but such a read or the person's own removal deletes one.
 3. Otherwise read everything, all three kinds per page, until every kind's list ends. The read is
    one state only if `changed` and the three totals are the same on its first and last page; then
    members it did not list, written before it began, stop being members. If the library changes
@@ -17936,7 +17979,8 @@ removing a track takes out that track alone, also from an added album, and the a
 transaction, and the device shows the same at once, offline included. Waiting changes are applied to
 what is shown in the order they are sent, by the server's rules (`LibraryMembers`, which Automatic
 Downloads shares). After an album was added or a song removed, the library is read again, so an album
-added without opening it has its songs. On versions 1 and 2, removing a track whose membership
+added without opening it has its songs. A removal says how long ago it was made (`removedAgo`), so one that
+waited offline leaves what another device added since. On versions 1 and 2, removing a track whose membership
 comes only from its album targets that album through the existing album-removal operation, and the
 action says **Remove Album from Library** with the album clear from its row or player context; an
 explicitly added song keeps **Remove from Library** and its own song operation. The client never
@@ -18194,3 +18238,26 @@ ordinary in every way, also over `/rest`, and hand edits are found by comparing 
 
 **Out of date is counted, not judged.** After a scan has settled the server counts, for each made playlist, the
 songs by its artists that arrived since. No model runs until the listener asks.
+
+### 30.7 Optional wish jobs
+
+`dulcet.wishJobs` v1. The [API guide](../../dulcet-api/README.md#optional-wish-jobs-version-1) has the routes,
+scopes and states; this section has the reasons.
+
+**The server knows what is wanted, a worker knows where to get it.** The server keeps the wishes, joins those for
+one album and watches its own scans. A worker takes an album and hands it to another program. Neither knows
+how the other works, so a different program needs a different worker and no change here.
+
+**Lidarr is the first worker, not a special case.** The part of the server that talks to Lidarr claims, finishes
+and updates jobs through the same calls as a worker outside, and the wish code doesn't mention it.
+
+**An album is asked for once.** The worker looks before it adds, and after a lost answer it looks again and never
+repeats blindly. Lidarr turns down everything it finds later for an artist it doesn't monitor, so an artist new to
+it is added monitored, with the requested album named as the only one to monitor and none that come out later.
+What it already has is somebody's own choice and stays: for an artist it knows and doesn't monitor, only the one
+album is monitored, and searched for again once a day until it is there.
+
+**Arrival is seen, not reported.** Only a scan that finds the complete album ends a job as `done` and fulfils its
+wishes. A worker that says it is finished has only passed the album on.
+
+**A worker learns little.** Its token reaches jobs and nothing else, and a job never says who asked.

@@ -100,8 +100,17 @@ extension EnvironmentValues {
 /// The library a list belongs to, as the first thing in it, so it leaves with the large title.
 struct DulcetLibraryLineRow: View {
     @Environment(\.dulcetLibraryLine) private var line
+    @Environment(\.dulcetReaderPage) private var page
+    let title: String
 
     var body: some View {
+        if page != nil, DulcetLargePageTitle.standsInPage {
+            Text(title)
+                .font(.largeTitle.bold())
+                .accessibilityAddTraits(.isHeader)
+                .dulcetDetailTitleMarker()
+                .padding(.bottom, line == nil ? DulcetSpacing.md : 0)
+        }
         if let line {
             Text(line)
                 .font(.subheadline)
@@ -115,11 +124,18 @@ struct DulcetLibraryLineRow: View {
 /// A list's room above its first row: none under a title whose line comes first.
 struct DulcetListMargins: ViewModifier {
     @Environment(\.dulcetLibraryLine) private var line
+    /// The room is the page's own padding, not a list's margin.
+    var insidePage = false
 
-    func body(content: Content) -> some View {
-        content
-            .contentMargins(.top, line == nil ? DulcetSpacing.md : 0, for: .scrollContent)
-            .contentMargins(.bottom, DulcetSpacing.md, for: .scrollContent)
+    @ViewBuilder func body(content: Content) -> some View {
+        let top = line == nil ? DulcetSpacing.md : 0
+        if insidePage {
+            content.padding(.top, top).padding(.bottom, DulcetSpacing.md)
+        } else {
+            content
+                .contentMargins(.top, top, for: .scrollContent)
+                .contentMargins(.bottom, DulcetSpacing.md, for: .scrollContent)
+        }
     }
 }
 #endif

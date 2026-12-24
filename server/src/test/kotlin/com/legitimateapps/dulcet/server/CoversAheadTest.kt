@@ -46,9 +46,7 @@ class CoversAheadTest {
         val user = users.create("listener", "first-password", false)
         db.write { execute("INSERT INTO annotation(user_id,item_type,item_id,play_count) SELECT ?,'song',id,5 FROM track WHERE title='Song 1'", user.id) }
         assertTrue(pass())
-        val order = read()
-        assertEquals(setOf('1', '4'), order.take(2).toSet(), order)
-        assertEquals("32", order.drop(2), "Then the others, newest first")
+        assertEquals("1324", read(), "One picture for every album first, then the songs of the fourth, which has a cover beside them")
         // Everything is there: what a page needs is known without opening a file, and the one without a picture is not asked again.
         artwork.onPictureRead = { fail("A page had to read a picture") }
         val p = Principal(user, "test", null, setOf("catalog:read"))

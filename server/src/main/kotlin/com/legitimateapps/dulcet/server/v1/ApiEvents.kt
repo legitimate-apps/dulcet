@@ -163,6 +163,7 @@ class ApiEvents(private val ctx: ServerContext, private val clock: () -> Long = 
         if("user:read" in p.scopes) add("playlistRecipe")
         if(PlaylistMaker.MAKE in p.scopes) add("playlistJob")
         if("admin" in p.scopes && p.user.isAdmin) add("scan")
+        if("wish:fulfil" in p.scopes) add("wishJob")
     }
     private fun data(p:Principal,e:Event):JsonObject = if(e.type=="changes") {
         val types=e.data["types"]?.jsonArray?.filter { it.jsonPrimitive.content in syncTypes(p).split(',') } ?: JsonArray(emptyList())
@@ -177,7 +178,7 @@ class ApiEvents(private val ctx: ServerContext, private val clock: () -> Long = 
             // Whatever is revoked from here on finds the connection, whatever was revoked before is seen here.
             val connection=ctx.db.exclusive {
             val p=ctx.apiAuth.live(asked)
-            if(p.scopes.none { it in listening }) throw ApiProblem(403,"insufficient-scope",extra=j("requiredScopes" to listOf("catalog:read","user:read")))
+            if(p.scopes.none { it in READS }) throw ApiProblem(403,"insufficient-scope",extra=j("requiredScopes" to READS.toList()))
             val permitted=allowed(p)
             val requested=call.request.queryParameters["types"]?.split(',')?.filter(String::isNotEmpty)?.toSet() ?: permitted
             if(requested.any { it !in allTypes }) throw ApiProblem(400,"invalid-request","Unknown event type")
@@ -229,7 +230,7 @@ class ApiEvents(private val ctx: ServerContext, private val clock: () -> Long = 
                             execute("DELETE FROM now_playing WHERE at<=?",clock()-120000)
                         }
                         val live=ctx.apiAuth.currentPrincipal(p)
-                        if(live==null || live.scopes.none { it in listening }) {
+                        if(live==null || live.scopes.none { it in READS }) {
                             emit(Event("ev_revoked",p.user.id,"revoked",j("reason" to "Token revoked, expired or no longer permitted to read events"),emptySet()));break
                         }
                         val received=withTimeoutOrNull(1000) { channel.receiveCatching() }
@@ -243,7 +244,8 @@ class ApiEvents(private val ctx: ServerContext, private val clock: () -> Long = 
     companion object {
         private val catalogTypes=setOf("artist","album","track","genre","source")
         private val userTypes=setOf("itemState","playlist","play","queue","wish")
-        private val allTypes=setOf("changes","queue","playback","command","nowPlaying","scan","playlistRecipe","playlistJob","revoked","heartbeat")
-        private val listening=setOf("catalog:read","user:read",PlaylistMaker.MAKE)
+        private val allTypes=setOf("changes","queue","playback","command","nowPlaying","scan","playlistRecipe","playlistJob","wishJob","revoked","heartbeat")
+        /** Any of these opens the stream; which events it carries, [allowed] says. */
+        private val READS=linkedSetOf("catalog:read","user:read","wish:fulfil",PlaylistMaker.MAKE)
     }
 }
