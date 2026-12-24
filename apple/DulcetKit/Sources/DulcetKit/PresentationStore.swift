@@ -1419,6 +1419,18 @@ public final class DulcetPresentationStore {
         return loader.loadArtwork(reference, sizeBucket: sizeBucket, completion: completion)
     }
 
+    func loadPhoto(
+        _ reference: DulcetArtworkReference,
+        sizeBucket: DulcetArtworkSizeBucket,
+        completion: @escaping @MainActor (DulcetArtworkFetchOutcome) -> Void
+    ) -> (any DulcetArtworkFetchOperation)? {
+        guard let loader = source as? any DulcetArtworkLoading else {
+            completion(.unavailable)
+            return nil
+        }
+        return loader.loadPhoto(reference, sizeBucket: sizeBucket, completion: completion)
+    }
+
     private func receive(_ snapshot: DulcetSnapshot) {
         if Self.isPlaybackTick(snapshot, after: storedSnapshot) {
             withMutation(keyPath: \.playbackElapsed) { storedSnapshot = snapshot }
