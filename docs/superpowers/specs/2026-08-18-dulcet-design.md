@@ -8878,6 +8878,15 @@ pictures, lyrics, Discover, setting up a webhook) check again when that wait is 
 being sent is not cut off. A webhook asks a last time, after any revocation under way, before its body
 goes out.
 
+**2026-12-23 — Dulcet Server's search is ranked before it is cut, and forgives typing mistakes (§18.1).**
+Songs of a `search3` came in title order and were cut to the page asked for, so an artist's best-known
+songs further on in the alphabet never reached a client. Artists, albums and songs now come best match
+first by the ranking the apps use on the device; songs that only carry the name searched for go by
+worldwide listens, the listener's own plays and album order. A search that finds fewer than three names in
+all is filled in with names a typing mistake away, after what matched as typed. One table of cases tests
+the server and the apps. Pages follow on from each other. An empty query still walks the library in its own
+order. The ranking reads the stored names, stored popularity and memory only, never the network.
+
 **2026-12-23 — On the Mac, Space presses the control with the focus ring (§18.9).** As in Music (OBSERVED,
 macOS 26.7, with no song to play: the ring was on the player bar's Lyrics button and Space pressed it). A
 control reached with Tab answers Space for as long as it has the keyboard, also after a click elsewhere or
