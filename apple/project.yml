@@ -754,7 +754,7 @@ targets:
         PRODUCT_NAME: DulcetIOSWidgets
         TARGETED_DEVICE_FAMILY: "1,2"
         OTHER_LDFLAGS: ""
-        CODE_SIGN_ENTITLEMENTS: DulcetWidgets/dev-ios.entitlements
+        CODE_SIGN_ENTITLEMENTS: DulcetWidgets/dev-ios-widgets.entitlements
         APPLICATION_EXTENSION_API_ONLY: YES
         SKIP_INSTALL: YES
       configs:
@@ -785,7 +785,7 @@ targets:
         PRODUCT_NAME: DulcetIOSWidgetsRelease
         TARGETED_DEVICE_FAMILY: "1,2"
         OTHER_LDFLAGS: ""
-        CODE_SIGN_ENTITLEMENTS: DulcetWidgets/prod-ios.entitlements
+        CODE_SIGN_ENTITLEMENTS: DulcetWidgets/prod-ios-widgets.entitlements
         APPLICATION_EXTENSION_API_ONLY: YES
         SKIP_INSTALL: YES
       configs:

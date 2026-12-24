@@ -922,7 +922,7 @@ def check_project_objects(errors: list[str], lines: list[str], root: dict) -> se
                     errors.append(f"Widget {target_name} ({configuration}) sets non-allowlisted {setting}")
                 suffix = "-ios" if target_name.startswith("DulcetIOS") else ""
                 pinned = {"OTHER_LDFLAGS": "", "APPLICATION_EXTENSION_API_ONLY": "YES", "SKIP_INSTALL": "YES",
-                          "CODE_SIGN_ENTITLEMENTS": f"DulcetWidgets/{channel}{suffix}.entitlements",
+                          "CODE_SIGN_ENTITLEMENTS": f"DulcetWidgets/{channel}{suffix and suffix + '-widgets'}.entitlements",
                           "PRODUCT_NAME": target_name,
                           "PRODUCT_BUNDLE_IDENTIFIER": "com.legitimateapps.dulcet" + (".dev" if channel == "dev" else "") + ".widgets",
                           "INFOPLIST_FILE": f"{target_name}/Info.plist"}
@@ -1054,8 +1054,9 @@ def check_twins(errors: list[str], objects: dict, name: str, prod: dict, prod_se
                 base = plistlib.loads(base_path.read_bytes())
                 carplay = plistlib.loads(carplay_path.read_bytes())
                 group = "group.com.legitimateapps.dulcet" + (".dev" if channel == "dev" else "")
-                if base != {"com.apple.security.application-groups": [group]} or carplay != dict(base, **{"com.apple.developer.carplay-audio": True}):
-                    errors.append(f"{carplay_path}: CarPlay entitlements must equal the channel App Group plus only carplay-audio=true")
+                app = {"com.apple.security.application-groups": [group], "com.apple.developer.associated-domains": ["applinks:getdulcet.com"]}
+                if base != app or carplay != dict(base, **{"com.apple.developer.carplay-audio": True}):
+                    errors.append(f"{carplay_path}: CarPlay entitlements must equal the channel App Group and getdulcet.com's links plus only carplay-audio=true")
             except (OSError, plistlib.InvalidFileException) as error:
                 errors.append(f"{carplay_path}: unreadable entitlements: {error}")
 
