@@ -180,6 +180,13 @@ struct DulcetSearchView: View {
         onRememberSearch(searchQuery)
         if let reader, let row = readerRow(id) {
             remember(row)
+#if os(iOS) || os(macOS)
+            // An album with songs missing opens whole, with those to ask for.
+            if row.result.kind == .album, let missing, let item = rest.items[id.rawID] {
+                missing.open(DulcetDiscoverDestination(item: item))
+                return
+            }
+#endif
             reader.onActivate(row)
         } else {
             onActivateResult(id)
