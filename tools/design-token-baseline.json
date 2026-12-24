@@ -253,7 +253,7 @@
       "frame": 3,
       "local-metric": 1,
       "padding": 1,
-      "stack-spacing": 4
+      "stack-spacing": 3
     },
     "apple/DulcetKit/Sources/DulcetKit/DulcetWishlistViews.swift": {
       "padding": 1
