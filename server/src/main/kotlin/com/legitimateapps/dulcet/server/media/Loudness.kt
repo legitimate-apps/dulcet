@@ -71,7 +71,10 @@ internal class Loudness(
             }
             val retry = runCatching {
                 runPass()
-                if (saturated) 0L else db.read { long("SELECT coalesce(min(due),0) FROM loudness_retry") }
+                // Only songs the next pass would take: a row left from one that has its level would wake this again and again.
+                if (saturated) 0L else db.read {
+                    long("SELECT coalesce(min(r.due),0) FROM loudness_retry r JOIN track t ON t.id=r.track_id WHERE t.measured_track_gain IS NULL AND t.measured_album_gain IS NULL")
+                }
             }.onFailure { if (!closed) log.warn("Loudness pass interrupted", it) }.getOrDefault(0L)
             synchronized(wake) {
                 // Avoid reading the catalog repeatedly during a prolonged mount outage.
