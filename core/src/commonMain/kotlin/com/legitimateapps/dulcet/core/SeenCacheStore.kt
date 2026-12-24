@@ -335,6 +335,10 @@ internal data class CachePlaylistRecord(
     /** May flip [isPublic] from what it is now: put it in the Server Library, or take it out. */
     val mayPublish: Boolean? = null,
     val mayDelete: Boolean? = null,
+    /** How many people are in it, the maker included; null for a playlist nobody shares. */
+    val people: Int? = null,
+    /** Who put each song in, by the song's id. Null in a response without the songs, which leaves what is known. */
+    val addedBy: Map<String, PlaylistAdder>? = null,
 )
 
 /** Entities carried by one response, written with it in one transaction. */
@@ -839,6 +843,7 @@ internal class BoundSeenCache internal constructor(
                 playlist.comment, playlist.isPublic?.toLong(), playlist.readonly?.toLong(),
                 playlist.ownerName, playlist.inLibrary?.toLong(), playlist.shared?.toLong(),
                 playlist.mayRename?.toLong(), playlist.mayPublish?.toLong(), playlist.mayDelete?.toLong(),
+                playlist.people?.toLong(), playlist.addedBy?.toCacheText(),
             )
             return true
         }
@@ -858,6 +863,8 @@ internal class BoundSeenCache internal constructor(
             may_rename = playlist.mayRename?.toLong(),
             may_publish = playlist.mayPublish?.toLong(),
             may_delete = playlist.mayDelete?.toLong(),
+            people = playlist.people?.toLong(),
+            added_by = playlist.addedBy?.toCacheText(),
             fetched_at_wall = stamp.fetchedAtWall,
             fetched_epoch = stamp.fetchedEpoch,
             issue_seq = stamp.issueSeq,
@@ -1242,6 +1249,10 @@ internal class BoundSeenCache internal constructor(
 
     fun track(rawId: String): CachedTrack? =
         queries.selectTrack(serverId, rawId).executeAsOneOrNull()?.toCached(credits("track", rawId))
+
+    /** Who put each song in the playlist, by the song's id, as its songs were last read. */
+    fun playlistAdders(rawId: String): Map<String, PlaylistAdder> =
+        playlistAdders(queries.selectPlaylistAddedBy(serverId, rawId).executeAsOneOrNull()?.added_by)
 
     fun playlist(rawId: String): CachedPlaylist? =
         queries.selectPlaylist(serverId, rawId).executeAsOneOrNull()?.toCached()
@@ -1741,6 +1752,7 @@ internal class BoundSeenCache internal constructor(
             comment, is_public?.let { it == 1L }, readonly?.let { it == 1L },
             owner_name, in_library?.let { it == 1L }, shared?.let { it == 1L },
             may_rename?.let { it == 1L }, may_publish?.let { it == 1L }, may_delete?.let { it == 1L },
+            people?.toInt(),
         ),
         CacheRowState(fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone == 1L),
         detailComplete = detail_complete == 1L,
@@ -1853,6 +1865,6 @@ internal fun backfillSeenCacheNormalization(database: DulcetDatabase) {
 private fun SelectListAlbumRows.asTable() = Cache_album(server_id, raw_id, title, normalized_title, artist_name, artist_raw_id, year, genre, duration_milliseconds, song_count, artwork_key, starred, starred_at, user_rating, play_count, played, detail_complete, detail_issue_seq, detail_fetched_epoch, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone)
 private fun SelectListArtistRows.asTable() = Cache_artist(server_id, raw_id, name, normalized_name, album_count, artwork_key, starred, starred_at, user_rating, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone)
 private fun SelectListTrackRows.asTable() = Cache_track(server_id, raw_id, album_raw_id, album_ordinal, title, normalized_title, album_title, normalized_album_title, artist_name, artist_raw_id, disc_number, track_number, duration_milliseconds, source_container, artwork_key, starred, starred_at, user_rating, play_count, played, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone, metadata_missing, atmos, track_gain_db, track_peak, genre)
-private fun SelectListPlaylistRows.asTable() = Cache_playlist(server_id, raw_id, name, song_count, duration_milliseconds, owner, artwork_key, detail_complete, detail_issue_seq, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone, comment, is_public, readonly, owner_name, in_library, shared, may_rename, may_publish, may_delete)
+private fun SelectListPlaylistRows.asTable() = Cache_playlist(server_id, raw_id, name, song_count, duration_milliseconds, owner, artwork_key, detail_complete, detail_issue_seq, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone, comment, is_public, readonly, owner_name, in_library, shared, may_rename, may_publish, may_delete, people, added_by)
 
 private fun Boolean.toLong(): Long = if (this) 1L else 0L

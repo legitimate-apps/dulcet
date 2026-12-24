@@ -171,6 +171,7 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
             : hasKeyboard && controlActiveState != .inactive ? .selection : .unfocusedSelection
         return DulcetReaderTrackRow(
             item: row.item, index: window.leadingOffset + row.index + 1, showsIndex: false,
+            showsAdder: (window.header?.standing.people ?? 0) > 1,
             macList: DulcetMacListRow(surface: surface, columns: columns, menu: AnyView(menu(for: [row])))
         ) { _ in play(row) }
             .dulcetSongRowSeparator(above: !isFirst, songRowShowingIndex: false, artwork: true)

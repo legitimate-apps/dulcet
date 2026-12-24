@@ -1470,6 +1470,8 @@ struct DulcetReaderTrackRow: View {
 #endif
     var albumArtists: [String] = []
     var showsLibraryQuickAction = false
+    /// In a playlist several people share: room for who put the song in, known or not.
+    var showsAdder = false
     /// The row's collection origin, captured in both menu and drag queue actions.
     var queueAddition: DulcetQueueAddition? = nil
 #if os(macOS)
@@ -1629,6 +1631,7 @@ struct DulcetReaderTrackRow: View {
         .showingArtist(showsArtist)
         .showingDuration(showsDuration)
         .libraryQuickAction(showsLibraryQuickAction ? item.favouriteTarget : nil)
+        .showingAdder(showsAdder, item.addedBy)
 #if os(macOS)
         return row.inMacList(macList)
 #else

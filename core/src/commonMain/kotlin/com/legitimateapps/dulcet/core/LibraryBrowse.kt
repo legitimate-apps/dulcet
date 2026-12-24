@@ -850,7 +850,10 @@ internal fun parseReaderPlaylist(body: String, expectedRawId: String): Pair<Cach
     val playlist = payload["playlist"] as? JsonObject ?: malformed()
     val record = playlist.readerPlaylist()
     if (record.rawId != expectedRawId) malformed()
-    return record to playlist.arrayOrEmpty("entry").map { (it as? JsonObject ?: malformed()).readerTrack(null) }
+    val songs = playlist.arrayOrEmpty("entry").map { it as? JsonObject ?: malformed() }
+    val tracks = songs.map { it.readerTrack(null) }
+    val adders = buildMap { songs.forEachIndexed { at, song -> song.playlistAdder()?.let { put(tracks[at].rawId, it) } } }
+    return record.copy(addedBy = adders) to tracks
 }
 
 /** `getStarred2`, in the server's order: artists, then albums, then songs. */
@@ -1161,6 +1164,7 @@ private fun JsonObject.readerPlaylist(): CachePlaylistRecord = CachePlaylistReco
     mayRename = readerBoolean("dulcetMayRename"),
     mayPublish = readerBoolean("dulcetMayPublish"),
     mayDelete = readerBoolean("dulcetMayDelete"),
+    people = int("dulcetPeople")?.takeIf { it > 1 },
 )
 
 /** A JSON boolean; a string or number spelling is not one (null: "not stated"). */

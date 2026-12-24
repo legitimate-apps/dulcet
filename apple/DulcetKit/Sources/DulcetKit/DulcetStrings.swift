@@ -209,6 +209,11 @@ enum DulcetStrings {
     static func playlistDownloading(_ completed: Int, of total: Int) -> String {
         formatted("download.playlist.progress", "Downloading %1$@ of %2$@", groupedNumber(completed), groupedNumber(total))
     }
+    /// The person looking at a playlist several people share, and the first letter on their disc.
+    static let you = text("person.you", "You")
+    /// Said after a song's own words, for the disc at the end of its row.
+    static let playlistAddedByYou = text("playlist.addedBy.you", "added by you")
+    static func playlistAddedBy(_ name: String) -> String { formatted("playlist.addedBy", "added by %@", name) }
     static let playlistDownloadWaiting = text("download.playlist.waiting", "Waiting to Download")
     static let downloadWaitingForWiFi = text("download.state.waitingForWiFi", "Downloads on Wi-Fi")
     static let downloadNow = text("action.download.now", "Download Now")

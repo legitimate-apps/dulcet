@@ -2702,4 +2702,5 @@ internal fun CachedPlaylist.toItem() = LibraryItem.Playlist(
     // playlist overlay, which knows the account (§18.6).
     editable = record.readonly == false,
     ownerName = record.ownerName,
+    people = record.people,
 )

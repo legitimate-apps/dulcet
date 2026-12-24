@@ -142,6 +142,9 @@ CREATE TABLE cache_playlist (
   may_rename INTEGER,
   may_publish INTEGER,
   may_delete INTEGER,
+  -- How many people are in it, from two up, and who put each song in (`PlaylistAdder.kt`).
+  people INTEGER,
+  added_by TEXT,
   PRIMARY KEY (server_id, raw_id)
 );
 
@@ -389,9 +392,10 @@ insertPlaylist:
 INSERT INTO cache_playlist(
   server_id, raw_id, name, song_count, duration_milliseconds, owner, artwork_key,
   detail_complete, detail_issue_seq, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall,
-  gone, comment, is_public, readonly, owner_name, in_library, shared, may_rename, may_publish, may_delete
+  gone, comment, is_public, readonly, owner_name, in_library, shared, may_rename, may_publish, may_delete,
+  people, added_by
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 updatePlaylist:
 UPDATE cache_playlist SET
@@ -399,9 +403,13 @@ UPDATE cache_playlist SET
   owner = :owner, artwork_key = :artwork_key, comment = :comment, is_public = :is_public,
   readonly = :readonly, owner_name = :owner_name, in_library = :in_library, shared = :shared,
   may_rename = :may_rename, may_publish = :may_publish, may_delete = :may_delete,
+  people = :people, added_by = COALESCE(:added_by, added_by),
   fetched_at_wall = :fetched_at_wall,
   fetched_epoch = :fetched_epoch, issue_seq = :issue_seq, gone = 0
 WHERE server_id = :server_id AND raw_id = :raw_id AND issue_seq < :issue_seq;
+
+selectPlaylistAddedBy:
+SELECT added_by FROM cache_playlist WHERE server_id = ? AND raw_id = ?;
 
 -- Adopt-on-echo for a playlist kept in My Library or let go again (§16.20 rule 5).
 adoptPlaylistInLibrary:

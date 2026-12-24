@@ -4849,9 +4849,12 @@ extension DulcetReaderItem {
             lastPlayed: item.playedAtMilliseconds.map { Date(timeIntervalSince1970: $0.doubleValue / 1_000) },
             standing: item.kind == "playlist" ? DulcetPlaylistStanding(
                 ownerName: item.ownerName, isOwn: item.own, inMyLibrary: item.inMyLibrary, inServerLibrary: item.inServerLibrary,
-                isKeepable: item.keepable, mayRename: item.mayRename, mayPublish: item.mayPublish, mayDelete: item.mayDelete
+                isKeepable: item.keepable, mayRename: item.mayRename, mayPublish: item.mayPublish, mayDelete: item.mayDelete,
+                people: Int(item.people)
             ) : nil,
-            covers: DulcetReaderItem.covers(ofSongs: item.covers, on: item.providerInstanceId)
+            covers: DulcetReaderItem.covers(ofSongs: item.covers, on: item.providerInstanceId),
+            addedBy: item.addedByMe || !item.addedByName.isEmpty
+                ? DulcetPerson(id: item.addedById, name: item.addedByName, isMe: item.addedByMe) : nil
         )
     }
 

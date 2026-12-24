@@ -105,6 +105,13 @@ public class AppleLibraryReaderItem internal constructor(
     /** A playlist only: may be put in the Server Library, or taken out if it is there. */
     public val mayPublish: Boolean = false,
     public val mayDelete: Boolean = false,
+    /** A playlist only: how many people are in it, from two up; 0 for one nobody shares. */
+    public val people: Int = 0,
+    /** A song of a playlist several people share: who put it in, by name and account id. Empty where unknown. */
+    public val addedByName: String = "",
+    public val addedById: String = "",
+    /** The person signed in put it in. */
+    public val addedByMe: Boolean = false,
     /** A playlist only: the songs whose covers make its picture, as track id, album id and artwork key in turn, each empty where unknown. */
     public val covers: List<String> = emptyList(),
     public val releaseTypes: String = "",
@@ -430,6 +437,7 @@ internal fun LibraryItem.toApple(providerInstanceId: String): AppleLibraryReader
         trackGainDb = trackGainDb, trackPeak = trackPeak, sourceContainer = sourceContainer?.appleKind(), artworkKey = artworkKey, owner = null,
         favourite = starred, rating = userRating, playCount = playCount,
         playability = playability.appleKind(), detailComplete = false, metadataMissing = metadataMissing,
+        addedByName = addedBy?.name.orEmpty(), addedById = addedBy?.id.orEmpty(), addedByMe = addedBy?.me == true,
     )
     is LibraryItem.Playlist -> AppleLibraryReaderItem(
         kind = "playlist", providerInstanceId = providerInstanceId, rawId = rawId, title = name,
@@ -440,7 +448,7 @@ internal fun LibraryItem.toApple(providerInstanceId: String): AppleLibraryReader
         playCount = null, playability = null, detailComplete = false, metadataMissing = false,
         editable = editable, pendingChanges = pendingChanges, local = local, comment = comment, isPublic = isPublic,
         ownerName = ownerName, own = own, inMyLibrary = inMyLibrary, inServerLibrary = inServerLibrary, keepable = keepable,
-        mayRename = mayRename, mayPublish = mayPublish, mayDelete = mayDelete,
+        mayRename = mayRename, mayPublish = mayPublish, mayDelete = mayDelete, people = people ?: 0,
         covers = covers.flatMap { listOf(it.trackRawId, it.albumRawId.orEmpty(), it.artworkKey.orEmpty()) },
     )
     is LibraryItem.Genre -> AppleLibraryReaderItem(

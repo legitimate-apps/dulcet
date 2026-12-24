@@ -32,6 +32,9 @@
 "action.download" = "Download";
 "action.download.remove" = "Remove Download";
 "download.playlist.progress" = "Downloading %1$@ of %2$@";
+"person.you" = "You";
+"playlist.addedBy.you" = "added by you";
+"playlist.addedBy" = "added by %@";
 "download.playlist.waiting" = "Waiting to Download";
 "download.unavailableOffline" = "Connect to your server to load the album’s songs.";
 "download.state.waitingForWiFi" = "Downloads on Wi-Fi";

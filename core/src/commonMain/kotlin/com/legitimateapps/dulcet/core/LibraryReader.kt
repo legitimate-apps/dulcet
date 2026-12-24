@@ -1946,6 +1946,8 @@ internal sealed interface LibraryItem {
         val genre: String? = null,
         /** When this account last played it, in ISO 8601, as the server last said. */
         val played: String? = null,
+        /** Only on the page of a playlist that several people share: who put it in. */
+        val addedBy: PlaylistAdder? = null,
     ) : LibraryItem
 
     data class Playlist(
@@ -1986,6 +1988,8 @@ internal sealed interface LibraryItem {
         /** May put it in the Server Library, or take it out if it is there. */
         val mayPublish: Boolean = false,
         val mayDelete: Boolean = false,
+        /** How many people are in it, the maker included; null for a playlist nobody shares. */
+        val people: Int? = null,
     ) : LibraryItem {
         val inServerLibrary: Boolean get() = twoLibraries && isPublic == true
     }

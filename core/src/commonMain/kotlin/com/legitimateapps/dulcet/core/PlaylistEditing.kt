@@ -1224,7 +1224,18 @@ internal class PlaylistEditor(
         if (create != null) return PlaylistOverlayView(localHeader(create), create.songs.map(::trackItem), deletedLocally = false)
         val pendingEntries = entriesAfter(rawId, rows)
         val shownEntries = pendingEntries?.map(::trackItem) ?: entries
-        return PlaylistOverlayView(header?.let { overlayHeader(it, rows, pendingEntries) }, shownEntries, deletedLocally = false)
+        return PlaylistOverlayView(header?.let { overlayHeader(it, rows, pendingEntries) }, withAdders(rawId, header, shownEntries), deletedLocally = false)
+    }
+
+    /** A playlist several people share says who put each song in. One added here that the server has not answered for is one's own. */
+    private fun withAdders(rawId: String, header: LibraryItem.Playlist?, entries: List<LibraryItem>?): List<LibraryItem>? {
+        if (entries == null || header?.people == null) return entries
+        val known = guarded(emptyMap()) { cache.playlistAdders(rawId) }
+        val read = guarded(null) { cachedEntries(rawId) }?.toSet()
+        return entries.map { item ->
+            if (item !is LibraryItem.Track) return@map item
+            item.copy(addedBy = known[item.rawId] ?: PlaylistAdder.Me.takeIf { read != null && item.rawId !in read })
+        }
     }
 
     /** The entries a pending entries row leaves, or null when none is pending (or unknown). */

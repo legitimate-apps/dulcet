@@ -204,9 +204,11 @@ public struct DulcetPlaylistStanding: Sendable, Hashable {
     /// May put it in the Server Library, or take it out if it is there.
     public var mayPublish: Bool
     public var mayDelete: Bool
+    /// How many people are in it, the maker included; 0 for a playlist nobody shares.
+    public var people: Int
 
     public init(ownerName: String? = nil, isOwn: Bool = false, inMyLibrary: Bool = true, inServerLibrary: Bool = false,
-                isKeepable: Bool = false, mayRename: Bool = false, mayPublish: Bool = false, mayDelete: Bool = false) {
+                isKeepable: Bool = false, mayRename: Bool = false, mayPublish: Bool = false, mayDelete: Bool = false, people: Int = 0) {
         self.ownerName = ownerName
         self.isOwn = isOwn
         self.inMyLibrary = inMyLibrary
@@ -215,6 +217,7 @@ public struct DulcetPlaylistStanding: Sendable, Hashable {
         self.mayRename = mayRename
         self.mayPublish = mayPublish
         self.mayDelete = mayDelete
+        self.people = people
     }
 }
 
@@ -272,6 +275,8 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable {
     public let trackPeak: Double?
     /// Tracks only: when this account last played it, as the server last said.
     public let lastPlayed: Date?
+    /// Only for a song of a playlist several people share: who put it in, where the server knows.
+    public let addedBy: DulcetPerson?
 
     /// Returns nil for a kind outside the vocabulary: the core never publishes one, and an item
     /// that cannot be named is not drawn as some other kind.
@@ -314,7 +319,8 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable {
         trackPeak: Double? = nil,
         lastPlayed: Date? = nil,
         standing: DulcetPlaylistStanding? = nil,
-        covers: [DulcetArtwork] = []
+        covers: [DulcetArtwork] = [],
+        addedBy: DulcetPerson? = nil
     ) {
         guard let itemKind = DulcetReaderItemKind(rawValue: kind) else { return nil }
         self.kind = itemKind
@@ -355,6 +361,7 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable {
         self.isPublic = isPublic
         self.standing = standing ?? .init(isOwn: self.editable, mayRename: self.editable, mayDelete: self.editable)
         self.covers = covers
+        self.addedBy = addedBy
     }
 
     /// The covers of songs named as the core names them: track, album and picture in turn, empty where unknown.

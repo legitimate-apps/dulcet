@@ -619,6 +619,7 @@ private struct DulcetPlaylistPageContent: View {
                 item: item, index: window.leadingOffset + index + 1,
                 showsIndex: false,
                 showsDuration: showsDuration,
+                showsAdder: (window.header?.standing.people ?? 0) > 1,
                 queueAddition: item.playableTrack.map {
                     DulcetQueueAddition(tracks: [$0], sourceKind: playlistSourceKind(window),
                                         sourceID: playlistSourceID(window), sourceDisplayName: window.header?.displayTitle ?? "")
