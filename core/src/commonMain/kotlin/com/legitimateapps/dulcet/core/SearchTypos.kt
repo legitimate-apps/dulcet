@@ -67,8 +67,9 @@ internal class TypedName(query: String) {
     val words: List<String> = nameSearchKey(query.trim()).split(' ').filter(String::isNotEmpty)
 
     /**
-     * Null when a typed word is nowhere in [title] or [carried]. [ALL_WORDS_RANK] when every word is
-     * there as typed, spread over the names. Otherwise from [TYPO_RANK] up: fewer mistakes first,
+     * Null when a typed word is nowhere in [title] or [carried]. When every word is there as typed,
+     * spread over the names: [NAMED_RANK] for a title typed whole with the rest beside it ("creep
+     * radiohead"), [ALL_WORDS_RANK] for the others. Otherwise from [TYPO_RANK] up: fewer mistakes first,
      * then a name that is the typed one, starts with it, holds it, or only has its words somewhere,
      * the result's own name before one it carries.
      */
@@ -87,10 +88,17 @@ internal class TypedName(query: String) {
             if (best == Int.MAX_VALUE) return null
             total += best
         }
-        if (total == 0) return ALL_WORDS_RANK
+        if (total == 0) return if (namesAll(title)) NAMED_RANK else ALL_WORDS_RANK
         var place = SCATTERED * 2 + 1
         names.forEachIndexed { index, name -> place = minOf(place, placeIn(name) * 2 + if (index == 0) 0 else 1) }
         return TYPO_RANK + (total - 1) * RANKS_PER_MISTAKE + place
+    }
+
+    /** Whether the title is typed in full, up to what stands behind it: "(Remastered)", "[Live]", "/ Arpeggi", "- Demo". */
+    private fun namesAll(title: String): Boolean {
+        val name = nameSearchKey(title.split(TITLE_END, limit = 2).first().ifBlank { title }).split(' ')
+        val from = if (name.size > 1 && name[0] == "the" && "the" !in words) 1 else 0
+        return (from until name.size).all { name[it] in words || name[it].startsWith(words.last()) }
     }
 
     private fun placeIn(name: List<String>): Int {
@@ -108,13 +116,15 @@ internal class TypedName(query: String) {
     }
 
     companion object {
-        const val ALL_WORDS_RANK = 8
+        const val NAMED_RANK = 8
+        const val ALL_WORDS_RANK = 9
 
         /** The server returned it and nothing here says why. */
-        const val UNEXPLAINED_RANK = 9
-        const val TYPO_RANK = 10
+        const val UNEXPLAINED_RANK = 11
+        const val TYPO_RANK = 12
         const val RANKS_PER_MISTAKE = 8
         private const val SCATTERED = 3
+        private val TITLE_END = Regex("""[(\[/]| - """)
     }
 }
 
