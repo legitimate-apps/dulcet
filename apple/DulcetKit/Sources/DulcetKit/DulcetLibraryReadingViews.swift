@@ -1940,9 +1940,15 @@ struct DulcetAlbumDownloadStatus: View {
     var body: some View {
         if !tracks.isEmpty {
             let states = tracks.map { store.downloadState(for: $0) }
-            let downloadedCount = states.filter { $0 == .downloaded || $0 == .stale }.count
             let waitingCount = states.filter { $0 == .waitingForWiFi }.count
             let activeCount = states.filter { $0 == .queued || $0 == .downloading }.count
+#if os(iOS)
+            // The circle after Play says the rest.
+            if waitingCount > 0 && activeCount == 0 {
+                statusLabel(DulcetStrings.downloadWaitingForWiFi, systemImage: "arrow.down.circle.dotted")
+            }
+#else
+            let downloadedCount = states.filter { $0 == .downloaded || $0 == .stale }.count
             if downloadedCount == tracks.count {
                 statusLabel(DulcetStrings.downloaded, systemImage: "arrow.down.circle.fill")
             } else if waitingCount > 0 && activeCount == 0 {
@@ -1953,6 +1959,7 @@ struct DulcetAlbumDownloadStatus: View {
                     systemImage: "arrow.down.circle"
                 )
             }
+#endif
         }
     }
 
@@ -3296,7 +3303,26 @@ struct DulcetReaderTrackListPage: View {
     }
 #endif
 
+    @ViewBuilder
     private func playbackActions(_ window: DulcetLibraryWindow) -> some View {
+#if os(iOS)
+        if kind == .album {
+            DulcetSongListActions {
+                shuffleButton(window)
+            } play: {
+                playButton(window)
+            } download: {
+                if store.downloadsEnabled, let item = window.header { albumDownload(item, window: window) }
+            }
+        } else {
+            pairedActions(window)
+        }
+#else
+        pairedActions(window)
+#endif
+    }
+
+    private func pairedActions(_ window: DulcetLibraryWindow) -> some View {
         DulcetCollectionActions {
             playButton(window)
         } secondary: {
@@ -3304,9 +3330,33 @@ struct DulcetReaderTrackListPage: View {
         }
     }
 
+#if os(iOS)
+    @ViewBuilder
+    private func albumDownload(_ item: DulcetReaderItem, window: DulcetLibraryWindow) -> some View {
+        let tracks = window.items.compactMap(\.downloadableTrack)
+        if let state = DulcetCollectionDownloadState(albumTracks: tracks, state: { store.downloadState(for: $0) }) {
+            DulcetCollectionDownloadAction(state: state, identifier: "dulcet.album.downloadAction") { now in
+                store.resolveAndDownload(item, knownTracks: tracks, downloadNow: now)
+            } remove: {
+                store.resolveAndRemoveDownload(item, knownTracks: tracks)
+            }
+        }
+    }
+#endif
+
+    /// Between two circles Play is as wide as Music's.
+    private var fillsPlay: Bool {
+#if os(iOS)
+        kind == .album
+#else
+        false
+#endif
+    }
+
     private func playButton(_ window: DulcetLibraryWindow) -> some View {
         let playable = window.playableTracks
-        return DulcetHeaderPlayAction(isEnabled: !playable.isEmpty, isCollectionAction: true, isPlaying: store.playsTarget(playTarget)) {
+        return DulcetHeaderPlayAction(isEnabled: !playable.isEmpty, fillsWidth: fillsPlay, isCollectionAction: true,
+                                      isPlaying: store.playsTarget(playTarget)) {
             store.pressPlay(playTarget) {
                 store.playReaderTracks(playable, sourceKind: sourceKind, sourceID: id, sourceName: title(window))
             }

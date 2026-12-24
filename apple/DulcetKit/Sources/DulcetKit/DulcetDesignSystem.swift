@@ -229,6 +229,8 @@ extension DulcetMetrics {
     static let detailHeaderStackedArtworkSideRoom: CGFloat = 32
     /// The widest a detail header's Play and Shuffle pair runs.
     static let detailHeaderActionsMaxWidth: CGFloat = 400
+    /// The widest Play runs between the two circles on an album's or a playlist's page.
+    static let detailHeaderPlayMaxWidth: CGFloat = 176
 
     /// The one horizontal content margin, for a page `width` points wide. Every tab root, detail
     /// page, shelf, song row and destination status starts here, so the content sits on the
