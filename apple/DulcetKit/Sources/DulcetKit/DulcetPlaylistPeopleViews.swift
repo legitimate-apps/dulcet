@@ -126,6 +126,10 @@ struct DulcetPlaylistPeopleSheet: View {
     let left: () -> Void
     @State private var asksToStop = false
     @State private var asksToLeave = false
+#if os(iOS)
+    /// As much as the page needs, once it is known; the screen's own at most.
+    @State private var height: CGFloat?
+#endif
 
     private var id: String { item.id.rawID }
     private var page: DulcetPlaylistPeoplePage { people.pages[id] ?? .init(naming: item.standing) }
@@ -168,6 +172,7 @@ struct DulcetPlaylistPeopleSheet: View {
             .formStyle(.grouped)
 #if os(iOS)
             .scrollContentBackground(.hidden)
+            .modifier(DulcetPeopleSheetHeight(height: $height))
 #endif
             .animation(.snappy, value: page)
             .navigationTitle(item.displayTitle)
@@ -201,7 +206,7 @@ struct DulcetPlaylistPeopleSheet: View {
             if let problem { AccessibilityNotification.Announcement(problem).post() }
         }
 #if os(iOS)
-        .presentationDetents([.fraction(DulcetMetrics.peopleSheetShare), .large])
+        .presentationDetents(height.map { [.height($0)] } ?? [.fraction(DulcetMetrics.peopleSheetShare)])
         .presentationDragIndicator(.visible)
         // Glass would let the page's cover and buttons through behind the names.
         .presentationBackground(Color(uiColor: .systemGroupedBackground))
@@ -293,5 +298,22 @@ struct DulcetPlaylistPeopleSheet: View {
         }
     }
 }
+
+#if os(iOS)
+/// Everything on the page of people at once, where the screen has room for it.
+private struct DulcetPeopleSheetHeight: ViewModifier {
+    @Binding var height: CGFloat?
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollGeometryChange(for: CGFloat.self) { ($0.contentSize.height + $0.contentInsets.top).rounded(.up) } action: { _, needed in
+                if needed > 0 { height = needed }
+            }
+        } else {
+            content.presentationDetents([.fraction(DulcetMetrics.peopleSheetShare), .large])
+        }
+    }
+}
+#endif
 #endif
 #endif
