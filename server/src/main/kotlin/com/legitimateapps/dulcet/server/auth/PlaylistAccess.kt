@@ -45,20 +45,21 @@ class PlaylistAccess(private val db: Db, private val mayPublish: (String) -> Boo
     }
 
     private fun Db.Session.standing(userId: String, playlistId: String): Standing? = single(
-        """SELECT p.public,p.owner_id,EXISTS(SELECT 1 FROM playlist_member m WHERE m.playlist_id=p.id AND m.user_id=?) AS member
-           FROM playlist p WHERE p.id=? AND ${readable(userId, "p")}""", userId, playlistId,
+        """SELECT p.public,p.owner_id,EXISTS(SELECT 1 FROM playlist_member m WHERE m.playlist_id=p.id AND m.user_id=?) AS member,
+           EXISTS(SELECT 1 FROM api_playlist_rules r WHERE r.playlist_id=p.id) AS smart FROM playlist p WHERE p.id=? AND ${readable(userId, "p")}""", userId, playlistId,
     ) {
-        Standing(it.bool("public"), it.string("owner_id") == userId, it.bool("member"),
+        Standing(it.bool("public"), it.bool("smart"), it.string("owner_id") == userId, it.bool("member"),
             long("SELECT COUNT(*) FROM user WHERE id=? AND is_admin=1", userId) > 0, mayPublish(userId))
     }
 
     /** One person before one playlist that they can read. */
-    private class Standing(val public: Boolean, val maker: Boolean, val member: Boolean, val admin: Boolean, val right: Boolean) {
+    private class Standing(val public: Boolean, val smart: Boolean, val maker: Boolean, val member: Boolean, val admin: Boolean, val right: Boolean) {
         private fun only(allowed: Boolean) = if (allowed) PlaylistAnswer.Yes else PlaylistAnswer.No
         private fun withRight(allowed: Boolean) = if (!allowed) PlaylistAnswer.No else if (right) PlaylistAnswer.Yes else PlaylistAnswer.NeedsRight
         fun answer(action: PlaylistAction): PlaylistAnswer = when (action) {
             PlaylistAction.Read -> PlaylistAnswer.Yes
-            PlaylistAction.ChangeSongs -> if (public) withRight(maker || member || admin) else only(maker || member)
+            // The songs of one with rules follow those, and nobody puts one in or takes one out.
+            PlaylistAction.ChangeSongs -> if (smart) PlaylistAnswer.No else if (public) withRight(maker || member || admin) else only(maker || member)
             PlaylistAction.ChangeDetails -> if (public) withRight(maker || admin) else only(maker)
             PlaylistAction.Publish -> withRight(maker)
             PlaylistAction.Withdraw -> only(maker || admin)

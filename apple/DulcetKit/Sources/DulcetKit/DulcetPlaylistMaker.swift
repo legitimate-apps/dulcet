@@ -32,6 +32,8 @@ public struct DulcetPlaylistRecipe: Identifiable, Sendable, Hashable {
     public let considered: Int
     /// The last attempt came to nothing.
     public let failed: Bool
+    /// It did because the maker's plan has no room for now.
+    public let isMakerFull: Bool
     public let playlistID: DulcetProviderItemID?
     /// When its playlist was made or updated last, as the server writes it.
     public let madeAt: String?
@@ -44,7 +46,7 @@ public struct DulcetPlaylistRecipe: Identifiable, Sendable, Hashable {
     public internal(set) var missing: [Missing]
 
     public init(id: String, state: String, isSuggested: Bool = false, title: String? = nil, request: String = "", makerID: String? = nil,
-                covers: [String] = [], serverID: String, considered: Int = 0, failed: Bool = false, playlistRawID: String? = nil, madeAt: String? = nil,
+                covers: [String] = [], serverID: String, considered: Int = 0, failed: Bool = false, isMakerFull: Bool = false, playlistRawID: String? = nil, madeAt: String? = nil,
                 newSongs: Int = 0, canUndo: Bool = false, notes: [String: String] = [:], missing: [Missing] = []) {
         self.id = id
         // A state a later server adds is shown as what it was before: a playlist, or an outline.
@@ -56,6 +58,7 @@ public struct DulcetPlaylistRecipe: Identifiable, Sendable, Hashable {
         self.covers = covers.map { DulcetArtwork.derived(seed: $0, serverID: serverID, artworkKey: $0) }
         self.considered = considered
         self.failed = failed
+        self.isMakerFull = isMakerFull
         playlistID = playlistRawID.map { DulcetProviderItemID(providerInstanceID: serverID, rawID: $0) }
         self.madeAt = madeAt
         self.newSongs = newSongs
@@ -297,6 +300,16 @@ public final class DulcetPlaylistMaker {
         recipe.isOutline ? DulcetStrings.playlistMakeFailed : DulcetStrings.playlistUpdateFailed
     }
 
+    /// What to say of a request on its sheet: what came of the last call, or why its last attempt came to nothing.
+    func problem(of recipe: DulcetPlaylistRecipe) -> String? {
+        problems[recipe.id] ?? (recipe.failed ? words(for: recipe) : nil)
+    }
+
+    private func words(for recipe: DulcetPlaylistRecipe) -> String {
+        guard recipe.isMakerFull, let maker = makers.first(where: { $0.id == recipe.makerID }) ?? makers.first else { return Self.notMade(recipe) }
+        return DulcetStrings.playlistMakerFull(maker.name)
+    }
+
     /// The server's limit is the one answer that asking again soon doesn't change.
     private static func words(for failure: DulcetPlaylistMakerFailure, else words: String) -> String {
         failure.kind == .serverBusy ? DulcetStrings.playlistTooMany : words
@@ -347,7 +360,7 @@ public final class DulcetPlaylistMaker {
         if !id.hasPrefix("artist:"), !listed.contains(id) { listed.insert(id, at: 0) }
         guard before?.isActive == true, !recipe.isActive else { return }
         if recipe.failed {
-            say(Self.notMade(recipe), of: id)
+            say(words(for: recipe), of: id)
         } else if recipe.state == .made {
             // An update that was cancelled leaves the list, and when it was made, as they were, so there is nothing more to ask here.
             if recipe.madeAt == before?.madeAt {
@@ -367,5 +380,6 @@ extension DulcetStrings {
     static let playlistUpdateFailed = dynamicText("playlist.update.failed", fallback: "It couldn\u{2019}t be updated.")
     static let playlistUndoFailed = dynamicText("playlist.undo.failed", fallback: "It couldn\u{2019}t be undone.")
     static let playlistCancelFailed = dynamicText("playlist.cancel.failed", fallback: "It couldn\u{2019}t be canceled.")
+    static func playlistMakerFull(_ name: String) -> String { dynamicFormatted("playlist.maker.full", fallback: "%@ is at its limit right now.", name) }
     static let playlistTooMany = dynamicText("playlist.make.tooMany", fallback: "Too many playlists for now.")
 }

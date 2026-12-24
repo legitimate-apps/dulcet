@@ -171,6 +171,7 @@
     <!-- Playlists (spec §18.6) -->
     <string name="playlist_pending">Not saved to your server yet</string>
     <string name="playlist_local">Made on this device — not on your server yet</string>
+    <string name="playlist_smart">Smart Playlist</string>
     <string name="playlist_read_only">Read-only</string>
     <string name="playlist_read_only_owner">%1$s\'s playlist · read-only</string>
     <string name="playlist_edit_invalid">That change can\'t be made.</string>

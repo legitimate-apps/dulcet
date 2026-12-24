@@ -81,7 +81,7 @@ struct DulcetEmptyPlaylistFolder: View {
 }
 
 #if os(macOS) || os(iOS)
-/// + on a page of playlists: a new one, and a new folder where the server keeps folders.
+/// + on a page of playlists: a new one, one with rules, and a new folder, where the server keeps these.
 struct DulcetNewPlaylistControl: View {
     @Environment(DulcetPresentationStore.self) private var store
     let library: DulcetLibraryPlace
@@ -89,14 +89,18 @@ struct DulcetNewPlaylistControl: View {
     let newPlaylist: () -> Void
 
     var body: some View {
-        if library == .myLibrary, store.librarySession?.playlistFolders?.tree != nil {
+        let offersFolders = library == .myLibrary && store.librarySession?.playlistFolders?.tree != nil
+        if offersFolders || store.offersSmartPlaylists(in: library) {
             Menu(DulcetStrings.playlistNew, systemImage: "plus") {
                 Button(DulcetStrings.playlistNewEllipsis, systemImage: "music.note.list", action: newPlaylist)
                     .accessibilityIdentifier("dulcet.playlists.menu.playlist")
-                Button(DulcetStrings.folderNewEllipsis, systemImage: "folder.badge.plus") {
-                    store.playlistDialogs.namesNewFolder = .init(parent: folder?.rawID)
+                DulcetNewSmartPlaylistButton(store: store, library: library, folder: folder?.rawID)
+                if offersFolders {
+                    Button(DulcetStrings.folderNewEllipsis, systemImage: "folder.badge.plus") {
+                        store.playlistDialogs.namesNewFolder = .init(parent: folder?.rawID)
+                    }
+                    .accessibilityIdentifier("dulcet.playlists.menu.folder")
                 }
-                .accessibilityIdentifier("dulcet.playlists.menu.folder")
             }
 #if os(macOS)
             .menuIndicator(.hidden)
@@ -158,6 +162,7 @@ struct DulcetPlaylistFolderMenuItems: View {
                         dialogs.namesNewIn = .myLibrary
                     }
                 }
+                DulcetNewSmartPlaylistButton(store: store, library: .myLibrary, folder: item.id.rawID)
                 Button(DulcetStrings.folderNewEllipsis, systemImage: "folder.badge.plus") { dialogs.namesNewFolder = .init(parent: item.id.rawID) }
             }
         }

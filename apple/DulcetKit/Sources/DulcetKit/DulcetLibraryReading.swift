@@ -362,6 +362,8 @@ public final class DulcetLibrarySession {
     public private(set) var playlistPeople: DulcetPlaylistPeople?
     /// What the person sorts their playlists into, for a reader that can keep folders.
     public private(set) var playlistFolders: DulcetPlaylistFolders?
+    /// Playlists with rules, for a reader that can have the server keep them.
+    public private(set) var smartPlaylists: DulcetSmartPlaylists?
     /// Negotiation and lifecycle reports for the saved account, before the reader may send.
     @ObservationIgnored public var onSavedReconnectRequested: (@MainActor () -> Void)?
     @ObservationIgnored public var onServerIdentityChanged: (@MainActor () -> Void)?
@@ -634,6 +636,7 @@ public final class DulcetLibrarySession {
             guard let self, self.readerGeneration == generation, !self.serverIdentityRejected else { return }
             // The reconnect's own answer comes once every open screen has been read again.
             self.onServerConnectionChanged?(true)
+            self.smartPlaylists?.look()
         }
         let carried = carriedPlaylistQuestions?.account == account ? carriedPlaylistQuestions?.questions ?? [] : []
         carriedPlaylistQuestions = nil
@@ -642,6 +645,7 @@ public final class DulcetLibrarySession {
         streamingServices = (made as? any DulcetStreamingConnecting).map { DulcetStreamingServices(server: $0) }
         playlistPeople = (made as? any DulcetPlaylistPeopleReading).map { DulcetPlaylistPeople(reading: $0) }
         playlistFolders = (made as? any DulcetPlaylistFolderKeeping).map { DulcetPlaylistFolders(keeping: $0) { [weak self] in self?.post($0) } }
+        smartPlaylists = (made as? any DulcetSmartPlaylistKeeping).map { DulcetSmartPlaylists(keeping: $0) }
         startReachability()
         if requested == .connected {
             observeConnection(start: made.connect)
@@ -766,6 +770,7 @@ public final class DulcetLibrarySession {
         playlistPeople?.close()
         playlistPeople = nil
         playlistFolders = nil
+        smartPlaylists = nil
         for window in windows.allObjects {
             window.dropSubscription()
         }

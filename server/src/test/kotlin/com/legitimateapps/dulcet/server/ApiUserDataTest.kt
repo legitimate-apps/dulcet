@@ -28,7 +28,7 @@ class ApiUserDataTest {
         fun HttpRequestBuilder.auth() { header(HttpHeaders.Authorization,"Bearer $secret"); contentType(ContentType.Application.Json) }
         val id=Json.parseToJsonElement(client.post("/dulcet/v1/playlists") { auth(); setBody(j("name" to "Kept","itemIds" to listOf("track")).toString()) }.bodyAsText()).jsonObject["id"]!!.jsonPrimitive.content
         // A rescan gave a file a new id: its old row stays in the playlist.
-        ctx.db.write { execute("INSERT INTO playlist_track VALUES (?,?,?)",id,1,"orphaned-by-rescan") }
+        ctx.db.write { execute("INSERT INTO playlist_track VALUES (?,?,?)",id,1_000_000,"orphaned-by-rescan") }
         val listed=Json.parseToJsonElement(client.get("/dulcet/v1/playlists/$id/items") { auth() }.bodyAsText()).jsonObject["items"]!!.jsonArray
         assertEquals(listOf("track","orphaned-by-rescan"),listed.map { it.jsonObject["itemId"]!!.jsonPrimitive.content })
         assertEquals(JsonNull,listed.last().jsonObject["track"])
@@ -48,7 +48,7 @@ class ApiUserDataTest {
         application { dulcetModule(ctx) }
         fun HttpRequestBuilder.auth() { header(HttpHeaders.Authorization,"Bearer $secret"); contentType(ContentType.Application.Json) }
         val id=Json.parseToJsonElement(client.post("/dulcet/v1/playlists") { auth(); setBody(j("name" to "Kept","itemIds" to listOf("track")).toString()) }.bodyAsText()).jsonObject["id"]!!.jsonPrimitive.content
-        ctx.db.write { execute("INSERT INTO playlist_track VALUES (?,?,?)",id,1,"orphaned-by-rescan") }
+        ctx.db.write { execute("INSERT INTO playlist_track VALUES (?,?,?)",id,1_000_000,"orphaned-by-rescan") }
         val tag=client.get("/dulcet/v1/playlists/$id") { auth() }.headers[HttpHeaders.ETag]!!
         // The entry before the orphaned one is left out; the orphaned one, already listed, is kept.
         val replaced=client.put("/dulcet/v1/playlists/$id/items") { auth(); header(HttpHeaders.IfMatch,tag); setBody(j("itemIds" to listOf("orphaned-by-rescan")).toString()) }

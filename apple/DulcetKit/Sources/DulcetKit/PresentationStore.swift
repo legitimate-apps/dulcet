@@ -139,6 +139,10 @@ public enum DulcetReaderRoute: Hashable, Sendable {
     case downloadedAlbum(DulcetProviderItemID)
     case artist(DulcetProviderItemID)
     case artistTopSongs(DulcetProviderItemID)
+#if os(macOS)
+    /// All of an artist's releases of one kind: a shelf's "See All" on their page.
+    case artistReleases(DulcetProviderItemID, group: String)
+#endif
     case playlist(DulcetProviderItemID)
     case playlistFolder(DulcetProviderItemID)
     case genre(String)
@@ -553,21 +557,30 @@ public final class DulcetPresentationStore {
     }
     public var downloadsEnabled: Bool { source.downloadsEnabled }
     public var offlineLibraryStorage: DulcetOfflineLibraryStorage? {
-        _ = downloadStateRevision
-        return downloadsEnabled ? (source as? any DulcetOfflineLibraryControlling)?.offlineLibraryStorage : nil
+        let revision = downloadStateRevision
+        guard downloadsEnabled, let source = source as? any DulcetOfflineLibraryControlling else { return nil }
+        // The answer counts every download and looks at its files, and a page asks once for each of its lines.
+        if let known = storageRead, known.revision == revision, ContinuousClock.now - known.at < .seconds(1) { return known.storage }
+        let storage = source.offlineLibraryStorage
+        storageRead = (revision, .now, storage)
+        return storage
     }
+    @ObservationIgnored private var storageRead: (revision: Int, at: ContinuousClock.Instant, storage: DulcetOfflineLibraryStorage)?
     public func setAutomaticDownloadsEnabled(_ enabled: Bool) {
         #if DEBUG
         // State-only receipt: never log account identifiers, addresses or credentials.
         NSLog("Dulcet offline setting input=\(enabled) controller=\(source is any DulcetOfflineLibraryControlling)")
         #endif
         (source as? any DulcetOfflineLibraryControlling)?.setAutomaticDownloadsEnabled(enabled)
+        storageRead = nil
     }
     public func setDownloadAtmos(_ enabled: Bool) {
         (source as? any DulcetOfflineLibraryControlling)?.setDownloadAtmos(enabled)
+        storageRead = nil
     }
     public func setAutomaticDownloadsOnCellular(_ enabled: Bool) {
         (source as? any DulcetOfflineLibraryControlling)?.setAutomaticDownloadsOnCellular(enabled)
+        storageRead = nil
     }
     /// One playlist's download; nil where this device keeps no downloads (spec §14.5.2).
     public func playlistDownload(for playlistID: DulcetProviderItemID) -> DulcetPlaylistDownload? {
@@ -584,9 +597,11 @@ public final class DulcetPresentationStore {
     }
     public func setStreamingCacheBudgetBytes(_ bytes: Int64) {
         (source as? any DulcetOfflineLibraryControlling)?.setStreamingCacheBudgetBytes(bytes)
+        storageRead = nil
     }
     public func clearStreamingCache() {
         (source as? any DulcetOfflineLibraryControlling)?.clearStreamingCache()
+        storageRead = nil
     }
 
     public var searchQuery: String {

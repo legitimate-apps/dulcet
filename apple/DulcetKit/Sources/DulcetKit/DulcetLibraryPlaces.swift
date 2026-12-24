@@ -87,8 +87,12 @@ struct DulcetLibraryLine: ViewModifier {
 
     @ViewBuilder func body(content: Content) -> some View {
 #if os(macOS)
-        content
-            .navigationSubtitle(store.libraryLine(for: route) ?? String())
+        if case .artistReleases = route {
+            // Names the artist there itself.
+            content
+        } else {
+            content.navigationSubtitle(store.libraryLine(for: route) ?? String())
+        }
 #elseif os(iOS)
         // Not a navigation subtitle: iOS 27 pushes a page that has one with its large title collapsed.
         content.environment(\.dulcetLibraryLine, store.libraryLine(for: route))

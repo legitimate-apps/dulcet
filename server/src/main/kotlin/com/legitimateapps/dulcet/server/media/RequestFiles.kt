@@ -58,6 +58,18 @@ internal class RequestFiles {
         throw Missing()
     }
 
+    private val kept = ConcurrentHashMap<Any, Result<Any>>()
+
+    /**
+     * What [work] gives. It is done once for the request and outside the transaction, and the answer starts over with it.
+     * For what takes so long that nobody who writes should wait for it.
+     */
+    fun <T : Any> aside(key: Any, work: () -> T): T {
+        @Suppress("UNCHECKED_CAST")
+        kept[key]?.let { return it.getOrThrow() as T }
+        waitFor(key) { kept[key] = runCatching(work) }
+    }
+
     private class Stalled : RuntimeException(null, null, false, false)
     class Missing : RuntimeException(null, null, false, false)
 

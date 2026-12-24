@@ -2374,7 +2374,8 @@ each automatic skip costs at least one request against the server, and five unpl
 more about the server, or whatever answers for it, than about the entries. Five passes a short run
 of damaged files in one album -- on every lap under repeat-all, because each track that plays to its
 end begins a new pass (below) -- and stops a fault that fails every entry before it plays after five
-entries. **The pass.** A fault that lets each entry begin and then fails it -- a proxy that breaks
+entries. In a station it is the fortieth: its songs can all come from one streaming service that has just
+gone, and the server's next page is without it. **The pass.** A fault that lets each entry begin and then fails it -- a proxy that breaks
 every stream after its first range -- ends every chain with progress, so the chain alone does not
 bound it: under repeat-all it would loop for as long as the queue played. So an automatic skip is
 also bounded by what already failed: an entry that failed and was skipped past in the current pass
@@ -8800,6 +8801,30 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-24 — A station passes songs that are gone (§12.12).** On Apple a "not found" that was a song's very first
+answer lost its code on the way to the core and stopped the queue; it keeps it now and the song is skipped, a library
+song too. A station passes up to 39 such songs in a row instead of 4.
+
+**2026-12-24 — What AutoPlay plays next is by similar artists.**
+`getSimilarSongs` and `getSimilarSongs2` drew other artists at random from everybody sharing any one genre. They
+now follow the measure of Radio's artist stations, nearest first with variety (§29.1), and `getArtistInfo` and
+`getArtistInfo2` answer with the similar artists held here instead of nothing.
+Nobody waits for the measure: the stations' library is read in the background after a start and after a scan, and until
+then the earlier way answers, or the last library. Discovery no longer ends when few new songs are left: the library's
+songs come between them, the better known ones for somebody who has played too little for a station of their own. A
+new song whose service has no stream free is asked for once more and then skipped.
+
+**2026-12-24 — Playlists with rules (`dulcetSmartPlaylists` v1, §29.9).** A playlist can have rules, as Smart Playlists
+in Music on the Mac have, and Dulcet Server keeps its songs to them. The songs are stored like those of any playlist, so
+every client plays it, and a server one version back shows it as it was last. The rules are in tables of the server's
+own. Nobody changes the songs by hand: `PlaylistAccess` answers no to that for everyone, over every protocol. What a
+play, a favorite or a scan changes is gathered for a few seconds up to a minute, for the lists of that person whose
+rules go by it. Choosing the songs reads the whole library, a second or two of it, and is never part of a write: hearts
+and plays would wait for it. Saving a playlist writes only the rows that differ, so positions have gaps now; nothing
+reads them for more than the order. However many songs come and go, the journal gets one line for each account that
+reads the playlist: with one for every song, making a list of 10,000 held the server's one writer for 7 s (OBSERVED on a
+busy home server).
 
 **2026-12-24 — The Discover page is gone; New and Home have its shelves (§18.1).** Where requests go somewhere, New shows
 Top Songs Today, Top Albums Today and Popular Playlists (new shelf ids `topSongs`, `topAlbums`, `topPlaylists`), and what
@@ -17668,15 +17693,20 @@ them.
   - Legacy `stream` and `getCoverArt` errors are envelopes.
   - `getTranscodeStream` errors are bare HTTP: 404 `Not Found` or 400 `Bad Request`, in plain text.
   - `getOpenSubsonicExtensions` needs no authentication.
-- `getSimilarSongs` / `getSimilarSongs2` accept a song, album or artist id and alternate songs
-  by the seed's performing/album artists with songs by other artists sharing its genres. Song
-  and album seeds draw artist neighbours from other albums and exclude the seed tracks; an
-  artist seed can return its own songs. Candidates vary between calls, contain no duplicates,
-  and use only the caller's visible tracks for both seed metadata and results. `count` defaults
-  to 50 and clamps to 0–500. Unknown/invisible ids return error 70; a visible seed with no
-  neighbours succeeds with an empty container. JSON and XML retain `similarSongs` /
-  `similarSongs2` with normal `song` children. **OBSERVED:** `SimilarSongsTest` exercises the
-  REST handlers with scanned disposable fixtures.
+- `getSimilarSongs` / `getSimilarSongs2` accept a song, album or artist id and answer with songs to
+  follow it, from this library alone. Two in three are by similar artists, by the measure Radio's artist
+  stations use (genres first, then ListenBrainz's stored list), nearer than there; the rest are by the
+  seed's own artists. They start with somebody else, never play one artist twice in a row while others are
+  left, and prefer better-known songs. Song and album seeds leave out the seed's album and other versions
+  of its songs; an artist seed can return its own songs. Where the measure has nothing or too little,
+  random songs by the seed's artists and by others sharing its genres fill up. Answers vary between calls,
+  contain no duplicates, and use only the caller's visible tracks for both seed metadata and results.
+  `count` defaults to 50 and clamps to 0–500. Unknown/invisible ids return error 70; a visible seed with no
+  neighbours succeeds with an empty container. JSON and XML retain `similarSongs` / `similarSongs2` with
+  normal `song` children. **OBSERVED:** `SimilarSongsTest` and `RadioStationsTest`.
+- `getArtistInfo` / `getArtistInfo2` answer with `similarArtist`: the most similar artists held here by the
+  same measure, best first, `count` of them (20 by default). There is no biography and nothing about artists
+  who are not here.
 - Advertised extensions: `formPost` 1, `songLyrics` 1 and 2, `transcodeOffset` 1, `transcoding` 1
   and `dulcetLibrary` 1. Dulcet also advertises `dulcetAtmos` 1, `dulcetHome` 1 and 2,
   `dulcetMp3Ranges` 1,
@@ -18250,6 +18280,14 @@ refuses to put a folder into itself, which two devices can ask of it with a move
 one takes its move back and says so. A page of playlists shows folders first, by name, each with the pictures of four
 playlists in it, and typing there looks through all of them. Deleting a folder leaves its playlists, one level up.
 iPhone, iPad and Mac make and fill folders; Apple TV, CarPlay and Android open them.
+
+**Smart playlists** have rules instead of songs of their own ([`dulcetSmartPlaylists`](../../dulcet-server/dulcet-smart-playlists-extension.md)),
+with the fields, operators, groups and limits of Smart Playlists in Music on the Mac, and beside them whether the songs
+come from My Library or from everything on the server, Dolby Atmos, lossless, and the songs most people know. The server
+works them out (`SmartRules.kt`, `SmartPlaylists.kt`), so they are the same on every device and in every other app, and
+play without a connection as they were last. Plays, ratings and favorites are the maker's, for a shared one too. One
+that chooses at random keeps the songs that still fit and fills only the gaps: another choice each time would be a new
+download on every device.
 
 **One seam for the wire.** Detection, paging and add/remove go through `MyLibraryTransport`.
 `OpenSubsonicMyLibraryTransport` is the only implementation; another protocol can replace it

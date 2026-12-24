@@ -27,7 +27,7 @@ public data class PlaylistRecipe(
     /** `open`, `waiting`, `working`, `failed` or `made`. */
     public val state: String = "open",
     public val progress: Progress? = null,
-    /** Why the last attempt came to nothing. */
+    /** Why the last attempt came to nothing: `maker-full` when the maker's plan has no room for now. */
     public val problem: String? = null,
     public val playlistId: String? = null,
     public val madeAt: String? = null,
@@ -58,6 +58,8 @@ public data class PlaylistMakerPage(
     /** Empty where the server has no maker: nothing about made playlists is shown then. */
     public val makers: List<Maker> = emptyList(),
     public val recipes: List<PlaylistRecipe> = emptyList(),
+    /** Where the server takes the listener to be, for a request that says "tonight". */
+    public val timeZone: String? = null,
 ) {
     /** [here] is false while the maker is away: what is asked for then waits. */
     @Serializable
@@ -81,6 +83,10 @@ internal class PlaylistMakerSource(private val send: suspend (endpoint: String, 
         val page = decode(PlaylistMakerPage.serializer(), read("getDulcetPlaylistMaker", "dulcetPlaylistMaker"))
         val recipes = read("getDulcetPlaylistRecipes", "dulcetPlaylistRecipes")["recipe"] as? JsonArray
         return page.copy(recipes = recipes.orEmpty().mapNotNull { runCatching { WIRE.decodeFromJsonElement(PlaylistRecipe.serializer(), it) }.getOrNull() })
+    }
+
+    suspend fun tellTimeZone(name: String) {
+        send("setDulcetPlaylistMaker", listOf("timeZone" to name))
     }
 
     /** The request under this id; null when the server has none. */
@@ -150,9 +156,11 @@ internal class PlaylistMakerReader(private val reader: LibraryReader, private va
         null
     }
 
-    suspend fun page(): PlaylistMakerPage {
+    /** [timeZone] is this device's. The server is told when it has another. */
+    suspend fun page(timeZone: String? = null): PlaylistMakerPage {
         val issue = store.nextIssue()
         val page = if (offered()) source.page() else PlaylistMakerPage()
+        if (timeZone != null && timeZone != page.timeZone && page.makers.isNotEmpty()) try { source.tellTimeZone(timeZone) } catch (_: LibraryRequestFailure) {}
         store.putRead(CACHE_KEY, PlaylistMakerSource.WIRE.encodeToString(PlaylistMakerPage.serializer(), page).encodeToByteArray(), artwork = false, issue = issue)
         return page
     }

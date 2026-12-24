@@ -165,12 +165,12 @@ class PlaylistAccessTest {
             "getTranscodeDecision", "getTranscodeStream", "getLyricsBySongId", "getLyrics", "getDulcetLibrary", "searchDulcetLyrics", "getDulcetRadio", "getDulcetStation",
             "searchDulcetDiscover", "getDulcetDiscoverShelf", "getDulcetDiscoverArtist", "getDulcetDiscoverArtistAlbums", "getDulcetDiscoverAlbum",
             "getDulcetDiscoverAlbumTracks", "getDulcetCompleteAlbum", "searchDulcetDiscoverPlaylists", "getDulcetDiscoverPlaylist", "getDulcetDiscoverCoverArt", "getDulcetWishlist", "getDulcetWish",
-            "getDulcetPlaylistMaker", "getDulcetPlaylistRecipes", "getDulcetPlaylistRecipe", "getDulcetPlaylistPeople")
+            "getDulcetPlaylistMaker", "getDulcetPlaylistRecipes", "getDulcetPlaylistRecipe", "getDulcetPlaylistPeople", "getDulcetSmartPlaylist")
         val quietApi = setOf("/capabilities", "/me/wishes", "/me/wishes/{wishId}", "/admin/wishes", "/discover/search", "/discover/shelves/{shelfId}", "/discover/artists/{mbid}",
             "/discover/artists/{mbid}/albums", "/discover/albums/{mbid}", "/discover/albums/{mbid}/tracks", "/discover/playlists", "/discover/playlists/{mbid}", "/discover/artwork/{artworkId}", "/openapi.yaml", "/me", "/me/tokens", "/me/plays", "/me/devices", "/me/queue", "/me/queue/entries", "/me/queue/playback",
             "/now-playing", "/users", "/users/{userId}", "/artists", "/artists/{id}", "/artists/{id}/albums", "/albums", "/albums/{id}", "/tracks", "/tracks/{id}",
             "/tracks/{id}/lyrics", "/genres", "/sources", "/webhooks", "/webhooks/{webhookId}", "/admin/scans", "/admin/scans/{scanId}", "/mcp",
-            "/me/playlist-maker", "/me/playlist-recipes", "/me/playlist-recipes/{recipeId}", "/me/playlist-recipes/{recipeId}/ingredients", "/me/playlist-folders", "/playlist-jobs/{jobId}/mcp", "/wish-jobs", "/wish-jobs/{jobId}", "/admin/wish-delivery", "/admin/connections/lidarr").map { "GET $it" }.toSet()
+            "/me/playlist-maker", "/me/playlist-recipes", "/me/playlist-recipes/{recipeId}", "/me/playlist-recipes/{recipeId}/ingredients", "/me/playlist-folders", "/me/smart-playlists/{playlistId}", "/playlist-jobs/{jobId}/mcp", "/wish-jobs", "/wish-jobs/{jobId}", "/admin/wish-delivery", "/admin/connections/lidarr").map { "GET $it" }.toSet()
         // Pictures, songs and one's own copy follow below; what reaches /events is in PlaylistMembershipTest.
         val apart = setOf("GET /playlists/{playlistId}/items", "GET /me/export", "GET /artwork/{artworkId}", "GET /media/{grant}", "GET /events")
         val quietTools = setOf("get_artist", "get_album", "get_track", "get_lyrics", "list_recent_plays", "get_listening_stats", "get_now_playing", "get_queue", "search_discover", "list_wishes")
@@ -294,6 +294,8 @@ class PlaylistAccessTest {
             // Folders are the caller's own, and what may go into them is in PlaylistFoldersTest.
             "createDulcetPlaylistFolder", "updateDulcetPlaylistFolder", "deleteDulcetPlaylistFolder", "moveDulcetPlaylists", "POST /me/playlist-folders", "PATCH /me/playlist-folders/{folderId}", "DELETE /me/playlist-folders/{folderId}",
             "PUT /me/playlist-folders/{folderId}/playlists/{playlistId}", "DELETE /me/playlist-folders/{folderId}/playlists/{playlistId}",
+            // Rules are their maker's alone; who else may see or change what is in SmartPlaylistsTest.
+            "createDulcetSmartPlaylist", "updateDulcetSmartPlaylist", "previewDulcetSmartPlaylist", "POST /me/smart-playlists", "POST /me/smart-playlists/preview", "PUT /me/smart-playlists/{playlistId}",
             "POST /session", "POST /playlist-jobs/claim", "POST /playlist-jobs/{jobId}/alive", "POST /playlist-jobs/{jobId}/finish", "POST /playlist-jobs/{jobId}/mcp", "DELETE /playlist-jobs/{jobId}/mcp",
             "POST /wish-jobs/claim", "PATCH /wish-jobs/{jobId}", "POST /wish-jobs/{jobId}/alive", "POST /wish-jobs/{jobId}/finish", "claim_wish_job", "update_wish_job", "finish_wish_job", "list_wish_jobs",
             "PUT /admin/wish-delivery", "POST /admin/wishes/{wishId}/approve", "PUT /admin/connections/lidarr", "DELETE /admin/connections/lidarr", "POST /admin/connections/lidarr/test")
@@ -338,7 +340,7 @@ class PlaylistAccessTest {
                 val listed = client.restText(world, role, "getPlaylists")
                 assertTrue(JsonObject(rest - "entry").toString() in listed, "$role, $state: the list says the same: $listed")
                 val resource = Json.parseToJsonElement(client.api(world, role, HttpMethod.Get, "/playlists/$told").bodyAsText()).jsonObject
-                assertEquals(j("readOnly" to !allowed(Act.ChangeSongs), "sharedWithMe" to shared, "permissions" to j("editDetails" to allowed(Act.ChangeDetails), "changeVisibility" to flip, "delete" to allowed(Act.Delete))),
+                assertEquals(j("readOnly" to !allowed(Act.ChangeSongs), "sharedWithMe" to shared, "permissions" to j("editDetails" to allowed(Act.ChangeDetails), "changeVisibility" to flip, "delete" to allowed(Act.Delete), "editRules" to false)),
                     JsonObject(resource.filterKeys { it in setOf("readOnly", "sharedWithMe", "permissions") }), "$role, $state")
                 ctx.db.write { execute("DELETE FROM playlist WHERE id=?", told) }
             }
@@ -385,6 +387,6 @@ class PlaylistAccessTest {
         private val WRITING_REST = setOf("createDulcetPlaylistFolder", "updateDulcetPlaylistFolder", "deleteDulcetPlaylistFolder", "moveDulcetPlaylists", "star", "unstar", "setRating", "scrobble", "createPlaylist", "updatePlaylist", "deletePlaylist", "setDulcetLibraryShows",
             "addToDulcetLibrary", "removeFromDulcetLibrary", "addToDulcetWishlist", "removeFromDulcetWishlist", "rejectDulcetDiscoverMatch", "startScan",
             "setDulcetPlaylistMaker", "saveDulcetPlaylistRecipe", "removeDulcetPlaylistRecipe", "askDulcetPlaylistQuestions", "makeDulcetPlaylist", "cancelDulcetPlaylist", "undoDulcetPlaylist",
-            "updateDulcetPlaylistPeople", "seenDulcetPlaylist")
+            "updateDulcetPlaylistPeople", "seenDulcetPlaylist", "createDulcetSmartPlaylist", "updateDulcetSmartPlaylist", "previewDulcetSmartPlaylist")
     }
 }

@@ -23,6 +23,7 @@ import kotlin.math.sqrt
  * song heard on page one would leave the pool and move page two.
  */
 class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = ZoneId.systemDefault()) {
+    private val log = org.slf4j.LoggerFactory.getLogger("dulcet-radio")
     class Tile(val id: String, val title: String, val kind: String, val coverArt: String? = null, val artistId: String? = null)
     class Section(val id: String, val title: String, val stations: List<Tile>)
     class Page(val id: String, val title: String, val session: String, val songs: List<String>)
@@ -60,9 +61,13 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         /** How many artists of the most alike genres an artist's similar ones always include. */
         private const val NEAR = 20
         private const val UNHEARD_SONGS = 3000
+        /** After an artist, this many of the nearest others may always follow; one further off only when at least [FAR] as close as the nearest. */
+        private const val NEAREST = 12
+        private const val FAR = 0.15
         /** The phone's clock may run behind the server's, so a station's first play can be dated just before it. */
         private const val CLOCK_SLACK = 120_000L
         private const val FIGURES_AGE = 3_600_000L
+        private const val GIVE_WAY_NANOS = 60_000_000_000L
         private val token = Regex("(.*)~([0-9a-z]{1,12})\\.([0-9a-z]{1,13})", RegexOption.DOT_MATCHES_ALL)
     }
 
@@ -79,19 +84,30 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
     private val building = HashMap<String, CompletableDeferred<Unit>>()
     private val held = object : LinkedHashMap<String, Held>(8, 0.75f, true) { override fun removeEldestEntry(eldest: Map.Entry<String, Held>) = size > 4 }
 
+    private fun visible(user: String) = ctx.access.catalogPredicate(user, "track", "t")
+    private fun catalog() = ctx.db.read { "${string("SELECT value FROM meta WHERE key='last_scan'")} ${long("SELECT COUNT(*) FROM track")}" }
+    private fun figures() = ctx.db.read { "${string("SELECT value FROM meta WHERE key='${com.legitimateapps.dulcet.server.discover.SongPopularity.STAMP}'")} ${long("SELECT COUNT(compilation) FROM album_first_release")}" }
+
     /**
-     * The songs of the folders [user] may read. Kept until a scan changes them; new popularity figures
+     * The songs of the folders [user] may read. Read again after a scan changed them; new popularity figures
      * and release dates, which arrive a few at a time for a while after startup, wait for an hour to pass.
+     * That takes seconds, so answers come from the one there is until the next is ready, unless [current]
+     * asks for that one. Null when there is none yet and the caller would not [wait] for it.
      */
-    private fun library(user: String): RadioLibrary {
+    private fun library(user: String, wait: Boolean = true, current: Boolean = false): RadioLibrary? {
         while (true) {
             lateinit var ready: CompletableDeferred<Unit>
+            var old = false
             val library = ctx.db.read {
-                val visible = ctx.access.catalogPredicate(user, "track", "t")
-                val catalog = "${string("SELECT value FROM meta WHERE key='last_scan'")} ${long("SELECT COUNT(*) FROM track")}"
-                val figures = "${string("SELECT value FROM meta WHERE key='${com.legitimateapps.dulcet.server.discover.SongPopularity.STAMP}'")} ${long("SELECT COUNT(compilation) FROM album_first_release")}"
+                val visible = visible(user)
+                val catalog = catalog()
+                val figures = figures()
                 synchronized(held) {
-                    held[visible]?.takeIf { it.catalog == catalog && (it.figures == figures || System.currentTimeMillis() - it.at < FIGURES_AGE) }?.let { return@read it.library }
+                    held[visible]?.let {
+                        old = it.catalog != catalog || (it.figures != figures && System.currentTimeMillis() - it.at >= FIGURES_AGE)
+                        if (!old || !current) return@read it.library
+                    }
+                    if (!wait) { old = true; return@read null }
                     building[visible]?.let {
                         ready = it
                         return@read null
@@ -99,6 +115,7 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
                     ready = CompletableDeferred()
                     building[visible] = ready
                 }
+                old = false
                 try {
                     RadioLibrary.read(ctx, visible).also {
                         it.prepare()
@@ -109,16 +126,35 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
                     ready.complete(Unit)
                 }
             }
-            if (library != null) return library
+            if (old) readAhead(user)
+            if (library != null || !wait) return library
             // A request must unwind its outer transaction too. Recheck visibility on retry.
             RequestFiles.current?.waitFor(ready) { ready.await() }
             check(!ctx.db.heldByCurrentThread())
             runBlocking { ready.await() }
         }
     }
+    private fun library(user: String): RadioLibrary = library(user, wait = true)!!
+
+    private val ahead = HashSet<String>()
+
+    /** Reads [user]'s library in the background, once people have what they asked for, or after a minute of that. */
+    private fun readAhead(user: String) {
+        val visible = visible(user)
+        if (!synchronized(ahead) { ahead.add(visible) }) return
+        Thread({
+            try {
+                val from = System.nanoTime()
+                while ((ctx.scanner.isScanning || ctx.transcoder.active || ctx.waiting.any()) && System.nanoTime() - from < GIVE_WAY_NANOS) Thread.sleep(500)
+                library(user, current = true)
+            } catch (error: Exception) {
+                log.warn("the stations' library was not read ahead: {}", error.toString())
+            } finally { synchronized(ahead) { ahead.remove(visible) } }
+        }, "radio-library").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }.start()
+    }
 
     /** Reads the library ahead of the first request; called after a scan commits and at startup. */
-    fun prepare() { ctx.users.all().firstOrNull { ctx.access.isUnrestricted(it.id) }?.let { library(it.id) } }
+    fun prepare() { ctx.users.all().firstOrNull { ctx.access.isUnrestricted(it.id) }?.let { readAhead(it.id) } }
 
     // ---- the caller ----------------------------------------------------------------------------
 
@@ -195,6 +231,45 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
             val like = if (tagged) alike[id] ?: library.likeness(seed.id, id) else 0.3
             like * like + 0.5 * like * (listed[id] ?: 0.0)
         }.filterValues { it > 0 }
+    }
+
+    /**
+     * Held artists beside [seeds] (artist id and how much it counts), each with how often it should come up. What
+     * stands beside several of them stands closer. Whoever hears one artist expects the nearest next, so closeness
+     * counts for more here than on a station, which has hours to fill, and far ones stay out where there are nearer.
+     */
+    private fun beside(library: RadioLibrary, seeds: Map<String, Double>): Map<String, Double> {
+        val closeness = HashMap<String, Double>()
+        for ((id, weight) in seeds) similar(library, library.artists.getValue(id), answer(library, id)).forEach { (other, close) -> if (other !in seeds) closeness.merge(other, close * weight, Double::plus) }
+        val nearest = closeness.entries.sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }.thenBy { it.key })
+        return nearest.filterIndexed { place, it -> place < NEAREST || it.value >= nearest[0].value * FAR }
+            .associate { (id, close) -> id to close.pow(1.5) * (library.artists.getValue(id).fame + 100).pow(0.25) }
+    }
+
+    /**
+     * Up to [count] songs to follow [seeds], another order every time: two by similar artists to one by the
+     * seeds themselves, never two in a row by the same. Without the songs [without] names, in any version.
+     * None while the library has not been read yet: what plays next can't wait for that.
+     */
+    internal fun following(user: String, seeds: Map<String, Double>, without: Set<String>, count: Int): List<String> {
+        val library = library(user, wait = false) ?: return emptyList()
+        val known = seeds.entries.filter { it.key in library.artists }.sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }.thenBy { it.key }).take(SEEDS).associate { it.key to it.value }
+        if (known.isEmpty()) return emptyList()
+        val others = beside(library, known)
+        val gone = without.mapNotNullTo(HashSet()) { library.songOf[it] }
+        fun picks(artists: Collection<String>) = artists.flatMap { library.artists.getValue(it).songs }.filter { it !in gone }.map { it.pick }
+        val season = christmas(System.currentTimeMillis())
+        val own = own(picks(known.keys), season, known::getValue)
+        val near = lane(picks(others.keys), HITS, season) { id, _ -> others.getValue(id) }
+        val session = Session(java.util.UUID.randomUUID().toString(), 0, null)
+        return play(session, "following", listOf(near, own), minOf(count, own.picks.size + near.picks.size)) { if (it % 3 == 1) 1 else 0 }
+    }
+
+    /** The held artists most like [artistId], the closest and best known first. */
+    internal fun similarArtists(user: String, artistId: String, count: Int): List<String> {
+        val library = library(user, wait = false) ?: return emptyList()
+        if (artistId !in library.artists) return emptyList()
+        return beside(library, mapOf(artistId to 1.0)).entries.sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }.thenBy { it.key }).take(count).map { it.key }
     }
 
     private fun answer(library: RadioLibrary, artistId: String): List<String>? = library.artists[artistId]?.mbid?.let(ctx.similarArtists::cached)
@@ -274,6 +349,10 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         return Lane(weights.keys.toList(), weights::getValue, minOf(ARTIST_GAP, own.size / 2))
     }
 
+    /** Songs of the artists it is about. They need not wait twenty places for another album, or their hits would give way to every record they made. */
+    private fun own(picks: List<Pick>, christmas: Boolean, artist: (String) -> Double): Lane =
+        lane(picks, OWN_HITS, christmas) { id, _ -> artist(id) }.let { Lane(it.picks, it.weight, 1, minOf(OWN_ALBUM_GAP, 2 * (it.picks.map(Pick::album).distinct().size - 1))) }
+
     /**
      * The first [count] songs. [turn] names the lane to prefer at each place; a lane that has nothing
      * that fits is passed over, and the gaps give way only when no lane has. Every song plays once
@@ -328,8 +407,7 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         val answer = answer(library, artist.id).takeIf { session.similar != 0L }
         val season = christmas(session.since)
         val mine = artist.songs.map { it.pick }
-        // Its own songs need not wait twenty places for another album, or its hits would give way to every record it made.
-        val own = lane(mine, OWN_HITS, season) { _, _ -> 1.0 }.let { Lane(it.picks, it.weight, 1, minOf(OWN_ALBUM_GAP, 2 * (it.picks.map(Pick::album).distinct().size - 1))) }
+        val own = own(mine, season) { 1.0 }
         val closeness = similar(library, artist, answer)
         val others = lane(closeness.keys.flatMap { id -> library.artists.getValue(id).songs.map { it.pick } }, HITS, season) { id, fame -> closeness.getValue(id) * (fame + 100).pow(0.3) }
         val places = DailyTurn(session.seed(id(artist.id), -1)).let { order ->
@@ -409,12 +487,24 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         play(session, "decade:$decade", listOf(songs), count, best(songs.picks, OPENERS)) to 0L
     }
 
+    /** The library's part of Discovery, for when new songs run low: Your Station's, or for who has not played enough here for one, everybody's, the better known first. */
+    private fun discovery(library: RadioLibrary, user: String) = Station("discovery", "Discovery") { session, count ->
+        yourStation(library, user).play(session, count).takeIf { it.first.size == count } ?: run {
+            val songs = lane(library.songs.map { it.pick }, HITS, christmas(session.since)) { _, fame -> (fame + 50).pow(FAME) }
+            play(session, "discovery", listOf(songs), count, best(songs.picks, OPENERS)) to 0L
+        }
+    }
+
     // ---- requests ------------------------------------------------------------------------------
 
     /** Null when there is no such station for this caller. */
     fun station(user: String, id: String?, artistId: String?, session: String, offset: Int, size: Int, now: Long = System.currentTimeMillis()): Page? {
         require(size in 1..50 && offset in 0..MAX_OFFSET)
-        val library = library(user)
+        // An artist a scan has just brought is not in the library the others still hear from.
+        return station(library(user), user, id, artistId, session, offset, size, now) ?: station(library(user, current = true)!!, user, id, artistId, session, offset, size, now)
+    }
+
+    private fun station(library: RadioLibrary, user: String, id: String?, artistId: String?, session: String, offset: Int, size: Int, now: Long): Page? {
         val known = token.matchEntire(session)
         val pinned = if (known == null) Session(session, now - CLOCK_SLACK, null)
             else Session(known.groupValues[1], minOf(known.groupValues[2].toLong(36), now), known.groupValues[3].toLong(36))
@@ -422,7 +512,7 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         val station = when {
             wanted != null -> library.artists[wanted]?.let { artistStation(library, it) }
             id == "you" -> yourStation(library, user)
-            id == "discovery" -> yourStation(library, user).let { Station("discovery", "Discovery", it.play) }
+            id == "discovery" -> discovery(library, user)
             id == "unheard" -> unheard(library, user)
             id == "rest" -> rest(library, user)
             id?.startsWith("genre:") == true -> library.genres[id.removePrefix("genre:")]?.let { genreStation(it, library) }

@@ -13,7 +13,7 @@ public class ApplePlaylistMakerClient(private val reader: AppleLibraryReaderClie
     /** What this device last read, without a request. */
     public fun cachedPage(completion: (ApplePlaylistMakerOutcome) -> Unit): AppleLibraryReaderOperation = page(completion) { it.cachedPage() }
 
-    public fun page(completion: (ApplePlaylistMakerOutcome) -> Unit): AppleLibraryReaderOperation = page(completion) { it.page() }
+    public fun page(timeZone: String, completion: (ApplePlaylistMakerOutcome) -> Unit): AppleLibraryReaderOperation = page(completion) { it.page(timeZone) }
 
     /** The outline on an artist's page, or the request behind the playlist made of it. */
     public fun artist(rawId: String, completion: (ApplePlaylistRecipeOutcome) -> Unit): AppleLibraryReaderOperation = recipe(completion) { it.artist(rawId) }

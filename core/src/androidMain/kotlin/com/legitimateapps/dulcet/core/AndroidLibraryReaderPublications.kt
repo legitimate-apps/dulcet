@@ -213,6 +213,8 @@ public sealed interface AndroidLibraryItem {
         val pendingChanges: Boolean = false,
         /** Created on this device and not yet on the server: [rawId] is a local id. */
         val local: Boolean = false,
+        /** Rules on the server choose its songs, so nobody edits it, its owner neither (§29.9). */
+        val smart: Boolean = false,
     ) : AndroidLibraryItem
 
     public data class Genre(override val rawId: String) : AndroidLibraryItem
@@ -521,7 +523,7 @@ internal fun LibraryItem.toAndroid(): AndroidLibraryItem = when (this) {
     )
     is LibraryItem.Playlist -> AndroidLibraryItem.Playlist(
         rawId, name, songCount, durationMilliseconds, owner, artworkKey,
-        comment = comment, isPublic = isPublic, editable = editable, pendingChanges = pendingChanges, local = local,
+        comment = comment, isPublic = isPublic, editable = editable, pendingChanges = pendingChanges, local = local, smart = smart,
     )
     is LibraryItem.Genre -> AndroidLibraryItem.Genre(rawId)
 }

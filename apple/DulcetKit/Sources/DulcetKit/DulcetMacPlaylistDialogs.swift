@@ -17,6 +17,8 @@ final class DulcetMacPlaylistDialogState {
     var namesNewFolder: NewFolder?
     var renamesFolder: DulcetReaderItem?
     var deletesFolder: DulcetReaderItem?
+    /// The rules of a playlist, or of a new one.
+    var smart: DulcetSmartPlaylistSubject?
 }
 
 /// The window's New Playlist, Rename and Add Songs, for the menu bar and the sidebar. A playlist's own
@@ -66,6 +68,11 @@ struct DulcetMacPlaylistDialogs: ViewModifier {
             } message: { _ in
                 Text(DulcetStrings.folderDeleteKeeps)
             }
+            .sheet(item: Binding(get: { dialogs.smart }, set: { dialogs.smart = $0 })) { subject in
+                if let smart = store.librarySession?.smartPlaylists {
+                    DulcetSmartPlaylistSheet(smart: smart, subject: subject).environment(store)
+                }
+            }
     }
 
     /// Makes the playlist and opens it, as Music does, ready for its first songs.
@@ -74,8 +81,15 @@ struct DulcetMacPlaylistDialogs: ViewModifier {
         session.playlists?.perform(.create(name: name, songs: [], inServerLibrary: library == .server), showsResult: true) { result in
             guard result.record == .pending, let playlist = result.localID else { return }
             if let folder { session.playlistFolders?.put(newPlaylist: playlist, into: folder) }
-            store.openLibraryRow(.playlist(DulcetProviderItemID(providerInstanceID: account, rawID: playlist)))
+            store.openNewPlaylist(DulcetProviderItemID(providerInstanceID: account, rawID: playlist))
         }
+    }
+}
+
+extension DulcetPresentationStore {
+    /// In the sidebar's row where it lists the library, otherwise on top of the page it was made on.
+    func openNewPlaylist(_ id: DulcetProviderItemID) {
+        if sidebarListsLibrary { openLibraryRow(.playlist(id)) } else { pushReaderPage(.playlist(id)) }
     }
 }
 #endif

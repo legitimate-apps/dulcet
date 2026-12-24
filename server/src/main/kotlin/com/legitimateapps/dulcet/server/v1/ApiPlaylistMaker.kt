@@ -69,8 +69,8 @@ class ApiPlaylistMaker(private val ctx: ServerContext) {
         route.post("/playlist-jobs/{jobId}/alive") { val p = call.principal(ctx, PlaylistMaker.MAKE); call.send(j("state" to maker.alive(p.user, call.parameters["jobId"]!!))) }
         route.post("/playlist-jobs/{jobId}/finish") {
             val p = call.principal(ctx, PlaylistMaker.MAKE); val body = call.body()
-            val worked = when (body.text("outcome", 20)) { "done" -> true; "failed" -> false; else -> refuse("outcome is done or failed") }
-            call.send(j("state" to withContext(Dispatchers.IO) { maker.finish(p.user, call.parameters["jobId"]!!, worked, body.text("text", 100_000, empty = true).orEmpty()) }))
+            val outcome = body.text("outcome", 20).also { if (it !in setOf("done", "failed", "full")) refuse("outcome is done, failed or full") }
+            call.send(j("state" to withContext(Dispatchers.IO) { maker.finish(p.user, call.parameters["jobId"]!!, outcome == "done", body.text("text", 100_000, empty = true).orEmpty(), isFull = outcome == "full") }))
         }
         route.post("/playlist-jobs/{jobId}/mcp") { tools(call) }
         for (method in listOf(HttpMethod.Get, HttpMethod.Delete)) route.route("/playlist-jobs/{jobId}/mcp", method) { handle { call.response.headers.append(HttpHeaders.Allow, "POST"); call.respond(HttpStatusCode.MethodNotAllowed) } }

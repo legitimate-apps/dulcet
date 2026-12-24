@@ -501,6 +501,11 @@ internal data class ListRequestSpec(
                 val tracks = parseReaderRandomSongs(it)
                 ParsedList(tracks.map { t -> CacheListMember(CacheItemKind.Track, t.rawId) }, CacheEntities(tracks = tracks))
             }
+            is LibraryQuery.SimilarArtists -> whole("getArtistInfo2", mapOf("id" to query.rawId)) {
+                // A mention, not the artist's own record: it leaves what is known of them alone.
+                val artists = parseReaderSimilarArtists(it).filter { a -> a.rawId != query.rawId }.map { a -> a.copy(nameOnly = true) }
+                ParsedList(artists.map { a -> CacheListMember(CacheItemKind.Artist, a.rawId) }, CacheEntities(artists = artists))
+            }
             LibraryQuery.Genres -> whole("getGenres", emptyMap()) {
                 ParsedList(parseReaderGenres(it).map { g -> CacheListMember(CacheItemKind.Genre, g) }, CacheEntities())
             }
@@ -2677,8 +2682,13 @@ internal class CollectionDetailWindow(
     private var gone = false
     private val liveThisSession: Boolean get() = listKey in reader.liveListReads
 
+    /** A playlist whose songs the server keeps to rules. */
+    val isSmart: Boolean get() = query is LibraryQuery.Playlist && rawId in cache.smartPlaylists
+
     override fun needsRevalidation(): Boolean {
         if (isLocalPlaylist) return false
+        // The server brings it up to date for whoever opens it.
+        if (isSmart) return true
         val readAt = reader.liveListReads[listKey] ?: return true
         val state = cache.listState(listKey) ?: return true
         // No epoch is never "unchanged": without a current stamp the 60-second rule spares nothing.
