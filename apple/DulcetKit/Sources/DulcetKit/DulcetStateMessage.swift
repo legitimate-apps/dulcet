@@ -47,6 +47,8 @@ struct DulcetStateMessage<Actions: View>: View {
     var accessibilityIdentifier: String?
     private var embedded = false
     private var followsHeader = false
+    /// Set for a row of a list: how tall the page is.
+    private var listPageHeight: CGFloat?
     private var unreachableServer: String?
     @ViewBuilder let actions: () -> Actions
 
@@ -74,6 +76,16 @@ struct DulcetStateMessage<Actions: View>: View {
         return copy
     }
 
+    /// For a message that is a row of a `List`: a row cannot take its height from the window (on iOS it
+    /// is then not drawn at all), so it is told the page's, or takes a phone's.
+    func embeddedInList(pageHeight: CGFloat = DulcetMetrics.stateMessagePageHeight, followsHeader: Bool = false) -> Self {
+        var copy = embeddedInScrollingPage(followsHeader: followsHeader)
+#if os(iOS)
+        copy.listPageHeight = pageHeight
+#endif
+        return copy
+    }
+
     /// At accessibility sizes give the server its own line at the description's text size.
     func identifyingUnreachableServer(_ name: String?) -> Self {
         var copy = self
@@ -90,6 +102,9 @@ struct DulcetStateMessage<Actions: View>: View {
 #if !os(tvOS)
             if followsHeader {
                 below
+            } else if let listPageHeight {
+                unavailableView
+                    .frame(maxWidth: .infinity, minHeight: listPageHeight * DulcetMetrics.stateMessageShare)
             } else {
                 // In the middle of the window, where the pages that do not scroll have theirs.
                 unavailableView

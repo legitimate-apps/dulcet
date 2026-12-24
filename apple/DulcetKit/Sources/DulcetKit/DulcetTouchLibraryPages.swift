@@ -90,7 +90,7 @@ struct DulcetDownloadedRoot: View {
                         if isEmpty(songs.window) {
                             let state = DulcetDownloadedPage.emptyState
                             DulcetStateMessage(symbol: state.systemImage, title: state.title, message: state.hint)
-                                .embeddedInScrollingPage()
+                                .embeddedInList(pageHeight: geometry.size.height)
                                 .dulcetHideListRowSeparator()
                         } else {
                             content(albums, width: geometry.size.width)

@@ -461,7 +461,7 @@ struct DulcetMyLibrarySectionPage: View {
                                     }
                                     .padding(.bottom, DulcetSpacing.md)
                                 }
-                                collection(library, width: max(0, geometry.size.width - inset * 2))
+                                collection(library, width: max(0, geometry.size.width - inset * 2), height: geometry.size.height)
                             }
                         }
                         .listRowInsets(EdgeInsets(top: 0, leading: inset, bottom: 0, trailing: inset))
@@ -484,7 +484,7 @@ struct DulcetMyLibrarySectionPage: View {
                         VStack(alignment: .leading, spacing: DulcetSpacing.md) {
                             if let library = store.librarySession?.myLibrary {
                                 if section == .songs && !library.songs.isEmpty { DulcetMyLibraryShuffle(songs: library.songs) }
-                                collection(library, width: geometry.size.width)
+                                collection(library, width: geometry.size.width, height: geometry.size.height)
                             }
                         }
                         .padding(DulcetSpacing.md)
@@ -532,7 +532,7 @@ struct DulcetMyLibrarySectionPage: View {
         .onChange(of: store.librarySession?.readerGeneration) { _, _ in applySort() }
     }
 
-    @ViewBuilder private func collection(_ library: DulcetMyLibrarySnapshot, width: CGFloat) -> some View {
+    @ViewBuilder private func collection(_ library: DulcetMyLibrarySnapshot, width: CGFloat, height: CGFloat) -> some View {
 #if os(macOS)
         if section == .albums, library.albums.isEmpty, !library.isFillingFirst {
             nothingYet(DulcetStrings.noAlbums, buttonTitle: DulcetStrings.browseServerAlbums,
@@ -544,10 +544,10 @@ struct DulcetMyLibrarySectionPage: View {
             nothingYet(DulcetStrings.noSongs, buttonTitle: DulcetStrings.findMusic,
                        identifier: "dulcet.myLibrary.songs.empty") { store.navigate(to: .browse) }
         } else {
-            rows(library, width: width)
+            rows(library, width: width, height: height)
         }
 #else
-        rows(library, width: width)
+        rows(library, width: width, height: height)
 #endif
     }
 
@@ -564,7 +564,7 @@ struct DulcetMyLibrarySectionPage: View {
 #endif
 
 #if os(iOS)
-    @ViewBuilder private func rows(_ library: DulcetMyLibrarySnapshot, width: CGFloat) -> some View {
+    @ViewBuilder private func rows(_ library: DulcetMyLibrarySnapshot, width: CGFloat, height: CGFloat) -> some View {
         if let nothing = nothing(in: library) {
             if !library.isFillingFirst {
                 DulcetStateMessage(
@@ -575,7 +575,7 @@ struct DulcetMyLibrarySectionPage: View {
                         store.pushReaderPage(.serverSection(section))
                     }
                 )
-                .embeddedInScrollingPage()
+                .embeddedInList(pageHeight: height)
             }
         } else {
             DulcetMyLibraryCollection(library: library, section: section, width: width)
@@ -592,7 +592,7 @@ struct DulcetMyLibrarySectionPage: View {
         }
     }
 #else
-    @ViewBuilder private func rows(_ library: DulcetMyLibrarySnapshot, width: CGFloat) -> some View {
+    @ViewBuilder private func rows(_ library: DulcetMyLibrarySnapshot, width: CGFloat, height: CGFloat) -> some View {
 #if !os(tvOS)
         if library.albums.isEmpty && library.artists.isEmpty && library.songs.isEmpty {
             if !library.isFillingFirst { DulcetMyLibraryEmptyState() }
