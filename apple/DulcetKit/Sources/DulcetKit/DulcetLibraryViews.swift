@@ -1064,7 +1064,7 @@ struct DulcetTrackRow<Trailing: View>: View {
     var body: some View {
 #if os(macOS)
         if macList == nil {
-            rowControls.contextMenu { trackMenuItems }
+            rowControls.contextMenu { trackMenuItems }.dulcetSongShareHost()
         } else {
             rowControls
         }
@@ -1087,6 +1087,7 @@ struct DulcetTrackRow<Trailing: View>: View {
                     )
                 }
             }
+            .dulcetSongShareHost()
 #endif
 #endif
     }
@@ -2235,6 +2236,9 @@ private struct DulcetTrackContextMenu: ViewModifier {
                 offersAlbum: offersAlbum, publishedRating: publishedRating,
                 onDownload: onDownload, onNavigate: onNavigate)
         }
+#if !os(tvOS)
+        .dulcetSongShareHost()
+#endif
     }
 }
 
@@ -2323,6 +2327,9 @@ struct DulcetTrackMenuItems: View {
             albumRawID: store.libraryAlbumID(for: track)?.rawID,
             menu: true
         )
+#if !os(tvOS)
+        DulcetShareSongMenuItem(track: track)
+#endif
         Divider()
         DulcetFavouriteMenuItem(target: .init(kind: .track, id: track.id), published: track.isFavorite)
         ratingMenu
@@ -2350,8 +2357,8 @@ struct DulcetTrackMenuItems: View {
         }
     }
 
-    /// Grouped as Music's menus are, a divider between each: play and queue, keep (download,
-    /// library, playlist), mark (favorite, rating), then go elsewhere.
+    /// Grouped as Music's menus are, a divider between each: play and queue, keep and send (download,
+    /// library, playlist, share), mark (favorite, rating), then go elsewhere.
     @ViewBuilder
     private var fullMenuItems: some View {
         if !nowPlaying {
@@ -2373,6 +2380,9 @@ struct DulcetTrackMenuItems: View {
                 menu: true
             )
             DulcetAddTrackToPlaylistMenuItem(track: track)
+#if !os(tvOS)
+            DulcetShareSongMenuItem(track: track)
+#endif
         }
         Section {
             DulcetFavouriteMenuItem(target: .init(kind: .track, id: track.id), published: track.isFavorite)

@@ -36,4 +36,25 @@ struct SongLinkTests {
         let huge = try #require(URL(string: "https://getdulcet.com/song/#v=1&t=" + String(repeating: "x", count: 9_000)))
         #expect(DulcetSongLink(url: huge) == nil)
     }
+
+    /// Two servers can give one id to different songs, and a link can say anything.
+    @MainActor @Test func theIDCountsOnlyWithTheSameTitleAndArtist() throws {
+        let link = try #require(DulcetSongLink(
+            title: "Paper Lanterns", artists: ["Neon Harbor"], album: "Harbor Lights", seconds: 200, songID: "7"))
+        let named = try row("7", "Paper Lanterns", "Neon Harbor", album: "Singles")
+        let sameAlbum = try row("8", "Paper Lanterns", "Neon Harbor", album: "Harbor Lights")
+        let other = try row("7", "Something Else", "Neon Harbor", album: "Harbor Lights")
+        #expect(DulcetSongLinkModel.choose(link, in: [sameAlbum, named], isFinal: false)?.id.rawID == "7")
+        #expect(DulcetSongLinkModel.choose(link, in: [other, sameAlbum], isFinal: true)?.id.rawID == "8")
+        #expect(DulcetSongLinkModel.choose(link, in: [other, sameAlbum], isFinal: false) == nil)
+        #expect(DulcetSongLinkModel.choose(link, in: [other], isFinal: true) == nil)
+    }
+
+    private func row(_ id: String, _ title: String, _ artist: String, album: String) throws -> DulcetReaderSearchRow {
+        try #require(DulcetReaderSearchRow(
+            kind: "track", providerInstanceID: "provider-link", rawID: id, title: title,
+            credits: [(role: "artist", name: artist, rawID: nil)], albumTitle: album, year: nil,
+            durationMilliseconds: 200_000, discNumber: nil, trackNumber: nil, sourceContainer: nil,
+            mediaSourceID: nil, artworkKey: nil, source: "server", favourite: nil, rating: nil, playability: nil))
+    }
 }

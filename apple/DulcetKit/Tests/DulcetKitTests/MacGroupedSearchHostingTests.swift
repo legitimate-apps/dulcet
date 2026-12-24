@@ -43,6 +43,25 @@ struct MacGroupedSearchHostingTests {
         #expect(source.reader.queries.contains("Dulcet"))
     }
 
+    /// A link comes from outside: it finds its song, and the rest waits for a tap.
+    @Test func aSentSongIsFoundAndNothingElseHappens() async throws {
+        let source = GroupedSearchHostingSource(startWithResults: false)
+        defer { source.librarySession?.close() }
+        let store = DulcetPresentationStore(source: source)
+        let link = try #require(DulcetSongLink(title: "Dulcet track 9", artists: ["Fixture"], seconds: 180, songID: "track:9"))
+        let hosting = NSHostingView(rootView: DulcetSongLinkSheet(link: link, onNavigate: {}).environment(store))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 560),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        defer { window.close() }
+        // Its cover is asked for once the song is found.
+        for _ in 0..<100 where !source.artworkRequests.contains("cover:track:9") { try await settle(hosting) }
+        #expect(source.artworkRequests == ["cover:track:9"])
+        #expect(source.actions.isEmpty)
+        #expect(source.reader.writes == 0)
+    }
+
     private func settle(_ hosting: NSView) async throws {
         hosting.layoutSubtreeIfNeeded()
         hosting.displayIfNeeded()
@@ -58,6 +77,7 @@ private final class GroupedSearchHostingSource: DulcetDataSource, DulcetLibraryS
     private(set) var currentSnapshot: DulcetSnapshot
     private var snapshotHandler: (@MainActor (DulcetSnapshot) -> Void)?
     private(set) var artworkRequests: Set<String> = []
+    private(set) var actions: [DulcetPresentationAction] = []
 
     init(startWithResults: Bool) {
         currentSnapshot = Self.snapshot(query: startWithResults ? "Dulcet" : "")
@@ -74,6 +94,7 @@ private final class GroupedSearchHostingSource: DulcetDataSource, DulcetLibraryS
     func setSnapshotHandler(_ handler: @escaping @MainActor (DulcetSnapshot) -> Void) { snapshotHandler = handler }
 
     func send(_ action: DulcetPresentationAction) {
+        actions.append(action)
         guard case let .updateSearchQuery(query) = action else { return }
         currentSnapshot = Self.snapshot(query: query)
         snapshotHandler?(currentSnapshot)
@@ -102,6 +123,7 @@ private final class GroupedSearchHostingSource: DulcetDataSource, DulcetLibraryS
 @MainActor
 private final class GroupedSearchHostingReader: DulcetLibraryReaderMaking, DulcetLibraryReading {
     private(set) var queries: [String] = []
+    private(set) var writes = 0
 
     /// More than fit on the cards of the best matches.
     static let perKind = 10
@@ -112,7 +134,7 @@ private final class GroupedSearchHostingReader: DulcetLibraryReaderMaking, Dulce
             (0..<perKind).map { index in
                 DulcetReaderSearchRow(
                     kind: kind, providerInstanceID: "grouped-search-hosting", rawID: "\(kind):\(index)",
-                    title: "Dulcet \(kind) \(index)", credits: [], albumTitle: nil, year: 2026,
+                    title: "Dulcet \(kind) \(index)", credits: [(role: "artist", name: "Fixture", rawID: nil)], albumTitle: nil, year: 2026,
                     durationMilliseconds: kind == "track" ? 180_000 : nil,
                     discNumber: nil, trackNumber: nil, sourceContainer: nil, mediaSourceID: nil,
                     artworkKey: "cover:\(kind):\(index)", source: "server", favourite: true,
@@ -137,8 +159,8 @@ private final class GroupedSearchHostingReader: DulcetLibraryReaderMaking, Dulce
     func subscribeWindow(
         _ query: DulcetLibraryQuery, onPublication: @escaping @MainActor (DulcetLibraryWindow) -> Void
     ) -> any DulcetLibraryWindowSubscribing { GroupedSearchHostingSubscription { _ in } }
-    func setFavourite(_ target: DulcetFavouriteTarget, favourite: Bool) -> Bool { true }
-    func setRating(_ target: DulcetFavouriteTarget, rating: Int) -> Bool { true }
+    func setFavourite(_ target: DulcetFavouriteTarget, favourite: Bool) -> Bool { writes += 1; return true }
+    func setRating(_ target: DulcetFavouriteTarget, rating: Int) -> Bool { writes += 1; return true }
     func subscribeFavouriteOutcomes(
         _ handler: @escaping @MainActor (DulcetFavouriteOutcome) -> Void
     ) -> any DulcetLibraryReaderCancellable { GroupedSearchHostingSubscription { _ in } }

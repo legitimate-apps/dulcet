@@ -432,6 +432,14 @@ enum DulcetStrings {
     static let playNext = text("action.playNext", "Play Next")
     static let addToQueue = text("action.addToQueue", "Add to Queue")
     static let goToLibrary = text("action.goToLibrary", "Go to Library")
+    static let shareSong = text("action.shareSong", "Share Song")
+    /// A sent song as its link's preview names it.
+    static func songShareTitle(_ title: String, artists: [String]) -> String {
+        artists.isEmpty ? title : formatted("song.share.title", "%1$@ by %2$@", title, artistNames(artists))
+    }
+    static let songLinkLooking = text("song.link.looking", "Looking for This Song")
+    static let songLinkMissing = text("song.link.missing", "This song isn\u{2019}t in your music")
+    static let songLinkLooksAgain = text("song.link.looksAgain", "Dulcet will look for this song when it\u{2019}s back.")
     static let goToAlbum = text("action.goToAlbum", "Go to Album")
     static let goToArtist = text("action.goToArtist", "Go to Artist")
     static let upNext = text("player.upNext", "Up Next")

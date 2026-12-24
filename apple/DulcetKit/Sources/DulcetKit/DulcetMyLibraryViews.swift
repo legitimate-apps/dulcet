@@ -40,6 +40,8 @@ struct DulcetMyLibraryButton: View {
         case row
         /// A small symbol in a Mac's song rows, no taller than they are.
         case inline
+        /// A named button as wide as its place, on a sent song's sheet.
+        case wide
     }
     var style: Style? = nil
     var itemTitle: String? = nil
@@ -80,11 +82,21 @@ struct DulcetMyLibraryButton: View {
         case .inline:
             Image(systemName: on ? "checkmark" : "plus").font(.callout.weight(.medium))
                 .dulcetForeground(on ? .accentIconOnWindow : .secondaryTextOnWindow)
+        case .wide:
+#if os(tvOS)
+            EmptyView()
+#else
+            DulcetWideActionLabel(DulcetStrings.library, systemImage: on ? "checkmark" : "plus")
+#endif
         }
     }
 
-    private func targetSize(_ style: Style) -> CGFloat {
-        style == .inline ? DulcetMetrics.macRowMoreButtonSize : DulcetMetrics.minimumTouchTarget
+    private func targetSize(_ style: Style) -> CGFloat? {
+        switch style {
+        case .inline: DulcetMetrics.macRowMoreButtonSize
+        case .wide: nil
+        default: DulcetMetrics.minimumTouchTarget
+        }
     }
 
     var body: some View {
@@ -107,12 +119,12 @@ struct DulcetMyLibraryButton: View {
                 } label: {
                     mark(style, on: shown)
                         // A disc over a cover or at a row's end keeps its size; its name is spoken.
-                        .dynamicTypeSize(...(style == .glyph ? .accessibility5 : .xLarge))
+                        .dynamicTypeSize(...(style == .glyph || style == .wide ? .accessibility5 : .xLarge))
                         .contentTransition(.symbolEffect(.replace))
                         .frame(minWidth: targetSize(style), minHeight: targetSize(style))
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.borderless)
+                .modifier(DulcetMembershipButtonShape(isBare: style != .wide))
                 .onChange(of: on) { _, published in if published == answered { answered = nil } }
                 .task(id: answered) {
                     // A change the Library never takes, such as one the server refused, shows as it is.
@@ -135,6 +147,15 @@ struct DulcetMyLibraryButton: View {
                 }
             }
         }
+    }
+}
+
+/// Bare on a row or a cover; a wide one is drawn like the buttons around it.
+private struct DulcetMembershipButtonShape: ViewModifier {
+    let isBare: Bool
+
+    func body(content: Content) -> some View {
+        if isBare { content.buttonStyle(.borderless) } else { content }
     }
 }
 
