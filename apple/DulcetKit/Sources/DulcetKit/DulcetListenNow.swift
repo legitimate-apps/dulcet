@@ -125,7 +125,7 @@ struct DulcetListenNowView: View {
             DulcetListenNowShelfView(page: page, shelf: shelf, width: width,
                 takesArrivalFocus: shelf == arrivalShelf(page),
                 zoomedElsewhere: { zoomOwners[$0].map { $0 != shelf } ?? false },
-                savedSongs: savedSongs)
+                savedSongs: page.savedSongs)
         }
 #if !os(tvOS)
         Color.clear.frame(height: 0).accessibilityHidden(true).dulcetShelfPagePlace(nil, in: page)
@@ -134,9 +134,10 @@ struct DulcetListenNowView: View {
     }
 
     /// How many songs of each album are in the Library, by the album's id. A Library that shows
-    /// everything has them all.
-    private var savedSongs: [String: Int] {
-        store.libraryIsPicked ? store.librarySession?.myLibrary.savedSongCounts ?? [:] : [:]
+    /// everything has them all. Nil until the Library has been read: the page keeps what it had.
+    private var savedSongs: [String: Int]? {
+        guard let library = store.librarySession?.myLibrary, library.availability != .unknown else { return nil }
+        return store.libraryIsPicked ? library.savedSongCounts : [:]
     }
 
     /// Which shelf a page opened from Home zooms out of when several show the same album. Nil is a
