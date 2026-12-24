@@ -235,6 +235,18 @@ private let allPlaylists = DulcetReaderRoute.myLibrarySection(.playlists)
 }
 
 @MainActor
+@Test func thePlaylistsStartOpenOnlyWhereTheServersLibraryStaysInSight() {
+    func folded(_ count: Int, hasMyLibrary: Bool = true, room: CGFloat) -> Set<DulcetMacSidebarSection.ID> {
+        DulcetMacSidebarContent(hasMyLibrary: hasMyLibrary, playlists: (0..<count).map { item("playlist", "p\($0)", title: "P\($0)") })
+            .foldedToFit(room: room, rowHeight: 32, headingHeight: 24)
+    }
+    // Four places, six rows of My Library and four of the server's, and the two headings.
+    let rows: CGFloat = 14 * 32 + 2 * (24 + DulcetMetrics.macSidebarHeadingGap)
+    #expect(folded(3, room: rows + 3 * 32).isEmpty)
+    #expect(folded(3, room: rows + 3 * 32 - 1) == [.playlists])
+    #expect(folded(13, hasMyLibrary: false, room: rows).isEmpty, "the only library has nothing under its playlists")
+}
+
 @Test func theSidebarListsLibraryThenPlaylistsByName() {
     func titles(_ content: DulcetMacSidebarContent, _ id: DulcetMacSidebarSection.ID) -> [String]? {
         content.sections.first { $0.id == id }?.entries.map(\.title)

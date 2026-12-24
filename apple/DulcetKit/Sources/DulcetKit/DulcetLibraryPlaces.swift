@@ -100,6 +100,9 @@ enum DulcetFoldedLists {
         set { write(newValue, to: .standard) }
     }
 
+    /// Whether the person has folded or opened anything yet.
+    static var isChosen: Bool { UserDefaults.standard.object(forKey: key) != nil }
+
     static func read(from defaults: UserDefaults) -> Set<DulcetMacSidebarSection.ID> {
         Set((defaults.stringArray(forKey: key) ?? []).compactMap(DulcetMacSidebarSection.ID.init))
     }
@@ -117,6 +120,7 @@ extension DulcetPresentationStore {
     func fold(_ list: DulcetMacSidebarSection.ID, _ isFolded: Bool) {
         guard foldedLists.contains(list) != isFolded else { return }
         if isFolded { foldedLists.insert(list) } else { foldedLists.remove(list) }
+        DulcetFoldedLists.saved = foldedLists
     }
 }
 #endif
