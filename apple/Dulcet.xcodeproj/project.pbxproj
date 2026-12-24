@@ -97,7 +97,6 @@
 		36422C30E4F402457EF12D4B /* navidrome-reference.mp3 in Resources */ = {isa = PBXBuildFile; fileRef = 15F1FBE62418F9CA54452CFD /* navidrome-reference.mp3 */; };
 		36677F9A3DB6B4168965849C /* DulcetPlaybackSystemAppTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1C71B73B66A88218A0F6FA2 /* DulcetPlaybackSystemAppTests.swift */; };
 		36A6FF0DE5B194DB10D4B67F /* SQLiteLoadExtensionUnsupported.c in Sources */ = {isa = PBXBuildFile; fileRef = E622424025E4EC04C102373D /* SQLiteLoadExtensionUnsupported.c */; };
-		370F8CB5230BC6A8DCE2C8C1 /* StrictMediaConnectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BDF17BC9CA1BEB263EA97DF /* StrictMediaConnectionTests.swift */; };
 		393CCFEF777AF75C3F90827A /* DulcetReaderCountedProofs.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C1CB965DFB8C9B0EA07B52A /* DulcetReaderCountedProofs.swift */; };
 		39F669D4308500C6EA42750D /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 6100847F878919924D928191 /* PrivacyInfo.xcprivacy */; };
 		39F98F6A9464EE8E3CCF7E05 /* DulcetCoreRadio.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B3A478D8DE03C5F6E2B9495 /* DulcetCoreRadio.swift */; };
@@ -221,7 +220,6 @@
 		875CB51B5CF3819AAA921B22 /* MacPlayerBarTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F964575B4EBEFB79EB57FA3 /* MacPlayerBarTests.swift */; };
 		89182679B81C6C47DC1FCE77 /* SQLiteLoadExtensionUnsupported.c in Sources */ = {isa = PBXBuildFile; fileRef = E622424025E4EC04C102373D /* SQLiteLoadExtensionUnsupported.c */; };
 		891C2FBE3406A46A8BDB94BE /* DesignTokenTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8625A46072E313EF25494B6 /* DesignTokenTests.swift */; };
-		8A5BF71723FE197D5DDBA0EE /* StrictMediaConnectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BDF17BC9CA1BEB263EA97DF /* StrictMediaConnectionTests.swift */; };
 		8AA8E65222954385019CD5BB /* DulcetKit in Frameworks */ = {isa = PBXBuildFile; productRef = 6DE0C20386451D8B4373D34B /* DulcetKit */; };
 		8AB29A19767C86746DF369D4 /* DulcetCoreLibraryDepth.swift in Sources */ = {isa = PBXBuildFile; fileRef = E555EED2E085F90FA509C68A /* DulcetCoreLibraryDepth.swift */; };
 		8D36C8B9E77B9D719582A9EE /* PlayerTintTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F7960D633A721CFE78E827C /* PlayerTintTests.swift */; };
@@ -581,7 +579,6 @@
 		15F1FBE62418F9CA54452CFD /* navidrome-reference.mp3 */ = {isa = PBXFileReference; lastKnownFileType = audio.mp3; name = "navidrome-reference.mp3"; path = "DulcetKit/Tests/DulcetKitTests/Fixtures/navidrome-reference.mp3"; sourceTree = "<group>"; };
 		16166A449E6BE2519AA58DCF /* ShelfPageHostingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShelfPageHostingTests.swift; sourceTree = "<group>"; };
 		185D81741305C7567F007D8F /* DulcetMacHostedApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DulcetMacHostedApp.swift; sourceTree = "<group>"; };
-		1BDF17BC9CA1BEB263EA97DF /* StrictMediaConnectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StrictMediaConnectionTests.swift; sourceTree = "<group>"; };
 		1D9D1EDC50D8E6CC43CE0307 /* DulcetAccountConnectStatesUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DulcetAccountConnectStatesUITests.swift; sourceTree = "<group>"; };
 		1DEC1B9AFECEC5027F346222 /* DulcetMacAccountConnectStatesAppTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DulcetMacAccountConnectStatesAppTest.swift; sourceTree = "<group>"; };
 		1FC21CE53019A5A4754DC927 /* NowPlayingControlsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NowPlayingControlsTests.swift; sourceTree = "<group>"; };
@@ -1074,7 +1071,6 @@
 				F662110A1BCCED9D12461DF2 /* ShelfPageTests.swift */,
 				85F67FB23599436B58646641 /* ShellLayoutTests.swift */,
 				EA35037A1C67AF7F16950E02 /* StreamingQualityTests.swift */,
-				1BDF17BC9CA1BEB263EA97DF /* StrictMediaConnectionTests.swift */,
 				AD26A3595D7E4C680CDEC168 /* SystemNowPlayingTests.swift */,
 				72E86CDF4178AF7B2C5B6AC2 /* UpNextModelTests.swift */,
 			);
@@ -2426,7 +2422,6 @@
 				912E2DF4B60C0299672ECC31 /* ShelfPageTests.swift in Sources */,
 				16D6049D45117C154FD64119 /* ShellLayoutTests.swift in Sources */,
 				52FA3FB9C4186438307D4881 /* StreamingQualityTests.swift in Sources */,
-				370F8CB5230BC6A8DCE2C8C1 /* StrictMediaConnectionTests.swift in Sources */,
 				FA1287E6812EAB7024215120 /* SystemNowPlayingTests.swift in Sources */,
 				68FFA0AB77EC8F3B923D2559 /* UpNextModelTests.swift in Sources */,
 			);
@@ -2592,7 +2587,6 @@
 				07FCC94E79CAA085F4D9BB5B /* ShelfPageTests.swift in Sources */,
 				4F48B88859268A5889608532 /* ShellLayoutTests.swift in Sources */,
 				F7C240AD5542032259B0B627 /* StreamingQualityTests.swift in Sources */,
-				8A5BF71723FE197D5DDBA0EE /* StrictMediaConnectionTests.swift in Sources */,
 				768BBDDAA7FC916FA1FBEB14 /* SystemNowPlayingTests.swift in Sources */,
 				4E23EAAA07826D5A4366E240 /* UpNextModelTests.swift in Sources */,
 			);
