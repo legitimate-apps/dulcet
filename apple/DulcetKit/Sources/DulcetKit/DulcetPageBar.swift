@@ -20,6 +20,40 @@ extension View {
     }
 }
 
+#if !os(tvOS)
+/// A page's More in the toolbar.
+///
+/// The Mac makes a toolbar menu's items as soon as the menu is there, and the page came only after them.
+/// They follow once the pointer is on the button, or a second after the page.
+struct DulcetPageMoreMenu<Items: View>: View {
+    let identifier: String
+    @ViewBuilder let items: () -> Items
+#if os(macOS)
+    @State private var hasItems = false
+#endif
+
+    var body: some View {
+        // Built from a title: a Mac menu with a custom label reached accessibility as no element at all.
+        Menu(DulcetStrings.more, systemImage: "ellipsis") {
+#if os(macOS)
+            if hasItems { items() }
+#else
+            items()
+#endif
+        }
+        .accessibilityLabel(DulcetStrings.more)
+        .accessibilityIdentifier(identifier)
+#if os(macOS)
+        .onHover { if $0 { hasItems = true } }
+        .task {
+            guard !hasItems, (try? await Task.sleep(for: .seconds(1))) != nil else { return }
+            hasItems = true
+        }
+#endif
+    }
+}
+#endif
+
 extension View {
     /// What View > Refresh does on this page of the Mac. The page has no button for it: it reads itself again when opened.
     func dulcetMacRefresh(_ refresh: @escaping () -> Void) -> some View {
