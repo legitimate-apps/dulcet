@@ -59,8 +59,7 @@ struct DulcetPlaylistPeopleLine: View {
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .accessibilityElement(children: .ignore)
-                .accessibilityAddTraits(.isButton)
+                // The button's own element: one of our own in its place can't be pressed on the Mac.
                 .accessibilityLabel((everyone ?? short).text)
                 .accessibilityIdentifier("dulcet.playlist.people")
             } else {
@@ -131,11 +130,20 @@ struct DulcetPlaylistPeopleSheet: View {
     let left: () -> Void
     @State private var asksToStop = false
     @State private var asksToLeave = false
-#if os(iOS)
     /// As much as the page needs, once it is known; the screen's own at most.
     @State private var height: CGFloat?
+#if os(macOS)
+    /// Space belongs to Done, not to the first person's Remove.
+    @FocusState private var doneHasFocus: Bool
 #endif
 
+#if os(macOS)
+    private static let removeSize = DulcetMetrics.macRowMoreButtonSize
+    private static let removeAlignment = Alignment.center
+#else
+    private static let removeSize = DulcetMetrics.minimumTouchTarget
+    private static let removeAlignment = Alignment.trailing
+#endif
     private var id: String { item.id.rawID }
     private var page: DulcetPlaylistPeoplePage { people.pages[id] ?? .init(naming: item.standing) }
     private var isOnline: Bool { store.librarySession?.isOnline == true }
@@ -158,6 +166,7 @@ struct DulcetPlaylistPeopleSheet: View {
                         if page.people.count > 1 {
                             Section {
                                 Button(DulcetStrings.peopleStop, role: .destructive) { asksToStop = true }
+                                    .modifier(DulcetPeopleDestructiveButton())
                                     .disabled(!isOnline)
                                     .accessibilityIdentifier("dulcet.playlist.people.stop")
                             }
@@ -165,6 +174,7 @@ struct DulcetPlaylistPeopleSheet: View {
                     } else if page.people.contains(where: \.person.isMe) {
                         Section {
                             Button(DulcetStrings.peopleLeave, role: .destructive) { asksToLeave = true }
+                                .modifier(DulcetPeopleDestructiveButton())
                                 .disabled(!isOnline || people.leaving.contains(id))
                                 .accessibilityIdentifier("dulcet.playlist.people.leave")
                         }
@@ -175,9 +185,9 @@ struct DulcetPlaylistPeopleSheet: View {
 #endif
             }
             .formStyle(.grouped)
+            .modifier(DulcetPeopleSheetHeight(height: $height))
 #if os(iOS)
             .scrollContentBackground(.hidden)
-            .modifier(DulcetPeopleSheetHeight(height: $height))
 #endif
             .animation(.snappy, value: page)
             .navigationTitle(item.displayTitle)
@@ -187,6 +197,9 @@ struct DulcetPlaylistPeopleSheet: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(DulcetStrings.playlistDone) { dismiss() }
+#if os(macOS)
+                        .focused($doneHasFocus)
+#endif
                         .accessibilityIdentifier("dulcet.playlist.people.done")
                 }
             }
@@ -216,7 +229,13 @@ struct DulcetPlaylistPeopleSheet: View {
         // Glass would let the page's cover and buttons through behind the names.
         .presentationBackground(Color(uiColor: .systemGroupedBackground))
 #else
-        .frame(width: DulcetMetrics.macPickerSheetSize.width, height: DulcetMetrics.macPickerSheetSize.height)
+        .frame(width: DulcetMetrics.macPickerSheetSize.width,
+               height: min(height ?? DulcetMetrics.macPickerSheetSize.height, DulcetMetrics.macPeopleSheetMaxHeight))
+        .task {
+            // The sheet gives the focus to its first button once it is up, whatever defaultFocus says.
+            try? await Task.sleep(for: .milliseconds(100))
+            doneHasFocus = true
+        }
 #endif
     }
 
@@ -230,7 +249,7 @@ struct DulcetPlaylistPeopleSheet: View {
                             Image(systemName: "minus.circle.fill")
                                 .font(.title3)
                                 .dulcetForeground(.dangerIconOnWindow)
-                                .frame(minWidth: DulcetMetrics.minimumTouchTarget, minHeight: DulcetMetrics.minimumTouchTarget, alignment: .trailing)
+                                .frame(minWidth: Self.removeSize, minHeight: Self.removeSize, alignment: Self.removeAlignment)
                                 .contentShape(.rect)
                         }
                         .buttonStyle(.borderless)
@@ -312,22 +331,40 @@ struct DulcetPlaylistPeopleSheet: View {
     }
 }
 
-#if os(iOS)
+/// Red on the Mac too, where a button's role only colors it in menus and alerts.
+private struct DulcetPeopleDestructiveButton: ViewModifier {
+    func body(content: Content) -> some View {
+#if os(macOS)
+        content.tint(Color.dulcetDanger)
+#else
+        content
+#endif
+    }
+}
+
 /// Everything on the page of people at once, where the screen has room for it.
 private struct DulcetPeopleSheetHeight: ViewModifier {
     @Binding var height: CGFloat?
 
     func body(content: Content) -> some View {
-        if #available(iOS 18.0, *) {
-            content.onScrollGeometryChange(for: CGFloat.self) { ($0.contentSize.height + $0.contentInsets.top).rounded(.up) } action: { _, needed in
+        if #available(iOS 18.0, macOS 15.0, *) {
+            content.onScrollGeometryChange(for: CGFloat.self) { Self.needed($0) } action: { _, needed in
                 if needed > 0 { height = needed }
             }
         } else {
-            // Nothing says the height there; the sheet can be pulled up.
+            // Nothing says the height there; the sheet can be pulled up or scrolled.
             content
         }
     }
-}
+
+    @available(iOS 18.0, macOS 15.0, *)
+    private static func needed(_ page: ScrollGeometry) -> CGFloat {
+#if os(macOS)
+        (page.contentSize.height + page.contentInsets.top + page.contentInsets.bottom).rounded(.up)
+#else
+        (page.contentSize.height + page.contentInsets.top).rounded(.up)
 #endif
+    }
+}
 #endif
 #endif

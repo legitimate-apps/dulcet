@@ -189,6 +189,8 @@ extension DulcetMetrics {
     static let macSidePanelShare: CGFloat = 0.21
     /// The sheet that picks songs for a playlist on the Mac: room for about eight songs.
     static let macPickerSheetSize = CGSize(width: 480, height: 520)
+    /// The Mac's page of people is as high as what is on it, up to this.
+    static let macPeopleSheetMaxHeight: CGFloat = 640
 
     /// The artist hero's Play glyph frame inside its glass circle, and Shuffle's beside it.
     static let heroPlayGlyphFrame: CGFloat = 40
