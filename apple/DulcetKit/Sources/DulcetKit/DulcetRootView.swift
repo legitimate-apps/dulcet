@@ -1942,6 +1942,11 @@ private extension DulcetStateSurface {
 }
 
 extension DulcetSidebarDestination {
+    /// The stack with a note came with the 26 systems; before them the name draws nothing.
+    private static var musicStackSymbol: String {
+        if #available(iOS 26.0, macOS 26.0, tvOS 26.0, *) { "music.note.square.stack" } else { "square.stack" }
+    }
+
     var symbolName: String {
         switch self {
 #if os(tvOS)
@@ -1950,7 +1955,7 @@ extension DulcetSidebarDestination {
         case .browse: "globe"
 #else
         case .listenNow: "house"
-        case .library: "music.note.square.stack"
+        case .library: Self.musicStackSymbol
         case .browse: "square.grid.2x2"
 #endif
         case .radio: "dot.radiowaves.left.and.right"

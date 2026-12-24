@@ -6687,7 +6687,7 @@
         },
         "tvos": {
           "status": "planned",
-          "reason": "Apple TV names the people and marks a new playlist, and changes nothing about them; not yet run there."
+          "reason": "Apple TV names the people and marks a new playlist, and changes nothing about them. The names in the list and on the page of a playlist with three and with five people, and New in the list until the playlist is opened, were looked at on an Apple TV simulator against a disposable Dulcet Server with made-up accounts; no test on Apple TV shows it yet."
         },
         "android": {
           "status": "planned",
