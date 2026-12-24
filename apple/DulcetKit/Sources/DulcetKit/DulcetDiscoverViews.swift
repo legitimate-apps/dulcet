@@ -331,20 +331,9 @@ struct DulcetDiscoverDetailView: View {
                     .accessibilityIdentifier("discover.item.\(song.id)")
                     .accessibilityLabel(DulcetStrings.readerRowAccessibility(song.title, DulcetDiscoverItemPresentation(item: song).availabilityText))
                 Group {
-                    if let held, let own = library?.items.first(where: { $0.id.rawID == held.id }) {
-                        DulcetReaderTrackRow(
-                            item: own, index: song.position ?? index + 1, showsAlbum: false, showsArtwork: false,
-                            showsDuration: DulcetReaderTrackListPage.showsTrackDuration(.album),
-                            albumArtists: album.item.artist.map { [$0] } ?? [],
-                            showsLibraryQuickAction: DulcetReaderTrackListPage.showsLibraryQuickAction(.album)
-                        ) { _ in play(held) }
-                    } else if let held {
-                        // A copy from another album.
-                        HStack(spacing: DulcetSpacing.xs) {
-                            Button { play(held) } label: { row }.buttonStyle(.plain)
-                            DulcetMyLibraryButton(target: .init(kind: .track, id: .init(providerInstanceID: held.providerInstanceId, rawID: held.id)),
-                                                  style: .glyph, itemTitle: song.title)
-                        }
+                    if let held {
+                        DulcetDiscoverHeldSong(ref: held, own: library?.items.first { $0.id.rawID == held.id }, isRead: library != nil,
+                                               number: song.position ?? index + 1, albumArtist: album.item.artist, plain: row) { play(held) }
                     } else {
                         missing(song, on: album.item, row: row)
                     }
@@ -465,6 +454,42 @@ struct DulcetDiscoverDetailView: View {
     }
     private func open(_ item: DulcetDiscoverItem) {
         openMetadata(DulcetDiscoverDestination(item: item, source: .init(type: sourceType, id: self.item?.id)))
+    }
+}
+
+/// A song that is here, in the row it has on its album's page in the library. `own` is that album's; a copy from another
+/// album is read by its id.
+private struct DulcetDiscoverHeldSong<Plain: View>: View {
+    @Environment(DulcetPresentationStore.self) private var store
+    let ref: DulcetDiscoverLibraryRef
+    let own: DulcetReaderItem?
+    /// The album has been read, so a song that isn't in it stands on another.
+    let isRead: Bool
+    let number: Int
+    let albumArtist: String?
+    let plain: Plain
+    let play: () -> Void
+    @State private var copy: DulcetReaderItem?
+    @State private var lookup: (any DulcetLibraryReaderCancellable)?
+
+    var body: some View {
+        Group {
+            if let item = own ?? copy {
+                DulcetReaderTrackRow(
+                    item: item, index: number, showsAlbum: false, showsArtwork: false,
+                    showsDuration: DulcetReaderTrackListPage.showsTrackDuration(.album),
+                    albumArtists: albumArtist.map { [$0] } ?? [],
+                    showsLibraryQuickAction: DulcetReaderTrackListPage.showsLibraryQuickAction(.album)
+                ) { _ in play() }
+            } else {
+                Button(action: play) { plain }.buttonStyle(.plain)
+            }
+        }
+        .onChange(of: isRead && own == nil, initial: true) { _, isElsewhere in
+            guard isElsewhere, copy == nil, let reader = store.librarySession?.reader as? any DulcetLibrarySongLookingUp else { return }
+            lookup = reader.lookupLibrarySong(ref) { copy = $0 }
+        }
+        .onDisappear { lookup?.cancel() }
     }
 }
 
