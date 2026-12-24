@@ -580,7 +580,9 @@ public struct DulcetLibraryWindow: Sendable, Hashable {
     public var growsAtEnd: Bool {
         if songsOrder?.whole == true { return false }
         return switch coverage {
-        case .open, .unverifiedScanning, .unverifiedNoEpoch: true
+        case .open, .unverifiedNoEpoch: true
+        // While the server scans, an album's or a playlist's own page says so too, with every song already here.
+        case .unverifiedScanning: header == nil || (total ?? 0) > leadingOffset + items.count
         case .complete, .unverifiedChanging, nil: false
         }
     }

@@ -125,6 +125,8 @@ class Handler(BaseHTTPRequestHandler):
                 if target.path.startswith('/release-group/') and target.path.endswith('/front-250'):
                     return self.reply(307,b'',{'Location':'/images/front.png'})
                 if target.path=='/images/front.png':return self.reply(200,png(),{'Content-Type':'image/png'})
+                # The open catalogue has none of the generated albums, so the server lists them from MusicBrainz.
+                if target.path.startswith('/search/'):return self.reply(404,{})
                 return self.reply(200,upstream(target.path,q))
             state=self.server.fixture
             if target.path.startswith('/control/'):
