@@ -8784,6 +8784,10 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-24 — Dulcet Server draws a playlist's picture from four covers (§29.9).** It answered with the cover of the
+first song that had one, so a playlist looked one way on its tile and another on its own page until the app had read it.
+The Dulcet API's `Playlist` now carries the `artwork` its schema always had.
+
 **2026-12-23 — The people of a playlist, in the app (`dulcetLibrary` v4, §29.9).** Whoever made a playlist and
 may share adds and removes people who have an account on the server, and each of them can leave. The playlist's
 page and its row in My Library name them, and one that somebody shared is new until the person opens it. A change
@@ -17635,7 +17639,8 @@ Work already admitted can overlap a new scan or transcode.
   - Sources, in order: the folder image, then embedded art (extracted with ffmpeg). An artist
     (`ar-`) takes an image file in its artist folder first, then the configured Connections
     (§28, 2026-11-26), then its first album's cover.
-  - Resized with ImageIO and cached as JPEG.
+  - Resized with ImageIO, halving until the size is near, and cached as JPEG. Sizes up to 256 are made from the
+    512 copy.
   - A known item with no art gets a generated placeholder. An unknown id is error 70.
 
 ### 29.4 Users and per-user data
@@ -18010,6 +18015,15 @@ the favourites outbox with every other add and remove, under a key of its own, b
 `getDulcetLibrary`, never a favourite and never rated. The first time a server says it keeps both lists, and
 whenever the right or the library clock moves, the list is read again; until then one's own playlists are
 taken to be in My Library.
+
+**A playlist's picture** is the covers of its first four albums that have one, in the order of its songs: two side by
+side, a third under them, four in a square. The apps put it together themselves once they have read the playlist, and
+Dulcet Server draws the same one for `getCoverArt`, for whoever has not read it yet and for other clients
+(`PlaylistPictures.kt`, `Artwork.kt`). It leaves out songs the person asking may not hear. It opens no song file for the
+four: until their covers have been read ahead (§29) it answers with the first one alone, to be kept for five minutes.
+`coverArt` is `pl-<id>_<version>` and changes with those covers; `pl-<id>`, or an earlier version, still answers, for
+five minutes too.
+Another server's own picture of a playlist is shown as it comes.
 
 A playlist shared with people by name says so to those in it: `dulcetPeople` is how many they are, its maker
 included, and `getPlaylist` names who added each song (`dulcetAddedBy`, `dulcetAddedById`, `dulcetAddedByMe`).
