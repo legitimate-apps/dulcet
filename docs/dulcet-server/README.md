@@ -24,6 +24,8 @@ docker run -p 4533:4533 -v /path/to/music:/music:ro -v dulcet-data:/data \
   -e DULCET_ADMIN_USER=admin -e DULCET_ADMIN_PASSWORD=change-me dulcet-server
 ```
 
+What changes daily on Home, New and Radio changes at midnight of the container's clock, which is UTC. Add `-e TZ=Europe/Berlin`, with your own zone, for midnight at home.
+
 ### Upgrading
 
 A private playlist is private from administrators too since database schema 16 (December 2026). If you go back to

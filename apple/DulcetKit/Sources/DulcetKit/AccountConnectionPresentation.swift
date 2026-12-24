@@ -2928,14 +2928,14 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
               let result = searchResults.first(where: { $0.id == id }) else { return }
         switch result.kind {
         case .track:
-            let tracks = searchResults.compactMap(\.playableTrack)
-            guard let startIndex = tracks.firstIndex(where: { $0.id == id }) else { return }
+            guard let track = result.playableTrack else { return }
+            // Alone: AutoPlay goes on from it (§14.8).
             beginPlayback(DulcetPlaybackQueueIntent(
-                tracks: tracks,
+                tracks: [track],
                 sourceKind: .search,
                 sourceID: nil,
                 sourceDisplayName: DulcetStrings.search,
-                startIndex: startIndex,
+                startIndex: 0,
                 shuffle: false
             ))
         case .album:
@@ -3164,6 +3164,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     ) {
         latestPlaybackPresentation = presentation
         presentation.nowPlaying.map { librarySession?.played($0) }
+        librarySession?.playbackLoads(presentation.status == .preparing || presentation.nowPlaying?.phase == .buffering)
         let destination = selectNowPlaying ? .nowPlaying : currentSnapshot.selectedDestination
         let state: DulcetPresentationState
         if destination == .nowPlaying {
@@ -3446,6 +3447,31 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
         completion: @escaping @MainActor (DulcetArtworkFetchOutcome) -> Void
     ) -> (any DulcetArtworkFetchOperation)? {
         loadArtwork(reference, sizeBucket: sizeBucket, cachedOnly: false, completion: completion)
+    }
+
+    public func loadPhoto(
+        _ reference: DulcetArtworkReference,
+        sizeBucket: DulcetArtworkSizeBucket,
+        completion: @escaping @MainActor (DulcetArtworkFetchOutcome) -> Void
+    ) -> (any DulcetArtworkFetchOperation)? {
+        let generation = artworkGeneration
+        guard acceptsArtwork(reference, generation: generation), let artworkKey = reference.artworkKey, let artworkFetcher else {
+            completion(.unavailable)
+            return nil
+        }
+        return artworkFetcher.fetch(artworkRequest(reference, sizeBucket: sizeBucket, purpose: .photo)) { [weak self] outcome in
+            guard let data = outcome.imageData else { return completion(outcome) }
+            let bucket = if case let .loadedFromOtherSize(_, other) = outcome { other } else { sizeBucket }
+            // In memory before the page hears of it, so the photo is there in the frame that shows it.
+            Task { @MainActor [weak self] in
+                let image = await DulcetArtworkMemoryCache.decodeOffMain(data, maximumPixelSize: bucket.rawValue)
+                guard let self, self.acceptsArtwork(reference, generation: generation) else { return completion(.cancelled) }
+                guard let image else { return completion(.failed) }
+                self.artworkMemoryCache.insert(data, image: image,
+                    for: DulcetArtworkCacheKey(serverID: reference.serverID, artworkKey: artworkKey, sizeBucket: bucket))
+                completion(outcome)
+            }
+        }
     }
 
     public func loadArtwork(

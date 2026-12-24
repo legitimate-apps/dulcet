@@ -13,6 +13,8 @@ enum DulcetQueueStrings {
     static let playLater = text("queue.playLater", "Play Last")
     static let moveUp = text("queue.moveUp", "Move Up")
     static let moveDown = text("queue.moveDown", "Move Down")
+    static let continuePlaying = text("queue.continuePlaying", "Continue Playing")
+    static let autoPlayingSimilar = text("queue.autoPlayingSimilar", "AutoPlaying similar music")
     static let previouslyPlayed = text("queue.history", "Previously Played")
     static let playAgain = text("queue.playAgain", "Play Again")
     static let airPlay = text("queue.airPlay", "AirPlay")
@@ -419,16 +421,19 @@ private struct DulcetQueueHeader: View {
             .padding(.vertical, DulcetSpacing.xs)
     }
 
+    /// Only AutoPlay's songs come next, so this header stands for them.
+    private var goesOnByItself: Bool { autoplay?.isOn == true && model.onlyAutoplayFollows }
+
     private var headerTitle: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(DulcetQueueStrings.upNext)
+            Text(goesOnByItself ? DulcetQueueStrings.continuePlaying : DulcetQueueStrings.upNext)
 #if os(tvOS)
                 .font(.title3.weight(.semibold))
 #else
                 .font(.headline)
 #endif
-            if let source = model.sourceDisplayName {
-                Text(DulcetQueueStrings.playingFrom(source))
+            if let line = goesOnByItself ? DulcetQueueStrings.autoPlayingSimilar : model.sourceDisplayName.map(DulcetQueueStrings.playingFrom) {
+                Text(line)
                     .font(.caption)
                     .dulcetForeground(.primaryTextOnWindow)
                     .lineLimit(2)
@@ -575,14 +580,18 @@ struct DulcetAutoplaySection: View {
 #if os(iOS)
         // A row, so it scrolls away: as a pinned header it stood in a box over the songs under it.
         Section {
-            heading
-                .padding(.top, DulcetSpacing.sm)
-                .listRowSeparator(.hidden)
-                .accessibilityAddTraits(.isHeader)
+            if !model.onlyAutoplayFollows {
+                heading
+                    .padding(.top, DulcetSpacing.sm)
+                    .listRowSeparator(.hidden)
+                    .accessibilityAddTraits(.isHeader)
+            }
             autoplayRows
         }
 #else
-        Section { autoplayRows } header: { heading.dulcetQueueRowInsets(vertical: 0, isHeader: true) }
+        Section { autoplayRows } header: {
+            if !model.onlyAutoplayFollows { heading.dulcetQueueRowInsets(vertical: 0, isHeader: true) }
+        }
 #endif
     }
 

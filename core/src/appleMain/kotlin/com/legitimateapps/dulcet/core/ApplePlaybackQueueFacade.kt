@@ -393,7 +393,7 @@ public class ApplePlaybackQueueClient private constructor(
         if (available) delivery?.sender?.invalidateCapabilities()
         // Each report re-reads what is on this phone at the next question, so a queue that goes
         // offline judges its entries by the files here now.
-        if (availability?.online != available) availability?.onDevice?.invalidate()
+        if (availability?.online != available) localMediaChanged()
         availability?.online = available
     }
 
@@ -408,6 +408,7 @@ public class ApplePlaybackQueueClient private constructor(
     /** A download finished, was removed or was evicted: the offline queue asks the files again. */
     public fun localMediaChanged() {
         availability?.onDevice?.invalidate()
+        controller?.deviceSongsChanged()
     }
 
     public fun configureDelivery(
@@ -643,6 +644,23 @@ public class ApplePlaybackQueueClient private constructor(
         }
     } catch (_: Throwable) {
         null
+    }
+
+    /**
+     * Answers the AutoPlay request with songs on this device while the queue plays only those, or once
+     * the server left the request unanswered (§14.8). Null when nothing was added and the request waits.
+     */
+    public fun answerAutoplayFromDevice(serverDidNotAnswer: Boolean): ApplePlaybackQueueTransitionDto? {
+        val availability = availability ?: return null
+        if (availability.online && !serverDidNotAnswer) return null
+        val answer = try {
+            controllerOrThrow().answerAutoplayFromDevice {
+                availability.onDevice?.isPlayableHere(it.providerInstanceId, it.rawId) == true
+            }
+        } catch (_: Throwable) {
+            null
+        }
+        return answer?.let { runClosed { it.transition } }
     }
 
     /** Retires an unanswered operation; a retry is issued under a fresh key. */
@@ -1396,6 +1414,7 @@ private fun openApplePlaybackQueue(
                 identities = PlaybackIdentitySource { prefix ->
                     "$prefix:${NSUUID().UUIDString}"
                 },
+                deviceSongs = CachedDeviceAutoplaySource(database),
             ),
             resumePositions = resumePositions,
             availability = availability,

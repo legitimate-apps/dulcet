@@ -804,6 +804,7 @@ private fun productionComposer(
             // batched within the parameter budget (§18.6), never refused for want of it.
             session = LibraryReaderSession(
                 opened.database, cache, live, scope,
+                LibraryReaderConfig(keepsWholeAlbumList = true),
                 downloads = if (readsDownloads) {
                     DownloadedTrackSource.fromDownloads(opened.database, downloadRootPath, okio.FileSystem.SYSTEM)
                 } else {

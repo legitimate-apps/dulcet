@@ -271,26 +271,47 @@ struct DulcetDiscoverDetailView: View {
 
     private var albumReferences: [DulcetDiscoverLibraryRef] { item.map(model.references) ?? [] }
 
-    /// Play and Shuffle for what the server has of the album, the Request button for what is missing.
-    @ViewBuilder private func albumActions(_ item: DulcetDiscoverItem) -> some View {
+    /// Play and Shuffle for what the server has of the album, the Request button for what is missing. On an iPhone and
+    /// an iPad they stand as on the album's page in the library, Request where Download is there.
+    @ViewBuilder
+    private func albumActions(_ item: DulcetDiscoverItem) -> some View {
         if let ref = albumReferences.first {
-            let target = DulcetPlayTarget.collection(.album, .init(providerInstanceID: ref.providerInstanceId, rawID: ref.id))
-            DulcetCollectionActions {
-                DulcetHeaderPlayAction(isEnabled: true, isCollectionAction: true, isPlaying: presentationStore?.playsTarget(target) == true) {
-                    presentationStore?.pressPlay(target) { presentationStore?.playDiscoverAlbum(ref, title: item.title) }
-                }
-                .accessibilityIdentifier("discover.album.play")
-            } secondary: {
-                DulcetHeaderShuffleAction(isEnabled: true) { presentationStore?.playDiscoverAlbum(ref, title: item.title, shuffle: true) }
-                    .accessibilityIdentifier("discover.album.shuffle")
-                request(item)
+#if os(iOS)
+            DulcetSongListActions {
+                shuffleButton(ref, title: item.title)
+            } play: {
+                playButton(ref, title: item.title, fillsWidth: true)
+            } download: {
+                requestButton(item)
             }
+#else
+            DulcetCollectionActions {
+                playButton(ref, title: item.title)
+            } secondary: {
+                shuffleButton(ref, title: item.title)
+                requestButton(item)
+            }
+#endif
         } else {
-            request(item)
+            requestButton(item)
         }
     }
 
-    @ViewBuilder private func request(_ item: DulcetDiscoverItem) -> some View {
+    private func playButton(_ ref: DulcetDiscoverLibraryRef, title: String, fillsWidth: Bool = false) -> some View {
+        let target = DulcetPlayTarget.collection(.album, .init(providerInstanceID: ref.providerInstanceId, rawID: ref.id))
+        return DulcetHeaderPlayAction(fillsWidth: fillsWidth, isCollectionAction: true, isPlaying: presentationStore?.playsTarget(target) == true) {
+            presentationStore?.pressPlay(target) { presentationStore?.playDiscoverAlbum(ref, title: title) }
+        }
+        .accessibilityIdentifier("discover.album.play")
+    }
+
+    private func shuffleButton(_ ref: DulcetDiscoverLibraryRef, title: String) -> some View {
+        DulcetHeaderShuffleAction(isEnabled: true) { presentationStore?.playDiscoverAlbum(ref, title: title, shuffle: true) }
+            .accessibilityIdentifier("discover.album.shuffle")
+    }
+
+    @ViewBuilder
+    private func requestButton(_ item: DulcetDiscoverItem) -> some View {
         if !model.isHere(item) {
             DulcetRequestButton(item: item, model: model, source: wishSource(item), identifiers: ("discover.wish", "discover.wish"), size: .page)
         }
@@ -488,7 +509,8 @@ private struct DulcetDiscoverHeldSong<Plain: View>: View {
                     item: item, index: number, showsAlbum: false, showsArtwork: false,
                     showsDuration: DulcetReaderTrackListPage.showsTrackDuration(.album),
                     albumArtists: albumArtist.map { [$0] } ?? [],
-                    showsLibraryQuickAction: true
+                    showsLibraryQuickAction: DulcetReaderTrackListPage.showsLibraryQuickAction(.album),
+                    libraryQuickActionOnlyAdds: true
                 ) { _ in play() }
                 .environment(\.dulcetNumberOnPage, own == nil ? number : nil)
             } else {

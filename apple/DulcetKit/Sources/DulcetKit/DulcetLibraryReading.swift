@@ -419,6 +419,16 @@ public final class DulcetLibrarySession {
     /// What was played here and the server's Recently Played may not say yet.
     @ObservationIgnored private(set) var playedAlbums = DulcetPlayedAlbums()
 
+    @ObservationIgnored private var networkIsConstrained = false
+    @ObservationIgnored private var playbackIsLoading = false
+
+    /// While a song is being loaded nothing is read ahead for later, as on a constrained network.
+    func playbackLoads(_ loads: Bool) {
+        guard loads != playbackIsLoading else { return }
+        playbackIsLoading = loads
+        reader?.setNetworkConstrained(networkIsConstrained || loads)
+    }
+
     /// Told of the song that is playing, and how far it is.
     func played(_ playing: DulcetNowPlaying) {
         let song = playing.current
@@ -853,7 +863,8 @@ public final class DulcetLibrarySession {
         releaseHeldUnreachable()
         reachability.start { [weak self] reachable, constrained, pathChanged in
             guard let self, self.mode != .none, let reader = self.reader else { return }
-            reader.setNetworkConstrained(constrained)
+            self.networkIsConstrained = constrained
+            reader.setNetworkConstrained(constrained || self.playbackIsLoading)
             self.receiveReachability(reachable, pathChanged: pathChanged, reader: reader)
         }
     }

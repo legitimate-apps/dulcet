@@ -894,6 +894,7 @@ struct DulcetTrackRow<Trailing: View>: View {
     /// stacks and it sits on the meta line under the full-width title instead of crowding it.
     let trailing: Trailing
     private var libraryQuickTarget: DulcetFavouriteTarget?
+    private var libraryQuickOnlyAdds = false
     private var showsAdder = false
     private var adder: DulcetPerson?
 #if os(tvOS)
@@ -947,9 +948,11 @@ struct DulcetTrackRow<Trailing: View>: View {
         return row
     }
 
-    func libraryQuickAction(_ target: DulcetFavouriteTarget?) -> Self {
+    /// `onlyAdds` on a page whose own check already stands for its songs.
+    func libraryQuickAction(_ target: DulcetFavouriteTarget?, onlyAdds: Bool = false) -> Self {
         var copy = self
         copy.libraryQuickTarget = target
+        copy.libraryQuickOnlyAdds = onlyAdds
         return copy
     }
 
@@ -1148,6 +1151,7 @@ struct DulcetTrackRow<Trailing: View>: View {
                         target: libraryQuickTarget,
                         albumRawID: store.libraryAlbumID(for: track)?.rawID,
                         style: .glyph,
+                        offersOnlyAdding: libraryQuickOnlyAdds,
                         itemTitle: track.title
                     )
                 }
