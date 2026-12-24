@@ -257,6 +257,7 @@ internal class LibraryReader(
         val changed = serverUnreachable != value
         serverUnreachable = value
         if (!online) return
+        if (changed && !value) failedReadRetryDelayMillis = config.reconnectRetryInitialMillis
         if (changed && republish) {
             visibleHandles().forEach(ReaderHandle::republish)
             localPlayabilityChanged?.invoke()
@@ -782,6 +783,38 @@ internal class LibraryReader(
         }
     }
 
+    /** The one [readFailedAgain] coming; null when none is. */
+    private var failedReadRetry: Job? = null
+    private var failedReadRetryDelayMillis: Long = config.reconnectRetryInitialMillis
+
+    /** Set by [MyLibrary]: reads it again if its last refresh failed in a way that passes. */
+    internal var myLibraryFailedAgain: (suspend () -> Unit)? = null
+
+    /**
+     * Something open says its last read failed in a way that passes ([automaticRetryFloorMillis]) while the reader stays
+     * online: typically a proxy's 502 while the server restarts. No reconnect follows and the epoch may never change, so
+     * it is read again by itself, after the wait a reconnect starts with and then ever longer, until there is an answer.
+     * Never in the background. While [serverUnreachable], the probe's answer republishes every screen, which asks again.
+     */
+    internal fun readFailedForNow(floorMillis: Long) {
+        if (!online || !foreground || serverUnreachable || failedReadRetry != null) return
+        val base = failedReadRetryDelayMillis
+        failedReadRetryDelayMillis = minOf(base * 2, config.reconnectRetryMaxMillis)
+        failedReadRetry = scope.launch {
+            delay(maxOf(base, floorMillis))
+            failedReadRetry = null
+            readFailedAgain()
+        }
+    }
+
+    private suspend fun readFailedAgain() {
+        if (!online || !foreground || serverUnreachable) return
+        visibleHandles().forEach { it.readFailedAgain() }
+        myLibraryFailedAgain?.invoke()
+        // Whatever failed again has asked for the next one.
+        if (failedReadRetry == null) failedReadRetryDelayMillis = config.reconnectRetryInitialMillis
+    }
+
     /**
      * The in-foreground epoch cadence (§16.11 policy 1): every [LibraryReaderConfig.epochIntervalMillis]
      * while the app is in the foreground and a library screen is open. Nothing reads the epoch in
@@ -804,11 +837,19 @@ internal class LibraryReader(
             reconnectRetry = null
             serverProbe?.cancel()
             serverProbe = null
+            failedReadRetry?.cancel()
+            failedReadRetry = null
             return
         }
+        failedReadRetryDelayMillis = config.reconnectRetryInitialMillis
         if ((!online || serverUnreachable) && reachable) {
             reconnectRetryDelayMillis = config.reconnectRetryInitialMillis
             startReconnect()
+        } else if (failedReadRetry == null) {
+            failedReadRetry = scope.launch {
+                failedReadRetry = null
+                readFailedAgain()
+            }
         }
         periodicEpoch = scope.launch {
             while (true) {

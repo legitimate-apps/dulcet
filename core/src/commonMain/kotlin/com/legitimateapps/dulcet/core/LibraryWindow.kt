@@ -161,8 +161,31 @@ internal abstract class ReaderHandle(
      */
     protected open fun owedFailure(): DomainError? = null
 
-    protected val hasUnansweredRead: Boolean
-        get() = failure == DomainError.Transport.Unreachable || failure == DomainError.Transport.Timeout
+    /** The last read failed in a way that passes, so however fresh the content is, it is read again. */
+    protected val hasUnansweredRead: Boolean get() = failure?.automaticRetryFloorMillis() != null
+
+    /** The floor under the wait before this screen is read again by itself; null when nothing failed, or only a person can help. */
+    private val retryFloorMillis: Long? get() = (failure ?: owedFailure())?.automaticRetryFloorMillis()
+
+    /** During [readFailedAgain] the screen goes on saying what failed until there is an answer, so its line doesn't come and go. */
+    private var readsFailedAgain = false
+
+    /** Reads this screen again if its last read failed in a way that passes; the reader's timer calls this. */
+    suspend fun readFailedAgain() = guarded {
+        lock.withLock {
+            if (!closed && retryFloorMillis != null) {
+                readsFailedAgain = true
+                try {
+                    performRevalidate(RevalidateCause.Open)
+                } finally {
+                    readsFailedAgain = false
+                }
+            }
+        }
+    }
+
+    /** A read is in flight or coming, and the screen should say so. */
+    private fun saysReading(error: DomainError?): Boolean = (inFlight > 0 || revalidationPending) && !(readsFailedAgain && error != null)
 
     /** Builds the publication from the cache as it stands now. */
     protected abstract fun snapshot(): LibraryPublication
@@ -247,6 +270,7 @@ internal abstract class ReaderHandle(
             )
         }
         emit(publication)
+        if (inFlight == 0 && !revalidationPending) retryFloorMillis?.let(reader::readFailedForNow)
     }
 
     /**
@@ -343,7 +367,7 @@ internal abstract class ReaderHandle(
         return when {
             !reader.online -> LibraryFreshness.Cached(asOfWall, offlineReason())
             // The label follows the read: a read in flight says so, quiet or not.
-            inFlight > 0 || revalidationPending -> LibraryFreshness.Cached(asOfWall, LibraryCachedReason.Revalidating)
+            saysReading(error) -> LibraryFreshness.Cached(asOfWall, LibraryCachedReason.Revalidating)
             reader.completingReconnect && quietUntilReconnectEnds -> LibraryFreshness.Cached(asOfWall, offlineReason())
             // Nothing is `live` until a reconnect has run every step (§16.14).
             reader.completingReconnect -> LibraryFreshness.Cached(asOfWall, LibraryCachedReason.Revalidating)
@@ -382,7 +406,7 @@ internal abstract class ReaderHandle(
                     ReaderStandstill.InternalFailure -> LibraryUnavailableReason.InternalFailure
                 },
             )
-            inFlight > 0 || revalidationPending || reader.completingReconnect -> LibraryFreshness.Loading
+            saysReading(error) || reader.completingReconnect -> LibraryFreshness.Loading
             internalFailure -> LibraryFreshness.Unavailable(LibraryUnavailableReason.InternalFailure)
             error != null -> LibraryFreshness.Unavailable(LibraryUnavailableReason.Failed(error))
             else -> LibraryFreshness.Loading
