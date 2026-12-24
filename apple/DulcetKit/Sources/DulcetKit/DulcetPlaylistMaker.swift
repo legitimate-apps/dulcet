@@ -350,13 +350,20 @@ public final class DulcetPlaylistMaker {
             say(Self.notMade(recipe), of: id)
         } else if recipe.state == .made {
             // An update that was cancelled leaves the list, and when it was made, as they were, so there is nothing more to ask here.
-            if recipe.madeAt != before?.madeAt { finished = recipe } else if opened?.id == id { opened = nil }
+            if recipe.madeAt == before?.madeAt {
+                if opened?.id == id { opened = nil }
+            } else {
+                finished = recipe
+                if before?.madeAt != nil, !recipe.canUndo { post(DulcetStrings.playlistUnchanged) }
+            }
         }
     }
 }
 
 extension DulcetStrings {
     static let playlistMakeFailed = dynamicText("playlist.make.failed", fallback: "It couldn\u{2019}t be made.")
+    /// An update that left every song as it was.
+    static let playlistUnchanged = dynamicText("playlist.update.unchanged", fallback: "Nothing to change.")
     static let playlistUpdateFailed = dynamicText("playlist.update.failed", fallback: "It couldn\u{2019}t be updated.")
     static let playlistUndoFailed = dynamicText("playlist.undo.failed", fallback: "It couldn\u{2019}t be undone.")
     static let playlistCancelFailed = dynamicText("playlist.cancel.failed", fallback: "It couldn\u{2019}t be canceled.")

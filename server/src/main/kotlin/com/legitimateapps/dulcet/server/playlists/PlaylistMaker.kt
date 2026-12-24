@@ -385,7 +385,8 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
         val title = recipe.title ?: if (same) made!!.title else draft.title
         val (name, description) = called(recipe.playlist, made, title, draft.description)
         val adders = recipe.playlist?.let { ctx.apiUserData.adders(it) }.orEmpty()
-        val before = if (made == null || recipe.playlist == null) null else Version(made.title, made.description, made.request, made.at, lines.map { (entry, track) -> Version.Line(entry, track, made.songs.firstOrNull { it.entry == entry || it.track == track }?.note.orEmpty(), track in own, adders[entry]) }, made.missing)
+        // With the very songs it had there is nothing to undo.
+        val before = if (made == null || recipe.playlist == null || songs.map { it.first } == lines.map { it.second }) null else Version(made.title, made.description, made.request, made.at, lines.map { (entry, track) -> Version.Line(entry, track, made.songs.firstOrNull { it.entry == entry || it.track == track }?.note.orEmpty(), track in own, adders[entry]) }, made.missing)
         val playlist = recipe.playlist ?: UUID.randomUUID().toString()
         val entries = ctx.apiUserData.put(playlist, user, name, description, songs.map { it.first }, songs.map { (track) -> lines.firstOrNull { it.second == track }?.first })
         val next = Version(title, draft.description, recipe.request, clock(), songs.zip(entries) { (track, note), entry -> Version.Line(entry, track, note, same && track in own) }, json(draft.missing.map { (artist, name) -> j("artist" to artist, "title" to name) }).jsonArray)
