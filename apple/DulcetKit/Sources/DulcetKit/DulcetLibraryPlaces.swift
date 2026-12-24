@@ -126,11 +126,18 @@ struct DulcetLibraryLine: ViewModifier {
     @Environment(DulcetPresentationStore.self) private var store
     let route: DulcetReaderRoute
 
-    func body(content: Content) -> some View {
+    @ViewBuilder func body(content: Content) -> some View {
 #if os(macOS)
         content
             .navigationSubtitle(store.libraryLine(for: route) ?? String())
             .onAppear { if case .serverSection = route, let session = store.librarySession { store.serverCounts.read(from: session) } }
+#elseif os(iOS)
+        // iOS 17 and 18 have no line under a title.
+        if #available(iOS 26, *) {
+            content.navigationSubtitle(store.libraryLine(for: route) ?? String())
+        } else {
+            content
+        }
 #else
         content
 #endif

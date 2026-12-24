@@ -252,9 +252,6 @@ struct DulcetLibraryCategoryControls: View {
                             VStack(alignment: .leading) { sortPicker(sort); categoryFilter(filter) }
                         }
                     }
-                    if albumSort && sort.wrappedValue == "releaseDate" {
-                        Text(DulcetStrings.libraryUndatedAlbums).font(.caption).dulcetForeground(.secondaryTextOnWindow)
-                    }
                 }
 #if os(iOS)
                 // Inside a `List` cell a menu picker draws as a settings row, its label ("Sort
@@ -295,9 +292,6 @@ struct DulcetLibraryCategoryControls: View {
                     .accessibilityValue(filterTitle(filter.wrappedValue))
                     .accessibilityIdentifier("dulcet.library.\(category).filter")
                 }
-            }
-            if albumSort && sort.wrappedValue == "releaseDate" {
-                Text(DulcetStrings.libraryUndatedAlbums).font(.caption).dulcetForeground(.secondaryTextOnWindow)
             }
         }
         .focusSection()
@@ -518,7 +512,7 @@ struct DulcetLibrarySongsPage: View {
     @ViewBuilder
     private func songRows(_ window: DulcetLibraryWindow, model: DulcetLibraryWindowModel) -> some View {
         ForEach(Array(window.items.enumerated()), id: \.element.id) { index, item in
-            DulcetReaderTrackRow(item: item, index: window.leadingOffset + index + 1, showsLibraryQuickAction: !downloaded) { track in
+            DulcetReaderTrackRow(item: item, index: window.leadingOffset + index + 1, showsAlbum: false, showsLibraryQuickAction: !downloaded) { track in
                 if downloaded {
                     store.playReaderTracks(window.playableTracks, startingAt: track, sourceKind: .library, sourceID: nil, sourceName: title)
                 } else {
@@ -620,7 +614,7 @@ struct DulcetDownloadedPage: View {
     }
 
     static let emptyState = DulcetReaderEmptyState(title: DulcetStrings.downloadedEmptyTitle,
-        hint: DulcetStrings.downloadedEmptyHint, systemImage: "arrow.down.circle")
+        hint: nil, systemImage: "arrow.down.circle")
 }
 
 /// Downloaded albums or playlists as tiles, artists as rows.

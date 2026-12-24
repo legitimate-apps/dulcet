@@ -6,7 +6,13 @@ struct DulcetReaderCollectionRoot: View {
     let destination: DulcetSidebarDestination
     var body: some View {
         if destination == .library {
-            if store.myLibraryAvailable { DulcetMyLibraryView() }
+            if store.myLibraryAvailable {
+#if os(iOS)
+                DulcetTouchLibraryRoot()
+#else
+                DulcetMyLibraryView()
+#endif
+            }
             else { DulcetPersonalLibraryRoot() }
         } else {
 #if os(tvOS)
@@ -318,7 +324,7 @@ struct DulcetMyLibraryCollection: View {
     @ViewBuilder
     private func trackRows(_ items: [DulcetReaderItem]) -> some View {
         ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-            DulcetReaderTrackRow(item: item, index: index + 1) { track in
+            DulcetReaderTrackRow(item: item, index: index + 1, showsAlbum: false) { track in
                 store.playSong(track, inSongs: items.compactMap(\.playableTrack), sourceName: DulcetStrings.library)
             }
             .dulcetSongRowSeparator(above: index > 0, songRowShowingIndex: true, artwork: true)
@@ -364,6 +370,17 @@ struct DulcetMyLibrarySectionPage: View {
 #else
         nil
 #endif
+    }
+
+    /// Nothing to put in order yet.
+    private var isEmpty: Bool {
+        guard let library = store.librarySession?.myLibrary else { return true }
+        return switch section {
+        case .albums: library.albums.isEmpty
+        case .artists: library.artists.isEmpty
+        case .songs: library.songs.isEmpty
+        default: false
+        }
     }
 
     private var picked: some View {
@@ -436,7 +453,7 @@ struct DulcetMyLibrarySectionPage: View {
         .dulcetNavigationTitle(title, keepsTVNavigationBar: section == .songs)
         .modifier(DulcetLargePageTitle())
         .accessibilityIdentifier("dulcet.myLibrary.sectionPage.\(section.rawValue)")
-        .dulcetPageBarItem(.sort, isShown: section != .recent && section != .playlists) {
+        .dulcetPageBarItem(.sort, isShown: section != .recent && section != .playlists && !isEmpty) {
             Menu {
                 DulcetLibraryCategoryControls(category: "myLibrary.\(section.rawValue)", offersArtist: section != .artists, menuPresentation: true)
             } label: { Label(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") }
@@ -491,6 +508,35 @@ struct DulcetMyLibrarySectionPage: View {
     }
 #endif
 
+#if os(iOS)
+    @ViewBuilder private func rows(_ library: DulcetMyLibrarySnapshot, width: CGFloat) -> some View {
+        if let nothing = nothing(in: library) {
+            if library.syncState != "syncing" {
+                DulcetStateMessage(
+                    symbol: section.symbolName,
+                    title: nothing,
+                    action: DulcetStateAction(DulcetStrings.openServerLibrary, isDefaultAction: false,
+                                              accessibilityIdentifier: "dulcet.myLibrary.\(section.rawValue).browse") {
+                        store.pushReaderPage(.serverSection(section))
+                    }
+                )
+                .embeddedInScrollingPage()
+            }
+        } else {
+            DulcetMyLibraryCollection(library: library, section: section, width: width)
+        }
+    }
+
+    /// What an empty list says, or nil while it has something.
+    private func nothing(in library: DulcetMyLibrarySnapshot) -> String? {
+        switch section {
+        case .artists: library.artists.isEmpty ? DulcetStrings.noArtists : nil
+        case .songs: library.songs.isEmpty ? DulcetStrings.noSongs : nil
+        case .albums, .recent: library.albums.isEmpty ? DulcetStrings.noAlbums : nil
+        case .playlists: nil
+        }
+    }
+#else
     @ViewBuilder private func rows(_ library: DulcetMyLibrarySnapshot, width: CGFloat) -> some View {
 #if !os(tvOS)
         if section == .albums {
@@ -543,8 +589,9 @@ struct DulcetMyLibrarySectionPage: View {
         }
 #endif
     }
+#endif
 
-#if !os(tvOS)
+#if os(macOS)
     private func browseInvitation(
         _ hint: String,
         buttonTitle: String,
@@ -965,11 +1012,14 @@ struct DulcetPersonalLibraryRoot: View {
 }
 
 /// One shelf in Library, as artwork tiles under a See All heading.
-private struct DulcetLibraryShelf: View {
+struct DulcetLibraryShelf: View {
     let title: String
     let identifier: String
     let items: [DulcetReaderItem]
     let width: CGFloat
+    var limit = DulcetLibraryHomeContent.shelfLimit
+    /// The covers carry the + that adds an album to My Library.
+    var offersAdd = false
     let seeAll: () -> Void
     @Environment(\.displayScale) private var displayScale
     @State private var settledWidth: CGFloat?
@@ -977,8 +1027,12 @@ private struct DulcetLibraryShelf: View {
 
     var body: some View {
         Section {
-            let grid = DulcetArtworkGrid(items: Array(items.prefix(DulcetLibraryHomeContent.shelfLimit)), width: width) { item, _, size in
-                DulcetReaderTile(item: item, width: size)
+#if os(iOS)
+            // A row, as the headings above it are: a list's own header would stay at the top with the covers under it.
+            header.dulcetHideListRowSeparator()
+#endif
+            let grid = DulcetArtworkGrid(items: Array(items.prefix(limit)), width: width) { item, _, size in
+                DulcetReaderTile(item: item, width: size, showsLibraryButtonOnCover: offersAdd)
             }
             Group {
 #if os(iOS)
@@ -992,9 +1046,14 @@ private struct DulcetLibraryShelf: View {
             .id(generation)
             .dulcetHideListRowSeparator()
         } header: {
-            DulcetShelfHeader(title: title, identifier: identifier, onSeeAll: seeAll)
-                .textCase(nil)
+#if !os(iOS)
+            header
+#endif
         }
+    }
+
+    private var header: some View {
+        DulcetShelfHeader(title: title, identifier: identifier, onSeeAll: seeAll).textCase(nil)
     }
 
     /// On iOS 27 a grid first laid out at another width keeps its old accessibility nodes, so it is

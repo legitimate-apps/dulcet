@@ -1104,7 +1104,7 @@ struct DulcetReaderTile: View {
             .dulcetReaderItemContextMenu(item) { menuOpen = $0 }
             .dulcetReaderQueueDragSource(item)
             .overlay(alignment: .topLeading) {
-                if offersLibraryButtonOnCover, item.kind == .album, let target = item.favouriteTarget {
+                if drawsLibraryButtonOnCover, let target = item.favouriteTarget {
                     DulcetMyLibraryButton(target: target, style: .cover, itemTitle: item.displayTitle)
                         .frame(width: width, height: width, alignment: .bottomTrailing)
                 }
@@ -1119,18 +1119,14 @@ struct DulcetReaderTile: View {
 #endif
     }
 
-    /// A Mac's covers all have it in their corner; a phone's grids have it beside the words.
-    private var offersLibraryButtonOnCover: Bool {
-#if os(macOS)
-        showsLibraryButtonOnCover || showsLibraryQuickAction
-#else
-        showsLibraryButtonOnCover
-#endif
+    /// An album's + stands in the corner of its cover.
+    private var drawsLibraryButtonOnCover: Bool {
+        (showsLibraryButtonOnCover || showsLibraryQuickAction) && item.kind == .album
     }
 
     private var offersLibraryQuickAction: Bool {
 #if os(iOS)
-        showsLibraryQuickAction && store.libraryIsPicked
+        showsLibraryQuickAction && item.kind != .album && store.libraryIsPicked
 #else
         false
 #endif
@@ -1365,6 +1361,7 @@ struct DulcetReaderListRow: View {
                     Image(systemName: "chevron.forward")
                         .font(.caption.weight(.semibold))
                         .dulcetForeground(.secondaryTextOnWindow)
+                        .modifier(DulcetRowArrow())
                         .accessibilityHidden(true)
                 }
                 .padding(.vertical, DulcetSpacing.xxs)
@@ -2449,6 +2446,7 @@ struct DulcetReaderHomeLink: View {
                 Image(systemName: "chevron.forward")
                     .font(.caption.weight(.semibold))
                     .dulcetForeground(.secondaryTextOnWindow)
+                    .modifier(DulcetRowArrow())
                     .accessibilityHidden(true)
             }
             .frame(minHeight: 48)
@@ -2753,8 +2751,7 @@ struct DulcetReaderFavouritesView: View {
             if let window = model.window, window.items.isEmpty,
                window.freshness != .loading, window.itemsState != .loading,
                !isUnavailable(window.freshness) {
-                DulcetStateMessage(symbol: "heart", title: DulcetStrings.readerNoFavorites,
-                                   message: DulcetStrings.readerAddFavoritesHint)
+                DulcetStateMessage(symbol: "heart", title: DulcetStrings.readerNoFavorites)
 #if os(tvOS)
                     // With nothing focusable, focus falls to the section bar, where Menu leaves
                     // the app and this pushed page can never be left.
@@ -3515,7 +3512,7 @@ struct DulcetReaderArtistPage: View {
     }
 
     /// The shared detail header: the artist's circle, name and album count, then Play and Shuffle.
-    /// Pin, Add to Library and Favorite are in the toolbar's More, as an album's are.
+    /// Pin, Add to My Library and Favorite are in the toolbar's More, as an album's are.
     private func artistHeader(
         _ header: DulcetReaderItem, width: CGFloat, playable: [DulcetTrack], albums: [DulcetReaderItem]
     ) -> some View {
