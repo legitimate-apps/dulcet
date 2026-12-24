@@ -676,6 +676,7 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
     private func menu(forRow row: Int, event: NSEvent) -> NSMenu? {
         guard let table, let scroll, item(at: row) != nil else { return nil }
         if !table.selectedRowIndexes.contains(row) { table.selectRowIndexes([row], byExtendingSelection: false) }
+        menuHost.frame = scroll.bounds
         let songs = table.selectedRowIndexes.compactMap(item(at:))
         menuHost.rootView = AnyView(
             Color.clear.contentShape(Rectangle())
@@ -686,10 +687,10 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
                         DulcetMacSongsMenu(songs: songs, sourceName: self.sourceName)
                     }
                 }
+                .dulcetSongShareHost(area: menuHost.convert(table.rect(ofRow: row), from: table))
                 .environment(store)
                 .dynamicTypeSize(dynamicTypeSize)
         )
-        menuHost.frame = scroll.bounds
         menuHost.layoutSubtreeIfNeeded()
         return menuHost.menu(like: event)
     }

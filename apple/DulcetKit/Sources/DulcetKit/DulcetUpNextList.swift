@@ -826,6 +826,7 @@ public struct DulcetUpNextList: View {
             } primaryAction: { ids in
                 if let entry = entries.first(where: { ids.contains($0.id) }) { onEdit(model.jumpIntent(to: entry)) }
             }
+            .dulcetSongShareHost(pointsAtMouse: true)
             .onDeleteCommand {
                 let removed = (model.upcoming + model.autoplay).filter { selection.contains($0.id) }
                 if !removed.isEmpty { DulcetHaptic.remove.play() }

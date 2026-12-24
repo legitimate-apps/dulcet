@@ -8100,6 +8100,7 @@ channels is a bug, because DEV would then stop predicting PROD's behaviour:
 | logging verbosity | debug enabled by default (§18.11) | debug off by default, opt-in per session |
 | diagnostics surfaces | direct-play probe, sync diagnostics and the transcode-reason view always visible | reachable, but behind the diagnostics screen |
 | preconfigured server URL | **may** ship one, for convenience | **must ship NONE** |
+| song link scheme | `dulcet-dev` | `dulcet` |
 
 🚨 **PROD ships with no preconfigured server, and this is not a preference.** A hardcoded internal
 address in a published binary is **both a disclosure and a defect**: it leaks a private network address
@@ -8792,6 +8793,15 @@ only one that waits for a connection; everything else about people needs the ser
 so the app asks for nothing else. The core keeps the names and the "new" on `cache_playlist` (SQLDelight schema
 v24) and a playlist's page of people as it was last read. **OBSERVED** in `PlaylistPeopleTest`, against an
 in-process server that answers by the wire contract.
+
+**2026-12-23 — One person can send another a song (Apple; §22.3).** Share Song in a song's menu gives the
+system's share sheet a link, `https://getdulcet.com/song/#...`, with title, artists, album, length and the song's
+id on the sender's server in the fragment, which browsers don't send to a website. The preview comes from the
+app. The app that opens the link looks for the song in its own library and shows it on a sheet; it plays, adds
+and requests nothing without a tap. A song that isn't there can be asked for where the server takes requests; the
+app then looks for it with MusicBrainz's own search fields (title, artist, album) in `/discover/search`. The id counts only when title and artist agree, because it is only valid on
+one server. The website's button opens the app by a scheme that each channel has for itself, so §22.3's list
+gains a row.
 
 **2026-12-23 — The Mac's Songs are as long as the server's list, and the reader can go to a place in it (§16.9, §16.12).**
 Where the server gives a total, the table has a row for every song and one that is not read yet is empty: it
