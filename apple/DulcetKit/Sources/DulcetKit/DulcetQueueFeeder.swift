@@ -166,8 +166,8 @@ final class DulcetQueueFeeder {
         guard turn == mine else { return }
         if !songs.isEmpty {
             add(songs, in: session, goOn: goOn) { $0.place.move(past: run.passed, to: run.nextOffset) }
-        } else if session.isOnline {
-            // Offline, what comes next may play later.
+        } else if session.serverAnswers {
+            // Without the server, what comes next may play later.
             if run.ends { end(in: session, goOn: goOn) } else { feed?.place.move(past: run.passed, to: run.nextOffset) }
         }
     }
@@ -207,7 +207,7 @@ final class DulcetQueueFeeder {
     }
 
     private func draw(attempt: Int, in session: DulcetLibrarySession, turn mine: Int, goOn: @escaping GoOn) {
-        let online = session.isOnline
+        let online = session.serverAnswers
         session.resolveTracks(of: online ? .shuffleSongs : .downloaded, waitForFresh: online) { [weak self] tracks, window in
             guard let self, self.turn == mine, let feed = self.feed, !online || window.freshness == .live else { return }
             let drawn = Set(feed.drawn)

@@ -498,6 +498,9 @@ public final class DulcetLibrarySession {
         !serverIdentityRejected && mode == .connected && connectionFailure == nil && lastReachable != false
     }
 
+    /// Online, and the server is not known to be away: a read would bring something.
+    var serverAnswers: Bool { isOnline && !serverIsAway }
+
     // MARK: Lifecycle
 
     /// Opens (or keeps) the reader for `account`. `deviceOnly` paints what the device has seen and

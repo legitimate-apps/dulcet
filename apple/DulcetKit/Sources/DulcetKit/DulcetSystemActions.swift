@@ -197,7 +197,7 @@ public final class DulcetSystemActions {
     /// All the music on the server, on and on, as Shuffle on the Songs page plays it. Without the server, what is downloaded here.
     public func shuffleServerLibrary() async throws {
         let session = try await readySession()
-        if session.isOnline, let songs = try? await window(.shuffleSongs).playableTracks, !songs.isEmpty, let store {
+        if session.serverAnswers, let songs = try? await window(.shuffleSongs).playableTracks, !songs.isEmpty, let store {
             let name = store.serverSourceName(orList: DulcetStrings.librarySongs)
             try enqueue(songs, kind: .library, name: name, id: nil, shuffle: true)
             store.queueFeeder.begin(.shuffle, named: name, queued: songs, in: session)
