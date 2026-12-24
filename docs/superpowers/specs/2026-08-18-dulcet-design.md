@@ -8775,6 +8775,15 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-23 — A scan takes nothing out of a library (§29).** When a scan divided an album, whoever had added
+it kept a row for an album that was gone, and so lost its songs, their favourite and their rating; a song that
+left an added album was lost to them too. Now each song that goes to another album stays in their library as a
+song, with the time the album was added. The new albums are not added, since they may hold many songs the
+person never chose. That holds for songs whose files are away during that scan, for songs that go on as another
+edition, and for an album that joins one that was there already, unless the person had added that one too. Two
+copies of one release still become one, and an album that only gets another name stays added. The favourite, the
+rating and the play count of a divided album go to the part with most of its songs, of equal parts the one with
+the lowest id. The library clock `changed` moves for each person whose rows a scan rewrites.
 **2026-12-23 — One song can be asked for by its ISRC, and an open album's page says what is here (§30.7).** A wish
 for a song takes `isrc` in `externalIds` (`isrc:` over `/rest`), so a song from the open catalogue or a streaming
 service needs no MusicBrainz id. Its album is the one the person was looking at if that has the song, otherwise the
@@ -8787,7 +8796,7 @@ Radiohead ISRC Deezer names a collection by several artists, MusicBrainz the stu
 `dulcetLibrary` version 3).** An added album stood under Albums only: its songs were missing under Songs, in
 their count and in Shuffle, and removing one song removed the album. With `albumSongs=true` the server lists
 and counts them, worked out on every read and stored nowhere, so a song a scan brings is in at once. Removing
-one song replaces the album's row by rows for its other songs. A scan moves no library clock, so the answer
+one song replaces the album's row by rows for its other songs. A scan that brings songs moves no library clock, so the answer
 also has a figure over the song ids (`songSet`), which the app compares and checks its own set against. The
 probe the app sends at each start used to compare the clock alone. The answer says when each item was added
 too (`dulcetAdded`), and Recently Added goes by it. The server's tables stay as they are, the device keeps the
