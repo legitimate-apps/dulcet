@@ -746,7 +746,6 @@
 "discover.discoverShowingAllPlaylists" = "Showing all public playlists";
 "discover.discoverLoadMore" = "Load More";
 "discover.discoverDone" = "Done";
-"discover.discoverWishedFor" = "Requested %@";
 "discover.discoverListens" = "%@ listens";
 "discover.discoverWishFor" = "Request %@";
 "discover.discoverShowingResults" = "Showing results for %@";

@@ -387,6 +387,8 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
     /// is light on the dark accent of light mode and dark on the light accent of dark mode --
     /// the ancestor's primary-text style would otherwise paint it black on blue.
     case labelOnAccentFill = "label/accent-fill"
+    /// The mark of something asked for, on a soft fill of its own colour.
+    case accentIconOnAccentTint = "accent-icon/accent-tint"
 #if os(macOS)
     /// The selected song's row while the keyboard is elsewhere.
     case primaryTextOnUnfocusedSelection = "primary-text/unfocused-selection"
@@ -421,7 +423,7 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
         case .secondaryTextOnWindow, .secondaryTextOnControl, .secondaryTextOnOfflineTint,
              .secondaryTextOnThinMaterial, .secondaryTextOnRegularMaterial:
             .dulcetSecondaryText
-        case .accentIconOnWindow, .accentTextOnWindow:
+        case .accentIconOnWindow, .accentTextOnWindow, .accentIconOnAccentTint:
             .dulcetAccent
         case .labelOnAccentFill:
             .dulcetWindow
@@ -469,6 +471,8 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
             [AnyShapeStyle(Color.dulcetWindow), AnyShapeStyle(.regularMaterial)]
         case .labelOnAccentFill:
             [AnyShapeStyle(Color.dulcetWindow), AnyShapeStyle(Color.dulcetAccent)]
+        case .accentIconOnAccentTint:
+            [AnyShapeStyle(Color.dulcetWindow), AnyShapeStyle(Color.dulcetAccent.opacity(0.15))]
 #if os(macOS)
         case .primaryTextOnUnfocusedSelection, .secondaryTextOnUnfocusedSelection:
             [AnyShapeStyle(Color.dulcetWindow), AnyShapeStyle(Color.dulcetUnfocusedSelection)]
@@ -496,7 +500,7 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
 
     var minimumRatio: Double {
         switch self {
-        case .accentIconOnWindow, .offlineIconOnTint, .dangerIconOnTint, .dangerIconOnWindow,
+        case .accentIconOnWindow, .accentIconOnAccentTint, .offlineIconOnTint, .dangerIconOnTint, .dangerIconOnWindow,
              .onlineIconOnWindow:
             3.0
         default:
