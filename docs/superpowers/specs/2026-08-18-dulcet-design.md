@@ -17603,7 +17603,10 @@ Work already admitted can overlap a new scan or transcode.
     Only its maker names people and deletes it. An admin always has the permission.
   - The permission is `publishPlaylists`: off until an admin turns it on for an account (Dulcet API
     `/users`), never by the account itself. What is stored is only what an admin set, so the right that
-    comes with the role ends with it. Playlists already public stay public. `share` is for now playing alone.
+    comes with the role ends with it. Playlists already public stay public.
+  - `share` is the right to let other people see something of one's own: what they are playing now, and playlists
+    they share by name. Without it a maker cannot add people and does not see who else has an account, because a
+    server can have people on it who don't know each other. Taking people off and leaving need no right.
   - Every playlist says what the requesting user may do with it, from the function that decides the writes
     (`dulcet-library-extension.md`, Playlists; Dulcet API `readOnly`, `sharedWithMe` and `permissions`).
   - `readonly` is true when the requesting user may not change its songs.

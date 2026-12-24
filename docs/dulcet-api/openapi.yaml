@@ -7447,7 +7447,7 @@ components:
       type: object
       properties:
         download: {type: boolean, description: May download original files.}
-        share: {type: boolean, description: May share now playing.}
+        share: {type: boolean, description: 'May let other people see something of theirs: what they are playing now, and playlists they share with people by name.'}
         publishPlaylists:
           type: boolean
           description: |
@@ -8338,6 +8338,11 @@ components:
         readOnly: {type: boolean, description: True when the requesting user cannot change its items.}
         sharedWithMe: {type: boolean, description: True when somebody else made it and shared it with the requesting user by name.}
         peopleCount: {type: integer, minimum: 2, description: 'How many people are in it, the maker included. Only from two up and only for one of them, otherwise left out.'}
+        people:
+          type: array
+          maxItems: 5
+          description: The first five of them, the maker first, then in the order they were named. Left out when `peopleCount` is.
+          items: {$ref: '#/components/schemas/UserRef'}
         permissions:
           type: object
           description: What else the requesting user may do with it now. The same rule decides the writes.
