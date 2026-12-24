@@ -221,6 +221,9 @@ struct DulcetPlaylistRequestSheet: View {
     @State private var makerID = ""
     @State private var isOpen = false
     @State private var ingredients: [DulcetPlaylistIngredient] = []
+#if os(iOS)
+    @State private var height = PresentationDetent.medium
+#endif
 
     var body: some View {
         NavigationStack {
@@ -263,8 +266,10 @@ struct DulcetPlaylistRequestSheet: View {
             makerID = suggestedMakerID
         }
 #if os(iOS)
-        .presentationDetents([.medium, .large])
+        // As high as what it shows needs, so that Make is always in sight.
+        .presentationDetents([.medium, .large], selection: $height)
         .presentationDragIndicator(.visible)
+        .onChange(of: isOpen && !recipe.isActive) { _, isLong in height = isLong ? .large : .medium }
 #else
         .frame(minWidth: 420, idealWidth: 460, minHeight: 320, idealHeight: isOpen ? 560 : 340) // design-token: allow the request's own window size on the Mac
 #endif
@@ -296,13 +301,23 @@ struct DulcetPlaylistRequestSheet: View {
             .accessibilityIdentifier("dulcet.playlist.request.text")
         VStack(alignment: .leading, spacing: 0) {
             if maker.makers.count > 1 {
-                Picker(DulcetStrings.playlistMadeBy, selection: $makerID) {
-                    ForEach(maker.makers) { Text($0.name).tag($0.id) }
+                HStack {
+                    Text(DulcetStrings.playlistMadeBy).dulcetForeground(.primaryTextOnWindow)
+                    Spacer(minLength: DulcetSpacing.xs)
+                    Picker(DulcetStrings.playlistMadeBy, selection: $makerID) {
+                        ForEach(maker.makers) { Text($0.name).tag($0.id) }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+#if os(iOS)
+                    .padding(.trailing, -DulcetSpacing.sm) // The menu's own margin; its name ends where the rows' numbers do.
+#endif
+                    .accessibilityIdentifier("dulcet.playlist.request.maker")
                 }
-                .accessibilityIdentifier("dulcet.playlist.request.maker")
+                .frame(minHeight: DulcetMetrics.minimumTouchTarget)
                 Divider()
             }
-            ForEach(Array(ingredients.enumerated()), id: \.offset) { _, item in
+            ForEach(Array(ingredients.filter { $0.count != 0 }.enumerated()), id: \.offset) { _, item in
                 NavigationLink {
                     ScrollView {
                         Text(verbatim: item.text)
@@ -344,7 +359,7 @@ struct DulcetPlaylistRequestSheet: View {
                 .font(.title3.weight(.semibold))
                 .dulcetForeground(.primaryTextOnWindow)
                 .multilineTextAlignment(.center)
-            Text(recipe.state == .working ? DulcetStrings.playlistConsidered(recipe.considered) : DulcetStrings.playlistWaiting)
+            Text(progress)
                 .font(.callout.monospacedDigit())
                 .dulcetForeground(.secondaryTextOnWindow)
                 .contentTransition(.numericText())
@@ -355,6 +370,11 @@ struct DulcetPlaylistRequestSheet: View {
                 .accessibilityIdentifier("dulcet.playlist.request.cancel")
         }
         .frame(maxWidth: .infinity)
+    }
+
+    private var progress: String {
+        guard recipe.state == .working else { return DulcetStrings.playlistWaiting }
+        return recipe.considered == 0 ? DulcetStrings.playlistThinking : DulcetStrings.playlistConsidered(recipe.considered)
     }
 
     /// The one chosen for it before, while it is there, else the one the server names first.
@@ -476,6 +496,7 @@ extension DulcetStrings {
     static let playlistRequest = dynamicText("playlist.request", fallback: "Request")
     static let playlistMadeBy = dynamicText("playlist.request.maker", fallback: "Made by")
     static let playlistWaiting = dynamicText("playlist.request.waiting", fallback: "Waiting")
+    static let playlistThinking = dynamicText("playlist.request.thinking", fallback: "Thinking")
     static let playlistUpdate = dynamicText("playlist.update", fallback: "Update")
     static let playlistUpdateEllipsis = dynamicText("playlist.update.ellipsis", fallback: "Update\u{2026}")
     static let playlistUpdating = dynamicText("playlist.updating", fallback: "Updating")
@@ -491,7 +512,8 @@ extension DulcetStrings {
     }
 
     static func playlistConsidered(_ songs: Int) -> String {
-        dynamicFormatted("playlist.request.considered", fallback: "%@ songs looked at", songs.formatted())
+        songs == 1 ? dynamicText("playlist.request.considered.one", fallback: "1 song looked at")
+            : dynamicFormatted("playlist.request.considered", fallback: "%@ songs looked at", songs.formatted())
     }
 
     static func playlistUpdateWith(_ songs: Int) -> String {
