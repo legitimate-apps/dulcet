@@ -240,6 +240,9 @@ enum DulcetAppleProduction {
             downloads.refreshDownloadNetworkPath = { [weak reachability] in
                 reachability?.refreshCurrentPath()
             }
+            downloads.fetchDownloadedCover = { [weak artworkFetcher] account, key in
+                await artworkFetcher?.ensureProtectedArtwork(serverID: account.providerInstanceID, artworkKey: key, account: account)
+            }
             downloads.syncDownloadedAssets = { [weak artworkFetcher, weak librarySession, weak downloads] account, targets in
                 let serverID = account.providerInstanceID
                 let accountAccess = DulcetArtworkAccountAccess(databaseName: databaseName, serverID: serverID)
