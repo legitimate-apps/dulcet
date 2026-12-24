@@ -105,7 +105,6 @@ struct DulcetArtistPlaylistRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .padding(.bottom, DulcetSpacing.md)
             .accessibilityLabel(recipe.isOutline ? DulcetStrings.playlistMakeNamed(recipe.displayTitle) : recipe.displayTitle)
             .accessibilityIdentifier("dulcet.artist.essentials")
         }
