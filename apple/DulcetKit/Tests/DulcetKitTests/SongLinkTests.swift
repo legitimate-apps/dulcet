@@ -50,14 +50,18 @@ struct SongLinkTests {
         #expect(DulcetSongLinkModel.choose(link, in: [other], isFinal: true) == nil)
     }
 
-    /// The server hands the catalogue's search language on, so a title must not end its own field.
-    @MainActor @Test func theCatalogueIsAskedByField() throws {
-        let link = try #require(DulcetSongLink(
-            title: #"Say "Hi" \ Bye (feat. Someone)"#, artists: ["Neon Harbor", "Someone"], album: "Harbor Lights"))
-        let song = #"recording:"Say \"Hi\" \\ Bye" AND artist:"Neon Harbor""#
-        #expect(DulcetSongLinkCatalogue.queries(link) == [
-            song + #" AND release:"Harbor Lights""#, song + " AND status:official AND NOT secondarytype:live",
-        ])
+    /// One tap asks for it, so another artist's album or a remix must not stand in.
+    @MainActor @Test func requestTakesTheSongsOwnAlbum() throws {
+        let link = try #require(DulcetSongLink(title: "Paper Lanterns", artists: ["Neon Harbor"], album: "Harbor Lights"))
+        func album(_ title: String, _ artist: String) -> DulcetDiscoverItem {
+            DulcetDiscoverItem(id: title + artist, kind: "album", title: title, artist: artist,
+                               availability: .init(status: "notHeld", completeness: "unknown"))
+        }
+        let single = album("Paper Lanterns", "Neon Harbor"), own = album("Harbor lights", "Neon Harbor")
+        let others = [album("Harbor Lights", "Somebody"), album("Harbor Lights (The Remixes)", "Neon Harbor")]
+        #expect(DulcetSongLinkCatalogue.album(of: link, in: others + [single, own])?.id == own.id)
+        #expect(DulcetSongLinkCatalogue.album(of: link, in: others + [single])?.id == single.id)
+        #expect(DulcetSongLinkCatalogue.album(of: link, in: others) == nil)
     }
 
     private func row(_ id: String, _ title: String, _ artist: String, album: String) throws -> DulcetReaderSearchRow {

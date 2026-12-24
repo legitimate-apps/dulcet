@@ -8781,8 +8781,8 @@ argue against the recorded rationale — not as filling in a blank.
 system's share sheet a link, `https://getdulcet.com/song/#...`, with title, artists, album, length and the song's
 id on the sender's server in the fragment, which browsers don't send to a website. The preview comes from the
 app. The app that opens the link looks for the song in its own library and shows it on a sheet; it plays, adds
-and requests nothing without a tap. A song that isn't there can be asked for where the server takes requests; the
-app then looks for it with MusicBrainz's own search fields (title, artist, album) in `/discover/search`. The id counts only when title and artist agree, because it is only valid on
+and requests nothing without a tap. Where the server takes requests, the album of a song that isn't there can be
+asked for on the same sheet. The id counts only when title and artist agree, because it is only valid on
 one server. The website's button opens the app by a scheme that each channel has for itself, so §22.3's list
 gains a row.
 
