@@ -94,6 +94,17 @@ internal class TypedName(query: String) {
         return TYPO_RANK + (total - 1) * RANKS_PER_MISTAKE + place
     }
 
+    /** Whether the search begins or ends with the whole of [name], with more beside it: "kid cudi day n nite" holds "Kid Cudi". */
+    fun holdsName(name: String): Boolean {
+        val whole = nameSearchKey(name).split(' ').filter(String::isNotEmpty)
+        return listOf(whole, whole.drop(1).takeIf { whole.firstOrNull() == "the" }.orEmpty()).any {
+            it.isNotEmpty() && it.size < words.size && (words.take(it.size) == it || words.takeLast(it.size) == it)
+        }
+    }
+
+    /** Whether nothing of [title] is left untyped. */
+    fun namesWhole(title: String): Boolean = nameSearchKey(title).split(' ').all { it in words || it.startsWith(words.last()) }
+
     /** Whether the title is typed in full, up to what stands behind it: "(Remastered)", "[Live]", "/ Arpeggi", "- Demo". */
     private fun namesAll(title: String): Boolean {
         val name = nameSearchKey(title.split(TITLE_END, limit = 2).first().ifBlank { title }).split(' ')
@@ -118,6 +129,9 @@ internal class TypedName(query: String) {
     companion object {
         const val NAMED_RANK = 8
         const val ALL_WORDS_RANK = 9
+
+        /** An artist the search begins or ends with, where nothing holds all of it ([holdsName]). */
+        const val HELD_NAME_RANK = 10
 
         /** The server returned it and nothing here says why. */
         const val UNEXPLAINED_RANK = 11

@@ -157,8 +157,7 @@ private fun libraryLine(route: String, myLibrary: MyLibrarySession?): String? {
         "albums" -> Triple(false, library.server?.albums, SharedR.plurals.library_count_albums)
         "songsBrowse" -> Triple(false, library.server?.songs, SharedR.plurals.library_count_tracks)
         "genres" -> Triple(false, library.server?.genres, SharedR.plurals.library_count_genres)
-        // Its figure is as old as the last read, and a playlist put in here a moment ago is in the list already.
-        "serverPlaylists" -> Triple(false, null, 0)
+        "serverPlaylists" -> Triple(false, library.server?.playlists, SharedR.plurals.library_count_playlists)
         else -> return null
     }
     val name = stringResource(if (mine) SharedR.string.search_my_library else SharedR.string.search_server_library)

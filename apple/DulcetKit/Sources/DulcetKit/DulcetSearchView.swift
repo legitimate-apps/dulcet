@@ -108,7 +108,7 @@ struct DulcetSearchView: View {
     @State private var playlists: [DulcetReaderItem] = []
     private var foundPlaylists: [DulcetReaderItem] {
         let typed = DulcetMacTypedWords(searchQuery)
-        return typed.isEmpty ? [] : typed.find(in: playlists)
+        return typed.findBeginnings(in: playlists)
     }
 
     private var phase: Phase {

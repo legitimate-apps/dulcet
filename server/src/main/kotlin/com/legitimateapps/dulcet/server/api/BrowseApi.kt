@@ -343,8 +343,25 @@ private fun withListens(ctx: ServerContext, songs: List<Node>) {
     val listeners = songs.map { it["id"] as String }.chunked(500).flatMap { ids ->
         ctx.db.read { query("SELECT track_id,listeners FROM track_popularity WHERE track_id IN (${ids.joinToString(",") { "?" }})", *ids.toTypedArray()) { it.string("track_id") to it.long("listeners") } }
     }.toMap()
-    songs.forEach { song -> listeners[song["id"] as String]?.let { song["dulcetListens"] = it * LISTENS } }
+    withListens(ctx, songs, listeners)
 }
+
+/** Artists and albums in a search carry the listens of their songs together, so apps order equal matches as the server did. */
+private fun withListens(ctx: ServerContext, items: List<Node>, listeners: Map<String, Long>) =
+    items.forEach { item -> listeners[item["id"] as String]?.takeIf { it > 0 }?.let { item["dulcetListens"] = it * LISTENS } }
+
+internal fun albumListeners(ctx: ServerContext, ids: List<String>): Map<String, Long> = listenersOf(ctx, ids) {
+    "SELECT t.album_id AS id,SUM(p.listeners) AS listeners FROM track t JOIN track_popularity p ON p.track_id=t.id WHERE t.album_id IN ($it) GROUP BY t.album_id"
+}
+
+/** By the albums that are the artist's own: a guest on somebody's hit is not known for it. */
+internal fun artistListeners(ctx: ServerContext, ids: List<String>): Map<String, Long> = listenersOf(ctx, ids) {
+    "SELECT aa.artist_id AS id,SUM(p.listeners) AS listeners FROM album_artist aa JOIN track t ON t.album_id=aa.album_id JOIN track_popularity p ON p.track_id=t.id WHERE aa.artist_id IN ($it) GROUP BY aa.artist_id"
+}
+
+private fun listenersOf(ctx: ServerContext, ids: List<String>, select: (places: String) -> String): Map<String, Long> = ids.chunked(500).flatMap { some ->
+    ctx.db.read { query(select(some.joinToString(",") { "?" }), *some.toTypedArray()) { it.string("id") to it.long("listeners") } }
+}.toMap()
 private const val LISTENS = 100
 
 private suspend fun search(ctx: ServerContext, call: Call, container: String): Reply {
@@ -368,7 +385,7 @@ private suspend fun search(ctx: ServerContext, call: Call, container: String): R
         albums = if (albumCount == 0) emptyList() else ctx.catalog.albums(userId, limit = albumCount, offset = albumOffset)
         songs = if (songCount == 0) emptyList() else ctx.catalog.songs(userId, order = "t.title_order, t.id", limit = songCount, offset = songOffset)
     } else {
-        val finder = NameFinder(ctx, userId, words)
+        val finder = NameFinder(ctx, userId, words).let { typed -> if (typed.findsNothing()) typed.artistIn()?.let { NameFinder(ctx, userId, it) } ?: typed else typed }
         suspend fun page(table: String, count: Int, offset: Int) =
             if (count == 0) emptyList() else finder.ids(table, offset + count).drop(offset).take(count)
         artists = ctx.catalog.artistsById(userId, page("artist", artistCount, artistOffset))
@@ -376,6 +393,10 @@ private suspend fun search(ctx: ServerContext, call: Call, container: String): R
         songs = ctx.catalog.songsById(userId, page("track", songCount, songOffset), elementName = "song")
     }
     withListens(ctx, songs)
+    if (words.isNotEmpty()) {
+        withListens(ctx, albums, albumListeners(ctx, albums.map { it["id"] as String }))
+        withListens(ctx, artists, artistListeners(ctx, artists.map { it["id"] as String }))
+    }
     return ok {
         child(container) {
             artists.forEach { add(it) }

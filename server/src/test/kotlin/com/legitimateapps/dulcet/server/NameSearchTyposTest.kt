@@ -58,4 +58,13 @@ class NameSearchTyposTest {
         assertEquals(emptyList(), artists("radiohaed"))
         assertEquals(emptyList(), artists("radiohead"))
     }
+
+    @Test fun `a song that is not here still finds its artist`() = library(listOf("Kid Cudi", "Kid Rock")) {
+        assertEquals(listOf("Kid Cudi"), artists("kid cudi day n nite"))
+        assertEquals(emptyList(), artists("kid day n nite"), "a piece of a name is nobody")
+    }
+
+    @Test fun `one letter finds the names that begin with it`() = library(listOf("Radiohead", "Rihanna", "Rod Wave", "Charli xcx")) {
+        assertEquals(listOf("Radiohead", "Rihanna", "Rod Wave"), artists("r"))
+    }
 }
