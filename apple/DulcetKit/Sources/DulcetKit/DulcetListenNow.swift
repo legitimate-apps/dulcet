@@ -196,6 +196,8 @@ enum DulcetShelfOutcome: Hashable, Sendable {
 struct DulcetShelfPageState<Empty: View>: View {
     let page: DulcetShelfPageModel
     let shelves: [DulcetListenNowShelf]
+    /// The page has no status at its top that goes on saying why it is empty.
+    var saysConnection = false
     @ViewBuilder let empty: () -> Empty
 
     var body: some View {
@@ -205,7 +207,7 @@ struct DulcetShelfPageState<Empty: View>: View {
                 if case let .unavailable(reason) = answer { reason } else { nil }
             }).first {
                 // The account's own status at the top of the page speaks for a connection failure.
-                if !reason.isConnectionFailure { DulcetReaderUnavailableView(reason: reason, subject: .list) }
+                if saysConnection || !reason.isConnectionFailure { DulcetReaderUnavailableView(reason: reason, subject: .list) }
             } else {
                 empty()
             }

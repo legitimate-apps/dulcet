@@ -123,6 +123,10 @@ public protocol DulcetLibraryReading: AnyObject {
     func expectServer(_ expected: Bool)
     /// Told each time a reconnect finds the server there, before the open screens are read again.
     func observeServerAnswers(_ listener: @escaping @MainActor () -> Void)
+    /// Whether a song waits for its sound, so that a line that brings nothing is noticed for it too.
+    func songWaits(_ waits: Bool)
+    /// Told when nothing gets through to the server although the device has a network, and when something does again.
+    func observeServerAway(_ listener: @escaping @MainActor (Bool) -> Void)
     func setForeground(_ foreground: Bool)
     func setNetworkConstrained(_ constrained: Bool)
     /// Whether this reader's setup failed -- its database or session could not be built -- said
@@ -144,6 +148,8 @@ public extension DulcetLibraryReading {
     func networkPathRestored() { setOnline(true) }
     func expectServer(_ expected: Bool) {}
     func observeServerAnswers(_ listener: @escaping @MainActor () -> Void) {}
+    func songWaits(_ waits: Bool) {}
+    func observeServerAway(_ listener: @escaping @MainActor (Bool) -> Void) {}
     func rejectServerIdentity() { setOnline(false) }
 }
 
@@ -406,7 +412,7 @@ public final class DulcetLibrarySession {
     /// The saved account's first sign-in is still on its way, so nothing is known of the server yet.
     private var awaitsFirstAnswer = false
     /// The server is away as far as anyone can tell now, rather than not reached yet.
-    var isSettledOffline: Bool { ownsConnectionMessage && !(mode == .deviceOnly && awaitsFirstAnswer && !isDeviceOffline) }
+    var isSettledOffline: Bool { serverIsAway || ownsConnectionMessage && !(mode == .deviceOnly && awaitsFirstAnswer && !isDeviceOffline) }
 
     /// Home and New, made with each reader so that neither starts empty when the device has it.
     private(set) var homePage: DulcetShelfPageModel?
@@ -429,6 +435,7 @@ public final class DulcetLibrarySession {
         guard loads != playbackIsLoading else { return }
         playbackIsLoading = loads
         reader?.setNetworkConstrained(networkIsConstrained || loads)
+        reader?.songWaits(loads)
     }
 
     /// Told of the song that is playing, and how far it is.
@@ -468,6 +475,9 @@ public final class DulcetLibrarySession {
     /// "unreachable" instead. nil (no report yet) and a report still inside the grace are not
     /// offline.
     public var isDeviceOffline: Bool { lastReachable == false }
+
+    /// Nothing gets through to the server, though the device has a network.
+    private(set) var serverIsAway = false
 
     /// Presentations keep any rows they have while the path changes and the reader reconnects.
     var isSettlingConnection: Bool { heldUnreachable != nil || recoveryGrace != nil }
@@ -638,6 +648,12 @@ public final class DulcetLibrarySession {
             self.onServerConnectionChanged?(true)
             self.smartPlaylists?.look()
         }
+        serverIsAway = false
+        made.observeServerAway { [weak self] away in
+            guard let self, self.readerGeneration == generation else { return }
+            self.serverIsAway = away
+        }
+        if playbackIsLoading { made.songWaits(true) }
         let carried = carriedPlaylistQuestions?.account == account ? carriedPlaylistQuestions?.questions ?? [] : []
         carriedPlaylistQuestions = nil
         playlists = (made as? any DulcetPlaylistEditing).map { DulcetPlaylistEditor(editing: $0, session: self, carried: carried) }

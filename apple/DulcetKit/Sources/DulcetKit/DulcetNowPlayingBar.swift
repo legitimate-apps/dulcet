@@ -332,7 +332,9 @@ struct DulcetNowPlayingBar: View {
 #endif
     }
 
-    private var words: DulcetNowPlayingBarWords { .init(snapshot: store.snapshot) }
+    private var words: DulcetNowPlayingBarWords {
+        .init(snapshot: store.snapshot, waitsFor: isBuffering ? store.connectionTrouble : nil)
+    }
 
 #if os(iOS)
     // Warm only the neighbours the same queue can select. The full cover can then draw from
@@ -500,7 +502,8 @@ struct DulcetNowPlayingBarWords {
     private let failure: DulcetFailedPlayback?
     private let failed: Bool
 
-    init(snapshot: DulcetSnapshot) {
+    /// `waitsFor`: why a song goes on waiting for its sound, once that is known.
+    init(snapshot: DulcetSnapshot, waitsFor: String? = nil) {
         failed = snapshot.playbackFailed
         failure = failed ? snapshot.playbackFailure : nil
         if failed {
@@ -509,8 +512,8 @@ struct DulcetNowPlayingBarWords {
         } else {
             title = snapshot.nowPlaying?.current.title ?? DulcetStrings.playbackLoading
             // The artist stays: a late stream is said by the spinner on the cover, and to
-            // VoiceOver, not by replacing who is playing.
-            subtitle = Self.artists(of: snapshot.nowPlaying?.current)
+            // VoiceOver, not by replacing who is playing. Only a line that brings nothing is.
+            subtitle = waitsFor ?? Self.artists(of: snapshot.nowPlaying?.current)
         }
     }
 

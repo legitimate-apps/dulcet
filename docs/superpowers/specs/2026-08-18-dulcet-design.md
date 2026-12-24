@@ -5246,6 +5246,19 @@ starts a fresh reconnect at once, the wait reset, whatever ended the last one �
 session or a saved account. A saved launch requests this reconnect in the background while painting
 the device library at once (§13.1).
 
+**A server that is away while the platform reports a path** (§28, 2026-12-24). In a dead spot nothing
+fails and nothing comes, and a request alone takes 30 s to say so. An online reader in the foreground
+therefore watches its own requests: with one out and not a byte from the server for 3 s, on any
+connection, it sends a `ping` on a connection of its own, and another 3 s later. Both failing, or 6 s
+without an answer each, the server is away; an ordinary read that fails with a transport error asks the
+same two. Bytes of anything from the server answer for a ping, a song's, a cover's and a download's
+included: on a slow line they are why it waits. One lost ping changes nothing. While the server is away,
+songs that aren't downloaded read as unavailable, every screen says `failed(unreachable)` over what it
+has, one with nothing to show is `unavailable` although its read is still out, covers are looked for on
+the device only, and a `ping` goes out every 4 s, so that the screens are back seconds after the line.
+The figures are ASSUMED. OBSERVED by `aSilentLineIsNoticedAndASlowOneIsNot` (core, virtual time) and on
+an iPhone simulator behind a proxy that holds every byte back.
+
 **"Try again" calls reconnect, never a screen's refresh.** A screen's `refresh()` does nothing while
 the reader is offline, because there is nothing it may send. A "Try again" offered for a screen that
 says `offline`, or that names the failure keeping the reader offline (`failed(<kind>)`,
@@ -8801,6 +8814,14 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-24 — A dead line is noticed in about twelve seconds, and a slow one isn't taken for one (§16.14).**
+OBSERVED on an iPhone simulator with a connection that opens and carries nothing: an album never opened kept its
+spinner for 30 s and then said "Nothing Here Yet" under "6 songs", New stayed empty without a word, and 30 to 60 s
+went by before the app said that nothing gets through. The reader now asks the server itself after 3 s without a byte.
+The album says why it has no songs, New says it too, and both are back about 4 s after the line. A list only partly on
+the device says so at its end in this case as well, a song waiting for its sound says why where its artist stands, and a
+playlist's picture is made of the covers the device has.
 
 **2026-12-24 — A station passes songs that are gone (§12.12).** On Apple a "not found" that was a song's very first
 answer lost its code on the way to the core and stopped the queue; it keeps it now and the song is skipped, a library

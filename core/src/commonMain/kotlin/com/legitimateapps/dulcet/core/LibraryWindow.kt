@@ -184,8 +184,9 @@ internal abstract class ReaderHandle(
         }
     }
 
-    /** A read is in flight or coming, and the screen should say so. */
-    private fun saysReading(error: DomainError?): Boolean = (inFlight > 0 || revalidationPending) && !(readsFailedAgain && error != null)
+    /** A read is in flight or coming, and the screen should say so. Nothing comes from a server that is away. */
+    private fun saysReading(error: DomainError?): Boolean =
+        (inFlight > 0 || revalidationPending) && reader.serverAway == null && !(readsFailedAgain && error != null)
 
     /** Builds the publication from the cache as it stands now. */
     protected abstract fun snapshot(): LibraryPublication
@@ -365,7 +366,7 @@ internal abstract class ReaderHandle(
 
     /** Freshness of content that exists in the cache (§16.14). */
     protected fun cachedFreshness(asOfWall: Long?, liveUnderCurrentEpoch: Boolean): LibraryFreshness {
-        val error = failure ?: owedFailure()
+        val error = failure ?: owedFailure() ?: reader.serverAway
         return when {
             !reader.online -> LibraryFreshness.Cached(asOfWall, offlineReason())
             // The label follows the read: a read in flight says so, quiet or not.
@@ -388,9 +389,10 @@ internal abstract class ReaderHandle(
      * failure, or the read's failure. Null while the list can still arrive, which is `loading`.
      */
     protected fun childListUnavailableReason(): LibraryUnavailableReason? {
-        val error = failure
+        val error = failure ?: reader.serverAway
         return when {
             !reader.online -> LibraryUnavailableReason.NotCachedOffline
+            saysReading(error) || reader.completingReconnect -> null
             internalFailure -> LibraryUnavailableReason.InternalFailure
             error != null -> LibraryUnavailableReason.Failed(error)
             else -> null
@@ -399,7 +401,7 @@ internal abstract class ReaderHandle(
 
     /** Freshness when nothing is cached. A read in flight or coming says so, as [cachedFreshness] does. */
     protected fun emptyFreshness(): LibraryFreshness {
-        val error = failure ?: owedFailure()
+        val error = failure ?: owedFailure() ?: reader.serverAway
         return when {
             !reader.online -> LibraryFreshness.Unavailable(
                 when (val standstill = reader.standstill) {
@@ -2139,7 +2141,7 @@ internal class ListWindow(
         }
         publishedPositions = local.indices.toList()
         val freshness = if (local.isNotEmpty()) {
-            LibraryFreshness.Cached(null, failure?.let(LibraryCachedReason::Failed) ?: if (reader.online) LibraryCachedReason.Stale else offlineReason())
+            LibraryFreshness.Cached(null, (failure ?: reader.serverAway)?.let(LibraryCachedReason::Failed) ?: if (reader.online) LibraryCachedReason.Stale else offlineReason())
         } else {
             emptyFreshness()
         }
@@ -2844,15 +2846,16 @@ internal class CollectionDetailWindow(
             )
         }
         if (state != null) touchShown(listKey)
+        val itemsUnavailable = if (view.entries != null) null else childListUnavailableReason()
         val itemsState = when {
             view.entries != null -> LibraryItemsState.Present
-            reader.online && failure == null && !internalFailure -> LibraryItemsState.Loading
+            itemsUnavailable == null -> LibraryItemsState.Loading
             else -> LibraryItemsState.Unavailable
         }
         val live = liveThisSession && reader.sessionEpoch != null && state?.windowEpoch == reader.sessionEpoch?.key
         return LibraryPublication(
             query, 0, cachedFreshness(state?.fetchedAtWall, live), null, null, view.header, view.entries.orEmpty(), itemsState,
-            LibraryItemsOrder.Server,
+            LibraryItemsOrder.Server, itemsUnavailableReason = itemsUnavailable,
         )
     }
 

@@ -165,7 +165,13 @@ struct DulcetStorefrontView: View {
         DulcetShelfPageTop(page: page)
         DulcetShelfPagePictures(page: page, next: store.librarySession?.homePage, width: width)
         DulcetShelfPagePart(page: page, slot: .cards, width: width) { DulcetStorefrontCards(page: page, width: width) }
-        DulcetShelfPageState(page: page, shelves: DulcetListenNowShelf.storefront + [.random]) { EmptyView() }
+#if os(iOS)
+        // The status floats here and goes after a few seconds.
+        let saysConnection = true
+#else
+        let saysConnection = false
+#endif
+        DulcetShelfPageState(page: page, shelves: DulcetListenNowShelf.storefront + [.random], saysConnection: saysConnection) { EmptyView() }
         DulcetRequestsShelf(page: page, width: width)
         ForEach(DulcetListenNowShelf.storefront) { DulcetListenNowShelfView(page: page, shelf: $0, width: width) }
         ForEach([DulcetDiscoverShelf.topSongs, .topAlbums, .newReleases, .topPlaylists], id: \.self) {
