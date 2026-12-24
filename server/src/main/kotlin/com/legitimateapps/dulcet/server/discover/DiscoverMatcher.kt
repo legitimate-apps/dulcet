@@ -23,7 +23,11 @@ class DiscoverMatcher(private val db:Db,private val access:AccountAccess,private
         return albums.map { album ->
             val same=held[SongTitles.album(album.item.title)].orEmpty().filter { SongTitles.sameArtist(it.artist,album.item.artist.orEmpty()) }
             val few=album.tracks!=null && SongTitles.plain(album.item.title) && same.all { it.tracks*2<=album.tracks }
-            if(same.isEmpty())Availability() else Availability(if(few)"partlyHeld" else "held",same.map { it.ref },"name")
+            when {
+                same.isEmpty() -> Availability()
+                few -> Availability("partlyHeld",same.map { it.ref },"name",matchedTrackCount=same.maxOf { it.tracks },totalTrackCount=album.tracks)
+                else -> Availability("held",same.map { it.ref },"name")
+            }
         }
     }
     /** An album whose songs are known, and for each song the copy to play. With fewer tracks here than it has, and songs of it missing, it is partly held. */
