@@ -174,7 +174,7 @@ public final class DulcetServerAdminModel {
     }
 
     /// The account is being removed.
-    func end() {
+    public func end() {
         let now = account()
         if now?.id != openedID { server?.close(); server = now?.open() }
         server?.end()
