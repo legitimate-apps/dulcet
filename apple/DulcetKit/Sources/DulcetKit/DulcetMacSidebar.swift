@@ -91,10 +91,7 @@ struct DulcetMacSidebar: View {
     /// library in sight. Settled once, when all of it is known.
     private func foldToFit(_ fit: Fit) {
         guard !store.hasFittedSidebar, !DulcetFoldedLists.isChosen else { return }
-        guard fit.hasPlaylists, fit.room > 0, let library = fit.library, library != .unknown else {
-            store.foldedLists = [.playlists, .serverPlaylists]
-            return
-        }
+        guard fit.hasPlaylists, fit.room > 0, let library = fit.library, library != .unknown else { return }
         store.hasFittedSidebar = true
         store.foldedLists = content.foldedToFit(room: fit.room, rowHeight: rowHeight, headingHeight: headingHeight)
     }
@@ -264,7 +261,7 @@ struct DulcetMacSidebarContent {
         case let .section(section):
             (section.title, section.symbolName, "dulcet.sidebar.section.\(section.rawValue)")
         case .downloaded: (DulcetStrings.libraryDownloaded, "arrow.down.circle", "dulcet.sidebar.downloaded")
-        case .wishlist: (DulcetStrings.wishlist, "bookmark", "wishlist.destination")
+        case .wishlist: (DulcetStrings.wishlist, "arrow.down.to.line", "wishlist.destination")
         default: ("", "music.note", "")
         }
     }

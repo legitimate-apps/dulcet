@@ -257,6 +257,9 @@ public final class DulcetPresentationStore {
     /// not a flag, so each use is seen by whatever holds the field's focus, however many times
     /// the keyboard has come back between them.
     public private(set) var searchKeyboardDismissals = 0
+    /// The words last sent off with Search or picked from the offered ones. While the field holds others, the person is typing.
+    private var searchedWords = ""
+    var isTypingSearch: Bool { !searchQuery.isEmpty && searchQuery != searchedWords }
     /// The library pages open on top of the grid, outermost first: the Library destination's own
     /// navigation stack.
     ///
@@ -1312,6 +1315,12 @@ public final class DulcetPresentationStore {
     }
 
     func askForSearchFocus() { searchFocusRequested = true }
+
+    /// Search was pressed: the words are what the person wanted to say.
+    func finishTypingSearch() {
+        searchedWords = searchQuery
+        librarySession?.rememberSearch(searchQuery)
+    }
 
     /// Ask the search field to give up the keyboard: a result was used.
     func dismissSearchKeyboard() {

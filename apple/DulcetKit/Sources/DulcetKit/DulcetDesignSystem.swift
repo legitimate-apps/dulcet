@@ -121,6 +121,14 @@ extension DulcetMetrics {
     /// Who put a song into a shared playlist, at the end of its row, and the initial's share of any person's disc.
     static let songRowPersonSize: CGFloat = 24
     static let personInitialShare: CGFloat = 0.46
+    /// A person on the page of who is in a playlist, and in the line that opens it: there the discs lie over
+    /// each other, with a ring of the page around each.
+    static let personRowSize: CGFloat = 40
+    static let personLineSize: CGFloat = 24
+    static let personLineOverlap: CGFloat = 6
+    static let personLineRing: CGFloat = 2
+    /// How much of the screen the page of people takes on a phone before its own height is known.
+    static let peopleSheetShare: CGFloat = 0.7
     /// A context menu's lifted preview: a cover's square, and an artist's circle.
     static let contextMenuCoverPreviewSize: CGFloat = 260
     static let contextMenuArtistPreviewSize: CGFloat = 200
@@ -145,6 +153,8 @@ extension DulcetMetrics {
     /// The Mac's player bar, as wide and tall as Music's. Its song area keeps room for a few words.
     static let macPlayerBarMaxWidth: CGFloat = 700
     static let macPlayerBarButtonSize: CGFloat = 32
+    /// The Settings window's Server pane: room for "Sign In" or a failed connection with its button.
+    static let macServerPaneMinHeight: CGFloat = 200
     static let macPlayerBarArtworkSize: CGFloat = 36
     /// The least room for the song's words before the bar leaves something out, and once nothing is left to leave out.
     static let macPlayerBarWordsWidth: CGFloat = 110

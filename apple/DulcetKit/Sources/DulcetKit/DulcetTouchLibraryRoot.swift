@@ -267,7 +267,7 @@ private struct DulcetLibraryRowName {
         case .section(.favourites):
             self.init(DulcetStrings.readerFavorites, "heart", "dulcet.reader.section.favourites")
         case .downloaded: self.init(DulcetStrings.libraryDownloaded, "arrow.down.circle", "dulcet.library.downloaded")
-        case .wishlist: self.init(DulcetStrings.wishlist, "bookmark", "wishlist.destination")
+        case .wishlist: self.init(DulcetStrings.wishlist, "arrow.down.to.line", "wishlist.destination")
         default: self.init(String(), "music.note", String())
         }
     }

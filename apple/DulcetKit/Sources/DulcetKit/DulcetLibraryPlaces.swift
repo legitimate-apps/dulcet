@@ -155,7 +155,8 @@ enum DulcetFoldedLists {
     private static let key = "dulcet.mac.sidebar.collapsed"
 
     static var saved: Set<DulcetMacSidebarSection.ID> {
-        get { read(from: .standard) }
+        // The playlists by name start folded: open, they push the server's library out of an iPad's sidebar.
+        get { isChosen ? read(from: .standard) : [.playlists, .serverPlaylists] }
         set { write(newValue, to: .standard) }
     }
 

@@ -2002,6 +2002,10 @@ internal sealed interface LibraryItem {
         val mayDelete: Boolean = false,
         /** How many people are in it, the maker included; null for a playlist nobody shares. */
         val people: Int? = null,
+        /** The first five of them by name, the maker first; empty where the server doesn't say. */
+        val peopleNames: List<PlaylistPerson> = emptyList(),
+        /** Someone shared it with the person, who hasn't opened it yet. */
+        val isNew: Boolean = false,
     ) : LibraryItem {
         val inServerLibrary: Boolean get() = twoLibraries && isPublic == true
     }

@@ -50,7 +50,7 @@ class LibraryAlbumSongsTest {
         assertEquals(listOf("Whole/2", "Whole/1"), call("getDulcetLibrary", arrayOf("albumSongs" to "true", "since" to "1500")).songIds())
 
         val plain = call("getDulcetLibrary", emptyArray())
-        assertEquals(setOf("artistCount", "albumCount", "songCount", "shows", "server", "album", "song"), plain.keys)
+        assertEquals(setOf("artistCount", "albumCount", "songCount", "shows", "playlistSet", "server", "album", "song"), plain.keys)
         assertEquals(listOf("Whole/2", "Other/1"), plain.songIds())
         assertEquals("2", plain.text("songCount"))
         assertTrue((plain.songs() + plain["album"]!!.jsonArray.map { it.jsonObject }).none { "dulcetAdded" in it || "dulcetInLibraryByAlbum" in it })

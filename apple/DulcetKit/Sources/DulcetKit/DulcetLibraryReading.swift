@@ -356,6 +356,8 @@ public final class DulcetLibrarySession {
     public private(set) var playlists: DulcetPlaylistEditor?
     /// Playlists made on request, for a reader whose server can have them made (§30.6).
     public private(set) var playlistMaker: DulcetPlaylistMaker?
+    /// Who is in a playlist; it has nothing to say where the server keeps one list of them.
+    public private(set) var playlistPeople: DulcetPlaylistPeople?
     /// Negotiation and lifecycle reports for the saved account, before the reader may send.
     @ObservationIgnored public var onSavedReconnectRequested: (@MainActor () -> Void)?
     @ObservationIgnored public var onServerIdentityChanged: (@MainActor () -> Void)?
@@ -622,6 +624,7 @@ public final class DulcetLibrarySession {
         carriedPlaylistQuestions = nil
         playlists = (made as? any DulcetPlaylistEditing).map { DulcetPlaylistEditor(editing: $0, session: self, carried: carried) }
         playlistMaker = (made as? any DulcetPlaylistMaking).map { DulcetPlaylistMaker(making: $0) { [weak self] in self?.post($0) } }
+        playlistPeople = (made as? any DulcetPlaylistPeopleReading).map { DulcetPlaylistPeople(reading: $0) }
         startReachability()
         if requested == .connected {
             observeConnection(start: made.connect)
@@ -740,6 +743,8 @@ public final class DulcetLibrarySession {
         playlists = nil
         playlistMaker?.close()
         playlistMaker = nil
+        playlistPeople?.close()
+        playlistPeople = nil
         for window in windows.allObjects {
             window.dropSubscription()
         }

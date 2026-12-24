@@ -24,7 +24,7 @@ internal actual class DulcetDriverFactory(
     private fun newDriver(): NativeSqliteDriver = NativeSqliteDriver(
         schema = DulcetDatabase.Schema,
         name = databaseName,
-        maxReaderConnections = READ_CONNECTIONS,
+        maxReaderConnections = if (inMemory) 1 else READ_CONNECTIONS,
         onConfiguration = { configuration ->
             configuration.copy(
                 inMemory = inMemory,
@@ -38,7 +38,7 @@ internal actual class DulcetDriverFactory(
  * How many threads can read one database file at the same time. The driver's own number is one: at a
  * cold start the main thread then waited for whatever the library reader was reading. A connection
  * is opened when all others are in use, and the write-ahead log lets every one read beside the
- * writer, which stays a single connection.
+ * writer, which stays a single connection. A database in memory has no such log and keeps one.
  */
 private const val READ_CONNECTIONS = 4
 
