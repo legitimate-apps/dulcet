@@ -24,7 +24,7 @@ STATES = {
 'album-menu':'menu','artist':'populated','playlists':'populated','playlist':'populated','playlist-edit':'editing',
 'playlist-create':'create-empty','playlist-rename':'rename','playlist-add':'populated',
 'playlist-delete-confirmation':'confirmation','search-landing':'landing','search-recents':'recents',
-'search':'populated','search-empty':'empty','discover-search':'everywhere','discover':'supported',
+'search':'populated','search-empty':'empty','discover':'supported',
 'discover-shelf':'supported','discover-artist':'loaded','discover-album':'partial','discover-edition':'edition','wishlist':'pending',
 'wishlist-pending':'pending','wishlist-menu':'remove-confirmation','mini-player':'playing','now-playing':'playing',
 'up-next':'populated','queue-menu':'edit-menu','lyrics':'synced','downloads-empty':'empty','storage':'automatic-on',

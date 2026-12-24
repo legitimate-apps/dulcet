@@ -185,11 +185,12 @@ and set `DULCET_DISCOVER_GRADLE_RUNNER` to the caller's build-leased Gradle wrap
 tools/ci/with-discover-wishlist-fixture -- tools/ci/run-discover-wishlist-proofs android
 ```
 
-The Android helper builds/installs the real DEV app and instrumentation APK, executes five named
-methods in ten independent phases, and writes terminal-record JUnit XML, redacted fixture traces,
-process-PID evidence and 800-pixel JPEG captures. Light/dark use font scale 1.0; largest uses dark
-appearance and system font scale 2.0. It restores font/night settings, removes its own adb reverse,
-and stops only the DEV app's positively identified PID. The caller owns emulator cleanup.
+The Android helper builds/installs the real DEV app and instrumentation APK, executes two named
+methods (`--shelves` runs the four Discover shelf methods in six phases instead), and writes
+terminal-record JUnit XML, redacted fixture traces and 800-pixel JPEG captures. The shelf
+accessibility method runs light and dark at font scale 1.0, then dark at 2.0. It restores font/night
+settings, removes its own adb reverse, and stops only the DEV app's positively identified PID. The
+caller owns emulator cleanup.
 `DULCET_DISCOVER_ANDROID_OUTPUT` selects a new evidence directory; the default is unique under
 `build/discover-wishlist-android/`. `run-discover-wishlist-android --self-test` checks positive and
 negative terminal records, phase inventory and output ownership without starting a device/server.
@@ -205,7 +206,7 @@ tools/ci/with-discover-wishlist-fixture -- tools/run-gradle-exclusive \
 This opt-in selects `PhoneWishlistIntegrationTest` in each variant. Ordinary unit runs exclude it;
 missing disposable configuration fails setup rather than skipping. CI/soak integration must select
 this Discover fixture/property, separately from the older production-search conformance property.
-The host proof recreates the actual reader/SQL store; only the device proof claims process death.
+The host proof recreates the actual reader/SQL store; it doesn't claim process death.
 Accessibility assertions cover labeled, reachable Compose actions, not a running TalkBack service.
 
 The `delayed-old-query` control holds an old request until a new answer has been written, then

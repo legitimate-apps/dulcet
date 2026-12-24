@@ -26,7 +26,6 @@ def main():
     parser.add_argument('--modes', default='light dark large')
     parser.add_argument('--method', default='designTour')
     parser.add_argument('--label-suffix', default='')
-    parser.add_argument('--phase', default='')
     args = parser.parse_args()
     if args.label_suffix and not re.fullmatch('[a-z]+',args.label_suffix): parser.error('label suffix must be lowercase letters')
     modes = args.modes.split()
@@ -82,7 +81,6 @@ def main():
                 'dulcetDiscoverPassword':os.environ['DULCET_DISCOVER_PASSWORD'],
                 'dulcetDiscoverDisposable':'true',
                 'dulcetDesignStateTour':str(args.method!='designTour').lower(),
-                'dulcetDiscoverPhase':args.phase,
             }
             # Reset only this finite fixture before each appearance so offline intent does not leak.
             request = urllib.request.Request(base+'/control/reset', data=b'{}', headers={'Content-Type':'application/json'})

@@ -1454,10 +1454,17 @@ DISCOVER_EXECUTION_CASES = (
         "testDiscoverPublicPlaylistPositionsWishKeyboardAndResize",
     )),
     ("core-ci", "com.legitimateapps.dulcet.AndroidEmulatorDiscoverWishlistProofTest", (
-        "everywherePagesAndHeldRoute",
-        "busyStaleAndNavidromeControl",
-        "offlineWishRelaunchRemoveRaceAndArrival",
+        "navidromeControl",
+        "accountSwitchIdentityFence",
         "shelvesRoutesAndSourceWishes",
+    )),
+    ("core-ci", "com.legitimateapps.dulcet.PhoneDiscoverTest", (
+        "whatTheServerDoesNotHaveIsAskedForWithOneTap",
+    )),
+    ("core-ci", "com.legitimateapps.dulcet.PhoneWishlistTest", (
+        "tappedRemoveSurvivesWishlistRowDisposalBeforeEnqueue",
+        "fiveStatesHaveTheApprovedLabels",
+        "fulfilledArrivalRoutesLocalItemWithoutClientAdd",
     )),
 )
 for workflow, alias, methods in DISCOVER_EXECUTION_CASES:

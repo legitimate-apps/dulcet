@@ -2,15 +2,12 @@ package com.legitimateapps.dulcet
 
 import android.content.res.Configuration
 import android.graphics.Bitmap
-import android.os.Process
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsNotEnabled
-import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
@@ -19,7 +16,6 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.printToString
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
@@ -146,7 +142,7 @@ class AndroidEmulatorDiscoverWishlistProofTest {
                 // The wait scrolled to an entry; the page's claim is its header, so show the top.
                 compose.onNodeWithTag("discover.playlist.$playlist").performScrollToIndex(0); shots.settle() }
             runCatching { click("discover.back"); click("discover.back") }
-            // Discover's own stale page first (the back above returned to its home), then Search's.
+            // The back above returned to Discover's home.
             shots.step("discover-stale", "stale") {
                 val stale = fixture.arm("shelves-stale")
                 click("discover.home.refresh")
@@ -162,57 +158,24 @@ class AndroidEmulatorDiscoverWishlistProofTest {
                 ensureDisplayed("discover.shelf.trendingArtists.items"); shots.settle()
             }
             fixture.arm("normal")
-            shots.step("search-scopes") {
-                click("search.open")
-                awaitTag("search.query")
-                awaitTag("discover.scope.server")
-                awaitTag("discover.scope.everywhere")
-                compose.onNodeWithTag("discover.scope.server").assertIsDisplayed()
-                compose.onNodeWithTag("discover.scope.everywhere").assertIsDisplayed()
-                shots.settle()
-            }
-            shots.step("discover-search", "stale") {
-                everywhere("positive")
-                val ack = fixture.arm("stale-answer")
-                query("stale"); fixture.effect(ack, "searchDulcetDiscover")
-                awaitTag("discover.notice.stale")
-                compose.onNodeWithTag("discover.notice.stale").assertIsDisplayed()
-                compose.onNodeWithTag("discover.search.scrollEdge").assertDoesNotExist()
-                val results = compose.onNodeWithTag("discover.list").fetchSemanticsNode()
-                check(results.config[SemanticsProperties.VerticalScrollAxisRange].value() == 0f) {
-                    "Saved results first appeared away from the top of the list"
-                }
-                val row = compose.onNodeWithTag("discover.item.artist.0").getUnclippedBoundsInRoot()
-                val menu = compose.onNodeWithTag("discover.item.menu.artist.0").getUnclippedBoundsInRoot()
-                val glyphEnd = (menu.left + menu.right + DulcetSizes.icon) / 2
-                check(kotlin.math.abs((row.right - glyphEnd - DulcetSpacing.pageGutter).value) <= 1f) {
-                    "Everywhere's More glyph did not align to the Search page gutter"
-                }
-                shots.settle()
-            }
-            shots.step("discover-search", "scrolled-stale") {
-                val notice = compose.onNodeWithTag("discover.notice.stale").fetchSemanticsNode().boundsInRoot
-                compose.onNodeWithTag("discover.list").performSemanticsAction(SemanticsActions.ScrollBy) { scroll ->
-                    check(scroll(0f, notice.height * 0.65f)) { "Saved results could not scroll under the pinned Search controls" }
-                }
-                awaitTag("discover.search.scrollEdge")
-                shots.settle()
-            }
-            compose.onNodeWithTag("discover.list").performScrollToIndex(0)
-            shots.step("discover-search", "cached") { everywhere("accessible"); shots.settle() }
-            shots.step("discover-artist") { click("discover.item.artist.0"); awaitArtistLoaded(); shots.settle() }
-            shots.step("discover-album") { clickDisplayed("discover.item.album.0"); awaitAlbumLoaded(); shots.settle() }
+            // The first trending artist is in the library and would open there; the second opens Discover's own page.
+            val artist = shelfItem("trendingArtists", fixture.shelf("trendingArtists").getJSONObject(1))
+            val album = shelfItem("trendingAlbums", fixture.shelf("trendingAlbums").getJSONObject(0))
+            val song = fixture.shelf("trendingSongs").getJSONObject(0)
+            shots.step("discover-artist") { clickDisplayed(artist); awaitArtistLoaded(); shots.settle() }
+            runCatching { click("discover.back") }
+            shots.step("discover-album") { clickDisplayed(album); awaitAlbumLoaded(); shots.settle() }
             shots.step("discover-album", "tracks") {
                 compose.onNodeWithTag("discover.album.list").performScrollToNode(hasTestTag("discover.item.song.0")); shots.settle()
             }
             shots.step("discover-edition") { clickDisplayed("discover.album.edition.1"); awaitAlbumLoaded(); shots.settle() }
-            runCatching { click("discover.back"); click("discover.back") }
-            shots.step("wishlist-pending") { fixture.arm("offline"); click("discover.wish.song.0"); requireText("Not synced yet"); shots.settle() }
+            runCatching { click("discover.back") }
+            shots.step("wishlist-pending") { fixture.arm("offline"); click(shelfItem("trendingSongs", song) + ".wish"); requireText("Not synced yet"); shots.settle() }
             // The Wishlist read answers on this fixture (90 s probe: no failure). A failure left over from the pending step can
             // still show for a moment, so wait for it to clear: every leg then photographs the same settled list.
             shots.step("wishlist") { openWishlist(); awaitTag("wishlist.surface")
                 runCatching { await("wishlist read settled", 20) { !exists("wishlist.refreshFailed") } }; shots.settle() }
-            shots.step("wishlist-menu", "pending") { val index = row("Fixture Song 01"); click("wishlist.row.$index"); awaitTag("wishlist.details"); requireText("saved on this device"); shots.settle() }
+            shots.step("wishlist-menu", "pending") { val index = row(song.getString("title")); click("wishlist.row.$index"); awaitTag("wishlist.details"); requireText("saved on this device"); shots.settle() }
             // The server is still dropped (offline was armed for the pending wish). Listen Now, refreshed by pulling it down,
             // keeps what it loaded and says the refresh failed (listenNow.freshness + listenNow.retry), or the connection notice does.
             shots.step("listen-now-dropped", "server-dropped") {
@@ -257,307 +220,53 @@ class AndroidEmulatorDiscoverWishlistProofTest {
         check(shots.unreached.isEmpty()) { "Unreached Dulcet-only pages: ${shots.unreached}" }
     }
 
-    @Test fun everywherePagesAndHeldRoute() {
-        freshAccount()
-        launch().use { activity ->
-            everywhere("positive")
-            ensureDisplayed("discover.credit"); requireText("Data from MusicBrainz and ListenBrainz")
-            compose.onNodeWithTag("discover.list").performScrollToIndex(0)
-            val delayed=fixture.arm("delayed-old-query")
-            query("old")
-            fixture.effect(delayed,"searchDulcetDiscover",held=true)
-            query("new")
-            awaitTag("discover.item.artist.0")
-            fixture.effect(delayed,"searchDulcetDiscover",responsePayload="new")
-            fixture.effect(delayed,"searchDulcetDiscover",responsePayload="old")
-            compose.waitForIdle()
-            var obsoleteObserved=false
-            var transitionRecorded=false
-            await("positive new-query artist after both response acknowledgements") {
-                val visible=allVisibleText()
-                obsoleteObserved=obsoleteObserved || visible.contains("Obsolete old query")
-                if (!exists("discover.item.artist.0") && !transitionRecorded) {
-                    transitionRecorded=true
-                    val directory=File(context.getExternalFilesDir(null),"discover-wishlist-proof").also {it.mkdirs()}
-                    File(directory,"query-transition-semantics.txt").writeText(compose.onRoot(useUnmergedTree=true).printToString())
-                }
-                exists("discover.search.field") && text("discover.search.field").contains("new") &&
-                    exists("discover.item.artist.0") && text("discover.item.artist.0").contains("Fixture Artist")
-            }
-            check(!obsoleteObserved && !allVisibleText().contains("Obsolete old query")) {"An acknowledged old response replaced the new query rows"}
-            check(text("discover.search.field").contains("new"))
-            check(text("discover.item.artist.0").contains("Fixture Artist")) {"No positive new-query artist row"}
-            val beforeRecreation=fixture.cursor()
-            activity.recreate()
-            awaitTag("discover.search.field")
-            // Recreation restores the actual lazy viewport as well as the query. Bring the
-            // asserted artist into that viewport without replacing the restored query.
-            ensureDisplayed("discover.item.artist.0")
-            await("restored query and rows after reader replacement") {
-                exists("discover.search.field") && text("discover.search.field").contains("new") &&
-                    exists("discover.item.artist.0") && text("discover.item.artist.0").contains("Fixture Artist")
-            }
-            fixture.awaitRequest("searchDulcetDiscover",beforeRecreation)
-            // Cached rows and the first search request can precede the replacement
-            // reader's epoch/surface revalidation. Join that sequence before paging;
-            // otherwise it can cancel the page request and restore the first page.
-            val owner=checkNotNull(AndroidAccountCredentialStore(context).load()).id
-            val reader=checkNotNull(com.legitimateapps.dulcet.core.AndroidLibraryReader.currentFor(owner))
-            val reconnected=java.util.concurrent.atomic.AtomicBoolean(false)
-            reader.reconnect { reconnected.set(true) }
-            await("replacement reader reconnect and screen revalidation completed") {reconnected.get()}
-            // Reconnect schedules the search reads; their cached pages remain explicitly
-            // marked until all three first-page answers have replaced them.
-            await("fresh restored search pages after reconnect") {
-                !exists("discover.notice.stale") && !exists("discover.notice.offline") &&
-                    exists("discover.item.artist.0") && text("discover.item.artist.0").contains("Fixture Artist")
-            }
-            ensureDisplayed("discover.more.artist")
-            await("artist pagination enabled after reader replacement") {
-                SemanticsProperties.Disabled !in nodeConfig("discover.more.artist")
-            }
-            val beforeMore=fixture.cursor()
-            click("discover.more.artist")
-            await("observed artist next-page request after Load more") {
-                fixture.requests(beforeMore).any {it.getString("endpoint")=="searchDulcetDiscover" &&
-                    it.optString("kind")=="artist" && it.optBoolean("hasCursor")}
-            }
-            // LazyColumn only composes nearby rows. Scroll to the exact new row so
-            // this assertion proves the second page rather than a viewport choice.
-            ensureDisplayed("discover.item.artist.20")
-            check(text("discover.item.artist.20").contains("Fixture Artist")) {"No positive second-page artist row"}
-            click("discover.item.artist.0")
-            awaitArtistLoaded();capture("artist")
-            click("discover.item.album.0")
-            awaitTag("discover.album.surface")
-            requireText("8 of 12")
-            capture("album")
-            val before=fixture.cursor()
-            click("discover.album.edition.1")
-            await("second edition selected") {
-                nodeConfig("discover.album.edition.1").getOrNull(SemanticsProperties.Selected)==true
-            }
-            fixture.awaitRequest("getDulcetDiscoverAlbum",before)
-            click("discover.back");awaitTag("discover.artist.surface")
-            click("discover.back");awaitTag("discover.search.field")
-            fixture.arm("normal")
-            // Independent positive target, fetched before the app trigger so it cannot satisfy its trace.
-            val held=fixture.rest("getDulcetDiscoverAlbum",mapOf("mbid" to mbid(201)))
-                .getJSONObject("dulcetDiscoverAlbum").getJSONObject("tracks").getJSONArray("song")
-                .getJSONObject(0).getJSONObject("availability").getJSONObject("libraryItems").getJSONArray("item")
-            val expected=(0 until held.length()).map(held::getJSONObject).first {it.getString("type")=="song"}.getString("id")
-            everywhere("held")
-            click("discover.item.album.1");awaitTag("discover.album.surface")
-            if (args.getString("dulcetDesignStateTour") == "true") { awaitAlbumLoaded(); capture("held-album-route") }
-            PlaybackObserver(context,removeAccountDataOnClose=false).use { observer ->
-                observer.bind()
-                click("discover.openLibrary.song.0")
-                observer.awaitCurrent(expected) {compose.mainClock.advanceTimeByFrame()}
-                val state=observer.state()
-                check(state.queue[state.currentIndex!!].track.rawId==expected) {"Held route did not open the scoped local song"}
-            }
-            println("DISCOVER PHONE held-route observed=true")
-        }
-    }
-
-    @Test fun offlineWishRelaunchRemoveRaceAndArrival() {
-        when(required("dulcetDiscoverPhase")) {
-            "before-death" -> {
-                freshAccount()
-                launch().use {
-                    everywhere("arrival")
-                    // Search publishes artist, album and song groups incrementally. Establish
-                    // the actual song action before taking the transport offline.
-                    ensureDisplayed("discover.wish.song.0")
-                    val offline=fixture.arm("offline")
-                    click("discover.wish.song.0")
-                    requireText("Not synced yet")
-                    fixture.effect(offline,"addToDulcetWishlist")
-                    capture("pending")
-                    openWishlist();row("Fixture Song 01")
-                    requireText("Not synced yet")
-                    check(context.getSharedPreferences(PROOF_PREFS,0).edit()
-                        .putInt("beforeDeathPid",Process.myPid()).putBoolean("durablePendingWitnessed",true).commit())
-                    File(context.filesDir,"discover-wishlist-process-before.json")
-                        .writeText(JSONObject().put("pid",Process.myPid()).put("pending",true).toString())
-                    println("DISCOVER PHONE before-death pending=true")
-                }
-            }
-            "after-death" -> {
-                val persisted=context.getSharedPreferences(PROOF_PREFS,0)
-                check(persisted.getBoolean("durablePendingWitnessed",false)) {"Missing positive pending witness from previous process"}
-                check(persisted.getInt("beforeDeathPid",-1)>0 && persisted.getInt("beforeDeathPid",-1)!=Process.myPid()) {"App process did not change"}
-                check(AndroidAccountCredentialStore(context).activeAccountId()!=null) {"Process death must preserve the actual saved account"}
-                launch().use { activity ->
-                    openWishlist();row("Fixture Song 01");requireText("Not synced yet")
-                    val proofDirectory=File(context.getExternalFilesDir(null),"discover-wishlist-proof").also {it.mkdirs()}
-                    File(proofDirectory,"process-after.json").writeText(JSONObject()
-                        .put("beforePid",persisted.getInt("beforeDeathPid",-1)).put("afterPid",Process.myPid())
-                        .put("pendingRestored",true).toString())
-                    // Restore the actual Search query before reconnect so its ordinary
-                    // revalidation and later held-item action are part of this proof.
-                    everywhere("arrival");openWishlist()
-                    // Replay the durable A intent, lose its real response, then remove A while
-                    // offline. A scan races that durable removal before reconnect sends it.
-                    val lost=fixture.arm("lost-add-receipt")
-                    reconnect(activity)
-                    val addA=fixture.effect(lost,"addToDulcetWishlist",delivered=true).getJSONObject("replay")
-                    val generationA=fixture.awaitWish(mbid(1)).getString("id")
-                    // Delivering the add is only the reconnect's outbox phase. Wait for
-                    // the epoch/read phase before interrupting transport again; otherwise
-                    // Remove can start a capability redetection against the offline proxy.
-                    await("online Wishlist before taking the reconnected server offline") {
-                        compose.onNodeWithTag("wishlist.list").performScrollToIndex(0)
-                        compose.onNodeWithTag("wishlist.row.0").assertIsDisplayed()
-                        !exists("wishlist.offline") &&
-                            SemanticsProperties.Disabled !in nodeConfig("wishlist.refresh")
-                    }
-                    File(proofDirectory,"reconnect-before-offline.json").writeText(JSONObject()
-                        .put("wishlistOnline",true).put("refreshEnabled",true)
-                        .put("positiveVisibleRow",true).toString())
-                    println("DISCOVER PHONE reconnect-complete wishlist-online=true refresh-enabled=true")
-                    fixture.arm("offline")
-                    openWishlist();row("Fixture Song 01");remove("Fixture Song 01")
-                    await("durable removal hides generation A") { !allVisibleText().contains("Fixture Song 01") }
-                    val racedScan=fixture.arm("scan-arrival")
-                    check(racedScan.getJSONObject("scan").getBoolean("completed"))
-                    fixture.effect(racedScan,"startScan")
-                    reconnect(activity);fixture.awaitNoWish(mbid(1))
-                    fixture.replayRemovedAdd(addA)
-                    fixture.awaitNoWish(mbid(1))
-                    // Re-add through the canonical Search item after A's removal and scan.
-                    // Reconnect may already have refreshed its availability to held.
-                    click("search.open");click("discover.scope.everywhere")
-                    click("discover.wish.song.0")
-                    val generationB=fixture.awaitWish(mbid(1)).getString("id")
-                    check(generationA!=generationB) {"Re-add reused removed generation A"}
-                    // Independent server scan is acknowledged before claiming an Arrived row or local route.
-                    val scan=fixture.arm("scan-arrival")
-                    check(scan.getJSONObject("scan").getBoolean("completed")) {"Real fixture scan did not finish"}
-                    fixture.effect(scan,"startScan")
-                    val wish=fixture.awaitWish(mbid(1),"fulfilled")
-                    val expected=wish.getJSONObject("libraryItem").getString("id")
-                    check(fixture.libraryContains(expected)) {"Fulfilment did not add the actual server My library member"}
-                    openWishlist();click("wishlist.refresh");row("Fixture Song 01")
-                    await("server fulfilment reaches Arrived UI") { rowText("Fixture Song 01").contains("Arrived") }
-                    capture("arrived")
-                    PlaybackObserver(context,removeAccountDataOnClose=false).use { observer ->
-                        observer.bind();val arrivalRow=openWishlistRowActions(row("Fixture Song 01"));click("wishlist.arrival.$arrivalRow")
-                        observer.awaitCurrent(expected) {compose.mainClock.advanceTimeByFrame()}
-                    }
-                    fixture.replayRemovedAdd(addA, survivingGeneration=generationB)
-                    val survivors=fixture.wishes().filter {recording(it)==mbid(1)}
-                    check(survivors.size==1 && survivors.single().getString("id")==generationB) {"Late generation A replaced or duplicated B"}
-                    openWishlist();remove("Fixture Song 01")
-                    fixture.awaitNoWish(mbid(1))
-                    check(fixture.libraryContains(expected)) {"Removing the wish deleted My library membership"}
-                    // Genuine add/removal overlap, positively held before tapping Remove.
-                    everywhere("race")
-                    val held=fixture.arm("remove-before-add")
-                    click("discover.wish.song.1")
-                    fixture.effect(held,"addToDulcetWishlist",held=true)
-                    openWishlist();row("Fixture Song 02")
-                    fixture.stillHeld(held)
-                    remove("Fixture Song 02")
-                    // Removal may release the hold before this next observation. The positive
-                    // pre-tap hold above proves overlap; completed mutations below prove effect.
-                    await("durable remove leaves the optimistic list") { !allVisibleText().contains("Fixture Song 02") }
-                    fixture.effect(held,"addToDulcetWishlist",delivered=true)
-                    fixture.effect(held,"removeFromDulcetWishlist",delivered=true)
-                    fixture.arm("normal");fixture.awaitNoWish(mbid(2))
-                    println("DISCOVER PHONE process-death=true removed-A-replayed=true B-survived-late-A=true scan-fulfilled=true exact-library-route=true removal-retained-library=true")
-                }
-            }
-            else -> error("Use the finite runner's before-death and after-death phases")
-        }
-    }
-
-    @Test fun busyStaleAndNavidromeControl() {
-        when(required("dulcetDiscoverPhase")) {
-            "busy" -> {
-                freshAccount()
-                launch().use {
-                    everywhere("positive")
-                    val ack=fixture.arm("rate-limit-120")
-                    query("busy");fixture.effect(ack,"searchDulcetDiscover")
-                    awaitTag("discover.notice.busy")
-                    check(text("discover.notice.busy").replace('\u00A0', ' ').let { it.contains("120") || it.contains("2 min") }) {"120-second backoff is not explained"}
-                    compose.onNodeWithTag("discover.retry").assertDoesNotExist()
-                    val cursor=fixture.cursor();Thread.sleep(800)
-                    check(fixture.requests(cursor).none {it.getString("endpoint")=="searchDulcetDiscover"}) {"Retried inside the 120-second deadline"}
-                    if (args.getString("dulcetDesignStateTour") == "true") {
-                        capture("busy")
-                        // The wait runs out by itself, with no request, and only then does the action come back. The page's
-                        // countdown delays run on this rule's clock, which an idle page never advances; its deadline is the real clock's.
-                        check(pollFor(150) {compose.mainClock.advanceTimeBy(1_000);exists("discover.retry")}) {"Try again never came back after the 120-second wait"}
-                        check(!text("discover.notice.busy").contains("min")) {"The wait's minutes outlived it: ${text("discover.notice.busy")}"}
-                        check(fixture.requests(cursor).none {it.getString("endpoint")=="searchDulcetDiscover"}) {"Retried by itself when the wait ended"}
-                        capture("busy-over")
-                    }
-                    println("DISCOVER PHONE rate-limit-seconds=120 acknowledged=true")
-                }
-            }
-            "stale" -> {
-                freshAccount()
-                launch().use {
-                    everywhere("positive")
-                    val ack=fixture.arm("stale-answer")
-                    query("stale");fixture.effect(ack,"searchDulcetDiscover")
-                    awaitTag("discover.notice.stale");awaitTag("discover.item.artist.0")
-                    requireTwoHourAge("discover.notice.stale")
-                    capture("stale")
-                    println("DISCOVER PHONE stale-seconds=7200 rows-retained=true")
-                }
-            }
-            "navidrome" -> {
-                val baseline=fixture.control("/control/baseline")
-                check(baseline.getBoolean("login") && baseline.getInt("albums")>0)
-                check(!baseline.getBoolean("discoverAdvertised") && !baseline.getBoolean("wishlistAdvertised"))
-                freshAccount(navidrome=true)
-                launch().use {
-                    val cursor=fixture.cursor()
-                    click("browse.open");ensureDisplayed("library.home.0.item.0")
-                    fixture.awaitRequest("getAlbumList2",cursor,"navidrome")
-                    click("search.open");awaitTag("search.query")
-                    check(!exists("discover.scope.everywhere")) {"Navidrome exposed Everywhere"}
-                    click("library.open")
-                    check(!exists("wishlist.open")) {"Navidrome exposed Wishlist"}
-                    val requests=fixture.requests(cursor).filter {it.getString("channel")=="navidrome"}
-                    check(requests.any {it.getString("endpoint")=="getAlbumList2"}) {"Absence requires actual healthy app browse"}
-                    check(requests.none {it.getString("endpoint").contains("DulcetDiscover") || it.getString("endpoint").contains("DulcetWish")}) {"Navidrome received unsupported feature requests"}
-                    capture("navidrome")
-                    println("DISCOVER PHONE navidrome-positive-browse=true feature-requests=0")
-                }
-            }
-            else -> error("Use busy, stale and navidrome runner phases")
+    @Test fun navidromeControl() {
+        val baseline=fixture.control("/control/baseline")
+        check(baseline.getBoolean("login") && baseline.getInt("albums")>0)
+        check(!baseline.getBoolean("discoverAdvertised") && !baseline.getBoolean("wishlistAdvertised"))
+        freshAccount(navidrome=true)
+        launch().use {
+            val cursor=fixture.cursor()
+            click("browse.open");ensureDisplayed("library.home.0.item.0")
+            fixture.awaitRequest("getAlbumList2",cursor,"navidrome")
+            click("search.open");awaitTag("search.query")
+            check(!exists("search.place.mine")) {"Navidrome exposed Search's My Library place"}
+            click("library.open")
+            check(!exists("wishlist.open")) {"Navidrome exposed Wishlist"}
+            val requests=fixture.requests(cursor).filter {it.getString("channel")=="navidrome"}
+            check(requests.any {it.getString("endpoint")=="getAlbumList2"}) {"Absence requires actual healthy app browse"}
+            check(requests.none {it.getString("endpoint").contains("DulcetDiscover") || it.getString("endpoint").contains("DulcetWish")}) {"Navidrome received unsupported feature requests"}
+            capture("navidrome")
+            println("DISCOVER PHONE navidrome-positive-browse=true feature-requests=0")
         }
     }
 
     @Test fun accountSwitchIdentityFence() {
         freshAccount()
+        val playlist=fixture.rest("searchDulcetDiscoverPlaylists",mapOf("size" to "24"))
+            .getJSONObject("dulcetDiscoverPlaylists").getJSONArray("playlist").getJSONObject(0).getString("id")
+        // The playlist's fourth and fifth entries are recordings 3 and 4, titled Fixture Song 03 and 04.
+        val firstWish="discover.playlist.$playlist.entry.4.wish"
+        val secondWish="discover.playlist.$playlist.entry.5.wish"
         launch().use { activity ->
-            everywhere("owner A")
+            openDiscoverPlaylist(playlist)
             val ownerA=checkNotNull(AndroidAccountCredentialStore(context).activeAccountId())
-            // Search groups arrive independently. Establish the actual song action
-            // before taking its remaining first-page requests offline.
-            ensureDisplayed("discover.wish.song.0")
-            fixture.arm("offline");click("discover.wish.song.0");requireText("Not synced yet")
+            fixture.arm("offline");click(firstWish);requireText("Not synced yet")
             fixture.arm("normal")
             addAccountThroughUi(fixture.server,fixture.other,fixture.password)
             val ownerB=checkNotNull(AndroidAccountCredentialStore(context).activeAccountId())
             check(ownerA!=ownerB) {"The account switch never happened"}
             openWishlist();row("Other owner only")
-            check(!allVisibleText().contains("Fixture Song 01")) {"A pending row leaked into B"}
-            check(fixture.wishes(fixture.other).none {recording(it)==mbid(1)}) {"A intent was sent as B"}
+            check(!allVisibleText().contains("Fixture Song 03")) {"A pending row leaked into B"}
+            check(fixture.wishes(fixture.other).none {recording(it)==mbid(3)}) {"A intent was sent as B"}
             click("account.open");click("account.server.$ownerA")
-            openWishlist();row("Fixture Song 01")
+            openWishlist();row("Fixture Song 03")
             // Prove a newly pending A mutation immediately before the binding is rejected.
-            everywhere("owner A")
-            ensureDisplayed("discover.wish.song.1")
+            openDiscoverPlaylist(playlist)
             val blocked=fixture.arm("offline")
-            click("discover.wish.song.1")
+            click(secondWish)
             fixture.effect(blocked,"addToDulcetWishlist")
-            openWishlist();check(rowText("Fixture Song 02").contains("Not synced yet"))
+            openWishlist();check(rowText("Fixture Song 04").contains("Not synced yet"))
             click("library.open") // The existing saved-account notice is hosted on the library root.
             val replacement=fixture.arm("identity-replacement")
             check(replacement.has("identity"))
@@ -574,41 +283,6 @@ class AndroidEmulatorDiscoverWishlistProofTest {
             check(fixture.requests(cursor).none {it.getString("endpoint") in setOf("addToDulcetWishlist","removeFromDulcetWishlist","rejectDulcetDiscoverMatch")}) {"Rejected identity sent a pending mutation"}
             check(!exists("discover.album.surface") && !exists("discover.artist.surface")) {"Old metadata navigated after account rejection"}
             println("DISCOVER PHONE switched=true pending-owner-preserved=true replacement-cancelled=true")
-        }
-    }
-
-    @Test fun largestFontAndTalkBackLabels() {
-        freshAccount()
-        val expectedScale=required("dulcetDiscoverFontScale").toFloat()
-        check(kotlin.math.abs(context.resources.configuration.fontScale-expectedScale)<.05f) {"Requested system font scale did not reach app"}
-        val expectedDark=required("dulcetDiscoverTheme")=="dark"
-        check((context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK==Configuration.UI_MODE_NIGHT_YES)==expectedDark) {"Requested system appearance did not reach app"}
-        launch().use { activity ->
-            everywhere("accessible")
-            var keyboardVisible=false
-            activity.onActivity { keyboardVisible=it.window.decorView.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime())==true }
-            if (keyboardVisible) {
-                instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
-                await("keyboard dismissed before full-body capture") {
-                    activity.onActivity { keyboardVisible=it.window.decorView.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime())==true }
-                    !keyboardVisible
-                }
-            }
-            navigationControlsRemainLabeled()
-            accessible("discover.scope.everywhere");accessible("discover.item.artist.0")
-            capture("search")
-            click("discover.item.artist.0");awaitArtistLoaded()
-            accessible("discover.back");capture("artist")
-            clickDisplayed("discover.item.album.0")
-            awaitTag("discover.album.surface")
-            accessible("discover.album.edition.1");capture("album")
-            accessible("discover.wish.song.0");capture("album-tracks")
-            click("discover.back");click("discover.back")
-            fixture.arm("offline");click("discover.wish.song.0");requireText("Not synced yet");visiblePending("discover.list");capture("pending")
-            openWishlist();val index=row("Fixture Song 01")
-            requireText("Not synced yet");visiblePending("wishlist.list", index);capture("wishlist")
-            openWishlistRowActions(index);accessible("wishlist.remove.$index")
-            println("DISCOVER PHONE accessible=true theme=${required("dulcetDiscoverTheme")} font-scale=$expectedScale")
         }
     }
 
@@ -807,7 +481,7 @@ class AndroidEmulatorDiscoverWishlistProofTest {
             fixture.awaitRequest("getAlbumList2",before,"navidrome")
             check(!exists("discover.destination")) {"Navidrome exposed Discover"}
             click("search.open");awaitTag("search.query")
-            check(!exists("discover.destination") && !exists("discover.scope.everywhere"))
+            check(!exists("discover.destination") && !exists("search.place.mine"))
             val requests=fixture.requests(before).filter {it.getString("channel")=="navidrome"}
             check(requests.any {it.getString("endpoint")=="getAlbumList2"})
             check(requests.none {it.getString("endpoint").contains("DulcetDiscover") || it.getString("endpoint").contains("DulcetWish")})
@@ -909,11 +583,11 @@ class AndroidEmulatorDiscoverWishlistProofTest {
         println("DISCOVER PHONE idiom=phone production-account-connected=true")
     }
     private fun launch()=ActivityScenario.launch<MainActivity>(context.packageManager.getLaunchIntentForPackage(context.packageName)!!)
-    private fun everywhere(value:String) {
-        click("search.open");click("discover.scope.everywhere");query(value)
-        ensureDisplayed("discover.item.artist.0");capture("search")
+    private fun openDiscoverPlaylist(id:String) {
+        click("discover.destination");awaitTag("discover.home")
+        click("discover.shelf.publicPlaylists.all");awaitTag("discover.playlists")
+        click("discover.playlists.item.$id");awaitPlaylistLoaded("discover.playlist.$id")
     }
-    private fun query(value:String) {awaitTag("discover.search.field");compose.onNodeWithTag("discover.search.field").performTextReplacement(value)}
     private fun openWishlist(){if(exists("player.close"))click("player.close");click("library.open");click("wishlist.open");awaitTag("wishlist.surface")}
     private fun reconnect(activity:ActivityScenario<MainActivity>) {
         // LibraryLifecycle.ON_START initiates reconnect. Callers wait for its server/UI
@@ -930,16 +604,6 @@ class AndroidEmulatorDiscoverWishlistProofTest {
         compose.onNodeWithTag("account.username").performTextReplacement(user)
         compose.onNodeWithTag("account.password").performTextReplacement(password)
         click("account.allow-local-http");click("account.submit")
-    }
-    private fun remove(title:String){
-        val index=openWishlistRowActions(row(title))
-        awaitTag("wishlist.remove.$index")
-        compose.onNodeWithTag("wishlist.remove.$index").performClick()
-    }
-    private fun openWishlistRowActions(index:Int):Int{
-        awaitTag("wishlist.row.menu.$index")
-        compose.onNodeWithTag("wishlist.row.menu.$index").performClick()
-        return index
     }
     private fun row(title:String):Int {
         var found:Int?=null
@@ -1064,29 +728,6 @@ class AndroidEmulatorDiscoverWishlistProofTest {
         compose.waitForIdle()
         if (moreAnchor(tag) != null) openedMoreByHelper = false
     }
-    private fun visiblePending(container: String, rowIndex: Int? = null) {
-        if (container == "wishlist.list") {
-            val index = checkNotNull(rowIndex) { "Pending proof must name its actual Wishlist row" }
-            ensureDisplayed("wishlist.row.$index")
-            // One name for the state: the group header shows it, the row's line says it to a reader of the row alone.
-            compose.onNodeWithTag("wishlist.section.pending", useUnmergedTree = true).assertExists()
-            check(text("wishlist.section.pending").contains("Not synced yet"))
-            check(text("wishlist.row.state.$index").contains("Not synced yet"))
-        } else {
-            val syncTag = compose.onAllNodes(SemanticsMatcher("Pending sync indicator") {
-                it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("discover.sync.") == true
-            }, useUnmergedTree = true).fetchSemanticsNodes().firstOrNull()
-                ?.config?.getOrNull(SemanticsProperties.TestTag) ?: error("No pending sync indicator was published")
-            // The row merges its sync icon, so the merged tree a scroll searches and TalkBack reads
-            // holds the row and never the icon's tag. Reach the row; prove the icon and the announcement.
-            val rowTag = "discover.item." + syncTag.removePrefix("discover.sync.")
-            compose.onNodeWithTag(container).performScrollToNode(hasTestTag(rowTag))
-            compose.onNodeWithTag(syncTag, useUnmergedTree = true).assertIsDisplayed()
-            check(text(syncTag).contains("Not synced yet"))
-            val announced = compose.onNodeWithTag(rowTag).fetchSemanticsNode().config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
-            check(announced.any { it.contains("Not synced yet") }) {"TalkBack's row $rowTag does not announce the pending state: $announced"}
-        }
-    }
     private fun navigationGlyphsRemainWholeAndCentered() {
         val layouts=mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
         val label=compose.onNode(hasText("Listen Now"),useUnmergedTree=true)
@@ -1117,9 +758,6 @@ class AndroidEmulatorDiscoverWishlistProofTest {
     }
     private var openedMoreByHelper = false
     private fun moreAnchor(tag: String): String? {
-        Regex("discover\\.(?:wish|openLibrary|reject)\\.([^.]+)\\.(\\d+)(?:\\.\\d+)?").matchEntire(tag)?.let {
-            return "discover.item.menu.${it.groupValues[1]}.${it.groupValues[2]}"
-        }
         if (tag.startsWith("discover.shelf.") || tag.startsWith("discover.playlist.")) {
             if (tag.endsWith(".wish")) return tag.removeSuffix(".wish") + ".menu"
             if (tag.endsWith(".openLibrary")) return tag.removeSuffix(".openLibrary") + ".menu"
@@ -1127,19 +765,7 @@ class AndroidEmulatorDiscoverWishlistProofTest {
         }
         return null
     }
-    private fun revealSearchGroup(tag: String) {
-        if (!exists("discover.list")) return
-        val kind = when {
-            tag.startsWith("discover.more.") -> tag.removePrefix("discover.more.")
-            else -> Regex("discover\\.(?:item(?:\\.menu)?|wish|openLibrary|reject)\\.([^.]+)\\.(\\d+)(?:\\.\\d+)?")
-                .matchEntire(tag)?.takeIf { it.groupValues[2].toInt() >= 4 }?.groupValues?.get(1)
-        } ?: return
-        val all = "discover.seeAll.$kind"
-        runCatching { compose.onNodeWithTag("discover.list").performScrollToNode(hasTestTag(all)) }
-        if (exists(all)) { compose.onNodeWithTag(all).performClick(); compose.waitForIdle() }
-    }
     private fun ensureDisplayed(tag:String) {
-        revealSearchGroup(tag)
         await("displayed $tag") {
             if (runCatching { compose.onNodeWithTag(tag).assertIsDisplayed() }.isSuccess) return@await true
             if (exists("discover.home.list") && tag.startsWith("discover.shelf.")) {
@@ -1162,9 +788,9 @@ class AndroidEmulatorDiscoverWishlistProofTest {
                 name.startsWith("discover.shelfList.") || name=="discover.playlists" ||
                     (name.startsWith("discover.playlist.") && !name.removePrefix("discover.playlist.").contains('.'))
             },useUnmergedTree=true).fetchSemanticsNodes().mapNotNull {it.config.getOrNull(SemanticsProperties.TestTag)}
-            for (container in listOf("discover.list","discover.artist.list","discover.album.list","wishlist.list","discover.home.list")+shelfLists) {
+            for (container in listOf("discover.artist.list","discover.album.list","wishlist.list","discover.home.list")+shelfLists) {
                 if (!exists(container)) continue
-                // Incremental groups and album tracks arrive after the surface. Search from
+                // Album tracks arrive after the surface. Search from
                 // a known item on every retry, including after an earlier empty-page scroll.
                 runCatching { compose.onNodeWithTag(container).performScrollToIndex(0) }
                 compose.waitForIdle()
@@ -1230,10 +856,6 @@ class AndroidEmulatorDiscoverWishlistProofTest {
         }
         if (args.getString("dulcetDesignStateTour") == "true") {
             val route = mapOf(
-                "search" to ("discover-search" to "everywhere"),
-                "artist" to ("discover-artist" to "loaded"),
-                "album" to ("discover-album" to "loaded"),
-                "held-album-route" to ("discover-album" to "held"),
                 "partial-album-route" to ("discover-album" to "partial"),
                 "home" to ("discover" to "supported"),
                 // The plain "Updated" frame is the dulcet tour's discover-stale--stale; this failed refresh sits beside it.
@@ -1251,8 +873,6 @@ class AndroidEmulatorDiscoverWishlistProofTest {
                 "playlist-tail" to ("discover-playlist" to "paged"),
                 "recent-wishes" to ("wishlist-pending" to "pending"),
                 "home-player-bar" to ("mini-player" to "playing"),
-                "busy" to ("search-failed" to "failed"),
-                "busy-over" to ("search-failed" to "wait-over"),
             )[screen]
             if (route != null) {
                 // The frame is judged as a viewer would see it: nothing on it is still fetching art.
@@ -1311,23 +931,15 @@ class AndroidEmulatorDiscoverWishlistProofTest {
         fun awaitRequest(endpoint:String,since:Long,channel:String="dulcet") {
             await("observed app request $endpoint"){requests(since).any {it.getString("endpoint")==endpoint && it.getString("channel")==channel}}
         }
-        fun stillHeld(ack:JSONObject) {
-            val effects=control("/control/state").getJSONArray("effects").objects().filter {it.getLong("revision")==ack.getLong("revision")}
-            check(effects.any {it.optBoolean("held")} && effects.none {it.optBoolean("holdReleased")}) {"Add hold ended before durable UI removal overlapped it"}
-            record(JSONObject().put("type","holdStillActive").put("revision",ack.getLong("revision")))
-        }
-        fun effect(ack:JSONObject,endpoint:String,delivered:Boolean=false,held:Boolean=false,responsePayload:String?=null):JSONObject {
+        fun effect(ack:JSONObject,endpoint:String) {
             var witnessed: JSONObject?=null
             await("acknowledged ${ack.getString("scenario")} effect on $endpoint", timeoutSeconds = 60) {
                 witnessed=control("/control/state").getJSONArray("effects").objects().firstOrNull {effect ->
-                    effect.getLong("revision")==ack.getLong("revision") && effect.getString("endpoint")==endpoint &&
-                        (!delivered || effect.optBoolean("delivered")) && (!held || effect.optBoolean("held")) &&
-                        (responsePayload==null || (effect.optBoolean("response") && effect.optString("payload")==responsePayload))
+                    effect.getLong("revision")==ack.getLong("revision") && effect.getString("endpoint")==endpoint
                 }
                 witnessed!=null
             }
             record(JSONObject().put("type","effect").put("observed",checkNotNull(witnessed)))
-            return checkNotNull(witnessed)
         }
         fun shelfEffect(ack:JSONObject,id:String):JSONObject {
             var witnessed:JSONObject?=null
@@ -1339,13 +951,6 @@ class AndroidEmulatorDiscoverWishlistProofTest {
             }
             return checkNotNull(witnessed).also {record(JSONObject().put("type","shelfEffect").put("observed",it))}
         }
-        fun replayRemovedAdd(parameters:JSONObject,survivingGeneration:String?=null) {
-            val replay=rest("addToDulcetWishlist",parameters.keys().asSequence().associateWith(parameters::getString))
-                .getJSONObject("dulcetWishMutation")
-            check(replay.getBoolean("removed") && !replay.getBoolean("applied")) {"Old add replay was not an unapplied removed generation"}
-            record(JSONObject().put("type","removedAddReplay").put("operationId",parameters.getString("operationId"))
-                .put("replay",replay).put("survivingGeneration",survivingGeneration))
-        }
         fun rest(endpoint:String,parameters:Map<String,String> =emptyMap(),user:String=owner):JSONObject {
             val salt="android-discover-proof"
             val token=MessageDigest.getInstance("MD5").digest((password+salt).toByteArray()).joinToString(""){"%02x".format(it)}
@@ -1354,17 +959,15 @@ class AndroidEmulatorDiscoverWishlistProofTest {
             val response=http("$server/rest/$endpoint.view?$query").getJSONObject("subsonic-response")
             check(response.getString("status")=="ok") {"Disposable REST probe refused $endpoint"};return response
         }
-        fun firstShelfId(id: String): String = rest("getDulcetDiscoverShelf", mapOf("id" to id, "size" to "24"))
-            .getJSONObject("dulcetDiscover").getJSONArray("item").getJSONObject(0).getString("id")
+        fun shelf(id: String): JSONArray = rest("getDulcetDiscoverShelf", mapOf("id" to id, "size" to "24"))
+            .getJSONObject("dulcetDiscover").getJSONArray("item")
+        fun firstShelfId(id: String): String = shelf(id).getJSONObject(0).getString("id")
         fun wishes(user:String=owner):List<JSONObject> =rest("getDulcetWishlist",mapOf("size" to "100"),user).getJSONObject("dulcetWishlist").optJSONArray("wish")?.objects().orEmpty()
-        fun awaitWish(mbid:String,state:String?=null):JSONObject {
+        fun awaitWish(mbid:String):JSONObject {
             var wish:JSONObject?=null
-            await("server wish state ${state?:"present"}"){wish=wishes().firstOrNull {recording(it)==mbid && (state==null || it.getString("state")==state)};wish!=null}
+            await("server wish present"){wish=wishes().firstOrNull {recording(it)==mbid};wish!=null}
             return checkNotNull(wish)
         }
-        fun awaitNoWish(mbid:String){await("server wish absent after positively witnessed add/removal"){wishes().none {recording(it)==mbid}}}
-        fun libraryContains(id:String):Boolean=rest("getDulcetLibrary",mapOf("type" to "song","size" to "100"))
-            .getJSONObject("dulcetLibrary").optJSONArray("song")?.objects()?.any {it.getString("id")==id}==true
         private fun http(url:String,body:JSONObject?=null):JSONObject {
             val connection=URL(url).openConnection() as HttpURLConnection
             connection.connectTimeout=15_000;connection.readTimeout=35_000
@@ -1379,5 +982,4 @@ class AndroidEmulatorDiscoverWishlistProofTest {
         }
         private fun JSONArray.objects()=(0 until length()).map(::getJSONObject)
     }
-    companion object {private const val PROOF_PREFS="dulcet.discover.proof"}
 }

@@ -36,6 +36,24 @@
       "platform": "tvos",
       "reason": "The obsolete explicit-reconnect function citation is replaced by the executed Swift Testing display name, Saved credentials reconnect without a tap (spec 13.1, CONF-10b). The simulator account-state proof also observes automatic relaunch and outage recovery. This declares the removed citation identity; the existing simulator shipping decision and lack of signed physical Apple TV evidence remain unchanged.",
       "pr": "#306"
+    },
+    {
+      "id": "discover.search",
+      "platform": "android",
+      "reason": "The separate search page this cell was proven on is removed and its device tests with it. Search now lists what the server doesn't have; no Android test drives that against a server, so the cell is partial.",
+      "pr": "#0"
+    },
+    {
+      "id": "wishlist.add",
+      "platform": "android",
+      "reason": "The device test of the removed search page is deleted. The cell now cites the device proofs that make wishes from Discover's shelves and playlists, and the Robolectric removal test.",
+      "pr": "#0"
+    },
+    {
+      "id": "wishlist.fulfil",
+      "platform": "android",
+      "reason": "The device test of the removed search page also drove a wish's arrival after a scan. No test core-ci runs replaces it, so the cell is partial.",
+      "pr": "#0"
     }
   ],
   "accepted_promotions": [
@@ -7212,22 +7230,27 @@
           "reason": "Server contracts and fixture evidence are in docs/evidence/discover-wishlist-server.md. Core transport, native reader/outbox and this app surface belong to later Discover/Wishlist lanes; no app support is claimed from server tests."
         },
         "android": {
-          "status": "shipped",
+          "status": "partial",
           "evidence": [
             {
-              "observes": "Typing Everywhere renders incremental artist, album and song groups and ignores an acknowledged late old payload.",
+              "observes": "The phone's list of what the server doesn't have, for the search typed, shows the missing album, leaves out the one the server holds, and one tap on Request adds the wish; a Robolectric composition over a fake source, not a device or a server.",
               "workflow": "core-ci",
               "job": "core-ci",
-              "test": "AndroidEmulatorDiscoverWishlistProofTest/everywherePagesAndHeldRoute"
+              "test": "PhoneDiscoverTest/whatTheServerDoesNotHaveIsAskedForWithOneTap"
             },
             {
-              "observes": "A served 429 and stale answer produce the expected notice and age; positive native Navidrome browsing precedes zero feature RPCs.",
+              "observes": "Against Navidrome, a positive library browse precedes a Search with no My Library place, no Wishlist and zero feature RPCs.",
               "workflow": "core-ci",
               "job": "core-ci",
-              "test": "AndroidEmulatorDiscoverWishlistProofTest/busyStaleAndNavidromeControl"
+              "test": "AndroidEmulatorDiscoverWishlistProofTest/navidromeControl"
             }
           ],
-          "reason": "Native core-ci run 40186171196, discover-wishlist-android job 121147304534, executes ten passing phases across five methods on source 375b991d, API 34, with fixture acknowledgements and 32 foreground captures. The checkout tree matches the branch source and the complete workflow passes. Counts, delayed-query and 429 effects, lost-receipt replay, completed scans, positive Navidrome control and promotion limits are recorded in docs/evidence/discover-wishlist-clients.md."
+          "reason": "The Search page these cells were first proven on is gone (its last device run is recorded in docs/evidence/discover-wishlist-clients.md). Search now lists albums the server doesn't have under its own results. The device proof runs in core-ci's discover-wishlist-android on workflow_dispatch; the Robolectric tests run in every core-ci.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "android-search-missing-from-server-end-to-end",
+            "reason": "No Android test drives Search from the typed query through a server's searchDulcetDiscover answer to the rows under its results."
+          }
         },
         "androidtv": {
           "status": "planned",
@@ -7424,19 +7447,13 @@
           "status": "partial",
           "evidence": [
             {
-              "observes": "The native artist and album pages expose editions and tracks, page results and route held music through its scoped local reference.",
-              "workflow": "core-ci",
-              "job": "core-ci",
-              "test": "AndroidEmulatorDiscoverWishlistProofTest/everywherePagesAndHeldRoute"
-            },
-            {
               "observes": "Public playlist lists and pages preserve source positions and duplicate recordings; missing recording metadata has no wish action, and playlist wishes retain their source.",
               "workflow": "core-ci",
               "job": "core-ci",
               "test": "AndroidEmulatorDiscoverWishlistProofTest/shelvesRoutesAndSourceWishes"
             }
           ],
-          "reason": "Native core-ci run 40186171196, discover-wishlist-android job 121147304534, executes ten passing phases across five methods on source 375b991d, API 34, with fixture acknowledgements and 32 foreground captures. The checkout tree matches the branch source and the complete workflow passes. Counts, delayed-query and 429 effects, lost-receipt replay, completed scans, positive Navidrome control and promotion limits are recorded in docs/evidence/discover-wishlist-clients.md. Step 3 adds public playlist metadata and source-aware wishes. Local native shelf proof executed; see docs/evidence/discover-shelves-integration.md.",
+          "reason": "On a device against the disposable server, Discover opens its artist, partial-album and public playlist pages. The Search page these cells were first proven on is gone (its last device run is recorded in docs/evidence/discover-wishlist-clients.md). Step 3 adds public playlist metadata and source-aware wishes; see docs/evidence/discover-shelves-integration.md.",
           "promotion_condition": {
             "status": "blocked",
             "blocked_on": "discover-native-completeness-matrix",
@@ -7502,13 +7519,25 @@
           "status": "shipped",
           "evidence": [
             {
-              "observes": "An offline wish survives process restart; lost receipt A is removed through a scan and replay, and a new B survives another old-A reply. An acknowledged in-flight add/remove race ends absent.",
+              "observes": "On a device against the disposable server, a wish made offline from a Discover shelf shows Not synced yet, reaches the server after reconnect with its shelf as the source, and a playlist entry's wish reaches it with the playlist as the source.",
               "workflow": "core-ci",
               "job": "core-ci",
-              "test": "AndroidEmulatorDiscoverWishlistProofTest/offlineWishRelaunchRemoveRaceAndArrival"
+              "test": "AndroidEmulatorDiscoverWishlistProofTest/shelvesRoutesAndSourceWishes"
+            },
+            {
+              "observes": "On a device, one account's pending wish never shows in or is sent as a second account, is still there on switching back, and is not sent once the address belongs to a different server.",
+              "workflow": "core-ci",
+              "job": "core-ci",
+              "test": "AndroidEmulatorDiscoverWishlistProofTest/accountSwitchIdentityFence"
+            },
+            {
+              "observes": "Remove in a Wishlist row's menu removes that wish, and still does when the row leaves the screen before the removal is stored; a Robolectric composition over a fake source.",
+              "workflow": "core-ci",
+              "job": "core-ci",
+              "test": "PhoneWishlistTest/tappedRemoveSurvivesWishlistRowDisposalBeforeEnqueue"
             }
           ],
-          "reason": "Native core-ci run 40186171196, discover-wishlist-android job 121147304534, executes ten passing phases across five methods on source 375b991d, API 34, with fixture acknowledgements and 32 foreground captures. The checkout tree matches the branch source and the complete workflow passes. Counts, delayed-query and 429 effects, lost-receipt replay, completed scans, positive Navidrome control and promotion limits are recorded in docs/evidence/discover-wishlist-clients.md."
+          "reason": "The Search page these cells were first proven on is gone (its last device run is recorded in docs/evidence/discover-wishlist-clients.md). A lost receipt, a re-add after removal and an add racing its removal are no longer driven on a device. The device proof runs in core-ci's discover-wishlist-android on workflow_dispatch; the Robolectric tests run in every core-ci."
         },
         "androidtv": {
           "status": "planned",
@@ -7584,13 +7613,19 @@
           "status": "partial",
           "evidence": [
             {
-              "observes": "Native Wishlist shows the same durable pending intent after restart and later the scanned Arrived result; removal preserves library membership.",
+              "observes": "The phone's Wishlist names wanted, requested, searching, unavailable and fulfilled wishes Wanted, Requested, Searching, Not found and Arrived; a Robolectric composition over a fake source.",
               "workflow": "core-ci",
               "job": "core-ci",
-              "test": "AndroidEmulatorDiscoverWishlistProofTest/offlineWishRelaunchRemoveRaceAndArrival"
+              "test": "PhoneWishlistTest/fiveStatesHaveTheApprovedLabels"
+            },
+            {
+              "observes": "On a device, a wish made offline shows Not synced yet in the Wishlist.",
+              "workflow": "core-ci",
+              "job": "core-ci",
+              "test": "AndroidEmulatorDiscoverWishlistProofTest/accountSwitchIdentityFence"
             }
           ],
-          "reason": "Native core-ci run 40186171196, discover-wishlist-android job 121147304534, executes ten passing phases across five methods on source 375b991d, API 34, with fixture acknowledgements and 32 foreground captures. The checkout tree matches the branch source and the complete workflow passes. Counts, delayed-query and 429 effects, lost-receipt replay, completed scans, positive Navidrome control and promotion limits are recorded in docs/evidence/discover-wishlist-clients.md.",
+          "reason": "The Search page these cells were first proven on is gone (its last device run is recorded in docs/evidence/discover-wishlist-clients.md). The device proof runs in core-ci's discover-wishlist-android on workflow_dispatch; the Robolectric tests run in every core-ci.",
           "promotion_condition": {
             "status": "blocked",
             "blocked_on": "wishlist-native-state-filter-matrix",
@@ -7653,16 +7688,21 @@
           "reason": "Server contracts and fixture evidence are in docs/evidence/discover-wishlist-server.md. Core transport, native reader/outbox and this app surface belong to later Discover/Wishlist lanes; no app support is claimed from server tests."
         },
         "android": {
-          "status": "shipped",
+          "status": "partial",
           "evidence": [
             {
-              "observes": "The fixture completes the tagged scan, the native app refreshes B to Arrived and opens its exact existing local item, and removal retains My Library membership.",
+              "observes": "A fulfilled wish reads Arrived in the phone's Wishlist and its menu opens the exact library item, adding nothing itself; a Robolectric composition over a fake source.",
               "workflow": "core-ci",
               "job": "core-ci",
-              "test": "AndroidEmulatorDiscoverWishlistProofTest/offlineWishRelaunchRemoveRaceAndArrival"
+              "test": "PhoneWishlistTest/fulfilledArrivalRoutesLocalItemWithoutClientAdd"
             }
           ],
-          "reason": "Native core-ci run 40186171196, discover-wishlist-android job 121147304534, executes ten passing phases across five methods on source 375b991d, API 34, with fixture acknowledgements and 32 foreground captures. The checkout tree matches the branch source and the complete workflow passes. Counts, delayed-query and 429 effects, lost-receipt replay, completed scans, positive Navidrome control and promotion limits are recorded in docs/evidence/discover-wishlist-clients.md."
+          "reason": "The Search page these cells were first proven on is gone (its last device run is recorded in docs/evidence/discover-wishlist-clients.md). PhoneWishlistIntegrationTest/fulfilledArrivalRoutesLocalItemWithoutClientAdd drives a real scan, fulfilment and My Library membership through the production reader, but it is opt-in and no core-ci job runs it.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "android-wish-arrival-not-executed-in-core-ci",
+            "reason": "No test core-ci runs takes an Android wish through a server scan to Arrived and My Library."
+          }
         },
         "androidtv": {
           "status": "planned",
