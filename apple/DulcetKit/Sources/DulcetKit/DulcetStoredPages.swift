@@ -13,6 +13,7 @@ public final class DulcetStoredPages: @unchecked Sendable {
     private var waiting: [@Sendable () -> Void] = []
     private var decoded: [DulcetStoredArtwork.Picture] = []
     private var withoutPicture: Set<DulcetArtworkReference> = []
+    private var libraryCounts: [String: Int] = [:]
 
     public init(_ queries: [DulcetLibraryQuery]) { expected = Set(queries) }
 
@@ -35,6 +36,12 @@ public final class DulcetStoredPages: @unchecked Sendable {
     var coverless: Set<DulcetArtworkReference> {
         get { lock.withLock { withoutPicture } }
         set { lock.withLock { withoutPicture = newValue } }
+    }
+
+    /// How many songs of an album were in the Library, by the album's id.
+    var savedSongs: [String: Int] {
+        get { lock.withLock { libraryCounts } }
+        set { lock.withLock { libraryCounts = newValue } }
     }
 
     func put(_ window: DulcetLibraryWindow, for query: DulcetLibraryQuery) { lock.withLock { windows[query] = window } }

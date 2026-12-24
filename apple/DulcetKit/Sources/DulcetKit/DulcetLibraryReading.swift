@@ -406,6 +406,8 @@ public final class DulcetLibrarySession {
 #if os(iOS) || os(macOS)
     /// Where both are kept for the next start. Nil keeps nothing.
     @ObservationIgnored public var pageFiles: DulcetPageFiles?
+    /// The mini player's cover, for the app's first frame.
+    @ObservationIgnored private(set) var playerCover: DulcetPlayerCoverFile?
 #endif
 
     /// What was played here and the server's Recently Played may not say yet.
@@ -647,6 +649,7 @@ public final class DulcetLibrarySession {
         } else {
             for page in [home, new] { page.startEmpty() }
         }
+        playerCover = account.flatMap { account in pageFiles.map { DulcetPlayerCoverFile(files: $0, account: account) } }
         newPage = new
 #endif
         homePage = home
@@ -673,6 +676,7 @@ public final class DulcetLibrarySession {
     public func close(completion: @escaping @MainActor () -> Void = {}) {
 #if os(iOS) || os(macOS)
         // Closing is what comes before an account's rows are deleted.
+        playerCover = nil
         pageFiles?.removeAll()
 #endif
         // A reader waiting for the previous one to close is never made.

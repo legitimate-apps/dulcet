@@ -8784,6 +8784,16 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-24 — What still changed on Home after its first frame comes with the stored page (§14.5, §16.14).**
+OBSERVED on an iPhone 11 Pro Max, optimized build, 136 downloads, medians of five starts after closing the app,
+seconds after the process began: with 2026-12-23's change Home's first frame was the whole page at 0.70, where the
+release before it had empty places at 0.82, and in the first 3 seconds the main thread was blocked for 0.59 instead of
+1.53. Three details still came late. The page now keeps how many songs of a Hear the Rest album are in the Library, and
+an unread Library no longer counts as an empty one. A mix's card takes its color from the first cover it shows, not from
+one the server has no picture for. The mini player's cover is in a small file of its own, written with every song.
+On Apple four threads can read the database at the same time instead of one: for about 0.13 s of that start the main
+thread had waited for another reader. What these last changes do on an iPhone is not measured yet.
+
 **2026-12-23 — The Mac's Songs are as long as the server's list, and the reader can go to a place in it (§16.9, §16.12).**
 Where the server gives a total, the table has a row for every song and one that is not read yet is empty: it
 takes no selection, menu, play or drag, and VoiceOver passes over it. When the table rests on such rows, the
@@ -8850,7 +8860,7 @@ the lowest id. The library clock `changed` moves for each person whose rows a sc
 again; on Apple on the main thread, once at launch and once more after signing in. OBSERVED in the iOS simulator
 with 58 songs, optimized build, five starts on a heavily loaded computer: the main thread did not rest between
 Home's first and second frame (0.46 to 0.73 s), and 0.10 to 0.33 s of that was this work. The effect on an
-iPhone is not measured yet. A finished file at its recorded length now stands without being read, and the same
+iPhone is in the entry of 2026-12-24. A finished file at its recorded length now stands without being read, and the same
 account is reconciled once. The stored page now also holds covers the app made itself and covers it had in
 another size, remembers which cards have none, and is written a second after a change and when the app leaves
 the foreground.
