@@ -286,6 +286,8 @@ private struct DulcetMacSidebarLabel: View {
     let isLit: Bool
     @ScaledMetric(relativeTo: .body) private var iconColumnWidth = DulcetMetrics.macSidebarIconColumnWidth
     @ScaledMetric(relativeTo: .body) private var artworkSize = DulcetMetrics.macSidebarArtworkSize
+    /// Somebody shared it and the person hasn't opened it yet.
+    private var isNew: Bool { entry.item?.standing.isNew == true }
 
     var body: some View {
         let row = HStack(spacing: DulcetSpacing.xs) {
@@ -305,6 +307,8 @@ private struct DulcetMacSidebarLabel: View {
                     .font(.subheadline.monospacedDigit())
                     .dulcetForeground(.secondaryTextOnWindow)
                     .fixedSize()
+            } else if isNew {
+                DulcetNewMark()
             }
         }
         .dulcetForeground(isLit ? .accentTextOnSidebarSelection : .primaryTextOnWindow)
@@ -312,7 +316,7 @@ private struct DulcetMacSidebarLabel: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(entry.title)
-        .accessibilityValue(count.map { DulcetStrings.groupedNumber($0) } ?? String())
+        .accessibilityValue(count.map { DulcetStrings.groupedNumber($0) } ?? (isNew ? DulcetStrings.playlistIsNew : String()))
         .accessibilityAddTraits(isLit ? [.isStaticText, .isSelected] : .isStaticText)
         .accessibilityIdentifier(entry.identifier)
         // A playlist by name stands under the row that lists them all.
