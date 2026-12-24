@@ -73,9 +73,6 @@ extension DulcetStrings {
     static let discoverShowingAllPlaylists = dynamicText("discover.discoverShowingAllPlaylists", fallback: "Showing all public playlists")
     static let discoverLoadMore = dynamicText("discover.discoverLoadMore", fallback: "Load More")
     static let discoverDone = dynamicText("discover.discoverDone", fallback: "Done")
-    static func discoverWishedFor(_ title: String) -> String {
-        dynamicFormatted("discover.discoverWishedFor", fallback: "Requested %@", title)
-    }
     static func discoverListens(_ count: Int64) -> String {
         dynamicFormatted("discover.discoverListens", fallback: "%@ listens", count.formatted(.number.notation(.compactName)))
     }
