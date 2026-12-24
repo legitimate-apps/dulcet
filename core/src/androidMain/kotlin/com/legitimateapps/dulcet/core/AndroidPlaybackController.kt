@@ -1299,7 +1299,11 @@ public class AndroidPlaybackController internal constructor(
     /** Songs on this device carry on where the server can't be asked (§14.8). */
     private fun answerAutoplayFromDevice(): Boolean {
         if (closed || !ownsActiveQueue() || playsFromServer() || autoplayJob != null || !wantsPlay) return false
-        val answer = queue.answerAutoplayFromDevice() ?: return false
+        return addAutoplayFromDevice()
+    }
+
+    private fun addAutoplayFromDevice(): Boolean {
+        val answer = queue.answerAutoplayFromDevice { localPlans?.isLocallyPlayable(it.rawId) == true } ?: return false
         answer.songs.forEach {
             remember(AndroidTrack(account.providerInstanceId, it.rawId, it.title, it.artistName, it.albumTitle,
                 it.durationMilliseconds, it.artworkKey, it.albumRawId))
@@ -1361,6 +1365,9 @@ public class AndroidPlaybackController internal constructor(
                 if (error is DomainError.Auth) autoplayAuthenticationRefused = true
                 if (!closed) queue.releaseAutoplayRequest(request.key)
                 if (failure is CancellationException) throw failure
+                // The player learns that a server is away only from what fails, and this did.
+                if (ownsActiveQueue() && error !is DomainError.Server.Busy && error.automaticRetryFloorMillis() != null)
+                    addAutoplayFromDevice()
                 return@launch
             }
             if (closed || autoplayJob !== coroutineContext[Job] || !networkAvailable || !contactOpen() ||

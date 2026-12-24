@@ -3801,7 +3801,7 @@ the switch.
   its queue store keeps no titles; Android reads the same window on restore.
 - AutoPlay entries are ordinary plays: scrobbles, resume positions and failures (§12.12) apply to
   them unchanged.
-- Where the server can't be asked (no network, or it does not answer), songs on the device carry on:
+- Where the server can't be asked (no network, or the request itself goes unanswered), songs on the device carry on:
   the same artist's first, then the same genre's, then any, none that is in the queue already, and an
   artist at most twice in a row while there is anyone else. With nothing on the device the request
   waits for a connection. What was added stays when the server is back; the next request asks it again.

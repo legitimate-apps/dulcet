@@ -2686,8 +2686,13 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// is the one time it matters: a queue restored paused, or a sign-in under way, waits.
     private func answerAutoplayFromDevice() -> Bool {
         let signingIn = networkAvailable && connectionPending && waitsForAnotherSignIn == nil
-        guard hasIdentityAuthority, routePlaybackWanted, autoplayToken == nil, !signingIn, let account,
-              let transition = queueClient.answerAutoplayFromDevice() else { return false }
+        guard routePlaybackWanted, !signingIn else { return false }
+        return addAutoplayFromDevice(serverDidNotAnswer: false)
+    }
+
+    private func addAutoplayFromDevice(serverDidNotAnswer: Bool) -> Bool {
+        guard hasIdentityAuthority, autoplayToken == nil, let account,
+              let transition = queueClient.answerAutoplayFromDevice(serverDidNotAnswer: serverDidNotAnswer) else { return false }
         nameQueueFromDevice(account)
         return applyEdit(transition)
     }
@@ -2734,6 +2739,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 authenticationFailureHandler?()
                 return
             }
+            // The player learns that a server is away only from what fails, and this did.
+            if ["timeout", "unreachable", "server"].contains(errorKind), outcome.retryAfterMilliseconds == nil,
+               addAutoplayFromDevice(serverDidNotAnswer: true) { return }
             // A transient failure leaves the request unanswered. Wait on the monotonic clock;
             // regular playback publications and credential refresh cannot bypass this deadline.
             let wait = max(5_000, outcome.retryAfterMilliseconds ?? 5_000)

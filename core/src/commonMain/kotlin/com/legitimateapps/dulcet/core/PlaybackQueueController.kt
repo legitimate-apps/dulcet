@@ -525,9 +525,10 @@ internal class PlaybackQueueController(
     /**
      * Answers the AutoPlay request the queue has now with songs on this device, for an owner whose
      * server can't be asked (§14.8). Null when there is no request or no song for it: the request then
-     * stays open, so the server is asked once it answers. A station waits for its server.
+     * stays open, so the server is asked once it answers. A station waits for its server. [isHere] says
+     * whether a song's file plays; an owner whose request just went unanswered still counts as online.
      */
-    fun answerAutoplayFromDevice(): DeviceAutoplayAnswer? {
+    fun answerAutoplayFromDevice(isHere: (ProviderItemId) -> Boolean = canPlayItem): DeviceAutoplayAnswer? {
         val state = queues.loadActive() ?: return null
         if (state.station != null) return null
         val key = state.autoplayKey() ?: return null
@@ -540,7 +541,7 @@ internal class PlaybackQueueController(
             deviceSongs.songs(serverId).filter { it.rawId !in queued },
             AUTOPLAY_BATCH,
             shuffleRandom,
-        ) { canPlayItem(ProviderItemId(serverId, it.rawId)) }
+        ) { isHere(ProviderItemId(serverId, it.rawId)) }
         if (songs.isEmpty()) {
             emptyDeviceAutoplayKey = key
             return null

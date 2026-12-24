@@ -647,13 +647,16 @@ public class ApplePlaybackQueueClient private constructor(
     }
 
     /**
-     * Answers the AutoPlay request with songs on this device while the queue plays only those (§14.8),
-     * or null when nothing was added and the request waits for the server.
+     * Answers the AutoPlay request with songs on this device while the queue plays only those, or once
+     * the server left the request unanswered (§14.8). Null when nothing was added and the request waits.
      */
-    public fun answerAutoplayFromDevice(): ApplePlaybackQueueTransitionDto? {
-        if (availability?.online != false) return null
+    public fun answerAutoplayFromDevice(serverDidNotAnswer: Boolean): ApplePlaybackQueueTransitionDto? {
+        val availability = availability ?: return null
+        if (availability.online && !serverDidNotAnswer) return null
         val answer = try {
-            controllerOrThrow().answerAutoplayFromDevice()
+            controllerOrThrow().answerAutoplayFromDevice {
+                availability.onDevice?.isPlayableHere(it.providerInstanceId, it.rawId) == true
+            }
         } catch (_: Throwable) {
             null
         }
