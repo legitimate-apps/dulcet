@@ -410,7 +410,8 @@ private struct DulcetQueueHeader: View {
                     HStack(alignment: .center) {
                         headerTitle
                         Spacer(minLength: DulcetSpacing.sm)
-                        headerActions
+                        // In a narrow column the title gives way, never the buttons' words.
+                        headerActions.fixedSize()
                     }
                 }
             }
@@ -443,8 +444,6 @@ private struct DulcetQueueHeader: View {
                 Button(DulcetQueueStrings.clear) { confirmingClear = true }
 #if os(tvOS)
                     .buttonStyle(DulcetTVActionButtonStyle())
-#elseif os(macOS)
-                    .fixedSize()
 #endif
                     .accessibilityIdentifier("dulcet.upNext.clear")
                     .confirmationDialog(DulcetQueueStrings.clear, isPresented: $confirmingClear) {
