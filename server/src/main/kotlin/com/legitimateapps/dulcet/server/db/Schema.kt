@@ -302,6 +302,9 @@ object Schema {
             execute("DROP TRIGGER IF EXISTS api_${table}_$action")
     }
 
+    /** In `meta` while a playlist's songs are written, all in one transaction: the playlist's own row says once that it changed. */
+    internal const val SAVING_PLAYLIST = "api_saving_playlist"
+
     /** What an administrator set for an account. Made here too, because the account routes make it only after the migration. */
     internal const val USER_ACCESS = """CREATE TABLE IF NOT EXISTS api_user_access(
         user_id TEXT PRIMARY KEY REFERENCES user(id) ON DELETE CASCADE,
@@ -369,6 +372,9 @@ object Schema {
             execute("CREATE TRIGGER IF NOT EXISTS api_source_track_${action.lowercase()} AFTER $action ON track BEGIN INSERT INTO api_journal(type,id,op,at) VALUES('source',CAST($ref.folder_id AS TEXT),'upsert',$now); END")
         }
         execute("CREATE TRIGGER IF NOT EXISTS api_source_track_update AFTER UPDATE OF folder_id ON track WHEN OLD.folder_id<>NEW.folder_id BEGIN INSERT INTO api_journal(type,id,op,at) VALUES('source',CAST(OLD.folder_id AS TEXT),'upsert',$now); INSERT INTO api_journal(type,id,op,at) VALUES('source',CAST(NEW.folder_id AS TEXT),'upsert',$now); END")
+        // Earlier versions wrote a line for every song of a playlist that was saved.
+        if (long("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name LIKE 'api_playlist_track_%' AND sql NOT LIKE '%$SAVING_PLAYLIST%'") > 0)
+            for (action in listOf("insert", "update", "delete")) execute("DROP TRIGGER IF EXISTS api_playlist_track_$action")
         for (table in listOf("annotation", "library_item", "playlist", "playlist_track", "playlist_member")) {
             for ((action, ref) in listOf("INSERT" to "NEW", "UPDATE" to "NEW", "DELETE" to "OLD")) {
                 if (table == "playlist_member" && action == "UPDATE") continue
@@ -380,7 +386,8 @@ object Schema {
                 }
                 // Whoever is taken off a playlist drops it, unless they can still read it: the feed then sends it instead.
                 val dropped = if (table == "playlist_member" && action == "DELETE") "INSERT INTO api_journal(type,id,user_id,op,at,reason) VALUES('playlist',OLD.playlist_id,OLD.user_id,'delete',$now,CASE WHEN EXISTS(SELECT 1 FROM playlist WHERE id=OLD.playlist_id) THEN 'hidden' ELSE 'deleted' END);" else ""
-                execute("CREATE TRIGGER IF NOT EXISTS api_${table}_${action.lowercase()} AFTER $action ON $table BEGIN $entry $dropped END")
+                val unless = if (table == "playlist_track") "WHEN NOT EXISTS(SELECT 1 FROM meta WHERE key='$SAVING_PLAYLIST')" else ""
+                execute("CREATE TRIGGER IF NOT EXISTS api_${table}_${action.lowercase()} AFTER $action ON $table $unless BEGIN $entry $dropped END")
             }
         }
         // That somebody has opened a playlist is news for their other devices and for nobody else.

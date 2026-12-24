@@ -37,14 +37,17 @@ class PlaylistEntriesTest {
             assertEquals(next.map { listOf(it.track, it.track, it.id, it.addedBy) }, ctx.db.read { stored() }, "round $round")
             assertEquals(next, ctx.db.read { currentEntries("p") })
             assertEquals(next.size.toLong(), ctx.db.read { long("SELECT COUNT(*) FROM api_playlist_entry") })
-            if (next == list) assertEquals(1, lines, "Only the time of the change")
+            assertEquals(1, lines, "round $round: devices are told once, however many songs came and went")
             list = next
         }
-        // One song comes into the middle of a long list and one goes: a line for each, and one for the time.
+        // One song comes into the middle of a long list and one goes: every other stays in its row.
+        fun rows() = ctx.db.read { query("SELECT position FROM playlist_track WHERE playlist_id='p'") { it.long("position") } }.toSet()
         list = List(3000) { PlaylistEntry.new("t$it", null) }
         ctx.db.write { savePlaylistEntries("p", list) }
+        val before = rows()
         list = list.take(1200) + PlaylistEntry.new("new", robin) + list.drop(1200).dropLast(1)
-        assertEquals(3, ctx.db.write { val before = lines(); savePlaylistEntries("p", list); lines() - before })
+        ctx.db.write { savePlaylistEntries("p", list) }
+        assertEquals(1, (rows() - before).size)
         ctx.close()
     }
 }

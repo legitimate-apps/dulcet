@@ -1,6 +1,7 @@
 package com.legitimateapps.dulcet.server.v1
 
 import com.legitimateapps.dulcet.server.db.Db
+import com.legitimateapps.dulcet.server.db.Schema
 import java.util.UUID
 
 /** One place in a playlist: it keeps its [id], its time and [addedBy], the user who put it there, for as long as it is in the list. */
@@ -57,9 +58,10 @@ private fun Db.Session.storedAndCurrent(playlistId: String): StoredList {
 }
 
 /**
- * The list is now [entries]. Only what differs is written, in both tables alike, because every row that comes or goes is
- * a line in the journal: an entry stays in its row when it is in both lists and those that stay keep their order.
- * Positions say what comes before what and nothing else. Whoever goes leaves a gap, and whoever comes takes a place in one.
+ * The list is now [entries]. Only what differs is written, in both tables alike: an entry stays in its row when it is in
+ * both lists and those that stay keep their order. Positions say what comes before what and nothing else. Whoever goes
+ * leaves a gap, and whoever comes takes a place in one. However many come and go, the journal gets one line for each
+ * account that reads the playlist.
  */
 internal fun Db.Session.savePlaylistEntries(playlistId: String, entries: List<PlaylistEntry>) {
     val old = storedAndCurrent(playlistId)
@@ -68,6 +70,7 @@ internal fun Db.Session.savePlaylistEntries(playlistId: String, entries: List<Pl
     val places = placesAround(stays)
     val kept = if (places == null) emptySet() else stays.filterNotNullTo(HashSet())
     val gone = old.places.filter { it !in kept }.map { listOf(playlistId, it) }
+    execute("INSERT OR REPLACE INTO meta(key,value) VALUES('${Schema.SAVING_PLAYLIST}','1')")
     batch("DELETE FROM playlist_track WHERE playlist_id=? AND position=?", gone)
     if (old.inLine) {
         batch("DELETE FROM api_playlist_entry WHERE playlist_id=? AND position=?", gone)
@@ -79,6 +82,7 @@ internal fun Db.Session.savePlaylistEntries(playlistId: String, entries: List<Pl
     val new = (places ?: List(entries.size) { it * STEP }).zip(entries).filter { (place, _) -> place !in kept }
     batch("INSERT INTO playlist_track(playlist_id,position,track_id) VALUES (?,?,?)", new.map { (place, entry) -> listOf(playlistId, place, entry.track) })
     storeEntries(playlistId, new)
+    execute("DELETE FROM meta WHERE key='${Schema.SAVING_PLAYLIST}'")
     execute("UPDATE playlist SET changed=? WHERE id=?", System.currentTimeMillis(), playlistId)
 }
 
