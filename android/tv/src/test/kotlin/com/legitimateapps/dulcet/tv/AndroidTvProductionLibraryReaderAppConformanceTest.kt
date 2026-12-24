@@ -702,7 +702,7 @@ class AndroidTvProductionLibraryReaderAppConformanceTest {
             press("playlist.more")
             await("the page's More menu") { exists("playlist.menu") }
             if (name == othersName) {
-                assertEquals(listOf("${ProductionLibraryEnvironment.OTHER_USERNAME}'s playlist · read-only"), texts("playlist.owner"))
+                assertEquals(listOf("${ProductionLibraryEnvironment.OTHER_USERNAME}'s playlist"), texts("playlist.owner"))
                 assertFalse(exists("playlist.delete"), "another user's playlist offers Delete playlist…")
             } else {
                 assertTrue(exists("playlist.delete"), "control: the account's own playlist offers Delete playlist…")

@@ -467,6 +467,7 @@ internal fun PinnedPage(account: SearchAccount, session: LibrarySession, actions
 internal fun PinnedRow(account: SearchAccount, actions: PhoneActions, item: AndroidLibraryItem, index: Int, onUnpin: () -> Unit) {
     var menuOpen by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     Box {
+        val pinned = stringResource(SharedR.string.library_pinned)
         ListItem(
             headlineContent = { WrappedTitleText(item.displayTitle(), maxLines = 2) },
             supportingContent = {
@@ -508,7 +509,7 @@ internal fun PinnedRow(account: SearchAccount, actions: PhoneActions, item: Andr
                     is AndroidLibraryItem.Album -> actions.openAlbum(item.rawId)
                     is AndroidLibraryItem.Artist -> actions.openArtist(item.rawId)
                     is AndroidLibraryItem.Playlist -> actions.openPlaylist(item.rawId)
-                    is AndroidLibraryItem.Track -> actions.playTracks(listOf(item), item.rawId, item.title.orEmpty())
+                    is AndroidLibraryItem.Track -> actions.playTracks(listOf(item), item.rawId, pinned)
                     else -> Unit
                 }
             }),

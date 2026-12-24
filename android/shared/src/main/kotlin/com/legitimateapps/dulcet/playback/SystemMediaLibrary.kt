@@ -40,11 +40,12 @@ internal class SystemMediaLibrary(
         data class Query(val query: AndroidLibraryQuery) : Source
         data class Mine(val list: String) : Source
     }
-    private data class BrowsePage(val source: Source, val offset: Int)
+    private data class BrowsePage(val source: Source, val offset: Int, val list: String)
     private val pages = mutableMapOf<String, BrowsePage>()
     private val stations = mutableMapOf<String, AndroidRadioStation>()
     /** The songs each song was last listed with: choosing it plays on from there. */
-    private val listed = mutableMapOf<String, List<AndroidLibraryItem.Track>>()
+    private val listed = mutableMapOf<String, Listed>()
+    private class Listed(val songs: List<AndroidLibraryItem.Track>, val name: String, val source: AndroidLibraryItem?)
 
     override fun onConnectAsync(session: MediaSession, controller: MediaSession.ControllerInfo): ListenableFuture<MediaSession.ConnectionResult> =
         com.google.common.util.concurrent.Futures.immediateFuture(
@@ -98,12 +99,13 @@ internal class SystemMediaLibrary(
                 }
             }.orEmpty()
         }
-        val songs = items.filterIsInstance<AndroidLibraryItem.Track>()
-        val children = items.drop(offset).take(100).map { item -> mediaItem(item).also { if (item is AndroidLibraryItem.Track) listed[it.mediaId] = songs } }.toMutableList()
+        val opened = issued[continuation?.list ?: parentId]
+        val list = Listed(items.filterIsInstance<AndroidLibraryItem.Track>(), opened?.name() ?: title(continuation?.list ?: parentId), opened)
+        val children = items.drop(offset).take(100).map { item -> mediaItem(item).also { if (item is AndroidLibraryItem.Track) listed[it.mediaId] = list } }.toMutableList()
         // Auto requests one list. Explicit continuation folders keep every page driver-accessible.
         if (items.size > offset + 100) {
             val next = "dulcet.page." + java.util.UUID.randomUUID()
-            pages[next] = BrowsePage(source, offset + 100)
+            pages[next] = BrowsePage(source, offset + 100, continuation?.list ?: parentId)
             children += folder(next, "More…")
         }
         LibraryResult.ofItemList(children, params)
@@ -212,7 +214,7 @@ internal class SystemMediaLibrary(
         val provider = accountId ?: throw IllegalStateException("Account unavailable")
         // A song plays on through the list it was chosen from, from a little before it.
         val around = (item as? AndroidLibraryItem.Track)?.let { song ->
-            val songs = listed[requested.mediaId].orEmpty()
+            val songs = listed[requested.mediaId]?.songs.orEmpty()
             val at = songs.indexOfFirst { it.rawId == song.rawId }
             if (at < 0) emptyList() else songs.subList(maxOf(0, at - BEFORE), minOf(songs.size, at + AFTER))
         }.orEmpty()
@@ -223,7 +225,10 @@ internal class SystemMediaLibrary(
             else -> emptyList()
         }
         check(AndroidAccountCredentialStore(context).activeAccountId() == provider && tracks.isNotEmpty()) { "Music unavailable" }
-        playback()?.playQueue(tracks, tracks.indexOfFirst { it.rawId == item.rawId }.coerceAtLeast(0), AndroidQueueSource.Library, "Dulcet")
+        val from = if (item is AndroidLibraryItem.Track) listed[requested.mediaId]?.source else item
+        val kind = when (from) { is AndroidLibraryItem.Album -> AndroidQueueSource.Album; is AndroidLibraryItem.Playlist -> AndroidQueueSource.Playlist; else -> AndroidQueueSource.Library }
+        val name = (from?.name() ?: listed[requested.mediaId]?.name ?: item.name()).ifBlank { item.name() }.ifBlank { context.getString(com.legitimateapps.dulcet.core.R.string.playback_untitled) }
+        playback()?.playQueue(tracks, tracks.indexOfFirst { it.rawId == item.rawId }.coerceAtLeast(0), kind, name, from?.rawId?.takeIf { kind != AndroidQueueSource.Library })
             ?: throw IllegalStateException("Playback unavailable")
         // The session's player ignores generic replacement. Only core-validated playQueue installs sources.
         MediaSession.MediaItemsWithStartPosition(emptyList(), C.INDEX_UNSET, C.TIME_UNSET)
@@ -278,11 +283,13 @@ internal class SystemMediaLibrary(
         }
     }
 
+    private fun AndroidLibraryItem.name(): String = when (this) { is AndroidLibraryItem.Track -> title?.takeIf { it.isNotBlank() } ?: context.getString(com.legitimateapps.dulcet.core.R.string.playback_untitled); is AndroidLibraryItem.Album -> title; is AndroidLibraryItem.Artist -> name; is AndroidLibraryItem.Playlist -> name; is AndroidLibraryItem.Genre -> rawId }
+
     private fun mediaItem(item: AndroidLibraryItem): MediaItem {
         val kind = when (item) { is AndroidLibraryItem.Track -> "song"; is AndroidLibraryItem.Album -> "album"; is AndroidLibraryItem.Artist -> "artist"; is AndroidLibraryItem.Playlist -> "playlist"; is AndroidLibraryItem.Genre -> "genre" }
         val id = Uri.Builder().scheme("dulcet").authority(accountId).appendPath(kind).appendPath(item.rawId).build().toString()
         issued[id] = item
-        val title = when (item) { is AndroidLibraryItem.Track -> item.title?.takeIf { it.isNotBlank() } ?: context.getString(com.legitimateapps.dulcet.core.R.string.playback_untitled); is AndroidLibraryItem.Album -> item.title; is AndroidLibraryItem.Artist -> item.name; is AndroidLibraryItem.Playlist -> item.name; is AndroidLibraryItem.Genre -> item.rawId }
+        val title = item.name()
         return MediaItem.Builder().setMediaId(id).setMediaMetadata(MediaMetadata.Builder().setTitle(title)
             .setIsBrowsable(item !is AndroidLibraryItem.Track).setIsPlayable(item is AndroidLibraryItem.Track && item.canBeQueued())
             .setMediaType(if (item is AndroidLibraryItem.Track) MediaMetadata.MEDIA_TYPE_MUSIC else MediaMetadata.MEDIA_TYPE_FOLDER_MIXED).build()).build()

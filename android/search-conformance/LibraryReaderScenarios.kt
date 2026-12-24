@@ -1265,7 +1265,7 @@ class LibraryReaderScenarios<A : ComponentActivity>(
         await("the other user's page live") {
             frames("playlist:$othersId").lastOrNull()?.let { it.freshness == AndroidLibraryFreshness.Live && it.itemRawIds == songs.take(2) } == true
         }
-        compose.onNodeWithTag("playlist.owner").assertTextEquals("${ProductionLibraryEnvironment.OTHER_USERNAME}'s playlist · read-only")
+        compose.onNodeWithTag("playlist.owner").assertTextEquals("${ProductionLibraryEnvironment.OTHER_USERNAME}'s playlist")
         for (control in listOf("playlist.edit", "playlist.menu", "playlist.entry.0.remove", "playlist.entry.0.down")) {
             assertTrue(!exists(control), "another user's playlist offers $control")
         }

@@ -583,7 +583,7 @@ private fun PlayerLayout(
 /** Every control's touch target is at least this, whatever its glyph's size. */
 internal val TOUCH_TARGET = DulcetSizes.touchTarget
 
-/** The collapse chevron, album, and More. The secondary actions also fit here in short windows. */
+/** The collapse chevron, what is played from, and More. The secondary actions also fit here in short windows. */
 @Composable
 private fun PlayerHeader(
     state: AndroidPlaybackState,
@@ -593,6 +593,7 @@ private fun PlayerHeader(
     twoLine: Boolean,
     actions: (@Composable () -> Unit)?,
 ) {
+    val from = state.sourceName?.takeIf { it.isNotBlank() } ?: state.album
     Row(Modifier.fillMaxWidth().padding(vertical = vertical), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = close, modifier = Modifier.size(TOUCH_TARGET).testTag("player.close")) {
             Icon(DulcetIcons.ExpandMore, stringResource(R.string.action_close_player))
@@ -601,13 +602,13 @@ private fun PlayerHeader(
             if (state.station != null) {
                 Text(state.station?.title.orEmpty(), Modifier.testTag("player.station"), style = MaterialTheme.typography.labelLarge,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-            } else if (twoLine && state.album != null) {
+            } else if (twoLine && from != null) {
                 Text(stringResource(R.string.player_playing_from), style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                Text(state.album.orEmpty(), style = MaterialTheme.typography.labelLarge, maxLines = 1,
+                Text(from, style = MaterialTheme.typography.labelLarge, maxLines = 1,
                     overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
             } else {
-                Text(state.album ?: stringResource(R.string.player_now_playing),
+                Text(from ?: stringResource(R.string.player_now_playing),
                     style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center)
             }

@@ -254,7 +254,8 @@ private fun MyLibrarySongs(account: SearchAccount, myLibrary: MyLibrarySession, 
     LazyColumn(Modifier.fillMaxSize().testTag("mylibrary.songs")) {
         item {
             header()
-            TextButton(onClick = { actions.playTracksFrom(tracks, null, "My library", true) }, enabled = tracks.any { it.canBeQueued() },
+            val source = stringResource(SharedR.string.search_my_library)
+            TextButton(onClick = { actions.playTracksFrom(tracks, null, source, true) }, enabled = tracks.any { it.canBeQueued() },
                 modifier = Modifier.testTag("mylibrary.songs.shuffleAll")) { Text(stringResource(SharedR.string.library_shuffle_all)) }
         }
         itemsIndexed(publication.songs, key = { _, song -> song.rawId }) { position, song ->
@@ -276,14 +277,14 @@ private fun MyLibraryTrackRow(
 ) {
     val track = song.toTrack()
     val target = AndroidLibraryEntity(AndroidLibraryEntityKind.Track, song.rawId)
+    val source = stringResource(SharedR.string.search_my_library)
     // Every song in these lists is a member, pending or not; the row's menu removes it.
     TrackRow(track, position + 1, track.rawId == playingRawId, Modifier.testTag(tag),
         onUnavailable = {},
         rowTagOverride = tag,
         artwork = { Artwork(account, track.artworkKey, track.title.orEmpty(), DulcetSizes.rowArt, entity = ArtworkEntity.Song) },
         library = TrackLibrary(MyLibraryMembership.Added) { myLibrary.remove(target) }) {
-        actions.playTracks(songsRun(tracks, track.rawId), track.rawId,
-            track.albumTitle ?: track.artistName ?: track.title.orEmpty())
+        actions.playTracks(songsRun(tracks, track.rawId), track.rawId, source)
     }
 }
 

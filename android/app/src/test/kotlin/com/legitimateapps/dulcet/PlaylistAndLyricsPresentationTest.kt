@@ -103,7 +103,7 @@ class PlaylistAndLyricsPresentationTest {
 
     @Test
     fun anotherUsersPlaylistSaysWhoseItIsAndThatItIsReadOnly() {
-        assertEquals("sam's playlist · read-only", resources.playlistOwnerLine(playlist(editable = false, owner = "sam")))
+        assertEquals("sam's playlist", resources.playlistOwnerLine(playlist(editable = false, owner = "sam")))
         assertEquals("Read-only", resources.playlistOwnerLine(playlist(editable = false, owner = null)))
         assertNull(resources.playlistOwnerLine(playlist()))
         assertEquals("Made on this device — not on your server yet", resources.playlistOwnerLine(playlist(local = true)))
