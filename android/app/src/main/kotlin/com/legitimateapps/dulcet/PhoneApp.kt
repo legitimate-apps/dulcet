@@ -343,7 +343,8 @@ internal fun PhoneApp(
             route?.startsWith("discoverArtist:") == true -> PhoneDiscoverArtist(discoverSession,
                 route.removePrefix("discoverArtist:"), openDiscoverLibrary, openDiscoverAlbum, actions.back)
             route?.startsWith("discoverAlbum:") == true -> PhoneDiscoverAlbum(discoverSession,
-                route.removePrefix("discoverAlbum:"), openDiscoverLibrary, actions.back, playDiscoverLibrary, openDiscoverArtist)
+                route.removePrefix("discoverAlbum:"), openDiscoverLibrary, actions.back, playDiscoverLibrary, openDiscoverArtist,
+                PhoneAlbumLibrary(library, actions, playingRawId, myLibrarySession.takeIf { split }))
             route?.startsWith("album:") == true ->
                 AlbumScreen(account, library, route.removePrefix("album:"), playingRawId, actions,
                     myLibrary = myLibrarySession.takeIf { split })

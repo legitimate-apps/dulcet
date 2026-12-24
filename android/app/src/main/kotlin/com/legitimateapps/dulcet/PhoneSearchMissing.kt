@@ -117,8 +117,10 @@ internal fun rememberSearchMissing(elsewhere: PhoneSearchElsewhere?, query: Stri
 }
 
 /** Under what the server has: what it doesn't. One tap asks for it. */
-internal fun LazyListScope.missingFromServer(missing: PhoneSearchMissing) {
-    if (missing.items.isEmpty()) {
+internal fun LazyListScope.missingFromServer(missing: PhoneSearchMissing, above: Set<String> = emptySet()) {
+    val items = missing.items.filter { it.id !in above }
+    if (items.isEmpty()) {
+        if (missing.items.isNotEmpty()) return
         if (missing.failed) item("missing.failed") {
             Row(Modifier.fillMaxWidth().padding(horizontal = DulcetSpacing.pageGutter), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.s)) {
@@ -130,12 +132,12 @@ internal fun LazyListScope.missingFromServer(missing: PhoneSearchMissing) {
         }
         return
     }
-    val shown = if (missing.showsAll) missing.items else missing.items.take(MissingFromServer.SHOWN)
+    val shown = if (missing.showsAll) items else items.take(MissingFromServer.SHOWN)
     item("missing.header") {
         DulcetSectionHeader(
             title = stringResource(R.string.search_not_on_server),
             modifier = Modifier.testTag("search.missing"),
-            onSeeAll = if (shown.size < missing.items.size) ({ missing.showsAll = true }) else null,
+            onSeeAll = if (shown.size < items.size) ({ missing.showsAll = true }) else null,
             seeAllTag = "search.missing.more",
             followingRowTopInset = DulcetSpacing.s,
         )
@@ -148,7 +150,8 @@ private fun MissingRow(missing: PhoneSearchMissing, item: DiscoverItem, index: I
     val session = missing.session
     val publication by session.publication.collectAsState()
     val access = publication?.access
-    val wish = publication?.wishes?.firstOrNull { it.isFor(item.target) && !it.isRefused }
+    val canAsk = access?.canAddWish == true && item.wishable && item.target != null ||
+        publication?.wishes?.any { it.isFor(item.target) && !it.isRefused } == true
     var refused by remember(session, item.id) { mutableStateOf(false) }
     PhoneMediaRow(
         title = item.title,
@@ -170,23 +173,31 @@ private fun MissingRow(missing: PhoneSearchMissing, item: DiscoverItem, index: I
                 else -> ArtworkEntity.Album
             })
         },
-        trailing = when {
-            wish != null -> ({
-                PhoneRequestedButton(item.title, wishStateName(wish, wish.wish?.state ?: "requested"), wish.wish?.state,
-                    remove = if (access?.canRemoveWish == true) ({ session.remove(wish.key) { refused = it is DiscoverResult.Failed } }) else null,
-                    modifier = Modifier.testTag("search.requested.$index"))
-            })
-            access?.canAddWish == true && item.wishable && item.target != null -> ({
-                PhoneRequestButton(item.title, Modifier.testTag("search.request.$index")) {
-                    refused = false; session.add(item, WishSource("search", item.id)) { refused = it is DiscoverResult.Failed }
-                }
-            })
-            else -> null
-        },
+        trailing = if (canAsk) ({ SearchRequest(session, item, "$index") { refused = it } }) else null,
         modifier = Modifier.testTag("search.missing.$index"),
         onClick = missing.open(item),
         titleMaxLines = if (isLargeText()) 2 else 1,
     )
+}
+
+/** The albums among these that the page already shows as the server's, by their place there: some of their songs are missing. */
+internal fun List<DiscoverItem>.restOf(shown: Set<String>): Map<String, DiscoverItem> = buildMap {
+    for (item in this@restOf) if (item.kind == "album" && item.availability.status == "partlyHeld" && item.availability.matchedTrackCount != null)
+        item.availability.libraryItems.firstOrNull { it.id in shown }?.let { putIfAbsent(it.id, item) }
+}
+
+/** The arrow, or what became of it, in a row of Search. */
+@Composable
+internal fun SearchRequest(session: DiscoverWishlistSession, item: DiscoverItem, tag: String, refused: (Boolean) -> Unit) {
+    val publication by session.publication.collectAsState()
+    val access = publication?.access
+    val wish = publication?.wishes?.firstOrNull { it.isFor(item.target) && !it.isRefused }
+    if (wish != null) PhoneRequestedButton(item.title, wishStateName(wish, wish.wish?.state ?: "requested"), wish.wish?.state,
+        remove = if (access?.canRemoveWish == true) ({ session.remove(wish.key) { refused(it is DiscoverResult.Failed) } }) else null,
+        modifier = Modifier.testTag("search.requested.$tag"))
+    else if (access?.canAddWish == true && item.wishable && item.target != null) PhoneRequestButton(item.title, Modifier.testTag("search.request.$tag")) {
+        refused(false); session.add(item, WishSource("search", item.id)) { refused(it is DiscoverResult.Failed) }
+    }
 }
 
 private const val PAUSE_MILLIS = 250L

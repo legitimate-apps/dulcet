@@ -31,6 +31,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.res.pluralStringResource
+import com.legitimateapps.dulcet.core.DiscoverAvailability
 import com.legitimateapps.dulcet.core.DiscoverFailure
 import com.legitimateapps.dulcet.core.DiscoverFeatureAccess
 import com.legitimateapps.dulcet.core.DiscoverItem
@@ -45,6 +47,17 @@ import com.legitimateapps.dulcet.ui.ArtworkEntity
 /** Where [item] is on the server: known when the page was read, or since its request came true. */
 internal fun DiscoverItem.libraryRefs(wish: WishRow?): List<DiscoverLibraryRef> =
     availability.libraryItems.ifEmpty { listOfNotNull(wish?.wish?.takeIf { it.state == "fulfilled" }?.libraryItem) }
+
+internal fun DiscoverItem.isWholeAlbum(wishes: List<WishRow>): Boolean =
+    availability.status == "held" || wishes.any { it.isFor(target) && it.wish?.state == "fulfilled" }
+
+/** "4 of 10 songs". */
+@Composable
+internal fun DiscoverAvailability.songsHere(): String? {
+    val here = matchedTrackCount; val total = totalTrackCount
+    return if (status != "partlyHeld" || here == null || total == null) null
+        else stringResource(R.string.discover_songs_here, here, pluralStringResource(R.plurals.album_song_count, total, total))
+}
 
 /** Asked for and not here yet. */
 internal fun WishRow.isWaiting(): Boolean = !isRefused && wish?.state !in setOf("fulfilled", "unavailable")
@@ -81,7 +94,7 @@ internal fun DiscoverDetailHeader(
         metadata = metadata,
         status = {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(DulcetSpacing.xs)) {
-                if (!isWhole) DiscoverAvailabilityText(item.availability, tag = "discover.availability.${item.kind}.0")
+                if (!isWhole && item.availability.songsHere() == null) DiscoverAvailabilityText(item.availability, tag = "discover.availability.${item.kind}.0")
                 (saveError ?: wish?.error)?.let { failure ->
                     Text(stringResource(if (failure.retryable) R.string.discover_waiting else R.string.discover_not_saved),
                         color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)

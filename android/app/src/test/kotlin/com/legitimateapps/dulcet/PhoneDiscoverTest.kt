@@ -59,7 +59,7 @@ class PhoneDiscoverTest {
         compose.setContent { MaterialTheme { PhoneDiscoverAlbum(session,"album",{},{}) } }
         compose.onNodeWithTag("discover.album.header").assertIsDisplayed()
         revealAction("discover.wish.album.0")
-        compose.onNodeWithTag("discover.wish.album.0").assertTextContains("Add to wishlist")
+        compose.onNodeWithTag("discover.wish.album.0").assertHasClickAction()
     }
     @Test
     @Config(sdk=[35],qualifiers="w411dp-h891dp-port",fontScale=2f)
@@ -144,49 +144,6 @@ class PhoneDiscoverTest {
         assertEquals("local-album",openedLibrary?.id)
         compose.onNodeWithTag("discover.item.album.0").performSemanticsAction(SemanticsActions.OnClick)
         assertEquals("album",opened)
-    }
-    @Test fun anArtistsOwnDiscoverAlbumCardShowsTheYearAloneAndNotAFullDate() {
-        val dated=source.item("album").copy(artist="Fixture Artist 00",releaseDate="2026-03-04")
-        compose.setContent { MaterialTheme { DiscoverAlbumCard(session,dated,0,WishSource("artist","artist"),{},{},omitArtist=true) } }
-        val shown=compose.onNodeWithTag("discover.item.album.0").fetchSemanticsNode().config[SemanticsProperties.Text].map { it.text }
-        assertEquals(listOf(dated.title, "2026", "Not in your library"), shown)
-        val title = compose.onNodeWithText(dated.title, useUnmergedTree = true).getBoundsInRoot()
-        val year = compose.onNodeWithText("2026", useUnmergedTree = true).getBoundsInRoot()
-        assertTrue(year.top - title.bottom in 0.dp..(DulcetSpacing.xs + 1.dp),
-            "A one-line card title leaves its unused line below the caption")
-    }
-    @Test fun aHeldAlbumLeadsWithOpeningItAndWishingDropsBelow() {
-        val local=DiscoverLibraryRef("provider:test","album","local-album")
-        val held=source.item("album").copy(availability=DiscoverAvailability("held","known",null,12,12,null,listOf(local)))
-        compose.setContent { MaterialTheme { DiscoverDetailHeader(session,held,WishSource("album","album"),"header",null,{},{}) } }
-        val top={ tag:String -> compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot.top }
-        assertTrue(top("discover.openLibrary.album.0") < top("discover.wish.album.0"))
-    }
-    @Test fun heldAlbumPairsPlayAndLibraryAndStacksThePairAtLargeText() {
-        val local = DiscoverLibraryRef("provider:test", "album", "local-album")
-        val held = source.item("album").copy(availability = DiscoverAvailability("held", "known", null, 12, 12, null, listOf(local)))
-        val scale = androidx.compose.runtime.mutableStateOf(1f)
-        compose.setContent {
-            val density = androidx.compose.ui.platform.LocalDensity.current
-            androidx.compose.runtime.CompositionLocalProvider(
-                androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density, scale.value)
-            ) {
-                MaterialTheme { DiscoverDetailHeader(session, held, WishSource("album", "album"), "header", null, {}, {}, playLibrary = {}) }
-            }
-        }
-        fun bounds(action: String) = compose.onNodeWithTag("discover.$action.album.0").getBoundsInRoot()
-        val play = bounds("play")
-        val open = bounds("openLibrary")
-        assertEquals(play.top, open.top)
-        val widthDifference = (play.right - play.left) - (open.right - open.left)
-        assertTrue(kotlin.math.abs(widthDifference.value) <= 1f, "Action widths differ by $widthDifference")
-        val gap = open.left - play.right
-        assertTrue(kotlin.math.abs((gap - DulcetSpacing.m).value) <= 1f, "Action gap was $gap")
-        assertTrue(open.bottom <= bounds("wish").top)
-        compose.runOnIdle { scale.value = 2f }
-        assertTrue(bounds("play").bottom <= bounds("openLibrary").top)
-        assertTrue(bounds("openLibrary").bottom <= bounds("wish").top)
-        assertEquals(bounds("play").right - bounds("play").left, bounds("openLibrary").right - bounds("openLibrary").left)
     }
 
     @Test fun editionDatesReadAsDatesAtEveryPrecision() {

@@ -116,6 +116,8 @@ internal fun MobileSearchScreen(
             state.answered.trim() == state.query.trim() && MissingFromServer.isWorthAsking(state.query) &&
             (wentToEnd == state.query || !MissingFromServer.isAnswered(state.rows, state.query))
     }, state.query)
+    // Albums of which some songs are here stand once, in their own row; its arrow asks for the rest.
+    val rest = missing?.items.orEmpty().restOf(state.rows.filter { it.item.type == SearchResultType.Album }.map { it.item.id.rawId }.toSet())
     Surface(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier.fillMaxSize().padding(vertical = DulcetSpacing.s),
@@ -248,10 +250,13 @@ internal fun MobileSearchScreen(
                             onQueue = onQueue?.takeIf { result.type == SearchResultType.Track && available }
                                 ?.let { queue -> { insertion -> queue(result, insertion) } },
                             myLibrary = myLibrary,
+                            request = if (missing != null && result.type == SearchResultType.Album) rest[result.id.rawId]?.let { item ->
+                                { SearchRequest(missing.session, item, "rest.$index") {} }
+                            } else null,
                         )
                     }
                 }
-                if (missing != null) missingFromServer(missing)
+                if (missing != null) missingFromServer(missing, above = rest.values.map { it.id }.toSet())
             }
         }
     }
@@ -291,6 +296,7 @@ internal fun MobileSearchResult(
     onPlay: (() -> Unit)?,
     onQueue: ((AndroidQueueInsertion) -> Unit)? = null,
     myLibrary: MyLibrarySession? = null,
+    request: (@Composable () -> Unit)? = null,
 ) {
     val target = when (result.type) {
         SearchResultType.Artist -> null
@@ -321,9 +327,10 @@ internal fun MobileSearchResult(
                 })
             else Icon(DulcetIcons.MusicNote, null)
         },
-        trailing = if (onPlay == null && onQueue == null && membership == null) null else {
+        trailing = if (onPlay == null && onQueue == null && membership == null && request == null) null else {
             {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    request?.invoke()
                     if (target != null && membership != null) MembershipButton(membership, "search.library.$index") {
                         myLibrary?.toggleMembership(target, membership)
                     }
