@@ -40,6 +40,9 @@ final class DulcetPlayerCoverFile {
         guard let store, let stored, stored.isFinished else { return }
         self.stored = nil
         store.bringArtwork(stored.pictures)
+        guard !stored.pictures.isEmpty else { return }
+        // Not while a view is being drawn.
+        Task { store.playerCoverArrivals += 1 }
     }
 
     private func follow() {
