@@ -8297,7 +8297,8 @@ routes existed for `DulcetMacRelease`). `tools/verify_release_policy.py` now hol
   (OBSERVED 2026-09-26): the bare scheme prefixes in UI copy, `www.apple.com` (plist DTDs),
   `support.apple.com`, `music.example.com` (a placeholder), `music.example.invalid` and
   `query.invalid` (reserved names in shared code), `localhost` and `127.0.0.1` (Ktor's default and a
-  loopback pattern), and `ktor.io` and `youtrack.jetbrains.com` (library diagnostics). The authority
+  loopback pattern), and `ktor.io` and `youtrack.jetbrains.com` (library diagnostics). Since then
+  `musicbrainz.org` is on it: its album search, opened in the browser from the Server page. The authority
   is captured, then parsed rather than merely matched: userinfo up to the last `@` is dropped, a
   bracketed IPv6 literal is a host of its own, percent-escapes are decoded, and a *captured*
   authority that parses to neither a hostname nor an IP literal is refused. The capture is an
