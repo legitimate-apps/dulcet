@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Someone in a playlist that several people share.
-public struct DulcetPerson: Sendable, Hashable, Identifiable {
+public struct DulcetPerson: Sendable, Hashable, Identifiable, Codable {
     public let id: String
     public let name: String
     /// The person looking at it.
