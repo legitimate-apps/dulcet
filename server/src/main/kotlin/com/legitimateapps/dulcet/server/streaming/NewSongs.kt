@@ -44,10 +44,11 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
     class Pick(val id: String, val artist: String, val weight: Double)
 
     /** The songs picked for [userId] as they stood at [since], so a station's order does not move under it. Those heard lately seldom come again. */
-    fun picks(userId: String, since: Long): List<Pick> = ctx.db.read {
+    /** The songs found for [station] of [userId]: "" is the person's own taste, else the id of an artist or genre station. */
+    fun picks(userId: String, since: Long, station: String = ""): List<Pick> = ctx.db.read {
         query(
             """SELECT s.id,s.artist,p.weight,s.played FROM service_pick p JOIN service_song s ON s.id=p.song_id
-                WHERE p.user_id=? AND p.added<=? AND (p.retired IS NULL OR p.retired>?) ORDER BY s.id""", userId, since, since,
+                WHERE p.user_id=? AND p.station=? AND p.added<=? AND (p.retired IS NULL OR p.retired>?) ORDER BY s.id""", userId, station, since, since,
         ) {
             val played = it.longOrNull("played")?.takeIf { at -> at <= since }
             val rested = if (played == null) 1.0 else ((since - played).toDouble() / REST_MILLIS).coerceIn(0.0, 1.0).let { share -> share * share }
@@ -56,14 +57,14 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
     }.filter { it.weight > 0 }
 
     /** Looks for songs again when the last time is a day ago. Returns at once. */
-    fun refresh(userId: String, now: Long = System.currentTimeMillis()) {
-        val last = ctx.db.read { long("SELECT COALESCE(MAX(seen),0) FROM service_pick WHERE user_id=?", userId) }
-        if (now - last < AGAIN_MILLIS || !running.add(userId)) return
+    fun refresh(userId: String, station: String = "", now: Long = System.currentTimeMillis(), artists: () -> List<TasteArtist> = { taste(userId) }) {
+        val last = ctx.db.read { long("SELECT COALESCE(MAX(seen),0) FROM service_pick WHERE user_id=? AND station=?", userId, station) }
+        if (now - last < (if (station.isEmpty()) AGAIN_MILLIS else STATION_AGAIN_MILLIS) || !running.add(userId + station)) return
         scope.launch(Dispatchers.IO) {
-            try { find(userId) } catch (error: CancellationException) { throw error } catch (error: Exception) {
+            try { find(userId, station, artists()) } catch (error: CancellationException) { throw error } catch (error: Exception) {
                 log.warn("looking for new songs stopped: {}", error.message)
                 delay(600_000)
-            } finally { running.remove(userId) }
+            } finally { running.remove(userId + station) }
         }
     }
 
@@ -80,11 +81,11 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         return weights.values.sortedWith(compareByDescending<TasteArtist> { it.weight }.thenBy { it.name }).take(SEEDS)
     }
 
-    private suspend fun find(userId: String) {
+    private suspend fun find(userId: String, station: String, here: List<TasteArtist>) {
         val started = System.nanoTime()
-        val here = taste(userId)
+        val own = station.isEmpty()
         // Somebody who plays most of their music elsewhere has it in the service's own list of what was played lately.
-        val elsewhere = playedAtServices().filter { name -> here.none { SongTitles.artist(it.name) == SongTitles.artist(name) } }
+        val elsewhere = (if (own) playedAtServices() else emptyList()).filter { name -> here.none { SongTitles.artist(it.name) == SongTitles.artist(name) } }
         val taste = here + elsewhere.map { TasteArtist(it, (here.firstOrNull()?.weight ?: 1.0) * ELSEWHERE) }
         if (taste.isEmpty()) return
         val strongest = taste.maxOf { it.weight }
@@ -124,15 +125,15 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         val now = System.currentTimeMillis()
         val kept = ArrayList<Pair<String, Double>>()
         val known = ctx.db.read { query("SELECT source,id FROM service_song WHERE user_id=? AND source IS NOT NULL", userId) { it.string("source") to it.string("id") } }.toMap()
-        candidates.sortedByDescending { it.weight }.take(CANDIDATES).forEach { candidate ->
+        candidates.sortedByDescending { it.weight }.take(if (own) CANDIDATES else STATION_CANDIDATES).forEach { candidate ->
             songs.letPlay()
             val id = known[candidate.row.id] ?: quietly { resolve(userId, quietly { ctx.deezer.song(candidate.row.id) } ?: candidate.row) }?.let(songs::keep) ?: return@forEach
             kept.add(id to candidate.weight)
-            if (kept.size % 10 == 0) store(userId, kept, now)
+            if (kept.size % (if (own) 10 else 4) == 0) store(userId, station, kept, now)
         }
-        store(userId, kept, now)
-        if (kept.size >= ENOUGH) {
-            ctx.db.write { execute("UPDATE service_pick SET retired=? WHERE user_id=? AND seen<? AND retired IS NULL", now, userId, now) }
+        store(userId, station, kept, now)
+        if (kept.size >= if (own) ENOUGH else STATION_ENOUGH) {
+            ctx.db.write { execute("UPDATE service_pick SET retired=? WHERE user_id=? AND station=? AND seen<? AND retired IS NULL", now, userId, station, now) }
         }
         log.info("found {} new songs by {} artists in {} s", kept.size, fits.size, (System.nanoTime() - started) / 1_000_000_000)
     }
@@ -148,11 +149,11 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         .flatMap { row -> quietly { assistant.call("music/recommendations/items") { put("provider", row.text("provider")); put("item_id", "recently_played") } }.objects() }
         .mapNotNull { it["artists"].objects().firstOrNull()?.text("name") }.distinctBy(SongTitles::artist).filter { SongTitles.artist(it) != "various artists" }
 
-    private fun store(userId: String, kept: List<Pair<String, Double>>, now: Long) = ctx.db.write {
+    private fun store(userId: String, station: String, kept: List<Pair<String, Double>>, now: Long) = ctx.db.write {
         // A song picked again keeps the day it was added, so it stays in the stations that are playing.
         batch(
-            "INSERT INTO service_pick(user_id,song_id,weight,added,seen) VALUES(?,?,?,?,?) ON CONFLICT(user_id,song_id) DO UPDATE SET weight=excluded.weight,seen=excluded.seen,added=CASE WHEN retired IS NULL THEN added ELSE excluded.added END,retired=NULL",
-            kept.map { listOf(userId, it.first, it.second, now, now) },
+            "INSERT INTO service_pick(user_id,station,song_id,weight,added,seen) VALUES(?,?,?,?,?,?) ON CONFLICT(user_id,station,song_id) DO UPDATE SET weight=excluded.weight,seen=excluded.seen,added=CASE WHEN retired IS NULL THEN added ELSE excluded.added END,retired=NULL",
+            kept.map { listOf(userId, station, it.first, it.second, now, now) },
         )
     }
 
@@ -214,6 +215,9 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         private const val PER_ARTIST = 4
         private const val CANDIDATES = 260
         private const val ENOUGH = 60
+        private const val STATION_CANDIDATES = 60
+        private const val STATION_ENOUGH = 15
+        private const val STATION_AGAIN_MILLIS = 7 * 86_400_000L
         /** An artist of their own next to one that is like it: the songs of it they do not have. */
         private const val OWN = 0.8
         private const val BESIDE = 0.2
@@ -231,8 +235,8 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
 
         fun install(session: Db.Session) = with(session) {
             execute("CREATE TABLE IF NOT EXISTS service_taste(user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE, artist TEXT NOT NULL, weight REAL NOT NULL, PRIMARY KEY(user_id,artist))")
-            execute("""CREATE TABLE IF NOT EXISTS service_pick(user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,
-                song_id TEXT NOT NULL REFERENCES service_song(id) ON DELETE CASCADE, weight REAL NOT NULL, added INTEGER NOT NULL, seen INTEGER NOT NULL, retired INTEGER, PRIMARY KEY(user_id,song_id))""")
+            execute("""CREATE TABLE IF NOT EXISTS service_pick(user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE, station TEXT NOT NULL DEFAULT '',
+                song_id TEXT NOT NULL REFERENCES service_song(id) ON DELETE CASCADE, weight REAL NOT NULL, added INTEGER NOT NULL, seen INTEGER NOT NULL, retired INTEGER, PRIMARY KEY(user_id,station,song_id))""")
         }
     }
 }

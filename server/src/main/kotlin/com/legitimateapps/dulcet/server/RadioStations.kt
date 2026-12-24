@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.server
 
+import com.legitimateapps.dulcet.server.streaming.TasteArtist
 import com.legitimateapps.dulcet.server.discover.SongTitles
 import com.legitimateapps.dulcet.server.RadioLibrary.Pick
 import com.legitimateapps.dulcet.server.RadioLibrary.Song
@@ -202,7 +203,7 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
      * for every [HALF_LIFE] since the song was last heard, so what somebody left behind years ago
      * no longer speaks for them.
      */
-    internal fun taste(user: String, now: Long = System.currentTimeMillis()): List<com.legitimateapps.dulcet.server.streaming.TasteArtist> {
+    internal fun taste(user: String, now: Long = System.currentTimeMillis()): List<TasteArtist> {
         val library = library(user)
         val weights = HashMap<String, Double>()
         val once = HashMap<String, MutableList<Double>>()
@@ -222,7 +223,7 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         for ((artist, songs) in once) if (artist in weights || songs.size >= SEVERAL) weights.merge(artist, songs.sum(), Double::plus)
         val strongest = weights.values.maxOrNull() ?: return emptyList()
         return weights.entries.filter { it.value >= strongest / 200 }.sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }.thenBy { it.key })
-            .mapNotNull { (id, weight) -> library.artists[id]?.let { com.legitimateapps.dulcet.server.streaming.TasteArtist(it.name, weight) } }
+            .mapNotNull { (id, weight) -> library.artists[id]?.let { TasteArtist(it.name, weight) } }
     }
 
     // ---- orders --------------------------------------------------------------------------------
@@ -400,6 +401,7 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         val station = when {
             wanted != null -> library.artists[wanted]?.let { artistStation(library, it) }
             id == "you" -> yourStation(library, user)
+            id == "discovery" -> yourStation(library, user).let { Station("discovery", "Discovery", it.play) }
             id == "unheard" -> unheard(library, user)
             id == "rest" -> rest(library, user)
             id?.startsWith("genre:") == true -> library.genres[id.removePrefix("genre:")]?.let { genreStation(it, library) }
@@ -409,8 +411,23 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         var similar = 0L
         fun mine(count: Int) = station.play(pinned, count).also { similar = it.second }.first
         // Unheard, Keep Going and the decades are the library's own; the other stations also bring songs from the services.
-        val songs = if (station.id == "you") ctx.serviceSongs.mix(user, pinned.seed(station.id, -2), pinned.since, offset, size, ::mine) else mine(offset + size).drop(offset)
+        val new = ctx.serviceSongs
+        val seed = pinned.seed(station.id, -2)
+        val songs = when (station.id.substringBefore(':')) {
+            "you" -> new.mix(user, seed, pinned.since, offset, size, ::mine)
+            "discovery" -> new.only(user, seed, pinned.since, offset, size, ::mine)
+            "artist", "genre" -> new.near(user, station.id, pinned.random + pinned.since, seed, offset, size, { leading(library, station.id) }, ::mine)
+            else -> mine(offset + size).drop(offset)
+        }
         return Page(station.id, station.title, pinned.text(pinned.similar ?: similar), songs)
+    }
+
+    /** The artists an artist's or a genre's station is about, strongest first. */
+    private fun leading(library: RadioLibrary, station: String): List<TasteArtist> {
+        library.artists[station.removePrefix("artist:")]?.let { return listOf(TasteArtist(it.name, 1.0)) }
+        val genre = library.genres[station.removePrefix("genre:")] ?: return emptyList()
+        return genre.songs.map { it.artistId }.distinct().mapNotNull(library.artists::get).filter { centrality(it, genre) >= 0.4 }
+            .sortedWith(compareByDescending<RadioLibrary.Artist> { centrality(it, genre) * it.fame.pow(0.5) }.thenBy { it.id }).take(12).mapIndexed { place, artist -> TasteArtist(artist.name, 1 / (1 + 0.1 * place)) }
     }
 
     fun page(user: String, now: Long = System.currentTimeMillis()): List<Section> {
@@ -420,7 +437,7 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         val genres = genres(library, listener, season)
         val shown = genres.toSet()
         return listOf(
-            Section("yours", "Made for You", yours(library, listener)),
+            Section("yours", "Made for You", yours(library, listener, user)),
             Section("artists", "Artist Stations", artists(library, listener)),
             Section("genres", "Stations by Genre", genres.map(::tile)),
             Section("decades", "Stations by Decade", library.decades.filter { it.value >= MIN_DECADE }.keys.sortedDescending().map { Tile("decade:$it", "${it}s", "decade") }),
@@ -430,10 +447,13 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
 
     private fun cover(artist: RadioLibrary.Artist) = ctx.catalog.artistCoverArt(artist.id, artist.mbid)
 
-    private fun yours(library: RadioLibrary, listener: Listener): List<Tile> = buildList {
+    private fun yours(library: RadioLibrary, listener: Listener, user: String): List<Tile> = buildList {
         listener.ranked.firstOrNull()?.let(library.artists::get)?.let { top ->
             val beside = similar(library, top, answer(library, top.id)).keys.sumOf { library.artists.getValue(it).songs.size }
-            if (listener.ranked.sumOf { library.artists.getValue(it).songs.size } + beside >= MIN_SONGS) add(Tile("you", "Your Station", "you", cover(top)))
+            if (listener.ranked.sumOf { library.artists.getValue(it).songs.size } + beside >= MIN_SONGS) {
+                add(Tile("you", "Your Station", "you", cover(top)))
+                ctx.serviceSongs.discovery(user, MIN_SONGS)?.let { add(Tile("discovery", "Discovery", "discovery", it)) }
+            }
         }
         val unheard = unheardSongs(library, listener)
         if (unheard.size >= MIN_SONGS) add(Tile("unheard", "Unheard", "unheard", "al-${unheard.first().albumId}"))

@@ -181,6 +181,49 @@ class ServiceSongs(private val ctx: ServerContext, settings: MusicAssistantSetti
         return turns.mapNotNull { it?.id ?: if (own.hasNext()) own.next() else null }.drop(offset).take(size)
     }
 
+    /** Whether [userId] has enough new songs for a station of nothing else, and one of them for its picture. */
+    fun discovery(userId: String, least: Int): String? {
+        finder?.refresh(userId)
+        return finder?.picks(userId, System.currentTimeMillis()).orEmpty().takeIf { it.size >= least }?.maxBy { it.weight }?.id
+    }
+
+    /** Places [offset] until [offset]+[size] of a station of new songs only; [mine] stands in while there are none to play. */
+    fun only(userId: String, seed: Long, since: Long, offset: Int, size: Int, mine: (Int) -> List<String>): List<String> {
+        finder?.refresh(userId)
+        val found = if (System.nanoTime() < quietUntil) emptyList() else finder?.picks(userId, since).orEmpty()
+        if (found.isEmpty()) return mine(offset + size).drop(offset)
+        return DailyTurn.spread(DailyTurn(seed).order(found, { it.id }, { it.weight }).asSequence(), found.size, 4, { it.artist }).map { it.id }.drop(offset).take(size)
+    }
+
+    /** What the stations that are playing were given so far; their songs are looked for while they play. */
+    private val given = object : LinkedHashMap<String, ArrayList<String>>(32, 0.75f, true) { override fun removeEldestEntry(eldest: Map.Entry<String, ArrayList<String>>) = size > 200 }
+
+    /**
+     * Places [offset] until [offset]+[size] of an artist's or a genre's [station]: about every other song
+     * new, as soon as some near [artists] are found. The first page of a station nobody has searched for
+     * yet is short, so the app soon asks for the next one.
+     */
+    fun near(userId: String, station: String, session: String, seed: Long, offset: Int, size: Int, artists: () -> List<TasteArtist>, mine: (Int) -> List<String>): List<String> {
+        val finder = finder ?: return mine(offset + size).drop(offset)
+        finder.refresh(userId, station, artists = artists)
+        val found = if (System.nanoTime() < quietUntil) emptyList() else finder.picks(userId, System.currentTimeMillis(), station)
+        val most = if (found.isEmpty() && offset == 0) minOf(size, FIRST) else size
+        return synchronized(given) {
+            val songs = given.getOrPut("$userId $station $session") { ArrayList() }
+            val taken = songs.filterTo(HashSet(), ::isId)
+            val new = DailyTurn.spread(DailyTurn(seed).order(found.filter { it.id !in taken }, { it.id }, { it.weight }).asSequence(), found.size, 2, { it.artist }).iterator()
+            val order = DailyTurn(seed + 1)
+            while (songs.size < offset + most) {
+                val before = songs.count { !isId(it) }
+                val run = order.order(listOf(1, 2), { "${songs.size} $it" }) { if (it == 1) 3.0 else 1.0 }.first()
+                val own = mine(before + run).drop(before)
+                songs.addAll(own)
+                if (new.hasNext()) songs.add(new.next().id) else if (own.isEmpty()) break
+            }
+            songs.drop(offset).take(most)
+        }
+    }
+
     /** Song elements for [ids] in their order, library songs and service songs side by side. */
     fun nodes(userId: String, ids: List<String>, elementName: String): List<Node> {
         val services = byId(userId, ids)
@@ -351,6 +394,7 @@ class ServiceSongs(private val ctx: ServerContext, settings: MusicAssistantSetti
         /** A song nobody reads any more is gone after this long; a paused one is fetched again from where it stopped. */
         private const val IDLE_NANOS = 600_000_000_000L
         private const val AHEAD = 2
+        private const val FIRST = 5
         private const val KEEP_MILLIS = 90L * 86_400_000
         private const val NEAR = 5
         private const val SPARE = 3
