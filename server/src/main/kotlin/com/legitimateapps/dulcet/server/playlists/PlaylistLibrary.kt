@@ -166,7 +166,7 @@ class PlaylistLibrary private constructor(val songs: List<Song>, val artists: Ma
                 }
                 query("SELECT id,name FROM artist") { names[it.string("id")] = it.string("name") }
                 // In the order the file has them: these rows are long, and album by album would be a jump for each.
-                rows = query("""SELECT t.id,t.title,t.album_id,t.artist_id,t.artist,t.album_artist_id,t.duration,COALESCE(t.release_date,CAST(t.year AS TEXT)) AS released,COALESCE(p.listeners,0) AS listeners,t.created,t.measured_track_gain,t.loudness_blocks,COALESCE(t.disc_no,1) AS disc,COALESCE(t.track_no,9999) AS no
+                rows = query("""SELECT t.id,t.title,t.album_id,t.artist_id,t.artist,t.album_artist_id,t.duration,CAST(t.year AS TEXT) AS released,COALESCE(p.listeners,0) AS listeners,t.created,t.measured_track_gain,t.loudness_blocks,COALESCE(t.disc_no,1) AS disc,COALESCE(t.track_no,9999) AS no
                         FROM track t LEFT JOIN track_popularity p ON p.track_id=t.id WHERE $visible""") {
                     Row(it.string("id"), it.string("title"), it.string("album_id"), it.string("artist_id"), it.string("artist"), it.string("album_artist_id") == it.string("artist_id"), it.double("duration"), year(it.stringOrNull("released")), it.long("listeners"), it.long("created"), it.doubleOrNull("measured_track_gain"), swing(it.stringOrNull("loudness_blocks")), it.int("disc"), it.int("no"))
                 }.sortedWith(compareBy({ it.albumId }, { it.disc }, { it.no }, { it.id }))

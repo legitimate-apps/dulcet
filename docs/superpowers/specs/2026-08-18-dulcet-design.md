@@ -8810,6 +8810,16 @@ Deezer's silhouette and one-colour pictures count as none. Library artists witho
 way. The background queue waits up to a minute per artist while somebody plays or waits. **OBSERVED**: 2026-12-24, on a
 copy of a library of 790 album artists: of 39 matched by one song, 37 had it at the held copy's length; `TopSongsTest`.
 
+**2026-12-24 — A song's and an album's year is the one it first came out in (§29.2, §30).** The files of a reissue hold
+two dates, and the scanner took the edition's: a record of 1977 pressed again in 2013 stood under 2013 in its artist's
+albums, in Radio and in playlists made by decade. OBSERVED on 138 random albums (2026-12-23): 136 hold both dates, 19 of
+them another year. `year` now comes from `ORIGINALDATE`, `ORIGINALYEAR`, then `DATE`. The edition's date stays what
+`releaseDate` says, in `/rest` and in the Dulcet API, which adds `originalReleaseDate` to an album where the two differ and
+goes by it for `year`. A scan reads only new and changed files, so an updated server reads the tags of the others once
+more on its own, in the background, going on after a restart (`FirstYears`), and writes the years at the end, a few
+hundred songs at a time. A file that isn't there keeps its year until it is, and holds up no other. Only songs and albums
+whose year is another one count as changed.
+
 **2026-12-24 — A song from Search plays alone, and AutoPlay goes on without a server (§14.8).** The search's other
 hits were queued after the song tapped, though they share its words and not its music. Now similar music follows it.
 So that the same tap doesn't end after one song without a connection, AutoPlay chooses from the songs on the device
@@ -10543,8 +10553,8 @@ popularity endpoint return 401; `TopSongsPopularityTest` (fake ListenBrainz: pop
 and live recordings, token in header only, no listener identity, upstream down, no token, Discover off,
 heavy own plays, and a cold request answering under 1.5 s with the fallback while ListenBrainz is held) and `LibraryDepthTest.topSongsReadsTheArtistWhenItsRowIsNotCachedYet` (fails without
 the client fix). **ASSUMED**: that ListenBrainz's all-time listen counts track what a listener knows as
-an artist's hits. Album years still come from the `date` tag before `originaldate`, so the no-popularity
-spread can still put a reissue first; storing an original year needs a schema change and was left.
+an artist's hits. Since 2026-12-24 a reissue has the year the album first came out in, so it no longer leads
+the no-popularity spread.
 
 **2026-11-26 — Connections, Library and My Library; Dulcet Server manages its library (CORPUS §5c, §1.3, §29).**
 The maintainer set three layers. Dulcet has no ingest: music arrives in the server's music folder
@@ -17763,7 +17773,9 @@ Work already admitted can overlap a new scan or transcode.
   - Artists and albums, with album artists split on `;` (never on `/`).
   - Per-track artist credits by role.
   - Compilations: the compilation flag, or several artists under no album artist.
-  - Disc and track numbers, disc subtitles, genres, years and MusicBrainz ids.
+  - Disc and track numbers, disc subtitles, genres and MusicBrainz ids.
+  - The year a song first came out (`ORIGINALDATE`, `ORIGINALYEAR`, then `DATE`), which is also its album's,
+    and beside it the date of the edition at hand.
   - Embedded artwork and embedded lyrics, per language.
   - Folder images, such as `cover.jpg` (for a disc subfolder, the album folder's image is used),
     and `.lrc`/`.txt` sidecars.

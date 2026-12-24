@@ -8,6 +8,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Everything the scanner needs from one audio file, read with ffprobe. */
 data class ProbedTags(
@@ -28,7 +29,8 @@ data class ProbedTags(
     fun tag(vararg keys: String): String? = keys.firstNotNullOfOrNull { tags[it]?.trim()?.takeIf(String::isNotEmpty) }
 }
 
-class FfprobeException(message: String) : Exception(message)
+/** What ffprobe says is wrong with a file. When it [isLate] it said nothing: the share may have lost its request. */
+class FfprobeException(message: String, val isLate: Boolean = false) : Exception(message)
 
 /**
  * ffprobe is the tag reader: it understands every container the transcoder can play, and the
@@ -42,13 +44,12 @@ class Probe(private val ffprobe: String) {
             *(listOf(ffprobe, "-v", "error", "-hide_banner") + com.legitimateapps.dulcet.server.media.AUDIO_INPUT_ARGS +
                 listOf("-print_format", "json", "-show_format", "-show_streams", file.toAbsolutePath().toString())).toTypedArray(),
         ).redirectErrorStream(false).start()
+        // Its output ends when it does, so the clock runs while that is read.
+        val isLate = AtomicBoolean()
+        process.onExit().orTimeout(60, TimeUnit.SECONDS).whenComplete { _, late -> if (late != null) { isLate.set(true); process.destroyForcibly() } }
         val output = process.inputStream.readBytes().decodeToString()
         val errors = process.errorStream.readBytes().decodeToString()
-        if (!process.waitFor(60, TimeUnit.SECONDS)) {
-            process.destroyForcibly()
-            throw FfprobeException("ffprobe timed out")
-        }
-        if (process.exitValue() != 0) throw FfprobeException("ffprobe failed: ${errors.take(300)}")
+        if (process.waitFor() != 0) throw if (isLate.get()) FfprobeException("ffprobe timed out", isLate = true) else FfprobeException("ffprobe failed: ${errors.take(300)}")
         return parse(output, file)
     }
 
@@ -58,7 +59,8 @@ class Probe(private val ffprobe: String) {
             listOf("-select_streams","a:0","-show_packets","-show_data_hash","sha256","-show_entries","packet=data_hash","-of","csv=p=0",file.toAbsolutePath().toString())
         val process=ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD).start()
         val timeout=java.util.concurrent.Executors.newSingleThreadScheduledExecutor()
-        val deadline=timeout.schedule({ process.destroyForcibly() },120,TimeUnit.SECONDS)
+        val isLate=AtomicBoolean()
+        val deadline=timeout.schedule({ isLate.set(true); process.destroyForcibly() },120,TimeUnit.SECONDS)
         try {
             val digest=java.security.MessageDigest.getInstance("SHA-256")
             var count=0
@@ -70,7 +72,7 @@ class Probe(private val ffprobe: String) {
                     }
                 }
             }
-            if(process.waitFor()!=0 || count == 0) throw FfprobeException("Could not fingerprint audio packets")
+            if(process.waitFor()!=0 || count == 0) throw FfprobeException("Could not fingerprint audio packets", isLate.get())
             return "packet-sha256:$sampleRate:$channels:" + digest.digest().joinToString("") { "%02x".format(it) }
         } finally { deadline.cancel(false); timeout.shutdown(); process.destroy() }
     }

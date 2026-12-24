@@ -236,7 +236,7 @@ class HomeStorefront(private val ctx: ServerContext, private val zone: ZoneId = 
     private fun bestCopy(copies: List<String>): String = copies.singleOrNull() ?: ctx.db.read {
         string(
             """SELECT t.id FROM track t JOIN album al ON al.id=t.album_id WHERE t.id IN (${copies.joinToString(",") { "?" }})
-                ORDER BY al.compilation,t.album_artist_id<>t.artist_id,al.song_count<$FULL_ALBUM_SONGS,COALESCE(t.release_date,'9'),t.id LIMIT 1""", *copies.toTypedArray(),
+                ORDER BY al.compilation,t.album_artist_id<>t.artist_id,al.song_count<$FULL_ALBUM_SONGS,COALESCE(t.year,9999),COALESCE(t.release_date,'9'),t.id LIMIT 1""", *copies.toTypedArray(),
         )!!
     }
 
