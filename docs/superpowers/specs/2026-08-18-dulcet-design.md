@@ -8837,7 +8837,9 @@ argue against the recorded rationale — not as filling in a blank.
 **2026-12-24 — After a dead spot the music goes on within seconds (§12.9, Dulcet API connections).** OBSERVED on an
 iPhone simulator with an HTTPS server at LTE speed and FLAC of 1.1 Mbit/s: a read that hung in a gap of 40 s was asked
 again only after its own limit of 60 s, and the song came back 22 s after the line. A read that brings nothing for 5 s now
-gets another beside it, and the song was back 2 s after gaps of 40 and 80 s, the app in the background both times.
+gets another beside it, and the song was back 2 s after gaps of 40 and 80 s, the app in the background both times. A
+server's only address could rest for up to a minute after it had failed, and nothing was asked meanwhile; it rests 2 s at
+most in the first five minutes, and not at all after a single failure.
 
 **2026-12-24 — Next no longer waits for the network when the song behind it is a FLAC (§12.5, §12.8).** OBSERVED on an
 iPhone at LTE speed: AVFoundation opens the item queued behind the one that plays, reads its first moments and asks for

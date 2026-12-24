@@ -150,6 +150,24 @@ class ServerRouteCoordinatorTest {
         assertEquals(listOf(home.lease.baseUrl, remote.lease.baseUrl, home.lease.baseUrl), calls)
     }
 
+    @Test fun theOnlyRouteIsAskedAgainSoonAfterADeadSpot() = runTest {
+        var answers = true; var calls = 0
+        val coordinator = ServerRouteCoordinator(listOf(candidate("home", 0)), backgroundScope,
+            ConnectionCandidateProbe { _, _ -> calls++; if (answers) null else DomainError.Transport.Unreachable },
+            { true }, { testScheduler.currentTime }, { 1.0 })
+        val first = assertNotNull(coordinator.acquire())
+        coordinator.transportFailed(first)
+        val second = assertNotNull(coordinator.acquire(), "One request that failed makes no server unreachable")
+        answers = false
+        coordinator.transportFailed(second)
+        repeat(8) { assertNull(coordinator.acquire()); advanceTimeBy(2_001) }
+        val asked = calls
+        assertNull(coordinator.acquire()); assertNull(coordinator.acquire())
+        assertEquals(asked + 1, calls, "It rests between two failures")
+        answers = true; advanceTimeBy(2_001)
+        assertNotNull(coordinator.acquire(), "Eight failures must not cost a minute")
+    }
+
     @Test fun identityMismatchQuarantinesCandidateAndRemovalDuringProbeCannotPublish() = runTest {
         val home = candidate("home", 0); val remote = candidate("remote", 1)
         var authorized = true; val published = mutableListOf<String>(); var homeCalls = 0

@@ -182,8 +182,10 @@ bound. Candidates share the remaining round budget, up to the 3 s ceiling, so hu
 higher-priority routes cannot starve a last-priority candidate. First success serves waiting work immediately; a better success in the same round
 changes future selection. Successful admission expires after 60 s idle. Meaningful topology
 hints coalesce for 250 ms, including changes while the OS still reports online. No idle timer
-polls routes. Transport cooldowns use monotonic 1, 2, 4…60 s backoff with bounded jitter;
-identity mismatch quarantines the candidate until a configuration replacement. When every candidate is
+polls routes. Transport cooldowns use monotonic 1, 2, 4…60 s backoff with bounded jitter, so that
+another candidate is asked meanwhile. While every candidate cools down, one may be asked again
+at once after its first failure, then 2 s after the last one, and 15 s once it has failed for five
+minutes; identity mismatch quarantines the candidate until a configuration replacement. When every candidate is
 quarantined, account negotiation alone may ask an enrollment-verified HTTPS one who it is. Topology
 changes permit an immediate coalesced retry without clearing identity quarantine.
 

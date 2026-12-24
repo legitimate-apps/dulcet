@@ -45,7 +45,7 @@ internal class ServerRouteCoordinator(
     private val mutex = Mutex()
     private val ordered = candidates.filter { !it.route.removed && it.route.baseUrl.startsWith("https://") }
         .sortedWith(compareBy<RouteCandidate> { it.route.priority }.thenBy { it.route.id })
-    private data class Failure(val count: Int, val until: Long)
+    private data class Failure(val count: Int, val first: Long, val last: Long, val until: Long)
     private class Round(val topology: Long, val attempt: Long) {
         val first = CompletableDeferred<RouteLease?>()
         var job: Job? = null
@@ -140,8 +140,7 @@ internal class ServerRouteCoordinator(
                             slots.withPermit {
                                 val eligible = mutex.withLock {
                                     round === current && current.topology == topology && observedTopology == topologyVersion() &&
-                                        candidate.route.id !in quarantined &&
-                                        (failures[candidate.route.id]?.until ?: Long.MIN_VALUE) <= monotonicMillis() &&
+                                        candidate.route.id !in quarantined && isReady(candidate.route.id) &&
                                         (current.winner == null || ordered.indexOfFirst { it.route.id == current.winner?.route?.id } > index)
                                 }
                                 if (!eligible) return@withPermit
@@ -202,10 +201,27 @@ internal class ServerRouteCoordinator(
     }
 
     private fun recordFailure(id: String) {
-        val count = ((failures[id]?.count ?: 0) + 1).coerceAtMost(7)
+        val before = failures[id]
+        val now = monotonicMillis()
+        val count = ((before?.count ?: 0) + 1).coerceAtMost(7)
         val base = (1_000L shl (count - 1)).coerceAtMost(60_000)
         val wait = (base * jitter().coerceIn(0.8, 1.2)).toLong().coerceAtMost(60_000)
-        failures[id] = Failure(count, monotonicMillis() + wait)
+        failures[id] = Failure(count, before?.first ?: now, now, now + wait)
+    }
+
+    /**
+     * A route that failed rests, so that another is asked. When every one rests there is no other, and a server would
+     * stay silent for up to a minute after a dead spot: then a short rest is enough, since only demand asks. After one
+     * failure there is none: that can be a request left over from the dead spot, which gives up when the line is back.
+     */
+    private fun isReady(id: String): Boolean {
+        val now = monotonicMillis()
+        fun rests(route: String) = (failures[route]?.until ?: Long.MIN_VALUE) > now
+        if (!rests(id)) return true
+        if (ordered.any { it.route.id !in quarantined && !rests(it.route.id) }) return false
+        val failure = failures.getValue(id)
+        if (failure.count == 1) return true
+        return now - failure.last >= if (now - failure.first < OUTAGE_MILLIS) LAST_ROUTES_REST_MILLIS else OUTAGE_REST_MILLIS
     }
 
     companion object {
@@ -213,6 +229,10 @@ internal class ServerRouteCoordinator(
         const val PROBE_MILLIS = 3_000L
         const val ROUND_MILLIS = 8_000L
         const val IDLE_ADMISSION_MILLIS = 60_000L
+        const val LAST_ROUTES_REST_MILLIS = 2_000L
+        /** Longer than a dead spot on a drive: the server itself is probably away, and is asked less often. */
+        const val OUTAGE_MILLIS = 300_000L
+        const val OUTAGE_REST_MILLIS = 15_000L
         const val MAX_PARALLEL = 2
         private fun monotonicClock(): () -> Long {
             val origin = TimeSource.Monotonic.markNow()
