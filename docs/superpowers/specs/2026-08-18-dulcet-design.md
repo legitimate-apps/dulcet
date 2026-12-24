@@ -17870,6 +17870,10 @@ for equality only, offset paging is not a snapshot, and `lastScan` is never read
    sizes make them equal. Any removal fails the check. From version 3 on a scan can also take a song
    away and bring another, which sizes cannot show, so for the songs the device works out `songSet`
    over what it then holds and accepts the read only if that is the server's figure.
+   A list or album page that says a held member is none does not remove it from version 3 on; it starts
+   this refresh. The server may have put an album's songs in the album's place, which only the library's
+   own read names. Automatic Downloads releases a file only while the songs held are those of the last
+   complete read (their `songSet`), so nothing but such a read or the person's own removal deletes one.
 3. Otherwise read everything, all three kinds per page, until every kind's list ends. The read is
    one state only if `changed` and the three totals are the same on its first and last page; then
    members it did not list, written before it began, stop being members. If the library changes
@@ -17899,7 +17903,8 @@ removing a track takes out that track alone, also from an added album, and the a
 transaction, and the device shows the same at once, offline included. Waiting changes are applied to
 what is shown in the order they are sent, by the server's rules (`LibraryMembers`, which Automatic
 Downloads shares). After an album was added or a song removed, the library is read again, so an album
-added without opening it has its songs. On versions 1 and 2, removing a track whose membership
+added without opening it has its songs. A removal says how long ago it was made (`removedAgo`), so one that
+waited offline leaves what another device added since. On versions 1 and 2, removing a track whose membership
 comes only from its album targets that album through the existing album-removal operation, and the
 action says **Remove Album from Library** with the album clear from its row or player context; an
 explicitly added song keeps **Remove from Library** and its own song operation. The client never

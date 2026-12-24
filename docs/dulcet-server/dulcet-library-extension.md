@@ -60,6 +60,9 @@ removed whatever its type.
   row of its own keeps that row's time. This holds as well for a song that is in by itself and through
   its album: removing only its own row would leave it in.
 - **An album leaves with its songs**, those added by themselves included.
+- **`removedAgo`** (optional, milliseconds) says how long ago the person removed it, for a removal that
+  waited on an offline device. What was added after that moment, on another device say, stays. It is an
+  age because the clocks of device and server need not agree. Without it everything named goes.
 
 Without the parameter each call removes only the row it names, as in version 2: a song that is in
 through its album stays in.
