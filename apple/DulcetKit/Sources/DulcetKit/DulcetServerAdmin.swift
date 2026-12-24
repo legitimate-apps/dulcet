@@ -327,6 +327,7 @@ struct DulcetServerAdminLook: ViewModifier {
     }
     func body(content: Content) -> some View {
         content.task(id: account) { await store.serverAdmin?.look() }
+            .task(id: store.librarySession?.readerGeneration) { await store.librarySession?.streamingServices?.refresh() }
     }
 }
 

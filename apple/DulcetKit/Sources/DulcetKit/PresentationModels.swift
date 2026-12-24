@@ -385,7 +385,10 @@ public struct DulcetStreamedSong: Sendable, Hashable {
         self.isrc = isrc
     }
 
-    public var serviceName: String {
+    public var serviceName: String { Self.name(of: service) }
+
+    /// The name people know a service by.
+    public static func name(of service: String) -> String {
         switch service {
         case "apple_music": "Apple Music"
         case "spotify": "Spotify"

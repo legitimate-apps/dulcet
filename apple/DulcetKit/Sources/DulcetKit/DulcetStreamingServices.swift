@@ -1,0 +1,228 @@
+import Foundation
+import Observation
+
+/// A streaming service Radio plays new songs from.
+public struct DulcetStreamingConnection: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let service: String
+    public let account: String?
+    /// False when somebody shares it with this person.
+    public let isOwn: Bool
+    public let isWorking: Bool
+
+    public init(id: String, service: String, account: String?, isOwn: Bool, isWorking: Bool) {
+        self.id = id; self.service = service; self.account = account; self.isOwn = isOwn; self.isWorking = isWorking
+    }
+}
+
+public struct DulcetStreamingPage: Hashable, Sendable {
+    /// The first one is asked first.
+    public let connections: [DulcetStreamingConnection]
+    public let available: [String]
+
+    public init(connections: [DulcetStreamingConnection], available: [String]) { self.connections = connections; self.available = available }
+}
+
+/// One step of connecting a service, in the service's own words.
+public struct DulcetStreamingStep: Identifiable, Hashable, Sendable {
+    public enum Kind: String, Sendable { case form, open, wait, done, failed }
+    public struct Field: Identifiable, Hashable, Sendable {
+        public enum Kind: String, Sendable { case text, secret, `switch`, choice, note }
+        public struct Option: Hashable, Sendable {
+            public let value: String
+            public let title: String
+            public init(value: String, title: String) { self.value = value; self.title = title }
+        }
+        public let id: String
+        public let kind: Kind
+        public let label: String?
+        public let help: String?
+        public let link: URL?
+        public let isRequired: Bool
+        public let isAdvanced: Bool
+        public let value: String?
+        public let error: String?
+        public let options: [Option]
+
+        public init(id: String, kind: Kind, label: String?, help: String?, link: URL?, isRequired: Bool, isAdvanced: Bool, value: String?, error: String?, options: [Option]) {
+            self.id = id; self.kind = kind; self.label = label; self.help = help; self.link = link; self.isRequired = isRequired
+            self.isAdvanced = isAdvanced; self.value = value; self.error = error; self.options = options
+        }
+    }
+    public let id: String
+    public let service: String
+    public let kind: Kind
+    public let title: String?
+    public let text: String?
+    public let url: URL?
+    public let code: String?
+    /// Apple Music only: with it this device signs in by itself.
+    public let developerToken: String?
+    public let progress: String?
+    public let error: String?
+    public let fields: [Field]
+
+    public init(id: String, service: String, kind: Kind, title: String?, text: String?, url: URL?, code: String?, developerToken: String?, progress: String?, error: String?, fields: [Field]) {
+        self.id = id; self.service = service; self.kind = kind; self.title = title; self.text = text; self.url = url; self.code = code
+        self.developerToken = developerToken; self.progress = progress; self.error = error; self.fields = fields
+    }
+}
+
+/// What was typed into a field.
+public struct DulcetStreamingAnswer: Hashable, Sendable {
+    public let key: String
+    public let value: String
+    public let isSwitch: Bool
+    public init(key: String, value: String, isSwitch: Bool = false) { self.key = key; self.value = value; self.isSwitch = isSwitch }
+}
+
+public enum DulcetStreamingCall: Sendable {
+    case connect(String)
+    case read(String)
+    case answer(String, [DulcetStreamingAnswer])
+    case cancel(String)
+}
+
+/// What a reader offers where the server can play from streaming services; the app target adapts the core's client to it.
+@MainActor
+public protocol DulcetStreamingConnecting: AnyObject {
+    func readStreamingServices() async -> DulcetStreamingPage?
+    func orderStreamingServices(_ ids: [String]) async -> DulcetStreamingPage?
+    func disconnectStreamingService(_ id: String) async -> DulcetStreamingPage?
+    func callStreamingStep(_ call: DulcetStreamingCall) async -> DulcetStreamingStep?
+}
+
+/// The person's streaming services on this server, and the one being connected.
+@MainActor
+@Observable
+public final class DulcetStreamingServices {
+    @ObservationIgnored private let server: any DulcetStreamingConnecting
+    @ObservationIgnored private var watching: Task<Void, Never>?
+    /// Signs in to Apple Music on this device; nil when it can't, and then the service's page does.
+    @ObservationIgnored var appleMusic: @MainActor (String) async -> DulcetAppleMusicAnswer = { await DulcetAppleMusicSignIn.token(for: $0) }
+
+    public private(set) var connections: [DulcetStreamingConnection] = []
+    public private(set) var available: [String] = []
+    /// The service being connected, from the tap to its end.
+    public private(set) var connecting: String?
+    public private(set) var step: DulcetStreamingStep?
+    /// What an answer is awaited for.
+    public private(set) var isSending = false
+    /// Why the last try ended.
+    public var problem: String?
+
+    public init(server: any DulcetStreamingConnecting) { self.server = server }
+
+    public func close() { watching?.cancel(); watching = nil }
+
+    /// Empty where the server plays from no service: nothing about them is shown then.
+    public var isOffered: Bool { !available.isEmpty }
+    /// Those not connected yet.
+    public var offered: [String] { available.filter { service in !connections.contains { $0.isOwn && $0.service == service } } }
+
+    public func refresh() async { take(await server.readStreamingServices()) }
+
+    public func move(from source: IndexSet, to destination: Int) {
+        let picked = source.map { connections[$0] }
+        var next = connections
+        for index in source.sorted(by: >) { next.remove(at: index) }
+        next.insert(contentsOf: picked, at: min(next.count, destination - source.count { $0 < destination }))
+        connections = next
+        Task { take(await server.orderStreamingServices(next.map(\.id))) }
+    }
+
+    public func disconnect(_ connection: DulcetStreamingConnection) async {
+        guard let page = await server.disconnectStreamingService(connection.id) else { problem = DulcetStrings.serverProblemUnreachable; return }
+        take(page)
+    }
+
+    public func connect(_ service: String) {
+        guard connecting == nil else { return }
+        connecting = service; problem = nil
+        run(.connect(service))
+    }
+
+    /// A service that stopped taking the sign-in is connected anew.
+    public func reconnect(_ connection: DulcetStreamingConnection) async {
+        await disconnect(connection)
+        if problem == nil { connect(connection.service) }
+    }
+
+    public func answer(_ answers: [DulcetStreamingAnswer]) {
+        guard let step else { return }
+        run(.answer(step.id, answers))
+    }
+
+    public func cancel() {
+        let id = step?.id
+        end()
+        if let id { Task { _ = await server.callStreamingStep(.cancel(id)) } }
+    }
+
+    private func end() { watching?.cancel(); watching = nil; connecting = nil; step = nil; isSending = false }
+
+    private func take(_ page: DulcetStreamingPage?) {
+        guard let page else { return }
+        if connections != page.connections { connections = page.connections }
+        if available != page.available { available = page.available }
+    }
+
+    private func run(_ call: DulcetStreamingCall) {
+        watching?.cancel()
+        isSending = true
+        watching = Task { [weak self, server] in
+            var next = await server.callStreamingStep(call)
+            var missed = 0
+            while !Task.isCancelled {
+                guard let self else { return }
+                if let now = next { missed = 0; if await self.show(now) { return } } else {
+                    missed += 1
+                    // An answer lost on the way is no end; the first one is.
+                    guard self.step != nil, missed < 5 else { self.end(); self.problem = DulcetStrings.serverProblemUnreachable; return }
+                }
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled, let id = self.step?.id else { return }
+                next = await server.callStreamingStep(.read(id))
+            }
+        }
+    }
+
+    /// Shows a step; true when there is nothing to wait for.
+    private func show(_ now: DulcetStreamingStep) async -> Bool {
+        let isNew = step?.kind != now.kind || step?.url != now.url
+        switch now.kind {
+        case .done:
+            end()
+            await refresh()
+            return true
+        case .failed:
+            end()
+            problem = now.error ?? DulcetStrings.serverProblemRefused
+            return true
+        case .form:
+            step = now; isSending = false
+            return true
+        case .wait:
+            step = now; isSending = false
+            return false
+        case .open:
+            guard isNew else { return false }
+            if let token = now.developerToken {
+                switch await appleMusic(token) {
+                case let .token(music):
+                    guard !Task.isCancelled else { return true }
+                    // The page of the service isn't opened; the next read says how it went.
+                    _ = await server.callStreamingStep(.answer(now.id, [.init(key: "music-user-token", value: music)]))
+                    step = DulcetStreamingStep(id: now.id, service: now.service, kind: .wait, title: nil, text: nil, url: nil, code: nil, developerToken: nil, progress: nil, error: nil, fields: [])
+                    return false
+                case .declined:
+                    cancel()
+                    return true
+                case .unavailable: break
+                }
+            }
+            step = now; isSending = false
+            return false
+        }
+    }
+}

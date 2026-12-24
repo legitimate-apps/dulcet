@@ -354,6 +354,7 @@ public enum DulcetSettingsPane: String, CaseIterable, Hashable, Sendable {
     case account
     case playback
     case downloadsStorage
+    case streaming
     case server
     case support
 }
@@ -395,6 +396,12 @@ public struct DulcetSettingsView: View {
                 .frame(width: Self.paneWidth)
                 .tabItem { Label(DulcetStrings.downloadsStorage, systemImage: "arrow.down.circle") }
                 .tag(DulcetSettingsPane.downloadsStorage)
+            if let services = store.librarySession?.streamingServices, services.isOffered {
+                DulcetStreamingServicesPage(services: services)
+                    .frame(width: Self.paneWidth, height: Self.accountPaneHeight(on: NSScreen.main))
+                    .tabItem { Label(DulcetStrings.streamingServices, systemImage: "music.note") }
+                    .tag(DulcetSettingsPane.streaming)
+            }
             if let admin = store.serverAdmin, admin.isAvailable {
                 DulcetServerAdminPage(model: admin)
                     .frame(width: Self.paneWidth, height: Self.accountPaneHeight(on: NSScreen.main))
@@ -414,6 +421,9 @@ public struct DulcetSettingsView: View {
         .modifier(DulcetServerAdminLook(store: store))
         .onChange(of: store.serverAdmin?.isAvailable) { _, there in
             if there != true, selectedPane == .server { selectedPane = .account }
+        }
+        .onChange(of: store.librarySession?.streamingServices?.isOffered) { _, there in
+            if there != true, selectedPane == .streaming { selectedPane = .account }
         }
         .onChange(of: store.settingsSupport?.row) { _, row in
             // The pane goes when there is nothing left to show in it; never leave it selected.

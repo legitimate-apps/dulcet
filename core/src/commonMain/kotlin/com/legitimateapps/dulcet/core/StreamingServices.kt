@@ -1,0 +1,121 @@
+package com.legitimateapps.dulcet.core
+
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+/** A streaming service this person has connected, or somebody shares with them ([own] false). */
+@Serializable
+public data class StreamingConnection(
+    public val id: String,
+    public val service: String,
+    public val account: String? = null,
+    public val own: Boolean = false,
+    /** False when the service stopped taking the sign-in. */
+    public val working: Boolean = true,
+)
+
+/** What Radio may play new songs from, the first asked first, and what can be connected. */
+@Serializable
+public data class StreamingServicesPage(
+    public val service: List<StreamingConnection> = emptyList(),
+    /** Empty where the server plays from no service. */
+    public val available: List<String> = emptyList(),
+)
+
+@Serializable
+public data class StreamingChoice(public val value: JsonPrimitive, public val title: String? = null) {
+    public val text: String get() = value.content
+}
+
+@Serializable
+public data class StreamingField(
+    public val key: String,
+    /** `text`, `secret`, `switch`, `choice` or `note`. */
+    public val type: String = "text",
+    public val label: String? = null,
+    public val help: String? = null,
+    public val link: String? = null,
+    public val required: Boolean = false,
+    public val advanced: Boolean = false,
+    public val value: JsonPrimitive? = null,
+    public val error: String? = null,
+    public val options: List<StreamingChoice> = emptyList(),
+) {
+    public val text: String? get() = value?.content
+}
+
+/** One step of connecting a service. */
+@Serializable
+public data class StreamingStep(
+    public val id: String,
+    public val service: String,
+    /** `form`, `open`, `wait`, `done` or `failed`. */
+    public val type: String,
+    public val title: String? = null,
+    public val text: String? = null,
+    public val url: String? = null,
+    public val code: String? = null,
+    /** Apple Music only: with it an iPhone signs in by itself. */
+    public val developerToken: String? = null,
+    public val progress: String? = null,
+    public val error: String? = null,
+    public val fields: List<StreamingField> = emptyList(),
+) {
+    /** Never writes out the token or the address of the page. */
+    override fun toString(): String = "StreamingStep($service, $type)"
+}
+
+/** What was typed into a field. */
+public class StreamingAnswer(public val key: String, public val value: String, public val isSwitch: Boolean = false)
+
+/** The person's streaming services, over the server's `dulcetStreaming`. */
+internal class StreamingServicesSource(private val send: suspend (endpoint: String, parameters: List<Pair<String, String>>) -> LibraryEndpointResponse) {
+    suspend fun page(): StreamingServicesPage = page("getDulcetStreaming")
+    suspend fun order(ids: List<String>): StreamingServicesPage = page("orderDulcetStreaming", ids.map { "id" to it })
+    suspend fun disconnect(id: String): StreamingServicesPage = page("disconnectDulcetStreaming", listOf("id" to id))
+    suspend fun connect(service: String): StreamingStep = step("connectDulcetStreaming", listOf("service" to service))
+    suspend fun step(id: String): StreamingStep = step("getDulcetStreamingStep", listOf("id" to id))
+    suspend fun answer(id: String, answers: List<StreamingAnswer>): StreamingStep = step(
+        "answerDulcetStreamingStep",
+        listOf("id" to id, "values" to JsonObject(answers.associate { it.key to if (it.isSwitch) JsonPrimitive(it.value == "true") else JsonPrimitive(it.value) }).toString()),
+    )
+
+    suspend fun cancel(id: String) { payload(send("cancelDulcetStreamingStep", listOf("id" to id))) }
+
+    private suspend fun page(endpoint: String, parameters: List<Pair<String, String>> = emptyList()) = read(StreamingServicesPage.serializer(), endpoint, "dulcetStreaming", parameters)
+    private suspend fun step(endpoint: String, parameters: List<Pair<String, String>>) = read(StreamingStep.serializer(), endpoint, "dulcetStreamingStep", parameters)
+
+    private suspend fun <T> read(serializer: KSerializer<T>, endpoint: String, child: String, parameters: List<Pair<String, String>>): T {
+        val value: JsonElement = payload(send(endpoint, parameters))[child] ?: throw LibraryRequestFailure(DomainError.Protocol.MalformedEnvelope)
+        return try { WIRE.decodeFromJsonElement(serializer, value) } catch (_: IllegalArgumentException) { throw LibraryRequestFailure(DomainError.Protocol.MalformedEnvelope) }
+    }
+
+    private fun payload(response: LibraryEndpointResponse): JsonObject =
+        parseLibraryEnvelope(response.body)?.payload ?: throw LibraryRequestFailure(DomainError.Protocol.MalformedEnvelope)
+
+    companion object {
+        const val EXTENSION = "dulcetStreaming"
+        const val VERSION = 1
+        val WIRE = Json { ignoreUnknownKeys = true; coerceInputValues = true }
+    }
+}
+
+/** [StreamingServicesSource] through an account's reader: its offline rule, request bound and identity apply. */
+internal class StreamingServicesReader(private val reader: LibraryReader) {
+    // What somebody types here is a password as often as not, so it goes in the body, never in an address.
+    private val source = StreamingServicesSource { endpoint, parameters -> reader.sendRepeatedChecked(endpoint, parameters, formPost = true).response }
+
+    suspend fun page(): StreamingServicesPage =
+        if (StreamingServicesSource.VERSION in reader.readOpenSubsonicExtensions()[StreamingServicesSource.EXTENSION].orEmpty()) source.page() else StreamingServicesPage()
+
+    suspend fun order(ids: List<String>) = source.order(ids)
+    suspend fun disconnect(id: String) = source.disconnect(id)
+    suspend fun connect(service: String) = source.connect(service)
+    suspend fun step(id: String) = source.step(id)
+    suspend fun answer(id: String, answers: List<StreamingAnswer>) = source.answer(id, answers)
+    suspend fun cancel(id: String) = source.cancel(id)
+}
