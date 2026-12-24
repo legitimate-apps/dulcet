@@ -1812,8 +1812,11 @@ accepts as the resource only from byte 0 and only at the length the validator me
 2026-10-02). An original file read through the progressive loader has its opening range loaded once for a song
 (§28, 2026-12-23).
 
-On Apple a range of an original reaches AVFoundation only when all of it has arrived, and each one is a
-connection of its own. What follows is how large a range is for an original that AVFoundation reads in ranges
+On Apple a range of an original reaches AVFoundation only when all of it has arrived. The next range goes over
+the same connection when the answer before was the range asked for, or its beginning, and ended by its own
+length; one that nobody uses for 15 s, or whose network is no longer the best, is closed. Until such a
+connection has brought the range asked for, everything else, a refusal and four silent seconds included, leads
+to the same question once more on a new one. What follows is how large a range is for an original that AVFoundation reads in ranges
 itself; FLAC (§12.7) and a converted MP3 have sizes of their own.
 - **At a new place** the first range is small: 128 KiB, and up to 256 KiB for a song of more than 262 kbit/s,
   counted at the speed it is played with, which plays through 128 KiB in under four seconds. The opening asks for
@@ -2060,6 +2063,8 @@ assumed, because the protocol does not expose the cap:
 - Start optimistic — assume the server tolerates playback **plus** one preload.
 - On the **first `Server.Busy` attributable to a preload**, drop that server's budget to **1** and stop
   preloading *transcoded* streams for the rest of the session. Log it; surface it in diagnostics.
+- **The next song's beginning is read before its turn** on Apple, for a FLAC and while the link has room for it (§28,
+  2026-12-24): AVFoundation alone leaves it at the first moments until then.
 - **Preloading a direct-play stream never consumes a transcode slot**, so it continues regardless. The
   budget applies to transcoded plans only, which is also why `PlaybackPlan.transcode` (§9.4) has to be
   known before preload is scheduled.
@@ -8814,6 +8819,14 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-24 — Next no longer waits for the network when the song behind it is a FLAC (§12.5, §12.8).** OBSERVED on an
+iPhone at LTE speed: AVFoundation opens the item queued behind the one that plays, reads its first moments and asks for
+nothing more until its turn comes, even when the playing song has been complete for five seconds. Each piece took a
+connection of its own and 1.1 to 1.3 s, 0.22 s on a shared one. Pieces now share a connection, and the app reads the next
+FLAC's first 30 s (at most 5 MB) itself, a piece at a time, while the song that plays has begun, isn't waiting, and has
+no request open or a link that brings half a megabyte in under two seconds. A piece that is refused fails the prepared
+song before its turn, as a refused read of the player's does.
 
 **2026-12-24 — A dead line is noticed in about twelve seconds, and a slow one isn't taken for one (§16.14).**
 OBSERVED on an iPhone simulator with a connection that opens and carries nothing: an album never opened kept its

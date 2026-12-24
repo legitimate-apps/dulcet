@@ -260,7 +260,7 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
         return (data, info)
     }
 
-    /// Every read is a connection of its own, and the player starts only with many seconds in hand. What
+    /// Every read is a trip of its own, and the player starts only with many seconds in hand. What
     /// goes on where the last read ended grows, up to four seconds of the song; the first read at a new
     /// place stays small, so that a jump on a slow link isn't kept waiting.
     private func piece(_ start: Int, _ count: Int, _ idx: FLACIndex) -> Int {

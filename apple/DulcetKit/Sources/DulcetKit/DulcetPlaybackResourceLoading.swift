@@ -1970,7 +1970,7 @@ enum DulcetPlaybackResourceLoaderTraceEvent: Sendable {
     case failed(requestID: Int, failure: DulcetPlaybackFailure)
 }
 
-/// What the last range showed of the link: every range opens a connection of its own, and then the
+/// What the last range showed of the link: every range is a trip of its own, often on a new connection, and then the
 /// bytes come.
 struct DulcetPlaybackLink: Equatable, Sendable {
     let wait: TimeInterval
@@ -1980,7 +1980,7 @@ struct DulcetPlaybackLink: Equatable, Sendable {
 
 /// How much one read of a song asks for (spec §12.5). A piece reaches the player only once all of it
 /// is here, so the first piece at a new place is small and is soon heard on a slow link. Every piece
-/// costs a connection of its own, so the pieces after it grow where that keeps nobody waiting, and
+/// costs a trip of its own, so the pieces after it grow where that keeps nobody waiting, and
 /// none is too small to carry the song.
 struct DulcetPlaybackPieces: Equatable, Sendable {
     static let first: Int64 = 128 * 1024
