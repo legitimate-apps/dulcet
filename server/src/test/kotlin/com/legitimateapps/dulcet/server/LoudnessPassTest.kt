@@ -130,8 +130,9 @@ class LoudnessPassTest {
                 val clean = levels.getValue("clean.$suffix")
                 val damaged = levels.getValue("damaged.$suffix")
                 assertEquals(clean.first, damaged.first, 0.2)
-                // The seam in the tone may click. Noise from a damaged frame would peak near 1.
-                assertTrue(damaged.second < clean.second * 2)
+                // A FLAC frame that fails its checksum must be dropped: decoded, it is noise that peaks near 1.
+                // MP3 has no such checksum, and the frames beside a gap decode wrongly, so only its level is sure.
+                if (suffix == "flac") assertEquals(clean.second, damaged.second, 0.02)
             }
         }
     }

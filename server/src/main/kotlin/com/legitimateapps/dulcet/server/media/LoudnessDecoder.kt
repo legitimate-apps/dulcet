@@ -219,8 +219,9 @@ internal class LoudnessDecoder(
 
     private fun command(file: Path, flac: Boolean, strict: Boolean): List<String> {
         val monitor = if (flac && strict) "ashowinfo,asetpts=N/SR/TB," else ""
-        // Without -xerror ffmpeg goes on after an error. "explode" then drops the damaged frame, where
-        // the decoder would otherwise hand on what it made of it, which can be noise at full scale.
+        // Without -xerror ffmpeg goes on after an error. In a FLAC "explode" then drops the damaged frame,
+        // where the decoder would otherwise hand on noise at full scale. For an MP3 it changes nothing: the
+        // few frames beside a gap can decode wrongly, too short to move the level but not the peak.
         return listOf("nice", "-n", "19", config.ffmpeg, "-nostdin", "-hide_banner", "-nostats", "-loglevel", "level+info") +
             (if (strict) listOf("-xerror") else emptyList()) +
             listOf("-err_detect", if (flac) "crccheck+explode" else "explode", "-threads", "1", "-filter_threads", "1") +

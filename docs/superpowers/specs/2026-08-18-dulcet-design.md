@@ -17574,10 +17574,11 @@ only estimated from the bitrate: a decode without any error has then read all th
 retries due after 10 seconds, one minute and then six hours, plus up to 20% jitter.
 
 From the fourth try on, a file the strict decode refuses is decoded once more in the same attempt, without
-`-xerror`. `-err_detect` stays, so the decoder drops a damaged frame and does not hand on the noise it may
-have made of it. The level counts when the decoded audio is at least 90% of the catalog duration. Of an
-estimated duration, the total is that of the file's packets instead. The remains of a broken frame can decode
-to a burst far above full scale, so the peak of such a song is stored as at most 2 (6 dB over full scale).
+`-xerror`. `-err_detect` stays, so the FLAC decoder drops a damaged frame and does not hand on the noise it
+may have made of it. It has no such effect on an MP3, where a few frames beside a gap can decode wrongly:
+too short to move the level, but they can peak far above full scale. The peak of a song measured this way is
+therefore stored as at most 2 (6 dB over full scale). The level counts when the decoded audio is at least 90%
+of the catalog duration. If that duration is estimated, the total is that of the file's packets instead.
 An error of the file system in either decode, such as an I/O error or a file that is gone, ends the attempt
 without a value. A file with too little left is tried again after seven days, everything else after six
 hours. Replacing the file starts over with the strict decode. Schema and stored fields are unchanged.
