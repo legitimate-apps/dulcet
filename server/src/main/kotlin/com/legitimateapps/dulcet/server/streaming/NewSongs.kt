@@ -55,6 +55,10 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
     private val turn = kotlinx.coroutines.sync.Mutex()
     /** When each search last ended, also one that found nothing. */
     private val searched = ConcurrentHashMap<String, Long>()
+    /** Until when a search that failed twice is left alone. */
+    private val resting = ConcurrentHashMap<String, Long>()
+    /** Searches to do over as soon as they end: what they look through has changed meanwhile. */
+    private val over = ConcurrentHashMap.newKeySet<String>()
     fun searching(userId: String, station: String) = userId + station in running
 
     /**
@@ -77,31 +81,47 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
             execute("UPDATE service_pick SET seen=MIN(seen,?) WHERE user_id=?", now - STATION_AGAIN_MILLIS, userId)
         }
         searched.keys.removeIf { it.startsWith(userId) }
+        resting.keys.removeIf { it.startsWith(userId) }
         // Whoever connects a service opens Radio next.
-        if (sources.any { it.working }) refresh(userId)
+        if (sources.none { it.working }) return
+        if (userId in running) over.add(userId)
+        refresh(userId)
     }
 
     /** Looks for songs again when the last time is a day ago. Returns at once. */
     fun refresh(userId: String, station: String = "", now: Long = System.currentTimeMillis(), artists: () -> List<TasteArtist> = { taste(userId) }) {
         val last = searched[userId + station] ?: ctx.db.read { long("SELECT COALESCE(MAX(seen),0) FROM service_pick WHERE user_id=? AND station=?", userId, station) }
-        if (now - last < (if (station.isEmpty()) AGAIN_MILLIS else STATION_AGAIN_MILLIS) || !running.add(userId + station)) return
+        val key = userId + station
+        if (now - last < (if (station.isEmpty()) AGAIN_MILLIS else STATION_AGAIN_MILLIS) || now < (resting[key] ?: 0L) || !running.add(key)) return
         scope.launch(Dispatchers.IO) {
             try {
-                // One after another: they share the services' patience, and the songs that play go first.
-                turn.withLock {
-                    if (picks(userId, station).isEmpty()) {
-                        // The whole search takes minutes, and somebody may be waiting: a few songs by their first artists come ahead of it.
-                        find(userId, station, artists().take(FIRST_SEEDS), first = true)
-                        // What the device says of their taste arrives a moment after the connection.
-                        delay(SETTLE_MILLIS)
+                var failed = false
+                while (true) {
+                    over.remove(key)
+                    try { search(userId, station, artists) } catch (error: CancellationException) { throw error } catch (error: Exception) {
+                        log.warn("looking for new songs stopped: {}", reason(error))
+                        // Music Assistant loads a service anew just after it was connected and answers nobody then.
+                        if (!failed) { failed = true; delay(SETTLE_MILLIS); continue }
+                        resting[key] = System.currentTimeMillis() + REST_AFTER_FAILURE_MILLIS
+                        break
                     }
-                    find(userId, station, artists())
+                    searched[key] = System.currentTimeMillis()
+                    if (key !in over) break
                 }
-                searched[userId + station] = System.currentTimeMillis()
-            } catch (error: CancellationException) { throw error } catch (error: Exception) {
-                log.warn("looking for new songs stopped: {}", reason(error))
-                delay(600_000)
-            } finally { running.remove(userId + station) }
+            } finally { running.remove(key) }
+        }
+    }
+
+    private suspend fun search(userId: String, station: String, artists: () -> List<TasteArtist>) {
+        // One after another: they share the services' patience, and the songs that play go first.
+        turn.withLock {
+            if (picks(userId, station).isEmpty()) {
+                // The whole search takes minutes, and somebody may be waiting: a few songs by their first artists come ahead of it.
+                find(userId, station, artists().take(FIRST_SEEDS), first = true)
+                // What the device says of their taste arrives a moment after the connection.
+                delay(SETTLE_MILLIS)
+            }
+            find(userId, station, artists())
         }
     }
 
@@ -244,7 +264,9 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         val images = ((track["metadata"] as? JsonObject)?.get("images").objects() + listOfNotNull(track["image"] as? JsonObject, album?.get("image") as? JsonObject)).mapNotNull { it.text("path") }
         return ServiceSong(
             "", userId, source.service, "${source.instance}://track/${at(track, source)}", name(track), track["artists"].objects().mapNotNull { it.text("name") }.joinToString(", "),
-            album?.text("name").orEmpty(), seconds(track), isrc(track), images.firstOrNull { it.startsWith("https://") }, (album?.get("year") as? JsonPrimitive)?.intOrNull,
+            album?.text("name").orEmpty(), seconds(track),
+            // SoundCloud names no recording, and a request needs one.
+            isrc(track) ?: row.isrc, images.firstOrNull { it.startsWith("https://") }, (album?.get("year") as? JsonPrimitive)?.intOrNull,
             row.explicit, row.preview?.let { quietly { loudness(it) } }?.let(::replayGain), row.id,
         )
     }
@@ -269,6 +291,7 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         private const val FIRST_SEEDS = 5
         private const val FIRST_ARTISTS = 16
         private const val SETTLE_MILLIS = 10_000L
+        private const val REST_AFTER_FAILURE_MILLIS = 600_000L
         private const val PER_ARTIST = 4
         private const val CANDIDATES = 260
         private const val ENOUGH = 60

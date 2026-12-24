@@ -67,7 +67,7 @@ struct DulcetMacPlaylistsPage: View {
 
     private var emptyState: DulcetReaderEmptyState {
         DulcetReaderEmptyState(title: DulcetStrings.readerNoPlaylists,
-                               hint: library == .myLibrary ? DulcetStrings.readerAddPlaylistsHint : nil,
+                               hint: nil,
                                systemImage: "music.note.list")
     }
 }

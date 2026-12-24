@@ -10,8 +10,8 @@ import SwiftUI
 /// (the largest text sizes, a phone with the keyboard up), inside its own vertical scroll view.
 /// Give it the whole content area. Inside a page that already scrolls (a list's empty body under
 /// its header) call `.embeddedInScrollingPage()`: it then takes no scroll view of its own, and
-/// sits `DulcetSpacing.xxl` below what is above it, the same offset on every such page. The body
-/// wraps at `DulcetMetrics.stateMessageMaxWidth`.
+/// sits `DulcetSpacing.xxl` below what is above it, the same offset on every such page; on the Mac
+/// it stands in the middle of the window. The body wraps at `DulcetMetrics.stateMessageMaxWidth`.
 ///
 /// Actions: at most one prominent action, which the `action:` initializer draws as a large
 /// `DulcetProminentAction`. A page with a second, lesser action (Skip beside Try Again) passes
@@ -46,6 +46,7 @@ struct DulcetStateMessage<Actions: View>: View {
     /// Identifies the message as a whole, for UI tests.
     var accessibilityIdentifier: String?
     private var embedded = false
+    private var followsHeader = false
     private var unreachableServer: String?
     @ViewBuilder let actions: () -> Actions
 
@@ -64,10 +65,12 @@ struct DulcetStateMessage<Actions: View>: View {
     }
 
     /// For a message inside a page that already scrolls: no scroll view of its own, a fixed
-    /// offset from the content above it.
-    func embeddedInScrollingPage() -> Self {
+    /// offset from the content above it. The Mac centres it in the window, unless it `followsHeader`:
+    /// under a cover the page would scroll for it.
+    func embeddedInScrollingPage(followsHeader: Bool = false) -> Self {
         var copy = self
         copy.embedded = true
+        copy.followsHeader = followsHeader
         return copy
     }
 
@@ -84,9 +87,18 @@ struct DulcetStateMessage<Actions: View>: View {
 
     var body: some View {
         if embedded {
-            unavailableView
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, DulcetSpacing.xxl)
+#if os(macOS)
+            if followsHeader {
+                below
+            } else {
+                // In the middle of the window, where the pages that do not scroll have theirs.
+                unavailableView
+                    .frame(maxWidth: .infinity)
+                    .containerRelativeFrame(.vertical) { height, _ in height * DulcetMetrics.macStateMessageShare }
+            }
+#else
+            below
+#endif
         } else {
             GeometryReader { proxy in
                 ScrollView {
@@ -97,6 +109,12 @@ struct DulcetStateMessage<Actions: View>: View {
             }
             .background(Color.dulcetWindow)
         }
+    }
+
+    private var below: some View {
+        unavailableView
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, DulcetSpacing.xxl)
     }
 
     private var unavailableView: some View {
