@@ -467,7 +467,9 @@ means "this is mine to browse". People do one without the other. A playlist hold
 carries ordering semantics, and shows up as clutter in other apps. This carries over the semantics
 of the `dulcetLibrary` OpenSubsonic extension
 ([`../dulcet-server/dulcet-library-extension.md`](../dulcet-server/dulcet-library-extension.md))
-unchanged, except for the removal record.
+unchanged, except for the removal record. The extension's version 3 can also list an added album's
+songs (`albumSongs`); here the rows stay what they are, direct members, and a client that shows an
+album's tracks as part of My Library reads them from the album.
 
 ## 9. Media URLs and playback
 
@@ -1161,6 +1163,16 @@ the wish has both ids; only then is there a job. When it can't be certain, `matc
 the wish stays `wanted`, and the server looks again after a week. An administrator can say which album it is, with
 PATCH `/admin/wishes/{wishId}` and `{"externalIds": {"musicbrainzReleaseGroupId": "..."}}`; once an album is
 known that answers 409.
+
+On the page of such an album, each song has its `externalIds.isrc` and says whether this server has it, and the album says
+`partlyHeld` when it has fewer. `externalIds.deezerArtistId` leads to the artist: `deezer:` and that number in
+`/discover/artists/{mbid}`. An album page's `artistItem` is the artist in the library, where there is one.
+
+**One song.** A song can be asked for by its ISRC alone, `{"kind": "song", "externalIds": {"isrc": "..."}}`; over `/rest` its target is
+`isrc:` and the ISRC. The server fetches an album for it, and only the song goes into the person's library. Which album: the one
+the wish came from (`source.type` `album` and that item's id), if it has a song with this ISRC; otherwise the original, a
+studio album before an EP, a single and collections, the earliest of its kind. An album that is already on its way is
+not ordered again. `match` tells the same as for an album, and the wish keeps its `isrc` beside the ids found.
 
 `wishlist.requested` and the admin wish routes work as before, with or without this capability.
 

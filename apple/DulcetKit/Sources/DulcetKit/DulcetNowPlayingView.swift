@@ -746,7 +746,7 @@ struct DulcetNowPlayingView: View {
                     .scrollContentBackground(.hidden)
                     // The header starts where the empty queue's does, and rows leave through a
                     // fade rather than a cut, with room to scroll the last one clear of it.
-                    .contentMargins(.top, 0, for: .scrollContent)
+                    .contentMargins(.top, DulcetUpNextList.topMargin, for: .scrollContent)
                     .contentMargins(.bottom, Self.queueFadeHeight, for: .scrollContent)
                     .mask {
                         VStack(spacing: 0) {

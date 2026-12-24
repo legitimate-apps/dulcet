@@ -15,6 +15,17 @@ struct DulcetCatalogIndexTests {
     }
 
     @Test
+    func headingsFollowTheOrderTheListIsSortedIn() {
+        let artists = ["Édith Piaf", "The Eagles", "Lé", "les Rita Mitsouko", "The", "Zed", "2Pac", "Кино"]
+        #expect(artists.map { DulcetCatalogIndex.letter(of: $0, skipsArticle: true) } == ["E", "E", "L", "R", "T", "Z", "#", "#"])
+        #expect(DulcetCatalogIndex.letter(of: "The End", skipsArticle: false) == "T", "a song keeps its article")
+
+        #expect(DulcetCatalogIndex.begins("A", after: nil) && DulcetCatalogIndex.begins("B", after: "A"))
+        #expect(DulcetCatalogIndex.begins("#", after: "Z") && DulcetCatalogIndex.begins("A", after: "#"))
+        #expect(!DulcetCatalogIndex.begins("A", after: "A") && !DulcetCatalogIndex.begins("A", after: "B"))
+    }
+
+    @Test
     func indexAvailabilityMatchesAlphabeticalCatalogSorts() {
         #expect(DulcetCatalogIndex.isAvailable(for: .songs, songsSort: "title"))
         #expect(!DulcetCatalogIndex.isAvailable(for: .songs, songsSort: "artist"))
@@ -189,13 +200,13 @@ struct DulcetCatalogIndexTests {
                     sequence += 1
                     switch (order, letter) {
                     case (.lettersFirst, "#"):
-                        publish(DulcetLibraryWindow(sequence: sequence, freshness: .live, coverage: "open", total: 500, leadingOffset: 480, header: nil, items: [hashItem], itemsState: "present", order: "server", anchorRawID: hashItem.id.rawID, anchorIndex: 0))
+                        publish(DulcetLibraryWindow(sequence: sequence, freshness: .live, coverage: "open", total: 500, leadingOffset: 480, header: nil, items: [hashItem], itemsState: "present", order: "server", anchorRawID: hashItem.id.rawID, anchorIndex: 0, anchorIsChosen: true))
                     case (.lettersFirst, "A"):
-                        publish(DulcetLibraryWindow(sequence: sequence, freshness: .live, coverage: "open", total: 500, leadingOffset: 0, header: nil, items: [alpha], itemsState: "present", order: "server", anchorRawID: alpha.id.rawID, anchorIndex: 0))
+                        publish(DulcetLibraryWindow(sequence: sequence, freshness: .live, coverage: "open", total: 500, leadingOffset: 0, header: nil, items: [alpha], itemsState: "present", order: "server", anchorRawID: alpha.id.rawID, anchorIndex: 0, anchorIsChosen: true))
                     case (.nonLettersFirst, "#"):
-                        publish(DulcetLibraryWindow(sequence: sequence, freshness: .live, coverage: "open", total: 500, leadingOffset: 0, header: nil, items: [hashItem, alpha], itemsState: "present", order: "server", anchorRawID: hashItem.id.rawID, anchorIndex: 0))
+                        publish(DulcetLibraryWindow(sequence: sequence, freshness: .live, coverage: "open", total: 500, leadingOffset: 0, header: nil, items: [hashItem, alpha], itemsState: "present", order: "server", anchorRawID: hashItem.id.rawID, anchorIndex: 0, anchorIsChosen: true))
                     case (.nonLettersFirst, "A"):
-                        publish(DulcetLibraryWindow(sequence: sequence, freshness: .live, coverage: "open", total: 500, leadingOffset: 0, header: nil, items: [hashItem, alpha], itemsState: "present", order: "server", anchorRawID: alpha.id.rawID, anchorIndex: 1))
+                        publish(DulcetLibraryWindow(sequence: sequence, freshness: .live, coverage: "open", total: 500, leadingOffset: 0, header: nil, items: [hashItem, alpha], itemsState: "present", order: "server", anchorRawID: alpha.id.rawID, anchorIndex: 1, anchorIsChosen: true))
                     default:
                         break
                     }

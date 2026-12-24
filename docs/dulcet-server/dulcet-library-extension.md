@@ -1,9 +1,9 @@
-# OpenSubsonic extension `dulcetLibrary`, versions 1 and 2
+# OpenSubsonic extension `dulcetLibrary`, versions 1 to 3
 
 Dulcet Server advertises this extension in `getOpenSubsonicExtensions`:
 
 ```json
-{ "name": "dulcetLibrary", "versions": [1, 2] }
+{ "name": "dulcetLibrary", "versions": [1, 2, 3] }
 ```
 
 It gives each user a personal **My Library**: the artists, albums and songs that user has added,
@@ -22,7 +22,8 @@ GET and, under `formPost`, POST forms.
 Every `child` (song), `album` and `artist` element the server returns carries
 `"dulcetInLibrary": true` when that item is in the requesting user's library. Otherwise the
 attribute is absent, never `false`. This covers getAlbum, getArtist, getSong, album lists, search3,
-playlists, starred lists and the rest. Clients that do not know the extension ignore the attribute,
+playlists, starred lists and the rest. It always means the item's own row: a song that is in only
+through its album does not carry it, in any version. Clients that do not know the extension ignore the attribute,
 as the OpenSubsonic spec requires of unknown fields.
 
 ## `addToDulcetLibrary`
@@ -40,16 +41,31 @@ Errors:
 - `10` when no id is given.
 - `70` when an id is not in the catalog. Then nothing is added: the call is all or nothing.
 
-Membership is per item. Adding an album does not also add its songs one by one, and adding a song
-does not add its album. The client decides how to present that, for example by showing an album
-when any of its songs are members.
+Membership is stored per item. Adding an album does not also add its songs one by one, and adding a
+song does not add its album. The client decides how to present that, for example by showing an album
+when any of its songs are members. From version 3 on a client can ask for the library the other way
+round, where an added album's songs are in it: see `albumSongs` below.
 
 ## `removeFromDulcetLibrary`
 
-Takes the same parameters as `addToDulcetLibrary` and answers an empty `ok`. Removing an item that
+Takes the same parameters as `addToDulcetLibrary`, and `albumSongs` from version 3 on. Answers an empty `ok`. Removing an item that
 is not a member is not an error. Removing an id the catalog no longer has is also allowed, so a
 member whose files were deleted can still be removed. An `id` that the catalog cannot resolve is
 removed whatever its type.
+
+`albumSongs=true` (version 3) removes what the person sees go, in one transaction:
+
+- **A song leaves alone.** If its album is in the library, the album's row gives way to a row for each
+  other song of it that the user may see, with the time the album was added; a song that already had a
+  row of its own keeps that row's time. This holds as well for a song that is in by itself and through
+  its album: removing only its own row would leave it in.
+- **An album leaves with its songs**, those added by themselves included.
+- **`removedAgo`** (optional, milliseconds) says how long ago the person removed it, for a removal that
+  waited on an offline device. What was added after that moment, on another device say, stays. It is an
+  age because the clocks of device and server need not agree. Without it everything named goes.
+
+Without the parameter each call removes only the row it names, as in version 2: a song that is in
+through its album stays in.
 
 ## `getDulcetLibrary`
 
@@ -58,6 +74,7 @@ removed whatever its type.
 | `type` | all three | `artist`, `album` or `song`. Any other value returns error `0`. |
 | `size` | 500 | Page size per type, at most 5000. |
 | `offset` | 0 | Offset per type. |
+| `albumSongs` | `false` | Version 3. `true` also lists and counts the songs of added albums. |
 | `since` | none | Epoch milliseconds. Returns current members added after this time, including offline Dulcet API additions received after it. |
 
 ```json
@@ -68,6 +85,7 @@ removed whatever its type.
       "artistCount": 1, "albumCount": 2, "songCount": 14,
       "shows": "added",
       "changed": "2026-10-12T18:04:11.532Z",
+      "server": { "artistCount": 310, "albumCount": 1204, "songCount": 14980, "genreCount": 96, "playlistCount": 3 },
       "artist": [ { "id": "…", "name": "…", "dulcetInLibrary": true } ],
       "album":  [ { "id": "…", "name": "…", "dulcetInLibrary": true } ],
       "song":   [ { "id": "…", "title": "…", "dulcetInLibrary": true } ]
@@ -77,6 +95,10 @@ removed whatever its type.
 ```
 
 - The counts are whole-library totals for the user, whatever `type`, `size` and `offset` say.
+- `server` says how much the server holds that this user may see, however much of it they have
+  added: `artistCount`, `albumCount`, `songCount` and `genreCount` as of the last finished scan, and
+  `playlistCount`, the playlists every user can see, as of now. A server that does not state it has
+  no such object, and a client then shows no numbers.
 - In version 2, `shows` is the calling user's Library preference: `"added"` (default, only what the
   user has added) or `"everything"` (all music on the server, new music included). Changing it adds
   no `library_item` rows and keeps what the user added intact; counts, lists and `dulcetInLibrary`
@@ -94,6 +116,30 @@ removed whatever its type.
   an equal-count replacement cannot disappear from the incremental read, even after journal pruning.
 - Library writes never move the server's scan clock (`getScanStatus.lastScan`), and scans never
   move `changed`.
+
+### `albumSongs=true` (version 3)
+
+Without the parameter the answer is exactly version 2's. With it, `song` holds the songs that were added
+and the songs of the albums that were added:
+
+- Each song once, and only songs in folders the user may see. `songCount` counts them all.
+- Ordered newest first by when the song was added, or its album where the song has no row of its own;
+  ties by id. `since` lists a song when either time is after it.
+- A song that is in only through its album carries `"dulcetInLibraryByAlbum": true` and no
+  `dulcetInLibrary`.
+- Every listed `artist`, `album` and `song` carries `dulcetAdded`, the time it is ordered by, so a client
+  can order across the three lists.
+- `songSet` says which songs these are, whatever `type`, `size`, `offset` and `since` say: the 64-bit FNV-1a hash
+  of each song id's UTF-8 bytes, summed modulo 2^64, as 16 lowercase hexadecimal digits. The order of
+  the songs does not matter, and an empty library is `0000000000000000`. For `foobar` alone it is
+  `85944171f73967e8`.
+
+Membership through an album is worked out on every read and stored nowhere. A song that a scan brings
+to an added album is therefore in at once, and one whose file is gone is out, while `changed` stands
+still. A client that holds the library compares `changed`, `songCount` and `songSet`; all three the same
+means nothing changed. After a `since` read it can work out `songSet` over the songs it then holds: only
+if that is the server's figure did it miss nothing, because a scan's changes are not additions `since`
+would list.
 
 ## `setDulcetLibraryShows` (version 2)
 

@@ -7,9 +7,10 @@ struct DulcetMacSidebar: View {
     @Bindable var store: DulcetPresentationStore
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .body) private var rowHeight = DulcetMetrics.macSidebarRowHeight
-    @ScaledMetric(relativeTo: .subheadline) private var headingHeight = DulcetMetrics.macSidebarHeadingHeight
+    @ScaledMetric(relativeTo: .headline) private var headingHeight = DulcetMetrics.macSidebarHeadingHeight
     @State private var playlists = DulcetLibraryWindowModel(query: .playlists)
     @State private var pinned = DulcetLibraryWindowModel(query: .pinned)
+    @State private var room: CGFloat = 0
 
     /// The column takes more room at the accessibility text sizes: at the default width the rows'
     /// labels wrapped inside words ("Li-brary").
@@ -55,6 +56,7 @@ struct DulcetMacSidebar: View {
                 .environment(store)
             }
             .ignoresSafeArea(.container, edges: .top)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { room = $0 }
             DulcetSidebarServerStatus(store: store)
         }
         .navigationSplitViewColumnWidth(min: columnWidth.min, ideal: columnWidth.ideal, max: columnWidth.max)
@@ -65,6 +67,8 @@ struct DulcetMacSidebar: View {
         .onChange(of: store.sidebarRow) { _, row in store.rememberSidebarRow(row) }
         .onChange(of: Source(generation: store.librarySession?.readerGeneration,
                              pins: store.librarySession?.libraryDepthRevision), initial: true) { _, _ in read() }
+        .onChange(of: Fit(room: room, library: store.librarySession?.myLibrary.availability, hasPlaylists: playlists.window.map { !$0.items.isEmpty || $0.freshness == .live } ?? false),
+                  initial: true) { _, fit in foldToFit(fit) }
         .onChange(of: content.savedPlaylistRows) { before, now in
             store.leaveDeletedPlaylist(before: before, now: now)
         }
@@ -74,13 +78,30 @@ struct DulcetMacSidebar: View {
         }
     }
 
+    private struct Fit: Equatable {
+        let room: CGFloat
+        let library: DulcetMyLibraryAvailability?
+        let hasPlaylists: Bool
+    }
+
+    /// Until the person folds or opens a list, the playlists are open only where they leave the server's
+    /// library in sight. Settled once, when all of it is known.
+    private func foldToFit(_ fit: Fit) {
+        guard !store.hasFittedSidebar, !DulcetFoldedLists.isChosen else { return }
+        guard fit.hasPlaylists, fit.room > 0, let library = fit.library, library != .unknown else {
+            store.foldedLists = [.playlists]
+            return
+        }
+        store.hasFittedSidebar = true
+        store.foldedLists = content.foldedToFit(room: fit.room, rowHeight: rowHeight, headingHeight: headingHeight)
+    }
+
     private func read() {
         guard let session = store.librarySession else { return }
         playlists.open(in: session)
         // The pins are read once for each window that opens on them.
         pinned.close()
         if !session.libraryDepth.pins.isEmpty { pinned.open(in: session) }
-        store.serverCounts.read(from: session)
     }
 }
 
@@ -145,6 +166,22 @@ struct DulcetMacSidebarContent {
         return sections
     }
 
+    /// The lists by name that would push a row of the libraries out of a sidebar of this height.
+    func foldedToFit(room: CGFloat, rowHeight: CGFloat, headingHeight: CGFloat) -> Set<DulcetMacSidebarSection.ID> {
+        // Nothing stands under the playlists of the only library.
+        guard hasMyLibrary else { return [] }
+        let sections = sections
+        var free = sections.reduce(room) { free, section in
+            free - CGFloat(section.entries.count) * rowHeight - (section.title == nil ? 0 : headingHeight + DulcetMetrics.macSidebarHeadingGap)
+        }
+        return Set(sections.flatMap(\.entries).compactMap(\.list).filter { list in
+            let height = CGFloat(list.entries.count) * rowHeight
+            guard height <= free else { return true }
+            free -= height
+            return false
+        }.map(\.id))
+    }
+
     /// The pages of the person's own library, or of the only one, in the order the sidebar and the
     /// Library menu list them. The pins and the playlists follow them.
     var libraryRoutes: [DulcetReaderRoute] {
@@ -200,7 +237,7 @@ struct DulcetMacSidebarContent {
         case let .section(section):
             (section.title, section.symbolName, "dulcet.sidebar.section.\(section.rawValue)")
         case .downloaded: (DulcetStrings.libraryDownloaded, "arrow.down.circle", "dulcet.sidebar.downloaded")
-        case .wishlist: (DulcetStrings.wishlist, "bookmark", "wishlist.destination")
+        case .wishlist: (DulcetStrings.wishlist, "arrow.down.to.line", "wishlist.destination")
         default: ("", "music.note", "")
         }
     }
@@ -319,8 +356,9 @@ private struct DulcetMacSidebarHeading: View {
         if let title = section.title {
             HStack(spacing: 0) {
                 Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .dulcetForeground(.secondaryTextOnWindow)
+                    // Stronger than Music's: gray and small, the two libraries' names were looked straight past.
+                    .font(.headline)
+                    .dulcetForeground(.primaryTextOnWindow)
                     .lineLimit(1)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("dulcet.sidebar.heading.\(section.id.rawValue)")

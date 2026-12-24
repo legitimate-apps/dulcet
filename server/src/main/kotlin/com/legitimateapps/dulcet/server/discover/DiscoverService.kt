@@ -9,7 +9,12 @@ import java.util.UUID
 
 /** Cache public metadata first; visibility, rejected matches and availability are always local. */
 class DiscoverService(private val ctx:ServerContext) {
-    companion object { const val ARTIST_TILE_EDGE=500;private const val OPEN_PATIENCE=4_000L }
+    companion object { const val ARTIST_TILE_EDGE=500;private const val OPEN_PATIENCE=4_000L
+        /** A page's own cover fills it, a list's is a thumbnail. Both sources have these two sizes. */
+        private const val LARGE="-large";private const val PAGE=500
+        fun plainArtwork(id:String)=id.removeSuffix(LARGE)
+    }
+    private fun DiscoverItem.forPage()=copy(artworkId=artworkId?.plus(LARGE))
     private val ids=DiscoverIdentity(ctx.db,artistImages=ctx.integrations.configured)
     private val cursors=CursorCodec(ctx)
     private val shelves=DiscoverShelves(ctx.db,ctx.access,ctx.listenBrainz)
@@ -103,13 +108,27 @@ class DiscoverService(private val ctx:ServerContext) {
         return items.map { item ->
             val open=item.externalIds[DEEZER_ALBUM]
             val wish=wishes.firstOrNull { open!=null && it.externalIds[DEEZER_ALBUM]==open } ?: wishes.firstOrNull { SongTitles.album(it.snapshot.title)==SongTitles.album(item.title) && SongTitles.sameArtist(it.snapshot.artist.orEmpty(),item.artist.orEmpty()) }
-            if(wish==null)item else item.copy(externalIds=wish.externalIds)
+            if(wish==null)item else item.copy(externalIds=item.externalIds.filterKeys { it==DEEZER_ARTIST }+wish.externalIds)
         }
     }
+    /** What an item shown earlier stands for in its catalogue; null for an unknown id. */
+    fun albumShown(id:String):String?=ids.item(id)?.takeIf { it.first==DiscoverKind.Album }?.second
     private suspend fun openAlbum(userId:String,id:String):DiscoverAlbumPage {
         val page=ctx.deezer.album(id);val target="deezer:$id"
-        val songs=page.value.songs.map { DiscoverItem(id=unknown("$target:${it.position}"),kind=DiscoverKind.Song,title=it.title,artist=it.artist,wishable=false,disc=it.disc,position=it.position) }
-        return DiscoverAlbumPage(asked(userId,openItems(userId,listOf(page.value.album))).single(),emptyList(),null,DiscoverPage(songs,null,page.age))
+        val (availability,here)=ctx.discoverMatcher.openAlbum(userId,page.value)
+        val shown=asked(userId,ids.registerOpen(listOf(page.value.album))).single().copy(availability=availability)
+        val songs=page.value.songs.zip(here) { song,held -> DiscoverItem(id=unknown("$target:${song.disc}:${song.position}"),kind=DiscoverKind.Song,title=song.title,artist=song.artist,
+            externalIds=song.isrc?.let { mapOf(SONG_ISRC to it) }.orEmpty(),artworkId=shown.artworkId,wishable=song.isrc!=null,disc=song.disc,position=song.position,
+            availability=if(held==null)Availability() else Availability("held",listOf(held),"name")) }
+        return DiscoverAlbumPage(withArtist(userId,shown).forPage(),emptyList(),null,DiscoverPage(songs,null,page.age))
+    }
+    /** An album's page leads to its artist: in the library, or else where the album comes from. */
+    private fun withArtist(userId:String,item:DiscoverItem)=ctx.discoverMatcher.artist(userId,item.artist,item.externalIds[DiscoverKind.Artist.registryKey]).let { item.copy(artistHeld=it!=null,artistItem=it) }
+    private suspend fun openArtist(userId:String,id:String):DiscoverArtistPage {
+        val page=ctx.deezer.artist(id);val (own,picture)=ids.registerOpenArtist(id,page.value.picture)
+        val held=ctx.discoverMatcher.artist(userId,page.value.name,null)
+        return DiscoverArtistPage(DiscoverItem(id=own,kind=DiscoverKind.Artist,title=page.value.name,externalIds=mapOf(DEEZER_ARTIST to id),artworkId=picture?.plus(LARGE),wishable=false,
+            availability=if(held==null)Availability() else Availability("held",listOf(held),"name")),DiscoverPage(asked(userId,openItems(userId,page.value.albums)),null,page.age))
     }
     suspend fun shelf(userId:String,id:String,page:PageRequest):DiscoverPage<DiscoverItem> {
         val matching=ctx.discoverMatcher.session(userId)
@@ -120,21 +139,22 @@ class DiscoverService(private val ctx:ServerContext) {
         return page(userId,"playlists:$query",page,{ctx.listenBrainz.searchPlaylists(query,100)},::summaryJson,{readSummary(it.obj())})
     }
     suspend fun albums(userId:String,artistMbid:String,page:PageRequest,matching:DiscoverMatcher.MatchingSession=ctx.discoverMatcher.session(userId)):DiscoverPage<DiscoverItem> {
+        deezerId(artistMbid)?.let { return openArtist(userId,it).albums }
         val mbid=canonicalMbid(artistMbid)
         return page(userId,"albums:$mbid",page,{ctx.musicBrainz.discography(mbid)},::itemJson,{readItem(it.obj())},{project(userId,it,matching=matching)})
     }
     suspend fun artist(userId:String,mbid:String):DiscoverArtistPage {
-        enabled();val item=ctx.musicBrainz.artist(canonicalMbid(mbid))
+        enabled();deezerId(mbid)?.let { return openArtist(userId,it) };val item=ctx.musicBrainz.artist(canonicalMbid(mbid))
         val matching=ctx.discoverMatcher.session(userId)
         return DiscoverArtistPage(project(userId,item.value,matching=matching),albums(userId,mbid,PageRequest(),matching))
     }
     suspend fun album(userId:String,mbid:String,releaseId:String?=null):DiscoverAlbumPage {
-        enabled();deezerAlbum(mbid)?.let { return openAlbum(userId,it) };val group=canonicalMbid(mbid);val item=ctx.musicBrainz.album(group);val metadata=ctx.musicBrainz.editions(group)
+        enabled();deezerId(mbid)?.let { return openAlbum(userId,it) };val group=canonicalMbid(mbid);val item=ctx.musicBrainz.album(group);val metadata=ctx.musicBrainz.editions(group)
         val editions=metadata.value.sortedWith(compareBy<Edition> { it.releaseDate ?: "9999" }.thenBy { it.releaseMbid })
         val selected=if(releaseId==null)editions.firstOrNull() else editions.firstOrNull { it.releaseMbid==canonicalMbid(releaseId) } ?: throw ApiProblem(404,"not-found")
         val matching=ctx.discoverMatcher.session(userId)
         val tracks=if(selected==null)DiscoverPage(emptyList(),null,metadata.age) else albumTracks(userId,group,selected.releaseMbid,PageRequest(),matching)
-        return DiscoverAlbumPage(project(userId,item.value,editions,matching),editions,selected?.releaseMbid,tracks)
+        return DiscoverAlbumPage(withArtist(userId,project(userId,item.value,editions,matching)).forPage(),editions,selected?.releaseMbid,tracks)
     }
     suspend fun albumTracks(userId:String,groupMbid:String,releaseMbid:String,page:PageRequest,matching:DiscoverMatcher.MatchingSession=ctx.discoverMatcher.session(userId)):DiscoverPage<DiscoverItem> {
         val group=canonicalMbid(groupMbid);val release=canonicalMbid(releaseMbid)
@@ -155,17 +175,18 @@ class DiscoverService(private val ctx:ServerContext) {
     }
     suspend fun artwork(userId:String,id:String):DiscoverImage {
         // Artwork remains usable from existing references while discovery is disabled.
-        val source=ids.artwork(id) ?: throw ApiProblem(404,"not-found")
+        val edge=if(id.endsWith(LARGE))PAGE else CoverArtClient.TILE
+        val source=ids.artwork(plainArtwork(id)) ?: throw ApiProblem(404,"not-found")
         // An artist resolves through the integrations layer; none found is not-found, so the client keeps its monogram.
         source.artistMbid?.let { mbid ->
             val image=ctx.integrations.artistImage(com.legitimateapps.dulcet.server.integrations.ArtistRef(mbid,""),com.legitimateapps.dulcet.server.integrations.Reach.Catalogue) ?: throw ApiProblem(404,"not-found")
             val tile=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ctx.artwork.sized(image.key,com.legitimateapps.dulcet.server.media.Image(image.bytes,image.contentType),ARTIST_TILE_EDGE) }
             return DiscoverImage(tile.bytes,tile.contentType,CacheAge(System.currentTimeMillis(),0,false),false)
         }
-        source.cover?.let { return ctx.discoverArtwork.openCover(it) }
+        source.cover?.let { return ctx.discoverArtwork.openCover(it,source.isArtistCover,edge) }
         // The named release's own front image first; an album then falls back to its release group's.
-        val release=source.releaseMbid?.let { ctx.discoverArtwork.releaseThumbnail(it) }
+        val release=source.releaseMbid?.let { ctx.discoverArtwork.releaseThumbnail(it,edge) }
         if(release!=null && !release.placeholder) return release
-        return source.groupMbid?.let { ctx.discoverArtwork.thumbnail(it) } ?: release ?: throw ApiProblem(404,"not-found")
+        return source.groupMbid?.let { ctx.discoverArtwork.thumbnail(it,edge) } ?: release ?: throw ApiProblem(404,"not-found")
     }
 }

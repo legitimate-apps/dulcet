@@ -336,6 +336,8 @@
 "reader.section.home" = "Home";
 "reader.section.albums" = "Albums";
 "reader.section.artists" = "Artists";
+"genres.chooseOne" = "Select a Genre";
+"find.genres" = "Find in Genres";
 "artists.chooseOne" = "Select an Artist";
 "miniPlayer.window" = "Mini Player";
 "miniPlayer.nothing" = "Not Playing";
@@ -363,7 +365,9 @@
 "reader.sort" = "Sort By";
 "reader.sort.title" = "Title";
 "songs.column.time" = "Time";
+"songs.column.genre" = "Genre";
 "songs.column.plays" = "Plays";
+"songs.column.lastPlayed" = "Last Played";
 "songs.column.reversed" = "%@, Reversed";
 "reader.sort.name" = "Name";
 "reader.sort.artist" = "Artist";
@@ -388,9 +392,9 @@
 "reader.error.tls" = "your server’s certificate isn’t trusted";
 "reader.error.accessRefused" = "your server refused access";
 "reader.error.server" = "your server couldn’t answer";
-"reader.unavailable.album" = "You haven’t opened this album on this device.";
-"reader.unavailable.list" = "You haven’t opened this on this device.";
-"reader.unavailable.albumTracks" = "This album’s songs aren’t on this device.";
+"reader.unavailable.album" = "Not Available Offline";
+"reader.unavailable.list" = "Not Available Offline";
+"reader.unavailable.albumTracks" = "Not Available Offline";
 "reader.unavailable.gone" = "This is no longer on your server.";
 "reader.unavailable.internal" = "Couldn’t load this · something went wrong on this device.";
 "reader.unavailable.closed" = "This screen has closed.";
@@ -451,12 +455,19 @@
 "reader.seeAll" = "See All";
 "reader.signOut.title" = "Changes Not Sent";
 
-"action.library.add" = "Add to Library";
-"action.library.remove" = "Remove from Library";
-"action.library.removeAlbum" = "Remove Album from Library";
+"action.library.add" = "Add to My Library";
+"action.library.remove" = "Remove from My Library";
+"action.library.removeAlbum" = "Remove Album from My Library";
 "myLibrary.songs" = "Songs";
 "myLibrary.title" = "My Library";
 "serverLibrary.title" = "Server Library";
+"serverLibrary.new" = "New on the Server";
+"serverLibrary.open" = "Open Server Library";
+"myLibrary.new" = "New in My Library";
+"downloaded.recent" = "Recently Downloaded";
+"myLibrary.none.albums" = "No Albums";
+"myLibrary.none.artists" = "No Artists";
+"myLibrary.none.songs" = "No Songs";
 "library.line" = "%1$@ · %2$@";
 "library.showInServer" = "Show in Server Library";
 "library.albumsAndSongs" = "%1$@, %2$@";
@@ -480,7 +491,6 @@
 "sidebar.home" = "Home";
 "sidebar.new" = "New";
 "home.empty.title" = "Nothing Played Yet";
-"home.empty.body" = "Albums and songs you play show up here, with more like them.";
 "home.hearTheRest" = "Hear the Rest";
 "home.because" = "Because You Play";
 "home.becauseArtist" = "Because You Play %@";
@@ -586,17 +596,16 @@
 "libraryDepth.libraryFilterFavorites" = "Favorites";
 "libraryDepth.libraryDownloadedHint" = "Music stored on this device, ready to play offline.";
 "libraryDepth.downloadedEmpty.title" = "Nothing Downloaded Yet";
-"libraryDepth.downloadedEmpty.hint" = "Choose Download on an album, a playlist or a song to play it offline.";
 "libraryDepth.librarySongsHint" = "Songs in this account. Sorting and filtering apply to the loaded songs; scroll to load more.";
 "libraryDepth.libraryTopSongs" = "Top Songs";
 "libraryDepth.libraryTopSongsHint" = "Server top songs when available; otherwise your played and favorited songs on this device.";
 "libraryDepth.libraryDiscography" = "Discography · Newest First";
 "libraryDepth.libraryNoReleaseTypes" = "With no server release types, one to six songs appear under Singles & EPs; larger releases appear under Albums.";
 "libraryDepth.libraryServerCatalog" = "Server Catalog";
-"libraryDepth.libraryBrowseHint" = "Browse all music on your server. Use Add to Library to keep favorites in your personal collection.";
+"libraryDepth.libraryBrowseHint" = "Browse all music on your server. Use Add to My Library to keep favorites in your personal collection.";
 "libraryDepth.libraryPersonalTitle" = "My Library";
 "libraryDepth.libraryPersonalHint" = "Your personal collection from the server catalog.";
-"libraryDepth.libraryPersonalEmpty" = "My Library is your personal collection. Browse the server catalog, open an album, artist or song, then choose Add to Library. Adding an album also adds its songs. Downloads and pins are separate and stay on this device.";
+"libraryDepth.libraryPersonalEmpty" = "My Library is your personal collection. Browse the server catalog, open an album, artist or song, then choose Add to My Library. Adding an album also adds its songs. Downloads and pins are separate and stay on this device.";
 "libraryDepth.libraryShufflePersonal" = "Shuffle My Library";
 "libraryDepth.searchRecentTitle" = "Recent Searches";
 "libraryDepth.searchedTitle" = "Recently Searched";
@@ -611,7 +620,6 @@
 "libraryDepth.unpin.accessibility" = "Unpin %@";
 "libraryDepth.pin.accessibility" = "Pin %@";
 "libraryDepth.searchSeeAll" = "%@ (%ld) · See All";
-"libraryDepth.undatedAlbums" = "Release Date uses the server’s year ordering. Albums without a year are available in Title order.";
 "libraryDepth.localOrder" = "Sorted and filtered on this device";
 "libraryDepth.loadMore" = "Load More";
 "libraryDepth.loadedScope" = "Showing %ld loaded items. Scroll or choose Load More to continue.";
@@ -732,7 +740,6 @@
 
 "account.connections.localNetworkBlocked" = "Local Network access blocked";
 "reader.favorites.empty.title" = "No Favorites Yet";
-"reader.favorites.empty.hint" = "Choose the heart on a song, album or artist to keep it here.";
 
 "account.error.localPersistenceFailed.title" = "The Local Library Could Not Be Updated";
 "account.error.localPersistenceFailed.message" = "The server accepted the account, but Dulcet could not read or update this device’s library data.";

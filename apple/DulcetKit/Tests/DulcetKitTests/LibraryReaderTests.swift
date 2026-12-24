@@ -590,6 +590,7 @@ func queriesNameTheFacadeRequestKinds() {
     #expect(DulcetLibraryQuery.homeRow(.favourites).request.listType == "favourites")
     #expect(DulcetLibraryQuery.homeRow(.recentlyPlayed).request.listType == "recent")
     #expect(DulcetLibraryQuery.songsByGenre("Jazz").request.genre == "Jazz")
+    #expect(DulcetLibraryQuery.albumsByGenre("Jazz").request == ("albumList", nil, "byGenre", "Jazz"))
     #expect(DulcetLibraryQuery.album(rawID: "al-1").request.rawID == "al-1")
 }
 
@@ -1927,7 +1928,6 @@ func somethingSearchedForBeforeOpensAgainAndMovesToTheFront() throws {
     store.openSearchedAgain(item("track", "song-1"))
     #expect(store.readerPath == [.album(album.id)], "a song plays where the person is")
     #expect(reader.depthSearched == ["album:album-1", "track:song-1"])
-    #expect(album.searchedDetail.hasPrefix(DulcetStrings.album))
 }
 
 @Test @MainActor
@@ -3319,28 +3319,19 @@ func eachListSaysWhichLibraryItIsAndHowMuchItHas() throws {
     let saved = DulcetAccountConnectRequest(serverURL: "https://music.example.invalid", username: "listener", password: "fixture-password", allowLocalHTTP: false)
     let (store, session, _) = readerModeStore(persisted: saved, providerInstanceID: "provider-reader", factory: factory)
     let reader = try #require(factory.made.first)
-    let before = reader.windows.count
-    store.serverCounts.read(from: session)
-    let asked = reader.windows.dropFirst(before)
-    #expect(asked.map(\.query) == [.artists, .albums(.alphabeticalByName), .songs, .genres])
-    let albums = try #require(asked.first { $0.query == .albums(.alphabeticalByName) })
-    albums.publish(window([], freshness: .cached(.revalidating, asOf: nil), coverage: "open", total: 4_000))
-    #expect(store.libraryCount(of: .myLibrarySection(.albums)) == 4_000, "a server with one library: its Albums are the server's")
-    #expect(!albums.events.contains("close"), "what the device remembers may be old")
-    albums.publish(window([], coverage: "open", total: 4_458))
-    #expect(albums.events.contains("close"), "read once, not followed")
-    #expect(store.libraryCount(of: .serverSection(.songs)) == nil, "not known yet")
+    #expect(store.libraryCount(of: .myLibrarySection(.albums)) == nil, "a server with one library says no numbers")
     #expect(store.libraryLine(for: .serverSection(.albums)) == nil, "one library needs no name")
 
+    let windows = reader.windows.count
     reader.libraryHandler?(DulcetMyLibrarySnapshot(availability: .available))
+    #expect(store.libraryLine(for: .serverSection(.albums)) == "Server Library", "an older server names no number")
+    reader.libraryHandler?(DulcetMyLibrarySnapshot(availability: .available, server: .init(artists: 789, albums: 4_458, songs: 44_051, genres: 585, playlists: 3)))
+    #expect(store.libraryCount(of: .serverSection(.songs)) == 44_051 && store.libraryCount(of: .section(.genres)) == 585)
     #expect(store.libraryLine(for: .serverSection(.albums)) == "Server Library \u{00B7} \(DulcetStrings.readerCount(.albums, 4_458))")
     #expect(store.libraryLine(for: .myLibrarySection(.albums)) == "My Library", "nothing in it yet")
     #expect(store.libraryLine(for: .section(.favourites)) == "My Library")
     #expect(store.libraryLine(for: .album(.init(providerInstanceID: "provider-reader", rawID: "a"))) == nil)
-
-    let windows = reader.windows.count
-    store.serverCounts.read(from: session)
-    #expect(reader.windows.count == windows, "not again within ten minutes")
+    #expect(reader.windows.count == windows, "the numbers cost no list")
 }
 
 @Test @MainActor

@@ -210,10 +210,14 @@ class LibraryDepthTest {
         val reader = env.reader(downloads = object : DownloadedTrackSource {
             override fun downloadedTrackRawIds(serverId: String) = setOf("kept", "also-kept", "also-kept-two", "another-release")
             override fun downloadedPlaylistRawIds(serverId: String) = listOf("mix")
+            override fun trackSets(serverId: String) = downloadedTrackRawIds(serverId).let {
+                DownloadedTrackSets(it, it, newestFirst = listOf("another-release", "also-kept", "kept", "also-kept-two"))
+            }
         })
         reader.setOnline(false)
         fun open(query: LibraryQuery) = Publications(env.server).also { reader.open(query, it) }
         assertEquals(listOf("other-album", "b-side", "album"), open(LibraryQuery.DownloadedAlbums).ids(), "an album with no downloaded song is not listed")
+        assertEquals(listOf("b-side", "other-album", "album"), open(LibraryQuery.DownloadedAlbumsRecent).ids(), "by its latest download")
         val artists = open(LibraryQuery.DownloadedArtists)
         assertEquals(listOf("artist-1", "artist-2"), artists.ids())
         val rows = artists.last.items.filterIsInstance<LibraryItem.Artist>()
