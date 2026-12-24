@@ -33,12 +33,13 @@ struct DulcetMacSearchField: ViewModifier {
     @Binding var text: String
     let onSubmit: () -> Void
     @State private var requests = 0
+    @State private var answered = DulcetMacAnsweredFocus()
 
     func body(content: Content) -> some View {
         titleless(content)
             .searchable(text: $text, placement: .toolbarPrincipal, prompt: Text(DulcetStrings.searchPrompt))
             .onSubmit(of: .search, onSubmit)
-            .background { DulcetMacToolbarFieldFocus(prompt: DulcetStrings.searchPrompt, requests: requests) }
+            .background { DulcetMacToolbarFieldFocus(prompt: DulcetStrings.searchPrompt, requests: requests, answered: answered) }
             .onAppear(perform: takeRequestedFocus)
             .onChange(of: store.searchFocusRequested) { _, _ in takeRequestedFocus() }
     }
@@ -61,18 +62,24 @@ struct DulcetMacToolbarFieldFocus: NSViewRepresentable {
     /// Which field: the page before may still have its own in the toolbar.
     let prompt: String
     let requests: Int
+    let answered: DulcetMacAnsweredFocus
 
     func makeNSView(context: Context) -> DulcetMacToolbarFieldFocusView { DulcetMacToolbarFieldFocusView() }
 
     func updateNSView(_ view: DulcetMacToolbarFieldFocusView, context: Context) {
-        guard requests > view.answered else { return }
-        view.answered = requests
+        guard requests > answered.count else { return }
+        answered.count = requests
         view.focus(prompt)
     }
 }
 
+/// How many requests have been answered, kept by the field's owner: a page that swaps its rows for what was
+/// found gets a new view here, and answering again would select the letters just typed.
+final class DulcetMacAnsweredFocus {
+    fileprivate var count = 0
+}
+
 final class DulcetMacToolbarFieldFocusView: NSView {
-    fileprivate var answered = 0
     private var attempt: Task<Void, Never>?
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }

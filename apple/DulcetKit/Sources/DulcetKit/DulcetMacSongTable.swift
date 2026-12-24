@@ -752,12 +752,29 @@ struct DulcetMacSongsMenu: View {
                 }
             }
             Section {
+                library
                 downloads(tracks)
                 DulcetMacSongsPlaylistMenuItem(tracks: tracks)
             }
             Section { favorites }
         }
         .dulcetMenuGlyphs()
+    }
+
+    /// Adds those that aren't in My Library yet.
+    @ViewBuilder private var library: some View {
+        if let session = store.librarySession, store.libraryIsPicked {
+            let missing = songs.filter { song in
+                song.favouriteTarget.map { session.myLibraryMembership($0, albumRawID: song.albumID?.rawID) != .added } ?? false
+            }
+            if !missing.isEmpty {
+                Button(DulcetStrings.addToLibrary, systemImage: "plus.circle") {
+                    for song in missing {
+                        if let target = song.favouriteTarget { session.setMyLibraryMembership(target, added: true, albumRawID: song.albumID?.rawID) }
+                    }
+                }
+            }
+        }
     }
 
     /// Download what isn't here and isn't on its way, or remove what is.
