@@ -71,6 +71,49 @@ class LibraryDepthTest {
         assertEquals(1, cache.libraryDepthState().pinCount)
     }
 
+    @Test fun whatWasOpenedFromSearchComesBackLatestFirstWithoutAskingTheServer() = readerTest { env ->
+        val cache = env.store.bind(binding)
+        cache.writeEntities(stamp(cache), CacheEntitySource.ListPage, CacheEntities(
+            albums = listOf(CacheAlbumRecord("same", "Album")),
+            artists = listOf(CacheArtistRecord("same", "Artist One")),
+            tracks = (1..25).map { track("t$it") },
+        ))
+        val reader = env.reader()
+        reader.setOnline(false)
+        val opened = Publications(env.server)
+        reader.open(LibraryQuery.RecentlySearched, opened)
+        assertTrue(opened.last.items.isEmpty())
+        fun open(kind: String, id: String) = reader.changeLibraryDepth { it.cache.recordSearched(kind, id) }
+        fun rows() = opened.last.items.map { it::class.simpleName + ":" + it.rawId }
+        open("album", "same"); open("artist", "same"); open("song", "t1")
+        assertEquals(listOf("Track:t1", "Artist:same", "Album:same"), rows())
+        open("album", "same")
+        assertEquals(listOf("Album:same", "Track:t1", "Artist:same"), rows(), "opened again it moves up, and stands there once")
+
+        cache.setLibraryPin("album", "same", true)
+        (2..25).forEach { open("track", "t$it") }
+        assertEquals(20, opened.last.items.size)
+        assertEquals("Track:t25", rows().first())
+        reader.changeLibraryDepth { it.cache.clearRecentSearches() }
+        assertTrue(opened.last.items.isEmpty())
+        assertEquals(1, cache.libraryDepthState().pinCount)
+        assertTrue(env.server.log.isEmpty())
+    }
+
+    @Test fun whatTheServerNoLongerHasLeavesTheRecentlySearched() = readerTest { env ->
+        val cache = env.store.bind(binding)
+        cache.writeEntities(stamp(cache), CacheEntitySource.ListPage, CacheEntities(
+            albums = listOf(CacheAlbumRecord("kept", "Kept"), CacheAlbumRecord("deleted", "Deleted")),
+        ))
+        cache.recordSearched("album", "kept")
+        cache.recordSearched("album", "deleted")
+        cache.recordSearched("album", "never seen here")
+        assertTrue(cache.markAlbumNotFound(cache.issue(), "deleted"))
+        val opened = Publications(env.server)
+        env.reader().open(LibraryQuery.RecentlySearched, opened)
+        assertEquals(listOf("kept"), opened.ids())
+    }
+
     @Test fun releaseMetadataParsesPersistsAndEarlierReadCannotOverwriteIt() = withSeenCache { store, _ ->
         val cache = store.bind(binding)
         val parsed = parseReaderAlbumList(body(""""albumList2":{"album":[{"id":"new","name":"New","year":2026,"releaseTypes":["ep"],"originalReleaseDate":{"year":2026,"month":10,"day":16},"releaseDate":{"year":2026,"month":12,"day":4}}]}""").body).single()
@@ -167,10 +210,14 @@ class LibraryDepthTest {
         val reader = env.reader(downloads = object : DownloadedTrackSource {
             override fun downloadedTrackRawIds(serverId: String) = setOf("kept", "also-kept", "also-kept-two", "another-release")
             override fun downloadedPlaylistRawIds(serverId: String) = listOf("mix")
+            override fun trackSets(serverId: String) = downloadedTrackRawIds(serverId).let {
+                DownloadedTrackSets(it, it, newestFirst = listOf("another-release", "also-kept", "kept", "also-kept-two"))
+            }
         })
         reader.setOnline(false)
         fun open(query: LibraryQuery) = Publications(env.server).also { reader.open(query, it) }
         assertEquals(listOf("other-album", "b-side", "album"), open(LibraryQuery.DownloadedAlbums).ids(), "an album with no downloaded song is not listed")
+        assertEquals(listOf("b-side", "other-album", "album"), open(LibraryQuery.DownloadedAlbumsRecent).ids(), "by its latest download")
         val artists = open(LibraryQuery.DownloadedArtists)
         assertEquals(listOf("artist-1", "artist-2"), artists.ids())
         val rows = artists.last.items.filterIsInstance<LibraryItem.Artist>()

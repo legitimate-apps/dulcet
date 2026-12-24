@@ -30,6 +30,7 @@ enum DulcetStrings {
     static func fold(_ list: String) -> String { formatted("library.fold", "Hide %@", list) }
     static func unfold(_ list: String) -> String { formatted("library.unfold", "Show %@", list) }
     static let newInMyLibrary = text("myLibrary.new", "New in My Library")
+    static let recentlyDownloaded = text("downloaded.recent", "Recently Downloaded")
     static let newOnServer = text("serverLibrary.new", "New on the Server")
     static let openServerLibrary = text("serverLibrary.open", "Open Server Library")
     static let noAlbums = text("myLibrary.none.albums", "No Albums")
@@ -340,6 +341,7 @@ enum DulcetStrings {
     static let album = text("search.kind.album", "Album")
     static let artist = text("search.kind.artist", "Artist")
     static let track = text("search.kind.track", "Song")
+    static let searchKindPlaylist = text("search.kind.playlist", "Playlist")
     static let tlsTitle = text("tls.title", "This Server’s Certificate Isn’t Trusted")
     static let tlsBody = text("tls.body", "Dulcet stopped before sending account credentials. There is no “continue anyway” option.")
     static let tlsWhy = text("tls.why", "Why Dulcet stopped the connection")
