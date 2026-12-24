@@ -1232,7 +1232,7 @@ internal class PlaybackQueueController(
         }
         failureChain += failed.queueEntryId
         if (owner != PlaybackFailureOwner.Track) return stop
-        if (failureChain.size >= MAX_CONSECUTIVE_FAILED_ENTRIES) return stop
+        if (failureChain.size >= if (state.station == null) MAX_CONSECUTIVE_FAILED_ENTRIES else MAX_CONSECUTIVE_FAILED_IN_STATION) return stop
         val target = state.otherEntryIndex(travel) ?: return stop
         if (state.entries[target].queueEntryId in failureChain) return stop
         // An entry already skipped past since the person last acted failed then too: one pass.
@@ -1701,6 +1701,12 @@ internal class PlaybackQueueController(
          * the server than about the tracks, and each automatic skip costs a request (§12.12).
          */
         const val MAX_CONSECUTIVE_FAILED_ENTRIES = 5
+
+        /**
+         * A station's songs can all be from one streaming service that has just gone. The server gives the
+         * next page without it, so the queue passes what it already holds: a page and what was left of the last.
+         */
+        const val MAX_CONSECUTIVE_FAILED_IN_STATION = 40
 
         /** AutoPlay asks for more when fewer entries than this follow the current one. */
         const val AUTOPLAY_LOW_WATER = 2
