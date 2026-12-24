@@ -8775,6 +8775,15 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-23 — Dulcet Server reads covers before they are asked for (§29).** The first page to show an
+album waited until each of its songs' pictures had been read. After a start and after a scan the server
+now reads the ones it does not know, one file at a time at the lowest priority, the newest and the most
+played albums first. It waits while a scan runs, music is transcoded or a request is being answered, a
+long download for its first half minute. What was read is remembered by the file's identity, so a restart
+goes on where it stopped, and a file without a picture is asked once until it changes. A page that meets
+an unread cover reads it as before. The address of a picture is given out before it is written down, so
+asking for addresses no longer waits for a scan to finish writing.
+
 **2026-12-23 — On Apple, Next plays the song that is prepared already (§12.8).** Every Next used to throw the
 preloaded item away and open the same song again, so on a slow link the listener waited for bytes that had just
 been there. Next now takes the item over when its first bytes are here and it is the entry Next goes to; the
