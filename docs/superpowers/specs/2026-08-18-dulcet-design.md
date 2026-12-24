@@ -8798,6 +8798,37 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-24 — A slow source is answered for, not waited for (§29.10).** MusicBrainz took 8 to 11 s for an answer
+(**OBSERVED** 2026-12-24) and the server gave up on a connection after 5, so no album from Discover could be opened,
+however often one tried, and nothing was kept for the next time. Now the source gets its time in the background and a
+person gets an answer after 4 s. The server also reads the albums of a shelf that are not here ahead of the first tap,
+one after another.
+
+**2026-12-24 — An artist's songs lead with the ones most people know (§18.1, §29.4.1).** The order came from ListenBrainz
+alone, whose listeners prefer other songs than most people do. OBSERVED on a library of 44,434 songs (2026-12-24): of the
+first five Top Songs of 12 well-known artists, 41 of 60 were among the first ten held songs of Deezer's list for the
+artist, and for Tyler, The Creator none. Deezer's list now counts two and a half times ListenBrainz's place (`SongOrder`).
+It doesn't decide alone: OBSERVED the same day, it lacked "drivers license" for Olivia Rodrigo and "Supalonely" for BENEE
+and led with Christmas songs for Glen Campbell. With both, the same comparison gives 60 of 60. A Christmas song, or any
+song on a Christmas record, goes by ListenBrainz's place, and a song less than a year old stands at most ten places above
+it: Deezer's list had a four-month-old record of Phoebe Bridgers before "Kyoto" and "Motion Sickness". A limit for every
+song, whatever its age, brought the 60 down to 53 to 57. An artist of the same name at
+Deezer counts only when enough of the songs and albums held here are theirs (`KnownSongs`); otherwise ListenBrainz's order
+stays. Copies such as "(Album Version)" are one song, and another version such as "(Extended Version)" comes after the
+ordinary one where that is held. The number of listeners behind Home and Radio stays ListenBrainz's: an artist's songs
+exchange their figures. Top Songs, search, Home, Radio and the playlist maker follow the one order. `dulcetListens` is
+now the number of listeners times 100, so that a figure an app remembers from an earlier answer, which counted plays,
+doesn't stand above a new one; only comparing two of them means anything.
+
+**2026-12-24 — An update keeps the server's `instanceId`, and nobody waits for a picture from outside (§29.10, §30).**
+Schema 16 writes to the journal while it migrates, before the server compares the journal with its marker. So the
+update looked like a break in the history, the server took a new `instanceId`, and apps that knew it asked to remove
+their downloads and start over. Every update from schema 15 or older to 16 does this without the change made here.
+A picture for Discover comes from the Cover Art Archive or Deezer and can take a minute (**OBSERVED** 2026-12-24: 9
+to 88 s). The server held the request until it was there, and an app has four to six connections to its server in
+all, so a page opened after New stood empty for 25 s. At most two of a person's requests now wait for such a picture,
+a second at most; the others are told to come back at once, and the fetching goes on. The server fetches a shelf's
+pictures when it hands out the shelf. The app sends at most two such requests at a time.
 **2026-12-24 — A damaged song that plays gets a loudness, and the log says why one has none (§29.2).** One bad
 frame used to leave a song without a level for good, and the log named only the track. The strict decode still
 comes first, because a share that falters must not leave a wrong value. After three refusals and six hours the
@@ -8828,6 +8859,11 @@ the controls that guard credentials, release signing and the PROD channel, self-
 migration fixtures, and the ones that run the apps' own download and account-removal code. Older entries name
 scripts that no longer exist.
 
+**2026-12-24 — Radio on Apple TV (§29.11).** The page, its stations and the songs of a connected service are there as on
+the other Apple platforms, with the request in the heart's place; a service is connected on another device. Its sections
+are now seven, so the bar names them in words, with a glass for Search, as Apple's own apps do. Discover and the Wishlist
+page stay away from it.
+
 **2026-12-23 — Radio plays songs the server doesn't have, from the streaming services each person connects (§29.4.2).** A
 Music Assistant beside the server plays them; Dulcet Server signs on to it as eight UPnP players and passes a song on
 from memory while it plays. Such a song has an id and a table of its own, belongs to one person and is never in
@@ -8836,8 +8872,8 @@ streaming cache. Its node carries `dulcetService` and `isrc`, and where a librar
 request of §30.7. `dulcetStreaming` (docs/dulcet-server/dulcet-streaming-extension.md) lets each person connect their
 own services and put the one to ask first on top; the server makes a user for them at Music Assistant, because a source
 that belongs to nobody there is open to every user (OBSERVED, 2.11.1). An iPhone signs in to Apple Music with the
-system's own question, so the iOS app declares `NSAppleMusicUsageDescription` (§22.3's allowlist); ASSUMED until it has
-been done on a device. Without the setting, or on another server, nothing of this shows.
+system's own question, so the iOS app declares `NSAppleMusicUsageDescription` (§22.3's allowlist; OBSERVED on an
+iPhone 11 Pro Max, iOS 27, 2026-12-24: one Allow, no password). Without the setting, or on another server, nothing of this shows.
 
 **2026-12-23 — The people of a playlist, in the app (`dulcetLibrary` v4, §29.9).** Whoever made a playlist and
 may share adds and removes people who have an account on the server, and each of them can leave. The playlist's
@@ -17864,8 +17900,8 @@ The core's public shelf ids are available to shells and future system surfaces.
 | `hearTheRest` | album | some but not all songs in the caller's library and the album itself not added; most recently played or added first |
 | `because1` `because2` `because3` | album | from each artist similar to one the caller plays most, their most popular album the caller does not know; most similar first |
 
-Popularity is the number of ListenBrainz listeners of a song, from the stored answers `getTopSongs` uses, matched by
-the same rule; an album's is the median over its songs, with an unmatched song as zero. The figures live in
+Popularity is a number of ListenBrainz listeners. Which of an artist's songs carries which of the artist's figures
+follows the order `getTopSongs` uses, for which Deezer is told the artist's name (§28, 2026-12-24); an album's is the median over its songs, with an unmatched song as zero. The figures live in
 `track_popularity` and `album_popularity`, updated in the background when an artist's answer arrives, after a scan and at
 startup. The first release date behind `newReleases` is the MusicBrainz release group's, found from the album's release id through
 the shared polite queue after a scan and at startup, albums in the window first and one at a time, then every other album
@@ -18202,8 +18238,11 @@ Dulcet Server implements design step 1 in
 [the approved Discover and Wishlist design](2026-10-22-discover-and-wishlist-design.md).
 The independent `discover=on|off` and `wishlist=on|off` switches default on. All four upstream
 bases are settings. MusicBrainz, ListenBrainz and its labs, and Cover Art Archive requests stay
-server-side, use the Dulcet Server/repository User-Agent, serialize per origin and obey
-Retry-After/rate headers. No token, user credentials or account identity reaches an upstream.
+server-side, use the Dulcet Server/repository User-Agent and obey Retry-After/rate headers.
+Requests to one origin start at least its gap apart. Four may be under way at MusicBrainz and at
+ListenBrainz, six for pictures, one everywhere else. An answer a person waits for goes out after 4 s
+in all: with the expired version of what is still on its way, or as `upstream-unavailable` with
+`retryAfterSeconds` 3. The source then has up to 30 s, and the next request finds what it said. No token, user credentials or account identity reaches an upstream.
 
 Metadata raw caches are shared across users; visibility, matches and rejected pairs are projected
 locally afterward. Valid stale data survives source failure for at most 90 days, with age/stale
@@ -18241,7 +18280,7 @@ later core/app/conformance controls and pre-PROD conditions.
 
 ### 29.11 Radio in the apps
 
-The Radio tab (iPhone, iPad, Mac; not Apple TV) draws `dulcetRadio`'s sections where the server advertises version 1, and
+The Radio tab (iPhone, iPad, Mac, Apple TV) draws `dulcetRadio`'s sections where the server advertises version 1, and
 otherwise the same page from plain OpenSubsonic: Artist Stations from the artists of `getAlbumList2` `frequent` then
 `random`, Stations by Genre from `getGenres` (at least 25 songs, the twenty largest; the rest with at least 50 are More
 Genres, A to Z),
@@ -18360,7 +18399,8 @@ apps use `start=now`, not a snapshot. The OpenSubsonic path keeps every rule it 
   least 90 days of it. A catalog entity needs only its newest row: the feed skips one with a later row
   for the same entity. Keep `instanceId` outside the database, regenerate it whenever journal
   continuity cannot be proven (a restore, a copy, a rollback), and embed it in cursors, revisions
-  and ETags. Mint ids randomly so a restore can never reissue one. Keep the merge mapping for as
+  and ETags. A migration that writes to the journal keeps it: `api_journal_opened` in `meta` holds
+  where the journal stood when the database was opened, until the server has compared it. Mint ids randomly so a restore can never reissue one. Keep the merge mapping for as
   long as the server runs. Signed media URLs live six hours; signed artwork URLs a week.
 - Hold the shared queue per user with its revision, a separate playback record written only by the
   active device, and relay of commands to that device's event stream.

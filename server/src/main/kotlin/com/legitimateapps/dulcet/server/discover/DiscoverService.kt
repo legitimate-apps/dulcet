@@ -3,9 +3,12 @@ package com.legitimateapps.dulcet.server.discover
 import com.legitimateapps.dulcet.server.ServerContext
 import com.legitimateapps.dulcet.server.v1.*
 import com.legitimateapps.dulcet.server.wishlist.*
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.*
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /** Cache public metadata first; visibility, rejected matches and availability are always local. */
 class DiscoverService(private val ctx:ServerContext) {
@@ -132,7 +135,7 @@ class DiscoverService(private val ctx:ServerContext) {
     }
     suspend fun shelf(userId:String,id:String,page:PageRequest):DiscoverPage<DiscoverItem> {
         val matching=ctx.discoverMatcher.session(userId)
-        return page(userId,"shelf:$id",page,{shelves.shelf(userId,id)},::itemJson,{readItem(it.obj())},{project(userId,it,matching=matching)})
+        return page(userId,"shelf:$id",page,{shelves.shelf(userId,id)},::itemJson,{readItem(it.obj())},{project(userId,it,matching=matching)}).also { fetchAhead(it.items);openAhead(it.items) }
     }
     suspend fun playlists(userId:String,query:String,page:PageRequest):DiscoverPage<PlaylistSummary> {
         require(query.codePointCount(0,query.length)<=500)
@@ -149,13 +152,14 @@ class DiscoverService(private val ctx:ServerContext) {
         return DiscoverArtistPage(project(userId,item.value,matching=matching),albums(userId,mbid,PageRequest(),matching))
     }
     suspend fun album(userId:String,mbid:String,releaseId:String?=null):DiscoverAlbumPage {
-        enabled();deezerId(mbid)?.let { return openAlbum(userId,it) };val group=canonicalMbid(mbid);val item=ctx.musicBrainz.album(group);val metadata=ctx.musicBrainz.editions(group)
+        enabled();deezerId(mbid)?.let { return openAlbum(userId,it) };val group=canonicalMbid(mbid);val (item,metadata)=albumOf(group)
         val editions=metadata.value.sortedWith(compareBy<Edition> { it.releaseDate ?: "9999" }.thenBy { it.releaseMbid })
         val selected=if(releaseId==null)editions.firstOrNull() else editions.firstOrNull { it.releaseMbid==canonicalMbid(releaseId) } ?: throw ApiProblem(404,"not-found")
         val matching=ctx.discoverMatcher.session(userId)
         val tracks=if(selected==null)DiscoverPage(emptyList(),null,metadata.age) else albumTracks(userId,group,selected.releaseMbid,PageRequest(),matching)
         return DiscoverAlbumPage(withArtist(userId,project(userId,item.value,editions,matching)).forPage(),editions,selected?.releaseMbid,tracks)
     }
+    private suspend fun albumOf(group:String)=coroutineScope { val album=async { ctx.musicBrainz.album(group) };val editions=ctx.musicBrainz.editions(group);album.await() to editions }
     suspend fun albumTracks(userId:String,groupMbid:String,releaseMbid:String,page:PageRequest,matching:DiscoverMatcher.MatchingSession=ctx.discoverMatcher.session(userId)):DiscoverPage<DiscoverItem> {
         val group=canonicalMbid(groupMbid);val release=canonicalMbid(releaseMbid)
         val art=ids.register(DiscoverItem(kind=DiscoverKind.Album,title="Album",externalIds=mapOf(DiscoverKind.Album.registryKey to group))).artworkId
@@ -173,7 +177,36 @@ class DiscoverService(private val ctx:ServerContext) {
         })
         return DiscoverPlaylistPage(playlist.value.summary,entries)
     }
+    private val background=CoroutineScope(SupervisorJob()+Dispatchers.IO)
+    private val fetching=ConcurrentHashMap<String,Deferred<DiscoverImage>>()
+    private val waiting=ConcurrentHashMap<String,Int>()
+    private val fetchedAhead=ConcurrentHashMap.newKeySet<String>()
+    private val ahead=Semaphore(3)
+    private val albumsAhead=Semaphore(1)
+    fun close() { background.cancel() }
+    private fun picture(id:String)=fetching.computeIfAbsent(id) { background.async { try { readArtwork(id) } finally { fetching.remove(id) } } }
+
+    /**
+     * A picture comes from somebody else's server and can take a minute, while a device has as few as four connections for
+     * everything it asks here. So at most two of a person's requests wait for one, and a second at most. The others hear
+     * "not now" at once, the fetching goes on, and the next request finds the picture.
+     */
     suspend fun artwork(userId:String,id:String):DiscoverImage {
+        val patience=if(waiting.merge(userId,1,Int::plus)!!<=2)1_000L else 100L
+        try { return withTimeoutOrNull(patience) { picture(id).await() } ?: throw UpstreamUnavailable(2_000) }
+        finally { waiting.computeIfPresent(userId) { _,n -> if(n>1)n-1 else null } }
+    }
+    /** What a shelf shows is fetched when the shelf is read, a little before its covers are asked for. */
+    private fun fetchAhead(items:List<DiscoverItem>) {
+        val wanted=items.mapNotNull { it.artworkId }.filter(fetchedAhead::add)
+        for(id in wanted) background.launch { ahead.withPermit { try { picture(id).await() } catch(e:Exception) { fetchedAhead.remove(id);currentCoroutineContext().ensureActive() } } }
+    }
+    /** The albums a shelf offers that are not here, so that a tap finds their songs also on a day when MusicBrainz takes 10 s for an answer. */
+    private fun openAhead(items:List<DiscoverItem>) {
+        val wanted=items.filter { it.kind==DiscoverKind.Album && it.availability.status!="held" }.mapNotNull { it.externalIds[DiscoverKind.Album.registryKey] }.filter(fetchedAhead::add)
+        for(group in wanted) background.launch { albumsAhead.withPermit { try { albumOf(group) } catch(e:Exception) { fetchedAhead.remove(group);currentCoroutineContext().ensureActive() } } }
+    }
+    private suspend fun readArtwork(id:String):DiscoverImage {
         // Artwork remains usable from existing references while discovery is disabled.
         val edge=if(id.endsWith(LARGE))PAGE else CoverArtClient.TILE
         val source=ids.artwork(plainArtwork(id)) ?: throw ApiProblem(404,"not-found")

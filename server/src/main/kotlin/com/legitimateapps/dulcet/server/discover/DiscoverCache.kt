@@ -2,10 +2,21 @@ package com.legitimateapps.dulcet.server.discover
 
 import com.legitimateapps.dulcet.server.db.Db
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 
 class UpstreamNotFound : RuntimeException("Discovery item not found")
 data class Cached<T>(val value:T,val age:CacheAge,val generation:String,val dependencies:Map<String,String> = emptyMap())
@@ -16,15 +27,29 @@ data class CacheKey(val baseUrl:String,val path:String,val query:Map<String,Stri
         return MessageDigest.getInstance("SHA-256").digest(parts.joinToString("") { "${it.toByteArray().size}:$it" }.toByteArray()).joinToString("") { "%02x".format(it) }
     }
 }
+/**
+ * In the context of an answer a person waits for: all sources together get [PATIENCE], then the answer goes out with what is
+ * there. Without it, as in work nobody sees, a source may take as long as it does.
+ */
+class SomebodyWaits:AbstractCoroutineContextElement(Key) {
+    companion object Key:CoroutineContext.Key<SomebodyWaits> { const val PATIENCE=4_000L }
+    private val until=System.nanoTime()+PATIENCE*1_000_000
+    /** Never nothing, so that what is stored is still read after a slow source. */
+    fun left()=((until-System.nanoTime())/1_000_000).coerceAtLeast(250)
+}
 class DiscoverCache(private val db:Db,private val clock:DiscoverClock=SystemDiscoverClock,private val byteBudget:Long=256L*1024*1024,private val diagnostics:DiscoverDiagnostics=DiscoverDiagnostics.shared) {
     companion object {
         const val HOUR=3_600_000L
         const val DAY=24*HOUR
         const val MAX_AGE=90*DAY
+        /** How long a person waits for something newer than what is stored, and when to ask again for what is not. */
+        private const val RENEW_PATIENCE=700L
+        private const val COME_BACK=3_000L
         private const val ACCESS_TOUCH_INTERVAL=60_000L
     }
-    // Fixed stripes bound memory even under arbitrarily many search strings.
-    private val locks=Array(64) { Mutex() }
+    // Fixed stripes bound memory even under arbitrarily many search strings. So many of them that a page
+    // hardly ever shares one with a picture that is slow to come.
+    private val locks=Array(4096) { Mutex() }
     init {
         require(byteBudget>0)
         db.write {
@@ -37,13 +62,36 @@ class DiscoverCache(private val db:Db,private val clock:DiscoverClock=SystemDisc
         }
     }
     private data class Entry(val status:Int,val body:ByteArray,val fetched:Long,val accessed:Long,val generation:String)
+    private val background=CoroutineScope(SupervisorJob()+Dispatchers.IO)
+    private val running=ConcurrentHashMap<String,Deferred<Cached<*>>>()
+    fun close() { background.cancel() }
+    /**
+     * What is stored, or else what [fetch] brings. Where [SomebodyWaits], a source that takes longer goes on without them:
+     * they get the expired answer if there is one, or are told to come back, and find the new one then.
+     */
     suspend fun <T> read(key:CacheKey,ttlMillis:Long,decode:(ByteArray)->T,fetch:suspend ()->UpstreamResponse):Cached<T> {
+        val waits=currentCoroutineContext()[SomebodyWaits] ?: return fetched(key,ttlMillis,decode,fetch)
+        val digest=key.digest()
+        @Suppress("UNCHECKED_CAST")
+        val answer=running.computeIfAbsent(digest) { background.async { try { fetched(key,ttlMillis,decode,fetch) } finally { running.remove(digest) } } } as Deferred<Cached<T>>
+        val left=waits.left()
+        withTimeoutOrNull(minOf(left,RENEW_PATIENCE)) { answer.await() }?.let { return it }
+        expired(digest,decode)?.let { return it }
+        return withTimeoutOrNull((left-RENEW_PATIENCE).coerceAtLeast(1)) { answer.await() } ?: throw UpstreamUnavailable(COME_BACK)
+    }
+    private fun <T> expired(digest:String,decode:(ByteArray)->T):Cached<T>? {
+        val now=clock.wallMillis()
+        val entry=stored(digest)?.takeIf { it.status==200 && now-it.fetched<=MAX_AGE } ?: return null
+        val value=try { decode(entry.body) } catch(_:Exception) { return null }
+        return Cached(value,CacheAge(entry.fetched,(now-entry.fetched).coerceAtLeast(0)/1000,true),entry.generation,mapOf(digest to entry.generation))
+    }
+    private fun stored(digest:String)=db.read { single("SELECT status,body,fetched,accessed,generation FROM discover_cache WHERE key=?",digest) { Entry(it.int("status"),it.bytes("body")!!,it.long("fetched"),it.long("accessed"),it.string("generation")) } }
+    private suspend fun <T> fetched(key:CacheKey,ttlMillis:Long,decode:(ByteArray)->T,fetch:suspend ()->UpstreamResponse):Cached<T> {
         require(ttlMillis>0)
         val digest=key.digest()
         return locks[(digest.hashCode() and Int.MAX_VALUE)%locks.size].withLock {
             val now=clock.wallMillis()
-            val entry=db.read { single("SELECT status,body,fetched,accessed,generation FROM discover_cache WHERE key=?",digest) { Entry(it.int("status"),it.bytes("body")!!,it.long("fetched"),it.long("accessed"),it.string("generation")) } }
-                ?.takeIf { (now-it.fetched).coerceAtLeast(0)<=MAX_AGE }
+            val entry=stored(digest)?.takeIf { (now-it.fetched).coerceAtLeast(0)<=MAX_AGE }
             val age=entry?.let { (now-it.fetched).coerceAtLeast(0) }
             val previous=if(entry?.status==200) try { decode(entry.body) } catch(e:CancellationException) { throw e } catch(_:Exception) { null } else null
             if(entry!=null && age!! < if(entry.status==404) DAY else ttlMillis) {

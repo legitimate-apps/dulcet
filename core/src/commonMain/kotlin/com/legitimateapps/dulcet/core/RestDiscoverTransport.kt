@@ -1,6 +1,8 @@
 package com.legitimateapps.dulcet.core
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.*
 import kotlin.time.Clock
 import kotlin.time.Instant
@@ -52,8 +54,10 @@ internal class RestDiscoverTransport(
     private fun summary(body: JsonObject) = DiscoverPlaylistSummary(body.discoverRequired("id"), body.discoverRequired("title"),
         body.discoverText("creator"), body.discoverInteger("trackCount"))
     private fun age(body: JsonObject) = DiscoverAge(body.discoverTime("fetchedAt"), body.discoverLong("ageSeconds"), wall(), body.discoverFlag("stale") ?: false, false)
+    /** These pictures come to the server from elsewhere and can be slow: they never hold every connection a page needs. */
+    private val artworkSlots = Semaphore(2)
     override suspend fun artwork(artworkId: String): DiscoverResult<ByteArray> = wire.result {
-        val response = reader.sendBinary("getDulcetDiscoverCoverArt", mapOf("id" to artworkId), DISCOVER_ART_LIMIT)
+        val response = artworkSlots.withPermit { reader.sendBinary("getDulcetDiscoverCoverArt", mapOf("id" to artworkId), DISCOVER_ART_LIMIT) }
         val bytes = response.body
         if (response.statusCode == 429) wire.checkStatus(response.statusCode, response.headers.retryAfter)
         when (val envelope = bytes.inspectSubsonicBinaryEnvelope()) {

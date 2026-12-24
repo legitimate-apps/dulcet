@@ -89,7 +89,7 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
             val library = ctx.db.read {
                 val visible = ctx.access.catalogPredicate(user, "track", "t")
                 val catalog = "${string("SELECT value FROM meta WHERE key='last_scan'")} ${long("SELECT COUNT(*) FROM track")}"
-                val figures = "${long("SELECT SUM(listeners) FROM track_popularity")} ${long("SELECT COUNT(compilation) FROM album_first_release")}"
+                val figures = "${string("SELECT value FROM meta WHERE key='${com.legitimateapps.dulcet.server.discover.SongPopularity.STAMP}'")} ${long("SELECT COUNT(compilation) FROM album_first_release")}"
                 synchronized(held) {
                     held[visible]?.takeIf { it.catalog == catalog && (it.figures == figures || System.currentTimeMillis() - it.at < FIGURES_AGE) }?.let { return@read it.library }
                     building[visible]?.let {
@@ -447,9 +447,10 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
             val beside = similar(library, top, answer(library, top.id)).keys.sumOf { library.artists.getValue(it).songs.size }
             if (listener.ranked.sumOf { library.artists.getValue(it).songs.size } + beside >= MIN_SONGS) {
                 add(Tile("you", "Your Station", "you", cover(top)))
-                ctx.serviceSongs.discovery(user, MIN_SONGS)?.let { add(Tile("discovery", "Discovery", "discovery", it)) }
             }
         }
+        // It needs nothing of the library's: whoever is new here has played nothing of it yet.
+        ctx.serviceSongs.discovery(user, MIN_SONGS)?.let { add(Tile("discovery", "Discovery", "discovery", it)) }
         val unheard = unheardSongs(library, listener)
         if (unheard.size >= MIN_SONGS) add(Tile("unheard", "Unheard", "unheard", "al-${unheard.first().albumId}"))
         if (leftSongs(library, listener).size >= MIN_SONGS) add(Tile("rest", "Keep Going", "rest", listener.startedAlbums.maxBy { it.value }.key.let { "al-$it" }))

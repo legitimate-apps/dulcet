@@ -22,7 +22,7 @@ private struct DulcetSongRequestWatch: ViewModifier {
         content
             .environment(requests)
             .task(id: songs.isEmpty ? nil : store.librarySession?.account?.providerInstanceID) {
-                guard !songs.isEmpty, let session = store.librarySession, let reader = session.discover else { return }
+                guard !songs.isEmpty, let session = store.librarySession, let reader = session.songRequests else { return }
                 let model = DulcetDiscoverModel(reader: reader, initialPublication: session.discoverPublication)
                 model.open()
                 requests.model = model
@@ -32,8 +32,8 @@ private struct DulcetSongRequestWatch: ViewModifier {
                 }
                 reader.refreshWishlist(.init())
                 while (try? await Task.sleep(for: .seconds(30))) != nil {
-                    // Only a request that is on its way changes by itself.
-                    if model.publication?.wishes.contains(where: { !$0.isRefused && !["fulfilled", "unavailable"].contains($0.wish?.state) }) == true {
+                    // A request changes by itself until its music is there, also after it once said there is none.
+                    if model.publication?.wishes.contains(where: { !$0.isRefused && $0.wish?.state != "fulfilled" }) == true {
                         reader.refreshWishlist(.init())
                     }
                 }
@@ -50,7 +50,6 @@ struct DulcetStreamedSongRequest<Otherwise: View>: View {
     @ViewBuilder var otherwise: () -> Otherwise
 
     var body: some View {
-#if os(iOS) || os(macOS)
         if let isrc = track.streamed?.isrc, let model = requests?.model, model.publication?.access.requestsAvailable == true {
             DulcetRequestButton(
                 item: .song(isrc: isrc, title: track.title, artist: track.artistNames.first), model: model,
@@ -59,7 +58,6 @@ struct DulcetStreamedSongRequest<Otherwise: View>: View {
         } else {
             otherwise()
         }
-#endif
     }
 }
 

@@ -6,89 +6,128 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** One of an artist's recordings as an outside popularity source ranks it, most popular first: how often it was played, and by how many people. */
 data class PopularRecording(val recordingMbid: String?, val title: String, val listens: Long, val listeners: Long = 0)
 
 /**
- * Where an artist's popular songs come from. Kept this small so the source can move behind the
- * Connections layer as a capability without touching the ranking.
- *
- * [cachedTopRecordings] answers from what is already stored and never waits on the network: a
- * request's latency must not reveal whether another account opened the artist recently, and a
- * page load must not wait on an outside service. Null means no stored answer; the caller ranks as
- * if popularity did not exist. Only the artist's MusicBrainz id ever goes upstream.
+ * Looks up queued artists in the background, one at a time; one already waiting is not queued twice. What somebody is
+ * looking at goes [first][add]; before each of the others passes [between]. An outside service that doesn't answer is left alone for a while and asked again.
  */
-interface ArtistPopularity {
-    suspend fun cachedTopRecordings(artistMbid: String): List<PopularRecording>?
-    /** Asks for these artists to be fetched in the background; returns at once. */
-    fun refresh(artistMbids: Collection<String>) {}
-}
-
-/** Runs [lookup] for each queued artist id, one at a time; an id already waiting is not queued twice. */
-internal class ArtistLookupQueue(private val scope: CoroutineScope, private val lookup: suspend (String) -> Unit) : AutoCloseable {
-    private val queued = ConcurrentHashMap.newKeySet<String>()
-    private val work = Channel<String>(Channel.UNLIMITED)
+internal class ArtistLookupQueue(private val scope: CoroutineScope, private val tries: Int = 1, private val between: Long = 0, private val lookup: suspend (String) -> Unit) : AutoCloseable {
+    private val waiting = LinkedHashSet<String>()
+    private val urgent = LinkedHashSet<String>()
+    private var running: String? = null
+    private val work = Channel<Unit>(Channel.CONFLATED)
     /** Test hook: called after each background lookup finishes, whatever its outcome. */
     @Volatile var after: ((String) -> Unit)? = null
 
     init {
         scope.launch {
-            for (id in work) {
-                try { lookup(id) }
+            for (more in work) while (true) {
+                if (between > 0) withTimeoutOrNull(between) { while (nobodyLooks()) work.receive() }
+                val id = next() ?: break
+                try { for (left in tries - 1 downTo 0) if (done(id, left)) break }
                 catch (e: CancellationException) { throw e }
                 catch (_: Exception) { }
-                finally { queued.remove(id); after?.invoke(id) }
+                finally { synchronized(waiting) { running = null }; after?.invoke(id) }
             }
         }
     }
 
-    fun add(artistMbids: Collection<String>) = artistMbids.mapNotNull(::mbidOrNull).forEach { if (queued.add(it)) work.trySend(it) }
-    override fun close() { work.close(); scope.cancel() }
+    private suspend fun done(id: String, left: Int): Boolean {
+        try { lookup(id); return true }
+        catch (e: UpstreamUnavailable) { if (left == 0) return true; delay((e.retryAfterMillis ?: 0).coerceIn(PAUSE, 60 * PAUSE)) }
+        return false
+    }
+
+    private fun nobodyLooks() = synchronized(waiting) { urgent.isEmpty() && waiting.isNotEmpty() }
+
+    private fun next(): String? = synchronized(waiting) {
+        val from = if (urgent.isNotEmpty()) urgent else waiting
+        running = from.firstOrNull()?.also { from.remove(it) }
+        running
+    }
+
+    fun add(ids: Collection<String>, first: Boolean = false) {
+        synchronized(waiting) {
+            for (id in ids) when {
+                id == running || id in urgent -> {}
+                first -> { waiting.remove(id); urgent.add(id) }
+                else -> waiting.add(id)
+            }
+        }
+        work.trySend(Unit)
+    }
+    override fun close() { scope.cancel(); work.close() }
+
+    private companion object { const val PAUSE = 60_000L }
 }
 
 /**
- * ListenBrainz popularity, stored in the Discover cache. A request reads only the cache; a miss
- * (or an answer past its week) queues the artist for one background worker, which goes through
- * the shared polite queue one artist at a time. Every scan also queues each tagged artist, so a
- * library's artists are usually warm before anyone opens them. Each answer, stored or new, also
- * brings that artist's rows of [SongPopularity] up to date.
+ * What people outside know of the artists held here: the songs most people know each for, from Deezer ([KnownSongs]), and
+ * how many listen to each, from ListenBrainz. [SongOrder] makes one order of the two.
+ *
+ * A request reads only what is stored: a page must not wait for an outside service, and how long an answer takes must not
+ * tell whether somebody else opened the artist lately. An answer that is missing or old is fetched in the background,
+ * at once for an artist somebody opens. After a scan and at the start that goes for every artist, so most are known before
+ * anyone opens them. Every answer also brings the artist's rows of [SongPopularity] up to date. The artist's MusicBrainz
+ * id goes to ListenBrainz and the name to Deezer, nothing else, and only where a ListenBrainz token is set up.
  */
-class ListenBrainzArtistPopularity(
-    private val client: ListenBrainzClient,
-    private val songs: SongPopularity? = null,
+class ArtistPopularity(
+    private val listenBrainz: ListenBrainzClient,
+    private val known: KnownSongs,
+    private val songs: SongPopularity,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-) : ArtistPopularity, AutoCloseable {
-    private val lookups = ArtistLookupQueue(scope) { id -> client.topRecordingsForArtist(id)?.let { songs?.store(id, it.value) } }
-    /** Test hook: called after each background lookup finishes, whatever its outcome. */
-    var afterRefresh: ((String) -> Unit)? by lookups::after
+    between: Long = 4_000,
+) : AutoCloseable {
+    private val counts = ArtistLookupQueue(scope) { mbid ->
+        listenBrainz.topRecordingsForArtist(mbid)?.let { answer -> songs.artists(mbid).forEach { store(it, answer.value) } }
+    }
+    // A library's worth of artists takes an hour or so the first time: nobody waits for it, and Deezer isn't ours to hurry.
+    private val lists = ArtistLookupQueue(scope, tries = 3, between = between) { artist ->
+        if (known.due(listOf(artist)).isEmpty()) return@ArtistLookupQueue
+        known.ask(artist)
+        val mbid = songs.mbid(artist)
+        val counted = mbid?.let(::cached)
+        if (mbid != null && counted == null) counts.add(listOf(mbid))
+        // Without the answer its figures came from, an artist keeps them until it is here again.
+        if (mbid == null || counted != null || !songs.hasFigures(artist)) store(artist, counted.orEmpty())
+    }
+    /** Test hooks: called after each background lookup at ListenBrainz and at Deezer finishes, whatever its outcome. */
+    var afterRefresh: ((String) -> Unit)? by counts::after
+    internal var afterKnown: ((String) -> Unit)? by lists::after
 
-    override suspend fun cachedTopRecordings(artistMbid: String): List<PopularRecording>? {
-        val id = mbidOrNull(artistMbid) ?: return null
-        val cached = try { client.cachedTopRecordingsForArtist(id) }
-            catch (e: CancellationException) { throw e }
-            catch (_: Exception) { null }
-        if (cached == null || cached.age.stale) refresh(listOf(id))
-        return cached?.value
+    // Both queues may bring news of one artist at the same time; the later must see what the earlier one stored.
+    @Synchronized private fun store(artist: String, recordings: List<PopularRecording>) = songs.store(artist, recordings, known.of(artist))
+
+    private fun cached(mbid: String): List<PopularRecording>? = listenBrainz.cachedTopRecordingsForArtist(mbid)?.value
+
+    /** The [held] songs of the artist somebody opened, best known first. [artists] are the rows of that name, [mbid] the id if they share one. */
+    fun order(artists: List<String>, mbid: String?, held: List<HeldSong>): List<RankedSong> {
+        if (!listenBrainz.popularityConfigured) return emptyList()
+        known.due(artists).takeIf { it.isNotEmpty() }?.let { lists.add(it, first = true) }
+        val id = mbidOrNull(mbid)
+        val counted = id?.let(listenBrainz::cachedTopRecordingsForArtist)
+        if (id != null && (counted == null || counted.age.stale)) counts.add(listOf(id), first = true)
+        return SongOrder.of(held, counted?.value.orEmpty(), artists.firstNotNullOfOrNull { known.of(it).ifEmpty { null } }.orEmpty())
     }
 
-    override fun refresh(artistMbids: Collection<String>) {
-        if (client.popularityConfigured) lookups.add(artistMbids)
-    }
-
-    /** Queues every artist the library tags with a MusicBrainz id; called after a scan commits and when the server starts. */
+    /** Queues every artist held here; called after a scan commits and when the server starts. */
     fun refreshLibrary() {
-        if (!client.popularityConfigured || songs == null) return
+        if (!listenBrainz.popularityConfigured) return
         // Off the scanner's thread: the read waits its turn rather than holding up the scan.
         scope.launch {
             songs.reconcile()
-            refresh(songs.artistMbids())
+            counts.add(songs.artistMbids().mapNotNull(::mbidOrNull))
+            lists.add(known.due())
         }
     }
 
-    override fun close() = lookups.close()
+    override fun close() { counts.close(); lists.close() }
 }
 
 /**
