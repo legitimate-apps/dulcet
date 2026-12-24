@@ -811,8 +811,8 @@ class AppleLibraryReaderFacadeTest {
         val c = h.client()
         val grid = WindowRecorder()
         val sub = c.client.subscribeLibraryWindow(GRID, grid)
-        c.onReader { } // the open has run: its publications are queued for the main thread
-        assertTrue(c.onReader { h.server.log.isNotEmpty() }, "the open issued nothing; the test lost its precondition")
+        // Its publications are queued for the main thread, which gets no turn here.
+        waitOnReader(c, "the open to ask the server") { c.onReader { h.server.log.isNotEmpty() } }
         sub.close()
         sub.close()
         pumpFor(300.milliseconds)
@@ -835,8 +835,8 @@ class AppleLibraryReaderFacadeTest {
         val search = SearchRecorder()
         c.client.subscribeLibraryWindow(GRID, grid)
         c.client.subscribeSearch(search).updateQuery("Album 0001")
-        c.onReader { } // both have run on the reader: their first publications are queued for the main thread
-        assertTrue(c.onReader { h.server.log.isNotEmpty() }, "the open issued nothing; the test lost its precondition")
+        // Their first publications are queued for the main thread, which gets no turn here.
+        waitOnReader(c, "the open to ask the server") { c.onReader { h.server.log.isNotEmpty() } }
         c.client.close()
         pumpFor(300.milliseconds)
         assertEquals(listOf(0, 0), listOf(grid.all.size, search.all.size), "a publication was delivered after the client closed")
