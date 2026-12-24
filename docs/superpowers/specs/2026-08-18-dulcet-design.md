@@ -8904,8 +8904,8 @@ scripts that no longer exist.
 stations and the songs of a connected service as on iPhone, and Streaming services is in the account page. A service's
 song is never put in the streaming cache and has the request in the heart's place. A sign-in that a site's cookies end
 opens inside the app and leaves nothing there; every other page opens in a tab of the person's browser. Taste from the
-phone's own library stays Apple's. Five tabs fit a 360 dp phone at 11 sp, so their words no longer grow with the font
-scale there. Android TV keeps its sections.
+phone's own library stays Apple's. Listen Now is called Home there, as on iPhone, so five words fit a 360 dp phone and
+still grow with the font scale. Android TV keeps its sections.
 
 **2026-12-24 — Radio on Apple TV (§29.11).** The page, its stations and the songs of a connected service are there as on
 the other Apple platforms, with the request in the heart's place; a service is connected on another device. Its sections

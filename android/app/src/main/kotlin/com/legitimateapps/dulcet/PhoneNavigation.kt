@@ -24,8 +24,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.legitimateapps.dulcet.shared.R as SharedR
 
-internal const val LISTEN_NOW_LABEL = "Listen Now"
-
 /** The gap Material's navigation bar leaves between its items. The whole-word tests catch a change. */
 private val NAVIGATION_ITEM_GAP = 8.dp
 private const val NAVIGATION_TAB_COUNT = 5
@@ -35,18 +33,15 @@ private val NAVIGATION_ROUNDING_SLACK = 1.dp
 private val NAVIGATION_EDGE_CLEARANCE = 8.dp
 private const val NAVIGATION_LINE_HEIGHT = 1.25f
 private const val NAVIGATION_SIZE_STEP_SP = 0.5f
-/** Five words in one line of a 360 dp phone need a little less than the unscaled size. */
-private const val NAVIGATION_SMALLEST_SP = 11f
 
 /**
  * One type size across all five labels: the font scale honoured as far as the widest word allows on
- * one line, and at least [NAVIGATION_SMALLEST_SP] on a narrow phone. Derived from the bar's width rather than each
+ * one line, and never smaller than the unscaled size. Derived from the bar's width rather than each
  * item's measured width, since items differ by a pixel and would otherwise land on different sizes.
  */
 @Composable
 internal fun PhoneNavigationLabel(text: String, onTextLayout: (TextLayoutResult) -> Unit = {}) {
-    // Tight letters: five words share the bar.
-    val style = LocalTextStyle.current.copy(letterSpacing = 0.sp)
+    val style = LocalTextStyle.current
     val size = phoneNavigationLabelSize()
     BasicText(text, onTextLayout = onTextLayout, maxLines = 1, softWrap = false,
         overflow = TextOverflow.Ellipsis,
@@ -62,10 +57,10 @@ internal fun phoneNavigationColors() = NavigationBarItemDefaults.colors(selected
 
 @Composable
 private fun phoneNavigationLabelSize(): TextUnit {
-    val style = LocalTextStyle.current.copy(letterSpacing = 0.sp)
+    val style = LocalTextStyle.current
     val density = LocalDensity.current
     val measurer = rememberTextMeasurer()
-    val labels = listOf(LISTEN_NOW_LABEL, stringResource(R.string.tab_library),
+    val labels = listOf(stringResource(R.string.tab_home), stringResource(R.string.tab_library),
         stringResource(SharedR.string.library_browse), stringResource(R.string.tab_radio), stringResource(R.string.tab_search))
     val insets = NavigationBarDefaults.windowInsets.asPaddingValues()
     val direction = LocalLayoutDirection.current
@@ -76,7 +71,7 @@ private fun phoneNavigationLabelSize(): TextUnit {
     return remember(labels, style, density, itemWidth) {
         val available = with(density) { itemWidth.roundToPx() }
         val largest = style.fontSize.value
-        val smallest = NAVIGATION_SMALLEST_SP / density.fontScale
+        val smallest = largest / density.fontScale.coerceAtLeast(1f)
         var size = largest
         while (size - NAVIGATION_SIZE_STEP_SP >= smallest && labels.any { label ->
                 measurer.measure(label, style.copy(fontSize = size.sp), maxLines = 1, softWrap = false)

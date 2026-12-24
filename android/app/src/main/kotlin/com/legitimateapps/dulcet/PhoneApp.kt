@@ -271,8 +271,8 @@ internal fun PhoneApp(
             NavigationBarItem(
                 selected = tab == PhoneTab.ListenNow,
                 onClick = { tab = PhoneTab.ListenNow; routes.clear(); saveTab(preferences, PhoneTab.ListenNow) },
-                icon = { Icon(DulcetIcons.Play, null) },
-                label = { PhoneNavigationLabel(LISTEN_NOW_LABEL) },
+                icon = { Icon(DulcetIcons.Home, null) },
+                label = { PhoneNavigationLabel(stringResource(R.string.tab_home)) },
                 colors = phoneNavigationColors(),
                 modifier = Modifier.testTag("listenNow.open"),
             )

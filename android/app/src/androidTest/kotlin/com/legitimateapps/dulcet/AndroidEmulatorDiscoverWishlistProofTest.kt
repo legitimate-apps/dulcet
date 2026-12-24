@@ -1089,7 +1089,7 @@ class AndroidEmulatorDiscoverWishlistProofTest {
     }
     private fun navigationGlyphsRemainWholeAndCentered() {
         val layouts=mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
-        val label=compose.onNode(hasText("Listen Now"),useUnmergedTree=true)
+        val label=compose.onNode(hasText("Home"),useUnmergedTree=true)
         label.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { action ->
             check(action(layouts)) {"Native navigation label did not expose its executed text layout"}
         }
@@ -1100,14 +1100,14 @@ class AndroidEmulatorDiscoverWishlistProofTest {
         val itemCenter=navigation.boundsInRoot.center.x
         val delta=kotlin.math.abs(glyphCenter-itemCenter)
         val directory=File(context.getExternalFilesDir(null),"discover-wishlist-proof").also {it.mkdirs()}
-        File(directory,"navigation-glyphs.json").writeText(JSONObject().put("label","Listen Now")
+        File(directory,"navigation-glyphs.json").writeText(JSONObject().put("label","Home")
             .put("visibleEnd",result.getLineEnd(0,visibleEnd=true)).put("lineCount",result.lineCount)
             .put("lineLeftPx",result.getLineLeft(0)).put("lineRightPx",result.getLineRight(0))
             .put("textLeftPx",node.boundsInRoot.left).put("textRightPx",node.boundsInRoot.right)
             .put("navigationLeftPx",navigation.boundsInRoot.left).put("navigationRightPx",navigation.boundsInRoot.right)
             .put("glyphCenterPx",glyphCenter).put("navigationCenterPx",itemCenter).put("deltaPx",delta).toString())
         capture("navigation-glyphs")
-        check(result.lineCount==1 && result.getLineEnd(0,visibleEnd=true)=="Listen Now".length) {"Native navigation omitted a word: ${result.layoutInput.text}"}
+        check(result.lineCount==1 && result.getLineEnd(0,visibleEnd=true)=="Home".length) {"Native navigation omitted a word: ${result.layoutInput.text}"}
         check(delta<=2f) {"Native navigation glyphs are shifted by $delta px"}
     }
     private fun navigationControlsRemainLabeled() {

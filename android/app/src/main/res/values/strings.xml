@@ -28,6 +28,7 @@
     <string name="search_hint">@string/library_search_hint</string>
     <string name="search_loading">Searching…</string>
     <string name="search_empty">No matching music</string>
+    <string name="tab_home">Home</string>
     <string name="tab_library">Library</string>
     <string name="tab_search">Search</string>
     <string name="tab_radio">Radio</string>
