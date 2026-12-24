@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.core
 
+import com.legitimateapps.dulcet.database.DulcetDatabase
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -997,60 +998,68 @@ internal class LibrarySyncRepository(
         }
     }
 
-    fun resetStage(serverId: String, generation: Long, stage: LibrarySyncStage) {
-        database.transaction {
-            when (stage) {
-                LibrarySyncStage.Folders -> {
-                    queries.deleteMusicFoldersFromGeneration(serverId, generation)
-                    queries.reopenMusicFoldersClosedAtGeneration(serverId, generation)
+    fun resetStage(serverId: String, generation: Long, stage: LibrarySyncStage) = resetStage(database, serverId, generation, stage)
+
+    fun restartGeneration(serverId: String, generation: Long) = restartGeneration(database, serverId, generation)
+
+    companion object {
+        fun resetStage(database: DulcetDatabase, serverId: String, generation: Long, stage: LibrarySyncStage) {
+            val queries = database.libraryQueries
+            database.transaction {
+                when (stage) {
+                    LibrarySyncStage.Folders -> {
+                        queries.deleteMusicFoldersFromGeneration(serverId, generation)
+                        queries.reopenMusicFoldersClosedAtGeneration(serverId, generation)
+                    }
+                    LibrarySyncStage.Artists -> {
+                        queries.deleteArtistsFromGeneration(serverId, generation)
+                        queries.reopenArtistsClosedAtGeneration(serverId, generation)
+                    }
+                    LibrarySyncStage.Albums -> {
+                        queries.deleteCreditsFromGenerationByOwnerKind(serverId, "album", generation)
+                        queries.reopenCreditsClosedAtGenerationByOwnerKind(serverId, "album", generation)
+                        queries.deleteAlbumsFromGeneration(serverId, generation)
+                        queries.reopenAlbumsClosedAtGeneration(serverId, generation)
+                    }
+                    LibrarySyncStage.Tracks -> {
+                        queries.deleteCreditsFromGenerationByOwnerKind(serverId, "track", generation)
+                        queries.reopenCreditsClosedAtGenerationByOwnerKind(serverId, "track", generation)
+                        queries.deleteTracksFromGeneration(serverId, generation)
+                        queries.reopenTracksClosedAtGeneration(serverId, generation)
+                    }
+                    LibrarySyncStage.Playlists -> {
+                        queries.deletePlaylistEntriesFromGeneration(serverId, generation)
+                        queries.reopenPlaylistEntriesClosedAtGeneration(serverId, generation)
+                        queries.deletePlaylistsFromGeneration(serverId, generation)
+                        queries.reopenPlaylistsClosedAtGeneration(serverId, generation)
+                    }
+                    LibrarySyncStage.Starred -> {
+                        queries.deleteStarredFromGeneration(serverId, generation)
+                        queries.reopenStarredClosedAtGeneration(serverId, generation)
+                    }
+                    LibrarySyncStage.Genres -> {
+                        queries.deleteGenresFromGeneration(serverId, generation)
+                        queries.reopenGenresClosedAtGeneration(serverId, generation)
+                    }
                 }
-                LibrarySyncStage.Artists -> {
-                    queries.deleteArtistsFromGeneration(serverId, generation)
-                    queries.reopenArtistsClosedAtGeneration(serverId, generation)
+                queries.clearSeenStage(serverId, generation, stage.wireName)
+                if (stage == LibrarySyncStage.Albums) queries.clearSeenStage(serverId, generation, "album:credit")
+                if (stage == LibrarySyncStage.Tracks) queries.clearSeenStage(serverId, generation, "track:credit")
+                if (stage == LibrarySyncStage.Playlists) {
+                    queries.clearSeenStage(serverId, generation, "playlist:entry")
+                    queries.clearSeenStage(serverId, generation, "playlist:witness")
                 }
-                LibrarySyncStage.Albums -> {
-                    queries.deleteCreditsFromGenerationByOwnerKind(serverId, "album", generation)
-                    queries.reopenCreditsClosedAtGenerationByOwnerKind(serverId, "album", generation)
-                    queries.deleteAlbumsFromGeneration(serverId, generation)
-                    queries.reopenAlbumsClosedAtGeneration(serverId, generation)
-                }
-                LibrarySyncStage.Tracks -> {
-                    queries.deleteCreditsFromGenerationByOwnerKind(serverId, "track", generation)
-                    queries.reopenCreditsClosedAtGenerationByOwnerKind(serverId, "track", generation)
-                    queries.deleteTracksFromGeneration(serverId, generation)
-                    queries.reopenTracksClosedAtGeneration(serverId, generation)
-                }
-                LibrarySyncStage.Playlists -> {
-                    queries.deletePlaylistEntriesFromGeneration(serverId, generation)
-                    queries.reopenPlaylistEntriesClosedAtGeneration(serverId, generation)
-                    queries.deletePlaylistsFromGeneration(serverId, generation)
-                    queries.reopenPlaylistsClosedAtGeneration(serverId, generation)
-                }
-                LibrarySyncStage.Starred -> {
-                    queries.deleteStarredFromGeneration(serverId, generation)
-                    queries.reopenStarredClosedAtGeneration(serverId, generation)
-                }
-                LibrarySyncStage.Genres -> {
-                    queries.deleteGenresFromGeneration(serverId, generation)
-                    queries.reopenGenresClosedAtGeneration(serverId, generation)
-                }
-            }
-            queries.clearSeenStage(serverId, generation, stage.wireName)
-            if (stage == LibrarySyncStage.Albums) queries.clearSeenStage(serverId, generation, "album:credit")
-            if (stage == LibrarySyncStage.Tracks) queries.clearSeenStage(serverId, generation, "track:credit")
-            if (stage == LibrarySyncStage.Playlists) {
-                queries.clearSeenStage(serverId, generation, "playlist:entry")
-                queries.clearSeenStage(serverId, generation, "playlist:witness")
             }
         }
-    }
 
-    fun restartGeneration(serverId: String, generation: Long) {
-        database.transaction {
-            LibrarySyncStage.entries.reversed().forEach { resetStage(serverId, generation, it) }
-            queries.deleteDeletionReconciliationsForGeneration(serverId, generation)
-            queries.clearSeenGeneration(serverId, generation)
-            queries.deleteCheckpoint(serverId)
+        fun restartGeneration(database: DulcetDatabase, serverId: String, generation: Long) {
+            val queries = database.libraryQueries
+            database.transaction {
+                LibrarySyncStage.entries.reversed().forEach { resetStage(database, serverId, generation, it) }
+                queries.deleteDeletionReconciliationsForGeneration(serverId, generation)
+                queries.clearSeenGeneration(serverId, generation)
+                queries.deleteCheckpoint(serverId)
+            }
         }
     }
 

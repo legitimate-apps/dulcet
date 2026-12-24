@@ -8839,6 +8839,32 @@ to 88 s). The server held the request until it was there, and an app has four to
 all, so a page opened after New stood empty for 25 s. At most two of a person's requests now wait for such a picture,
 a second at most; the others are told to come back at once, and the fetching goes on. The server fetches a shelf's
 pictures when it hands out the shelf. The app sends at most two such requests at a time.
+
+**2026-12-24 — An account whose Keychain entry is missing is signed in again under its own id.** A Keychain entry
+stays on its device (`AfterFirstUnlockThisDeviceOnly`), so an iPhone, iPad or Mac set up from a backup has the
+account list and the database without the password, and signing in used to end in "The Account Could Not Be Saved".
+A missing entry (`errSecItemNotFound` only) now counts as no saved password: the form opens with the server and
+username the database holds, and the same person on the same server keeps the account id and all it owns. Anyone
+else, or another server, follows the rules for replacing an account. A locked or failing Keychain is never taken
+for a missing entry, and nothing is saved over it. With several accounts each is judged alone. On Android nothing
+is copied: `allowBackup="false"` did not stop every device-to-device transfer from Android 12 on, so
+`dataExtractionRules` now excludes all app data, and a new device starts at an empty sign-in form.
+
+**2026-12-24 — A server that still holds the same library continues without a question.** A Dulcet Server that is
+restored or whose database is replaced answers with another `instanceId`. The app used to treat that as another
+library and offered to delete its downloads and unsent changes. Now `ServerIdentityGate` first asks `getSong` about
+up to 24 songs the device knows, downloads first, and compares title, artist, album and length (within 3 seconds).
+Three of the four make a match. The library is the same when at least half match, or all but one of fewer than
+four, and at most one id names another song. The new identity is then accepted, every download, queue, position and unsent
+change stays, and the library is read again in full, before any outbox is sent. Going back to the earlier instance
+works the same way. A song the server no longer has goes the way of any deleted song: a chosen download stays on the
+device, an automatic one leaves after the next complete My Library read. Another library asks the person as before,
+and is asked about its songs once until they answer or the identity changes. A server that fails to answer
+decides nothing. A device with nothing to lose accepts without asking. Another server type always asks.
+For an account with several addresses, an address set aside for its new instance answers only the identity and
+song lookups, over the HTTPS verified at enrollment, until the identity is accepted; such an account used to look
+unreachable with no question. The limits: songs added after the backup count as missing, so a device whose
+songs are mostly newer still asks.
 **2026-12-24 — A damaged song that plays gets a loudness, and the log says why one has none (§29.2).** One bad
 frame used to leave a song without a level for good, and the log named only the track. The strict decode still
 comes first, because a share that falters must not leave a wrong value. After three refusals and six hours the
@@ -11490,7 +11516,8 @@ detection. The observed acceptance tests and each platform's remaining evidence 
 The account's accepted lineage is durable independently of the disposable seen-cache. Connection
 and reconnection validate it before any epoch read or queued mutation delivery; background scrobble
 drains validate before attempting old IDs. A mismatch keeps the old account offline and requests
-account review. Detection never deletes, adopts a new identity, or silently sends old IDs. After
+account review, unless its songs show the same library (entry of 2026-12-24). Detection never deletes
+or silently sends old IDs. After
 confirmation, playback and preloads are retired, the old reader is closed, local media and the old
 namespace are removed, and a fresh provider ID owns the replacement. Seen-cache, queue, resume,
 mutation/scrobble outboxes, artwork and media therefore cannot cross the replacement boundary.
