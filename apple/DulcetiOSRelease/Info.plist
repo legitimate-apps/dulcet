@@ -25,7 +25,7 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSAppleMusicUsageDescription</key>
-	<string>Dulcet plays new songs in Radio from your Apple Music.</string>
+	<string>Dulcet plays your Apple Music and starts Radio from the artists you play most. Only your own server learns which ones.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Dulcet connects to the music server you choose, which may be on your local network.</string>
 	<key>SKIncludeConsumableInAppPurchaseHistory</key>

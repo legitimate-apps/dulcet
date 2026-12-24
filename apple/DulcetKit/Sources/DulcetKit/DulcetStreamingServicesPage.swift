@@ -98,7 +98,8 @@ struct DulcetStreamingServiceIcon: View {
             .fill(color)
             .frame(width: size, height: size)
             .overlay {
-                Image("service-\(service)", bundle: .module).resizable().scaledToFit().padding(size * 0.2).foregroundStyle(.white)
+                Image("service-\(service)", bundle: .module).resizable().scaledToFit().padding(size * 0.2)
+                    .foregroundStyle(.white) // dulcet-contrast-waiver: decorative-artwork-overlay
             }
             .accessibilityHidden(true)
     }
@@ -169,7 +170,7 @@ private struct DulcetStreamingStepSheet: View {
                 Text(code).font(.largeTitle.monospaced().weight(.semibold)).dulcetSelectableText()
             }
             Button(DulcetStrings.signIn) { show(services.step?.url) }
-                .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).controlSize(.large)
+                .buttonStyle(.dulcetProminent).buttonBorderShape(.capsule).controlSize(.large)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

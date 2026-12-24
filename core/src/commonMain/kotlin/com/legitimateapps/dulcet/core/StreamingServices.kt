@@ -72,6 +72,9 @@ public data class StreamingStep(
 /** What was typed into a field. */
 public class StreamingAnswer(public val key: String, public val value: String, public val isSwitch: Boolean = false)
 
+/** How much somebody plays an artist outside this server. */
+public class StreamingTaste(public val artist: String, public val weight: Double)
+
 /** The person's streaming services, over the server's `dulcetStreaming`. */
 internal class StreamingServicesSource(private val send: suspend (endpoint: String, parameters: List<Pair<String, String>>) -> LibraryEndpointResponse) {
     suspend fun page(): StreamingServicesPage = page("getDulcetStreaming")
@@ -85,6 +88,10 @@ internal class StreamingServicesSource(private val send: suspend (endpoint: Stri
     )
 
     suspend fun cancel(id: String) { payload(send("cancelDulcetStreamingStep", listOf("id" to id))) }
+
+    suspend fun playedElsewhere(artists: List<StreamingTaste>) {
+        payload(send("setDulcetStreamingTaste", listOf("artists" to JsonObject(artists.associate { it.artist to JsonPrimitive(it.weight) }).toString())))
+    }
 
     private suspend fun page(endpoint: String, parameters: List<Pair<String, String>> = emptyList()) = read(StreamingServicesPage.serializer(), endpoint, "dulcetStreaming", parameters)
     private suspend fun step(endpoint: String, parameters: List<Pair<String, String>>) = read(StreamingStep.serializer(), endpoint, "dulcetStreamingStep", parameters)
@@ -118,4 +125,5 @@ internal class StreamingServicesReader(private val reader: LibraryReader) {
     suspend fun step(id: String) = source.step(id)
     suspend fun answer(id: String, answers: List<StreamingAnswer>) = source.answer(id, answers)
     suspend fun cancel(id: String) = source.cancel(id)
+    suspend fun playedElsewhere(artists: List<StreamingTaste>) = source.playedElsewhere(artists)
 }

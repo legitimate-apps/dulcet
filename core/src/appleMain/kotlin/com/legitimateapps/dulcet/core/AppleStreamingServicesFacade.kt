@@ -20,6 +20,8 @@ public class AppleStreamingServicesClient(private val reader: AppleLibraryReader
 
     public fun cancel(id: String, completion: (AppleStreamingStepOutcome) -> Unit): AppleLibraryReaderOperation = answer(completion, ::AppleStreamingStepOutcome) { it.cancel(id); null }
 
+    public fun playedElsewhere(artists: List<StreamingTaste>, completion: (AppleStreamingStepOutcome) -> Unit): AppleLibraryReaderOperation = answer(completion, ::AppleStreamingStepOutcome) { it.playedElsewhere(artists); null }
+
     private fun <V, T> answer(completion: (T) -> Unit, outcome: (V?, String?) -> T, work: suspend (StreamingServicesReader) -> V?): AppleLibraryReaderOperation =
         reader.operation(completion, failed = { outcome(null, it) }) { session ->
             try {

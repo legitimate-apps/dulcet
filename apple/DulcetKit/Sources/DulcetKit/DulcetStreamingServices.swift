@@ -90,6 +90,10 @@ public protocol DulcetStreamingConnecting: AnyObject {
     func orderStreamingServices(_ ids: [String]) async -> DulcetStreamingPage?
     func disconnectStreamingService(_ id: String) async -> DulcetStreamingPage?
     func callStreamingStep(_ call: DulcetStreamingCall) async -> DulcetStreamingStep?
+    /// Whom the person plays outside this server, for their own station. True once the server has it.
+    func sendPlayedElsewhere(_ artists: [String: Double]) async -> Bool
+    /// Where this account's own notes can be kept on the device.
+    var streamingNotesKey: String { get }
 }
 
 /// The person's streaming services on this server, and the one being connected.
@@ -120,7 +124,35 @@ public final class DulcetStreamingServices {
     /// Those not connected yet.
     public var offered: [String] { available.filter { service in !connections.contains { $0.isOwn && $0.service == service } } }
 
-    public func refresh() async { take(await server.readStreamingServices()) }
+    public func refresh() async {
+        take(await server.readStreamingServices())
+        await countPlays()
+    }
+
+    /// The music library on this device, for a person who connected Apple Music. Looked at once a day.
+    @ObservationIgnored var musicLibrary: @MainActor () async -> [DulcetPlayedElsewhere.Song]? = { await DulcetMusicLibrary.songs() }
+    @ObservationIgnored var notes: UserDefaults = .standard
+    @ObservationIgnored private var isCounting = false
+
+    private struct Notes: Codable {
+        var played = DulcetPlayedElsewhere()
+        var at = Date.distantPast
+    }
+
+    func countPlays(now: Date = .now) async {
+        let key = "dulcet.playedElsewhere." + server.streamingNotesKey
+        guard isOffered, !isCounting else { return }
+        guard connections.contains(where: { $0.isOwn && $0.service == "apple_music" }) else { notes.removeObject(forKey: key); return }
+        var held = notes.data(forKey: key).flatMap { try? JSONDecoder().decode(Notes.self, from: $0) } ?? Notes()
+        guard now.timeIntervalSince(held.at) > 20 * 3600 else { return }
+        isCounting = true
+        defer { isCounting = false }
+        guard let library = await musicLibrary(), !library.isEmpty else { return }
+        held.played.look(at: library, now: now)
+        guard await server.sendPlayedElsewhere(held.played.artists(of: library)) else { return }
+        held.at = now
+        notes.set(try? JSONEncoder().encode(held), forKey: key)
+    }
 
     public func move(from source: IndexSet, to destination: Int) {
         let picked = source.map { connections[$0] }

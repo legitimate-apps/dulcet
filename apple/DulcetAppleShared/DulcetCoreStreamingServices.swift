@@ -23,6 +23,14 @@ extension DulcetCoreLibraryReader: DulcetStreamingConnecting {
         }
     }
 
+    func sendPlayedElsewhere(_ artists: [String: Double]) async -> Bool {
+        await withCheckedContinuation { continuation in
+            _ = streaming.playedElsewhere(artists: artists.map { StreamingTaste(artist: $0.key, weight: $0.value) }) { continuation.resume(returning: $0.errorKind == nil) }
+        }
+    }
+
+    var streamingNotesKey: String { myLibraryServerID }
+
     private func page(_ ask: (@escaping (AppleStreamingPageOutcome) -> Void) -> AppleLibraryReaderOperation) async -> DulcetStreamingPage? {
         await withCheckedContinuation { continuation in
             _ = ask { outcome in
