@@ -441,6 +441,9 @@ public final class DulcetPresentationStore {
 #endif
         }
     }
+#if os(iOS)
+    @ObservationIgnored let connectionNotice = DulcetConnectionNotice()
+#endif
 #if os(macOS)
     /// The song selected on the page that is showing.
     @ObservationIgnored let songSelection = DulcetMacSongSelection()

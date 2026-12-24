@@ -1159,13 +1159,13 @@ struct DulcetArtworkSurface: View {
         }
     }
 
-    /// An artist with no picture: the system's grey and a dim silhouette, quieter than anything
+    /// An artist with no picture: the system's grey and a dim microphone as in Music, quieter than anything
     /// the person can act on, in light and dark alike.
     @ViewBuilder
     private var artistPlaceholder: some View {
         Color.gray.opacity(0.26)
-        Image(systemName: "person.fill")
-            .font(.system(size: max(14, size * 0.46), weight: .regular))
+        Image(systemName: "music.mic")
+            .font(.system(size: max(14, size * 0.42), weight: .regular))
             .foregroundStyle(Color.gray.opacity(0.72)) // dulcet-contrast-waiver: decorative-artwork
             .accessibilityHidden(true)
     }

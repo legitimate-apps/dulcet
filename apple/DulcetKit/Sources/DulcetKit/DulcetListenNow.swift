@@ -87,7 +87,7 @@ struct DulcetListenNowView: View {
         .preference(key: DulcetListenNowShelfItems.self, value: page?.drawn.mapValues(\.items) ?? [:])
         .dulcetShelfPage(page, savedSongs: savedSongs)
 #if !os(tvOS)
-        .refreshable { await page?.refresh() }
+        .dulcetRefreshable(store) { await page?.refresh() }
 #endif
         .dulcetMacRefresh { Task { await page?.refresh() } }
         .accessibilityIdentifier("dulcet.listenNow")

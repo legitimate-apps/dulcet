@@ -8844,6 +8844,12 @@ administrator turns it on. Additive: `wishlist.requested` and the wish routes ar
 optional `waitingForApproval`, and the tables are separate, so the server version before this one runs on the
 same database.
 
+**2026-12-23 — iPhone and iPad say a server that is away for a few seconds, not for as long as it is away
+(§16.14).** The message appears when the connection goes and leaves after five seconds (twenty with VoiceOver,
+which also reads it out). It returns when someone asks for the server: a tap on a song that is not on the device,
+a pull to refresh, a search. Songs that cannot play stay pale. A page with nothing to show carries the message
+and Try Again itself. Apple TV and the Mac are unchanged.
+
 **2026-12-23 — Home stands with held places from its first frame at a cold start (§16.9, §16.14).** Home's
 stored shelves are read first and by themselves; New's, and the artists of its cards, follow. OBSERVED on an
 iPhone 11 Pro Max, optimized builds, seconds from the launch command to the first screenshot that shows it
