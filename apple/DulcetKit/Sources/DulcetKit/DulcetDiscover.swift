@@ -237,7 +237,9 @@ public struct DulcetDiscoverFeatureAccess: Sendable, Hashable {
     public var canAddWish: Bool
     public var canRemoveWish: Bool
     public var canRejectMatch: Bool
-    public init(detection: String, error: DulcetDiscoverFailure? = nil, discoverAvailable: Bool = false, wishlistAvailable: Bool = false, canSearch: Bool = false, canReadWishlist: Bool = false, canAddWish: Bool = false, canRemoveWish: Bool = false, canRejectMatch: Bool = false) {
+    /// What someone asks for goes to a program that can get it. Only then does a search look beyond the server.
+    public var requestsAvailable: Bool
+    public init(detection: String, error: DulcetDiscoverFailure? = nil, discoverAvailable: Bool = false, wishlistAvailable: Bool = false, canSearch: Bool = false, canReadWishlist: Bool = false, canAddWish: Bool = false, canRemoveWish: Bool = false, canRejectMatch: Bool = false, requestsAvailable: Bool = false) {
         self.detection = detection
         self.error = error
         self.discoverAvailable = discoverAvailable
@@ -247,6 +249,7 @@ public struct DulcetDiscoverFeatureAccess: Sendable, Hashable {
         self.canAddWish = canAddWish
         self.canRemoveWish = canRemoveWish
         self.canRejectMatch = canRejectMatch
+        self.requestsAvailable = requestsAvailable
     }
 }
 

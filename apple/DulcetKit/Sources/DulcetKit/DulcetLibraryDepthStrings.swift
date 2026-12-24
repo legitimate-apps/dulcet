@@ -7,7 +7,6 @@ extension DulcetStrings {
         dynamicFormatted("libraryDepth.loadedScope", fallback: "Showing %ld loaded items. Scroll or choose Load More to continue.", count)
     }
 
-    static let libraryUndatedAlbums = dynamicText("libraryDepth.undatedAlbums", fallback: "Release Date uses the server’s year ordering. Albums without a year are available in Title order.")
     static let libraryPinned = dynamicText("libraryDepth.libraryPinned", fallback: "Pinned")
     static let libraryPin = dynamicText("libraryDepth.libraryPin", fallback: "Pin to Library")
     static let libraryUnpin = dynamicText("libraryDepth.libraryUnpin", fallback: "Unpin from Library")
@@ -15,7 +14,6 @@ extension DulcetStrings {
     static let librarySongs = dynamicText("libraryDepth.librarySongs", fallback: "Songs")
     static let libraryDownloaded = dynamicText("libraryDepth.libraryDownloaded", fallback: "Downloaded")
     static let downloadedEmptyTitle = dynamicText("libraryDepth.downloadedEmpty.title", fallback: "Nothing Downloaded Yet")
-    static let downloadedEmptyHint = dynamicText("libraryDepth.downloadedEmpty.hint", fallback: "Choose Download on an album, a playlist or a song to play it offline.")
     static let libraryShuffleAll = dynamicText("libraryDepth.libraryShuffleAll", fallback: "Shuffle All")
     static let libraryReleaseDate = dynamicText("libraryDepth.libraryReleaseDate", fallback: "Release Date")
     static let librarySortDescending = dynamicText("libraryDepth.librarySortDescending", fallback: "Title, Z–A")

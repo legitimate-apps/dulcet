@@ -19,11 +19,11 @@ enum DulcetSearchStartMetrics {
     static let searchedCardWidth: CGFloat = 240
 }
 
-/// Search before anything is typed: what was opened from it last, and the library's own genres. On a phone
-/// or tablet the field takes the page for the first while it is being typed in, as in Music; a Mac has room
-/// for both.
+/// Search before anything is typed: what was opened from it last, and the library's own genres. The first
+/// lead while the field is active, and always on a Mac.
 struct DulcetSearchStart<Words: View, Empty: View>: View {
     let isTyping: Bool
+    var offersGenres = true
     let hasWords: Bool
     let onOpen: (DulcetReaderItem) -> Void
     let onClear: () -> Void
@@ -36,7 +36,7 @@ struct DulcetSearchStart<Words: View, Empty: View>: View {
         DulcetReaderScreen(query: .recentlySearched) { searched in
             DulcetReaderScreen(query: .albums(.newest)) { albums in
                 page(searched: searched.window?.items ?? [],
-                     genres: DulcetSearchGenre.genres(of: albums.window?.items ?? []),
+                     genres: offersGenres ? DulcetSearchGenre.genres(of: albums.window?.items ?? []) : [],
                      isReading: albums.window == nil || albums.window?.freshness == .loading)
             }
         }
@@ -62,12 +62,12 @@ struct DulcetSearchStart<Words: View, Empty: View>: View {
         }
 #else
         if !searched.isEmpty, isTyping || genres.isEmpty {
-            searchedRows(searched)
+            searchedRows(searched, genres: genres)
         } else if hasWords, isTyping || genres.isEmpty {
             words()
         } else if !genres.isEmpty {
             ScrollView { DulcetSearchGenres(genres: genres).padding(.bottom, DulcetSpacing.lg) }
-                .scrollDismissesKeyboard(.interactively)
+                .scrollDismissesKeyboard(.immediately)
                 .modifier(DulcetSearchFieldEdge())
         } else if isReading {
             Color.clear
@@ -107,7 +107,7 @@ struct DulcetSearchStart<Words: View, Empty: View>: View {
         }
     }
 #else
-    private func searchedRows(_ items: [DulcetReaderItem]) -> some View {
+    private func searchedRows(_ items: [DulcetReaderItem], genres: [DulcetSearchGenre]) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 header
@@ -115,10 +115,12 @@ struct DulcetSearchStart<Words: View, Empty: View>: View {
                     DulcetSearchedRow(item: item, place: place) { onOpen(item) }
                         .dulcetSongRowSeparator(above: place > 0, songRowShowingIndex: false, artwork: true)
                 }
+                // A phone opens this page with the field active, so the genres would never be seen otherwise.
+                if !genres.isEmpty { DulcetSearchGenres(genres: genres).padding(.top, DulcetSpacing.xl) }
             }
             .padding(.bottom, DulcetSpacing.lg)
         }
-        .scrollDismissesKeyboard(.interactively)
+        .scrollDismissesKeyboard(.immediately)
         .modifier(DulcetSearchFieldEdge())
     }
 #endif

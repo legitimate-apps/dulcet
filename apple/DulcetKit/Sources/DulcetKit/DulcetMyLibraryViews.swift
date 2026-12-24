@@ -276,10 +276,8 @@ struct DulcetMyLibraryCollection: View {
 
     var body: some View {
         switch section {
-        case .recent:
-            tiles(library.albums, observesWidth: true)
-            tiles(library.artists)
-            tracks(library.songs)
+        // A song added on its own brings its album into the list.
+        case .recent: tiles(library.albums, observesWidth: true)
         case .albums: tiles(library.albums)
         case .artists:
 #if os(iOS)
@@ -399,6 +397,7 @@ struct DulcetMyLibrarySectionPage: View {
                     let inset = DulcetSpacing.md
                     List {
                         Group {
+                            DulcetLibraryLineRow()
                             if let library = store.librarySession?.myLibrary {
                                 if section == .songs && !library.songs.isEmpty {
                                     let songs = library.songs.compactMap(\.playableTrack).filter { $0.availability == .playable }
@@ -420,7 +419,7 @@ struct DulcetMyLibrarySectionPage: View {
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
                     .environment(\.defaultMinListRowHeight, 0)
-                    .contentMargins(.vertical, DulcetSpacing.md, for: .scrollContent)
+                    .modifier(DulcetListMargins())
                     .modifier(DulcetSystemScrollChrome())
                     .refreshable { refresh() }
 #else

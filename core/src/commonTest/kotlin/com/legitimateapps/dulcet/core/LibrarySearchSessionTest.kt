@@ -19,7 +19,7 @@ class LibrarySearchSessionTest {
     fun songsFoundOnlyByLyricsKeepServerOrderAndBothRequestsCancelOnEdit() = sessionTest { env ->
         val session = primed(env)
         val pubs = Recorder<LibrarySearchPublication>(env.server)
-        val search = session.openSearch(LibrarySearchConfig(searchLyrics = true), pubs)
+        val search = session.openSearch(LibrarySearchConfig(searchLyrics = true), listener = pubs)
         val extensions = "getOpenSubsonicExtensions"
         env.server.answerInstead = { if (it == extensions) lyricsAnswer(it) else null }
         env.server.holdBeforeApply += listOf("search3", "searchDulcetLyrics")
@@ -69,7 +69,7 @@ class LibrarySearchSessionTest {
     fun lyricsShareDebounceRetryFailedDetectionAndLeaveOrdinarySongsInPlace() = sessionTest { env ->
         val session = primed(env)
         val pubs = Recorder<LibrarySearchPublication>(env.server)
-        val search = session.openSearch(LibrarySearchConfig(searchLyrics = true), pubs)
+        val search = session.openSearch(LibrarySearchConfig(searchLyrics = true), listener = pubs)
         val extensions = "getOpenSubsonicExtensions"
         val lyrics = "searchDulcetLyrics"
         env.server.answerInstead = { lyricsAnswer(it, "bad") }

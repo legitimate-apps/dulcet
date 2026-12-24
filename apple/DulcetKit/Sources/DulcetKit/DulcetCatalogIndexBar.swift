@@ -39,6 +39,79 @@ public enum DulcetCatalogIndex {
     }
 }
 
+extension DulcetCatalogIndex {
+    /// The words an artist's name is filed without. Core sorts by the same ones.
+    private nonisolated static let articles = ["The ", "El ", "La ", "Los ", "Las ", "Le ", "Les "]
+
+    /// The letter a name is filed under; "#" for one that starts with none from A to Z.
+    nonisolated static func letter(of name: String, skipsArticle: Bool) -> String {
+        var name = Substring(name).drop { $0.isWhitespace }
+        if skipsArticle, let article = articles.first(where: { name.count > $0.count && name.prefix($0.count).lowercased() == $0.lowercased() }) {
+            name = name.dropFirst(article.count).drop { $0.isWhitespace }
+        }
+        guard let first = name.first else { return "#" }
+        let folded = String(first).folding(options: [.diacriticInsensitive, .widthInsensitive, .caseInsensitive], locale: nil).uppercased()
+        guard let letter = folded.first, letter.isASCII, letter.isLetter else { return "#" }
+        return String(letter)
+    }
+
+    /// Whether `letter` begins after `previous`. One out of order is a list sorted by something else, such
+    /// as a sort name, where a heading would be wrong.
+    nonisolated static func begins(_ letter: String, after previous: String?) -> Bool {
+        guard let previous, previous != letter else { return previous == nil }
+        return letter == "#" || previous == "#" || letter > previous
+    }
+}
+
+#if os(iOS)
+/// A row of an alphabetical list, or the letter over the rows that start with it. A flat list of them
+/// lets a `List` count its rows without building them.
+enum DulcetLetteredRow: Identifiable {
+    struct HeadingID: Hashable { let item: DulcetProviderItemID }
+
+    case heading(String, over: DulcetProviderItemID)
+    case item(Int, DulcetReaderItem, underHeading: Bool)
+
+    var id: AnyHashable {
+        switch self {
+        case let .heading(_, item): HeadingID(item: item)
+        case let .item(_, item, _): item.id
+        }
+    }
+
+    static func rows(_ items: [DulcetReaderItem], lettered: Bool) -> [DulcetLetteredRow] {
+        var rows: [DulcetLetteredRow] = []
+        rows.reserveCapacity(items.count + DulcetCatalogIndex.letters.count)
+        var previous: String?
+        for (index, item) in items.enumerated() {
+            var underHeading = false
+            if lettered {
+                let letter = DulcetCatalogIndex.letter(of: item.title ?? "", skipsArticle: item.kind != .track)
+                underHeading = DulcetCatalogIndex.begins(letter, after: previous)
+                if underHeading { rows.append(.heading(letter, over: item.id)) }
+                previous = letter
+            }
+            rows.append(.item(index, item, underHeading: underHeading))
+        }
+        return rows
+    }
+}
+
+struct DulcetLetterHeading: View {
+    let letter: String
+
+    var body: some View {
+        Text(letter)
+            .font(.headline)
+            .dulcetForeground(.primaryTextOnWindow)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, DulcetSpacing.md)
+            .padding(.bottom, DulcetSpacing.xs)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+#endif
+
 enum DulcetCatalogIndexMetrics {
     static let barWidth: CGFloat = 22
     static let trailingContentReserve: CGFloat = 20

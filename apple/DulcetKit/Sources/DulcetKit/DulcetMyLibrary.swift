@@ -19,6 +19,20 @@ public enum DulcetMyLibrarySection: String, Sendable, CaseIterable, Identifiable
 public enum DulcetMyLibrarySort: String, Sendable { case recentlyAdded, alphabetical }
 public enum DulcetMyLibraryMembership: String, Sendable { case unknown, added, partial, notAdded }
 
+/// How much music is on the server that this account may see.
+public struct DulcetServerLibraryTotals: Equatable, Sendable {
+    public var artists: Int
+    public var albums: Int
+    public var songs: Int
+    public var genres: Int
+    public var playlists: Int
+
+    public init(artists: Int, albums: Int, songs: Int, genres: Int, playlists: Int) {
+        self.artists = artists; self.albums = albums; self.songs = songs
+        self.genres = genres; self.playlists = playlists
+    }
+}
+
 /// Copied account publication; the core owns ordering, derived membership and pending overlays.
 public struct DulcetMyLibrarySnapshot: Sendable {
     public var availability: DulcetMyLibraryAvailability
@@ -36,16 +50,19 @@ public struct DulcetMyLibrarySnapshot: Sendable {
     public var showsEverything: Bool
     /// The server keeps that choice.
     public var canChooseShows: Bool
+    /// Nil until the server has said, and from one that does not say.
+    public var server: DulcetServerLibraryTotals?
 
     public init(availability: DulcetMyLibraryAvailability = .unknown, syncState: String = "never",
                 error: DulcetReaderErrorKind? = nil, lastReadAt: Date? = nil,
                 albums: [DulcetReaderItem] = [], artists: [DulcetReaderItem] = [], songs: [DulcetReaderItem] = [], savedSongCounts: [String: Int] = [:],
-                showsEverything: Bool = false, canChooseShows: Bool = false) {
+                showsEverything: Bool = false, canChooseShows: Bool = false, server: DulcetServerLibraryTotals? = nil) {
         self.availability = availability; self.syncState = syncState
         self.error = error; self.lastReadAt = lastReadAt
         self.albums = albums; self.artists = artists; self.songs = songs
         self.savedSongCounts = savedSongCounts
         self.showsEverything = showsEverything; self.canChooseShows = canChooseShows
+        self.server = server
     }
 }
 
