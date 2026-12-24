@@ -2131,7 +2131,7 @@ struct DulcetReaderListBody<Rows: View>: View {
                         if let emptyState {
                             DulcetStateMessage(symbol: emptyState.systemImage, title: emptyState.title,
                                                message: emptyState.hint, action: emptyState.action)
-                                .embeddedInScrollingPage()
+                                .embeddedInScrollingPage(followsHeader: window.header != nil)
                         } else {
                             DulcetStateMessage(symbol: "music.note", title: DulcetStrings.readerEmptyList)
                                 .embeddedInScrollingPage()
