@@ -5,7 +5,7 @@ import kotlinx.serialization.json.*
 /** An album found in Deezer's open catalogue. [cover] names its picture there. */
 data class OpenAlbum(val item: DiscoverItem, val cover: String?, val tracks: Int?)
 /** An artist and a song in Deezer's open catalogue. [preview] is the half minute of the song anyone may hear, [rank] how much it is played, up to about a million. */
-data class OpenArtist(val id: String, val name: String, val fans: Long)
+data class OpenArtistRow(val id: String, val name: String, val fans: Long)
 data class OpenSongRow(val id: String, val title: String, val artist: String, val seconds: Int, val isrc: String?, val explicit: Boolean, val preview: String?, val rank: Int)
 data class OpenAlbumPage(val album: OpenAlbum, val barcode: String?, val songs: List<EditionTrack>)
 data class OpenArtist(val id: String, val name: String, val picture: String?, val albums: List<OpenAlbum>)
@@ -109,9 +109,9 @@ class DeezerClient(private val http: PoliteHttp, private val cache: DiscoverCach
         }
     }
 
-    suspend fun artists(name: String): Cached<List<OpenArtist>> = load("/search/artist", mapOf("q" to name, "limit" to "10"), 30 * DiscoverCache.DAY, ::artistRows)
+    suspend fun artists(name: String): Cached<List<OpenArtistRow>> = load("/search/artist", mapOf("q" to name, "limit" to "10"), 30 * DiscoverCache.DAY, ::artistRows)
     /** Artists like this one, closest first. */
-    suspend fun related(artistId: String): Cached<List<OpenArtist>> { require(ID.matches(artistId)); return load("/artist/$artistId/related", mapOf("limit" to "20"), 7 * DiscoverCache.DAY, ::artistRows) }
+    suspend fun related(artistId: String): Cached<List<OpenArtistRow>> { require(ID.matches(artistId)); return load("/artist/$artistId/related", mapOf("limit" to "20"), 7 * DiscoverCache.DAY, ::artistRows) }
     /** What an artist is known for, best known first. */
     suspend fun top(artistId: String): Cached<List<OpenSongRow>> {
         require(ID.matches(artistId))
@@ -127,7 +127,7 @@ class DeezerClient(private val http: PoliteHttp, private val cache: DiscoverCach
     ).takeIf { it.id.isNotEmpty() && it.title.isNotEmpty() && it.artist.isNotEmpty() }
     private fun artistRows(root: JsonObject) = root.rows("data").mapNotNull { element ->
         val artist = element.obj()
-        OpenArtist(artist.text("id")?.takeIf(ID::matches) ?: return@mapNotNull null, artist.text("name") ?: return@mapNotNull null, artist.text("nb_fan")?.toLongOrNull() ?: 0)
+        OpenArtistRow(artist.text("id")?.takeIf(ID::matches) ?: return@mapNotNull null, artist.text("name") ?: return@mapNotNull null, artist.text("nb_fan")?.toLongOrNull() ?: 0)
     }
     /** The half minute of a song anyone may hear, or null. Only from Deezer's own hosts. */
     internal suspend fun preview(address: String): ByteArray? {
