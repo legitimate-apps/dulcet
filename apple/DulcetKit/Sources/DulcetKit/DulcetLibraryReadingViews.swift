@@ -3458,6 +3458,7 @@ struct DulcetReaderArtistPage: View {
             if let window = model.window {
                 DulcetArtistTopSongsSection(id: id, model: topSongs)
                     .accessibilityIdentifier("dulcet.artist.topSongs")
+                DulcetArtistPlaylistRow(id: id)
                 DulcetReaderListBody(model: model, subject: window.header == nil ? .list : .albumTracks) { _ in
                     DulcetArtistDiscography(items: window.items, width: width)
                 }
@@ -3515,6 +3516,7 @@ struct DulcetReaderArtistPage: View {
             if let window = model.window {
                 DulcetArtistTopSongsSection(id: id, model: topSongs)
                     .accessibilityIdentifier("dulcet.artist.topSongs")
+                DulcetArtistPlaylistRow(id: id)
                 DulcetReaderListBody(model: model, subject: window.header == nil ? .list : .albumTracks) { _ in
                     DulcetArtistDiscography(items: window.items, width: width)
                 }
@@ -3544,6 +3546,9 @@ struct DulcetReaderArtistPage: View {
                     }
                     DulcetArtistTopSongsSection(id: id, model: topSongs)
                         .accessibilityIdentifier("dulcet.artist.topSongs")
+#if !os(tvOS)
+                    DulcetArtistPlaylistRow(id: id)
+#endif
                     DulcetReaderListBody(model: model, subject: window.header == nil ? .list : .albumTracks) { _ in
                         DulcetArtistDiscography(items: window.items, width: width)
                     }

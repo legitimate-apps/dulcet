@@ -21,9 +21,11 @@ public data class PlaylistRecipe(
     /** `asked`, `suggested`, `artist`, or one a later server adds. */
     public val origin: String = "asked",
     public val title: String? = null,
-    /** What stands in square brackets is a choice: `[to cook to|for the drive]`. */
     public val request: String = "",
+    /** What it starts from; of a suggestion, songs that show where it goes. */
     public val seeds: List<PlaylistSeed> = emptyList(),
+    /** What to picture it with, for `getCoverArt`: its playlist, the songs looked at last while that is being made, or what it starts from. */
+    public val covers: List<String> = emptyList(),
     /** Why it was suggested. */
     public val because: String? = null,
     /** The chosen one of [PlaylistMakerPage.makers]; null leaves it to whoever is there. */

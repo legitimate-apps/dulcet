@@ -181,11 +181,13 @@ private struct DulcetPlaylistsListPage: View {
 
     var body: some View {
         DulcetReaderScreen(query: query, showsDestinationStatus: true) { model in
-            DulcetReaderPage(title: DulcetStrings.readerPlaylists) { _ in
+            DulcetReaderPage(title: DulcetStrings.readerPlaylists) { width in
 #if os(tvOS)
                 if !isEmptyAndUnfiltered(model.window) {
                     DulcetLibraryCategoryControls(category: "playlists", offersArtist: false)
                 }
+#elseif os(iOS)
+                if library == .myLibrary, typed.isEmpty { DulcetPlaylistIdeasShelf(width: width) }
 #endif
                 DulcetReaderListBody(model: model, emptyState: playlistsEmptyState) { window in
                     LazyVStack(alignment: .leading, spacing: 0) {
@@ -384,7 +386,7 @@ private struct DulcetPlaylistPageContent: View {
         listing(model)
 #if os(macOS)
             .dulcetPageBarItem(.action, isShown: showsEdit(model.window)) { if let window = model.window { editButton(window) } }
-            .dulcetPageBarItem(.more, isShown: model.window?.header != nil) { if let item = model.window?.header { moreMenu(item) } }
+            .dulcetPageBarItem(.more, isShown: model.window?.header != nil) { if let window = model.window, let item = window.header { moreMenu(item, in: window) } }
 #elseif os(iOS)
             .toolbar {
                 if let window = model.window { pageToolbar(window) }
@@ -491,6 +493,9 @@ private struct DulcetPlaylistPageContent: View {
                     .accessibilityIdentifier("dulcet.playlist.status")
             }
             DulcetPlaylistDownloadStatus(id: id)
+#if !os(tvOS)
+            DulcetPlaylistUpdateStatus(id: id)
+#endif
         } actions: {
             if !playable.isEmpty {
                 DulcetCollectionActions {
@@ -520,7 +525,7 @@ private struct DulcetPlaylistPageContent: View {
             if item.keepTarget != nil {
                 ToolbarItem(placement: .primaryAction) { DulcetPlaylistKeepButton(item: item, style: .glyph) }
             }
-            ToolbarItem(placement: .primaryAction) { moreMenu(item) }
+            ToolbarItem(placement: .primaryAction) { moreMenu(item, in: window) }
         }
     }
 
@@ -538,11 +543,11 @@ private struct DulcetPlaylistPageContent: View {
 #endif
     }
 
-    private func moreMenu(_ item: DulcetReaderItem) -> some View {
+    private func moreMenu(_ item: DulcetReaderItem, in window: DulcetLibraryWindow) -> some View {
         // Built from a title: a Mac menu with a custom label reached accessibility as
         // no element at all. This one is a menu button named More.
         Menu(DulcetStrings.more, systemImage: "ellipsis") {
-            playlistMenuItems(item)
+            playlistMenuItems(item, songs: window.items.map(\.id.rawID))
         }
         .dulcetToolbarMenuTint()
         .accessibilityLabel(DulcetStrings.more)
@@ -552,8 +557,8 @@ private struct DulcetPlaylistPageContent: View {
 
 #if !os(tvOS)
     /// The page's More. Delete here is the page's own, which closes the page once confirmed.
-    private func playlistMenuItems(_ item: DulcetReaderItem) -> some View {
-        DulcetPlaylistMenuItems(item: item, addSongs: { addingSongs = true }, rename: { renaming = true },
+    private func playlistMenuItems(_ item: DulcetReaderItem, songs: [String]) -> some View {
+        DulcetPlaylistMenuItems(item: item, songs: songs, addSongs: { addingSongs = true }, rename: { renaming = true },
                                 delete: { confirmingDelete = true })
     }
 #endif
@@ -891,6 +896,8 @@ struct DulcetPlaylistEditContext: Equatable {
 struct DulcetPlaylistMenuItems: View {
     @Environment(DulcetPresentationStore.self) private var store
     let item: DulcetReaderItem
+    /// What is in it, where that is known: a copy can be made of it.
+    var songs: [String] = []
     let addSongs: () -> Void
     let rename: () -> Void
     let delete: () -> Void
@@ -909,6 +916,7 @@ struct DulcetPlaylistMenuItems: View {
                 }
             }
         }
+        DulcetPlaylistMadeMenuItems(item: item, songs: songs)
         DulcetReaderItemMenuItems(item: item, offersPlaylistChanges: false)
         if edits, item.standing.mayDelete {
             Section {
@@ -1079,6 +1087,9 @@ extension View {
     /// The Add to Playlist chooser and a create-in-doubt's question, wherever they are asked from.
     func dulcetPlaylistSheets(store: DulcetPresentationStore, isActive: Bool = true) -> some View {
         modifier(DulcetPlaylistSheets(store: store, editor: isActive ? store.librarySession?.playlists : nil))
+#if !os(tvOS)
+            .modifier(DulcetPlaylistRequestPresentation(store: store, maker: isActive ? store.librarySession?.playlistMaker : nil))
+#endif
     }
 
     /// The one confirmation every playlist deletion goes through: its page's and its context menu's.

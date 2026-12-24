@@ -82,6 +82,9 @@ extension DulcetMetrics {
     static let rowArtworkMaxSize: CGFloat = 88
     /// A playlist's cover in a list of playlists on iPhone and iPad.
     static let playlistRowArtworkSize: CGFloat = 64
+    /// The dots around a playlist nobody has had made yet, and the distance from one to the next.
+    static let outlineDotSize: CGFloat = 3
+    static let outlineDotSpacing: CGFloat = 8
     /// The circle at the top of the page of an artist without a photo.
     static let artistPlainArtworkSize: CGFloat = 140
     /// Play and Shuffle over a list keep to the width of a phone on iPad.

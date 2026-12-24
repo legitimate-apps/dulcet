@@ -1,0 +1,443 @@
+#if !os(tvOS)
+import SwiftUI
+
+// A playlist before it is there (spec §30.6): the covers it starts from, faint inside a dotted edge. While it is
+// being made, the songs the maker looks at come into those places and the dots walk. Made, it is a playlist.
+
+extension DulcetPresentationStore {
+    /// Playlists made on request, where somebody makes them for this server.
+    var playlistMaker: DulcetPlaylistMaker? { librarySession?.playlistMaker.flatMap { $0.isOffered ? $0 : nil } }
+
+    /// A made one opens its playlist, any other its request.
+    func openPlaylistRecipe(_ recipe: DulcetPlaylistRecipe) {
+        if let playlist = recipe.playlistID, !recipe.isActive {
+            pushReaderPage(.playlist(playlist))
+        } else {
+            librarySession?.playlistMaker?.opened = recipe
+        }
+    }
+}
+
+struct DulcetPlaylistRecipeArtwork: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let recipe: DulcetPlaylistRecipe
+    let size: CGFloat
+
+    var body: some View {
+        Group {
+            if let first = recipe.covers.first {
+                DulcetCollectionArtwork(covers: recipe.covers, fallback: first, size: size)
+                    .animation(.easeInOut(duration: 0.35), value: recipe.covers)
+            } else {
+                Image(systemName: "music.note.list")
+                    .font(.system(size: size * 0.3))
+                    .dulcetForeground(.secondaryTextOnWindow)
+                    .frame(width: size, height: size)
+            }
+        }
+        .opacity(recipe.isOutline && !recipe.isActive ? 0.4 : 1)
+        .overlay { if recipe.isOutline || recipe.isActive { edge } }
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder private var edge: some View {
+        if recipe.isActive, !reduceMotion {
+            TimelineView(.animation(minimumInterval: 1 / 30)) { time in
+                dots(from: -(time.date.timeIntervalSinceReferenceDate * 16).truncatingRemainder(dividingBy: DulcetMetrics.outlineDotSpacing))
+            }
+        } else {
+            dots(from: 0)
+        }
+    }
+
+    private func dots(from phase: CGFloat) -> some View {
+        RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius(forSize: size), style: .continuous)
+            .inset(by: DulcetMetrics.outlineDotSize / 2)
+            .stroke(recipe.isActive ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary),
+                    style: StrokeStyle(lineWidth: DulcetMetrics.outlineDotSize, lineCap: .round, dash: [0.01, DulcetMetrics.outlineDotSpacing], dashPhase: phase))
+    }
+}
+
+/// "… Essentials" on an artist's page, made or not. Nothing for an artist with too few songs.
+struct DulcetArtistPlaylistRow: View {
+    @Environment(DulcetPresentationStore.self) private var store
+    let id: DulcetProviderItemID
+
+    var body: some View {
+        Group {
+            if let recipe = store.playlistMaker?.recipe(ofArtist: id.rawID) {
+                Button { store.openPlaylistRecipe(recipe) } label: {
+                    HStack(spacing: DulcetSpacing.sm) {
+                        DulcetPlaylistRecipeArtwork(recipe: recipe, size: DulcetMetrics.playlistRowArtworkSize)
+                        Text(recipe.displayTitle)
+                            .font(.headline)
+                            .dulcetForeground(.primaryTextOnWindow)
+                            .multilineTextAlignment(.leading)
+                        Spacer(minLength: 0)
+                        if !recipe.isOutline {
+                            Image(systemName: "chevron.forward")
+                                .font(.subheadline.weight(.semibold))
+                                .dulcetForeground(.secondaryTextOnWindow)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.bottom, DulcetSpacing.md)
+                .accessibilityLabel(recipe.isOutline ? DulcetStrings.playlistMakeNamed(recipe.displayTitle) : recipe.displayTitle)
+                .accessibilityIdentifier("dulcet.artist.essentials")
+            }
+        }
+        .task(id: LookKey(artist: id, offered: store.playlistMaker != nil)) { store.playlistMaker?.look(atArtist: id.rawID) }
+    }
+
+    private struct LookKey: Hashable {
+        let artist: DulcetProviderItemID
+        let offered: Bool
+    }
+}
+
+/// What a maker thinks the person would like, over their playlists. One that is being made stays until it is one.
+struct DulcetPlaylistIdeasShelf: View {
+    @Environment(DulcetPresentationStore.self) private var store
+    @Environment(\.dynamicTypeSize) private var textSize
+    let width: CGFloat
+
+    var body: some View {
+        Group {
+            if let ideas = store.playlistMaker?.ideas, !ideas.isEmpty {
+                let side = DulcetListenNowShelfMetrics.tileWidth(pageWidth: width, accessibilityText: textSize.isAccessibilitySize)
+                VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
+                    Text(DulcetStrings.playlistIdeas)
+                        .font(.title2.bold())
+                        .dulcetForeground(.primaryTextOnWindow)
+                        .accessibilityAddTraits(.isHeader)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        LazyHStack(alignment: .top, spacing: DulcetLibraryMetrics.shelfTileSpacing) {
+                            ForEach(ideas) { tile($0, side: side) }
+                        }
+                        .padding(.vertical, DulcetSpacing.xs)
+                    }
+                    .modifier(DulcetEdgeToEdgeShelf(pageWidth: width))
+                }
+                .padding(.bottom, DulcetSpacing.md)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("dulcet.playlists.ideas")
+            }
+        }
+        .task { store.librarySession?.playlistMaker?.refresh() }
+    }
+
+    private func tile(_ recipe: DulcetPlaylistRecipe, side: CGFloat) -> some View {
+        Button { store.openPlaylistRecipe(recipe) } label: {
+            VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
+                DulcetPlaylistRecipeArtwork(recipe: recipe, size: side)
+                Text(recipe.displayTitle)
+                    .font(.subheadline.weight(.medium))
+                    .dulcetForeground(.primaryTextOnWindow)
+                    .lineLimit(textSize.isAccessibilitySize ? nil : 2)
+                    .multilineTextAlignment(.leading)
+            }
+            .frame(width: side, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button(DulcetStrings.playlistIdeaRemove, systemImage: "xmark") { store.playlistMaker?.remove(recipe) }
+                .accessibilityIdentifier("dulcet.playlist.idea.remove")
+        }
+        .accessibilityLabel(DulcetStrings.playlistMakeNamed(recipe.displayTitle))
+        .accessibilityIdentifier("dulcet.playlist.idea.\(recipe.id)")
+    }
+}
+
+/// A request: Make as it stands, add a few words, or open it to read and change what is asked and see what goes in.
+struct DulcetPlaylistRequestSheet: View {
+    @Environment(DulcetPresentationStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let maker: DulcetPlaylistMaker
+    let recipe: DulcetPlaylistRecipe
+    @State private var words = ""
+    @State private var request = ""
+    @State private var makerID = ""
+    @State private var isOpen = false
+    @State private var ingredients: [DulcetPlaylistIngredient] = []
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: DulcetSpacing.md) {
+                    if recipe.isActive {
+                        making
+                    } else {
+                        head
+                        if isOpen { inside }
+                        TextField(DulcetStrings.playlistAnythingElse, text: $words, axis: .vertical)
+                            .textFieldStyle(.plain)
+                            .padding(DulcetSpacing.sm)
+                            .background(.quaternary, in: RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius, style: .continuous))
+                            .accessibilityIdentifier("dulcet.playlist.request.words")
+                        if maker.failures[recipe.id] != nil || recipe.failed {
+                            Text(DulcetStrings.playlistMakeFailed)
+                                .font(.callout)
+                                .dulcetForeground(.primaryTextOnWindow)
+                                .accessibilityIdentifier("dulcet.playlist.request.failed")
+                        }
+                        DulcetProminentAction(recipe.isOutline ? DulcetStrings.playlistMake : DulcetStrings.playlistUpdate,
+                                              isEnabled: !maker.sending.contains(recipe.id), isDefaultAction: true, fillsWidth: true,
+                                              controlSize: .large, accessibilityIdentifier: "dulcet.playlist.request.make") {
+                            maker.make(recipe, asked: asked)
+                        }
+                    }
+                }
+                .padding(DulcetSpacing.lg)
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(DulcetStrings.playlistDone) { dismiss() }
+                        .accessibilityIdentifier("dulcet.playlist.request.done")
+                }
+            }
+        }
+        .onAppear {
+            request = recipe.request
+            makerID = recipe.makerID ?? maker.makers.first?.id ?? ""
+        }
+#if os(iOS)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+#else
+        .frame(minWidth: 420, idealWidth: 460, minHeight: 320, idealHeight: isOpen ? 560 : 340) // design-token: allow the request's own window size on the Mac
+#endif
+    }
+
+    private var head: some View {
+        Button { withAnimation(.snappy) { isOpen.toggle() } } label: {
+            HStack(spacing: DulcetSpacing.md) {
+                DulcetPlaylistRecipeArtwork(recipe: recipe, size: DulcetMetrics.rowArtworkMaxSize)
+                Text(recipe.displayTitle)
+                    .font(.title3.weight(.semibold))
+                    .dulcetForeground(.primaryTextOnWindow)
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.down")
+                    .rotationEffect(.degrees(isOpen ? 180 : 0))
+                    .dulcetForeground(.secondaryTextOnWindow)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint(DulcetStrings.playlistRequest)
+        .accessibilityIdentifier("dulcet.playlist.request.open")
+    }
+
+    @ViewBuilder private var inside: some View {
+        TextField(DulcetStrings.playlistRequest, text: $request, axis: .vertical)
+            .textFieldStyle(.plain)
+            .accessibilityIdentifier("dulcet.playlist.request.text")
+        VStack(alignment: .leading, spacing: 0) {
+            if maker.makers.count > 1 {
+                Picker(DulcetStrings.playlistMadeBy, selection: $makerID) {
+                    ForEach(maker.makers) { Text($0.name).tag($0.id) }
+                }
+                .accessibilityIdentifier("dulcet.playlist.request.maker")
+                Divider()
+            }
+            ForEach(Array(ingredients.enumerated()), id: \.offset) { _, item in
+                NavigationLink {
+                    ScrollView {
+                        Text(verbatim: item.text)
+                            .font(.callout)
+                            .dulcetForeground(.primaryTextOnWindow)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(DulcetSpacing.lg)
+                    }
+                    .navigationTitle(DulcetStrings.playlistIngredient(item))
+                } label: {
+                    HStack {
+                        Text(DulcetStrings.playlistIngredient(item)).dulcetForeground(.primaryTextOnWindow)
+                        Spacer(minLength: DulcetSpacing.xs)
+                        if let count = item.count {
+                            Text(count.formatted()).monospacedDigit().dulcetForeground(.secondaryTextOnWindow)
+                        }
+                        Image(systemName: "chevron.forward").font(.subheadline.weight(.semibold)).dulcetForeground(.secondaryTextOnWindow)
+                    }
+                    .padding(.vertical, DulcetSpacing.sm)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                Divider()
+            }
+        }
+        .task(id: request) {
+            // What goes in follows the words, once they rest.
+            try? await Task.sleep(for: .milliseconds(ingredients.isEmpty ? 0 : 600))
+            guard !Task.isCancelled else { return }
+            maker.ingredients(of: recipe, asked: asked) { if let items = $0 { ingredients = items } }
+        }
+    }
+
+    private var making: some View {
+        VStack(spacing: DulcetSpacing.md) {
+            DulcetPlaylistRecipeArtwork(recipe: recipe, size: DulcetMetrics.shelfTileWidth)
+            Text(recipe.displayTitle)
+                .font(.title3.weight(.semibold))
+                .dulcetForeground(.primaryTextOnWindow)
+                .multilineTextAlignment(.center)
+            Text(recipe.state == .working ? DulcetStrings.playlistConsidered(recipe.considered) : DulcetStrings.playlistWaiting)
+                .font(.callout.monospacedDigit())
+                .dulcetForeground(.secondaryTextOnWindow)
+                .contentTransition(.numericText())
+                .animation(.default, value: recipe.considered)
+                .accessibilityIdentifier("dulcet.playlist.request.progress")
+            Button(DulcetStrings.playlistCancel) { maker.cancel(recipe) }
+                .disabled(maker.sending.contains(recipe.id))
+                .accessibilityIdentifier("dulcet.playlist.request.cancel")
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var asked: DulcetPlaylistRequest {
+        let parts = [request, words].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let whole = parts.joined(separator: " ")
+        return DulcetPlaylistRequest(request: whole.isEmpty || whole == recipe.request ? nil : whole,
+                                     makerID: makerID.isEmpty || makerID == recipe.makerID ? nil : makerID)
+    }
+}
+
+/// On a made playlist's page: that it is being updated, the songs that came since, or the way back from the last update.
+struct DulcetPlaylistUpdateStatus: View {
+    @Environment(DulcetPresentationStore.self) private var store
+    let id: DulcetProviderItemID
+
+    var body: some View {
+        if let maker = store.playlistMaker, let recipe = maker.recipe(ofPlaylist: id) {
+            Group {
+                if recipe.isActive {
+                    Button { maker.opened = recipe } label: {
+                        Label { Text(DulcetStrings.playlistUpdating) } icon: { ProgressView().controlSize(.small) }
+                    }
+                    .buttonStyle(.plain)
+                    .font(.caption)
+                    .dulcetForeground(.secondaryTextOnWindow)
+                } else if recipe.newSongs > 0 {
+                    Button(DulcetStrings.playlistUpdateWith(recipe.newSongs), systemImage: "sparkles") { maker.make(recipe) }
+                        .buttonStyle(.bordered)
+                        .disabled(maker.sending.contains(recipe.id))
+                } else if recipe.canUndo, maker.finished?.id == recipe.id {
+                    Button(DulcetStrings.playlistUndoUpdate, systemImage: "arrow.uturn.backward") { maker.undo(recipe) }
+                        .buttonStyle(.bordered)
+                        .disabled(maker.sending.contains(recipe.id))
+                }
+            }
+            .accessibilityIdentifier("dulcet.playlist.update")
+        }
+    }
+}
+
+/// What a playlist's page offers besides: to update a made one, and a copy that stays as it is.
+struct DulcetPlaylistMadeMenuItems: View {
+    @Environment(DulcetPresentationStore.self) private var store
+    let item: DulcetReaderItem
+    let songs: [String]
+
+    var body: some View {
+        if let maker = store.playlistMaker, let recipe = maker.recipe(ofPlaylist: item.id) {
+            Section {
+                Button(DulcetStrings.playlistUpdateEllipsis, systemImage: "sparkles") { maker.opened = recipe }
+                    .accessibilityIdentifier("dulcet.playlist.update.menu")
+                if recipe.canUndo, !recipe.isActive {
+                    Button(DulcetStrings.playlistUndoUpdate, systemImage: "arrow.uturn.backward") { maker.undo(recipe) }
+                        .accessibilityIdentifier("dulcet.playlist.undo.menu")
+                }
+            }
+        }
+        if let editor = store.playlistEditor, !songs.isEmpty {
+            Button(DulcetStrings.playlistCopy, systemImage: "plus.square.on.square") {
+                let day = Date.now.formatted(.dateTime.month(.abbreviated).day())
+                editor.perform(.create(name: DulcetStrings.playlistCopyName(item.displayTitle, day: day), songs: songs, inServerLibrary: false)) { result in
+                    guard let copy = result.localID else { return }
+                    store.pushReaderPage(.playlist(.init(providerInstanceID: item.id.providerInstanceID, rawID: copy)))
+                }
+            }
+            .accessibilityIdentifier("dulcet.playlist.copy")
+        }
+    }
+}
+
+/// The request's sheet, from wherever it was opened. A playlist that is finished while its sheet is up opens.
+struct DulcetPlaylistRequestPresentation: ViewModifier {
+    let store: DulcetPresentationStore
+    let maker: DulcetPlaylistMaker?
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(item: Binding(get: { maker?.opened }, set: { maker?.opened = $0 })) { recipe in
+                if let maker {
+                    DulcetPlaylistRequestSheet(maker: maker, recipe: maker.recipes[recipe.id] ?? recipe)
+                        .environment(store)
+                }
+            }
+            .onChange(of: maker?.finished) { _, finished in
+                guard let maker, let finished, let playlist = finished.playlistID, maker.opened?.id == finished.id else { return }
+                maker.opened = nil
+                DulcetHaptic.playlistMade.play()
+                if store.readerPath.last != .playlist(playlist) { store.pushReaderPage(.playlist(playlist)) }
+            }
+    }
+}
+
+extension DulcetPlaylistRecipe {
+    var displayTitle: String { title.flatMap { $0.isEmpty ? nil : $0 } ?? DulcetStrings.playlistUntitledName }
+}
+
+extension DulcetStrings {
+    static let playlistIdeas = dynamicText("playlist.ideas", fallback: "Ideas")
+    static let playlistIdeaRemove = dynamicText("playlist.idea.remove", fallback: "Not for Me")
+    static let playlistMake = dynamicText("playlist.make", fallback: "Make")
+    static let playlistMakeFailed = dynamicText("playlist.make.failed", fallback: "It couldn\u{2019}t be made.")
+    static let playlistAnythingElse = dynamicText("playlist.request.words", fallback: "Anything else?")
+    static let playlistRequest = dynamicText("playlist.request", fallback: "Request")
+    static let playlistMadeBy = dynamicText("playlist.request.maker", fallback: "Made by")
+    static let playlistWaiting = dynamicText("playlist.request.waiting", fallback: "Waiting")
+    static let playlistUpdate = dynamicText("playlist.update", fallback: "Update")
+    static let playlistUpdateEllipsis = dynamicText("playlist.update.ellipsis", fallback: "Update\u{2026}")
+    static let playlistUpdating = dynamicText("playlist.updating", fallback: "Updating")
+    static let playlistUndoUpdate = dynamicText("playlist.update.undo", fallback: "Undo Update")
+    static let playlistCopy = dynamicText("playlist.copy", fallback: "Copy to New Playlist")
+
+    static func playlistMakeNamed(_ name: String) -> String {
+        dynamicFormatted("playlist.make.named", fallback: "Make %@", name)
+    }
+
+    static func playlistCopyName(_ name: String, day: String) -> String {
+        dynamicFormatted("playlist.copy.name", fallback: "%1$@, %2$@", name, day)
+    }
+
+    static func playlistConsidered(_ songs: Int) -> String {
+        dynamicFormatted("playlist.request.considered", fallback: "%@ songs looked at", songs.formatted())
+    }
+
+    static func playlistUpdateWith(_ songs: Int) -> String {
+        songs == 1 ? dynamicText("playlist.update.one", fallback: "Update with 1 New Song")
+            : dynamicFormatted("playlist.update.many", fallback: "Update with %@ New Songs", songs.formatted())
+    }
+
+    /// What goes in, by its name on the page. A kind a later server adds goes by its own word.
+    static func playlistIngredient(_ item: DulcetPlaylistIngredient) -> String {
+        if let name = item.name, !name.isEmpty { return name }
+        return switch item.kind {
+        case "about": dynamicText("playlist.ingredient.about", fallback: "About You")
+        case "listening": dynamicText("playlist.ingredient.listening", fallback: "What You Play")
+        case "library": dynamicText("playlist.ingredient.library", fallback: "Artists on the Server")
+        case "songs": dynamicText("playlist.ingredient.songs", fallback: "Songs to Start From")
+        case "christmas": dynamicText("playlist.ingredient.christmas", fallback: "Christmas Songs")
+        case "now": dynamicText("playlist.ingredient.now", fallback: "The List Now")
+        case "new": dynamicText("playlist.ingredient.new", fallback: "New Songs")
+        case "instructions": dynamicText("playlist.ingredient.instructions", fallback: "Instructions")
+        default: item.kind.capitalized
+        }
+    }
+}
+#endif

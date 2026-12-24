@@ -11,6 +11,7 @@ struct DulcetMacPlaylistsPage: View {
     var body: some View {
         DulcetReaderScreen(query: .playlistsIn(library), showsDestinationStatus: true) { model in
             DulcetReaderPage(title: DulcetStrings.readerPlaylists) { width in
+                if library == .myLibrary, text.isEmpty { DulcetPlaylistIdeasShelf(width: width) }
                 DulcetReaderListBody(model: model, emptyState: emptyState) { window in
                     let found = DulcetMacTypedWords(text).find(in: window.items)
                     if found.isEmpty, !window.items.isEmpty {
