@@ -2136,6 +2136,7 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     /// False for a file on this device: there every piece is quick.
     private var readsNetwork = false
     private var listening = DulcetPlaybackListening()
+    private var hasReadOn = false
 
     public var latestContentInformation: DulcetPlaybackContentInformation? {
         lock.lock()
@@ -2225,6 +2226,16 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     /// The audible song comes first (spec §12.8): while it waits for bytes, the song prepared behind it
     /// starts no further transfer. The one under way is left to finish, and nothing is thrown away.
     func setHeld(_ held: Bool) { resource.holdTransfers(held) }
+
+    /// The song has all it needs from the link for now, or the link is quick enough for two.
+    var leavesRoom: Bool { !hasPendingRequests || pace.link.map { $0.seconds(for: DulcetPlaybackPieces.largest / 2) < 1 } == true }
+
+    /// The song prepared here gets its beginning, once. A FLAC only: others have it in their opening range.
+    func readOn() {
+        guard latestContentInformation != nil, let song = resource as? PaddedFLAC,
+              lock.withLock({ defer { hasReadOn = true }; return !hasReadOn }) else { return }
+        Task { await song.readOn() }
+    }
 
     // Only after detach. Old replies no longer own a context. Answers whether a read was refused
     // since the last decoder: AVFoundation then fails the opening of that whole asset, for every
