@@ -684,10 +684,14 @@ struct DulcetSearchView: View {
                         everyMatch(selectedGroup, width: width)
                     } else {
                         let place = missingPlace
-                        if place != .below { missingMusic }
+                        if place != .below {
+                            // The artist is here even when what was typed isn't, so the page isn't empty while the rest waits.
+                            matches(.artist, width: width, inset: inset)
+                            missingMusic
+                        }
                         if place != .awaited {
                             if !bestMatches.isEmpty { bestMatchCards(width: width) }
-                            matches(.artist, width: width, inset: inset)
+                            if place == .below { matches(.artist, width: width, inset: inset) }
                             matches(.album, width: width, inset: inset)
                             if !foundPlaylists.isEmpty {
                                 section(DulcetStrings.readerPlaylists) {
