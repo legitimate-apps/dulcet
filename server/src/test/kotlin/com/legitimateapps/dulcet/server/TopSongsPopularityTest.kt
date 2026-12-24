@@ -118,6 +118,18 @@ class TopSongsPopularityTest {
         }
     }
 
+    /** Songs that only carry the artist's name used to come A to Z and were cut there, so the hits never reached a client. */
+    @Test fun `a search for an artist gives the popular songs first, then own plays, then album order`() = fixture("pop-search-order") { ctx, _, _ ->
+        val alice = ctx.users.create("alice", "password", false)
+        suspend fun songs(count: Int, offset: Int = 0) = client.rest("search3", "alice", "password", "query" to "test artist", "songCount" to "$count", "songOffset" to "$offset")["searchResult3"]!!
+            .jsonObject["song"]?.jsonArray.orEmpty().map { it.jsonObject["title"]!!.jsonPrimitive.content }
+        assertEquals(listOf("Cedar", "Banjo"), songs(2))
+        play(ctx, alice.id, "Barn", 2)
+        val all = listOf("Cedar", "Banjo", "Abacus", "Barn", "Cactus", "Cobalt", "Bamboo", "Aardvark", "Acorn")
+        assertEquals(all, songs(50))
+        assertEquals(all, songs(4) + songs(4, 4) + songs(4, 8), "pages follow on from each other")
+    }
+
     /** Round 6: a search for a title shared by an original and a cover led with the cover; the client needs the figure to tell them apart. */
     @Test fun `search marks each song with its worldwide listens by recording id or by title and version`() = fixture("pop-search") { ctx, lb, _ ->
         ctx.users.create("alice", "password", false)

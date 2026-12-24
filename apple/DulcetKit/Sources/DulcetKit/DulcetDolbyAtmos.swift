@@ -339,7 +339,7 @@ struct DulcetDolbyAtmosSection: View {
                 Section {
                     picker(mode)
                 } footer: {
-                    Text(DulcetStrings.dolbyAtmosFootnote)
+                    DulcetSettingNote(DulcetStrings.dolbyAtmosFootnote)
                 }
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("dulcet.dolby-atmos-setting")

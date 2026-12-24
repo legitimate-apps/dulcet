@@ -14,13 +14,12 @@ extension DulcetCoreLibraryReader: DulcetMyLibraryReading {
                 self.offlineHydrationOperation = nil
                 self.attemptedOfflineHydration = []
             }
-            // Membership only: music listed because it is downloaded here is not what Automatic
-            // Downloads follows, so its arrival does not start another reconcile.
-            var membership = [publication.value.availability]
-            for album in publication.value.albums where !album.deviceOnly {
+            // With the time of the last read: a download is released only after a complete one.
+            var membership = [publication.value.availability, String(publication.value.lastReadAtEpochMillis)]
+            for album in publication.value.albums {
                 membership += ["album", album.rawId, String(album.explicitlyAdded), String(album.memberSongCount), String(album.pending)]
             }
-            for song in publication.value.songs where !song.deviceOnly {
+            for song in publication.value.songs {
                 membership += ["track", song.rawId, String(song.pending), song.sourceContainer ?? ""]
             }
             let signature = membership
@@ -123,7 +122,11 @@ extension DulcetCoreLibraryReader: DulcetMyLibraryReading {
             },
             savedSongCounts: publication.memberSongCounts.mapValues { $0.intValue },
             showsEverything: publication.showsEverything,
-            canChooseShows: publication.canChooseShows)
+            canChooseShows: publication.canChooseShows,
+            server: publication.serverSongCount < 0 ? nil : DulcetServerLibraryTotals(
+                artists: Int(publication.serverArtistCount), albums: Int(publication.serverAlbumCount),
+                songs: Int(publication.serverSongCount), genres: Int(publication.serverGenreCount),
+                playlists: Int(publication.serverPlaylistCount)))
     }
 }
 
