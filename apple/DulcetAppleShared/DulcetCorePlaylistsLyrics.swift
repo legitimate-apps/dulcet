@@ -175,3 +175,45 @@ private final class DulcetCorePlaylistCancellable: DulcetLibraryReaderCancellabl
         action = nil
     }
 }
+
+// Who is in a playlist (spec §29.9).
+
+extension DulcetCoreLibraryReader: DulcetPlaylistPeopleReading {
+    private var people: ApplePlaylistPeopleClient { ApplePlaylistPeopleClient(reader: client) }
+
+    func readPlaylistPeople(_ playlistID: String, cached: Bool,
+                            completion: @escaping @MainActor (DulcetPlaylistPeopleAnswer) -> Void) {
+        let done: (ApplePlaylistPeopleOutcome) -> Void = { outcome in
+            let copy = DulcetPlaylistPeopleAnswer(core: outcome)
+            MainActor.assumeIsolated { completion(copy) }
+        }
+        _ = cached ? people.cached(playlistId: playlistID, completion: done) : people.read(playlistId: playlistID, completion: done)
+    }
+
+    func changePlaylistPeople(_ playlistID: String, add: [String], remove: [String],
+                              shown: @escaping @MainActor (DulcetPlaylistPeoplePage) -> Void,
+                              completion: @escaping @MainActor (DulcetPlaylistPeopleAnswer) -> Void) {
+        _ = people.change(playlistId: playlistID, add: add, remove: remove, shown: { page in
+            let copy = DulcetPlaylistPeoplePage(core: page)
+            MainActor.assumeIsolated { shown(copy) }
+        }, completion: { outcome in
+            let copy = DulcetPlaylistPeopleAnswer(core: outcome)
+            MainActor.assumeIsolated { completion(copy) }
+        })
+    }
+
+    func playlistOpened(_ playlistID: String) { _ = people.opened(playlistId: playlistID) }
+}
+
+private extension DulcetPlaylistPeopleAnswer {
+    init(core outcome: ApplePlaylistPeopleOutcome) {
+        self.init(page: outcome.page.map(DulcetPlaylistPeoplePage.init(core:)), error: outcome.errorKind.map { DulcetReaderErrorKind(coreName: $0) })
+    }
+}
+
+private extension DulcetPlaylistPeoplePage {
+    init(core page: PlaylistPeoplePage) {
+        func person(_ person: PlaylistPerson) -> DulcetPerson { DulcetPerson(id: person.id, name: person.name, isMe: person.me) }
+        self.init(people: page.people.map { .init(person: person($0), isMaker: $0.maker, songs: Int($0.songs)) }, others: page.others?.map(person))
+    }
+}

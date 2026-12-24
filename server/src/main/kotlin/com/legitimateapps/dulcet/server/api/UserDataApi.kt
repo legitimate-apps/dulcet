@@ -263,6 +263,7 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
                             this["songCount"] = everything.songs
                             this["genreCount"] = everything.genres
                             this["playlistCount"] = publicPlaylists
+                            this["albumSet"] = everything.albumSet
                         }
                         if (songs != null) this["songSet"] = songSet(songs.map { it.id })
                         if (type == null || type == "artist") catalog.artists(userId, "li.added IS NOT NULL$sinceClause", sinceArgs, order = "li.added DESC, ar.id", limit = size, offset = offset).dated("artist").forEach { add(it) }

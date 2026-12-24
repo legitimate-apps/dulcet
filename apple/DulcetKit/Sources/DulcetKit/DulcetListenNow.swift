@@ -110,7 +110,7 @@ struct DulcetListenNowView: View {
 #endif
 #if !os(tvOS)
         // Apple TV keeps its shelves first: its remote arrives on the first shelf's first tile.
-        DulcetShelfPagePart(page: page, slot: .cards, width: width) { DulcetListenNowHero(picks: page.picks, width: width) }
+        DulcetShelfPagePart(page: page, slot: .cards, width: width) { DulcetListenNowHero(page: page, width: width) }
         DulcetShelfPageState(page: page, shelves: DulcetListenNowShelf.home) {
             DulcetStateMessage(
                 symbol: "music.note.house",

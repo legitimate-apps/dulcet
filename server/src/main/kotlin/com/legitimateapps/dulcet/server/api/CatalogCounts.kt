@@ -11,7 +11,8 @@ import com.legitimateapps.dulcet.server.db.Db
  */
 internal class CatalogCounts(private val db: Db, private val access: AccountAccess, private val catalog: Catalog) {
     class Genre(val name: String, val songs: Int, val albums: Int)
-    class Totals(val artists: Long, val albums: Long, val songs: Long, val genres: Long)
+    /** [albumSet] is another one when an album came, went or reads differently in a list ([songSet]). */
+    class Totals(val artists: Long, val albums: Long, val songs: Long, val genres: Long, val albumSet: String)
 
     /** Least recently used first. */
     private inner class PerScan<T>(private val count: Db.Session.(userId: String, visible: String) -> T) {
@@ -51,6 +52,11 @@ internal class CatalogCounts(private val db: Db, private val access: AccountAcce
             albums = catalog.countAlbums(userId, "1=1", emptyList()),
             songs = catalog.countSongs(userId),
             genres = long("SELECT COUNT(*) FROM (SELECT DISTINCT genre FROM track_genre) g WHERE EXISTS (SELECT 1 FROM track_genre s JOIN track t ON t.id = s.track_id WHERE s.genre = g.genre AND $visible)"),
+            albumSet = songSet(query(
+                """SELECT al.id, al.name, al.sort_name, al.album_artist, al.artist_id, al.year, al.genre, al.compilation, al.created,
+                   COUNT(*) AS songs, CAST(SUM(t.duration) AS INTEGER) AS seconds, MAX(t.release_date) AS released
+                   FROM album al JOIN track t ON t.album_id = al.id WHERE $visible GROUP BY al.id""",
+            ) { row -> ALBUM_FIELDS.joinToString("\u001f") { row.stringOrNull(it).orEmpty() } }),
         )
     }
 
@@ -64,5 +70,8 @@ internal class CatalogCounts(private val db: Db, private val access: AccountAcce
     /** Playlists everybody can see. Counted when asked, since they change between scans. */
     fun publicPlaylists(): Long = db.read { long("SELECT COUNT(*) FROM playlist WHERE public = 1") }
 
-    private companion object { const val MOST_KEPT = 16 }
+    private companion object {
+        const val MOST_KEPT = 16
+        val ALBUM_FIELDS = listOf("id", "name", "sort_name", "album_artist", "artist_id", "year", "genre", "compilation", "created", "songs", "seconds", "released")
+    }
 }

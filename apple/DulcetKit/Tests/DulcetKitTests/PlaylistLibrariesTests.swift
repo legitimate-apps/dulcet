@@ -36,3 +36,25 @@ private let mine = DulcetPlaylistStanding(ownerName: "Alex", isOwn: true, inServ
     // A server with one list says only whether a playlist can be edited, and that decides all of it.
     #expect(playlist(editable: true).standing == DulcetPlaylistStanding(isOwn: true, mayRename: true, mayDelete: true))
 }
+
+@Test func thePeopleOfAPlaylistAreNamedInOneLine() {
+    let me = DulcetPerson(id: "me", name: "Nora", isMe: true)
+    let others = ["Sam", "Robin", "Kim", "Jo", "Max"].map { DulcetPerson(id: $0, name: $0, isMe: false) }
+    func shared(_ named: [DulcetPerson], of people: Int? = nil) -> DulcetPlaylistStanding { .init(people: people ?? named.count, named: named) }
+
+    let two = shared([me, others[0]]), three = shared([others[2], others[1], me]), four = shared([me] + others.prefix(3))
+    #expect(DulcetPeopleLine.short(in: two)?.text == "You and Sam")
+    #expect(DulcetPeopleLine.inList(two)?.text == "Sam and you")
+    #expect(DulcetPeopleLine.everyone(in: three)?.text == "You, Kim and Robin")
+    #expect(DulcetPeopleLine.inList(three)?.text == "Kim, Robin and you")
+    #expect(DulcetPlaylistPresentation.line(for: playlist(songs: 6, standing: three), in: .myLibrary) == "6 songs \u{00B7} Kim, Robin and you")
+    #expect(DulcetPeopleLine.everyone(in: four)?.text == "You, Sam, Robin and Kim")
+    #expect(DulcetPeopleLine.short(in: four)?.text == "You, Sam and 2 others")
+    #expect(DulcetPeopleLine.short(in: three)?.text == "You, Kim and 1 other")
+    // The server names five of them, and the person may not be one.
+    let many = shared(others, of: 9)
+    #expect(DulcetPeopleLine.everyone(in: many) == nil)
+    #expect(DulcetPeopleLine.short(in: many)?.text == "You, Sam and 7 others")
+    #expect(DulcetPeopleLine.inList(many)?.text == "Sam, Robin and 7 others")
+    #expect(DulcetPeopleLine.inList(shared([me])) == nil && DulcetPeopleLine.inList(shared([], of: 3)) == nil)
+}

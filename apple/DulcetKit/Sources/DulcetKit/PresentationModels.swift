@@ -261,7 +261,7 @@ public enum DulcetMediaAvailability: String, Sendable, Hashable {
     case metadataOnly
 }
 
-public enum DulcetArtworkPalette: String, Sendable, Hashable, CaseIterable {
+public enum DulcetArtworkPalette: String, Sendable, Hashable, CaseIterable, Codable {
     case indigoCoral
     case mossGold
     case plumIce
@@ -272,7 +272,7 @@ public enum DulcetArtworkPalette: String, Sendable, Hashable, CaseIterable {
     case tealSun
 }
 
-public struct DulcetArtwork: Sendable, Hashable {
+public struct DulcetArtwork: Sendable, Hashable, Codable {
     public let seed: String
     public let palette: DulcetArtworkPalette
     public let remoteReference: DulcetArtworkReference?
@@ -288,7 +288,7 @@ public struct DulcetArtwork: Sendable, Hashable {
     }
 }
 
-public struct DulcetArtworkReference: Sendable, Hashable {
+public struct DulcetArtworkReference: Sendable, Hashable, Codable {
     public let serverID: String
     /// Only a key the server supplied to getCoverArt. Album and artist IDs are metadata lookups.
     public let artworkKey: String?
@@ -323,7 +323,7 @@ public enum DulcetArtworkSizeBucket: Int, Sendable, Hashable, CaseIterable {
     }
 }
 
-public struct DulcetProviderItemID: Sendable, Hashable {
+public struct DulcetProviderItemID: Sendable, Hashable, Codable {
     public let providerInstanceID: String
     public let rawID: String
 

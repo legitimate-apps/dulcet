@@ -151,7 +151,7 @@ public enum DulcetReaderCoverage: String, Sendable, Hashable, CaseIterable {
 }
 
 /// Whether a track can play now (§16.14): both a badge and a filter.
-public enum DulcetReaderPlayability: String, Sendable, Hashable, CaseIterable {
+public enum DulcetReaderPlayability: String, Sendable, Hashable, CaseIterable, Codable {
     case downloaded
     case streamable
     case unavailableOffline
@@ -182,7 +182,7 @@ public enum DulcetReaderItemsOrder: String, Sendable, Hashable {
     }
 }
 
-public enum DulcetReaderItemKind: String, Sendable, Hashable, CaseIterable {
+public enum DulcetReaderItemKind: String, Sendable, Hashable, CaseIterable, Codable {
     case album
     case artist
     case track
@@ -192,7 +192,7 @@ public enum DulcetReaderItemKind: String, Sendable, Hashable, CaseIterable {
 
 /// What a playlist is to the person looking at it, as their server says it: whose library it is in, and
 /// what they may do with it (spec §29.9). Where the server has one list, every playlist is in My Library.
-public struct DulcetPlaylistStanding: Sendable, Hashable {
+public struct DulcetPlaylistStanding: Sendable, Hashable, Codable {
     /// The maker's name as people know them; the item's `owner` is the account's.
     public var ownerName: String?
     public var isOwn: Bool
@@ -206,9 +206,14 @@ public struct DulcetPlaylistStanding: Sendable, Hashable {
     public var mayDelete: Bool
     /// How many people are in it, the maker included; 0 for a playlist nobody shares.
     public var people: Int
+    /// The first of them by name, the maker first; empty where the server doesn't say.
+    public var named: [DulcetPerson]
+    /// Someone shared it with the person, who hasn't opened it yet.
+    public var isNew: Bool
 
     public init(ownerName: String? = nil, isOwn: Bool = false, inMyLibrary: Bool = true, inServerLibrary: Bool = false,
-                isKeepable: Bool = false, mayRename: Bool = false, mayPublish: Bool = false, mayDelete: Bool = false, people: Int = 0) {
+                isKeepable: Bool = false, mayRename: Bool = false, mayPublish: Bool = false, mayDelete: Bool = false, people: Int = 0,
+                named: [DulcetPerson] = [], isNew: Bool = false) {
         self.ownerName = ownerName
         self.isOwn = isOwn
         self.inMyLibrary = inMyLibrary
@@ -218,11 +223,13 @@ public struct DulcetPlaylistStanding: Sendable, Hashable {
         self.mayPublish = mayPublish
         self.mayDelete = mayDelete
         self.people = people
+        self.named = named
+        self.isNew = isNew
     }
 }
 
 /// One entity in a publication, as the core published it -- the pending-change overlay included.
-public struct DulcetReaderItem: Identifiable, Sendable, Hashable {
+public struct DulcetReaderItem: Identifiable, Sendable, Hashable, Codable {
     public let kind: DulcetReaderItemKind
     public let id: DulcetProviderItemID
     public let title: String?
@@ -372,6 +379,15 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable {
                 .forTrack(.init(providerInstanceID: server, rawID: names[at]),
                           album: album.isEmpty ? nil : .init(providerInstanceID: server, rawID: album), artist: nil)
         }
+    }
+
+    /// An artist of whom no more is known than the photo.
+    init?(artist: DulcetProviderItemID, name: String?, artworkKey: String?) {
+        self.init(kind: "artist", providerInstanceID: artist.providerInstanceID, rawID: artist.rawID, title: name,
+            artistName: nil, artistRawID: nil, albumTitle: nil, albumRawID: nil, year: nil, genre: nil,
+            durationMilliseconds: nil, songCount: nil, albumCount: nil, discNumber: nil, trackNumber: nil,
+            sourceContainer: nil, artworkKey: artworkKey, owner: nil, favourite: nil, rating: nil, playCount: nil,
+            playability: nil, detailComplete: false, metadataMissing: false)
     }
 
     /// The name to draw. A genre's name is its id; an item whose name the server never gave says
@@ -524,6 +540,12 @@ public struct DulcetLibraryWindow: Sendable, Hashable {
         self.anchorIsChosen = anchorIsChosen
     }
 
+    /// What a page's own file has of a shelf or an artist.
+    init(stored items: [DulcetReaderItem], header: DulcetReaderItem?) {
+        self.init(sequence: 0, freshness: .cached(.revalidating, asOf: nil), coverage: nil, total: nil, leadingOffset: 0,
+                  header: header, items: items, itemsState: "present", order: "server", anchorRawID: nil, anchorIndex: nil)
+    }
+
     /// The same window over other items: those of Recently Played with what was just played first.
     func showing(_ items: [DulcetReaderItem]) -> DulcetLibraryWindow {
         guard items != self.items else { return self }
@@ -558,7 +580,9 @@ public struct DulcetLibraryWindow: Sendable, Hashable {
     public var growsAtEnd: Bool {
         if songsOrder?.whole == true { return false }
         return switch coverage {
-        case .open, .unverifiedScanning, .unverifiedNoEpoch: true
+        case .open, .unverifiedNoEpoch: true
+        // While the server scans, an album's or a playlist's own page says so too, with every song already here.
+        case .unverifiedScanning: header == nil || (total ?? 0) > leadingOffset + items.count
         case .complete, .unverifiedChanging, nil: false
         }
     }

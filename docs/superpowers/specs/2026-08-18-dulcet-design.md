@@ -3419,7 +3419,10 @@ and reconciliation against a changed server item. The platform owns the **execut
   says it resumes, and it asks only about a row whose transfer ended and was recorded (`queued` or
   `interrupted`); a row still `downloading` with no task died mid-write, and its file is always
   deleted (§28, 2026-10-05). Apple resumes none; Android resumes a row of its own account that holds
-  `Range` resume data.
+  `Range` resume data. A row recorded `complete` or `stale` whose file has its recorded length stands:
+  the file is not opened and the row is not written. A missing file, or one of another length, is
+  handled as before. Playback validates the file it opens. On Apple, signing in to the account this
+  launch has already reconciled does not reconcile it again (§28, 2026-12-23).
 - **Apple: a process that dies with a download outstanding (§28, 2026-10-07).** The background
   session finishes the transfer without the app, and the next process to launch reconciles it into the
   downloaded row with the same `downloadId`. That launch may be the system's or the person's, and a
@@ -8781,6 +8784,15 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-23 — The people of a playlist, in the app (`dulcetLibrary` v4, §29.9).** Whoever made a playlist and
+may share adds and removes people who have an account on the server, and each of them can leave. The playlist's
+page and its row in My Library name them, and one that somebody shared is new until the person opens it. A change
+shows before the server answers and is taken back when it refuses. The word that a playlist was opened is the
+only one that waits for a connection; everything else about people needs the server. Version 4 covers these calls,
+so the app asks for nothing else. The core keeps the names and the "new" on `cache_playlist` (SQLDelight schema
+v24) and a playlist's page of people as it was last read. **OBSERVED** in `PlaylistPeopleTest`, against an
+in-process server that answers by the wire contract.
+
 **2026-12-23 — The Mac's Songs are as long as the server's list, and the reader can go to a place in it (§16.9, §16.12).**
 Where the server gives a total, the table has a row for every song and one that is not read yet is empty: it
 takes no selection, menu, play or drag, and VoiceOver passes over it. When the table rests on such rows, the
@@ -8841,6 +8853,16 @@ edition, and for an album that joins one that was there already, unless the pers
 copies of one release still become one, and an album that only gets another name stays added. The favourite, the
 rating and the play count of a divided album go to the part with most of its songs, of equal parts the one with
 the lowest id. The library clock `changed` moves for each person whose rows a scan rewrites.
+
+**2026-12-23 — A start no longer opens every downloaded file, and Home's stored page keeps its covers (§14.5,
+§16.14).** Reconciliation read the first 64 KiB of each finished download, checked them, and wrote the row
+again; on Apple on the main thread, once at launch and once more after signing in. OBSERVED in the iOS simulator
+with 58 songs, optimized build, five starts on a heavily loaded computer: the main thread did not rest between
+Home's first and second frame (0.46 to 0.73 s), and 0.10 to 0.33 s of that was this work. The effect on an
+iPhone is not measured yet. A finished file at its recorded length now stands without being read, and the same
+account is reconciled once. The stored page now also holds covers the app made itself and covers it had in
+another size, remembers which cards have none, and is written a second after a change and when the app leaves
+the foreground.
 
 **2026-12-23 — An added album brings its songs into My Library, and one song can leave alone (§29.9;
 `dulcetLibrary` version 3).** An added album stood under Albums only: its songs were missing under Songs, in
@@ -17986,6 +18008,14 @@ A playlist shared with people by name says so to those in it: `dulcetPeople` is 
 included, and `getPlaylist` names who added each song (`dulcetAddedBy`, `dulcetAddedById`, `dulcetAddedByMe`).
 Its rows then end in a small disc with that person's initial, "Y" on one's own. A song whose adder the server
 doesn't know has none, and nobody outside the playlist is told any of this.
+
+`dulcetPeopleNames` names the first five of them, the maker first, and `dulcetNew` marks a playlist that somebody
+shared and the person hasn't opened. `getDulcetPlaylistPeople` answers who is in it and, for a maker who may
+share, who could be added; only then does the app offer to change anything. `updateDulcetPlaylistPeople` adds and
+removes, or leaves, and its answer goes into the cached playlist, so no list has to be read again for it. After
+leaving, the list is read anew. `seenDulcetPlaylist` follows when the person opens the page; opened without a
+connection, the mark goes at once and the call is sent with the outboxes at the next one, and a list read before
+that doesn't bring it back. People are told apart by id, because two can have one name.
 
 **One seam for the wire.** Detection, paging and add/remove go through `MyLibraryTransport`.
 `OpenSubsonicMyLibraryTransport` is the only implementation; another protocol can replace it
