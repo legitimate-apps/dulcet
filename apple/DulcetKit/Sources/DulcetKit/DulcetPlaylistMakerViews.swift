@@ -383,11 +383,12 @@ struct DulcetPlaylistUpdateStatus: View {
     }
 }
 
-/// What a playlist's page offers besides: to update a made one, and a copy that stays as it is.
+/// To update a made playlist, and a copy of any that stays as it is.
 struct DulcetPlaylistMadeMenuItems: View {
     @Environment(DulcetPresentationStore.self) private var store
     let item: DulcetReaderItem
-    let songs: [String]
+    /// What its page shows. A tile knows none, and they are read when they are wanted.
+    var songs: [String]?
 
     var body: some View {
         if item.isEditable, let maker = store.playlistMaker, let recipe = maker.recipe(ofPlaylist: item.id) {
@@ -400,15 +401,22 @@ struct DulcetPlaylistMadeMenuItems: View {
                 }
             }
         }
-        if let editor = store.playlistEditor, !songs.isEmpty {
+        if store.playlistEditor != nil, songs?.isEmpty != true {
             Button(DulcetStrings.playlistCopy, systemImage: "plus.square.on.square") {
-                let day = Date.now.formatted(.dateTime.month(.abbreviated).day())
-                editor.perform(.create(name: DulcetStrings.playlistCopyName(item.displayTitle, day: day), songs: songs, inServerLibrary: false)) { result in
-                    guard let copy = result.localID else { return }
-                    store.pushReaderPage(.playlist(.init(providerInstanceID: item.id.providerInstanceID, rawID: copy)))
+                if let songs { copy(songs) } else if let query = item.trackListQuery {
+                    store.librarySession?.resolveTracks(of: query, waitForFresh: true) { _, window in copy(window.items.map(\.id.rawID)) }
                 }
             }
             .accessibilityIdentifier("dulcet.playlist.copy")
+        }
+    }
+
+    private func copy(_ songs: [String]) {
+        guard !songs.isEmpty else { return }
+        let day = Date.now.formatted(.dateTime.month(.abbreviated).day())
+        store.playlistEditor?.perform(.create(name: DulcetStrings.playlistCopyName(item.displayTitle, day: day), songs: songs, inServerLibrary: false)) { result in
+            guard let copy = result.localID else { return }
+            store.pushReaderPage(.playlist(.init(providerInstanceID: item.id.providerInstanceID, rawID: copy)))
         }
     }
 }

@@ -882,6 +882,7 @@ struct DulcetPlaylistItemMenuItems: View {
                 }
             case .playlist where offersChanges:
 #if !os(tvOS)
+                DulcetPlaylistMadeMenuItems(item: item)
                 if item.standing.mayRename {
                     Button(DulcetStrings.playlistRenameEllipsis, systemImage: "character.cursor.ibeam") {
                         store.playlistDialogs.renames = item
