@@ -38,69 +38,6 @@ struct DulcetReaderItemArtwork: View {
 }
 
 #if !os(tvOS)
-/// A square cover that also fits two or three albums without repeating any.
-struct DulcetCollectionArtwork: View {
-    /// Candidates in order; the mosaic shows the first four that have a picture.
-    @Environment(DulcetPresentationStore.self) private var store
-    let candidates: [DulcetArtwork]
-    let fallback: DulcetArtwork
-    let size: CGFloat
-    /// Covers the server answered with no picture, or its stock "no cover" image, for.
-    @State private var withoutPicture: Set<DulcetArtworkReference> = []
-
-    init(covers: [DulcetArtwork], fallback: DulcetArtwork, size: CGFloat) {
-        candidates = covers
-        self.fallback = fallback
-        self.size = size
-    }
-
-    private var covers: [DulcetArtwork] {
-        DulcetPlaylistPresentation.mosaicCovers(from: candidates, withoutPicture: withoutPicture)
-    }
-
-    var body: some View {
-        let covers = covers
-        let half = size / 2
-        VStack(spacing: 0) {
-            switch covers.count {
-            case 2:
-                HStack(spacing: 0) {
-                    tile(covers[0], width: half, height: size)
-                    tile(covers[1], width: half, height: size)
-                }
-            case 3, 4:
-                HStack(spacing: 0) {
-                    tile(covers[0], width: half, height: half)
-                    tile(covers[1], width: half, height: half)
-                }
-                if covers.count == 4 {
-                    HStack(spacing: 0) {
-                        tile(covers[2], width: half, height: half)
-                        tile(covers[3], width: half, height: half)
-                    }
-                } else {
-                    tile(covers[2], width: size, height: half)
-                }
-            default:
-                tile(covers.first ?? fallback, width: size, height: size)
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius(forSize: size), style: .continuous))
-        .accessibilityHidden(true)
-        .onChange(of: store.librarySession?.isOnline) { _, _ in withoutPicture = [] }
-    }
-
-    private func tile(_ artwork: DulcetArtwork, width: CGFloat, height: CGFloat) -> some View {
-        DulcetArtworkView(artwork: artwork, size: max(width, height), roundsCorners: false,
-                          onNoPicture: { withoutPicture.insert($0) })
-            // A slot reused for the next candidate is a new view, so its outcome is reported
-            // even when that cover answers at once with the same stock picture.
-            .id(artwork)
-            .frame(width: width, height: height)
-            .clipped()
-    }
-}
-
 /// Play and Shuffle for a library track collection that has a name but no server playlist ID.
 struct DulcetTrackCollectionActions: View {
     @Environment(DulcetPresentationStore.self) private var store
