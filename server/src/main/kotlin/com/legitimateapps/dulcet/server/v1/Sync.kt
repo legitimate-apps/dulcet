@@ -59,7 +59,7 @@ class ApiSync(private val ctx:ServerContext) {
     private fun allIds(p:Principal,type:String):List<String> = ctx.db.read {
         when(type) {
             "itemState" -> query("SELECT item_id FROM annotation WHERE user_id=? UNION SELECT item_id FROM library_item WHERE user_id=? ORDER BY item_id",p.user.id,p.user.id) { it.string("item_id") }
-            "playlist" -> query("SELECT id FROM playlist WHERE owner_id=? OR public=1 ORDER BY id",p.user.id) { it.string("id") }
+            "playlist" -> query("SELECT id FROM playlist p WHERE ${ctx.access.playlists.readable(p.user.id,"p")} ORDER BY id") { it.string("id") }
             "play" -> query("SELECT id FROM api_play WHERE user_id=? AND payload IS NOT NULL ORDER BY id",p.user.id) { it.string("id") }
             "queue" -> listOf("queue")
             "wish" -> query("SELECT id FROM wishlist_wish WHERE user_id=? ORDER BY id",p.user.id) {it.string("id")}

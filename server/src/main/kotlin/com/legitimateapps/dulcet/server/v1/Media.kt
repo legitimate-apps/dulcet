@@ -239,7 +239,7 @@ class ApiMedia(private val ctx:ServerContext) {
     }
     private fun visibleArtwork(userId:String,id:String):Boolean = ctx.db.read {
         (query("SELECT type,item_id FROM api_artwork_item WHERE artwork_id=?",id) { it.string("type") to it.string("item_id") }+given[id].orEmpty().keys).distinct()
-            .any { (type,item) -> if(type=="playlist") long("SELECT COUNT(*) FROM playlist WHERE id=? AND (owner_id=? OR public=1)",item,userId)>0 else ctx.access.canReadCatalog(userId,type,item) }
+            .any { (type,item) -> if(type=="playlist") ctx.access.playlists.may(userId,item,com.legitimateapps.dulcet.server.auth.PlaylistAction.Read) else ctx.access.canReadCatalog(userId,type,item) }
     }
     /** The type of a picture [userId] may see. */
     private fun artwork(userId:String,id:String):String = ctx.db.read {

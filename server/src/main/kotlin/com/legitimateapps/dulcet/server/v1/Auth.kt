@@ -229,7 +229,10 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             db.write {
                 val showsBefore=libraryShows(p.user.id)
                 execute("INSERT OR IGNORE INTO api_profile(user_id) VALUES(?)",p.user.id)
-                if(b.containsKey("displayName")) execute("UPDATE api_profile SET display_name=? WHERE user_id=?",name,p.user.id)
+                if(b.containsKey("displayName")) {
+                    execute("UPDATE api_profile SET display_name=? WHERE user_id=?",name,p.user.id)
+                    with(ctx.apiUsers) { personRenamed(p.user.id) }
+                }
                 if(b.containsKey("settings")) {
                     val old=Json.parseToJsonElement(string("SELECT settings FROM api_profile WHERE user_id=?",p.user.id)!!).jsonObject.toMutableMap()
                     settings?.forEach { (key,value) -> if(value is JsonNull) old.remove(key) else old[key]=value }
@@ -572,7 +575,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
     }
     private fun encode(value:String)=URLEncoder.encode(value,Charsets.UTF_8)
     companion object {
-        val SCOPES=setOf("catalog:read","media:read","user:read","user:write","user:delete","plays:write","account","admin","wish:fulfil","offline_access")
+        val SCOPES=setOf("catalog:read","media:read","user:read","user:write","user:delete","plays:write","playlist:make","account","admin","wish:fulfil","offline_access")
         /** Only an administrator's account can grant these. */
         val ADMIN_SCOPES=setOf("admin","wish:fulfil")
         private const val DAY=86_400_000L
