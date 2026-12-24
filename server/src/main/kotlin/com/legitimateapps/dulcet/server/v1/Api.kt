@@ -189,7 +189,8 @@ class DulcetApi(private val ctx: ServerContext) {
                 call.request.headers["Dulcet-Device-Id"]?.let { device -> ctx.apiAuth.authenticate(call.request.headers[HttpHeaders.Authorization])?.let { p -> ctx.apiQueue.seen(p.user.id,device) } }
                 val key = call.request.headers["Idempotency-Key"].takeIf { call.request.httpMethod==HttpMethod.Post }
                 val webhookTest=path.startsWith("/dulcet/v1/webhooks/") && path.endsWith("/test")
-                if(key == null || isTest || path=="/dulcet/v1/mcp" || webhookTest) {
+                // Whoever signs in with a password has no token yet to keep a retry by.
+                if(key == null || isTest || path=="/dulcet/v1/mcp" || path=="/dulcet/v1/session" || webhookTest) {
                     // Ping owns its durable retry result; serialize the shared key namespace
                     // without holding SQLite during outbound delivery.
                     if(key!=null && webhookTest) {

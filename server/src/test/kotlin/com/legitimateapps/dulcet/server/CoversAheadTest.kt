@@ -1,16 +1,20 @@
 package com.legitimateapps.dulcet.server
 
+import com.legitimateapps.dulcet.server.auth.User
 import com.legitimateapps.dulcet.server.db.Db
 import com.legitimateapps.dulcet.server.v1.CoversAhead
 import com.legitimateapps.dulcet.server.v1.Principal
+import java.awt.image.BufferedImage
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.imageio.ImageIO
 import kotlin.concurrent.thread
 import kotlin.io.path.createTempDirectory
+import kotlin.math.abs
 import kotlin.test.*
 
 /** The server reads covers before anybody opens the page they are on. */
@@ -123,6 +127,55 @@ class CoversAheadTest {
         Files.delete(music.resolve("2/1.mp3")); Fixtures.track(music.resolve("2/1.mp3"), 0.4, mapOf("title" to "Song 2", "album" to "Album 2", "artist" to "Artist"), other)
         Files.copy(other, music.resolve("4/cover.jpg"), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
         for (id in listOf("al-$album", "mf-$song", "pl-list", "al-" + db.read { string("SELECT id FROM album WHERE name='Album 4'")!! })) assertContentEquals(Files.readAllBytes(other), artwork.image(id, null, user)!!.bytes, id)
+    }
+
+    /** What the apps show on the playlist's own page. */
+    @Test fun aPlaylistShowsTheFirstFourAlbumsWithACoverThatThePersonAskingMayHear() = library {
+        val colors = mapOf("red" to 0xFE0000, "green" to 0x00FF00, "blue" to 0x0000FF, "yellow" to 0xFFFF00, "cyan" to 0x00FFFF)
+        for ((i, color) in listOf(5 to "green", 6 to "blue", 7 to "yellow", 8 to "cyan")) {
+            val cover = root.resolve("$color.jpg")
+            val image = BufferedImage(64, 64, BufferedImage.TYPE_INT_RGB).apply { for (x in 0..63) for (y in 0..63) setRGB(x, y, colors.getValue(color)) }
+            ImageIO.write(image, "jpg", cover.toFile())
+            Fixtures.track(music.resolve("$i/1.mp3"), 0.2 + i / 10.0, mapOf("title" to "Song $i", "album" to "Album $i", "artist" to "Artist"), cover)
+        }
+        scanner.scan(force = false)
+        val maker = users.create("maker", "first-password", false)
+        val guest = users.create("guest", "first-password", false)
+        db.write {
+            execute("INSERT INTO music_folder(id,name,path) VALUES(2,'Private','/private')")
+            execute("UPDATE track SET folder_id=2 WHERE title='Song 6'")
+            execute("INSERT OR REPLACE INTO api_user_access(user_id,source_ids) VALUES(?,'[\"1\"]')", guest.id)
+            execute("INSERT INTO playlist(id,name,owner_id,public,created,changed) VALUES('list','List',?,1,0,0)", maker.id)
+        }
+        fun songs(vararg numbers: Int) = db.write {
+            execute("DELETE FROM playlist_track WHERE playlist_id='list'")
+            numbers.forEachIndexed { at, number -> execute("INSERT INTO playlist_track SELECT 'list',?,id FROM track WHERE title=?", at, "Song $number") }
+        }
+        fun id(user: User) = playlistPictures.coverArt("list", user.id)
+        fun shown(user: User): String {
+            val image = ImageIO.read(artwork.image(id(user), null, user)!!.bytes.inputStream())
+            fun name(x: Int, y: Int) = java.awt.Color(image.getRGB(x, y)).let { seen ->
+                colors.minBy { (_, rgb) -> java.awt.Color(rgb).let { abs(it.red - seen.red) + abs(it.green - seen.green) + abs(it.blue - seen.blue) } }.key
+            }
+            val (near, far) = image.width / 4 to image.width * 3 / 4
+            return listOf(name(near, near), name(far, near), name(near, far), name(far, far)).joinToString(" ")
+        }
+        songs(3, 5, 6, 5, 7, 1, 8)
+        assertEquals("green green green green", shown(maker), "Not all have been read yet")
+        assertEquals(300L, artwork.image(id(maker), 64, maker)!!.cacheSeconds)
+        assertTrue(pass())
+        read()
+        assertEquals("green blue yellow red", shown(maker))
+        assertEquals("green yellow red cyan", shown(guest))
+        assertEquals("", read(), "No song file was opened")
+        val before = id(maker)
+        assertNull(artwork.image(before, 64, maker)!!.cacheSeconds)
+        songs(3, 5, 6, 5, 7, 1, 8, 2)
+        assertEquals(before, id(maker), "A song further down changes nothing")
+        songs(6, 5)
+        assertEquals("blue green blue green", shown(maker))
+        assertNotEquals(before, id(maker))
+        for (old in listOf(before, "pl-list")) assertEquals(300L, artwork.image(old, 64, maker)!!.cacheSeconds, "An app that kept an older id asks again")
     }
 
     @Test fun aPictureThatCouldNotBeReadOrKeptIsNotTakenForNone() = library {

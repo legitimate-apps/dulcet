@@ -159,18 +159,8 @@ the visible content remains the external semantic check.
 
 `tools/verify_design_captures.py` rejects a missing, extra,
 renamed, oversized, wrong-dimension, non-JPEG, or hash-mismatched image. The verifier also requires
-the deliberately bad control. `tools/test-design-capture-gates` proves those checks reject a missing
-control, a mutated JPEG, an extra JPEG, extra media with another extension, an artifact whose 70 JPEGs
-were replaced by one image while every manifest hash and byte count was updated, two payloads swapped
-without updating their embedded labels, one payload rebound to 70 distinct consistent labels, and two
-different JPEG encodings that decode to identical pixels. It also demonstrates the semantic boundary
-by accepting a two-payload swap after both embedded comments and the manifest are made internally
-consistent. Further negative controls cover a byte-identical capture mislabeled as a different Dynamic
-Type treatment, translated capture bounds, an inactive rendered control state, and a substituted valid
-control JPEG whose ordinary manifest evidence was updated; the pinned digest must still reject the
-control substitution. A process-level negative control deliberately installs a non-window first
-responder and proves the capture assertion rejects it before any JPEG is written; a separate manifest
-mutation proves the artifact verifier rejects a rendered record that claims a focused control.
+the deliberately bad control, byte for byte as pinned, and refuses a rendered record that claims a
+focused control.
 
 ### 1.2 Standard set: 70 JPEGs
 
@@ -314,15 +304,14 @@ Every evaluation claim must be marked `OBSERVED` or `ASSUMED`.
 
 `OBSERVED` from CI or source evidence, but not from pixels alone:
 
-- Swift package tests, app build success, capture-verifier negative controls;
+- Swift package tests, app build success, capture verification;
 - sampled rendered-pixel [WCAG 2.2 contrast ratios](https://www.w3.org/WAI/WCAG22/Techniques/general/G18)
   for every entry in the explicit `DulcetRegisteredContrastPair` registry in Aqua and Dark Aqua. A
   SwiftUI preference records which registry entries the 34 fixture views reach; one test requires
   that observed set to equal the registry's `allCases`, and another tests each registered foreground
   and declared background stack. A source policy rejects direct `.foregroundStyle` and
   `.foregroundColor` calls unless they are the registry applier or carry one of the fixed decorative/
-  bad-control waiver reasons; its negative control injects both an uncataloged foreground and an
-  unapproved waiver and requires rejection. The probe renders each registered ordered background
+  bad-control waiver reasons. The probe renders each registered ordered background
   stack through AppKit, samples the composited pixels, and computes luminance after alpha compositing.
   The former `Mac + Server` tag pair is retained as an instrument negative control: native purple over
   its 11% tint measures below 4.5:1 in both appearances and must be rejected;

@@ -19,6 +19,8 @@ internal class RequestFiles {
     private val after = LinkedHashSet<() -> Unit>()
     private val aborted = ArrayList<(Throwable) -> Unit>()
     private var waitingForBuild = false
+    /** The block has its answer. What its transaction still does, such as telling others of the change, asks for no files: that would run a finished write again. */
+    private var answered = false
     var coverStalled = false
         private set
     var lastRound = false
@@ -61,7 +63,7 @@ internal class RequestFiles {
 
     companion object {
         private val active = ThreadLocal<RequestFiles>()
-        val current: RequestFiles? get() = active.get()
+        val current: RequestFiles? get() = active.get()?.takeUnless { it.answered }
         private val audioReads = Semaphore(4)
         private val lyricReads = Semaphore(4)
         private val covers = Semaphore(4)
@@ -111,14 +113,16 @@ internal class RequestFiles {
         }
 
         fun <T> attempt(block: () -> T): T {
-            current?.apply {
+            val files = active.get()
+            files?.apply {
+                answered = false
                 waitingForBuild = false
                 coverStalled = false
                 after.clear()
                 aborted.clear()
                 pending.clear()
             }
-            return block().also { requireReady() }
+            return block().also { requireReady(); files?.answered = true }
         }
 
         fun afterAnswer(action: () -> Unit) {

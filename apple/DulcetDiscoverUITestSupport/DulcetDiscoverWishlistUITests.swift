@@ -1002,7 +1002,7 @@ import UIKit
         print("DISCOVER_ROUTE scopedAlbumId=\(albumId) scopedPlaybackId=\(trackId)")
     }
 
-    private func openAlbumInLibrary() {
+    func openAlbumInLibrary() {
         let more = app.descendants(matching: .any)["discover.album.more"].firstMatch
         XCTAssertTrue(more.waitForExistence(timeout: 30)); activate(more)
 #if os(macOS)
@@ -1661,7 +1661,6 @@ private final class ResponseBox: @unchecked Sendable { var data: Data?; var ok =
 #endif
 
 
-// BEGIN_REMOVE_INPUT_PROOF
 /// Parses the fixture's monotonic handler and passive window-touch receipts.
 /// A normally ended touch without a handler remains a proof failure, never a retry.
 enum DulcetRemoveInputProof {
@@ -1696,4 +1695,3 @@ enum DulcetRemoveInputProof {
         return !began.isEmpty && began == cancelled ? "cancelled-touch" : nil
     }
 }
-// END_REMOVE_INPUT_PROOF

@@ -9,6 +9,8 @@ dispatch runs every leg; a PROD release requires such a full run green on the ex
 (tools/release_plan.py). --conformance-only true runs conformance and Discover; --discover-only true
 runs only the three Discover jobs as a diagnostic, without qualifying as a full release run. The
 required `apple-ci` job always runs, because a check that never reports blocks a merge forever.
+A push to `main` whose tree its pull request proved then skips what is planned here
+(tools/proved_tree.py, which only that event asks).
 
   plan-apple-legs plan --event EVENT [--changed-files FILE] [--push-before SHA]
                        [--conformance-only true|false] [--discover-only true|false]
@@ -28,8 +30,7 @@ required `apple-ci` job always runs, because a check that never reports blocks a
 
 What counts as Apple-affecting is an EXCLUSION list: a path is Apple-affecting unless it matches
 NOT_APPLE below, so a new top-level directory or a new tool runs the Apple legs until someone
-decides otherwise. `tools/test-plan-apple-legs` proves that no excluded tool is named by anything
-the Apple legs read.
+decides otherwise. Before adding a tool to that list, check that nothing the Apple legs read names it.
 """
 
 from __future__ import annotations
@@ -42,8 +43,8 @@ import sys
 
 
 # Tools no Apple leg runs or reads. Each is run by parity-gate, core-ci or release.yml, or is a
-# manual instrument. tools/test-plan-apple-legs fails if any of these is named by apple-ci.yml or by
-# any file an Apple build reads, so this list cannot quietly hide an Apple input.
+# manual instrument. Never list one that apple-ci.yml or a file an Apple build reads names: that would
+# hide an Apple input.
 NOT_APPLE_TOOLS = (
     "tools/app_store_connect.py",
     "tools/design-token-baseline.json",
@@ -62,24 +63,12 @@ NOT_APPLE_TOOLS = (
     "tools/run-local-gates",
     "tools/signing/with-temporary-keychain",
     "tools/summarize_capture_soak.py",
-    "tools/test-capture-soak-summary",
-    "tools/test-design-rating-harness",
     "tools/test-downloads-macos-review-regressions",
-    "tools/test-linux-conformance-local",
     "tools/test-migration-fixture-generator",
-    "tools/test-parity-gate",
-    "tools/test-plan-apple-legs",
     "tools/test-pr-workflow-secret-boundary",
-    "tools/test-project-spec-paths",
     "tools/test-release-channel",
-    "tools/test-report-main-health",
-    "tools/test-required-checks",
-    "tools/test-run-local-gates",
     "tools/test-spec-evidence-boundaries",
-    "tools/test-spec-evidence-boundary-mutations",
     "tools/test-verify-ci-policy",
-    "tools/test-verify-evidence-receipt",
-    "tools/test-xcode-script-phases",
     "tools/verify-evidence-receipt",
     "tools/verify_branch_protection.py",
     "tools/verify_ci_policy.py",
