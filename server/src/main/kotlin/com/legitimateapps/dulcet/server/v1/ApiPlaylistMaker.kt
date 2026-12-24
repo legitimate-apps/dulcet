@@ -2,6 +2,7 @@ package com.legitimateapps.dulcet.server.v1
 
 import com.legitimateapps.dulcet.server.SERVER_VERSION
 import com.legitimateapps.dulcet.server.ServerContext
+import com.legitimateapps.dulcet.server.auth.User
 import com.legitimateapps.dulcet.server.playlists.Elsewhere
 import com.legitimateapps.dulcet.server.playlists.PlaylistMaker
 import com.legitimateapps.dulcet.server.playlists.PlaylistSeed
@@ -24,9 +25,7 @@ class ApiPlaylistMaker(private val ctx: ServerContext) {
         with(route.whole(ctx)) {
             get("/me/playlist-maker") { val p = call.principal(ctx, "user:read"); call.send(maker.taste(p.user)) }
             patch("/me/playlist-maker") {
-                val p = call.principal(ctx, "user:write"); val body = call.body()
-                val zone = body.text("timeZone", 80)?.also { if (runCatching { ZoneId.of(it) }.isFailure) refuse("Unknown time zone") }
-                call.send(maker.describe(p.user, body.text("about", 10_000, empty = true), body.list("never", 500)?.map { (it as? JsonPrimitive)?.takeIf { name -> name.isString }?.content?.trim()?.takeIf { name -> name.length in 1..200 } ?: refuse("never holds names of artists") }, zone))
+                val p = call.principal(ctx, "user:write"); call.send(describe(p.user, call.body()))
             }
             post("/me/playlist-maker/listening") {
                 val p = call.principal(ctx, "user:write"); val body = call.body()
@@ -57,7 +56,7 @@ class ApiPlaylistMaker(private val ctx: ServerContext) {
             }
         }
         // These read the whole library first, or may wait for it, so they stay out of a transaction.
-        route.get("/me/playlist-recipes/{recipeId}/ingredients") { val p = call.principal(ctx, "user:read"); call.send(withContext(Dispatchers.IO) { maker.ingredients(p.user, call.recipe()) }) }
+        route.get("/me/playlist-recipes/{recipeId}/ingredients") { val p = call.principal(ctx, "user:read"); call.send(withContext(Dispatchers.IO) { maker.ingredients(p.user, call.recipe(), change(j())) }) }
         route.post("/playlist-jobs/claim") {
             val p = call.principal(ctx, PlaylistMaker.MAKE)
             val offered = call.body().list("makers", 8)?.map { it as? JsonObject ?: refuse("makers holds objects") }?.map { PlaylistMaker.MakerName(id(it.text("id", 40)) ?: refuse("A maker needs an id"), it.text("name", 80) ?: refuse("A maker needs a name")) }?.ifEmpty { null } ?: refuse("makers is required")
@@ -113,7 +112,11 @@ class ApiPlaylistMaker(private val ctx: ServerContext) {
     private fun JsonObject.list(name: String, most: Int): JsonArray? = get(name)?.takeIf { it != JsonNull }?.let { (it as? JsonArray)?.takeIf { list -> list.size <= most } ?: refuse("$name is a list of at most $most") }
     private fun JsonObject.flag(name: String): Boolean = get(name)?.takeIf { it != JsonNull }?.let { (it as? JsonPrimitive)?.takeUnless { flag -> flag.isString }?.booleanOrNull ?: refuse("$name is true or false") } ?: false
     private fun JsonObject.time(name: String): Long? = text(name, 40)?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() ?: refuse("$name is a time") }
-    private fun change(body: JsonObject) = PlaylistMaker.Change(body.text("title", 200), body.text("request", 2000), body.list("seeds", 4)?.map { seed ->
+    internal fun describe(user: User, body: JsonObject): JsonObject {
+        val zone = body.text("timeZone", 80)?.also { if (runCatching { ZoneId.of(it) }.isFailure) refuse("Unknown time zone") }
+        return maker.describe(user, body.text("about", 10_000, empty = true), body.list("never", 500)?.map { (it as? JsonPrimitive)?.takeIf { name -> name.isString }?.content?.trim()?.takeIf { name -> name.length in 1..200 } ?: refuse("never holds names of artists") }, zone)
+    }
+    internal fun change(body: JsonObject) = PlaylistMaker.Change(body.text("title", 200), body.text("request", 2000), body.list("seeds", 4)?.map { seed ->
         PlaylistSeed((seed as? JsonObject)?.text("type", 10)?.takeIf { it in setOf("artist", "album", "track", "playlist") } ?: refuse("A seed is an artist, an album, a track or a playlist"), seed.text("id", 200) ?: refuse("A seed needs an id"))
     }, id(body.text("maker", 40)))
 

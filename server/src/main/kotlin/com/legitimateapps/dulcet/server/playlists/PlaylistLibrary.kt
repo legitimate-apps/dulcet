@@ -120,8 +120,10 @@ class PlaylistLibrary private constructor(val songs: List<Song>, val artists: Ma
         private fun shortKey(title: String) = key(fold(title).substringBeforeLast(" - ").replace(inBrackets, "")).ifEmpty { titleKey(title) }
 
         private fun kind(title: String, seconds: Double, liveAlbum: Boolean, album: String): Kind {
-            if (seconds < SHORTEST_SECONDS || RadioLibrary.between.containsMatchIn(fold(title))) return Kind.BETWEEN
-            val note = RadioLibrary.note(title); val said = (RadioLibrary.otherTakeNote.find(note) ?: otherSound.find(note))?.value
+            val note = RadioLibrary.note(title)
+            // "Sweeter Rain (Prelude)" is not the song, a "Prelude in C" is one.
+            if (seconds < SHORTEST_SECONDS || RadioLibrary.between.containsMatchIn(fold(title)) || "prelude" in note) return Kind.BETWEEN
+            val said = (RadioLibrary.otherTakeNote.find(note) ?: otherSound.find(note))?.value
             return when {
                 said == null -> if (!liveAlbum) Kind.SONG else if (Regex("live|unplugged|sessions?").containsMatchIn(fold(album))) Kind.LIVE else Kind.OTHER
                 said in setOf("live", "unplugged", "session", "sessions") -> Kind.LIVE

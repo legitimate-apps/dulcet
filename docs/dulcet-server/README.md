@@ -250,7 +250,8 @@ that agent's maker. The agent has to read an MCP server over HTTP and take its r
 
 The apps offer playlists once a maker has been seen, and say so when it is away. Everything a model is told can be
 read in the app first. It includes the artists on the server, what the listener plays and what they wrote about
-themselves, so choose an agent you would tell those things.
+themselves, so choose an agent you would tell those things. An app that uses `/rest` finds the same requests in
+[dulcetPlaylistMaker](dulcet-playlist-maker-extension.md).
 
 ## Discover and Wishlist
 

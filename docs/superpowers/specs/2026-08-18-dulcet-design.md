@@ -8717,8 +8717,9 @@ the playlist from the music on it, and the result is an ordinary playlist that c
 undone once and copied. Nothing is made unasked. The model runs in a worker with a token of its own, for
 which the scope `playlist:make` is new; a job's tools open only to that job's token. Two event types,
 `playlistRecipe` and `playlistJob`, are new. `POST /playlists/{playlistId}/copy` works for every playlist and
-needs no worker. Additive: a client that knows none of it sees ordinary playlists, and the tables are separate,
-so the server version before this one runs on the same database.
+needs no worker. A client that uses `/rest` finds the listener's side there, as the extension `dulcetPlaylistMaker`
+v1. Additive: a client that knows none of it sees ordinary playlists, and the tables are separate, so the server
+version before this one runs on the same database.
 
 **2026-12-23 — The Mac's album, artist and genre pages take Music's sizes (§16.9).** An artist opened from
 anywhere but the list of artists shows their photo across the page, up under the toolbar, whose buttons
@@ -17968,7 +17969,8 @@ DA-DISCOVER-1 and DA-WISHLIST-1 are documented, but are not runnable profile cla
 ### 30.6 Optional playlists made on request
 
 `dulcet.playlistMaker` v1. The [API guide](../../dulcet-api/README.md#optional-playlist-maker-version-1) has the
-routes, scopes and events; this section has the reasons.
+routes, scopes and events, and [dulcetPlaylistMaker](../../dulcet-server/dulcet-playlist-maker-extension.md) the
+listener's side of it for clients that use `/rest`; this section has the reasons.
 
 **The server knows the library, the worker knows the model.** The server writes the prompts, holds the tools and
 checks the list, so that a worker is a few lines: fetch a job, run a model with its prompt and its MCP server, say

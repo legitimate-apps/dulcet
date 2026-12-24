@@ -58,7 +58,9 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
             }
         }
     }
-    private class Recipe(val id: String, val origin: String, val title: String?, val request: String, val seeds: List<PlaylistSeed>, val because: String?, val maker: String?, val questions: String?, val playlist: String?, val made: Version?, val previous: Version?, val removed: Set<String>, val newSongs: Int, val created: Long, val expires: Long?, val passed: Long?)
+    private class Recipe(val id: String, val origin: String, val title: String?, val request: String, val seeds: List<PlaylistSeed>, val because: String?, val maker: String?, val questions: String?, val playlist: String?, val made: Version?, val previous: Version?, val removed: Set<String>, val newSongs: Int, val created: Long, val expires: Long?, val passed: Long?) {
+        fun with(change: Change) = Recipe(id, origin, change.title ?: title, change.request ?: request, change.seeds ?: seeds, because, change.maker ?: maker, questions, playlist, made, previous, removed, newSongs, created, expires, passed)
+    }
     private class Job(val id: String, val user: String, val recipe: String?, val kind: String, val state: String, val problem: String?, val maker: String?, val attempts: Int, val created: Long, val started: Long?, val finished: Long?)
     private fun recipe(row: Db.Row) = Recipe(row.string("id"), row.string("origin"), row.stringOrNull("title"), row.string("request"), seeds(Json.parseToJsonElement(row.string("seeds"))), row.stringOrNull("because"), row.stringOrNull("maker"), row.stringOrNull("questions"), row.stringOrNull("playlist_id"),
         Version.of(row.stringOrNull("made")), Version.of(row.stringOrNull("previous")), Json.parseToJsonElement(row.string("removed")).jsonArray.map { it.jsonPrimitive.content }.toSet(), row.int("new_songs"), row.long("created"), row.longOrNull("expires"), row.longOrNull("passed"))
@@ -105,11 +107,8 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
 
     class Change(val title: String?, val request: String?, val seeds: List<PlaylistSeed>?, val maker: String?)
 
-    fun create(user: User, change: Change): JsonObject = db.write {
-        val id = UUID.randomUUID().toString()
-        store(user, Recipe(id, "asked", change.title, change.request ?: throw ApiProblem(400, "invalid-request", "request is required"), change.seeds.orEmpty(), null, change.maker, null, null, null, null, emptySet(), 0, clock(), null, null))
-        get(user, id)
-    }
+    private fun asked(change: Change) = Recipe(UUID.randomUUID().toString(), "asked", change.title, change.request ?: throw ApiProblem(400, "invalid-request", "request is required"), change.seeds.orEmpty(), null, change.maker, null, null, null, null, emptySet(), 0, clock(), null, null)
+    fun create(user: User, change: Change): JsonObject = db.write { asked(change).let { store(user, it); get(user, it.id) } }
     fun change(user: User, id: String, change: Change): JsonObject = db.write {
         if (latest(user.id, id)?.state in ACTIVE) throw ApiProblem(409, "conflict", "This playlist is being made")
         edit(user, id, change); get(user, id)
@@ -191,9 +190,9 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
     }
     fun forget(user: User, source: String) = db.write { execute("DELETE FROM api_playlist_elsewhere WHERE user_id=? AND source=?", user.id, source) }
 
-    /** What would go to the model with this request, for the person asking to read. */
-    fun ingredients(user: User, id: String): JsonObject {
-        val recipe = db.read { recipe(user.id, id) ?: outline(user, id) } ?: throw ApiProblem(404, "not-found")
+    /** What would go to the model with a request, for the person asking to read: with a stored one as [change] would leave it, or with one only typed so far. */
+    fun ingredients(user: User, id: String?, change: Change): JsonObject {
+        val recipe = if (id == null) asked(change) else (db.read { recipe(user.id, id) ?: outline(user, id) } ?: throw ApiProblem(404, "not-found")).with(change)
         val ready = prepare(user, listener(user), recipe, 0)
         val facts = ready.facts + listOf(ready.prompts.listening, ready.prompts.about, ready.prompts.roster).filter { it.text.isNotBlank() } + PlaylistFact("instructions", null, null, PlaylistPrompts.text("curator.md"))
         return j("items" to facts.map { j("kind" to it.kind, "name" to it.name, "count" to it.count, "text" to it.text) })

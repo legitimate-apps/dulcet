@@ -277,6 +277,34 @@ class PlaylistMakerTest {
         }
     }
 
+    @Test fun `over rest a listener has the same requests with the same answers`() = world {
+        val alice = ctx.users.create("alice", "password", false); ctx.users.create("bob", "password", false); music(); val token = token(alice); val worker = worker(alice)
+        fun said(value: JsonElement): JsonElement = when (value) { is JsonObject -> JsonObject(value.filterValues { it != JsonNull }.mapValues { said(it.value) }); is JsonArray -> JsonArray(value.map(::said)); else -> value }
+        testApplication {
+            application { dulcetModule(ctx) }
+            suspend fun app(method: String, vararg params: Pair<String, String>, user: String = "alice") = client.rest(method, user, "password", *params)
+            suspend fun recipe(method: String, vararg params: Pair<String, String>) = app(method, *params).getValue("dulcetPlaylistRecipe").jsonObject
+            suspend fun recipes() = app("getDulcetPlaylistRecipes").getValue("dulcetPlaylistRecipes").jsonObject.each("recipe")
+            assertTrue(app("getOpenSubsonicExtensions").each("openSubsonicExtensions").any { it.said("name") == "dulcetPlaylistMaker" })
+            app("setDulcetPlaylistMaker", "about" to "I cook late.", "never" to "A2", "never" to "A6")
+            val me = app("getDulcetPlaylistMaker").getValue("dulcetPlaylistMaker"); assertEquals(said(client.get("/me/playlist-maker", token).body), me); assertEquals(listOf("A2", "A6"), me.jsonObject.getValue("never").jsonArray.map { it.jsonPrimitive.content })
+            assertEquals(JsonArray(emptyList()), app("setDulcetPlaylistMaker", "never" to "").getValue("dulcetPlaylistMaker").jsonObject["never"])
+            // What goes in can be read while the words are still being typed, and nothing is kept of it.
+            val typed = app("getDulcetPlaylistIngredients", "request" to "Slow ones", "seed" to "artist:ar-A3").getValue("dulcetPlaylistIngredients").jsonObject.each("item")
+            assertEquals("A3", typed[0].said("name")); assertContains(typed.last().said("text"), "save_playlist"); assertEquals(emptyList(), recipes())
+            assertEquals("A1 Essentials", recipe("getDulcetPlaylistRecipe", "id" to "artist:ar-A1").said("title"))
+            val open = recipe("saveDulcetPlaylistRecipe", "request" to "For later"); assertEquals("For now", recipe("saveDulcetPlaylistRecipe", "id" to open.said("id"), "request" to "For now").said("request"))
+            assertEquals("ok", app("removeDulcetPlaylistRecipe", "id" to open.said("id")).said("status")); assertEquals(emptyList(), recipes())
+            val id = recipe("makeDulcetPlaylist", "request" to "Slow ones", "seed" to "artist:ar-A3", "maker" to "test").also { assertEquals("waiting", it.said("state")) }.said("id")
+            client.serve(worker) { job, tool -> assertContains(job.said("prompt"), "Slow ones"); tool("save_playlist", list(client.numbers(job, "A3 – R3 song 1", "A3 – R3 song 2"), "Slow A3")) }
+            val made = recipe("getDulcetPlaylistRecipe", "id" to id); assertEquals("made", made.said("state")); assertEquals(said(client.get("/me/playlist-recipes/$id", token).body), made); assertEquals(listOf(id), recipes().map { it.said("id") })
+            assertEquals(listOf("Slow A3"), app("getPlaylists").getValue("playlists").jsonObject.each("playlist").map { it.said("name") })
+            assertEquals("update", recipe("makeDulcetPlaylist", "id" to id).said("kind")); assertEquals("made", recipe("cancelDulcetPlaylist", "id" to id).said("state"))
+            assertEquals("conflict", app("undoDulcetPlaylist", "id" to id).getValue("error").jsonObject.said("reason"))
+            assertEquals(JsonPrimitive(70), app("getDulcetPlaylistRecipe", "id" to id, user = "bob").getValue("error").jsonObject["code"])
+        }
+    }
+
     @Test fun `the worker in this repository runs a command for each job and is woken by the next one`() = world {
         val alice = ctx.users.create("alice", "password", false); music(); val folder = Files.createTempDirectory("playlist-maker")
         // Where a model would be: a few lines that read what it is given and use the job's tools.
