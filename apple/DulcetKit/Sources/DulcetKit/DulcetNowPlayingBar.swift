@@ -166,6 +166,10 @@ struct DulcetNowPlayingBar: View {
     @ViewBuilder
     private var artwork: some View {
         let size: CGFloat = 36
+#if os(iOS) || os(macOS)
+        // The bar is drawn before Home.
+        let _ = store.librarySession?.playerCover?.bring(to: store)
+#endif
         if !store.snapshot.playbackFailed, let player = store.snapshot.nowPlaying {
             DulcetPlayerTrackArtwork(artwork: player.current.artwork, size: size)
                 .id(store.playerCoverArrivals)

@@ -454,6 +454,9 @@ private struct DulcetQueueHeader: View {
                     .confirmationDialog(DulcetQueueStrings.clear, isPresented: $confirmingClear) {
                         Button(DulcetQueueStrings.clear, role: .destructive) { onEdit(.clearUpcoming) }
                     }
+#if os(tvOS)
+                    .tint(nil) // The player's white would leave the focused answer without its words.
+#endif
 #if os(iOS)
                 EditButton().accessibilityIdentifier("dulcet.upNext.edit")
 #endif
