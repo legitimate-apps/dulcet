@@ -150,8 +150,9 @@ from a person's run of the checklist.
   least two albums and four tracks), and generates only small MP3 files for its library checks.
 - **Negative controls** run against a contract-valid in-memory mock in the suite's own tests, with
   one switch per deliberate fault, instead of a `--break` switch on the reference server. CI
-  (`core-ci`, on `ubuntu-latest`) runs the healthy mock (must pass), every fault (must fail its
-  check), and a mock without test mode (must be refused) on each change.
+  (`core-ci`, on `ubuntu-latest`) runs the healthy mock (must pass) and a mock without test
+  mode (must be refused) on each change. The faults (each must fail its check) run with
+  `-Pdulcet.conformance.faults=true`, for whoever changes a check.
 - **Process control** for DA-TEST-3 and DA-TEST-5 goes through operator-supplied commands rather
   than the plan's adapter; the self-tests stand in for them with a mock endpoint.
 - **Webhooks.** A public name that resolves to a private address is not checked; the suite does
