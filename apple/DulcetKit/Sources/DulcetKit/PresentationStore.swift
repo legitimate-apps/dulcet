@@ -449,6 +449,9 @@ public final class DulcetPresentationStore {
         pageWillShow?()
     }
     var findInPage: DulcetMacFindInPage?
+#if os(iOS)
+    @ObservationIgnored let connectionNotice = DulcetConnectionNotice()
+#endif
     /// Counts View > Refresh; the page on screen answers a change.
     var pageRefreshes = 0
     /// How many pages on screen answer it.

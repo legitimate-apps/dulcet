@@ -254,19 +254,32 @@ struct DulcetReaderUnavailableView: View {
     let reason: DulcetReaderUnavailableReason
     let subject: DulcetReaderCopy.Subject
 
+    /// The connection itself, on iPhone and iPad: a page with nothing to show says it with Try
+    /// Again, and no notice floats over it.
+    private var connection: DulcetConnectionIndicator? {
+#if os(iOS)
+        reason.isConnectionFailure ? store.readerConnectionIndicator(serverReadFailed: true) : nil
+#else
+        nil
+#endif
+    }
+
     var body: some View {
+        let connection = connection
         VStack(spacing: DulcetSpacing.sm) {
-            Image(systemName: reason == .gone ? "questionmark.folder" : "icloud.slash")
+            Image(systemName: connection?.symbol ?? (reason == .gone ? "questionmark.folder" : "icloud.slash"))
                 .font(.system(size: 32, weight: .medium))
                 .dulcetForeground(.secondaryTextOnWindow)
                 .accessibilityHidden(true)
-            Text(DulcetReaderCopy.unavailableLine(reason, subject: subject))
+            Text(connection?.title ?? DulcetReaderCopy.unavailableLine(reason, subject: subject))
                 .font(.body)
                 .multilineTextAlignment(.center)
                 .lineLimit(nil)
                 .fixedSize(horizontal: false, vertical: true)
                 .dulcetForeground(.primaryTextOnWindow)
-            if reason != .gone, !reason.isConnectionFailure, !accountMessageShown,
+            if let connection {
+                if connection.offersRetry { DulcetReaderRetryButton() }
+            } else if reason != .gone, !reason.isConnectionFailure, !accountMessageShown,
                store.readerConnectionIndicator() == nil {
                 DulcetReaderRetryButton()
             }
@@ -276,6 +289,10 @@ struct DulcetReaderUnavailableView: View {
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dulcet.reader.unavailable")
+#if os(iOS)
+        .onAppear { store.connectionNotice.emptyPages += 1 }
+        .onDisappear { store.connectionNotice.emptyPages -= 1 }
+#endif
     }
 }
 
@@ -297,17 +314,27 @@ struct DulcetConnectionStatus: View {
     var accountBannerStyle: DulcetAccountBannerStyle? = nil
     var freshness: String? = nil
     var offlineTitle: String? = nil
+    /// Something was just asked of the server, as a search is: a server that is away is said again.
+    var asksServer = false
     @State private var isShown = false
+    @Environment(DulcetPresentationStore.self) private var store: DulcetPresentationStore?
+
+    private func shows(_ indicator: DulcetConnectionIndicator) -> Bool {
+#if os(iOS)
+        if accountBannerStyle == .floating, let notice = store?.connectionNotice { return notice.isShown && notice.emptyPages == 0 }
+#endif
+        return indicator.presentationDelay == .zero || isShown
+    }
 
     var body: some View {
         ZStack(alignment: .leading) {
-            if let indicator, indicator.presentationDelay == .zero || isShown {
+            if let indicator, shows(indicator) {
                 let title = indicator.cause == .deviceOffline ? offlineTitle ?? indicator.title : indicator.title
                 let status = DulcetDestinationStatus(title: title, symbol: indicator.symbol, identifier: identifier,
                     retryIdentifier: retryIdentifier, floats: accountBannerStyle == .floating,
                     retry: indicator.offersRetry ? retry : nil)
                 if let accountBannerStyle {
-                    status.modifier(DulcetAccountBannerFrame(style: accountBannerStyle))
+                    status.modifier(DulcetAccountBannerFrame(style: accountBannerStyle)).transition(.opacity)
                 } else { status }
             } else if indicator == nil, let freshness {
                 Text(freshness)
@@ -316,7 +343,16 @@ struct DulcetConnectionStatus: View {
                     .accessibilityIdentifier(identifier)
             }
         }
+        .animation(.easeInOut(duration: 0.25), value: indicator.map(shows))
         .task(id: indicator) {
+#if os(iOS)
+            if accountBannerStyle == .floating, let notice = store?.connectionNotice {
+                if let delay = indicator?.presentationDelay, delay != .zero, (try? await Task.sleep(for: delay)) == nil { return }
+                notice.report(indicator)
+                if asksServer { notice.say() }
+                return
+            }
+#endif
             guard let indicator else { isShown = false; return }
             guard !isShown else { return }
             do {
@@ -2412,7 +2448,7 @@ struct DulcetReaderHomeView: View {
         .dulcetPageStatus { DulcetReaderAccountBanner(style: .page, serverReadFailed: serverReadFailed) }
         .dulcetNavigationTitle(DulcetStrings.browseSection, keepsTVNavigationBar: true)
 #if !os(tvOS)
-        .refreshable { store.librarySession?.reconnect() }
+        .dulcetRefreshable(store) { store.librarySession?.reconnect() }
 #endif
     }
 
@@ -3833,7 +3869,7 @@ struct DulcetReaderSearchScreen: View {
                     identifier: "dulcet.search.connection",
                     retryIdentifier: deviceOnly ? "dulcet.reader.reconnect" : "dulcet.reader.retry",
                     retry: { model.retry { dulcetReaderRetry(store) } }, accountBannerStyle: .page,
-                    offlineTitle: DulcetStrings.readerSearchServerOffline)
+                    offlineTitle: DulcetStrings.readerSearchServerOffline, asksServer: true)
             }
         }
         .onAppear(perform: open)

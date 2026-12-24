@@ -79,7 +79,7 @@ struct DulcetTouchLibraryRoot: View {
         }
         .listStyle(.plain)
         .modifier(DulcetSystemScrollChrome())
-        .refreshable { refresh() }
+        .dulcetRefreshable(store) { refresh() }
     }
 
     /// How many of the person's newest albums stand on the page; the rest are behind the heading.

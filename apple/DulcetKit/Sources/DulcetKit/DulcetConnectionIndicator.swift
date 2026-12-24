@@ -1,4 +1,7 @@
-import Foundation
+import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 /// The one message a screen can show for a connection problem (spec §16.14).
 public struct DulcetConnectionIndicator: Equatable, Sendable {
@@ -95,5 +98,67 @@ extension DulcetReaderSearchScope {
         case let .deviceServerFailed(kind, _): kind.isTransportFailure
         default: false
         }
+    }
+}
+
+#if os(iOS)
+/// Says once, for a few seconds, that the server is away, on every page of iPhone and iPad
+/// (spec §16.14). Afterwards pale songs say it, until someone asks for the server again.
+@MainActor @Observable
+final class DulcetConnectionNotice {
+    private(set) var isShown = false
+    /// Pages on screen with nothing to show. They say it themselves, with Try Again.
+    var emptyPages = 0
+    @ObservationIgnored private var current: DulcetConnectionIndicator?
+    @ObservationIgnored private var said: DulcetConnectionIndicator?
+    @ObservationIgnored private var leaving: Task<Void, Never>?
+    @ObservationIgnored private var forgetting: Task<Void, Never>?
+
+    /// What the page on screen knows. An attempt to reconnect clears the cause for a moment: the
+    /// same one right after it is not news.
+    func report(_ indicator: DulcetConnectionIndicator?) {
+        current = indicator
+        forgetting?.cancel()
+        guard let indicator else {
+            isShown = false
+            forgetting = Task { [weak self] in
+                guard (try? await Task.sleep(for: .seconds(10))) != nil else { return }
+                self?.said = nil
+            }
+            return
+        }
+        guard indicator != said else { return }
+        said = indicator
+        say()
+    }
+
+    /// Someone asked for something only the server has: a song that is not here, or a fresh page.
+    func say() {
+        guard let current else { return }
+        if !isShown, emptyPages == 0 { AccessibilityNotification.Announcement(current.title).post() }
+        isShown = true
+        leaving?.cancel()
+        // With VoiceOver on, long enough to be read out and to reach Try Again.
+        leaving = Task { [weak self] in
+            guard (try? await Task.sleep(for: .seconds(UIAccessibility.isVoiceOverRunning ? 20 : 5))) != nil else { return }
+            self?.isShown = false
+        }
+    }
+}
+#endif
+
+extension View {
+    /// Pull to refresh. It asks for the server, so a server that is away is said again.
+    @ViewBuilder func dulcetRefreshable(_ store: DulcetPresentationStore, _ action: @escaping @MainActor () async -> Void) -> some View {
+#if os(iOS)
+        refreshable {
+            store.connectionNotice.say()
+            await action()
+        }
+#elseif os(macOS)
+        refreshable { await action() }
+#else
+        self
+#endif
     }
 }
