@@ -25,7 +25,8 @@ class WishlistMcpTest {
             assertFalse("list_wishes" in names(setOf("user:write")))
             val add=tools(setOf("user:write")).single{it["name"]==JsonPrimitive("add_wish")}
             assertEquals(JsonPrimitive(false),add["annotations"]!!.jsonObject["readOnlyHint"]);assertEquals(JsonPrimitive(false),add["annotations"]!!.jsonObject["destructiveHint"]);assertEquals(JsonPrimitive(true),add["annotations"]!!.jsonObject["idempotentHint"])
-            assertTrue(names(API_SCOPES).none {it.contains("wish") && it !in setOf("list_wishes","add_wish")})
+            assertEquals(setOf("list_wishes","add_wish","list_wish_jobs","claim_wish_job","update_wish_job","finish_wish_job"),names(API_SCOPES).filter {it.contains("wish")}.toSet())
+            assertTrue(names(API_SCOPES-"wish:fulfil").none {it.contains("wish_job")})
         } finally {ctx.close();ctx.db.close()}
     }
     @Test fun sameResourcesAndDurableAddAcrossProtocols() = testApplication {

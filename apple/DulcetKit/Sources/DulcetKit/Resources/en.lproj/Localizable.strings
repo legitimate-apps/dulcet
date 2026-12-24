@@ -336,6 +336,8 @@
 "reader.section.home" = "Home";
 "reader.section.albums" = "Albums";
 "reader.section.artists" = "Artists";
+"genres.chooseOne" = "Select a Genre";
+"find.genres" = "Find in Genres";
 "artists.chooseOne" = "Select an Artist";
 "miniPlayer.window" = "Mini Player";
 "miniPlayer.nothing" = "Not Playing";
@@ -363,7 +365,9 @@
 "reader.sort" = "Sort By";
 "reader.sort.title" = "Title";
 "songs.column.time" = "Time";
+"songs.column.genre" = "Genre";
 "songs.column.plays" = "Plays";
+"songs.column.lastPlayed" = "Last Played";
 "songs.column.reversed" = "%@, Reversed";
 "reader.sort.name" = "Name";
 "reader.sort.artist" = "Artist";
@@ -724,7 +728,6 @@
 "discover.discoverShowingAllPlaylists" = "Showing all public playlists";
 "discover.discoverLoadMore" = "Load More";
 "discover.discoverDone" = "Done";
-"discover.discoverWishedFor" = "Requested %@";
 "discover.discoverListens" = "%@ listens";
 "discover.discoverWishFor" = "Request %@";
 "discover.discoverShowingResults" = "Showing results for %@";

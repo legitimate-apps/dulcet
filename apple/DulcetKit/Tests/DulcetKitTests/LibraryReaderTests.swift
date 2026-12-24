@@ -590,6 +590,7 @@ func queriesNameTheFacadeRequestKinds() {
     #expect(DulcetLibraryQuery.homeRow(.favourites).request.listType == "favourites")
     #expect(DulcetLibraryQuery.homeRow(.recentlyPlayed).request.listType == "recent")
     #expect(DulcetLibraryQuery.songsByGenre("Jazz").request.genre == "Jazz")
+    #expect(DulcetLibraryQuery.albumsByGenre("Jazz").request == ("albumList", nil, "byGenre", "Jazz"))
     #expect(DulcetLibraryQuery.album(rawID: "al-1").request.rawID == "al-1")
 }
 
