@@ -18082,6 +18082,8 @@ and updates jobs through the same calls as a worker outside, and the wish code d
 **An album is asked for once.** The worker looks before it adds, and after a lost answer it looks again and never
 repeats blindly. Lidarr turns down everything it finds later for an artist it doesn't monitor, so an artist new to
 it is added monitored, with the requested album named as the only one to monitor and none that come out later.
+What it already has is somebody's own choice and stays: for an artist it knows and doesn't monitor, only the one
+album is monitored, and searched for again once a day until it is there.
 
 **Arrival is seen, not reported.** Only a scan that finds the complete album ends a job as `done` and fulfils its
 wishes. A worker that says it is finished has only passed the album on.

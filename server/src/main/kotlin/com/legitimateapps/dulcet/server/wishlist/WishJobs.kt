@@ -244,11 +244,21 @@ class WishJobs(private val ctx: ServerContext, private val clock: () -> Long = S
             val again = if (outcome == "failed") RETRY_AFTER.getOrNull(failures - 1) else null
             val state = when { outcome == "taken" -> "taken"; again != null -> "waiting"; else -> "unavailable" }
             val reported = when (state) { "taken" -> "requested"; "unavailable" -> "unavailable"; else -> null }
-            execute("UPDATE api_wish_job SET state=?,reported=?,taken=?,reference=COALESCE(?,reference),note=?,failures=?,next_attempt=?,announced=0,updated=? WHERE id=?", state, reported, state == "taken", reference, note, failures, now + (again ?: 0), now, id)
+            execute("UPDATE api_wish_job SET state=?,reported=?,taken=?,reference=COALESCE(?,reference),note=?,failures=?,next_attempt=?,announced=0,updated=? WHERE id=?", state, reported, state == "taken", reference, note, failures, now + (again ?: 0), now, id) // of a taken job: when its worker last looked
             if (reported != null) wishes(this, id).forEach { ctx.wishlist.report(this, it, reported, note) }
             state
         }
         return state
+    }
+
+    /** Whether an album this worker handed on is still not here a day after it last looked. */
+    internal fun lookAgain(worker: Worker): Boolean = db.read { long("SELECT COUNT(*) FROM api_wish_job WHERE state='taken' AND token=? AND next_attempt<=?", worker.token, clock() - DiscoverCache.DAY) } > 0
+    /** Those albums, marked as looked for now. */
+    internal fun takeLookAgain(worker: Worker): List<String> = db.write {
+        val before = clock() - DiscoverCache.DAY
+        val albums = query("SELECT mbid FROM api_wish_job WHERE state='taken' AND token=? AND next_attempt<=? ORDER BY next_attempt LIMIT 20", worker.token, before) { it.string("mbid") }
+        albums.forEach { execute("UPDATE api_wish_job SET next_attempt=? WHERE mbid=?", clock(), it) }
+        albums
     }
 
     /** What became of an album this token handed on. [noteGiven] tells an omitted note from a cleared one. */

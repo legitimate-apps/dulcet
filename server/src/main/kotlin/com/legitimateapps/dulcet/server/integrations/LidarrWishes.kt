@@ -31,8 +31,28 @@ class LidarrWishes(private val ctx: ServerContext) : AutoCloseable {
     }
     override fun close() { wakeups.close() }
 
-    /** Takes every album that waits now, one after another. */
-    suspend fun work() {
+    /** Takes every album that waits now, one after another, then looks again for those Lidarr would leave lying. */
+    suspend fun work() { handOverWaiting(); lookAgain() }
+
+    /**
+     * Lidarr turns down everything that turns up by itself for an artist it doesn't monitor; only a search goes past that.
+     * What is monitored there is the household's own choice and stays, so the one album is searched for again once a day.
+     */
+    private suspend fun lookAgain() {
+        if (!ctx.config.discover.wishlistEnabled || ctx.wishJobs.delivery().to != WishJobs.LIDARR || !ctx.wishJobs.lookAgain(me)) return
+        val lidarr = Lidarr.of(ctx.discoverHttp, ctx.wishJobs.connection()) ?: return
+        try {
+            lidarr.status()
+            for (mbid in ctx.wishJobs.takeLookAgain(me)) {
+                val album = lidarr.album(mbid) ?: continue
+                val artist = album.artistId() ?: continue
+                if (album.monitored() && !album.complete() && !lidarr.artist(artist).monitored()) lidarr.search(album.number("id") ?: continue)
+            }
+        } catch (e: CancellationException) { throw e }
+          catch (e: Exception) { log.warn("Lidarr can't look again now: {}", (e as? Lidarr.Refused)?.why ?: "no answer") }
+    }
+
+    private suspend fun handOverWaiting() {
         if (!ctx.config.discover.wishlistEnabled || ctx.wishJobs.delivery().to != WishJobs.LIDARR) return
         while (true) {
             val connection = ctx.wishJobs.connection()
@@ -60,7 +80,6 @@ class LidarrWishes(private val ctx: ServerContext) : AutoCloseable {
         if (there != null) return search(lidarr, there)
         val found = lidarr.lookup(mbid) ?: return Outcome("unavailable")
         if (!wanted()) return Outcome("withdrawn")
-        (found["artist"] as? JsonObject)?.number("id")?.takeIf { it > 0 }?.let { switchOn(lidarr, it, mbid) }
         val problem = try { lidarr.add(newAlbum(found, mbid, root, quality, metadata)); null } catch (e: CancellationException) { throw e } catch (e: Exception) { e }
         // Whatever the answer was, or if none came: what counts is whether the album is there now.
         val added = lidarr.album(mbid) ?: throw problem ?: Lidarr.Refused("not-added")
@@ -70,30 +89,21 @@ class LidarrWishes(private val ctx: ServerContext) : AutoCloseable {
     /** Lidarr knows the album already: only this one is switched on, and looked for unless all of it is there. */
     private suspend fun search(lidarr: Lidarr, album: JsonObject): Outcome {
         val id = album.number("id") ?: throw Lidarr.Refused("no-id")
-        (album.number("artistId") ?: (album["artist"] as? JsonObject)?.number("id"))?.takeIf { it > 0 }?.let { switchOn(lidarr, it, album.text("foreignAlbumId").orEmpty()) }
-        if ((album["monitored"] as? JsonPrimitive)?.booleanOrNull != true) lidarr.monitor(listOf(id), true)
-        if (((album["statistics"] as? JsonObject)?.get("percentOfTracks") as? JsonPrimitive)?.doubleOrNull?.let { it >= 100 } != true) lidarr.search(id)
+        if (!album.monitored()) lidarr.monitor(listOf(id), true)
+        if (!album.complete()) lidarr.search(id)
         return Outcome("taken", id.toString())
     }
 
-    /**
-     * An artist Lidarr has but doesn't monitor: only the first search would find the album, and nothing that turns up later.
-     * So the artist is switched on, after every other album still marked there is switched off: nothing but the wish may start.
-     */
-    private suspend fun switchOn(lidarr: Lidarr, artist: Int, mbid: String) {
-        fun on(row: JsonObject) = (row["monitored"] as? JsonPrimitive)?.booleanOrNull
-        if (on(lidarr.artist(artist)) != false) return
-        val others = lidarr.rows("album", mapOf("artistId" to "$artist")).filter { on(it) == true && !it.text("foreignAlbumId").equals(mbid, true) }.mapNotNull { it.number("id") }
-        if (others.isNotEmpty()) lidarr.monitor(others, false)
-        lidarr.monitorArtist(artist)
-    }
+    private fun JsonObject.monitored() = (get("monitored") as? JsonPrimitive)?.booleanOrNull == true
+    private fun JsonObject.complete() = ((get("statistics") as? JsonObject)?.get("percentOfTracks") as? JsonPrimitive)?.doubleOrNull?.let { it >= 100 } == true
+    private fun JsonObject.artistId() = (number("artistId") ?: (get("artist") as? JsonObject)?.number("id"))?.takeIf { it > 0 }
 
     companion object {
         private const val LOOK_EVERY = 60_000L
 
         /**
          * The body that adds one album. Lidarr takes nothing later for an album whose artist it doesn't monitor, so a new
-         * artist is monitored, with this album alone and nothing that comes out later.
+         * artist is monitored, with this album alone and nothing that comes out later. One that is there stays as it is.
          */
         internal fun newAlbum(found: JsonObject, mbid: String, root: String, quality: Int, metadata: Int): JsonObject {
             val artist = found["artist"] as? JsonObject ?: throw Lidarr.Refused("no-artist")
@@ -136,7 +146,6 @@ internal class Lidarr private constructor(private val http: PoliteHttp, private 
     suspend fun add(album: JsonObject) { ask("POST", "album", body = album) }
     suspend fun monitor(ids: List<Int>, on: Boolean) { ask("PUT", "album/monitor", body = j("albumIds" to ids, "monitored" to on)) }
     suspend fun artist(id: Int): JsonObject = parse(ask("GET", "artist/$id")) as? JsonObject ?: throw Refused("not-lidarr")
-    suspend fun monitorArtist(id: Int) { ask("PUT", "artist/editor", body = j("artistIds" to listOf(id), "monitored" to true, "monitorNewItems" to "none")) }
     suspend fun search(id: Int) { ask("POST", "command", body = j("name" to "AlbumSearch", "albumIds" to listOf(id))) }
 
     private suspend fun ask(method: String, path: String, query: Map<String, String> = emptyMap(), body: JsonObject? = null, timeoutSeconds: Long = 45): UpstreamResponse {

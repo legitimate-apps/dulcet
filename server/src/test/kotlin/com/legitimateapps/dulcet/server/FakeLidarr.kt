@@ -47,7 +47,7 @@ class FakeLidarr(val key: String = "canary-lidarr-key-7731") : AutoCloseable {
     val url = "http://127.0.0.1:${server.address.port}"
     fun knows(mbid: String, title: String, artist: String, artistId: Int = 0) {
         catalogue[mbid] = j("title" to title, "foreignAlbumId" to mbid, "releaseDate" to "2021-11-05T00:00:00Z", "monitored" to false,
-            "artist" to j("id" to artistId, "artistName" to artist, "foreignArtistId" to "22222222-2222-4222-8222-222222222222", "monitored" to (artistId > 0)))
+            "artist" to j("id" to artistId, "artistName" to artist, "foreignArtistId" to "22222222-2222-4222-8222-222222222222", "monitored" to (artists[artistId] ?: (artistId > 0))))
     }
     fun writes() = requests.filter { it.method != "GET" }
     private fun answer(method: String, path: String, query: Map<String, String>, body: JsonObject?): Pair<Int, JsonElement> = when ("$method $path") {
@@ -55,8 +55,7 @@ class FakeLidarr(val key: String = "canary-lidarr-key-7731") : AutoCloseable {
         "GET rootfolder" -> 200 to JsonArray(listOf(j("id" to 1, "path" to "/music")))
         "GET qualityprofile" -> 200 to JsonArray(listOf(j("id" to 4, "name" to "Lossless")))
         "GET metadataprofile" -> 200 to JsonArray(listOf(j("id" to 1, "name" to "Standard")))
-        "GET album" -> 200 to JsonArray(albums.filter { if ("artistId" in query) it["artistId"]?.toString() == query["artistId"] else it["foreignAlbumId"]!!.jsonPrimitive.content == query["foreignAlbumId"] })
-        "PUT artist/editor" -> { body!!["artistIds"]!!.jsonArray.forEach { artists[it.jsonPrimitive.int] = true }; 202 to JsonArray(emptyList()) }
+        "GET album" -> 200 to JsonArray(albums.filter { it["foreignAlbumId"]!!.jsonPrimitive.content == query["foreignAlbumId"] })
         "GET album/lookup" -> query.getValue("term").let { term -> 200 to JsonArray(if (term.startsWith("lidarr:")) listOfNotNull(catalogue[term.removePrefix("lidarr:")]) else catalogue.values.filter { term.lowercase() in it["title"]!!.jsonPrimitive.content.lowercase() }) }
         "POST album" -> if (albums.any { it["foreignAlbumId"] == body!!["foreignAlbumId"] }) 400 to JsonArray(emptyList()) else {
             albums += JsonObject(body!! + j("id" to 100 + albums.size)); 201 to albums.last()
