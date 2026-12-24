@@ -42,7 +42,9 @@ struct DulcetRequestButton: View {
                         model.remove(row.key)
                     }
                 }
+                Button(DulcetStrings.close, role: .cancel) {}
             }
+            .tint(nil) // The player's white would leave the focused answer without its words.
         }
     }
 #else
