@@ -41,7 +41,7 @@ class LidarrWishes(private val ctx: ServerContext) : AutoCloseable {
      * Whoever asked sees when nothing is found: an album that isn't on its way after a while is reported so, and it is
      * looked for all the same. Lidarr turns down everything that turns up by itself for an artist it doesn't monitor; only
      * a search goes past that. What is monitored there is the household's own choice and stays, so that one album is
-     * searched for again once a day, and an hour tells whether a search found it. For a monitored artist it may take a day.
+     * searched for again, a day after the request and then each time twice as late, at most eight days apart. An hour tells whether a search found it. For a monitored artist it may take a day.
      */
     internal suspend fun lookAfter() {
         if (!ctx.config.discover.wishlistEnabled || ctx.wishJobs.delivery().to != WishJobs.LIDARR) return
@@ -54,7 +54,7 @@ class LidarrWishes(private val ctx: ServerContext) : AutoCloseable {
                 if (album?.complete() == true) continue
                 if (id != null && lidarr.onItsWay(id)) { report(job.id, "searching"); continue }
                 val byItself = album?.artistId()?.let { lidarr.artist(it).monitored() } == true
-                if (id != null && album.monitored() && !byItself && clock() - job.searched >= DiscoverCache.DAY) { lidarr.search(id); ctx.wishJobs.searchedAgain(me, job.id) }
+                if (id != null && album.monitored() && !byItself && clock() - job.searched >= (job.searched - job.since).coerceIn(DiscoverCache.DAY, 8 * DiscoverCache.DAY)) { lidarr.search(id); ctx.wishJobs.searchedAgain(me, job.id) }
                 if (clock() - job.since >= if (byItself) DiscoverCache.DAY else DiscoverCache.HOUR) report(job.id, "unavailable")
             }
         } catch (e: CancellationException) { throw e }

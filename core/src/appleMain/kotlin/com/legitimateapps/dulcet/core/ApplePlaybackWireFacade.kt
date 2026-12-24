@@ -347,7 +347,11 @@ public class ApplePlaybackWireClient(
             requestTrace = syntheticApplePlaybackTrace(),
         )
         val validation = PlaybackStreamValidator.validate(response, plan.corePlan.acceptedContainers())
-        if (statusCode != 200 || contentLength <= 0 || bytes.isEmpty() || bytes.size > 4_096 || bytes.size > contentLength ||
+        if (validation is PlaybackStreamValidationResult.Failure && bytes.size.toLong() == contentLength) {
+            // The whole answer, and it is an error: it keeps its name, so a song that is gone is skipped (§12.12).
+            ApplePlaybackValidationOutcomeDto(false, -1, false, validation.error.applePlaybackErrorKind(), "ValidationFailed",
+                validation.shape.name, -1)
+        } else if (statusCode != 200 || contentLength <= 0 || bytes.isEmpty() || bytes.size > 4_096 || bytes.size > contentLength ||
             validation !is PlaybackStreamValidationResult.Audio) {
             ApplePlaybackValidationOutcomeDto(false, -1, false, "protocol", "ValidationFailed",
                 PlaybackErrorResponseShape.UnexpectedSuccessfulPayload.name, -1)

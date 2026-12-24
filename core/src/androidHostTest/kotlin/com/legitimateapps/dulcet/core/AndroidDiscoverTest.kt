@@ -17,14 +17,14 @@ class AndroidDiscoverTest {
         val shelf=mutableListOf<DiscoverResult<DiscoverShelfPage>>()
         val list=mutableListOf<DiscoverResult<DiscoverPlaylistList>>()
         val playlist=mutableListOf<DiscoverResult<DiscoverPlaylist>>()
-        client.shelf("trendingSongs",null){assertSame(mainThread,Thread.currentThread());shelf+=it}
+        client.shelf("topSongs",null){assertSame(mainThread,Thread.currentThread());shelf+=it}
         client.playlists("",null){assertSame(mainThread,Thread.currentThread());list+=it}
         client.playlist("opaque",null){assertSame(mainThread,Thread.currentThread());playlist+=it}
         h.main.drainUntil {shelf.size==1 && list.size==1 && playlist.size==1}
         for(answer in listOf(shelf.single(),list.single(),playlist.single())) assertEquals("offline",assertIs<DiscoverResult.Failed>(answer).error.code)
         val pubs=mutableListOf<DiscoverPublication>()
         client.observe {pubs+=it};client.refreshHome()
-        h.main.drainUntil {pubs.any {it.home?.shelves?.size==6 && it.home.shelves.none {shelf -> shelf.loading}}}
+        h.main.drainUntil {pubs.any {it.home?.shelves?.size==discoverShelfIds.size && it.home.shelves.none {shelf -> shelf.loading}}}
         assertTrue(h.server.log.isEmpty(),"offline home sends no request")
         val release=h.holdReader()
         val cancelled=mutableListOf<DiscoverResult<DiscoverPlaylist>>()

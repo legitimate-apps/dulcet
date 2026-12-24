@@ -45,6 +45,36 @@ public struct DulcetRadioStation: Sendable, Hashable, Identifiable {
     }
 
     public var key: DulcetStationKey { DulcetStationKey(source: source, id: id) }
+
+    /// An artist's photo. Every other station is drawn, from `hue` and `symbolName`.
+    public func artwork(on server: String) -> DulcetArtwork? {
+        guard kind == "artist", let artworkKey else { return nil }
+        return DulcetArtwork(seed: id, palette: DulcetArtworkPalette.allCases[Int(hue * 360) % DulcetArtworkPalette.allCases.count],
+            remoteReference: DulcetArtworkReference(serverID: server, artworkKey: artworkKey, artistID: artistID))
+    }
+
+    public var symbolName: String {
+        switch kind {
+        case "you": "heart.fill"
+        case "discovery", "unheard": "sparkles"
+        case "rest": "arrow.forward.circle.fill"
+        default: "dot.radiowaves.left.and.right"
+        }
+    }
+
+    /// A hue from the name, steady across launches (Swift's own hash is not).
+    public var hue: Double {
+        switch kind {
+        case "you": return 0.97
+        case "discovery": return 0.61
+        case "unheard": return 0.72
+        case "rest": return 0.08
+        default:
+            var value: UInt32 = 2_166_136_261
+            for byte in title.lowercased().utf8 { value = (value ^ UInt32(byte)) &* 16_777_619 }
+            return Double(value % 360) / 360
+        }
+    }
 }
 
 public struct DulcetRadioSection: Sendable, Hashable, Identifiable {
@@ -266,9 +296,8 @@ struct DulcetRadioView: View {
             if case let .some(.some(kind)) = page.failure, page.sections == nil {
                 DulcetReaderUnavailableView(reason: .failed(kind), subject: .list)
             } else {
-                Text(DulcetStrings.radioNoStations)
-                    .dulcetForeground(.secondaryTextOnWindow)
-                    .frame(maxWidth: .infinity, minHeight: DulcetListenNowShelfMetrics.waitingHeight)
+                DulcetStateMessage(symbol: DulcetSidebarDestination.radio.symbolName, title: DulcetStrings.radioNoStations)
+                    .embeddedInScrollingPage()
             }
         } else {
             ProgressView().frame(maxWidth: .infinity, minHeight: DulcetListenNowShelfMetrics.waitingHeight)
@@ -279,8 +308,8 @@ struct DulcetRadioView: View {
 /// The Radio page's stations: as last read at once, then the server's.
 @MainActor
 @Observable
-final class DulcetRadioPageModel {
-    private(set) var sections: [DulcetRadioSection]?
+public final class DulcetRadioPageModel {
+    public private(set) var sections: [DulcetRadioSection]?
     private(set) var failure: DulcetReaderErrorKind??
     /// The last read found the device offline and asked only for what this device had: reconnecting
     /// the same reader reads the server then.
@@ -288,7 +317,12 @@ final class DulcetRadioPageModel {
     @ObservationIgnored private var reads: [any DulcetLibraryReaderCancellable] = []
     @ObservationIgnored private var generation = 0
 
-    func read(in session: DulcetLibrarySession?) {
+    public init() {}
+
+    /// No list has come, and the last try to read one failed.
+    public var hasFailed: Bool { sections == nil && failure != nil }
+
+    public func read(in session: DulcetLibrarySession?) {
         stop()
         let mine = generation
         guard let session, let radio = session.radio else { return }
@@ -323,11 +357,11 @@ final class DulcetRadioPageModel {
     }
 
     /// The server can be asked again: only a page that is missing its answer does.
-    func readAgain(in session: DulcetLibrarySession?) {
+    public func readAgain(in session: DulcetLibrarySession?) {
         if failure != nil || waitingForNetwork { read(in: session) }
     }
 
-    func close(in session: DulcetLibrarySession?) {
+    public func close(in session: DulcetLibrarySession?) {
         stop()
         session?.forgetSurface(.radio)
     }
@@ -414,11 +448,8 @@ private struct DulcetRadioTile: View {
     }
 
     @ViewBuilder private var picture: some View {
-        if station.kind == "artist", let key = station.artworkKey, let server = store.librarySession?.account?.providerInstanceID {
-            DulcetArtworkView(
-                artwork: DulcetArtwork(seed: station.id, palette: DulcetArtworkPalette.allCases[Int(DulcetRadioArt.hue(for: station) * 360) % DulcetArtworkPalette.allCases.count],
-                    remoteReference: DulcetArtworkReference(serverID: server, artworkKey: key, artistID: station.artistID)),
-                size: width, role: .artist, roundsCorners: false)
+        if let server = store.librarySession?.account?.providerInstanceID, let artwork = station.artwork(on: server) {
+            DulcetArtworkView(artwork: artwork, size: width, role: .artist, roundsCorners: false)
                 .overlay(alignment: .bottomLeading) {
                     LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .center, endPoint: .bottom)
                         .allowsHitTesting(false)
@@ -466,41 +497,18 @@ struct DulcetRadioArt: View {
     let station: DulcetRadioStation
 
     var body: some View {
-        let hue = DulcetRadioArt.hue(for: station)
+        let hue = station.hue
         LinearGradient(
             colors: [Color(hue: hue, saturation: 0.62, brightness: 0.86),
                      Color(hue: (hue + 0.06).truncatingRemainder(dividingBy: 1), saturation: 0.78, brightness: 0.52)],
             startPoint: .topLeading, endPoint: .bottomTrailing)
             .overlay(alignment: .topTrailing) {
-                Image(systemName: symbol)
+                Image(systemName: station.symbolName)
                     .font(.body.weight(.semibold))
                     .dulcetForeground(.secondaryTextOnArtworkTint)
                     .padding(DulcetSpacing.sm)
                     .accessibilityHidden(true)
             }
-    }
-
-    private var symbol: String {
-        switch station.kind {
-        case "you": "heart.fill"
-        case "discovery", "unheard": "sparkles"
-        case "rest": "arrow.forward.circle.fill"
-        default: "dot.radiowaves.left.and.right"
-        }
-    }
-
-    /// A hue from the name, steady across launches (Swift's own hash is not).
-    static func hue(for station: DulcetRadioStation) -> Double {
-        switch station.kind {
-        case "you": return 0.97
-        case "discovery": return 0.61
-        case "unheard": return 0.72
-        case "rest": return 0.08
-        default:
-            var value: UInt32 = 2_166_136_261
-            for byte in station.title.lowercased().utf8 { value = (value ^ UInt32(byte)) &* 16_777_619 }
-            return Double(value % 360) / 360
-        }
     }
 }
 

@@ -11,6 +11,8 @@ final class DulcetPlayerCoverFile {
     private static let name = "player"
     /// Covers the mini player on every screen.
     private static let size = DulcetArtworkSizeBucket.pixels256
+    /// One small file, asked for before all others: it is there by the first frame, or that frame waits this long.
+    private static let readLimit: DispatchTimeInterval = .milliseconds(40)
 
     private let files: DulcetPageFiles
     private let account: DulcetLibraryReaderAccount
@@ -29,8 +31,7 @@ final class DulcetPlayerCoverFile {
     func bring(to store: DulcetPresentationStore) {
         guard self.store !== store else { return }
         self.store = store
-        takeStored()
-        // Home's file is the larger one, but nothing says it is finished last.
+        if stored?.isFinished(within: Self.readLimit) == true { takeStored() }
         stored?.whenFinished { [weak self] in Task { @MainActor in self?.takeStored() } }
         // Not while a view is being drawn.
         Task { [weak self] in self?.follow() }

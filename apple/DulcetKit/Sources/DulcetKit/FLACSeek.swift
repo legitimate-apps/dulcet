@@ -255,6 +255,15 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
         return (data, info)
     }
 
+    /// Every read is a connection of its own, and the player starts only with many seconds in hand. What
+    /// goes on where the last read ended grows, up to four seconds of the song; the first read at a new
+    /// place stays small, so that a jump on a slow link isn't kept waiting.
+    private func piece(_ start: Int, _ count: Int, _ idx: FLACIndex) -> Int {
+        guard let last = blocks.last, last.start + last.bytes.count == start else { return count }
+        let four = 4 * (idx.length - idx.audio) / max(1, idx.samples / max(1, idx.rate))
+        return min(idx.length - start, max(count, min(2 * last.bytes.count, four, Int(DulcetPlaybackPieces.largest))))
+    }
+
     private func bytes(_ start: Int, _ count: Int, _ idx: FLACIndex) async throws -> [UInt8] {
         try Task.checkCancellation()
         guard start >= 0, start < idx.length else { throw Failure() }
@@ -267,12 +276,14 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
                 result += part
                 at += part.count
             } else {
-                let (data, info) = try await fetch(at, end-at)
-                guard info.contentLength == idx.length, data.count <= end-at else { throw Failure() }
+                let count = piece(at, end-at, idx)
+                let (data, info) = try await fetch(at, count)
+                guard info.contentLength == idx.length, data.count <= count else { throw Failure() }
                 blocks.append((at, Array(data)))
                 while blocks.reduce(0, { $0 + $1.bytes.count }) > 8 * 1024 * 1024 { blocks.removeFirst() }
-                result += data
-                at += data.count
+                let part = data.prefix(end-at)
+                result += part
+                at += part.count
             }
         }
         // Artwork can be much larger than the header. Skip it on startup,

@@ -43,6 +43,7 @@ internal fun PhoneListenNow(account: SearchAccount, session: LibrarySession, act
             keepListenNowShelf(current.items.map { it::class.simpleName + it.rawId }, seen,
                 minimum = if (shelf == ListenNowShelf.Favourites) 2 else 3)
     }
+    val outside = ReadOutsideShelves(session.discoverWishlist)
     var userRefreshing by remember { mutableStateOf(false) }
     LaunchedEffect(loading, userRefreshing) { if (!loading && userRefreshing) { kotlinx.coroutines.delay(250); userRefreshing = false } }
     val list = rememberLazyListState()
@@ -126,6 +127,7 @@ internal fun PhoneListenNow(account: SearchAccount, session: LibrarySession, act
                         }
                     }
                 }
+                outsideShelves(session.discoverWishlist, outside, listOf("similarArtists"), actions)
             }
         }
     }

@@ -73,6 +73,15 @@ data class TrackInfo(
         fun artistId(name: String): String = Ids.of("artist", fold(name))
         private val fourDigits = Regex("\\d{4}")
         private fun yearOf(date: String): Int? = fourDigits.find(date)?.value?.toInt()?.takeIf { it >= 1000 }
+
+        /** The year a song first came out, which the files of a reissue say beside their own date. Where they name a later one, their own is right. */
+        fun yearOf(tags: ProbedTags): Int? {
+            fun first(vararg keys: String) = keys.firstNotNullOfOrNull { key -> tags.tag(key)?.let(::yearOf) }
+            return listOfNotNull(first("originaldate", "originalyear", "tdor", "tory"), first("date", "year", "tyer", "tdrc")).minOrNull()
+        }
+
+        /** SQL: when song `t` first came out, its edition's date or only the year where that is earlier. */
+        const val FIRST_OUT = "CASE WHEN t.year<CAST(substr(t.release_date,1,4) AS INTEGER) THEN CAST(t.year AS TEXT) ELSE COALESCE(t.release_date,CAST(t.year AS TEXT)) END"
         fun releaseAlbumId(release: String): String = Ids.of("album", "mbz", release)
 
         fun from(path: String, parentDir: String, fileName: String, mtime: Long, size: Long, tags: ProbedTags, lyricsSidecar: String?): TrackInfo {
@@ -106,7 +115,7 @@ data class TrackInfo(
                 trackNo = leadingInt(tags.tag("track", "tracknumber", "trck")),
                 discNo = leadingInt(tags.tag("disc", "discnumber", "tpos")),
                 discSubtitle = tags.tag("discsubtitle", "setsubtitle", "tsst"),
-                year = date?.let(::yearOf),
+                year = yearOf(tags),
                 releaseDate = date?.takeIf { Regex("\\d{4}(-\\d{2}(-\\d{2})?)?").matches(it) },
                 genres = (tags.tag("genre") ?: "").split(';').map(String::trim).filter(String::isNotEmpty).distinct(),
                 duration = tags.duration,

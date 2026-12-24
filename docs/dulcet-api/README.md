@@ -1243,7 +1243,7 @@ on; earlier wishes only with `includeEarlier`. Lidarr's key is stored encrypted,
 logged, and goes only to the address it was entered for. An artist that Lidarr doesn't know yet is added with
 this one album monitored and nothing else, now or later, so that one request never brings a whole discography.
 What Lidarr already has stays as it is: only the requested album is monitored and searched for. Lidarr takes
-nothing that turns up later for an artist it doesn't monitor, so that one search runs again once a day until the album is there.
+nothing that turns up later for an artist it doesn't monitor, so that one search runs again after 1, 2, 4 and 8 days, then every eight days, until the album is there.
 The wish says `unavailable` when the album isn't on its way after an hour, or after a day for an artist Lidarr
 monitors. It is looked for all the same, and says `searching` again once a download runs.
 

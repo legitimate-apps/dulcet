@@ -62,6 +62,13 @@ public final class DulcetStoredPages: @unchecked Sendable {
 
     var isFinished: Bool { lock.withLock { isDone } }
 
+    /// Waits for it, on the thread that asks.
+    func isFinished(within limit: DispatchTimeInterval) -> Bool {
+        let done = DispatchSemaphore(value: 0)
+        whenFinished { done.signal() }
+        return done.wait(timeout: .now() + limit) == .success
+    }
+
     func whenFinished(_ body: @escaping @Sendable () -> Void) {
         let now = lock.withLock {
             if !isDone { waiting.append(body) }

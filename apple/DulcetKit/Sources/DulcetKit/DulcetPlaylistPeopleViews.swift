@@ -225,7 +225,6 @@ struct DulcetPlaylistPeopleSheet: View {
         }
 #if os(iOS)
         .presentationDetents(height.map { [.height($0)] } ?? [.fraction(DulcetMetrics.peopleSheetShare), .large])
-        .modifier(DulcetPeopleSheetRoom(height: height))
         .presentationDragIndicator(.visible)
         // Glass would let the page's cover and buttons through behind the names.
         .presentationBackground(Color(uiColor: .systemGroupedBackground))
@@ -343,32 +342,6 @@ private struct DulcetPeopleDestructiveButton: ViewModifier {
 #endif
     }
 }
-
-#if os(iOS)
-/// An iPad's sheet stops at a form's own height, whatever its detent asks for, and hid the last button.
-private struct DulcetPeopleSheetRoom: ViewModifier {
-    @Environment(\.horizontalSizeClass) private var width
-    let height: CGFloat?
-
-    func body(content: Content) -> some View {
-        if #available(iOS 18.0, *), width == .regular {
-            content.presentationSizing(Sizing(height: height))
-        } else {
-            content
-        }
-    }
-
-    @available(iOS 18.0, *)
-    private struct Sizing: PresentationSizing {
-        let height: CGFloat?
-
-        func proposedSize(for root: PresentationSizingRoot, context: PresentationSizingContext) -> ProposedViewSize {
-            let form = FormPresentationSizing.form.proposedSize(for: root, context: context)
-            return .init(width: form.width, height: height ?? form.height)
-        }
-    }
-}
-#endif
 
 /// Everything on the page of people at once, where the screen has room for it.
 private struct DulcetPeopleSheetHeight: ViewModifier {

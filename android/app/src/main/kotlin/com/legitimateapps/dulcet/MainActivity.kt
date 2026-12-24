@@ -210,7 +210,6 @@ private fun AccountConnectContent(
             verticalArrangement = Arrangement.spacedBy(DulcetSpacing.l),
         ) {
             Text(stringResource(R.string.account_connect_title), style = MaterialTheme.typography.headlineMedium)
-            Text(stringResource(R.string.account_connect_body), style = MaterialTheme.typography.bodyLarge)
 
             Column(
                 modifier = if (addressError != null) Modifier.bringIntoViewRequester(statusLocation) else Modifier,
@@ -298,11 +297,6 @@ private fun AccountConnectContent(
             ) {
                 Text(stringResource(SharedR.string.account_signout_unreadable_action))
             }
-            Spacer(Modifier.height(DulcetSpacing.xs))
-            Text(
-                stringResource(R.string.credential_storage_note),
-                style = MaterialTheme.typography.bodySmall,
-            )
         }
     }
 }

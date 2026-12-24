@@ -91,7 +91,6 @@ class UntitledAlbumPlayTest {
     @Test fun selectingADurationlessRowInAnAlbumWithoutDurationsPlaysThatSong() = exerciseAlbum(false, false, rowSelection = true)
     @Test fun aLaterTitleReplacesTheFallbackInThePlayerSessionAndNotification() = exerciseAlbum(false, enrich = true)
 
-    @Test fun discoverSearchPlaysADurationlessLibraryMatch() = exerciseDiscover("search")
     @Test fun discoverAlbumPlaysADurationlessLibraryMatch() = exerciseDiscover("album")
     @Test fun fulfilledWishlistPlaysADurationlessLibraryMatch() = exerciseDiscover("wishlist")
 
@@ -121,7 +120,6 @@ class UntitledAlbumPlayTest {
         try {
             compose.setContent { MaterialTheme {
                 when (surface) {
-                    "search" -> PhoneDiscoverSearch(session, open, {}, {})
                     "album" -> PhoneDiscoverAlbum(session, "external-album", open, {})
                     else -> PhoneWishlist(session, open, {})
                 }

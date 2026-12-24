@@ -2,7 +2,6 @@
 <resources>
     <string name="app_name">Dulcet TV</string>
     <string name="tv_connect_title">Connect your music server</string>
-    <string name="tv_connect_body">Enter the OpenSubsonic address and the account you use with that server.</string>
     <string name="tv_server_address">Server address</string>
     <string name="tv_server_address_hint">https://music.example.com</string>
     <string name="tv_username">Username</string>
@@ -14,7 +13,6 @@
     <string name="tv_saved_servers">Saved servers</string>
     <string name="tv_error_persistence_title">Couldn’t save the account</string>
     <string name="tv_error_unreadable_title">Couldn’t read the saved account</string>
-    <string name="tv_credential_note">After a successful connection, Dulcet encrypts these credentials with the Android Keystore.</string>
     <string name="tv_error_persistence">The account could not be saved, so Dulcet stayed disconnected.</string>
     <string name="tv_error_unreadable">The saved account could not be read on this TV. Connect again, or sign it out.</string>
     <!-- Navigation -->
@@ -26,8 +24,6 @@
 
     <!-- Search -->
     <string name="tv_search_hint">@string/library_search_hint</string>
-    <string name="tv_search_landing_title">Search your library</string>
-    <string name="tv_search_landing_hint">Select the search field to open the keyboard.</string>
     <string name="tv_search_searching">Searching…</string>
     <string name="tv_search_empty">No matching music</string>
     <string name="tv_search_type_album">Album</string>

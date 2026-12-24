@@ -20,6 +20,7 @@ import androidx.test.core.app.ActivityScenario
 import com.legitimateapps.dulcet.core.AndroidLibraryReader
 import com.legitimateapps.dulcet.core.DiscoverLibraryRef
 import com.legitimateapps.dulcet.core.WishFilter
+import com.legitimateapps.dulcet.core.WishSource
 import com.legitimateapps.dulcet.library.CoreDiscoverWishlistSource
 import com.legitimateapps.dulcet.library.DiscoverWishlistSession
 import com.legitimateapps.dulcet.library.toReaderAccount
@@ -84,7 +85,6 @@ class PhoneWishlistIntegrationTest {
         activity = ActivityScenario.launch(ComponentActivity::class.java).also { scenario ->
             scenario.onActivity { host -> host.setContent { MaterialTheme {
                 if (wishlist.value) PhoneWishlist(session, openLibrary = { opened = it }, back = { wishlist.value = false })
-                else PhoneDiscoverSearch(session, openLibrary = { opened = it }, openArtist = {}, openAlbum = {})
             } } }
         }
         await("capability detected from the real extension") { session.publication.value?.access?.wishlistAvailable == true }
@@ -97,7 +97,7 @@ class PhoneWishlistIntegrationTest {
     @Test fun offlineAddRelaunchAndRemoveUsesDurableOperation() {
         search("arrival")
         val offline = fixture.arm("offline")
-        click("discover.wish.song.0")
+        ask(0)
         await("the socket fault actually fired") { fixture.effect(offline, "addToDulcetWishlist") }
         reader.setOnline(false)
         showWishlist()
@@ -125,7 +125,7 @@ class PhoneWishlistIntegrationTest {
     @Test fun lostReceiptRemovalAndReaddCannotResurrectOldWish() {
         search("lost receipt")
         val lost = fixture.arm("lost-add-receipt")
-        click("discover.wish.song.1")
+        ask(1)
         await("successful add delivered before its receipt was lost") { fixture.effect(lost, "addToDulcetWishlist", delivered = true) }
         val old = checkNotNull(fixture.wish(mbid(2))).getString("id")
         showWishlist()
@@ -136,7 +136,7 @@ class PhoneWishlistIntegrationTest {
         await("generation removal crossed the wire") { fixture.requests(removeSince).any { it.getString("endpoint") == "removeFromDulcetWishlist" } }
         await("previous positively witnessed wish absent") { fixture.wish(mbid(2)) == null }
         showSearch(); search("re-add")
-        click("discover.wish.song.1")
+        ask(1)
         await("fresh add after cancellation") { fixture.wish(mbid(2))?.getString("id")?.let { it != old } == true }
         val fresh = checkNotNull(fixture.wish(mbid(2))).getString("id")
         assertNotEquals(old, fresh)
@@ -147,7 +147,7 @@ class PhoneWishlistIntegrationTest {
 
     @Test fun fulfilledArrivalRoutesLocalItemWithoutClientAdd() {
         search("arrival")
-        click("discover.wish.song.0")
+        ask(0)
         await("wish exists before the independent scan") { fixture.wish(mbid(1)) != null }
         val beforeScan = fixture.cursor()
         val scan = fixture.arm("scan-arrival")
@@ -182,17 +182,18 @@ class PhoneWishlistIntegrationTest {
         await("production reconnect settled") { completed }
     }
     private fun showWishlist() { compose.runOnIdle { wishlist.value = true }; await("Wishlist screen") { exists("wishlist.surface") } }
-    private fun showSearch() { compose.runOnIdle { wishlist.value = false }; await("Search screen") { exists("discover.search.field") } }
+    private fun showSearch() = compose.runOnIdle { wishlist.value = false }
     private fun search(value: String) {
-        await("Search field") { exists("discover.search.field") }
-        compose.onNodeWithTag("discover.search.field").performTextReplacement(value)
+        compose.runOnIdle { session.setQuery(value) }
         await("real server search results") {
             session.publication.value?.let { publication ->
                 publication.query == value && publication.groups.any { it.kind == "song" && !it.loading && it.page?.items?.isNotEmpty() == true }
             } == true
         }
-        compose.onNodeWithTag("discover.list").performScrollToNode(hasTestTag("discover.item.menu.song.1"))
-        await("real server wish menu") { exists("discover.item.menu.song.1") }
+    }
+    /** The same call every Request button makes. */
+    private fun ask(index: Int) = compose.runOnIdle {
+        session.add(checkNotNull(session.publication.value!!.groups.first { it.kind == "song" }.page).items[index], WishSource("search", null)) {}
     }
     private fun exists(tag: String) = compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
     private fun click(tag: String) {

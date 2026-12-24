@@ -4,7 +4,6 @@ import com.legitimateapps.dulcet.core.DiscoverAge
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
@@ -16,9 +15,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.legitimateapps.dulcet.ui.DulcetIcons
-
-/** Scope belongs to the search journey, while each presenter keeps its own query and results. */
-internal val LocalPhoneSearchScopes = staticCompositionLocalOf<(@Composable () -> Unit)?> { null }
 
 internal object PhoneSearchIcons {
     val Clear = ImageVector.Builder("Clear", 24.dp, 24.dp, 24f, 24f)

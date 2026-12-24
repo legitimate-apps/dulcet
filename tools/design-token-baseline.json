@@ -18,9 +18,6 @@
     "android/app/src/main/kotlin/com/legitimateapps/dulcet/PhoneDiscover.kt": {
       "dp": 2
     },
-    "android/app/src/main/kotlin/com/legitimateapps/dulcet/PhoneDiscoverShelves.kt": {
-      "dp": 2
-    },
     "android/app/src/main/kotlin/com/legitimateapps/dulcet/PhoneLibrary.kt": {
       "dp": 33
     },
@@ -129,9 +126,6 @@
       "font-size": 2,
       "frame": 2,
       "local-metric": 1
-    },
-    "apple/DulcetKit/Sources/DulcetKit/DulcetDiscoverShelvesViews.swift": {
-      "frame": 2
     },
     "apple/DulcetKit/Sources/DulcetKit/DulcetDiscoverViews.swift": {
       "frame": 1

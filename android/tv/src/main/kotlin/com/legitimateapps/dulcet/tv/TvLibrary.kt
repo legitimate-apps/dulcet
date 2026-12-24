@@ -386,7 +386,8 @@ internal fun TvLibraryEntry(
                                 includeSaved = false,
                             ) {
                                 when {
-                                    top == ROUTE_SEARCH -> search(navigator, playback)
+                                    top == ROUTE_SEARCH -> CompositionLocalProvider(
+                                        LocalTvMyLibrary provides myLibrarySession.takeIf { split }) { search(navigator, playback) }
                                     top == ROUTE_ALBUMS -> TvAlbumsGrid(account, session, navigator, playback)
                                     top == ROUTE_ARTISTS -> TvArtistsGrid(account, session, navigator)
                                     top == ROUTE_SONGS -> TvDeviceSongs(account, session, playback, navigator, false, playingRawId)

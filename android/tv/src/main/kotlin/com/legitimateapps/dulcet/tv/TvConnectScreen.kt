@@ -218,10 +218,6 @@ internal fun TvConnectScreen(
                     style = MaterialTheme.typography.displaySmall,
                     modifier = Modifier.testTag("tv.connect.title").semantics { heading() },
                 )
-                Text(stringResource(R.string.tv_connect_body), style = tvMetaLineStyle(),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = TvSpacing.m))
-                Text(stringResource(R.string.tv_credential_note), style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = TvSpacing.xl))
             }
             TvConnectForm(Modifier.weight(7f)) {
                 TvField(

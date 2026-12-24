@@ -436,7 +436,7 @@
 "reader.unavailable.gone" = "This is no longer on your server.";
 "reader.unavailable.internal" = "Couldn’t load this · something went wrong on this device.";
 "reader.unavailable.closed" = "This screen has closed.";
-"reader.empty" = "Nothing here yet";
+"reader.empty" = "Nothing Here Yet";
 "reader.playlists.empty.title" = "No Playlists Yet";
 "reader.playlists.empty.hint" = "Gather songs into a playlist to play them together.";
 "reader.coverage.scanning" = "Your server is updating its library · music may appear here soon";
@@ -514,8 +514,6 @@
 "reader.loadingAllAlbums" = "Loading all albums…";
 "myLibrary.browseServerAlbums" = "Browse Server Albums";
 "myLibrary.browseServerArtists" = "Browse Server Artists";
-"myLibrary.albumHint" = "Albums you add show up here.";
-"myLibrary.songHint" = "Songs you add show up here.";
 "myLibrary.empty.title" = "Your Library Starts Here";
 "myLibrary.empty.body.tv" = "Find music in Browse and add the albums, artists and songs you want to keep here.";
 "myLibrary.empty.body" = "Find music in New and add the albums, artists and songs you want to keep here.";
@@ -542,6 +540,10 @@
 "new.topSongs" = "Top Songs";
 "new.christmas" = "Christmas";
 "new.hiRes" = "In Hi-Res";
+"new.topSongsToday" = "Top Songs Today";
+"new.topAlbumsToday" = "Top Albums Today";
+"new.popularPlaylists" = "Popular Playlists";
+"home.similarArtists" = "Artists You Might Like";
 "new.notOnServer" = "Not on Your Server Yet";
 "new.moreToExplore" = "More to Explore";
 "new.label.album" = "New Album";
@@ -685,7 +687,6 @@
 "offline.downloadProgress.waitingForWiFiOnly" = "%@ to download on Wi-Fi";
 
 // Discover and Wishlist
-"discover.discoverCredit" = "Data from MusicBrainz and ListenBrainz";
 "discover.discoverHeld" = "On the server";
 "discover.discoverNotHeld" = "Not on the server";
 "discover.discoverUnknown" = "May be on the server";
@@ -782,23 +783,10 @@
 "account.connections.offline" = "Offline · Your downloads are available";
 "account.connections.privacy" = "Connections use HTTPS. A remote connection may terminate encryption at your server administrator's proxy, which can read authentication and content.";
 /* Discover shelves and destinations. */
-"discover.discoverTitle" = "Discover";
-"discover.discoverTrending" = "Trending on ListenBrainz";
-"discover.discoverForYou" = "For You";
-"discover.discoverSuggestionsCredit" = "Suggestions use ListenBrainz";
-"discover.discoverRecentWishes" = "Recent Requests";
-"discover.discoverRecentWishesEmpty" = "Music you ask for shows up here.";
 "discover.discoverAgeUnavailable" = "Age unavailable";
 "discover.discoverUnavailable" = "Discovery is temporarily unavailable.";
-"discover.discoverLoading" = "Loading";
-"discover.discoverPlaylistSearchPrompt" = "Search public playlists";
-"discover.discoverShowingAllPlaylists" = "Showing all public playlists";
-"discover.discoverLoadMore" = "Load More";
 "discover.discoverDone" = "Done";
-"discover.discoverListens" = "%@ listens";
 "discover.discoverWishFor" = "Request %@";
-"discover.discoverShowingResults" = "Showing results for %@";
-"discover.discoverSongPosition" = "Song %ld";
 
 "account.connections.automatic" = "Automatic · Uses the server administrator’s connection order";
 "account.connections.differentServer" = "Different server · Connection refused";
@@ -816,7 +804,6 @@
 "reader.page.serverUnreachable" = "Can’t reach your server";
 "reader.page.refreshFailed" = "Couldn’t refresh · %@";
 
-"discover.sectionUnavailable" = "Couldn’t load this section.";
 "discover.wishlistEmptyBody" = "Music you ask for shows up here.";
 "discover.wishlistFilters" = "Filter Requests";
 "discover.wishlistRefresh" = "Refresh Requests";

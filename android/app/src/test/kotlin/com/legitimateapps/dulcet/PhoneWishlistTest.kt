@@ -97,7 +97,7 @@ class PhoneWishlistTest {
     @Test fun fiveStatesHaveTheApprovedLabels() {
         source.state=source.state.copy(wishes=listOf("wanted","requested","searching","unavailable","fulfilled").map { row(it) })
         host()
-        listOf("Wanted","Requested","Searching","Not found","Arrived").forEachIndexed { index, label ->
+        listOf("Requested","Accepted","Searching","Not found","Arrived").forEachIndexed { index, label ->
             compose.onNodeWithTag("wishlist.list").performScrollToNode(hasTestTag("wishlist.row.$index"))
             compose.onNodeWithTag("wishlist.row.state.$index", useUnmergedTree = true).assertTextContains(label, substring = true)
         }
@@ -117,10 +117,10 @@ class PhoneWishlistTest {
         source.state=source.state.copy(wishes=listOf(row("requested")))
         host()
         val line=shown("wishlist.row.state.0")
-        assertFalse(line.contains("Requested"),line)
+        assertFalse(line.contains("Accepted"),line)
         assertTrue(line.startsWith("Song"),line)
-        compose.onNodeWithText("Requested").assertExists()
-        compose.onNodeWithTag("wishlist.row.state.0",useUnmergedTree=true).assertTextContains("Requested",substring=true)
+        compose.onNodeWithText("Accepted").assertExists()
+        compose.onNodeWithTag("wishlist.row.state.0",useUnmergedTree=true).assertTextContains("Accepted",substring=true)
     }
     /**
      * A pending wish uses one status in its group, row and sheet. Reading the row alone still announces the status.
@@ -132,7 +132,7 @@ class PhoneWishlistTest {
         val line=shown("wishlist.row.state.0")
         assertTrue(line.startsWith("Song"),line)
         assertTrue(line.contains("Not synced yet"), line)
-        assertFalse(line.contains("Wanted"), line)
+        assertFalse(line.contains("Requested"), line)
         compose.onNodeWithTag("wishlist.row.state.0",useUnmergedTree=true).assertTextContains("Not synced yet",substring=true)
         compose.onNodeWithTag("wishlist.row.pending.0",useUnmergedTree=true).assertDoesNotExist()
         compose.onNodeWithTag("wishlist.row.0").performClick()
@@ -194,7 +194,7 @@ class PhoneWishlistTest {
     @Test fun wishlistReadFailureKeepsSavedRowsAndNamesWishlist() {
         source.state=source.state.copy(wishes=listOf(row(key="saved")),wishlistError=DiscoverFailure("unreachable",null,true))
         host()
-        compose.onNodeWithText("Couldn't refresh wishlist").assertExists()
+        compose.onNodeWithText("Couldn't refresh requests").assertExists()
         compose.onNodeWithText("Wish saved").assertExists()
         compose.onNodeWithText("Not saved").assertDoesNotExist()
     }

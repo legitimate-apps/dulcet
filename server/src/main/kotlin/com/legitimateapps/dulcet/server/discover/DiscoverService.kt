@@ -16,6 +16,11 @@ class DiscoverService(private val ctx:ServerContext) {
     companion object { const val ARTIST_TILE_EDGE=500;private const val OPEN_PATIENCE=4_000L;private const val HEAD_START=1_000L
         /** A page's own cover fills it, a list's is a thumbnail. Both sources have these two sizes. */
         private const val LARGE="-large";private const val PAGE=500
+        const val TOP_SONGS="topSongs";const val TOP_ALBUMS="topAlbums";private const val TOP_PLAYLISTS="topPlaylists"
+        /** Whether a shelf's entries are playlists and not items. */
+        fun holdsPlaylists(shelf:String)=shelf==TOP_PLAYLISTS || shelf=="publicPlaylists"
+        /** How many of a chart's pictures a screen shows before anybody scrolls. */
+        private const val AT_ONCE=20
         fun plainArtwork(id:String)=id.removeSuffix(LARGE)
     }
     private fun DiscoverItem.forPage()=copy(artworkId=artworkId?.plus(LARGE))
@@ -184,11 +189,46 @@ class DiscoverService(private val ctx:ServerContext) {
             availability=if(held==null)Availability() else Availability("held",listOf(held),"name")),DiscoverPage(asked(userId,openItems(userId,page.value.albums)),null,page.age))
     }
     suspend fun shelf(userId:String,id:String,page:PageRequest):DiscoverPage<DiscoverItem> {
+        if(id==TOP_SONGS || id==TOP_ALBUMS)return chart(userId,id,page)
         val matching=ctx.discoverMatcher.session(userId)
         return page(userId,"shelf:$id",page,{shelves.shelf(userId,id)},::itemJson,{readItem(it.obj())},{ item ->
             // A row ListenBrainz couldn't tie to MusicBrainz still needs an id of its own: two without one leave a hole in the list.
             project(userId,item,matching=matching).let { if(it.id.isEmpty())it.copy(id=unknown("shelf:$id:"+"${it.artist}: ${it.title}".lowercase())) else it }
-        }).also { page -> page.items.let { fetchAhead(it);openAhead(it) } }
+        }).let { if(id=="similarArtists")withPictures(it,isFirst=page.cursor==null) else it }.also { page -> page.items.let { fetchAhead(it);openAhead(it) } }
+    }
+    /** Artists without a picture take the one of their own page in the open catalogue, which MusicBrainz names; never one found by name alone.
+     * MusicBrainz is asked one artist at a time, so the first reading comes back later rather than with most of them bare. */
+    private suspend fun withPictures(page:DiscoverPage<DiscoverItem>,isFirst:Boolean):DiscoverPage<DiscoverItem> {
+        if(ctx.wishJobs.delivery().to==WishJobs.OFF)return page
+        val found=page.items.map { item -> background.async { if(item.artworkId!=null)null else try { artistPicture(item) } catch(_:UpstreamUnavailable) { null } catch(_:UpstreamNotFound) { null } } }
+        withTimeoutOrNull(OPEN_PATIENCE) { found.awaitAll() }
+        if(isFirst && found.take(AT_ONCE).any { !it.isCompleted })throw UpstreamUnavailable(10_000)
+        return page.copy(items=page.items.zip(found) { item,picture -> if(!picture.isCompleted)item else picture.await()?.let { item.copy(artworkId=it) } ?: item })
+    }
+    private suspend fun artistPicture(artist:DiscoverItem):String? {
+        val pages=artist.externalIds[DiscoverKind.Artist.registryKey]?.let { ctx.musicBrainz.deezerArtists(it) }.orEmpty()
+        if(pages.isEmpty())return null
+        return ctx.deezer.artists(artist.title).value.firstOrNull { it.id in pages }?.let { row -> row.picture?.let { ids.registerOpenArtist(row.id,it).second } }
+    }
+    /** A chart in one page, however long. Nothing where nobody could fetch what isn't here. */
+    private suspend fun chart(userId:String,id:String,page:PageRequest):DiscoverPage<DiscoverItem> {
+        enabled();if(ctx.wishJobs.delivery().to==WishJobs.OFF)return nothing()
+        val (items,age)=if(id==TOP_SONGS)ctx.charts.songs().let { openSongs(userId,it.value.take(page.limit)) to it.age } else ctx.charts.albums().let { asked(userId,openItems(userId,it.value.take(page.limit))) to it.age }
+        return DiscoverPage(items,null,age).also { fetchAhead(it.items.take(AT_ONCE)) }
+    }
+    private fun <T> nothing()=DiscoverPage<T>(emptyList(),null,CacheAge(System.currentTimeMillis(),0,false))
+    suspend fun playlistShelf(userId:String,id:String,page:PageRequest):DiscoverPage<PlaylistSummary> {
+        if(id!=TOP_PLAYLISTS)return playlists(userId,"",page)
+        enabled();if(ctx.wishJobs.delivery().to==WishJobs.OFF)return nothing()
+        val playlists=ctx.deezer.playlists();val shown=playlists.value.take(page.limit)
+        return DiscoverPage(shown.zip(ids.registerPlaylists(shown),::summary),null,playlists.age).also { fetchAhead(it.items.take(AT_ONCE).mapNotNull(PlaylistSummary::artworkId)) }
+    }
+    private fun summary(playlist:OpenPlaylist,picture:String?)=PlaylistSummary("deezer:${playlist.id}",playlist.title,playlist.creator,playlist.tracks,picture)
+    /** A playlist of the open catalogue in one page; its songs that are here play from here. */
+    private suspend fun openPlaylist(userId:String,id:String):DiscoverPlaylistPage {
+        val playlist=ctx.deezer.playlist(id);val (head,songs)=playlist.value
+        val items=openSongs(userId,songs).mapIndexed { index,item -> PlaylistEntry(index+1,item) }
+        return DiscoverPlaylistPage(summary(head,ids.registerPlaylists(listOf(head)).single()),DiscoverPage(items,null,playlist.age))
     }
     suspend fun playlists(userId:String,query:String,page:PageRequest):DiscoverPage<PlaylistSummary> {
         require(query.codePointCount(0,query.length)<=500)
@@ -227,7 +267,7 @@ class DiscoverService(private val ctx:ServerContext) {
         },::itemJson,{readItem(it.obj())},{item -> project(userId,item,matching=matching).let { if(it.id.isEmpty())it.copy(id=unknown("release:$release:${it.disc}:${it.position}")) else it }})
     }
     suspend fun playlist(userId:String,mbid:String,page:PageRequest):DiscoverPlaylistPage {
-        enabled();val matching=ctx.discoverMatcher.session(userId);val id=canonicalMbid(mbid);val playlist=ctx.listenBrainz.playlist(id)
+        enabled();deezerId(mbid)?.let { return openPlaylist(userId,it) };val matching=ctx.discoverMatcher.session(userId);val id=canonicalMbid(mbid);val playlist=ctx.listenBrainz.playlist(id)
         val entries=page(userId,"playlist:$id",page,{ctx.listenBrainz.playlist(id).map { it.entries }},{j("position" to it.position,"item" to itemJson(it.item))},{PlaylistEntry(it.obj().requiredText("position").toInt(),readItem(it.obj()["item"]!!.obj()))},{entry ->
             val item=project(userId,entry.item,matching=matching);entry.copy(item=if(item.id.isEmpty())item.copy(id=unknown("playlist:$id:${entry.position}")) else item)
         })
@@ -253,8 +293,9 @@ class DiscoverService(private val ctx:ServerContext) {
         finally { waiting.computeIfPresent(userId) { _,n -> if(n>1)n-1 else null } }
     }
     /** What a shelf shows is fetched when the shelf is read, a little before its covers are asked for. */
-    private fun fetchAhead(items:List<DiscoverItem>) {
-        val wanted=items.mapNotNull { it.artworkId }.filter(fetchedAhead::add)
+    private fun fetchAhead(items:List<DiscoverItem>)=fetchAhead(items.mapNotNull { it.artworkId })
+    @JvmName("fetchPicturesAhead") private fun fetchAhead(pictures:List<String>) {
+        val wanted=pictures.filter(fetchedAhead::add)
         for(id in wanted) background.launch { ahead.withPermit { try { picture(id).await() } catch(e:Exception) { fetchedAhead.remove(id);currentCoroutineContext().ensureActive() } } }
     }
     /** The albums a shelf offers that are not here, so that a tap finds their songs also on a day when MusicBrainz takes 10 s for an answer. */

@@ -1771,12 +1771,6 @@ private struct DulcetStateSurface: View {
                 store: store,
                 allowsProgrammaticFocus: allowsProgrammaticFocus
             )
-        case .discover:
-#if !os(tvOS)
-            DulcetDiscoverHomeDestination()
-#else
-            librarySurface
-#endif
         case .listenNow:
             if store.readerOwnsLibrary { DulcetListenNowView() } else { librarySurface }
         case .radio:
@@ -1948,16 +1942,20 @@ private extension DulcetStateSurface {
 }
 
 extension DulcetSidebarDestination {
+    /// The stack with a note came with the 26 systems; before them the name draws nothing.
+    private static var musicStackSymbol: String {
+        if #available(iOS 26.0, macOS 26.0, tvOS 26.0, *) { "music.note.square.stack" } else { "square.stack" }
+    }
+
     var symbolName: String {
         switch self {
-        case .discover: "sparkles"
 #if os(tvOS)
         case .listenNow: "play.circle"
         case .library: "rectangle.grid.2x2"
         case .browse: "globe"
 #else
         case .listenNow: "house"
-        case .library: "music.note.square.stack"
+        case .library: Self.musicStackSymbol
         case .browse: "square.grid.2x2"
 #endif
         case .radio: "dot.radiowaves.left.and.right"
@@ -1969,7 +1967,6 @@ extension DulcetSidebarDestination {
 
     var windowTitle: String {
         switch self {
-        case .discover: "Discover"
 #if os(tvOS)
         case .listenNow: DulcetStrings.listenNow
         case .browse: DulcetStrings.browseSection

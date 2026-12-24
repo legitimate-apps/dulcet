@@ -109,7 +109,8 @@ internal class TvQueueAddition(
  * chooser once this dialog has closed.
  */
 @Composable
-internal fun TvAddToUpNext(addition: TvQueueAddition?, session: LibrarySession? = null, account: com.legitimateapps.dulcet.search.SearchAccount? = null, onDismiss: () -> Unit) {
+internal fun TvAddToUpNext(addition: TvQueueAddition?, session: LibrarySession? = null, account: com.legitimateapps.dulcet.search.SearchAccount? = null,
+                           library: TvLibraryToggle? = null, onDismiss: () -> Unit) {
     // Held here rather than in the addition: the menu closes before the chooser opens.
     var choosing by remember(session) { mutableStateOf<TvPlaylistAddition?>(null) }
     if (session != null) choosing?.let { TvAddToPlaylist(session, it, account) { choosing = null } }
@@ -117,6 +118,7 @@ internal fun TvAddToUpNext(addition: TvQueueAddition?, session: LibrarySession? 
     val resources = androidx.compose.ui.platform.LocalContext.current.resources
     val toPlaylist = addition.toPlaylist?.takeIf { session != null }
     TvQueueMenu("queue.add", addition.title, listOfNotNull(
+        library?.choice(resources, "queue.add.library"),
         TvQueueChoice(resources.getString(SharedR.string.queue_play_next), "queue.add.playNext",
             icon = DulcetIcons.PlaylistPlay) { addition.playNext() },
         TvQueueChoice(resources.getString(SharedR.string.queue_add_to_queue), "queue.add.addToQueue",
@@ -125,6 +127,11 @@ internal fun TvAddToUpNext(addition: TvQueueAddition?, session: LibrarySession? 
             icon = DulcetIcons.PlaylistAdd) { choosing = it } },
     ), resources.getString(SharedR.string.queue_cancel), onDismiss = onDismiss)
 }
+
+/** Add to Library, or Remove from Library, as a choice in a row's menu. */
+internal fun TvLibraryToggle.choice(resources: android.content.res.Resources, tag: String): TvQueueChoice = TvQueueChoice(
+    resources.getString(if (added) SharedR.string.library_remove_from_library else SharedR.string.library_add_to_library), tag,
+    icon = if (added) DulcetIcons.Delete else DulcetIcons.Add, destructive = added, action = toggle)
 
 private fun queueChoiceIcon(tag: String): ImageVector = when {
     tag.contains("playNext", ignoreCase = true) -> DulcetIcons.PlaylistPlay

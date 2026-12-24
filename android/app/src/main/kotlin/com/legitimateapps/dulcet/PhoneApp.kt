@@ -137,7 +137,6 @@ internal fun PhoneApp(
     val discoverSession = library.discoverWishlist
     val discoverPublication by discoverSession.publication.collectAsState()
     val discoverMemory = remember(discoverSession) { DiscoverBrowseMemory() }
-    val discoverAvailable = discoverPublication?.access?.discoverAvailable == true
     LaunchedEffect(discoverPublication?.access) {
         // Discover is not a tab; it is Browse content. A restored Discover selection resets home.
         if (tab == PhoneTab.Discover) { tab = PhoneTab.ListenNow; routes.clear() }
@@ -165,7 +164,15 @@ internal fun PhoneApp(
 
     val provider = account.providerInstanceId
     val libraryName = stringResource(R.string.tab_library)
+    val openDiscoverLibrary: (DiscoverLibraryRef) -> Unit = { ref ->
+        if (ref.providerInstanceId == provider) when (ref.type) {
+            "artist" -> routes += "artist:${ref.id}"
+            "album" -> routes += "album:${ref.id}"
+            "song" -> { plays.play { it.playSong(provider, ref.id, "") }; playerOpen = true }
+        }
+    }
     val actions = PhoneActions(
+        openDiscoverLibrary = openDiscoverLibrary,
         openRoute = { route ->
             val destination = when (route) {
                 "browse" -> PhoneTab.Browse
@@ -230,13 +237,6 @@ internal fun PhoneApp(
         SearchActivation(context, openAlbum = { routes += "album:$it" }, openArtist = { routes += "artist:$it" })
     }
 
-    val openDiscoverLibrary: (DiscoverLibraryRef) -> Unit = { ref ->
-        if (ref.providerInstanceId == provider) when (ref.type) {
-            "artist" -> routes += "artist:${ref.id}"
-            "album" -> routes += "album:${ref.id}"
-            "song" -> { plays.play { it.playSong(provider, ref.id, "") }; playerOpen = true }
-        }
-    }
     var discoverPlay by remember { mutableStateOf<Pair<DiscoverLibraryRef, Boolean>?>(null) }
     val playDiscoverLibrary: (DiscoverLibraryRef, Boolean) -> Unit = { ref, onlyDownloaded ->
         if (ref.providerInstanceId == provider) when (ref.type) {
@@ -321,18 +321,14 @@ internal fun PhoneApp(
             }
             route == "account" -> saved.SaveableStateProvider(route) { AccountPage(back = actions.back, services = library.streamingServices) }
             route?.startsWith("discoverShelf:") == true -> saved.SaveableStateProvider(route) {
-                PhoneDiscoverShelf(discoverSession, route.removePrefix("discoverShelf:"), openDiscoverLibrary, openDiscoverArtist, openDiscoverAlbum, actions.back, discoverMemory)
-            }
-            route == "discoverPlaylists" -> saved.SaveableStateProvider(route) {
-                PhoneDiscoverPlaylists(discoverSession, { routes += "discoverPlaylist:$it" }, actions.back, discoverMemory)
+                PhoneDiscoverShelf(discoverSession, route.removePrefix("discoverShelf:"), actions, discoverMemory)
             }
             route?.startsWith("discoverPlaylist:") == true -> saved.SaveableStateProvider(route) {
                 val downloads = rememberDownloadStatuses()
                 val connection by library.connection.collectAsState()
                 val restricted = connection is LibraryConnectionState.Offline ||
                     (connection as? LibraryConnectionState.Failed)?.error is DomainError.Auth.InvalidCredentials
-                PhoneDiscoverPlaylist(discoverSession, route.removePrefix("discoverPlaylist:"), openDiscoverLibrary, openDiscoverArtist, openDiscoverAlbum,
-                    actions.back, discoverMemory,
+                PhoneDiscoverPlaylist(discoverSession, route.removePrefix("discoverPlaylist:"), actions, discoverMemory,
                     downloadedOnly = restricted,
                     isDownloaded = { ref -> ref.providerInstanceId == provider && downloads[ref.id]?.playsOffline == true },
                     playMatches = { title, items, shuffle ->
@@ -352,7 +348,8 @@ internal fun PhoneApp(
             route?.startsWith("discoverArtist:") == true -> PhoneDiscoverArtist(discoverSession,
                 route.removePrefix("discoverArtist:"), openDiscoverLibrary, openDiscoverAlbum, actions.back)
             route?.startsWith("discoverAlbum:") == true -> PhoneDiscoverAlbum(discoverSession,
-                route.removePrefix("discoverAlbum:"), openDiscoverLibrary, actions.back, playDiscoverLibrary)
+                route.removePrefix("discoverAlbum:"), openDiscoverLibrary, actions.back, playDiscoverLibrary, openDiscoverArtist,
+                PhoneAlbumLibrary(library, actions, playingRawId, myLibrarySession.takeIf { split }))
             route?.startsWith("album:") == true ->
                 AlbumScreen(account, library, route.removePrefix("album:"), playingRawId, actions,
                     myLibrary = myLibrarySession.takeIf { split })
@@ -367,11 +364,6 @@ internal fun PhoneApp(
             }
             route?.startsWith("playlist:") == true ->
                 PlaylistScreen(account, library, route.removePrefix("playlist:"), playingRawId, actions)
-            route == "discover" -> saved.SaveableStateProvider("discover") {
-                PhoneDiscoverHome(discoverSession, { routes += "discoverShelf:$it" }, { routes += "discoverPlaylists" },
-                    { routes += "discoverPlaylist:$it" }, { routes += "wishlist" }, openDiscoverLibrary, openDiscoverArtist, openDiscoverAlbum,
-                    openRecentWish = { routes += "wishlist:$it" }, back = actions.back)
-            }
             tab == PhoneTab.ListenNow -> saved.SaveableStateProvider("listenNow") { PhoneListenNow(account, library, actions, playbackState, playback) }
             tab == PhoneTab.Library && split -> saved.SaveableStateProvider("mylibrary") {
                 MyLibraryHome(account, library, myLibrarySession, actions,
@@ -385,13 +377,14 @@ internal fun PhoneApp(
                     title = SharedR.string.library_browse, myLibrary = myLibrarySession)
             }
             tab == PhoneTab.Radio -> saved.SaveableStateProvider("radio") { PhoneRadio(account, library, playbackState, plays, playback) }
-            else -> saved.SaveableStateProvider("search") { PhoneSearchScopes(discoverSession, server = {
+            else -> saved.SaveableStateProvider("search") { 
                 MobileSearchScreen(searchPresenter, searchActivation::activate, account, { result ->
                 plays.play { it.playSong(result.id.providerInstanceId, result.id.rawId, result.title) }
             }, (if (playback != null) { result, insertion ->
                 if (!queueSearchResult(playback, provider, result, insertion, libraryName)) queueEditRefused(context)
-            } else null), embedded = true)
-            }, openLibrary = openDiscoverLibrary, openArtist = openDiscoverArtist, openAlbum = openDiscoverAlbum) }
+            } else null), myLibrary = myLibrarySession.takeIf { split }, elsewhere = remember(discoverSession) {
+                    PhoneSearchElsewhere(discoverSession, openDiscoverArtist, openDiscoverAlbum)
+                }.takeIf { discoverPublication?.access?.requestsAvailable == true }) }
         }
         }
     }
@@ -490,6 +483,8 @@ internal data class PhoneActions(
     /** A list's playable tracks queued from the one with the id, as a library queue with the name. */
     val playTracks: (List<AndroidLibraryItem>, String, String) -> Unit = { _, _, _ -> },
     val openPlaylist: (String) -> Unit = {},
+    /** Something Discover found on this server. */
+    val openDiscoverLibrary: (DiscoverLibraryRef) -> Unit = {},
     val openPlaylistFolder: (String) -> Unit = {},
     /** A playlist page open on a local id follows the playlist to the server's id once it is made. */
     val followPlaylist: (String, String) -> Unit = { _, _ -> },

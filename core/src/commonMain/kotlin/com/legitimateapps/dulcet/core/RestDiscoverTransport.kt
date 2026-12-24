@@ -38,7 +38,7 @@ internal class RestDiscoverTransport(
     override suspend fun shelf(id: String, cursor: String?, limit: Int) = wire.result {
         if (id !in discoverShelfIds) invalidDiscover()
         val response = wire.read("getDulcetDiscoverShelf", pageParameters(cursor, limit) + ("id" to id))
-        val playlists = id == "publicPlaylists"
+        val playlists = id == "topPlaylists"
         val body = response.discoverObj(if (playlists) "dulcetDiscoverPlaylists" else "dulcetDiscover")
         DiscoverShelfPage(id, if (playlists) emptyList() else body.discoverRows("item").map(::item),
             if (playlists) body.discoverRows("playlist").map(::summary) else emptyList(), body.discoverText("nextCursor"), age(body))
@@ -55,7 +55,7 @@ internal class RestDiscoverTransport(
         }, entries.discoverText("nextCursor"), age(entries))
     }
     private fun summary(body: JsonObject) = DiscoverPlaylistSummary(body.discoverRequired("id"), body.discoverRequired("title"),
-        body.discoverText("creator"), body.discoverInteger("trackCount"))
+        body.discoverText("creator"), body.discoverInteger("trackCount"), body.discoverText("artworkId"))
     private fun age(body: JsonObject) = DiscoverAge(body.discoverTime("fetchedAt"), body.discoverLong("ageSeconds"), wall(), body.discoverFlag("stale") ?: false, false)
     /** These pictures come to the server from elsewhere and can be slow: they never hold every connection a page needs. */
     private val artworkSlots = Semaphore(2)

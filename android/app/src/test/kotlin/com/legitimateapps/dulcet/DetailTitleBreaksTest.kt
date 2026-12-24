@@ -160,26 +160,6 @@ class DetailTitleBreaksTest {
         assertTrue(lines.any { "Last updated 2 hours ago" in it }, lines.toString())
     }
 
-    /** The progress notice keeps the countdown in its title and the saved age in its supporting text. */
-    @Test fun discoverNoticeSeparatesTheCountdownAndSavedAgeAtTheLargestFont() {
-        val source = FakeDiscoverWishlistSource()
-        val session = DiscoverWishlistSession(source)
-        try {
-            val failure = DiscoverFailure("upstream-unavailable", System.currentTimeMillis() + 60_000, true)
-            val age = DiscoverAge(null, 0, System.currentTimeMillis() - 2 * 3_600_000L, true, true)
-            val page = DiscoverShelfPage("trendingArtists", listOf(source.item("artist")), emptyList(), null, age).copy(refreshError = failure)
-            source.publish(source.state.copy(home = DiscoverHome(listOf(DiscoverShelfState("trendingArtists", page, false, failure)), emptyList(), false, true, null)))
-            widthPx = screenPx
-            show(2f) { PhoneDiscoverHome(session, {}, {}, {}, {}, {}, {}, {}) }
-            val lines = shownLines("discover.home.status.error.message")
-            assertEquals("Server is busy. Try again in 1 minute.", lines.joinToString(" "))
-            val ageLines = shownLines(compose.onNode(hasText("Last\u00A0updated", substring = true)))
-            assertEquals("Last updated 2 hours ago", ageLines.joinToString(" "))
-        } finally {
-            session.close()
-        }
-    }
-
     private companion object {
         val TITLE_LARGE_PROBE = androidx.compose.material3.Typography().titleLarge
     }

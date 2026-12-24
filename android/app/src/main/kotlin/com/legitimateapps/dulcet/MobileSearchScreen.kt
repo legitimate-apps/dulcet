@@ -1,8 +1,15 @@
 package com.legitimateapps.dulcet
 
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import com.legitimateapps.dulcet.search.SearchWord
+import com.legitimateapps.dulcet.search.SearchWords
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -11,6 +18,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.clickable
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.LinearProgressIndicator
@@ -23,6 +31,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,10 +46,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import com.legitimateapps.dulcet.library.hostInForeground
+import com.legitimateapps.dulcet.core.AndroidLibraryEntity
+import com.legitimateapps.dulcet.core.AndroidLibraryEntityKind
 import com.legitimateapps.dulcet.core.AndroidLibraryPlayability
+import com.legitimateapps.dulcet.core.AndroidLibrarySearchScope
 import com.legitimateapps.dulcet.core.AndroidQueueInsertion
 import com.legitimateapps.dulcet.core.SearchResultType
+import com.legitimateapps.dulcet.library.MyLibrarySession
 import com.legitimateapps.dulcet.library.libraryResources
+import com.legitimateapps.dulcet.library.membershipOf
+import com.legitimateapps.dulcet.library.toggleMembership
 import com.legitimateapps.dulcet.library.searchFailedBody
 import com.legitimateapps.dulcet.library.searchScopeLabel
 import com.legitimateapps.dulcet.library.trackDisplayTitle
@@ -48,11 +64,14 @@ import com.legitimateapps.dulcet.ui.DulcetIcons
 import com.legitimateapps.dulcet.ui.ArtworkEntity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.legitimateapps.dulcet.core.SearchResultItem
+import com.legitimateapps.dulcet.search.MissingFromServer
 import com.legitimateapps.dulcet.search.SearchAccount
+import com.legitimateapps.dulcet.search.SearchPlace
 import com.legitimateapps.dulcet.search.SearchHostDependencies
 import com.legitimateapps.dulcet.search.SearchEmptyState
 import com.legitimateapps.dulcet.search.SearchObservation
 import com.legitimateapps.dulcet.search.emptyState
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import com.legitimateapps.dulcet.search.SearchPresenter
 import kotlin.math.roundToInt
@@ -67,7 +86,16 @@ import kotlin.math.roundToInt
 internal fun rememberSearchPresenter(account: SearchAccount, dependencies: SearchHostDependencies): SearchPresenter {
     val context = LocalContext.current
     val foreground = hostInForeground()
-    val presenter = remember(account) { dependencies.createPresenter(account, context, foreground) }
+    // Turning the phone or a change to dark makes the screen anew; what was typed, and where it was looked for, stay.
+    var words by rememberSaveable(account) { mutableStateOf("") }
+    var place by rememberSaveable(account) { mutableStateOf(SearchPlace.ServerLibrary) }
+    val presenter = remember(account) {
+        dependencies.createPresenter(account, context, foreground).also {
+            if (words.isNotEmpty()) it.updateQuery(words)
+            it.show(place)
+        }
+    }
+    LaunchedEffect(presenter) { presenter.state.collect { words = it.query; place = it.place } }
     DisposableEffect(presenter) {
         onDispose(presenter::close)
     }
@@ -83,24 +111,55 @@ internal fun MobileSearchScreen(
     onPlay: ((SearchResultItem) -> Unit)? = null,
     /** Play Next and Add to Queue for a track result; null disables the items (spec §14.1). */
     onQueue: ((SearchResultItem, AndroidQueueInsertion) -> Unit)? = null,
-    /** Scope host supplies the Search heading and status-bar inset when extensions are available. */
-    embedded: Boolean = false,
+    /** The person's own library, where the server keeps one: a second place to search, and + on every song and album. */
+    myLibrary: MyLibrarySession? = null,
+    /** Where to look for what the server doesn't have, while something can be asked for. */
+    elsewhere: PhoneSearchElsewhere? = null,
 ) {
     val state by presenter.state.collectAsStateWithLifecycle()
     val recents by presenter.recents.collectAsStateWithLifecycle()
     val recentError by presenter.recentSearchError.collectAsStateWithLifecycle()
     var expanded by remember(state.query) { mutableStateOf(setOf<SearchResultType>()) }
+    val list = rememberLazyListState()
+    // New words and their answer start at the top; a list left to itself would keep its old first row there. Coming back to the page doesn't.
+    var startedFor by rememberSaveable { mutableStateOf("") }
+    LaunchedEffect(state.query, state.answered) {
+        val now = state.query + "\n" + state.answered
+        if (startedFor != now) { startedFor = now; list.scrollToItem(0) }
+    }
+    // The words last sent off with Search or picked from the offered ones. While the field holds others, the person is typing.
+    var searched by rememberSaveable { mutableStateOf("") }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val search = { words: String ->
+        if (words != state.query) presenter.updateQuery(words)
+        presenter.commitQuery()
+        searched = words
+        keyboard?.hide()
+        Unit
+    }
+    // The query whose results were read to the end: what was looked for wasn't among them.
+    var wentToEnd by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(list, state.query) {
+        snapshotFlow { list.lastScrolledForward && !list.canScrollForward }.collect { if (it) wentToEnd = state.query }
+    }
+    val missing = rememberSearchMissing(elsewhere.takeIf {
+        state.place == SearchPlace.ServerLibrary && state.scope == AndroidLibrarySearchScope.ServerAndDevice &&
+            state.answered.trim() == state.query.trim() && MissingFromServer.isWorthAsking(state.query) &&
+            (wentToEnd == state.query || !MissingFromServer.isAnswered(state.rows, state.query))
+    }, state.query)
+    // Albums of which some songs are here stand once, in their own row; its arrow asks for the rest.
+    val rest = missing?.items.orEmpty().restOf(state.rows.filter { it.item.type == SearchResultType.Album }.map { it.item.id.rawId }.toSet())
     Surface(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier.fillMaxSize().padding(vertical = DulcetSpacing.s),
             verticalArrangement = Arrangement.spacedBy(DulcetSpacing.m),
         ) {
-            PhoneSearchField(state.query, presenter::updateQuery, presenter::commitQuery, "search.query")
-            LocalPhoneSearchScopes.current?.invoke()
+            PhoneSearchField(state.query, presenter::updateQuery, { search(state.query) }, "search.query")
+            if (myLibrary != null) PhoneSearchPlaces(state.place, presenter::show)
             // Where these results come from (§16.15): the core's scope, in the shared words. A server
             // that failed or cannot be reached leaves the device's rows showing, labelled.
             val resources = libraryResources()
-            val empty = state.emptyState
+            val empty = state.emptyState.takeUnless { it == SearchEmptyState.NoMatches && missing != null && (!missing.settled || missing.failed || missing.items.isNotEmpty()) }
             // With nothing to show, a failure says it all below; the line would only repeat it.
             // Before anything is typed nothing has been searched, so there is no scope to state.
             val scopeLine = resources.searchScopeLabel(
@@ -142,7 +201,16 @@ internal fun MobileSearchScreen(
             LazyColumn(
                 modifier = Modifier.fillMaxWidth().weight(1f).testTag("search.results")
                     .semantics { this[SearchObservation] = state },
+                state = list,
             ) {
+                if (state.query != searched) itemsIndexed(SearchWords.offered(state.query, state.rows), key = { _, word -> "word." + word.text }) { index, word ->
+                    PhoneSearchWord(word, index, choose = { search(word.text) }, insert = { presenter.updateQuery(word.text) })
+                }
+                if (state.serverInstead) item("server-instead") {
+                    Text(stringResource(SharedR.string.search_server_library), style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = DulcetSpacing.pageGutter)
+                            .testTag("search.server.instead").semantics { heading() })
+                }
                 if (recentError != null) item { Text(stringResource(SharedR.string.library_depth_save_failed), Modifier.testTag("search.recents.error")) }
                 if (state.query.isBlank() && recents.isNotEmpty()) {
                     item {
@@ -178,7 +246,7 @@ internal fun MobileSearchScreen(
                                 }
                             },
                             modifier = Modifier.fillMaxWidth().centredSlots().testTag("search.recent.$index")
-                                .clickable { presenter.updateQuery(query); presenter.commitQuery() },
+                                .clickable { search(query) },
                         )
                     }
                 }
@@ -205,22 +273,55 @@ internal fun MobileSearchScreen(
                         val row = indexed.value
                         val result = row.item
                         val available = row.playability != AndroidLibraryPlayability.UnavailableOffline
+                        val partly = rest[result.id.rawId].takeIf { result.type == SearchResultType.Album }
                         MobileSearchResult(
                             result = result,
                             index = index,
                             account = account,
                             unavailableOffline = !available,
-                            onActivate = { presenter.commitQuery(); onActivate(result) },
+                            onActivate = {
+                                presenter.commitQuery()
+                                // An album with songs missing opens whole, with those to ask for.
+                                partly?.let { missing?.open(it) }?.invoke() ?: onActivate(result)
+                            },
                             onPlay = onPlay?.takeIf { result.type == SearchResultType.Track && available }
                                 ?.let { play -> { presenter.commitQuery(); play(result) } },
                             onQueue = onQueue?.takeIf { result.type == SearchResultType.Track && available }
                                 ?.let { queue -> { insertion -> queue(result, insertion) } },
+                            myLibrary = myLibrary,
+                            request = if (missing != null) partly?.let { item -> { SearchRequest(missing.session, item, "rest.$index") {} } } else null,
+                            songsHere = partly?.availability?.songsHere(),
                         )
                     }
                 }
+                if (missing != null) missingFromServer(missing, above = rest.values.map { it.id }.toSet())
             }
         }
     }
+}
+
+/** Words the typed ones could become: a tap searches for them, the arrow puts them in the field to go on typing. */
+@Composable
+private fun PhoneSearchWord(word: SearchWord, index: Int, choose: () -> Unit, insert: () -> Unit) {
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    val loud = MaterialTheme.colorScheme.onSurface
+    ListItem(
+        headlineContent = {
+            Text(buildAnnotatedString {
+                append(word.text)
+                word.typed?.let { addStyle(SpanStyle(color = loud), it.first, it.last + 1) }
+            }, color = quiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        },
+        leadingContent = { RecentSearchSlot(null) { Icon(DulcetIcons.Search, null) } },
+        trailingContent = {
+            RecentSearchSlot(null, Modifier.trailingOptical()) {
+                IconButton(insert, Modifier.testTag("search.word.insert.$index")) {
+                    Icon(PhoneSearchIcons.Insert, stringResource(R.string.restyle_search_insert))
+                }
+            }
+        },
+        modifier = Modifier.fillMaxWidth().centredSlots().testTag("search.word.$index").clickable(onClick = choose),
+    )
 }
 
 /** Center the slot in the row, or on the first line of a wrapped large-text query. */
@@ -256,7 +357,17 @@ internal fun MobileSearchResult(
     onActivate: () -> Unit,
     onPlay: (() -> Unit)?,
     onQueue: ((AndroidQueueInsertion) -> Unit)? = null,
+    myLibrary: MyLibrarySession? = null,
+    request: (@Composable () -> Unit)? = null,
+    /** "4 of 10 songs", for an album that isn't all here. */
+    songsHere: String? = null,
 ) {
+    val target = when (result.type) {
+        SearchResultType.Artist -> null
+        SearchResultType.Album -> AndroidLibraryEntityKind.Album
+        SearchResultType.Track -> AndroidLibraryEntityKind.Track
+    }?.let { AndroidLibraryEntity(it, result.id.rawId) }
+    val membership = target?.let { membershipOf(myLibrary, it) }
     val resources = libraryResources()
     val kind = stringResource(when (result.type) {
         SearchResultType.Artist -> R.string.search_kind_artist
@@ -267,7 +378,7 @@ internal fun MobileSearchResult(
     PhoneMediaRow(
         title = resources.trackDisplayTitle(result.title),
         supporting = {
-            val notes = listOfNotNull(resources.getString(SharedR.string.library_not_available_offline).takeIf { unavailableOffline })
+            val notes = listOfNotNull(songsHere, resources.getString(SharedR.string.library_not_available_offline).takeIf { unavailableOffline })
             MetadataText((listOfNotNull(kind.takeUnless { result.type == SearchResultType.Artist }, credits) + notes).filter { it.isNotBlank() }.metadataLine(), maxLines = 2,
                 overflow = TextOverflow.Ellipsis)
         },
@@ -280,8 +391,16 @@ internal fun MobileSearchResult(
                 })
             else Icon(DulcetIcons.MusicNote, null)
         },
-        trailing = if (onPlay == null && onQueue == null) null else {
-            { SearchResultQueueMenu(index, onQueue, onPlay) }
+        trailing = if (onPlay == null && onQueue == null && membership == null && request == null) null else {
+            {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    request?.invoke()
+                    if (target != null && membership != null) MembershipButton(membership, "search.library.$index") {
+                        myLibrary?.toggleMembership(target, membership)
+                    }
+                    if (onPlay != null || onQueue != null) SearchResultQueueMenu(index, onQueue, onPlay)
+                }
+            }
         },
         trailingAction = true,
         titleMaxLines = if (isLargeText()) 2 else 1,

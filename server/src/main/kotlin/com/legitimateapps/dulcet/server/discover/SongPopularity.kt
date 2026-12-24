@@ -20,7 +20,7 @@ class SongPopularity(private val db: Db) {
 
     /** Replaces the figures of the songs led by the artist. */
     fun store(artist: String, recordings: List<PopularRecording>, known: List<String> = emptyList()) {
-        val songs = db.read { query("SELECT t.id,t.title,t.mbz_recording_id,al.name AS album,COALESCE(t.release_date,t.year) AS released FROM track t LEFT JOIN album al ON al.id=t.album_id WHERE t.artist_id=?", artist) { HeldSong(it.string("id"), it.string("title"), it.stringOrNull("mbz_recording_id"), it.stringOrNull("album").orEmpty(), it.stringOrNull("released")) } }
+        val songs = db.read { query("SELECT t.id,t.title,t.mbz_recording_id,al.name AS album,${com.legitimateapps.dulcet.server.scan.TrackInfo.FIRST_OUT} AS released FROM track t LEFT JOIN album al ON al.id=t.album_id WHERE t.artist_id=?", artist) { HeldSong(it.string("id"), it.string("title"), it.stringOrNull("mbz_recording_id"), it.stringOrNull("album").orEmpty(), it.stringOrNull("released")) } }
         val figures = SongOrder.of(songs, recordings, known).filter { it.listeners > 0 }.flatMap { song -> song.copies.map { it to song.listeners } }.toMap()
         db.write {
             val before = query("SELECT track_id,listeners FROM track_popularity WHERE track_id IN (SELECT id FROM track WHERE artist_id=?)", artist) { it.string("track_id") to it.long("listeners") }.toMap()

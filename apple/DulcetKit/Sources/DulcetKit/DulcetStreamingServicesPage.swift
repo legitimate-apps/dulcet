@@ -50,13 +50,16 @@ struct DulcetStreamingServicesPage: View {
 
     private func connected(_ connection: DulcetStreamingConnection) -> some View {
         row(connection.service, account: connection.account) {
-            if connection.isWorking || !connection.isOwn {
-                Label {
-                    Text(DulcetStrings.lidarrConnected).dulcetForeground(.secondaryTextOnWindow)
-                } icon: {
-                    Image(systemName: "checkmark").dulcetForeground(.onlineIconOnWindow)
+            if !connection.isOwn {
+                isConnected
+            } else if connection.isWorking {
+                Menu { disconnect(connection) } label: {
+                    HStack(spacing: DulcetSpacing.xs) {
+                        isConnected
+                        Image(systemName: "chevron.up.chevron.down").imageScale(.small).dulcetForeground(.secondaryTextOnWindow)
+                    }
                 }
-                .labelStyle(.titleAndIcon)
+                .buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
             } else {
                 Button(DulcetStrings.streamingSignInAgain) { services.connect(connection.service) }
                     .buttonStyle(.bordered).buttonBorderShape(.capsule)
@@ -67,6 +70,15 @@ struct DulcetStreamingServicesPage: View {
         .swipeActions(edge: .trailing, allowsFullSwipe: false) { if connection.isOwn { disconnect(connection) } }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("dulcet.streaming.connected.\(connection.service)")
+    }
+
+    private var isConnected: some View {
+        Label {
+            Text(DulcetStrings.lidarrConnected).dulcetForeground(.secondaryTextOnWindow)
+        } icon: {
+            Image(systemName: "checkmark").dulcetForeground(.onlineIconOnWindow)
+        }
+        .labelStyle(.titleAndIcon)
     }
 
     private func disconnect(_ connection: DulcetStreamingConnection) -> some View {
@@ -150,7 +162,8 @@ private struct DulcetStreamingStepSheet: View {
             }
         }
 #if os(macOS)
-        .frame(width: 460, height: services.step?.isSignIn == true ? 640 : 420) // design-token: allow a Mac sheet has a size of its own
+        // A service shows a Mac its page for a desktop, SoundCloud's at least 1040 wide.
+        .frame(width: services.step?.isSignIn == true ? 1060 : 460, height: services.step?.isSignIn == true ? 700 : 420) // design-token: allow a Mac sheet has a size of its own
 #endif
         .interactiveDismissDisabled(!typed.isEmpty)
         .onChange(of: services.step?.url, initial: true) { _, url in if services.step?.kind == .open { show(url) } }
@@ -195,6 +208,7 @@ private struct DulcetStreamingStepSheet: View {
                         services.answer(found.map { .init(key: $0.key, value: $0.value, isSwitch: false) })
                     }
                     .ignoresSafeArea(edges: .bottom)
+                    .background { ProgressView() } // Seen once the page is done.
                 }
             }
         }

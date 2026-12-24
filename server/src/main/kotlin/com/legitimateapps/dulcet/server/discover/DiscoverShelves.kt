@@ -18,7 +18,11 @@ class DiscoverShelves(private val db:Db,private val access:AccountAccess,private
         "newReleases"->client.freshReleases().map { rows ->
             val preferred=myArtists(userId); val held=heldArtists(userId)
             fun DiscoverItem.by(artists:Set<String>)=externalIds[DiscoverKind.Artist.registryKey] in artists || artistMbids.any { it in artists }
-            rows.map { it.copy(artistHeld=it.by(held)) }
+            // Listed by the day of the edition, so a radio show, next month's album and the same record three times are among them.
+            val today=java.time.LocalDate.now().toString();val seen=HashSet<Pair<String,String>>()
+            rows.filter { it.primaryType!="Broadcast" && (it.releaseDate ?: today)<=today }
+                .sortedByDescending { it.releaseDate ?: "" }.filter { seen.add(SongTitles.album(it.title) to SongTitles.artist(it.artist.orEmpty())) }
+                .map { it.copy(artistHeld=it.by(held)) }
                 .sortedWith(compareByDescending<DiscoverItem> { it.by(preferred) }.thenByDescending { it.artistHeld }.thenByDescending { it.releaseDate ?: "" }.thenBy { it.externalIds[DiscoverKind.Album.registryKey] })
         }
         "similarArtists"->similar(userId)

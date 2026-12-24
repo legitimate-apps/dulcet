@@ -290,7 +290,7 @@ public final class DulcetLibrarySession {
     /// answered that, and the screen failed again.
     @ObservationIgnored private var failingSurfaces: [DulcetReaderSurface: SurfaceFailures] = [:]
     /// Observed: a page that reads once and failed reads again when the server has answered.
-    private(set) var answeredReconnects = 0
+    public private(set) var answeredReconnects = 0
     @ObservationIgnored private var recoveryRetryWait: Duration = .zero
     @ObservationIgnored private var discoverHomeFailed = false
     private static let backgroundRecoveryRetryLimit = 3
@@ -596,6 +596,7 @@ public final class DulcetLibrarySession {
                       self.account?.providerInstanceID == publication.providerInstanceId else { return }
                 guard publication.generation > (self.discoverPublication?.generation ?? -1) else { return }
                 self.discoverPublication = publication
+                self.homePage?.update()
                 self.newPage?.update()
                 // A publication repeats the failure it still shows; only a new one is news.
                 guard let home = publication.home else { return }
@@ -660,6 +661,8 @@ public final class DulcetLibrarySession {
         // Apple TV's shelves open as they appear: its focus follows the first one up.
         home.startEmpty()
 #else
+        // Its small file first: the player's bar is what is drawn first.
+        playerCover = account.flatMap { account in pageFiles.map { DulcetPlayerCoverFile(files: $0, account: account) } }
         let new = DulcetShelfPageModel(kind: .new, session: self)
         if storedFirst, let reader = reader as? any DulcetStoredPageReading {
             let stored = reader.readStoredPages(DulcetShelfPageModel.storedQueries(.home), then: DulcetShelfPageModel.storedQueries(.new))
@@ -668,7 +671,6 @@ public final class DulcetLibrarySession {
         } else {
             for page in [home, new] { page.startEmpty() }
         }
-        playerCover = account.flatMap { account in pageFiles.map { DulcetPlayerCoverFile(files: $0, account: account) } }
         newPage = new
 #endif
         homePage = home

@@ -172,7 +172,7 @@ internal fun LibraryHome(
     val observation by session.observation.collectAsState()
     val browse = title != R.string.tab_library
     val rows = if (browse) rememberHomeRows(session) else emptyList()
-    val discovery by session.discoverWishlist.publication.collectAsState()
+    val outside = if (browse) ReadOutsideShelves(session.discoverWishlist) else null
     val list = rememberLazyListState()
     val statedConnection = rememberStatedConnection(session.connection.collectAsState().value)
     LibraryRootFrame(stringResource(title), "library.refresh", session::refresh, list,
@@ -183,12 +183,13 @@ internal fun LibraryHome(
                 ConnectionNotices(session, accountNotices = !browse, savedAccount = account, statedConnection = statedConnection)
                 Spacer(Modifier.height(DulcetSpacing.s))
             }
-            phoneLibraryDestinations(navigation, browse, discoverAvailable = discovery?.access?.discoverAvailable == true,
-                wishlist = wishlist)
-            // The one shelf Browse keeps: the rankings and the history are Library rows, as on Apple.
+            phoneLibraryDestinations(navigation, browse, wishlist = wishlist)
+            // The rankings and the history are Library rows, as on Apple.
             if (browse) rows.firstOrNull()?.let { row ->
                 item(key = "browse-shelf:0") { RecentlyAddedStrip(account, row, navigation, myLibrary, "library.home.0") }
             }
+            requestsShelf(session.discoverWishlist, outside, navigation)
+            outsideShelves(session.discoverWishlist, outside, listOf("topSongs", "topAlbums", "topPlaylists", "newReleases"), navigation)
         }
     }
 }
@@ -705,6 +706,32 @@ internal fun ConnectionNotices(
 
 // ---- Album --------------------------------------------------------------------------------------------
 
+/** A song on an album's page, and on the page of an album of which only some songs are here. */
+@Composable
+internal fun AlbumTrackRow(session: LibrarySession, current: AndroidLibraryPublication, position: Int, item: AndroidLibraryItem.Track, playingRawId: String?,
+    actions: PhoneActions, downloads: Map<String, AndroidDownloadStatus>, requests: DownloadRequests, myLibrary: MyLibrarySession?,
+    onUnavailable: () -> Unit, onPlay: () -> Unit = {}) {
+    val album = current.header as? AndroidLibraryItem.Album
+    TrackRow(item, position + 1, item.rawId == playingRawId, Modifier.testTag("album.track.$position"),
+        albumArtist = album?.artistName,
+        compactActions = true,
+        onUnavailable = onUnavailable,
+        onFavourite = { session.toggleFavourite(AndroidLibraryEntity(AndroidLibraryEntityKind.Track, item.rawId)) },
+        favouriteTag = "album.track.$position.favourite",
+        onAddToPlaylist = { actions.addToPlaylist(PlaylistAddition.Songs(listOf(item.rawId), item.title.orEmpty())) },
+        onOpenAlbum = album?.rawId?.let { id -> { actions.openAlbum(id) } },
+        onOpenArtist = item.artistRawId?.let { id -> { actions.openArtist(id) } },
+        download = TrackDownload(downloads[item.rawId],
+            onDownload = { requests.download(listOf(item)) }.takeIf { item.downloadItem() != null },
+            onRemove = { requests.remove(listOf(item.rawId)) }),
+        queue = actions.trackQueue(item, album),
+        onRate = { session.setRating(AndroidLibraryEntity(AndroidLibraryEntityKind.Track, item.rawId), it) },
+        library = trackLibraryAction(myLibrary, item)) {
+        onPlay()
+        actions.playAlbum(current, position, false)
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AlbumScreen(
@@ -890,25 +917,8 @@ internal fun AlbumScreen(
                 }
                 AndroidLibraryItemsState.Present -> itemsIndexed(current.items, key = { position, item -> item.rawId + "#" + position }) { position, item ->
                     if (item is AndroidLibraryItem.Track) {
-                        TrackRow(item, position + 1, item.rawId == playingRawId, Modifier.testTag("album.track.$position"),
-
-                            albumArtist = album?.artistName,
-                            compactActions = true,
-                            onUnavailable = { note = resources.getString(SharedR.string.library_plays_on_reconnect) },
-                            onFavourite = { session.toggleFavourite(AndroidLibraryEntity(AndroidLibraryEntityKind.Track, item.rawId)) },
-                            favouriteTag = "album.track.$position.favourite",
-                            onAddToPlaylist = { actions.addToPlaylist(PlaylistAddition.Songs(listOf(item.rawId), item.title.orEmpty())) },
-                            onOpenAlbum = album?.rawId?.let { id -> { actions.openAlbum(id) } },
-                            onOpenArtist = item.artistRawId?.let { id -> { actions.openArtist(id) } },
-                            download = TrackDownload(downloads[item.rawId],
-                                onDownload = { requests.download(listOf(item)) }.takeIf { item.downloadItem() != null },
-                                onRemove = { requests.remove(listOf(item.rawId)) }),
-                            queue = actions.trackQueue(item, album),
-                            onRate = { session.setRating(AndroidLibraryEntity(AndroidLibraryEntityKind.Track, item.rawId), it) },
-                            library = trackLibraryAction(myLibrary, item)) {
-                            note = null
-                            actions.playAlbum(current, position, false)
-                        }
+                        AlbumTrackRow(session, current, position, item, playingRawId, actions, downloads, requests, myLibrary,
+                            onUnavailable = { note = resources.getString(SharedR.string.library_plays_on_reconnect) }) { note = null }
                     }
                 }
             }

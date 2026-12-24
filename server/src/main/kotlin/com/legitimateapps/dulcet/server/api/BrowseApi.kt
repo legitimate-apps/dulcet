@@ -402,7 +402,7 @@ private fun topSongIds(ctx: ServerContext, userId: String, foldedArtist: String)
     val visible = ctx.access.catalogPredicate(userId, "track", "t")
     val candidates = ctx.db.read {
         query(
-            """SELECT t.id, t.title, t.mbz_recording_id, COALESCE(t.release_date, t.year) AS released, t.album_id, al.name AS album_name, al.year AS album_year, al.song_count, t.disc_no, t.track_no, t.duration,
+            """SELECT t.id, t.title, t.mbz_recording_id, ${com.legitimateapps.dulcet.server.scan.TrackInfo.FIRST_OUT} AS released, t.album_id, al.name AS album_name, al.year AS album_year, al.song_count, t.disc_no, t.track_no, t.duration,
                       t.album_id IN (SELECT aa.album_id FROM album_artist aa WHERE aa.artist_id IN (SELECT id FROM artist WHERE search = ?)) AS own_album,
                       COALESCE(a.play_count, 0) AS plays, a.starred AS starred, COALESCE(a.rating, 0) AS rating
                FROM track t

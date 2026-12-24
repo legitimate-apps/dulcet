@@ -8,9 +8,13 @@ import com.legitimateapps.dulcet.server.discover.SongOrder
 import com.legitimateapps.dulcet.server.discover.SongTitles
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
+import com.legitimateapps.dulcet.server.integrations.ArtistRef
+import com.legitimateapps.dulcet.server.integrations.Reach
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -34,13 +38,14 @@ class TopSongsTest {
                     testMode = true, port = 0, bind = "127.0.0.1", musicFolder = root.resolve("music").also(Files::createDirectories), dataFolder = root.resolve("data"),
                     ffmpeg = Fixtures.ffmpeg, ffprobe = Fixtures.ffprobe, scanOnStart = false, lrclibUrl = null,
                     discover = DiscoverSettings(
-                        musicBrainzUrl = outside.baseUrl, musicBrainzMinGapMillis = 0, coverArtArchiveUrl = outside.baseUrl, deezerUrl = outside.baseUrl, deezerMinGapMillis = 0,
+                        musicBrainzUrl = outside.baseUrl, musicBrainzMinGapMillis = 0, coverArtArchiveUrl = outside.baseUrl, deezerUrl = outside.baseUrl, deezerImagesUrl = outside.baseUrl, deezerMinGapMillis = 0,
                         listenBrainzUrl = outside.baseUrl, listenBrainzLabsUrl = outside.baseUrl, listenBrainzToken = "token-canary",
                     ),
                 ),
                 Db.temporary(),
             )
             ctx.discoverHttp.configureOrigin(outside.baseUrl, 0)
+            ctx.testing.replace(buildJsonObject { put("discoverArtworkAllowLoopback", true) })
             outside.json("/1/popularity/top-recordings-for-artist/$artistMbid", """[
                 {"recording_name":"Not Held","total_listen_count":9000,"total_user_count":900},{"recording_name":"Cedar","total_listen_count":5000,"total_user_count":500},
                 {"recording_name":"Banjo","total_listen_count":4000,"total_user_count":400},{"recording_name":"Cobalt (Live)","total_listen_count":3000,"total_user_count":300}]""")
@@ -66,6 +71,34 @@ class TopSongsTest {
         client.rest(method, user, "password", *query)[container]!!.jsonObject["song"]!!.jsonArray.map { it.jsonObject["title"]!!.jsonPrimitive.content }
     private suspend fun ApplicationTestBuilder.top(user: String) = titles(user, "getTopSongs", "topSongs", "artist" to "Test Artist")
     private suspend fun ApplicationTestBuilder.search(user: String) = titles(user, "search3", "searchResult3", "query" to "test artist", "songCount" to "50")
+
+    private val face = "a".repeat(32); private val otherFace = "b".repeat(32)
+    private fun row(id: Int, fans: Int, picture: String) = """{"id":"$id","name":"Test Artist","nb_fan":$fans,"picture_small":"https://pictures.test/images/artist/$picture/56x56-000000-80-0-0.jpg"}"""
+    private fun FixtureDiscoverUpstream.photo(of: String, last: Int) = respond("/images/artist/$of/1000x1000-000000-80-0-0.jpg", body = byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte(), last.toByte(), 0, 0, 0xff.toByte(), 0xd9.toByte()))
+    private fun ServerContext.photo() = integrations.cachedArtistImage(ArtistRef(artistMbid, ""), Reach.Library)?.key
+
+    /** A stranger's face on an artist's page is worse than none, and nothing else would tell. */
+    @Test fun `an artist's photo is of the one whose songs are held, and no photo stays none`() {
+        for ((theirs, expected) in listOf(face to "deezer:$face", "" to null, "d41d8cd98f00b204e9800998ecf8427e" to null)) server("photo", {
+            json("/search/artist", """{"data":[${row(1, 9_000_000, otherFace)},${row(2, 50, theirs)}]}""")
+            json("/artist/1/top", titles("Acorn", "Somebody Else's Hit")); json("/artist/1/albums", titles("Their Record"))
+            json("/artist/2/top", titles("Bamboo", "Abacus")); json("/artist/2/albums", titles("Beta"))
+            photo(face, 1); photo(otherFace, 2)
+        }) { ctx, outside ->
+            assertEquals(expected, ctx.photo())
+            assertEquals(if (expected == null) 0 else 1, outside.requests.count { it.path.startsWith("/images/") })
+        }
+        server("photo-namesake", {
+            json("/search/artist", """{"data":[${row(1, 9_000_000, otherFace)}]}""")
+            json("/artist/1/top", titles("Acorn", "Somebody Else's Hit")); json("/artist/1/albums", titles("Their Record")); photo(otherFace, 2)
+        }) { ctx, it ->
+            assertEquals(null, ctx.photo())
+            // One title in common is little to go by: the song must also be as long as the one held.
+            suspend fun face(seconds: Double) = ctx.artistPopularity.known.theirs("Test Artist", listOf("Little Things"), emptyList(), listOf("Little Things" to seconds)).photo
+            it.json("/artist/1/top", """{"data":[{"title":"Little Things","rank":"900","duration":157}]}""")
+            kotlinx.coroutines.runBlocking { assertEquals(otherFace, face(156.1)); assertEquals(null, face(201.0)) }
+        }
+    }
 
     @Test fun `the artist's best known songs lead, from the one of that name whose songs are held`() = server("top-known", {
         json("/search/artist", """{"data":[{"id":"1","name":"Test Artist","nb_fan":9000000},{"id":"2","name":"test artist","nb_fan":50},{"id":"3","name":"Test Artists","nb_fan":10}]}""")
