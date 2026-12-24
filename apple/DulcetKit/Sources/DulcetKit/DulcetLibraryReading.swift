@@ -374,6 +374,8 @@ public final class DulcetLibrarySession {
     @ObservationIgnored public var onSavedReconnectRequested: (@MainActor () -> Void)?
     @ObservationIgnored public var onServerIdentityChanged: (@MainActor () -> Void)?
     @ObservationIgnored public var onServerConnectionChanged: (@MainActor (Bool) -> Void)?
+    /// The server was away and answers again.
+    @ObservationIgnored public var onServerAnswersAgain: (@MainActor () -> Void)?
     @ObservationIgnored public var wantsPlaybackConnectionRecovery: (@MainActor () -> Bool)?
     @ObservationIgnored public var onConnectionEnvironmentChanged: (@MainActor (Bool, Bool) -> Void)?
     /// Receives the playable tracks of every screen publication, for queue restoration.
@@ -654,7 +656,9 @@ public final class DulcetLibrarySession {
         serverIsAway = false
         made.observeServerAway { [weak self] away in
             guard let self, self.readerGeneration == generation else { return }
+            let wasAway = self.serverIsAway
             self.serverIsAway = away
+            if wasAway, !away { self.onServerAnswersAgain?() }
         }
         if playbackIsLoading { made.songWaits(true) }
         let carried = carriedPlaylistQuestions?.account == account ? carriedPlaylistQuestions?.questions ?? [] : []

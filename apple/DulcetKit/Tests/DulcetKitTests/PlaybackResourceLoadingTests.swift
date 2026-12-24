@@ -554,6 +554,25 @@ extension PlaybackResourceLoadingTests {
     }
 
     @Test
+    func aSilentReadIsAskedForOnceMoreBesideItAndEndsNothing() async throws {
+        let log = ScriptedRequestLog()
+        let resource = ridingResource(policy: .init(delays: [0.01], budget: 5, silence: 0.05), log: log) { number in
+            number == 2 ? .held({}) : partialAnswer()
+        }
+        guard case .loaded = await load(resource) else { Issue.record("the first read did not load"); return }
+
+        guard case .loaded = await load(resource, range: .init(start: 100, endInclusive: 195)) else {
+            Issue.record("the read stayed with its silent connection")
+            return
+        }
+        #expect(log.observed == ["bytes=0-2", "bytes=100-195", "bytes=100-195"])
+        guard case .loaded = await load(resource, range: .init(start: 196, endInclusive: 291)) else {
+            Issue.record("the silent connection retired the song")
+            return
+        }
+    }
+
+    @Test
     func aResourceThatHasNeverAnsweredReportsALossAtOnce() async throws {
         // A server that is simply down is reported without a wait; only playing audio rides out.
         let log = ScriptedRequestLog()
