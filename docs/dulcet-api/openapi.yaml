@@ -8354,7 +8354,7 @@ components:
         itemCount: {type: integer}
         durationMs: {type: integer}
         artwork:
-          description: Put together from the covers of its first four albums that have one, as far as the requesting user may hear its songs.
+          description: Put together from the covers of its first four albums that have one, as far as the requesting user may hear its songs. Absent when none has.
           $ref: '#/components/schemas/Artwork'
         createdAt: {type: string, format: date-time}
         updatedAt: {type: string, format: date-time}

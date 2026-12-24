@@ -7,6 +7,7 @@ import com.legitimateapps.dulcet.server.auth.PlaylistAction
 import com.legitimateapps.dulcet.server.auth.PlaylistAnswer
 import com.legitimateapps.dulcet.server.api.markLibraryChanged
 import com.legitimateapps.dulcet.server.db.Db
+import com.legitimateapps.dulcet.server.media.RequestFiles
 import io.ktor.http.ContentType
 import io.ktor.server.application.*
 import io.ktor.server.response.respondOutputStream
@@ -378,7 +379,7 @@ class ApiUserData(private val ctx: ServerContext) {
         }
         fun checkRevision(id:String) {
             val row=resource("playlist",id,p) ?: throw ApiProblem(404,"not-found")
-            if(args["revision"]!=row["revision"]) throw ApiProblem(412,"revision-mismatch",extra=j("current" to row))
+            if(args["revision"]!=row["revision"]) refuse(row)
         }
         return when(name) {
             "list_my_library","list_favorites" -> {
@@ -553,8 +554,9 @@ class ApiUserData(private val ctx: ServerContext) {
     private fun checkMatch(call:ApplicationCall,id:String,p:Principal,required:Boolean=false) {
         val given=call.request.headers["If-Match"] ?: if(required) throw ApiProblem(428,"precondition-required") else return
         val current=resource("playlist",id,p) ?: throw ApiProblem(404,"not-found")
-        if(given!=tag(current)) throw ApiProblem(412,"revision-mismatch",extra=j("current" to current))
+        if(given!=tag(current)) refuse(current)
     }
+    private fun refuse(current:JsonObject):Nothing { RequestFiles.requireReady(); throw ApiProblem(412,"revision-mismatch",extra=j("current" to current)) }
     private fun Db.Session.validateTracks(ids:List<String>,p:Principal) {
         if(ids.any { !ctx.access.canReadCatalog(p.user.id,"track",it) }) throw ApiProblem(404,"not-found")
     }
