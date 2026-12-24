@@ -546,13 +546,8 @@ internal fun LibraryItem.toAndroid(): AndroidLibraryItem = when (this) {
 
 internal fun SeenCacheCounts.toAndroid(): AndroidLibrarySeenCounts = AndroidLibrarySeenCounts(artists, albums, tracks)
 
-internal fun LibrarySearchPublication.toAndroid(
-    sequence: Int,
-    minimumServerQueryLength: Int = LibrarySearchConfig().minimumServerQueryLength,
-): AndroidLibrarySearchPublication = AndroidLibrarySearchPublication(
-    // The same test the search itself applies before asking the server (Search.kt `query`).
-    serverPending = scope == SearchScope.DeviceWhileServerPending &&
-        query.trim().let { normalizeSearchText(it).isNotEmpty() && it.length >= minimumServerQueryLength },
+internal fun LibrarySearchPublication.toAndroid(sequence: Int): AndroidLibrarySearchPublication = AndroidLibrarySearchPublication(
+    serverPending = serverPending,
     query = query,
     sequence = sequence,
     scope = when (val current = scope) {

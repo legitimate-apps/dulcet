@@ -118,7 +118,29 @@ internal class NameFinder(private val ctx: ServerContext, private val userId: St
     private val rank = NameRank(words)
     private val found = HashMap<String, List<Hit>>()
 
-    private fun literal(table: String) = found.getOrPut(table) { read(table, words.joinToString(" AND ") { "instr(n.words, ?) > 0" }, words, literal = true) }
+    private fun literal(table: String) = found.getOrPut(table) {
+        // One letter stands somewhere in nearly every name: the names that begin with it are the ones meant.
+        words.singleOrNull()?.takeIf { it.length == 1 }?.let { letter ->
+            read(table, "substr(n.words,1,1)=?", listOf(letter), literal = true).takeIf { it.size >= SearchTypos.ENOUGH_ROWS }?.let { return@getOrPut it }
+        }
+        read(table, words.joinToString(" AND ") { "instr(n.words, ?) > 0" }, words, literal = true)
+    }
+
+    /** Nothing here holds what was typed, not even with a typing mistake. */
+    fun findsNothing(): Boolean = TABLES.all { literal(it).isEmpty() } && TABLES.all { mistyped(it).isEmpty() }
+
+    /**
+     * The words of the artist a search begins or ends with, the longest such name: "kid cudi day n nite"
+     * without the song is still Kid Cudi. Null when it holds nobody's whole name.
+     */
+    fun artistIn(): List<String>? {
+        if (words.size < 2) return null
+        return read("artist", "1=1", emptyList(), literal = true).mapNotNull { hit ->
+            val name = hit.names.substringBefore(NameSearch.FIELD).substringBefore(NameSearch.JOINED).split(' ').filter(String::isNotEmpty)
+            listOf(name, name.drop(1).takeIf { name.firstOrNull() == "the" }.orEmpty())
+                .firstOrNull { it.isNotEmpty() && it.size < words.size && (words.take(it.size) == it || words.takeLast(it.size) == it) }
+        }.maxByOrNull { it.sumOf(String::length) }
+    }
 
     private fun read(table: String, where: String, args: List<String>, literal: Boolean): List<Hit> = ctx.db.read {
         val seen = ctx.access.catalogPredicate(userId, table, "x")
@@ -142,14 +164,22 @@ internal class NameFinder(private val ctx: ServerContext, private val userId: St
         for (rank in byRank.keys.sorted()) {
             if (ids.size >= wanted) break
             val tied = byRank.getValue(rank)
-            val known = if (table == "track" && NameRank.isCarried(rank)) standings(tied) else emptyMap()
+            val known = if (table == "track") standings(tied) else emptyMap()
+            val listeners = when (table) {
+                "artist" -> artistListeners(ctx, tied.map(Hit::id))
+                "album" -> albumListeners(ctx, tied.map(Hit::id))
+                else -> emptyMap()
+            }
+            val carried = NameRank.isCarried(rank)
             val byStanding = compareByDescending<Standing?> { it?.listeners ?: 0 }.thenByDescending { it?.plays ?: 0 }
                 .thenByDescending { it?.year ?: 0 }.thenBy { it?.album.orEmpty() }.thenBy { it?.albumId.orEmpty() }
                 .thenBy { it?.disc ?: 1 }.thenBy { it?.track ?: Int.MAX_VALUE }
             class Row(val id: String, val name: String, val standing: Standing?)
             tied.map { Row(it.id, it.names.substring(0, it.names.indexOfFirst { c -> c == NameSearch.FIELD || c == NameSearch.JOINED }.let { end -> if (end < 0) it.names.length else end }), known[it.id]) }
                 .sortedWith { a, b ->
-                    var order = if (a.standing == null && b.standing == null) 0 else byStanding.compare(a.standing, b.standing)
+                    var order = if (carried && (a.standing != null || b.standing != null)) byStanding.compare(a.standing, b.standing) else 0
+                    if (order == 0) order = (b.standing?.listeners ?: listeners[b.id] ?: 0).compareTo(a.standing?.listeners ?: listeners[a.id] ?: 0)
+                    if (order == 0) order = (b.standing?.plays ?: 0).compareTo(a.standing?.plays ?: 0)
                     if (order == 0) order = a.name.compareTo(b.name)
                     if (order == 0) order = a.id.compareTo(b.id)
                     order
@@ -164,7 +194,7 @@ internal class NameFinder(private val ctx: ServerContext, private val userId: St
             .flatMap { ids -> read(table, "n.id IN (${ids.joinToString(",") { "?" }})", ids, literal = false) }
     }
 
-    /** What orders songs that only carry the name: how well known they are, own plays, then album order. */
+    /** What orders songs that match alike: how well known they are, own plays, then album order. */
     private fun standings(songs: List<Hit>): Map<String, Standing> = songs.map(Hit::id).chunked(500).flatMap { ids ->
         ctx.db.read {
             query(

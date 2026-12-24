@@ -926,7 +926,7 @@ internal fun parseReaderSearch3(body: String): CacheEntities {
 }
 
 /**
- * The `dulcetListens` figure of each song in a `search3` answer: its worldwide listens, written by Dulcet Server from the
+ * The `dulcetListens` figure of each song, album ([ALBUM_LISTENS]) and artist ([ARTIST_LISTENS]) in a `search3` answer: worldwide listens, written by Dulcet Server from the
  * artist's stored popularity (spec §28, 2026-11-26). Songs without the field, and every other server, are absent from the
  * map, never zero. It only orders search results ([BoundSeenCache.rememberListens] keeps it for the next search), so a
  * malformed figure is skipped rather than failing the search.
@@ -934,10 +934,10 @@ internal fun parseReaderSearch3(body: String): CacheEntities {
 internal fun parseReaderSearch3Listens(body: String): Map<String, Long> {
     val result = parseLibraryEnvelope(body)?.payload?.get("searchResult3") as? JsonObject ?: return emptyMap()
     val listens = HashMap<String, Long>()
-    for (song in result.arrayOrEmpty("song")) {
-        val row = song as? JsonObject ?: continue
+    for ((kind, prefix) in listOf("song" to "", "album" to ALBUM_LISTENS, "artist" to ARTIST_LISTENS)) for (item in result.arrayOrEmpty(kind)) {
+        val row = item as? JsonObject ?: continue
         val id = row.string("id")?.takeIf(String::isNotBlank) ?: continue
-        row.long("dulcetListens")?.takeIf { it > 0 }?.let { listens[id] = it }
+        row.long("dulcetListens")?.takeIf { it > 0 }?.let { listens[prefix + id] = it }
     }
     return listens
 }

@@ -5327,7 +5327,7 @@ than a committed generation. What changes is that **the result carries an honest
 | scope | when | label |
 |---|---|---|
 | `serverAndDevice` | the server search completed and local rows were merged | none needed, or "Your server" |
-| `deviceWhileServerPending` | fewer than two characters, or the server request is in flight | "On this device" until replaced |
+| `deviceWhileServerPending` | too few letters for this server (§18.1), or the request is in flight | nothing: a line that comes and goes moves the rows under it |
 | `deviceOffline` | the server is unreachable | Android: "Searching what's available offline — 1,204 albums and 9,870 tracks on this device". Apple: the shared connection status names the confirmed cause, and each row says whether it plays (§28, 2026-11-27) |
 | `deviceServerFailed(kind)` | the server search failed | Android: the device label plus the §18.12 kind. Apple: transport failures use the same connection status as `deviceOffline`. Other failures are stated when there are no matches to show. |
 
@@ -5828,6 +5828,14 @@ every result carries a scope — `serverAndDevice`, `deviceWhileServerPending`, 
   server states them (`dulcetListens`, remembered on the device for the next search and offline),
   then the person's own plays, then album order. The lists people see, and what plays after a song
   picked from them, follow this ranking on every platform, also when the server's answer adds rows.
+  Names that match equally well go by worldwide listens too: artists and albums by those of their songs
+  together, songs with an ordinary recording before another version of it. A better-known name never
+  passes a better match.
+- **One letter** is sent to Dulcet Server, which answers with the names that begin with it. Other servers
+  are asked from the second letter on.
+- **A song that isn't here:** where a search finds nothing at all, not even with typing mistakes, and
+  begins or ends with an artist's whole name, that artist and their songs are the answer, on the device
+  and from the server. What is offered from outside still searches for all that was typed.
 - **Typing mistakes:** a search with fewer than three rows of its own is filled in, always after them,
   with names that hold every typed word, as typed or a mistake away. A mistake is a missing, extra or
   wrong letter or a swap of two neighbours; words of up to three letters allow none, four to seven
@@ -8822,6 +8830,14 @@ went by before the app said that nothing gets through. The reader now asks the s
 The album says why it has no songs, New says it too, and both are back about 4 s after the line. A list only partly on
 the device says so at its end in this case as well, a song waiting for its sound says why where its artist stands, and a
 playlist's picture is made of the covers the device has.
+
+**2026-12-24 — `search3` states `dulcetListens` for artists and albums, and answers for the artist when the song isn't here
+(§18.1).** The figure is the listens of their songs together, an artist's by the albums that are theirs. Equal matches go by it.
+One letter brings the names that begin with it. The empty search, which lists the whole library, is as before.
+
+**2026-12-24 — A search no longer says "On this device" while the server's answer is on its way (§16.15).** The line stood
+above the results for about half a second and the whole page moved up when it went. The publication says instead whether the
+server was asked (`serverPending`), so one letter with nothing on the device waits for a server that answers one letter.
 
 **2026-12-24 — A station passes songs that are gone (§12.12).** On Apple a "not found" that was a song's very first
 answer lost its code on the way to the core and stopped the queue; it keeps it now and the song is skipped, a library

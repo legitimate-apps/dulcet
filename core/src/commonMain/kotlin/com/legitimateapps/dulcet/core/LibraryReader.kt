@@ -134,6 +134,9 @@ internal class LibraryReader(
      */
     val online: Boolean get() = connected
 
+    /** What the server last said of each artist's best songs, and when: a page opened again starts from it, not from what was played here. */
+    val topSongsRead = HashMap<String, Pair<List<String>, Long>>()
+
     private var connected = true
 
     // Reachability says nothing about who is behind the saved origin. Rejection survives network

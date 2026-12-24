@@ -873,7 +873,6 @@ enum DulcetStrings {
     static let readerRatingRemove = text("reader.rating.remove", "Remove Rating")
     static let readerRatingMenuNone = text("reader.rating.menuNone", "No Rating")
     static let readerDeviceOnlyTitle = text("reader.deviceOnly.title", "Showing what\u{2019}s on this device")
-    static let readerSearchScopeDevice = text("reader.search.scope.device", "On this device")
     static let readerSearchScopeServer = text("reader.search.scope.server", "Your server")
     static let readerSearchRowDevice = text("reader.search.row.device", "On this device")
     static let readerSearchIdleBody = text("reader.search.idle.body", "Find artists, albums and songs on your server and on this device.")

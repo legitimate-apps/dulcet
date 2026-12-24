@@ -4255,6 +4255,7 @@ struct DulcetReaderSearchScreen: View {
             isDeviceOnly: store.librarySession?.mode == .deviceOnly || store.librarySession?.isDeviceOffline == true,
             isSettlingConnection: store.librarySession?.isSettlingConnection == true,
             isHeldOver: previous != nil,
+            isAboutToAnswer: model.isListening && model.previous == nil,
             onActivate: { row in store.activateReaderSearchRow(row) }
         )
     }

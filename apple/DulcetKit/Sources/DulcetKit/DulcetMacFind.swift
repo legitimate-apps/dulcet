@@ -18,6 +18,14 @@ struct DulcetMacTypedWords: Equatable {
         isEmpty ? items : items.filter { matches(Self.names(of: $0)) }
     }
 
+    /// Those with a word that begins as typed, for each typed word: "r" is "Road Trips" and not "Charli".
+    func findBeginnings(in items: [DulcetReaderItem]) -> [DulcetReaderItem] {
+        isEmpty ? [] : items.filter { item in
+            let there = Self.folded(item.displayTitle).split { !$0.isLetter && !$0.isNumber }
+            return words.allSatisfy { typed in there.contains { $0.hasPrefix(typed) } }
+        }
+    }
+
     func matches(_ item: DulcetReaderItem) -> Bool { matches(Self.names(of: item)) }
 
     fileprivate func matches(_ names: String) -> Bool { words.allSatisfy { names.contains($0) } }

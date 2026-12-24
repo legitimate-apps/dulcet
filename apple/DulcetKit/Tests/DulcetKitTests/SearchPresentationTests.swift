@@ -7,10 +7,10 @@ import Testing
 
 @MainActor
 struct SearchPresentationTests {
-    private func content(_ query: String, _ scope: DulcetReaderSearchScope?) -> DulcetReaderSearchContent {
+    private func content(_ query: String, _ scope: DulcetReaderSearchScope?, serverPending: Bool = true) -> DulcetReaderSearchContent {
         DulcetReaderSearchContent(
             query: query,
-            publication: scope.map { DulcetReaderSearchPublication(query: query, sequence: 1, scope: $0, rows: []) },
+            publication: scope.map { DulcetReaderSearchPublication(query: query, sequence: 1, scope: $0, rows: [], serverPending: serverPending) },
             onActivate: { _ in }
         )
     }
@@ -49,7 +49,7 @@ struct SearchPresentationTests {
     @Test func onlyAnAnsweredServerSearchSaysNoMatches() {
         #expect(content("ab", .serverAndDevice).presentation == .noMatches)
         #expect(content("ab", .deviceWhileServerPending).presentation == .waiting)
-        #expect(content("a", .deviceWhileServerPending).presentation == .noMatches)
+        #expect(content("a", .deviceWhileServerPending, serverPending: false).presentation == .noMatches)
         #expect(content("ab", nil).presentation == .waiting)
         #expect(content("  ", nil).presentation == .idle)
     }
