@@ -169,9 +169,11 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         row.double("seconds"), row.stringOrNull("isrc"), row.stringOrNull("cover"), row.intOrNull("year"), row.bool("explicit"), row.doubleOrNull("gain"), row.stringOrNull("source"),
     )
 
-    /** Keeps [song] and answers with its id; the same recording keeps the id it has. */
+    /** Keeps [song] and answers with its id; the same recording keeps the id it has, and gets a cover if it had none. */
     internal fun keep(song: ServiceSong): String = ctx.db.write {
-        string("SELECT id FROM service_song WHERE user_id=? AND service=? AND uri=?", song.userId, song.service, song.uri) ?: newId().also { id ->
+        string("SELECT id FROM service_song WHERE user_id=? AND service=? AND uri=?", song.userId, song.service, song.uri)?.also { id ->
+            if (song.cover != null) execute("UPDATE service_song SET cover=?,title=?,artist=?,album=? WHERE id=? AND cover IS NULL", song.cover, song.title, song.artist, song.album, id)
+        } ?: newId().also { id ->
             execute(
                 "INSERT INTO service_song(id,user_id,service,uri,title,artist,album,seconds,isrc,cover,year,explicit,gain,source,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 id, song.userId, song.service, song.uri, song.title, song.artist, song.album, song.seconds, song.isrc, song.cover, song.year, if (song.explicit) 1 else 0, song.gain, song.source, System.currentTimeMillis(),

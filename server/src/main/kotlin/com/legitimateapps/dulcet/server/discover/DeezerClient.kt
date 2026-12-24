@@ -8,7 +8,8 @@ data class OpenAlbum(val item: DiscoverItem, val cover: String?, val tracks: Int
 /** An artist of a name that was searched for. [picture] names their photo there; null when Deezer has none and shows a silhouette. */
 internal class CalledArtist(val id: String, val picture: String?)
 data class OpenArtistRow(val id: String, val name: String, val fans: Long, val picture: String? = null)
-data class OpenSongRow(val id: String, val title: String, val artist: String, val seconds: Int, val isrc: String?, val explicit: Boolean, val preview: String?, val rank: Int)
+/** [cover] is the address of its album's picture. */
+data class OpenSongRow(val id: String, val title: String, val artist: String, val seconds: Int, val isrc: String?, val explicit: Boolean, val preview: String?, val rank: Int, val cover: String? = null)
 data class OpenAlbumPage(val album: OpenAlbum, val barcode: String?, val songs: List<EditionTrack>, val fans: Long = 0)
 /** A song found by its name, and the album it was found on. */
 data class OpenHit(val song: OpenSongRow, val on: OpenAlbum)
@@ -192,6 +193,7 @@ class DeezerClient(private val http: PoliteHttp, private val cache: DiscoverCach
     private fun songRow(song: JsonObject) = OpenSongRow(
         song.text("id")?.takeIf(ID::matches) ?: "", song.text("title").orEmpty(), (song["artist"] as? JsonObject)?.text("name").orEmpty(),
         song.text("duration")?.toIntOrNull() ?: 0, song.text("isrc")?.takeIf(String::isNotBlank), song.text("explicit_lyrics") == "true", song.text("preview")?.takeIf(String::isNotBlank), song.text("rank")?.toIntOrNull() ?: 0,
+        (song["album"] as? JsonObject)?.text("md5_image")?.takeIf(COVER::matches)?.let { "${settings.deezerImagesUrl}/images/cover/$it/1000x1000-000000-80-0-0.jpg" },
     ).takeIf { it.id.isNotEmpty() && it.title.isNotEmpty() && it.artist.isNotEmpty() }
     private fun artistRows(root: JsonObject) = root.rows("data").mapNotNull { element ->
         val artist = element.obj()
