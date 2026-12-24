@@ -81,7 +81,7 @@ struct DulcetDetailHeaderLabelStyle: LabelStyle {
 ///
 /// The actions slot holds the paired Play and Shuffle and nothing else: pass them through
 /// `DulcetCollectionActions`. Page-level secondary actions --
-/// Edit, Rename, Delete, Pin, Favorite, Add to Library -- belong in the toolbar's More menu, never
+/// Edit, Rename, Delete, Pin, Favorite, Add to My Library -- belong in the toolbar's More menu, never
 /// in the header (Apple TV, whose pages hide the navigation bar, puts its More here instead).
 struct DulcetDetailHeader<Artwork: View, Credit: View, Accessory: View, Actions: View>: View {
     /// Nil when the navigation bar's large title already names the page (a genre).

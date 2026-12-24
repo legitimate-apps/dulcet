@@ -83,7 +83,7 @@ struct DulcetArtistPlainHeader: View {
 /// device, then its albums, as Music's Downloaded is laid out.
 struct DulcetDownloadedRoot: View {
     var body: some View {
-        DulcetReaderScreen(query: .downloadedAlbums) { albums in
+        DulcetReaderScreen(query: .downloadedAlbumsRecent) { albums in
             DulcetReaderScreen(query: .downloaded) { songs in
                 GeometryReader { geometry in
                     List {
@@ -107,6 +107,7 @@ struct DulcetDownloadedRoot: View {
     @ViewBuilder private func content(_ albums: DulcetLibraryWindowModel, width: CGFloat) -> some View {
         row(.playlists, symbol: DulcetMyLibrarySection.playlists.symbolName)
         row(.artists, symbol: DulcetMyLibrarySection.artists.symbolName)
+        row(.albums, symbol: DulcetMyLibrarySection.albums.symbolName)
         row(.songs, symbol: DulcetMyLibrarySection.songs.symbolName)
         if albums.window?.hasContent == true {
             Section {
@@ -114,7 +115,7 @@ struct DulcetDownloadedRoot: View {
                 DulcetReaderGrid(model: albums, width: width, tileSubtitle: \.artistName, opens: { .downloadedAlbum($0.id) })
                     .dulcetHideListRowSeparator()
             } header: {
-                Text(DulcetDownloadedSection.albums.title)
+                Text(DulcetStrings.recentlyDownloaded)
                     .font(.title2.bold())
                     .dulcetForeground(.primaryTextOnWindow)
                     .textCase(nil)

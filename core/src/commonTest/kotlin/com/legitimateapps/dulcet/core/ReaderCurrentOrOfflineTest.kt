@@ -938,13 +938,35 @@ class ReaderCurrentOrOfflineTest {
         env.server.failWithError["getAlbumList2"] = DomainError.Transport.Unreachable
         env.server.failWithError["getScanStatus"] = DomainError.Transport.Unreachable
         env.server.failWithError["ping"] = DomainError.Transport.Unreachable
-        val newestPubs = Recorder<LibraryPublication>(env.server)
-        val newestHandle = session.reader.open(LibraryQuery.AlbumList(AlbumListType.Newest), newestPubs)
+        val artistPubs = Recorder<LibraryPublication>(env.server)
+        val artistHandle = session.reader.open(LibraryQuery.AlbumList(AlbumListType.AlphabeticalByArtist), artistPubs)
         advanceUntilIdle()
 
         // Unseen sort order falls back to LocalView of browsed albums instead of an empty error.
-        assertEquals(LibraryItemsOrder.LocalView, newestPubs.last.order)
-        assertTrue(newestPubs.last.items.isNotEmpty(), "cached albums must stay browsable away from home")
+        assertEquals(LibraryItemsOrder.LocalView, artistPubs.last.order)
+        assertTrue(artistPubs.last.items.isNotEmpty(), "cached albums must stay browsable away from home")
+
+        // A list shows only the albums known to belong under its name, in the order it promises.
+        val cache = env.cache()
+        cache.writeAlbumDetail(CacheWriteStamp(cache.issue(), 2_000, "e2"), CacheAlbumRecord("blue", "Blue", year = 1959, genre = "Jazz",
+            userState = CacheUserState(playCount = 3, played = "2026-12-02T10:00:00Z")), listOf(CacheTrackRecord("blue-1", "blue", "One")))
+        cache.writeAlbumDetail(CacheWriteStamp(cache.issue(), 2_000, "e2"), CacheAlbumRecord("red", "Red", year = 1974,
+            userState = CacheUserState(playCount = 9, played = "2026-12-01T10:00:00Z")), listOf(CacheTrackRecord("red-1", "red", "One")))
+        for ((asked, expected) in listOf(
+            LibraryQuery.AlbumList(AlbumListType.ByGenre, genre = "jazz") to listOf("blue"),
+            LibraryQuery.AlbumList(AlbumListType.ByGenre, genre = "Metal") to emptyList(),
+            LibraryQuery.AlbumList(AlbumListType.ByYear, fromYear = 1960, toYear = 1950) to listOf("blue"),
+            LibraryQuery.AlbumList(AlbumListType.ByYear, fromYear = 1801, toYear = 1802) to emptyList(),
+            LibraryQuery.AlbumList(AlbumListType.Recent) to listOf("blue", "red"),
+            LibraryQuery.AlbumList(AlbumListType.Frequent) to listOf("red", "blue"),
+            LibraryQuery.AlbumList(AlbumListType.Newest) to emptyList(),
+        )) {
+            val pubs = Recorder<LibraryPublication>(env.server)
+            val handle = session.reader.open(asked, pubs)
+            advanceUntilIdle()
+            assertEquals(expected, pubs.last.items.map { it.rawId }, "$asked")
+            handle.close()
+        }
 
         // Reconnect failure republishes open detail screen so undownloaded tracks are marked UnavailableOffline.
         session.reader.reconnect()
@@ -960,7 +982,7 @@ class ReaderCurrentOrOfflineTest {
         val recoveredTracks = detailPubs.last.items.filterIsInstance<LibraryItem.Track>()
         assertTrue(recoveredTracks.filter { it.rawId != "album-0003-track-0" }.all { it.playability == LibraryPlayability.Streamable })
 
-        newestHandle.close()
+        artistHandle.close()
         detailHandle.close()
         gridHandle.close()
     }
