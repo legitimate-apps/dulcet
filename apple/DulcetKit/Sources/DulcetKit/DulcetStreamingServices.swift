@@ -102,8 +102,8 @@ public protocol DulcetStreamingConnecting: AnyObject {
 public final class DulcetStreamingServices {
     @ObservationIgnored private let server: any DulcetStreamingConnecting
     @ObservationIgnored private var watching: Task<Void, Never>?
-    /// Signs in to Apple Music on this device; nil when it can't, and then the service's page does.
-    @ObservationIgnored var appleMusic: @MainActor (String) async -> DulcetAppleMusicAnswer = { await DulcetAppleMusicSignIn.token(for: $0) }
+    /// Signs in to Apple Music on this device; nil when it can't or may not, and then the service's page does.
+    @ObservationIgnored var appleMusic: @MainActor (String) async -> String? = { await DulcetAppleMusicSignIn.token(for: $0) }
 
     public private(set) var connections: [DulcetStreamingConnection] = []
     public private(set) var available: [String] = []
@@ -239,19 +239,12 @@ public final class DulcetStreamingServices {
             return false
         case .open:
             guard isNew else { return false }
-            if let token = now.developerToken {
-                switch await appleMusic(token) {
-                case let .token(music):
-                    guard !Task.isCancelled else { return true }
-                    // The page of the service isn't opened; the next read says how it went.
-                    _ = await server.callStreamingStep(.answer(now.id, [.init(key: "music-user-token", value: music)]))
-                    step = DulcetStreamingStep(id: now.id, service: now.service, kind: .wait, title: nil, text: nil, url: nil, code: nil, developerToken: nil, progress: nil, error: nil, fields: [])
-                    return false
-                case .declined:
-                    cancel()
-                    return true
-                case .unavailable: break
-                }
+            if let token = now.developerToken, let music = await appleMusic(token) {
+                guard !Task.isCancelled else { return true }
+                // The page of the service isn't opened; the next read says how it went.
+                _ = await server.callStreamingStep(.answer(now.id, [.init(key: "music-user-token", value: music)]))
+                step = DulcetStreamingStep(id: now.id, service: now.service, kind: .wait, title: nil, text: nil, url: nil, code: nil, developerToken: nil, progress: nil, error: nil, fields: [])
+                return false
             }
             step = now; isSending = false
             return false

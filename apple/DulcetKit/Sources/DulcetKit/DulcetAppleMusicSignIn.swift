@@ -1,26 +1,18 @@
 import Foundation
 import StoreKit
 
-enum DulcetAppleMusicAnswer: Sendable {
-    case token(String)
-    /// The person said no.
-    case declined
-    /// This device can't; the service's own page can.
-    case unavailable
-}
-
 /// The device's own sign-in to Apple Music: the system asks once, and nothing is typed.
 @MainActor
 enum DulcetAppleMusicSignIn {
-    static func token(for developerToken: String) async -> DulcetAppleMusicAnswer {
+    /// Nil when this device can't or the person said no to it; the service's own page signs in then,
+    /// which needs nothing from the music library here.
+    static func token(for developerToken: String) async -> String? {
 #if os(iOS)
-        guard await SKCloudServiceController.requestAuthorization() == .authorized else { return .declined }
-        do {
-            let token = try await SKCloudServiceController().requestUserToken(forDeveloperToken: developerToken)
-            return token.isEmpty ? .unavailable : .token(token)
-        } catch { return .unavailable }
+        guard await SKCloudServiceController.requestAuthorization() == .authorized,
+              let token = try? await SKCloudServiceController().requestUserToken(forDeveloperToken: developerToken), !token.isEmpty else { return nil }
+        return token
 #else
-        return .unavailable
+        return nil
 #endif
     }
 }
