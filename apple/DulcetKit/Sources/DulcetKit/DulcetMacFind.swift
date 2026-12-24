@@ -232,7 +232,6 @@ struct DulcetMacAlbumsPage: View {
     let title: String
     /// The list the Sort menu orders; nil for one with an order of its own.
     var category: String? = "albums"
-    var find = DulcetStrings.findInAlbums
     @State private var text = ""
 
     var body: some View {
@@ -251,7 +250,7 @@ struct DulcetMacAlbumsPage: View {
             }
         }
         .dulcetNavigationTitle(title)
-        .dulcetMacFind($text, title: find)
+        .dulcetMacFind($text, title: DulcetStrings.findInAlbums)
     }
 }
 
