@@ -557,7 +557,7 @@ class CatalogBrowseLetterJumpTest {
         handle.jumpToLetter("Z")
         advanceUntilIdle()
         handle.setViewport(pubs.ids().indexOf("al-Z-3"), pubs.ids().indexOf("al-Z-8"))
-        listOf("getAlbumList2", "getScanStatus", "ping").forEach { env.server.failWithError[it] = DomainError.Transport.Unreachable }
+        env.server.beforeRespond = { throw LibraryRequestFailure(DomainError.Transport.Unreachable) }
         val before = pubs.all.size
         handle.jumpToLetter("A")
         advanceTimeBy(5_000)
