@@ -9,19 +9,12 @@ public object LibraryCategories {
             if (personalLibrary) listOf("artists", "albums", "songs") else emptyList()
     }
 
-    /** The iPhone Library order, with the phone's genre, pin and history entry points. */
-    public fun phoneRootIds(browse: Boolean, personalLibrary: Boolean): List<String> =
-        phoneDestinations.filter { id ->
-            when (id) {
-                "artists", "albums", "songs", "genres" -> browse || personalLibrary
-                else -> !browse
-            }
-        }
-
-    private val phoneDestinations = listOf(
-        "playlists", "artists", "albums", "songs", "genres", "downloaded",
-        "favourites", "wishlist", "pinned", "recentlyPlayed", "mostPlayed",
-    )
+    /** The phone's Library, in the iPhone's order: the person's own list, the server's, or the only one there is. */
+    public enum class PhoneList(public val ids: List<String>) {
+        MyLibrary(listOf("playlists", "artists", "albums", "songs", "downloaded", "favourites", "wishlist", "pinned")),
+        Server(listOf("playlists", "artists", "albums", "songs", "genres")),
+        Only(listOf("playlists", "artists", "albums", "songs", "genres", "downloaded", "favourites", "wishlist", "pinned")),
+    }
 
     /** Keep filter keys and ordering consistent; their labels remain platform resources. */
     public fun filterKeys(category: String): List<String> =

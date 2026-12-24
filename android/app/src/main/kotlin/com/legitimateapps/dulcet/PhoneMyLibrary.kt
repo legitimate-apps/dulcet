@@ -40,6 +40,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,6 +58,7 @@ import com.legitimateapps.dulcet.core.AndroidLibraryItem
 import com.legitimateapps.dulcet.library.rememberStatedConnection
 import com.legitimateapps.dulcet.library.rememberLibraryCategory
 import com.legitimateapps.dulcet.library.LibrarySession
+import com.legitimateapps.dulcet.library.LibraryCategories
 import com.legitimateapps.dulcet.library.MyLibraryAlbum
 import com.legitimateapps.dulcet.library.MyLibraryArtist
 import com.legitimateapps.dulcet.library.MyLibraryAvailability
@@ -83,9 +85,6 @@ import com.legitimateapps.dulcet.ui.ArtworkEntity
  * extension this screen is never reachable: PhoneApp does not split the tabs.
  */
 
-/** My Library's sections, in the Apple shells' order. */
-internal enum class MyLibraryView { Recent, Artists, Albums, Songs, Playlists, Downloaded }
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun MyLibraryHome(
@@ -93,7 +92,6 @@ internal fun MyLibraryHome(
     session: LibrarySession,
     myLibrary: MyLibrarySession,
     actions: PhoneActions,
-    openBrowse: () -> Unit,
     wishlist: (@Composable () -> Unit)? = null,
 ) {
     var route by rememberSaveable { mutableStateOf<String?>(null) }
@@ -106,6 +104,9 @@ internal fun MyLibraryHome(
     val publication by myLibrary.state.collectAsState()
     val current = publication
     val list = rememberLazyListState()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val folds = remember { LibraryFolds(runCatching { context.getSharedPreferences("dulcet.ui", 0) }.getOrNull()) }
+    val hasPins = session.depth.collectAsState().value?.pinCount.let { it != null && it > 0 }
     // The notice may leave the LazyColumn's composition while scrolling. Its grace timer belongs to the page.
     val statedConnection = rememberStatedConnection(session.connection.collectAsState().value)
     val loading = current == null ||
@@ -119,33 +120,47 @@ internal fun MyLibraryHome(
                 if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("mylibrary.loading"))
                 Spacer(Modifier.height(DulcetSpacing.s))
             }
-            phoneLibraryDestinations(navigation, personalLibrary = true, wishlist = wishlist)
-            if (current != null && !loading && !current.isEmpty()) {
-                if (current.albums.isNotEmpty()) {
-                    item { SectionHeading(SharedR.string.library_home_newest, "mylibrary.recent") }
-                    item {
-                        LazyRow(Modifier.testTag("mylibrary.recent.albums"),
-                            contentPadding = PaddingValues(horizontal = DulcetSpacing.pageGutter),
-                            horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.cardGap)) {
-                            itemsIndexed(current.albums.take(RECENT_COUNT), key = { _, album -> album.rawId }) { index, album ->
-                                MyLibraryAlbumCard(account, myLibrary, album, "mylibrary.recent.album.$index", Modifier.railTileWidth()) {
-                                    actions.openAlbum(album.rawId)
-                                }
+            item(key = "mylibrary.heading") {
+                LibraryHeading(stringResource(SharedR.string.search_my_library), folds.mine, "mylibrary.fold") { folds.mine = it }
+            }
+            if (!folds.mine) phoneLibraryDestinations(navigation, LibraryCategories.PhoneList.MyLibrary, mapOf(
+                "artists" to (current?.artists?.size ?: 0), "albums" to (current?.albums?.size ?: 0), "songs" to (current?.songs?.size ?: 0),
+            ), hidden = if (hasPins) emptySet() else setOf("pinned"), wishlist = wishlist)
+            item(key = "server.heading") {
+                LibraryHeading(stringResource(SharedR.string.search_server_library), folds.server, "library.fold") { folds.server = it }
+            }
+            if (!folds.server) phoneLibraryDestinations(navigation, LibraryCategories.PhoneList.Server, current?.server?.let {
+                mapOf("playlists" to it.playlists, "artists" to it.artists, "albums" to it.albums, "songs" to it.songs, "genres" to it.genres)
+            }.orEmpty())
+            val albums = current?.albums.orEmpty().take(RECENT_COUNT)
+            if (albums.isNotEmpty()) item(key = "mylibrary.recent") {
+                Column {
+                    DulcetSectionHeader(stringResource(R.string.my_library_new), Modifier.testTag("mylibrary.recent"))
+                    LazyRow(Modifier.testTag("mylibrary.recent.albums"),
+                        contentPadding = PaddingValues(horizontal = DulcetSpacing.pageGutter),
+                        horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.cardGap)) {
+                        itemsIndexed(albums, key = { _, album -> album.rawId }) { index, album ->
+                            MyLibraryAlbumCard(account, myLibrary, album, "mylibrary.recent.album.$index", Modifier.railTileWidth()) {
+                                actions.openAlbum(album.rawId)
                             }
                         }
-                    }
-                }
-                val songs = current.songs.take(RECENT_COUNT)
-                if (songs.isNotEmpty()) {
-                    val tracks = songs.map(MyLibrarySong::toTrack)
-                    item { SectionHeading(SharedR.string.library_favourites_songs, "mylibrary.recent.songs") }
-                    itemsIndexed(songs, key = { _, song -> song.rawId }) { index, song ->
-                        MyLibraryTrackRow(account, myLibrary, song, tracks, index, "mylibrary.recent.track.$index", playingRawId = null, actions)
                     }
                 }
             }
         }
     }
+}
+
+/** What is folded on the Library page, kept on this device. */
+private class LibraryFolds(private val preferences: android.content.SharedPreferences?) {
+    private val states = listOf("library.folded.mine", "library.folded.server").associateWith { mutableStateOf(preferences?.getBoolean(it, false) == true) }
+    private fun set(key: String, folded: Boolean) { states.getValue(key).value = folded; preferences?.edit()?.putBoolean(key, folded)?.apply() }
+    var mine: Boolean
+        get() = states.getValue("library.folded.mine").value
+        set(value) = set("library.folded.mine", value)
+    var server: Boolean
+        get() = states.getValue("library.folded.server").value
+        set(value) = set("library.folded.server", value)
 }
 
 @Composable
@@ -183,7 +198,7 @@ internal fun MyLibraryCollection(account: SearchAccount, session: LibrarySession
             item {
                 if (current.syncState in setOf(MyLibrarySyncState.Never, MyLibrarySyncState.Syncing))
                     LinearProgressIndicator(Modifier.fillMaxWidth().testTag("mylibrary.loading"))
-                else MyLibraryEmpty { actions.openRoute("browse") }
+                else MyLibraryEmpty(category) { actions.openRoute(if (category == "songs") "songsBrowse" else category) }
             }
         }
         return
@@ -195,47 +210,16 @@ internal fun MyLibraryCollection(account: SearchAccount, session: LibrarySession
     }
 }
 
-private fun MyLibraryPublication.isEmpty(): Boolean =
-    albums.isEmpty() && artists.isEmpty() && songs.isEmpty() &&
-        (syncState == MyLibrarySyncState.Current || syncState == MyLibrarySyncState.Cached)
-
-/** The empty library says how to fill it: Browse is the whole catalog, one tap away. */
+/** An empty list leads to the server's list of the same kind. */
 @Composable
-private fun MyLibraryEmpty(openBrowse: () -> Unit) {
-    EmptyState(
-        DulcetIcons.LibraryMusic, stringResource(SharedR.string.library_my_library_empty),
-        titleTag = "mylibrary.empty",
-        body = stringResource(SharedR.string.library_my_library_empty_hint),
-        actionLabel = stringResource(SharedR.string.library_browse),
-        onAction = openBrowse, actionTag = "mylibrary.browse",
-    )
-}
-
-/** Recently Added: the albums newest first as cards, then the songs, playable from their rows. */
-@Composable
-private fun MyLibraryRecent(account: SearchAccount, myLibrary: MyLibrarySession, publication: MyLibraryPublication, actions: PhoneActions) {
-    val albums = publication.albums.take(RECENT_COUNT)
-    val songs = publication.songs.take(RECENT_COUNT)
-    val tracks = songs.map(MyLibrarySong::toTrack)
-    LazyColumn(Modifier.fillMaxSize().testTag("mylibrary.recent"), contentPadding = PaddingValues(bottom = 24.dp)) {
-        if (albums.isNotEmpty()) {
-            item {
-                LazyRow(Modifier.testTag("mylibrary.recent.albums"),
-                    contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    itemsIndexed(albums, key = { _, album -> album.rawId }) { position, album ->
-                        MyLibraryAlbumCard(account, myLibrary, album, "mylibrary.recent.album.$position",
-                            Modifier.railTileWidth()) { actions.openAlbum(album.rawId) }
-                    }
-                }
-            }
-        }
-        if (songs.isNotEmpty()) {
-            item { SectionHeading(SharedR.string.library_favourites_songs, "mylibrary.recent.songs") }
-            itemsIndexed(songs, key = { _, song -> song.rawId }) { position, song ->
-                MyLibraryTrackRow(account, myLibrary, song, tracks, position, "mylibrary.recent.track.$position", playingRawId = null, actions)
-            }
-        }
+private fun MyLibraryEmpty(category: String, openServer: () -> Unit) {
+    val (title, action) = when (category) {
+        "albums" -> R.string.my_library_no_albums to R.string.my_library_server_albums
+        "artists" -> R.string.my_library_no_artists to R.string.my_library_server_artists
+        else -> R.string.my_library_no_songs to R.string.my_library_server_songs
     }
+    EmptyState(DulcetIcons.LibraryMusic, stringResource(title), titleTag = "mylibrary.empty",
+        actionLabel = stringResource(action), onAction = openServer, actionTag = "mylibrary.browse")
 }
 
 private const val RECENT_COUNT = 20

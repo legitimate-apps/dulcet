@@ -35,6 +35,10 @@ public sealed interface AndroidLibraryQuery {
     public data object Playlists : AndroidLibraryQuery
     /** The Playlists page, with its filter. */
     public data object PlaylistsPage : AndroidLibraryQuery
+    /** In My Library: the person's own, those shared with them and those they kept. Where the server has one list, all of it. */
+    public data object MyPlaylists : AndroidLibraryQuery
+    /** In the Server Library: what somebody put there for everyone. */
+    public data object ServerPlaylists : AndroidLibraryQuery
     public data class Playlist(val rawId: String) : AndroidLibraryQuery
     public data object Starred : AndroidLibraryQuery
     public data class Songs(val sort: String = "title", val filter: String = "") : AndroidLibraryQuery
@@ -406,6 +410,8 @@ internal fun AndroidLibraryQuery.toCore(): LibraryQuery = when (this) {
     is AndroidLibraryQuery.Album -> LibraryQuery.Album(rawId.nonBlankId())
     AndroidLibraryQuery.Playlists -> LibraryQuery.Playlists
     AndroidLibraryQuery.PlaylistsPage -> LibraryQuery.PlaylistsPage
+    AndroidLibraryQuery.MyPlaylists -> LibraryQuery.MyPlaylists(isPage = true)
+    AndroidLibraryQuery.ServerPlaylists -> LibraryQuery.ServerPlaylists(isPage = true)
     is AndroidLibraryQuery.Playlist -> LibraryQuery.Playlist(rawId.nonBlankId())
     AndroidLibraryQuery.Starred -> LibraryQuery.Starred
     is AndroidLibraryQuery.Songs -> LibraryQuery.Songs(sort, filter)

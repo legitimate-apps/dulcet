@@ -181,6 +181,9 @@ public data class AndroidMyLibrarySong(
 )
 
 /** One state of My Library. Lists hold items whose details the device has; [membership] covers every item. */
+/** How much music is on the server that this account may see. */
+public data class AndroidServerLibraryTotals(val artists: Int, val albums: Int, val songs: Int, val genres: Int, val playlists: Int)
+
 public class AndroidMyLibraryPublication internal constructor(
     public val availability: AndroidMyLibraryAvailability,
     public val syncState: AndroidMyLibrarySyncState,
@@ -191,6 +194,10 @@ public class AndroidMyLibraryPublication internal constructor(
     public val songs: List<AndroidMyLibrarySong>,
     private val snapshot: MyLibrarySnapshot,
 ) {
+    /** Null from a server that does not say, and before the first answer. */
+    public val serverTotals: AndroidServerLibraryTotals? =
+        snapshot.serverTotals?.let { AndroidServerLibraryTotals(it.artists, it.albums, it.songs, it.genres, it.playlists) }
+
     public fun membership(target: AndroidLibraryEntity): AndroidMyLibraryMembership =
         snapshot.membership(target.kind.toCore().cacheKind, target.rawId).toAndroid()
 

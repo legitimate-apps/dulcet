@@ -149,10 +149,13 @@ internal fun PlaylistsList(
     session: LibrarySession,
     actions: PhoneActions,
     createOpen: Boolean,
+    /** Which library's playlists; null where the server has one list. */
+    ofServer: Boolean? = null,
     onCreateOpenChange: (Boolean) -> Unit,
 ) {
-    val controls = rememberLibraryCategory(session, "playlists")
-    val surface = rememberSurface(session, "playlists") { openPlaylistsPage() }
+    val category = if (ofServer == true) "server.playlists" else "playlists"
+    val controls = rememberLibraryCategory(session, category)
+    val surface = rememberSurface(session, "playlists:$ofServer") { if (ofServer == null) openPlaylistsPage() else openPlaylistsPage(ofServer) }
     val publication by surface.state.collectAsState()
     val current = publication
     val resources = libraryResources()
@@ -170,8 +173,8 @@ internal fun PlaylistsList(
                     EmptyState(
                         icon = DulcetIcons.QueueMusic,
                         title = stringResource(R.string.playlists_empty_title),
-                        body = stringResource(R.string.playlists_empty_body),
-                        actionLabel = stringResource(R.string.playlist_new),
+                        body = if (ofServer == true) null else stringResource(R.string.playlists_empty_body),
+                        actionLabel = if (ofServer == true) null else stringResource(R.string.playlist_new),
                         onAction = { onCreateOpenChange(true) },
                         actionTag = "library.playlists.empty.new",
                         modifier = Modifier.testTag("library.playlists.empty"), fillsPage = true,

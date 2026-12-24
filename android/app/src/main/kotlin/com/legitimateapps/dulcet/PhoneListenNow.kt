@@ -11,7 +11,6 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import com.legitimateapps.dulcet.ui.androidTitle
 import com.legitimateapps.dulcet.core.*
 import com.legitimateapps.dulcet.library.*
 import com.legitimateapps.dulcet.search.SearchAccount
@@ -19,17 +18,19 @@ import com.legitimateapps.dulcet.shared.R as SharedR
 import com.legitimateapps.dulcet.ui.ArtworkEntity
 
 /**
- * Home: a collapsing top app bar with the Account avatar, one resume card, and the shelves.
+ * Home and New: a top app bar with the Account avatar, on Home one resume card, and the shelves.
  * A shelf shows skeletons only while loading, hides itself once loaded empty, and hides when most
  * of its items already appeared on a shelf above it. Freshness is a page concern, never per shelf:
  * [ListenNowFailureLine] says once when a shelf could not be read and the account notice has not.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun PhoneListenNow(account: SearchAccount, session: LibrarySession, actions: PhoneActions, playbackState: AndroidPlaybackState, playback: AndroidPlaybackController?) {
+internal fun PhoneListenNow(account: SearchAccount, session: LibrarySession, actions: PhoneActions, playbackState: AndroidPlaybackState, playback: AndroidPlaybackController?,
+    page: ShelfPage = ShelfPage.Home, myLibrary: MyLibrarySession? = null) {
     // Home owns its independent shelf windows for its whole lifetime. A lazy row may be
     // empty or offscreen when a refresh starts; it must still receive the live read.
-    val shelves = ListenNowShelf.home.associateWith { shelf ->
+    val home = page == ShelfPage.Home
+    val shelves = page.shelves.associateWith { shelf ->
         rememberSurface(session, shelf) { openListenNow(shelf) }
     }
     val states = shelves.mapValues { (_, surface) -> surface.state.collectAsState() }
@@ -37,20 +38,23 @@ internal fun PhoneListenNow(account: SearchAccount, session: LibrarySession, act
     // Shelf hygiene: keep shelves with content, drop loaded-empty ones, and drop a shelf when
     // more than half of its items were already shown on an earlier visible shelf.
     val seen = mutableSetOf<String>()
-    val visible = ListenNowShelf.home.filter { shelf ->
+    val visible = page.shelves.filter { shelf ->
         val current = states.getValue(shelf).value
-        current == null || current.freshness == AndroidLibraryFreshness.Loading ||
-            keepListenNowShelf(current.items.map { it::class.simpleName + it.rawId }, seen,
-                minimum = if (shelf == ListenNowShelf.Favourites) 2 else 3)
+        val items = shelf.listed(current?.items.orEmpty())
+        // Only a server that has the later shelves answers them; one that doesn't gets no empty place for each.
+        if (items.isEmpty() && (current == null || current.freshness == AndroidLibraryFreshness.Loading)) shelf.minimumVersion == 1
+        else keepListenNowShelf(items.map { it::class.simpleName + it.rawId }, seen,
+            minimum = if (shelf == ListenNowShelf.Favourites) 2 else if (shelf == ListenNowShelf.Newest) 1 else 3)
     }
     val outside = ReadOutsideShelves(session.discoverWishlist)
     var userRefreshing by remember { mutableStateOf(false) }
     LaunchedEffect(loading, userRefreshing) { if (!loading && userRefreshing) { kotlinx.coroutines.delay(250); userRefreshing = false } }
     val list = rememberLazyListState()
     val scrollBehavior = rememberPositionTintedBar { list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 0 }
-    val hasCard = (playbackState.hasSession && playback != null) ||
-        (!playbackState.hasSession && !states.getValue(ListenNowShelf.Recent).value?.items.isNullOrEmpty())
-    val resume = rememberHistoryResume(account, session, states.getValue(ListenNowShelf.Recent).value?.items?.firstOrNull()
+    val recent = if (home) states.getValue(ListenNowShelf.Recent).value?.items.orEmpty() else emptyList()
+    val hasCard = home && ((playbackState.hasSession && playback != null) ||
+        (!playbackState.hasSession && recent.isNotEmpty()))
+    val resume = rememberHistoryResume(account, session, recent.firstOrNull()
         ?.takeIf { !playbackState.hasSession })
     val blank = !loading && !hasCard && visible.all { states.getValue(it).value?.items.isNullOrEmpty() }
     val connection by session.connection.collectAsState()
@@ -62,18 +66,18 @@ internal fun PhoneListenNow(account: SearchAccount, session: LibrarySession, act
     Scaffold(
         contentWindowInsets = WindowInsets(0),
         topBar = {
-            PhoneRootTopBar(stringResource(R.string.tab_home), scrollBehavior)
+            PhoneRootTopBar(stringResource(page.title), scrollBehavior)
         },
     ) { padding ->
         PullToRefreshBox(isRefreshing = userRefreshing && loading, onRefresh = { userRefreshing = true; session.refresh() },
             modifier = Modifier.padding(padding)) {
-            LazyColumn(Modifier.fillMaxSize().testTag("listenNow.surface"), state = list, contentPadding = PaddingValues(bottom = DulcetSpacing.xl)) {
+            LazyColumn(Modifier.fillMaxSize().testTag("${page.tag}.surface"), state = list, contentPadding = PaddingValues(bottom = DulcetSpacing.xl)) {
                 item("top") {
                 ConnectionNotices(session, accountNotices = false, savedAccount = account, statedConnection = statedConnection)
                 if (!blank) failure?.let { ListenNowFailureLine(it, session) }
                 // Keep the first item's anchor while the notice or resume card is still loading.
                 Spacer(Modifier.height(DulcetSpacing.s))
-                if (playbackState.hasSession && playback != null) {
+                if (home && playbackState.hasSession && playback != null) {
                     Surface(
                         Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp).fillMaxWidth(),
                         shape = MaterialTheme.shapes.large,
@@ -98,36 +102,14 @@ internal fun PhoneListenNow(account: SearchAccount, session: LibrarySession, act
                 resume?.let { HistoryResumeCard(account, actions, it) }
                 }
                 if (blank && failure != null) item("unreachable") { ListenNowUnreachable(failure.headline, session) }
-                items(visible, key = { it.wireName }) { shelf ->
-                    val current = states.getValue(shelf).value
-                    val shelfTitle = shelf.androidTitle()
-                    Column(Modifier.fillMaxWidth().testTag("listenNow.${shelf.wireName}")) {
-                        val showAll = shelf == ListenNowShelf.Recent && !current?.items.isNullOrEmpty()
-                        DulcetSectionHeader(shelfTitle,
-                            onSeeAll = if (showAll) { { actions.openRoute("recentlyPlayed") } } else null,
-                            seeAllTag = "listenNow.recent.seeAll")
-                        val items = current?.items
-                        if (items.isNullOrEmpty() && (current == null || current.freshness == AndroidLibraryFreshness.Loading)) {
-                            RowPlaceholder(Modifier.testTag("listenNow.${shelf.wireName}.loading"), cardWidth = railTileWidthDp())
-                        } else {
-                            LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                // The card above plays this shelf's newest entry; a tile repeating it directly below says nothing new.
-                                val shown = if (shelf == ListenNowShelf.Recent && resume?.item == items?.firstOrNull() && items.orEmpty().size > 1) items.orEmpty().drop(1) else items.orEmpty()
-                                itemsIndexed(shown, key = { _, item -> item::class.simpleName + item.rawId }) { position, item ->
-                                    AlbumCard(account, item, Modifier.railTileWidth().testTag("listenNow.${shelf.wireName}.item.$position")) {
-                                        when (item) {
-                                            is AndroidLibraryItem.Album -> actions.openAlbum(item.rawId)
-                                            is AndroidLibraryItem.Track -> actions.playTracks(items.orEmpty(), item.rawId, shelfTitle)
-                                            is AndroidLibraryItem.Playlist -> actions.openPlaylist(item.rawId)
-                                            else -> Unit
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                if (!home) requestsShelf(session.discoverWishlist, outside, actions)
+                // Exploring at random is New's last word, below what comes from outside.
+                val last = visible.filter { !home && it == ListenNowShelf.Random }
+                items(visible - last.toSet(), key = { it.wireName }) { shelf ->
+                    LibraryShelf(account, shelf, states.getValue(shelf).value, actions, page, myLibrary, leaveOut = resume?.item.takeIf { shelf == ListenNowShelf.Recent })
                 }
-                outsideShelves(session.discoverWishlist, outside, listOf("similarArtists"), actions)
+                outsideShelves(session.discoverWishlist, outside, page.outside, actions)
+                items(last, key = { it.wireName }) { LibraryShelf(account, it, states.getValue(it).value, actions, page, myLibrary) }
             }
         }
     }

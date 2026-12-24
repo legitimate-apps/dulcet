@@ -29,6 +29,7 @@
     <string name="tab_home">Home</string>
     <string name="tab_library">Library</string>
     <string name="tab_search">Search</string>
+    <string name="tab_new">New</string>
     <string name="tab_radio">Radio</string>
     <string name="radio_none">No Stations Yet</string>
     <string name="radio_paused">Paused</string>
@@ -108,4 +109,15 @@
         <item quantity="other">%1$d songs</item>
     </plurals>
     <string name="playlist_adding">Adding to playlist…</string>
+    <string name="new_just_added">Just added</string>
+    <string name="my_library_new">New in My Library</string>
+    <string name="my_library_no_albums">No albums</string>
+    <string name="my_library_no_artists">No artists</string>
+    <string name="my_library_no_songs">No songs</string>
+    <string name="my_library_server_albums">Browse server albums</string>
+    <string name="my_library_server_artists">Browse server artists</string>
+    <string name="my_library_server_songs">Browse server songs</string>
+    <string name="library_folded">Collapsed</string>
+    <string name="library_unfolded">Expanded</string>
+    <string name="shelf_because_you_play">Because you play %1$s</string>
 </resources>

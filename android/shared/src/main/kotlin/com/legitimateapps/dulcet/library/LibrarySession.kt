@@ -429,6 +429,11 @@ public class LibrarySession internal constructor(
         reader.openWindow(AndroidLibraryQuery.PlaylistsPage, listener)
     }
 
+    /** My Library's playlists, or the Server Library's, with the filter typed there. The caller closes it. */
+    public fun openPlaylistsPage(ofServer: Boolean): LibrarySurface = openSurface(if (ofServer) "playlists.server" else "playlists.mine") { listener ->
+        reader.openWindow(if (ofServer) AndroidLibraryQuery.ServerPlaylists else AndroidLibraryQuery.MyPlaylists, listener)
+    }
+
     /**
      * One playlist: its header and its entries in the playlist's order, duplicates kept, with any
      * pending edit already in them (§18.6). The caller closes it when the screen goes.

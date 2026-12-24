@@ -94,7 +94,7 @@ internal class PhonePlaybackRequests {
 
 internal const val PLAYBACK_ENTRY_ALIAS = "com.legitimateapps.dulcet.PlaybackEntry"
 
-private enum class PhoneTab { ListenNow, Discover, Search, Library, Browse, Radio }
+private enum class PhoneTab { ListenNow, Discover, Search, Library, New, Radio }
 
 private val routeSaver = listSaver<SnapshotStateList<String>, String>({ it.toList() }, { it.toMutableStateList() })
 private fun List<String>.toMutableStateList() = mutableStateListOf<String>().also { it.addAll(this) }
@@ -132,13 +132,13 @@ internal fun PhoneApp(
     val foreground = hostInForeground()
     val library = remember(account) { LibrarySession(context, account, foreground, restoredAccount) }
     // My Library (spec §29.4): with `dulcetLibrary` advertised, Library is the account's own library
-    // and the catalog moves to Browse; without it, everything is exactly as it always was.
+    // over the server's; without it, Library is the server's one list.
     val myLibrarySession = myLibrary ?: library.myLibrary
     val discoverSession = library.discoverWishlist
     val discoverPublication by discoverSession.publication.collectAsState()
     val discoverMemory = remember(discoverSession) { DiscoverBrowseMemory() }
     LaunchedEffect(discoverPublication?.access) {
-        // Discover is not a tab; it is Browse content. A restored Discover selection resets home.
+        // Discover is not a tab. A restored Discover selection resets home.
         if (tab == PhoneTab.Discover) { tab = PhoneTab.ListenNow; routes.clear() }
     }
     val myLibraryPublication by myLibrarySession.state.collectAsState()
@@ -175,7 +175,7 @@ internal fun PhoneApp(
         openDiscoverLibrary = openDiscoverLibrary,
         openRoute = { route ->
             val destination = when (route) {
-                "browse" -> PhoneTab.Browse
+                "new" -> PhoneTab.New
                 "library" -> PhoneTab.Library
                 "listenNow" -> PhoneTab.ListenNow
                 "search" -> PhoneTab.Search
@@ -277,20 +277,12 @@ internal fun PhoneApp(
                 modifier = Modifier.testTag("listenNow.open"),
             )
             NavigationBarItem(
-                selected = tab == PhoneTab.Library,
-                onClick = { tab = PhoneTab.Library; routes.clear(); saveTab(preferences, PhoneTab.Library) },
-                icon = { Icon(DulcetIcons.LibraryMusic, null) },
-                label = { PhoneNavigationLabel(stringResource(R.string.tab_library)) },
-                colors = phoneNavigationColors(),
-                modifier = Modifier.testTag("library.open"),
-            )
-            NavigationBarItem(
-                selected = tab == PhoneTab.Browse,
-                onClick = { tab = PhoneTab.Browse; routes.clear(); saveTab(preferences, PhoneTab.Browse) },
+                selected = tab == PhoneTab.New,
+                onClick = { tab = PhoneTab.New; routes.clear(); saveTab(preferences, PhoneTab.New) },
                 icon = { Icon(DulcetIcons.Browse, null) },
-                label = { PhoneNavigationLabel(stringResource(SharedR.string.library_browse)) },
+                label = { PhoneNavigationLabel(stringResource(R.string.tab_new)) },
                 colors = phoneNavigationColors(),
-                modifier = Modifier.testTag("browse.open"),
+                modifier = Modifier.testTag("new.open"),
             )
             NavigationBarItem(
                 selected = tab == PhoneTab.Radio,
@@ -299,6 +291,14 @@ internal fun PhoneApp(
                 label = { PhoneNavigationLabel(stringResource(R.string.tab_radio)) },
                 colors = phoneNavigationColors(),
                 modifier = Modifier.testTag("radio.open"),
+            )
+            NavigationBarItem(
+                selected = tab == PhoneTab.Library,
+                onClick = { tab = PhoneTab.Library; routes.clear(); saveTab(preferences, PhoneTab.Library) },
+                icon = { Icon(DulcetIcons.LibraryMusic, null) },
+                label = { PhoneNavigationLabel(stringResource(R.string.tab_library)) },
+                colors = phoneNavigationColors(),
+                modifier = Modifier.testTag("library.open"),
             )
             NavigationBarItem(
                 selected = tab == PhoneTab.Search,
@@ -364,17 +364,15 @@ internal fun PhoneApp(
             }
             route?.startsWith("playlist:") == true ->
                 PlaylistScreen(account, library, route.removePrefix("playlist:"), playingRawId, actions)
-            tab == PhoneTab.ListenNow -> saved.SaveableStateProvider("listenNow") { PhoneListenNow(account, library, actions, playbackState, playback) }
+            tab == PhoneTab.ListenNow -> saved.SaveableStateProvider("listenNow") { PhoneListenNow(account, library, actions, playbackState, playback, myLibrary = myLibrarySession.takeIf { split }) }
             tab == PhoneTab.Library && split -> saved.SaveableStateProvider("mylibrary") {
                 MyLibraryHome(account, library, myLibrarySession, actions,
-                    openBrowse = { tab = PhoneTab.Browse; routes.clear(); saveTab(preferences, PhoneTab.Browse) },
                     wishlist = { PhoneWishlistEntry(discoverSession) { routes += "wishlist" } })
             }
             tab == PhoneTab.Library -> saved.SaveableStateProvider("library") { LibraryHome(account, library, actions, playingRawId,
                 wishlist = { PhoneWishlistEntry(discoverSession) { routes += "wishlist" } }) }
-            tab == PhoneTab.Browse -> saved.SaveableStateProvider("browse") {
-                LibraryHome(account, library, actions, playingRawId,
-                    title = SharedR.string.library_browse, myLibrary = myLibrarySession)
+            tab == PhoneTab.New -> saved.SaveableStateProvider("new") {
+                PhoneListenNow(account, library, actions, playbackState, playback, ShelfPage.New, myLibrarySession.takeIf { split })
             }
             tab == PhoneTab.Radio -> saved.SaveableStateProvider("radio") { PhoneRadio(account, library, playbackState, plays, playback) }
             else -> saved.SaveableStateProvider("search") { 

@@ -2,6 +2,12 @@
   "schema_version": 2,
   "accepted_regressions": [
     {
+      "id": "library.my_library",
+      "platform": "android",
+      "reason": "The Browse tab is gone: Library lists My Library over Server Library, and New has the shelves. PhoneMyLibraryTest/aServerWithMyLibraryShowsBothLibrariesAndEachFolds replaces the test of the split between two tabs.",
+      "pr": "#580"
+    },
+    {
       "id": "library.sync",
       "platform": "android",
       "reason": "The Android apps no longer synchronize the library; they read it live (spec 16.8). The cell stops citing the removed sync app proofs and is n/a until phase R5 retires the row (spec 16.18).",
@@ -3482,16 +3488,16 @@
           "status": "shipped",
           "evidence": [
             {
-              "observes": "the phone app over the production session, reader and core AndroidMyLibrary, with only the server a loopback fixture advertising dulcetLibrary: the Browse tab appears once the extension is detected, an album added from Browse is sent by addToDulcetLibrary and shows in My Library at once, a relaunch with the account's data kept still shows it, an add made with no network waits in the outbox and is sent on reconnect, and a remove is sent by removeFromDulcetLibrary and takes the album out; against a server without the extension nothing splits and getDulcetLibrary, addToDulcetLibrary and removeFromDulcetLibrary are never called",
+              "observes": "the phone app over the production session, reader and core AndroidMyLibrary, with only the server a loopback fixture advertising dulcetLibrary: My Library stands over Server Library once the extension is detected, an album added from the server's albums is sent by addToDulcetLibrary and shows in My Library at once, a relaunch with the account's data kept still shows it, an add made with no network waits in the outbox and is sent on reconnect, and a remove is sent by removeFromDulcetLibrary and takes the album out; against a server without the extension nothing splits and getDulcetLibrary, addToDulcetLibrary and removeFromDulcetLibrary are never called",
               "workflow": "core-ci",
               "job": "core-ci",
               "test": "PhoneMyLibraryIntegrationTest/theSplitFollowsTheExtensionAndAnAddFromBrowseShowsInLibraryAndOnTheServer"
             },
             {
-              "observes": "the phone's My Library screens and controls in Robolectric compositions with the source seated from a fixture of the core's contract: Recently Added, Artists, Albums, Songs and Playlists sections, the sort control, the empty state that opens Browse, the +/checkmark on album and artist headers, the track context-menu item, and the long-press menu on cards, each adding or removing through the source; and with the extension absent, no Browse tab and no membership control anywhere",
+              "observes": "the phone's My Library screens and controls in Robolectric compositions with the source seated from a fixture of the core's contract: My Library's rows over Server Library's, each folding, the new albums under them, the sort control, the empty list that leads to the server's of the same kind, the +/checkmark on album and artist headers, the track context-menu item, and the long-press menu on cards, each adding or removing through the source; and with the extension absent, one list and no membership control anywhere",
               "workflow": "core-ci",
               "job": "core-ci",
-              "test": "PhoneMyLibraryTest/aServerWithMyLibrarySplitsTheTabsAndBrowseKeepsTheCatalog"
+              "test": "PhoneMyLibraryTest/aServerWithMyLibraryShowsBothLibrariesAndEachFolds"
             },
             {
               "observes": "the production phone app by touch on an Android 34 emulator against a real disposable Dulcet Server built from the checkout: asserts dulcetLibrary v1 advertisement, splits Library and Browse, adds an album from Browse, requires the server's getDulcetLibrary read-back and its appearance in My Library, then removes it and requires server absence; the separately preserved Navidrome execution loads a positive catalog and requires the original single Library destination and absent membership control",

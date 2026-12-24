@@ -92,7 +92,7 @@ class PhoneMyLibraryIntegrationTest {
         await("the split, once the extension is detected") { server.requests("getOpenSubsonicExtensions").isNotEmpty() }
         assertTrue(server.requests("getOpenSubsonicExtensions").isNotEmpty(), "detection asked the server")
 
-        click("browse.open")
+        click("library.open")
         click("library.view.albums")
         openTheCatalogsFirstAlbum()
         click("album.menu")
@@ -106,15 +106,16 @@ class PhoneMyLibraryIntegrationTest {
 
         click("album.back")
         click("library.open")
-        await("the album in My library") { exists("mylibrary.recent.album.0") }
+        await("the album in My library") { showsRecent() }
         assertTrue(server.requests("getDulcetLibrary").isNotEmpty(), "the library was read from the server")
     }
 
     @Test fun aRemoveOnTheWireTakesTheAlbumOutAndARelaunchKeepsTheLibrary() {
         server.dulcetLibrary = true
         host()
-        await("the split") { exists("browse.open") }
-        click("browse.open")
+        click("library.open")
+        await("the split") { exists("mylibrary.surface") }
+        click("library.open")
         click("library.view.albums")
         openTheCatalogsFirstAlbum()
         click("album.menu")
@@ -127,9 +128,10 @@ class PhoneMyLibraryIntegrationTest {
         scenarios.clear()
         closeReader()
         host()
-        await("the split after relaunch") { exists("browse.open") }
         click("library.open")
-        await("the album kept across the relaunch") { exists("mylibrary.recent.album.0") }
+        await("the split after relaunch") { exists("mylibrary.surface") }
+        click("library.open")
+        await("the album kept across the relaunch") { showsRecent() }
 
         click("mylibrary.recent.album.0")
         click("album.menu")
@@ -146,8 +148,9 @@ class PhoneMyLibraryIntegrationTest {
     @Test fun anAddMadeOfflineSyncsOnReconnect() {
         server.dulcetLibrary = true
         host()
-        await("the split") { exists("browse.open") }
-        click("browse.open")
+        click("library.open")
+        await("the split") { exists("mylibrary.surface") }
+        click("library.open")
         click("library.view.albums")
         openTheCatalogsFirstAlbum()
         click("album.menu")
@@ -176,12 +179,11 @@ class PhoneMyLibraryIntegrationTest {
 
     @Test fun aServerWithoutTheExtensionUsesBrowseCatalogAndNeverCallsPersonalLibraryEndpoints() {
         host()
-        click("browse.open")
+        click("library.open")
         await("the catalog, as today") { exists("library.surface") }
         await("its albums read") { server.requests("getAlbumList2").isNotEmpty() }
         compose.waitForIdle()
         Thread.sleep(500)
-        assertTrue(exists("browse.open"), "Browse exists on both server kinds")
         assertFalse(exists("mylibrary.surface"))
         assertTrue(server.requests("getDulcetLibrary").isEmpty(), "the library endpoint is never called")
         assertTrue(server.requests("addToDulcetLibrary").isEmpty())
@@ -192,7 +194,8 @@ class PhoneMyLibraryIntegrationTest {
         server.dulcetLibrary = true
         host(restoredAccount = true)
         click("library.open")
-        await("the split after automatic reconnect") { exists("browse.open") }
+        click("library.open")
+        await("the split after automatic reconnect") { exists("mylibrary.surface") }
         await("the account's library read") { server.requests("getDulcetLibrary").isNotEmpty() }
         assertTrue(server.requests("getScanStatus").isNotEmpty(), "startup uses the ordinary reconnect")
         assertTrue(server.requests("getOpenSubsonicExtensions").isNotEmpty(), "startup discovers the extension")
@@ -218,8 +221,13 @@ class PhoneMyLibraryIntegrationTest {
 
     private fun exists(tag: String) = compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
 
+    private fun showsRecent(): Boolean {
+        runCatching { compose.onNodeWithTag("mylibrary.surface").performScrollToNode(hasTestTag("mylibrary.recent.albums")) }
+        return exists("mylibrary.recent.album.0")
+    }
+
     private fun click(tag: String) {
-        if (tag.startsWith("library.view.") || tag.startsWith("mylibrary.view.")) compose.onNodeWithTag(if (tag.startsWith("mylibrary.")) "mylibrary.surface" else "library.home").performScrollToNode(hasTestTag(tag))
+        if (tag.startsWith("library.view.") || tag.startsWith("mylibrary.view.")) compose.onNodeWithTag(if (exists("mylibrary.surface")) "mylibrary.surface" else "library.home").performScrollToNode(hasTestTag(tag))
         if (tag == "album.back" && exists("album.actions.sheet")) {
             compose.onNodeWithTag("album.actions.sheet").performSemanticsAction(SemanticsActions.Dismiss) { it() }
             compose.waitForIdle()

@@ -133,13 +133,13 @@ class AndroidPhoneDesignTourTest {
             }
             back()
             shots.step("recently-added") {
-                click("browse.open"); check(scrollListTo("library.home", "library.home.0.seeAll")); click("library.home.0.seeAll"); awaitTag("recentlyAdded.item.0") && shots.settle()
+                click("new.open"); check(scrollListTo("new.surface", "new.newest.seeAll")); click("new.newest.seeAll"); awaitTag("recentlyAdded.item.0") && shots.settle()
             }
             shots.step("recently-played") {
                 click("listenNow.open"); check(scrollListTo("listenNow.surface", "listenNow.recent.seeAll")); click("listenNow.recent.seeAll"); awaitTag("recentlyPlayed.item.0") && shots.settle()
             }
             shots.step("most-played") {
-                click("library.open"); click("library.view.mostPlayed"); awaitTag("mostPlayed.item.0") && shots.settle()
+                click("listenNow.open"); check(scrollListTo("listenNow.surface", "listenNow.frequent.seeAll")); click("listenNow.frequent.seeAll"); awaitTag("mostPlayed.item.0") && shots.settle()
             }
             shots.step("songs") {
                 click("library.view.songs")
@@ -693,12 +693,12 @@ class AndroidPhoneDesignTourTest {
             click("library.open"); click("library.view.albums"); check(awaitTag("library.albums.item.0"))
             shots.step("listen-now") {
                 click("listenNow.open")
-                compose.onNodeWithTag("listenNow.surface").performScrollToNode(hasTestTag("listenNow.newest"))
+                compose.onNodeWithTag("listenNow.surface").performScrollToNode(hasTestTag("listenNow.recent"))
                 settledListenNow(shots)
             }
             click("library.open"); click("library.view.albums")
             shots.step("recently-played") { click("listenNow.open"); check(scrollListTo("listenNow.surface", "listenNow.recent.seeAll")); click("listenNow.recent.seeAll"); awaitTag("recentlyPlayed.item.0") && shots.settle() }
-            shots.step("most-played") { click("library.view.mostPlayed"); awaitTag("mostPlayed.item.0") && shots.settle() }
+            shots.step("most-played") { click("listenNow.open"); check(scrollListTo("listenNow.surface", "listenNow.frequent.seeAll")); click("listenNow.frequent.seeAll"); awaitTag("mostPlayed.item.0") && shots.settle() }
             shots.step("listening-session") {
                 click("library.view.albums"); click("library.albums.sort"); click("library.albums.sort.alphabeticalbyname")
                 if (!openAlbum()) return@step false
@@ -891,8 +891,7 @@ class AndroidPhoneDesignTourTest {
             compose.onNodeWithTag(controls).performScrollToNode(hasTestTag(tag))
         }
         if (tag.startsWith("library.view.") && compose.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isEmpty()) {
-            val category = tag.removePrefix("library.view.")
-            compose.onNodeWithTag(if (category in setOf("albums", "artists", "songs", "genres", "discover")) "browse.open" else "library.open").performClick()
+            compose.onNodeWithTag("library.open").performClick()
             compose.waitForIdle()
         }
         if (tag.startsWith("library.view.")) {
@@ -919,8 +918,8 @@ class AndroidPhoneDesignTourTest {
         // The resume card now rests above the shelves, so the first shelf may start below the fold;
         // bring it into composition to know it loaded, then shoot the page from its top, as it opens.
         return waitFor(30_000) {
-            runCatching { compose.onNodeWithTag("listenNow.surface").performScrollToNode(hasTestTag("listenNow.newest")) }
-            compose.onAllNodes(hasTestTag("listenNow.newest.item.0")).fetchSemanticsNodes().isNotEmpty() && noShelfLoading()
+            runCatching { compose.onNodeWithTag("listenNow.surface").performScrollToNode(hasTestTag("listenNow.recent")) }
+            compose.onAllNodes(hasTestTag("listenNow.recent.item.0")).fetchSemanticsNodes().isNotEmpty() && noShelfLoading()
         } && run {
             compose.onNodeWithTag("listenNow.surface").performScrollToIndex(0)
             waitFor(30_000) { noShelfLoading() }
@@ -963,6 +962,6 @@ class AndroidPhoneDesignTourTest {
         const val VALID_PLAYLIST_NAME = "A new fixture playlist"
         const val PLAYLIST = "Dulcet Tour Mix"
         const val PAGING_ALBUM = "Paging Atlas"
-        val LIBRARY_ROOT_ROWS = listOf("playlists", "favourites", "downloaded", "pinned", "mostPlayed")
+        val LIBRARY_ROOT_ROWS = listOf("playlists", "artists", "albums", "songs", "genres", "downloaded", "favourites")
     }
 }

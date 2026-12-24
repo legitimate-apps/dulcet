@@ -28,11 +28,6 @@ class PhoneAccountEntryTest {
         compose.onNodeWithTag("account.page").assertIsDisplayed()
     }
 
-    @Test fun aServerWithoutDiscoverDoesNotOfferItInBrowse() {
-        compose.onNodeWithTag("browse.open").performClick()
-        compose.onNodeWithText(compose.activity.getString(R.string.library_discover_entry)).assertDoesNotExist()
-    }
-
     @Test fun theSignedInPhoneAppOffersTheAccountAndItsSignOut() {
         compose.onNodeWithTag("search.open").assertIsDisplayed()
         compose.onNodeWithTag("account.open").performClick()

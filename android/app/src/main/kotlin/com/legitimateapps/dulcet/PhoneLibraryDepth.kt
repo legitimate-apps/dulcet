@@ -76,7 +76,7 @@ internal fun DeviceSongs(account: SearchAccount, session: LibrarySession, action
                 ConnectionNotices(session, accountNotices = false, local = true)
                 EmptyState(com.legitimateapps.dulcet.ui.DulcetIcons.Download, stringResource(R.string.library_empty_downloads),
                     body = stringResource(R.string.library_empty_downloads_body), actionLabel = stringResource(R.string.library_empty_downloads_action),
-                    onAction = { actions.openRoute("browse") }, actionTag = "library.downloaded.browse", modifier = Modifier.testTag("library.downloaded.empty"), fillsPage = true)
+                    onAction = { actions.openRoute("albums") }, actionTag = "library.downloaded.browse", modifier = Modifier.testTag("library.downloaded.empty"), fillsPage = true)
             }
         }
         return

@@ -44,13 +44,11 @@ class PhoneLibraryDepthTest {
         context.deleteDatabase("dulcet.db")
     }
 
-    private var browse by mutableStateOf(false)
-    private fun host(browseCatalog: Boolean = false) {
-        browse = browseCatalog
+    private fun host() {
         compose.setContent {
             MaterialTheme {
                 session = remember { LibrarySession(context, account, true) }
-                if (album == null) LibraryHome(account, session, actions, title = if (browse) com.legitimateapps.dulcet.shared.R.string.library_browse else R.string.tab_library)
+                if (album == null) LibraryHome(account, session, actions)
                 else AlbumScreen(account, session, album!!, null, actions)
                 LibraryLifecycle(session)
             }
@@ -79,7 +77,7 @@ class PhoneLibraryDepthTest {
         }
         await { exists("library.downloaded.empty") }
         compose.onNodeWithTag("library.downloaded.browse").performClick()
-        assertEquals("browse", openedRoute)
+        assertEquals("albums", openedRoute)
     }
 
     @Test fun filteredDownloadsKeepTheirSelectionAndOfferShowAllInsteadOfSayingNoDownloads() {
@@ -129,7 +127,7 @@ class PhoneLibraryDepthTest {
     }
 
     @Test fun pinningAnAlbumExposesThePinnedDestinationAndUnpinRemovesItWithoutChangingFavorites() {
-        host(browseCatalog = true)
+        host()
         compose.onNodeWithTag("library.view.albums").performClick()
         await { exists("library.albums.item.0") }
         compose.onNodeWithTag("library.albums.item.0").performClick()
@@ -141,7 +139,6 @@ class PhoneLibraryDepthTest {
         assertEquals("album", session.depth.value!!.pinKind(0))
         assertTrue(server.requests("star").isEmpty(), "pin is distinct from a server favorite")
         compose.onNodeWithTag("album.back").performClick()
-        compose.runOnIdle { browse = false }
         await { exists("library.view.pinned") }
         compose.onNodeWithTag("library.view.pinned").performScrollTo().performClick()
         await { exists("library.pinned.item.0") }
@@ -153,20 +150,18 @@ class PhoneLibraryDepthTest {
     }
 
     @Test fun aPinArrivingAfterRootLayoutExposesPinnedDestinationAndRefreshKeepsItsPosition() {
-        host(browseCatalog = true)
-        await { session.depth.value?.pinCount == 0 && exists("library.home.0.item.0") }
+        host()
+        await { session.depth.value?.pinCount == 0 && exists("library.view.albums") }
         val albums = session.openAlbums(AndroidAlbumListType.AlphabeticalByName)
         try {
             await { albums.state.value?.items?.isNotEmpty() == true }
             compose.runOnIdle { session.togglePin(albums.state.value!!.items.first()) }
             await { session.depth.value?.pinCount == 1 }
-            compose.runOnIdle { browse = false }
             await { exists("library.view.pinned") }
             compose.onNodeWithTag("library.view.pinned").performScrollTo().assertIsDisplayed()
             assertTrue(text("library.view.pinned").contains("Pinned"))
             val scrolled = compose.onNodeWithTag("library.home").fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
             compose.onNodeWithTag("library.pinned.item.0").assertDoesNotExist()
-            compose.onNodeWithTag("library.view.albums").assertDoesNotExist()
             compose.onNodeWithTag("library.view.playlists").assertExists()
             val before = session.depth.value
             compose.runOnIdle { session.refreshDepth() }
@@ -200,7 +195,7 @@ class PhoneLibraryDepthTest {
     }
 
     @Test fun songsShuffleRequestsTheWholeCatalogInsteadOfShufflingTheVisiblePage() {
-        host(browseCatalog = true)
+        host()
         compose.onNodeWithTag("library.view.songs").performClick()
         await { exists("library.songs.track.0") }
         assertTrue(server.requests("search3").any { it["query"] == "" })
@@ -212,7 +207,7 @@ class PhoneLibraryDepthTest {
     }
 
     @Test fun anEmptyFilteredSongsListDoesNotOfferCatalogWideShuffleBesideShowAll() {
-        host(browseCatalog = true)
+        host()
         compose.onNodeWithTag("library.view.songs").performClick()
         await { exists("library.songs.track.0") }
         compose.onNodeWithTag("library.songs.filter.favorites").performClick()

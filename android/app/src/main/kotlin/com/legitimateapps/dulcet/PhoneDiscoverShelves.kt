@@ -59,20 +59,19 @@ internal fun LazyListScope.outsideShelves(session: DiscoverWishlistSession, publ
             Column(Modifier.fillMaxWidth().testTag(tag)) {
                 DulcetSectionHeader(shelfTitle(id), onSeeAll = { actions.openRoute("discoverShelf:$id") }, seeAllTag = "$tag.all",
                     seeAllLabel = stringResource(R.string.discover_see_all))
+                if (id == "topSongs") {
+                    SongColumns("$tag.items", items.size) { index ->
+                        ShelfMusicItem(session, items[index], "$tag.item.${items[index].id}", WishSource("shelf", id), actions, rank = index + 1)
+                    }
+                    return@Column
+                }
                 val rail = rememberLazyListState()
-                val songs = id == "topSongs"
                 LazyRow(
                     Modifier.fillMaxWidth().testTag("$tag.items"), state = rail,
                     flingBehavior = rememberSnapFlingBehavior(rail, SnapPosition.Start),
-                    contentPadding = PaddingValues(horizontal = if (songs) 0.dp else DulcetSpacing.pageGutter),
-                    horizontalArrangement = Arrangement.spacedBy(if (songs) 0.dp else DulcetSpacing.cardGap),
+                    contentPadding = PaddingValues(horizontal = DulcetSpacing.pageGutter),
+                    horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.cardGap),
                 ) {
-                    if (songs) items(items.indices.step(SONGS_PER_COLUMN).toList(), key = { it }) { start ->
-                        Column(Modifier.width(songColumnWidth())) {
-                            for (index in start..<minOf(start + SONGS_PER_COLUMN, items.size)) ShelfMusicItem(session, items[index], "$tag.item.${items[index].id}",
-                                WishSource("shelf", id), actions, rank = index + 1)
-                        }
-                    } else {
                         items(items, key = { "item:${it.id}" }) { item ->
                             ShelfMusicItem(session, item, "$tag.item.${item.id}", WishSource("shelf", id), actions, Modifier.railTileWidth(), card = true)
                         }
@@ -80,7 +79,6 @@ internal fun LazyListScope.outsideShelves(session: DiscoverWishlistSession, publ
                             ShelfPlaylistRow(session, playlist, "$tag.playlist.${playlist.id}", { actions.openRoute("discoverPlaylist:${playlist.id}") },
                                 Modifier.railTileWidth(), card = true)
                         }
-                    }
                 }
             }
         }
@@ -130,12 +128,11 @@ private fun RequestCard(session: DiscoverWishlistSession, row: WishRow, actions:
     )
 }
 
-private const val SONGS_PER_COLUMN = 4
 private const val ARRIVED_FOR_MILLIS = 3L * 24 * 60 * 60 * 1000
 
 /** A little of the next column shows. */
 @Composable
-private fun songColumnWidth(): Dp = (LocalConfiguration.current.screenWidthDp.dp - DulcetSpacing.xl * 2).coerceAtMost(DulcetSizes.songColumnMax)
+internal fun songColumnWidth(): Dp = (LocalConfiguration.current.screenWidthDp.dp - DulcetSpacing.xl * 2).coerceAtMost(DulcetSizes.songColumnMax)
 
 /** What a shelf's own page lists: new releases the server doesn't have, everything else as it comes. */
 private fun listed(id: String, items: List<DiscoverItem>) =

@@ -80,16 +80,13 @@ class AndroidEmulatorMyLibraryProofTest {
 
             ActivityScenario.launch<MainActivity>(context.packageManager.getLaunchIntentForPackage(context.packageName)!!).use activity@{
                 if (!expectSplit) {
-                    // Navidrome: nothing splits; Library holds personal rows and Browse the whole catalog.
+                    // Navidrome: nothing splits; Library is one list.
                     step(shots, "library-nosplit") {
                         click("library.open")
-                        awaitTag("library.view.playlists") && shots.settle(2_000) &&
-                            awaitTag("browse.open", 5_000)
+                        awaitTag("library.view.playlists") && shots.settle(2_000)
                     }
-                    check(awaitTag("browse.open", 1)) { "The four-tab shell keeps Browse on both server kinds" }
                     step(shots, "catalog-album") {
-                        // The server catalog's categories live on Browse.
-                        click("browse.open")
+                        click("library.open")
                         click("library.view.albums")
                         check(awaitTag("library.albums.item.0")) { "The catalog has no album card" }
                         click("library.albums.item.0")
@@ -100,14 +97,13 @@ class AndroidEmulatorMyLibraryProofTest {
                     closeAlbumActionsWithSystemBack()
                     return@activity
                 }
-                step(shots, "browse") {
-                    click("browse.open")
-                    // Browse holds catalog categories; personal playlists live in Library.
+                step(shots, "server-library") {
+                    click("library.open")
                     awaitTag("library.surface") && awaitTag("library.view.artists") &&
                         awaitTag("library.view.albums") && awaitTag("library.view.songs") && shots.settle(2_000)
                 }
                 step(shots, "album-add") {
-                    click("browse.open")
+                    click("library.open")
                     click("library.view.albums")
                     awaitTag("library.albums.item.0")
                     compose.onNodeWithTag("library.albums").performScrollToNode(
@@ -166,6 +162,7 @@ class AndroidEmulatorMyLibraryProofTest {
     private fun click(tag: String) {
         if (tag.startsWith("library.view.")) {
             runCatching { compose.onNodeWithTag("library.home").performScrollToNode(hasTestTag(tag)) }
+            runCatching { compose.onNodeWithTag("mylibrary.surface").performScrollToNode(hasTestTag(tag)) }
         }
         check(awaitTag(tag)) { "No touch target: $tag" }
         compose.onNodeWithTag(tag).performClick()
