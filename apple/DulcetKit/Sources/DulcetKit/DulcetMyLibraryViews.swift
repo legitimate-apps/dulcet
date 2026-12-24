@@ -992,7 +992,10 @@ struct DulcetServerSectionPage: View {
         case .albums: DulcetReaderSectionView(section: .albums)
         case .songs: DulcetLibrarySongsPage(downloaded: false)
         // A server with one list has it here too.
-        case .playlists: DulcetPlaylistsView(library: store.hasServerPlaylists ? .server : .myLibrary)
+        case .playlists:
+            // After a first sign-in the server says only once it has answered that it has a list of its own, and
+            // a page keeps the list it started with.
+            DulcetPlaylistsView(library: store.hasServerPlaylists ? .server : .myLibrary).id(store.hasServerPlaylists)
         }
     }
 }

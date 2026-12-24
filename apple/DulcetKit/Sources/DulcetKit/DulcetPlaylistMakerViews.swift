@@ -283,7 +283,7 @@ struct DulcetPlaylistRequestSheet: View {
         .presentationDragIndicator(.visible)
         .onChange(of: isOpen && !recipe.isActive) { _, isLong in height = isLong ? .large : .medium }
 #else
-        .defaultFocus($isTyping, true)
+        .task { isTyping = true }
         .frame(width: 460, height: recipe.isActive ? 340 : isOpen ? 520 : 236) // design-token: allow the request's own window size on the Mac
 #endif
     }
