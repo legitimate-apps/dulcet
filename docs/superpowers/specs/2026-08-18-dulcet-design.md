@@ -3757,6 +3757,9 @@ When the queue is about to run out, it keeps playing similar music **from the pe
 never from anywhere else**. A device setting, on by default; Up Next shows an AutoPlay section with
 the switch.
 
+- **A song from Search plays alone**, and AutoPlay goes on from it, so similar music stands in Up Next
+  from the start. The search's other hits share its words, not its music, and are never queued. With
+  AutoPlay off, playback ends after the song.
 - **The core decides when to ask.** With AutoPlay on and Shuffle and Repeat off, once one entry or
   none follows the current one, `takeAutoplayRequest()` hands out one request: a key, the seed (the
   queue's last entry), every track id already queued, and a count of ten. Each operation key is handed out
@@ -3797,7 +3800,11 @@ the switch.
   changed or the account was disconnected changes nothing. Apple fills these rows this way because
   its queue store keeps no titles; Android reads the same window on restore.
 - AutoPlay entries are ordinary plays: scrobbles, resume positions and failures (§12.12) apply to
-  them unchanged. Offline, nothing is asked; the request waits for a connection.
+  them unchanged.
+- Where the server can't be asked (no network, or the request itself goes unanswered), songs on the device carry on:
+  the same artist's first, then the same genre's, then any, none that is in the queue already, and an
+  artist at most twice in a row while there is anyone else. With nothing on the device the request
+  waits for a connection. What was added stays when the server is back; the next request asks it again.
 
 ---
 
@@ -8793,6 +8800,11 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-24 — A song from Search plays alone, and AutoPlay goes on without a server (§14.8).** The search's other
+hits were queued after the song tapped, though they share its words and not its music. Now similar music follows it.
+So that the same tap doesn't end after one song without a connection, AutoPlay chooses from the songs on the device
+where the server can't be asked.
 
 **2026-12-24 — What still changed on Home after its first frame comes with the stored page (§14.5, §16.14).**
 OBSERVED on an iPhone 11 Pro Max, optimized build, 136 downloads, medians of five starts after closing the app,

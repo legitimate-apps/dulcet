@@ -2932,14 +2932,14 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
               let result = searchResults.first(where: { $0.id == id }) else { return }
         switch result.kind {
         case .track:
-            let tracks = searchResults.compactMap(\.playableTrack)
-            guard let startIndex = tracks.firstIndex(where: { $0.id == id }) else { return }
+            guard let track = result.playableTrack else { return }
+            // Alone: AutoPlay goes on from it (§14.8).
             beginPlayback(DulcetPlaybackQueueIntent(
-                tracks: tracks,
+                tracks: [track],
                 sourceKind: .search,
                 sourceID: nil,
                 sourceDisplayName: DulcetStrings.search,
-                startIndex: startIndex,
+                startIndex: 0,
                 shuffle: false
             ))
         case .album:

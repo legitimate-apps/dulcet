@@ -351,6 +351,13 @@ WHERE server_id = :server_id AND raw_id = :raw_id AND issue_seq < :issue_seq;
 selectTrack:
 SELECT * FROM cache_track WHERE server_id = ? AND raw_id = ?;
 
+-- Every song with a file on this device that the cache can name, for AutoPlay without a server (§14.8).
+selectSongsOnDevice:
+SELECT raw_id, title, artist_name, artist_raw_id, album_title, album_raw_id, duration_milliseconds, artwork_key, genre
+FROM cache_track
+WHERE server_id = :serverId AND gone = 0 AND metadata_missing = 0
+  AND raw_id IN (SELECT raw_id FROM download WHERE server_id = :serverId AND state IN ('complete', 'stale'));
+
 selectAlbumTrackIds:
 SELECT raw_id FROM cache_track WHERE server_id = ? AND album_raw_id = ?;
 

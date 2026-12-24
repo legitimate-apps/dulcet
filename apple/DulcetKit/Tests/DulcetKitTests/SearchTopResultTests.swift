@@ -97,10 +97,9 @@ struct SearchTopResultTests {
             try row("album", "al1", title: "Gold Soundz EP"),
             try row("artist", "ar1", title: "Gold Artist"),
         ]
-        let pub = publication(rows, top: 0)
         #expect(store.searchKeyboardDismissals == 0, "control: nothing has been used yet")
         for (count, row) in rows.enumerated() {
-            store.activateReaderSearchRow(row, in: pub)
+            store.activateReaderSearchRow(row)
             #expect(store.searchKeyboardDismissals == count + 1, "\(row.result.kind) use asks the field to let go")
         }
     }
@@ -108,11 +107,10 @@ struct SearchTopResultTests {
     @Test func theTopResultsPlayLetsGoOfTheKeyboardToo() throws {
         let store = store()
         let album = try row("album", "al1", title: "Gold Soundz EP")
-        let pub = publication([album], top: 0)
-        store.playSearchTopResult(album, in: pub)
+        store.playSearchTopResult(album)
         #expect(store.searchKeyboardDismissals == 1)
         let song = try row("track", "t1", title: "Gold Soundz")
-        store.playSearchTopResult(song, in: publication([song], top: 0))
+        store.playSearchTopResult(song)
         #expect(store.searchKeyboardDismissals == 2, "a song's Play is one use, not two")
     }
 }

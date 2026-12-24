@@ -1047,8 +1047,8 @@ func searchResultActivationRoutesTracksAlbumsAndArtistsThroughPresentationIntent
     ])))
 
     store.activateSearchResult(missingDurationTrack.id)
-    #expect(playback.queueIntents.last?.tracks.map(\.id) == [firstTrack.id, secondTrack.id, missingDurationTrack.id])
-    #expect(playback.queueIntents.last?.startIndex == 2)
+    #expect(playback.queueIntents.last?.tracks.map(\.id) == [missingDurationTrack.id], "the song alone, not the other hits")
+    #expect(playback.queueIntents.last?.startIndex == 0)
     #expect(playback.queueIntents.last?.tracks.last?.duration == nil)
     #expect(playback.queueIntents.count == 1)
     #expect(store.snapshot.selectedDestination == (navigation == .showNowPlaying ? .nowPlaying : .search))
@@ -1060,8 +1060,8 @@ func searchResultActivationRoutesTracksAlbumsAndArtistsThroughPresentationIntent
     let queueIntent = try #require(playback.queueIntents.last)
     #expect(queueIntent.sourceKind == .search)
     #expect(queueIntent.sourceID == nil)
-    #expect(queueIntent.tracks.map(\.id) == [firstTrack.id, secondTrack.id, missingDurationTrack.id])
-    #expect(queueIntent.startIndex == 1)
+    #expect(queueIntent.tracks.map(\.id) == [secondTrack.id])
+    #expect(queueIntent.startIndex == 0)
 
     store.selectDestination(.search)
     store.activateSearchResult(albumResult.id)

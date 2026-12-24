@@ -152,6 +152,9 @@ public struct DulcetUpNextModel: Sendable, Hashable {
     /// positional -- an entry jumped over or skipped past is here too (spec §3.1).
     public var recentHistory: [DulcetQueueEntry] { history.reversed() }
 
+    /// Nothing the person queued is left: only AutoPlay's songs come next.
+    public var onlyAutoplayFollows: Bool { upcoming.isEmpty && !autoplay.isEmpty && !isStation }
+
     private var upcomingBase: Int { history.count + (current == nil ? 0 : 1) }
 
     /// Translates a SwiftUI `onMove` inside the upcoming rows into a whole-queue move. SwiftUI's

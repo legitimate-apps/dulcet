@@ -102,6 +102,9 @@ MACOS SEARCH UI OBSERVED query=typed ranks=["Thirty One Seconds", "Twenty Nine S
 Executed 1 test, with 0 failures (0 unexpected) in 0.716 (0.717) seconds
 ```
 
+Since 2026-12-24 a song from Search plays alone (design spec §14.8), so the same press now builds a queue of one
+song at index zero; the output above is from before.
+
 **FINDING, OBSERVED: the rendered order is the app's, not the server's.** For this query the
 server returns one album and three songs, and its response lists the album ahead of every
 track. The app re-ranks by match quality, then by kind with tracks ahead of albums, then by
