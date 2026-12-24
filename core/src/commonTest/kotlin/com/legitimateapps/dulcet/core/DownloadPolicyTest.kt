@@ -827,6 +827,30 @@ class DownloadPolicyTest {
         assertFalse(fixture.files.exists(mix))
     }
 
+    /** A launch goes by a finished file's length alone; damage of the same length is for playback to refuse. */
+    @Test
+    fun relaunchGoesByTheLengthOfAFinishedFileAndPlaybackStillReadsIt() = withFixture { fixture ->
+        fixture.engine.reconcile(emptyList(), mapOf(SERVER_ID to 1L))
+        fun promoted(rawId: String): DownloadRecord {
+            val row = fixture.engine.enqueue(request(identity = DownloadIdentity(SERVER_ID, rawId, "original")))
+            fixture.engine.writeCompletedTemporaryFile(row.downloadId, MP3_BYTES)
+            return assertIs<DownloadPromotionResult.Promoted>(
+                fixture.engine.promote(row.downloadId, DownloadResponseMetadata("audio/mpeg", PlaybackContentLength.Exact(MP3_BYTES.size.toLong()))),
+            ).record
+        }
+        val damaged = promoted("damaged-same-length")
+        val truncated = promoted("truncated")
+        FileSystem.SYSTEM.write(fixture.root / damaged.fileRelativePath) { write(ByteArray(MP3_BYTES.size)) }
+        FileSystem.SYSTEM.write(fixture.root / truncated.fileRelativePath) { write(MP3_BYTES.copyOf(3)) }
+
+        val relaunched = DownloadPolicyEngine(fixture.database.database, fixture.files)
+        val result = relaunched.reconcile(emptyList(), mapOf(SERVER_ID to 1L))
+        assertEquals(setOf("truncated"), result.missingFileRawIds)
+        assertEquals(DownloadState.Complete, relaunched.record(damaged.downloadId)?.state)
+        val plan = assertIs<OfflinePlaybackPlanResult.Available>(relaunched.offlinePlaybackPlan(damaged.identity)).plan
+        assertEquals(OfflinePlaybackVerification.InvalidFile, relaunched.verifyOffline(plan))
+    }
+
     @Test
     fun automaticDownloadsWaitForUnmeteredNetworkWhileExplicitStartsImmediately() = withFixture { fixture ->
         fixture.engine.reconcile(emptyList(), mapOf(SERVER_ID to 1L))

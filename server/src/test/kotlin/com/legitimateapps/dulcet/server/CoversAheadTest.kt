@@ -78,6 +78,27 @@ class CoversAheadTest {
         assertEquals(4, all.length, all)
     }
 
+    /** Scans come every few minutes and end a pass, so albums without a cover must not wait for the songs of those that have one. */
+    @Test fun theNextPassGoesOnWithAlbumsWithoutACoverAndSongsThatDifferKeepTheirOwn() = library {
+        val other = root.resolve("other.jpg").also { Fixtures.jpeg(it, 48) }
+        Fixtures.track(music.resolve("1/2.mp3"), 0.5, mapOf("title" to "Other", "album" to "Album 1", "artist" to "Artist", "track" to "2"), other)
+        scanner.scan(force = false)
+        val user = users.create("listener", "first-password", false)
+        fun covers() = db.read { query("SELECT id FROM track ORDER BY path") { it.string("id") } }
+            .let { ids -> catalog.songsById(user.id, ids, "song").joinToString(" ") { (it["coverArt"] as String).take(2) } }
+        assertEquals("al al al al al", covers(), "Nothing is known yet")
+        val cut = CoversAhead(this) { false }
+        var reads = 0
+        artwork.onPictureRead = { if (++reads == 3) cut.close() }
+        cut.pass()
+        artwork.onPictureRead = null
+        assertTrue(pass())
+        val all = read()
+        assertEquals("123", all.take(3).toSortedSet().joinToString(""), all)
+        assertEquals("14", all.drop(3).toSortedSet().joinToString(""), all)
+        assertEquals("mf mf al al al", covers())
+    }
+
     /** Our apps ask for covers the OpenSubsonic way. */
     @Test fun whatWasReadAheadAnswersGetCoverArtWithoutReadingTheSongAgain() = library {
         val user = users.create("listener", "first-password", false)
