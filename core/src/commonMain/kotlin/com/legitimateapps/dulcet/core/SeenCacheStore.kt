@@ -1336,15 +1336,18 @@ internal class BoundSeenCache internal constructor(
     fun searchArtists(needle: NameQuery): List<CachedArtist> =
         queries.searchCachedArtists(serverId, needle.anchor, needle.text, needle.pattern, needle.compact).executeAsList().map { it.toCached() }
 
-    fun searchAlbums(needle: NameQuery, checkCurrent: () -> Unit): List<CachedAlbum> =
-        queries.searchCachedAlbums(serverId, needle.anchor, needle.text, needle.pattern, needle.compact).executeAsList().chunked(256).flatMap { batch ->
+    /** [holds] leaves rows out before their credits are read. */
+    fun searchAlbums(needle: NameQuery, holds: (rawId: String) -> Boolean, checkCurrent: () -> Unit): List<CachedAlbum> =
+        queries.searchCachedAlbums(serverId, needle.anchor, needle.text, needle.pattern, needle.compact).executeAsList()
+            .filter { holds(it.raw_id) }.chunked(256).flatMap { batch ->
             checkCurrent()
             val credits = searchCredits("album", batch.map { it.raw_id })
             batch.map { it.toCached(credits[it.raw_id].orEmpty()) }
         }
 
-    fun searchTracks(needle: NameQuery, checkCurrent: () -> Unit): List<CachedTrack> =
-        queries.searchCachedTracks(serverId, needle.anchor, needle.text, needle.pattern, needle.compact).executeAsList().chunked(256).flatMap { batch ->
+    fun searchTracks(needle: NameQuery, holds: (rawId: String, albumRawId: String?) -> Boolean, checkCurrent: () -> Unit): List<CachedTrack> =
+        queries.searchCachedTracks(serverId, needle.anchor, needle.text, needle.pattern, needle.compact).executeAsList()
+            .filter { holds(it.raw_id, it.album_raw_id) }.chunked(256).flatMap { batch ->
             checkCurrent()
             val credits = searchCredits("track", batch.map { it.raw_id })
             batch.map { it.toCached(credits[it.raw_id].orEmpty()) }
@@ -1354,20 +1357,50 @@ internal class BoundSeenCache internal constructor(
     fun artistsNamed(names: List<String>): List<CachedArtist> =
         names.chunked(NAMES_PER_READ).flatMap { queries.selectArtistsNamed(serverId, it).executeAsList() }.map { it.toCached() }
 
-    fun albumsNamed(names: List<String>): List<CachedAlbum> =
-        names.chunked(NAMES_PER_READ).flatMap { queries.selectAlbumIdsNamed(serverId, it).executeAsList() }.distinct()
-            .chunked(256).flatMap { ids ->
-                val credits = searchCredits("album", ids)
-                queries.selectAlbumsForSearch(serverId, ids).executeAsList().map { it.toCached(credits[it.raw_id].orEmpty()) }
-            }
+    fun albumsNamed(names: List<String>): List<CachedAlbum> = albumsForSearch(albumIdsNamed(names))
 
     fun tracksNamed(names: List<String>, checkCurrent: () -> Unit): List<CachedTrack> =
+        tracksForSearch(trackIdsNamed(names), checkCurrent)
+
+    fun albumIdsNamed(names: List<String>): List<String> =
+        names.chunked(NAMES_PER_READ).flatMap { queries.selectAlbumIdsNamed(serverId, it).executeAsList() }.distinct()
+
+    fun trackIdsNamed(names: List<String>): List<String> =
         names.chunked(NAMES_PER_READ).flatMap { queries.selectTrackIdsNamed(serverId, it).executeAsList() }.distinct()
-            .chunked(256).flatMap { ids ->
-                checkCurrent()
-                val credits = searchCredits("track", ids)
-                queries.selectTracksForSearch(serverId, ids).executeAsList().map { it.toCached(credits[it.raw_id].orEmpty()) }
-            }
+
+    fun artistsForSearch(rawIds: List<String>): List<CachedArtist> =
+        rawIds.chunked(256).flatMap { queries.selectArtistsForSearch(serverId, it).executeAsList() }.map { it.toCached() }
+
+    fun albumsForSearch(rawIds: List<String>): List<CachedAlbum> = rawIds.chunked(256).flatMap { ids ->
+        val credits = searchCredits("album", ids)
+        queries.selectAlbumsForSearch(serverId, ids).executeAsList().map { it.toCached(credits[it.raw_id].orEmpty()) }
+    }
+
+    fun tracksForSearch(rawIds: List<String>, checkCurrent: () -> Unit): List<CachedTrack> = rawIds.chunked(256).flatMap { ids ->
+        checkCurrent()
+        val credits = searchCredits("track", ids)
+        queries.selectTracksForSearch(serverId, ids).executeAsList().map { it.toCached(credits[it.raw_id].orEmpty()) }
+    }
+
+    /** A row by its name alone: [normalized] is the name as stored for searching. */
+    data class NamedRow(val rawId: String, val name: String, val normalized: String, val albumRawId: String? = null,
+        val artist: ArtistStanding = ArtistStanding.Unknown)
+
+    fun artistNamesBetween(from: String, to: String): List<NamedRow> =
+        queries.selectArtistNamesBetween(serverId, from, to) { id, name, normalized, starred, albums ->
+            NamedRow(id, name, normalized.orEmpty(), artist = ArtistStanding(starred == 1L, albums?.toInt() ?: 0))
+        }.executeAsList()
+
+    fun albumTitlesBetween(from: String, to: String): List<NamedRow> =
+        queries.selectAlbumTitlesBetween(serverId, from, to) { id, title, normalized -> NamedRow(id, title.orEmpty(), normalized.orEmpty()) }.executeAsList()
+
+    fun trackTitlesBetween(from: String, to: String): List<NamedRow> =
+        queries.selectTrackTitlesBetween(serverId, from, to) { id, album, title, normalized ->
+            NamedRow(id, title.orEmpty(), normalized.orEmpty(), album)
+        }.executeAsList()
+
+    fun creditNamesBetween(from: String, to: String): List<String> =
+        queries.selectCreditNamesBetween(serverId, from, to).executeAsList()
 
     // Batch sizes stay below SQLite's 999-variable limit on older devices.
     private fun searchCredits(ownerKind: String, rawIds: List<String>): Map<String, List<CacheCredit>> =
