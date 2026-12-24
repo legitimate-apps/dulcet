@@ -39,6 +39,7 @@ Each setting can be given as `--name=value` or in the environment as `DULCET_NAM
 | `rescan-interval` | `0` (off) | Seconds between quiet change checks. |
 | `scan-on-start` | `true` | Scan once at start. |
 | `covers-ahead` | `on` | Read covers before a page asks for them; `off` turns it off. |
+| `playlists-per-day` | `30` | How many playlists one account may have a model make in a day; `0` allows none. |
 | `public-url` | request origin | Legacy single-route server origin for metadata behind a proxy; configured routes take precedence. |
 | `routes` | empty | JSON array of exact client-facing HTTPS bases and publication policy; see [connections](connections.md). |
 | `legacy-ownership-anchors` | empty | JSON array attesting exact historical ownership URLs for preserving HTTPS upgrades; never routable alternatives. |
@@ -247,15 +248,22 @@ server, in a small program that needs nothing but Python: `server/playlist-maker
 any machine that reaches the server, and starts whatever command line agent you give it, on your own account with
 that agent's maker. The agent has to read an MCP server over HTTP and take its request from standard input.
 
-1. Mint a token that can fetch playlist jobs and nothing else:
+1. Mint a token that fetches playlist jobs, each with what its model needs, and opens nothing else:
    `dulcet-server user token USER --data=DIR --scopes=playlist:make`
 2. Write `CONFIG.json` as the program's own help describes: the server's address, the token and one command for
    each maker. Listeners choose between the makers by name.
 3. Start `python3 playlist_maker.py CONFIG.json` and keep it running the way you keep other services running.
 
-The apps offer playlists once a maker has been seen, and say so when it is away. Everything a model is told can be
-read in the app first. It includes the artists on the server, what the listener plays and what they wrote about
-themselves, so choose an agent you would tell those things. An app that uses `/rest` finds the same requests in
+The apps offer playlists once a maker has been seen, and say so when it is away. What a model is told with a request
+can be read in the app first: the artists on the server, what the listener plays and what they wrote about themselves.
+Two things are told without that. The ideas it suggests once a day are made from the same, with the names of the
+listener's playlists and of the ideas they passed on. And while it makes a playlist it looks up songs, and reads when
+and how often the listener played them, their ratings and favorites, and the lyrics. Choose an agent you would tell
+all that.
+
+Titles, names and lyrics come from files and from other people, so a model may read words in them that are meant to
+steer it. Give the agent the tools of the job and nothing else: no shell, no files, no web. The example in the
+program's help does that for Claude Code. An app that uses `/rest` finds the same requests in
 [dulcetPlaylistMaker](dulcet-playlist-maker-extension.md).
 
 ## Discover and Wishlist

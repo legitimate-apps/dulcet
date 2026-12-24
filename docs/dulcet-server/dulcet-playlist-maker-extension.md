@@ -34,4 +34,5 @@ person watches it being made; `progress` says what the maker is doing. The finis
 is in `getPlaylists` like any other.
 
 Fields without a value are left out. A missing `id` is `10`, a request that isn't theirs `70`, and one that
-can't be changed now, or has nothing to undo, `0` with the reason `conflict`.
+can't be changed now, or has nothing to undo, `0` with the reason `conflict`. Once the account's playlists for
+the day are used up, asking for another is `0` with the reason `rate-limited`.

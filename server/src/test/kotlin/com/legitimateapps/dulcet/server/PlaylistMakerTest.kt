@@ -13,7 +13,7 @@ import io.ktor.server.engine.embeddedServer
 import io.ktor.server.testing.testApplication
 import java.nio.file.Files
 import kotlin.io.path.writeText
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import kotlin.test.*
 
@@ -167,6 +167,32 @@ class PlaylistMakerTest {
         }
     }
 
+    @Test fun `what is changed by hand while an update is being made stays changed`() = world {
+        val alice = ctx.users.create("alice", "password", false); music(); val token = token(alice); val worker = worker(alice)
+        testApplication {
+            application { dulcetModule(ctx) }
+            val id = client.post("/me/playlist-recipes", token, j("request" to "Four songs", "make" to true)).body.said("id")
+            client.serve(worker) { job, tool -> tool("save_playlist", list(client.numbers(job, "A1 – R1 song 1", "A2 – R2 song 1", "A3 – R3 song 1", "A4 – R4 song 1"))) }
+            val playlist = client.get("/me/playlist-recipes/$id", token).body.said("playlistId")
+            client.rest("updatePlaylist", "alice", "password", "playlistId" to playlist, "songIdToAdd" to "R5/6"); client.post("/me/playlist-recipes/$id/make", token)
+            val state = client.serve(worker) { job, tool ->
+                assertContains(tool("save_playlist", list(client.numbers(job, "A4 – R4 song 1", "A5 – R5 song 6", "A2 – R2 song 1", "A6 – R6 song 1", "A1 – R1 song 1"))), "Saved")
+                // The second song and the one put in before go, another one comes.
+                client.rest("updatePlaylist", "alice", "password", "playlistId" to playlist, "songIndexToRemove" to "1", "songIndexToRemove" to "4", "songIdToAdd" to "R5/5")
+            }
+            assertEquals("done", state); assertEquals(listOf("R4/1", "R6/1", "R1/1", "R5/5"), client.items(playlist, token))
+        }
+    }
+
+    @Test fun `many asking at once don't stop the server from reading`() = world {
+        val alice = ctx.users.create("alice", "password", false); music()
+        testApplication {
+            application { dulcetModule(ctx) }
+            withTimeout(60_000) { (1..24).map { async(Dispatchers.IO) { client.rest("getDulcetPlaylistRecipe", alice.name, "password", "id" to "artist:ar-A${1 + it % 6}") } }.awaitAll() }.forEach { assertEquals("ok", it.said("status")) }
+            assertEquals("ok", client.rest("getPlaylists", "alice", "password").said("status"))
+        }
+    }
+
     @Test fun `with other words a playlist is made again in its place, and a copy stays as it was`() = world {
         val alice = ctx.users.create("alice", "password", false); val bob = ctx.users.create("bob", "password", false); music(); val token = token(alice); val worker = worker(alice)
         testApplication {
@@ -214,7 +240,7 @@ class PlaylistMakerTest {
             // Cancelled while working: the worker hears it and its list no longer counts.
             val three = ask("Three"); val third = offer()!!; maker.cancel(alice, three); assertEquals("open", state(three)); assertEquals("cancelled", maker.alive(alice, third.said("id"))); assertEquals("cancelled", maker.finish(alice, third.said("id"), true, ""))
             // A server that starts again puts its running jobs back in line.
-            val four = ask("Four"); assertNotNull(offer()); val restarted = PlaylistMaker(ctx) { now }
+            val four = ask("Four"); assertNotNull(offer()); val restarted = PlaylistMaker(ctx) { now }.also { it.start() }
             try { assertEquals("waiting", restarted.get(alice, four).said("state")); assertEquals("One", restarted.get(alice, one).said("request")) } finally { restarted.close() }
             maker.cancel(alice, four)
             // Songs that went while the list was being made are left out of it.

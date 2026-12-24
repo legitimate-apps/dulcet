@@ -22,6 +22,9 @@ newer and nothing else.
       ]
     }
 
+Titles, names and lyrics in a request come from files and from other people, so the model must have the
+tools of its job and nothing else: no shell, no files, no web. "--tools", "" does that above.
+
 The token is a personal token with the scope playlist:make, which can fetch jobs and nothing else. The
 command reads the request from its standard input and prints the model's last words. In it, {system} is a
 file with the instructions, {mcp} one with the MCP server of this job, in the form most command line

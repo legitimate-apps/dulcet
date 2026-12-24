@@ -39,9 +39,14 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
             execute("""CREATE TABLE IF NOT EXISTS api_playlist_job(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,recipe_id TEXT,kind TEXT NOT NULL,state TEXT NOT NULL,problem TEXT,maker TEXT,attempts INTEGER NOT NULL DEFAULT 0,created INTEGER NOT NULL,started INTEGER,finished INTEGER,
                 FOREIGN KEY(user_id,recipe_id) REFERENCES api_playlist_recipe(user_id,id) ON DELETE CASCADE)""")
             execute("CREATE INDEX IF NOT EXISTS api_playlist_job_recipe ON api_playlist_job(user_id,recipe_id,created)")
-            // What a job was given lives in memory, so nobody can go on with one from before a restart.
-            execute("UPDATE api_playlist_job SET state='waiting' WHERE state='working'")
+            // What a model was started for in the last day. A job goes with its playlist; what it cost doesn't.
+            execute("CREATE TABLE IF NOT EXISTS api_playlist_run(user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,at INTEGER NOT NULL)")
         }
+    }
+    /** For a server that serves, not for a command on the command line beside one that does. */
+    fun start() {
+        // What a job was given lives in memory, so nobody can go on with one from before a restart.
+        db.write { execute("UPDATE api_playlist_job SET state='waiting' WHERE state='working'") }
         scope.launch { while (isActive) { delay(LOOK_EVERY); runCatching { tidy() }.onFailure { log.warn("Looking after playlist jobs failed", it) } } }
     }
     override fun close() { scope.cancel() }
@@ -156,6 +161,7 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
         get(user, id)
     }
     private fun Db.Session.queue(user: User, recipe: Recipe, kind: String) {
+        if (long("SELECT (SELECT COUNT(*) FROM api_playlist_run WHERE user_id=? AND at>?)+(SELECT COUNT(*) FROM api_playlist_job WHERE user_id=? AND kind<>'ideas' AND state='waiting')", user.id, clock() - DAY, user.id) >= ctx.config.playlistsPerDay) throw ApiProblem(429, "rate-limited", "That was enough playlists for one day")
         if (long("SELECT COUNT(*) FROM api_playlist_job WHERE user_id=? AND state='waiting'", user.id) >= MOST_WAITING) throw ApiProblem(429, "rate-limited", "Too many playlists are waiting")
         execute("INSERT INTO api_playlist_job(id,user_id,recipe_id,kind,state,maker,created) VALUES(?,?,?,?,'waiting',?,?)", UUID.randomUUID().toString(), user.id, recipe.id, kind, recipe.maker, clock())
         execute("DELETE FROM api_playlist_job WHERE user_id=? AND state NOT IN ('waiting','working') AND created<?", user.id, clock() - 90 * DAY)
@@ -173,8 +179,10 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
         val recipe = recipe(user.id, id) ?: throw ApiProblem(404, "not-found")
         val before = recipe.previous; val playlist = recipe.playlist
         if (before == null || playlist == null || ctx.apiUserData.lines(playlist).map { it.second } != recipe.made?.songs?.map { it.track }) throw ApiProblem(409, "conflict", "There is nothing to undo")
-        val entries = ctx.apiUserData.put(playlist, user, before.title, before.description, before.songs.map { it.track }, before.songs.map { it.entry })
-        val now = Version(before.title, before.description, before.request, before.at, before.songs.zip(entries) { line, entry -> Version.Line(entry, line.track, line.note, line.mine) }, before.missing)
+        // A song that has left the library since can't come back.
+        val here = ctx.apiUserData.lines(playlist).map { it.second }.toSet(); val songs = before.songs.filter { it.track in here || ctx.access.canReadCatalog(user.id, "track", it.track) }
+        val entries = ctx.apiUserData.put(playlist, user, before.title, before.description, songs.map { it.track }, songs.map { it.entry })
+        val now = Version(before.title, before.description, before.request, before.at, songs.zip(entries) { line, entry -> Version.Line(entry, line.track, line.note, line.mine) }, before.missing)
         execute("UPDATE api_playlist_recipe SET made=?,previous=NULL,request=? WHERE user_id=? AND id=?", now.json().toString(), before.request, user.id, id)
         tell(user.id, id); scope.launch { runCatching { recount(user.id) } }; get(user, id)
     }
@@ -235,24 +243,25 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
 
     class MakerName(val id: String, val name: String)
     /** A job somebody is working on. Its token opens the tools of this one job and nothing else, and is gone with it. */
-    class Session internal constructor(val job: String, val user: String, val recipe: String?, internal val secret: ByteArray, internal val tools: PlaylistTools?, @Volatile internal var alive: Long) { @Volatile internal var told = 0L; @Volatile internal var untold = false }
+    class Session internal constructor(val job: String, val user: String, val recipe: String?, internal val secret: ByteArray, internal val tools: PlaylistTools?, internal val allowed: () -> Boolean, internal val began: Long) { @Volatile internal var alive = began; @Volatile internal var told = 0L; @Volatile internal var untold = false }
     private val sessions = ConcurrentHashMap<String, Session>()
     private val random = SecureRandom()
 
-    fun session(job: String, token: String): Session? = sessions[job]?.takeIf { MessageDigest.isEqual(it.secret, secret(token)) }
+    /** The job a token opens, for as long as whoever fetched it may still fetch jobs, and never longer than [LONGEST]. */
+    fun session(job: String, token: String): Session? = sessions[job]?.takeIf { MessageDigest.isEqual(it.secret, secret(token)) && clock() - it.began <= LONGEST && it.allowed() }
     private fun secret(token: String) = MessageDigest.getInstance("SHA-256").digest(token.toByteArray())
 
-    /** The next job for one of [offered], with everything its model needs, or null when there is none. Asking in vain writes nothing. */
-    fun claim(user: User, offered: List<MakerName>): JsonObject? {
+    /** The next job for one of [offered], with everything its model needs, or null when there is none. Asking in vain writes nothing. Its tools ask [allowed] at every call. */
+    fun claim(user: User, offered: List<MakerName>, allowed: () -> Boolean = { true }): JsonObject? {
         val known = db.read { query("SELECT id,name FROM api_playlist_maker WHERE user_id=? AND seen>?", user.id, clock() - SAY_EVERY) { it.string("id") to it.string("name") }.toMap() }
         if (offered.any { known[it.id] != it.name }) db.write { offered.forEach { execute("INSERT INTO api_playlist_maker(user_id,id,name,seen) VALUES(?,?,?,?) ON CONFLICT(user_id,id) DO UPDATE SET name=excluded.name,seen=excluded.seen", user.id, it.id, it.name, clock()) } }
         if (!db.read { next(user.id, offered) != null || ideasDue(user.id) }) return null
         val job = db.write {
             val next = next(user.id, offered) ?: if (!ideasDue(user.id)) return@write null else UUID.randomUUID().toString().also { execute("INSERT INTO api_playlist_job(id,user_id,kind,state,created) VALUES(?,?,'ideas','waiting',?)", it, user.id, clock()) }
             execute("UPDATE api_playlist_job SET state='working',started=?,attempts=attempts+1 WHERE id=?", clock(), next)
-            single("SELECT * FROM api_playlist_job WHERE id=?", next, map = ::job)
+            single("SELECT * FROM api_playlist_job WHERE id=?", next, map = ::job)?.also { if (it.kind != "ideas") { execute("DELETE FROM api_playlist_run WHERE at<=?", clock() - DAY); execute("INSERT INTO api_playlist_run(user_id,at) VALUES(?,?)", user.id, clock()) } }
         } ?: return null
-        val ready = try { begin(user, job) } catch (e: Exception) { log.warn("Preparing a playlist job failed", e); release(job.id, "server-error"); throw e }
+        val ready = try { begin(user, job, allowed) } catch (e: Exception) { log.warn("Preparing a playlist job failed", e); release(job.id, "server-error"); throw e }
         return db.write {
             if (string("SELECT state FROM api_playlist_job WHERE id=?", job.id) != "working") { sessions.remove(job.id); null } else { job.recipe?.let { tell(user.id, it) }; ready }
         }
@@ -264,7 +273,7 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
         return last < clock() - IDEAS_EVERY && long("SELECT COALESCE(MAX(played),0) FROM annotation WHERE user_id=?", user) > last
     }
 
-    private fun begin(user: User, job: Job): JsonObject {
+    private fun begin(user: User, job: Job, allowed: () -> Boolean): JsonObject {
         val listener = listener(user); val recipe = job.recipe?.let { id -> db.read { recipe(user.id, id) } }
         val request = recipe?.request.orEmpty(); val seed = job.id.hashCode().toLong()
         lateinit var system: String; lateinit var prompt: String; var tools: PlaylistTools? = null
@@ -277,7 +286,7 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
             else -> prepare(user, listener, recipe!!, seed).let { tools = it.tools; system = it.prompts.system(); prompt = it.prompt }
         }
         val token = "dulcet_job_" + Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32).also(random::nextBytes))
-        sessions[job.id] = Session(job.id, user.id, job.recipe, secret(token), tools, clock())
+        sessions[job.id] = Session(job.id, user.id, job.recipe, secret(token), tools, allowed, clock())
         return j("id" to job.id, "kind" to job.kind, "maker" to job.maker, "system" to system, "prompt" to prompt, "tools" to if (tools == null) null else j("path" to "/dulcet/v1/playlist-jobs/${job.id}/mcp", "token" to token), "aliveEverySeconds" to 20)
     }
     private class Ready(val tools: PlaylistTools, val prompts: PlaylistPrompts, val facts: List<PlaylistFact>, val prompt: String)
@@ -313,14 +322,18 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
     }
     /** Whether the job is still wanted. */
     fun alive(user: User, job: String): String {
-        sessions[job]?.takeIf { it.user == user.id }?.let { it.alive = clock(); return "working" }
-        return db.read { single("SELECT state FROM api_playlist_job WHERE id=? AND user_id=?", job, user.id) { it.string("state") } } ?: throw ApiProblem(404, "not-found")
+        val state = db.read { single("SELECT state FROM api_playlist_job WHERE id=? AND user_id=?", job, user.id) { it.string("state") } }
+        val session = sessions[job]?.takeIf { it.user == user.id }
+        if (state == "working") session?.alive = clock() else if (session != null) sessions.remove(job)
+        return state ?: throw ApiProblem(404, "not-found")
     }
 
     /** The worker is through: its list goes in place, or what it [said] is read. Told twice, the second time changes nothing. */
     fun finish(user: User, id: String, worked: Boolean, said: String): String {
-        val job = db.read { single("SELECT * FROM api_playlist_job WHERE id=? AND user_id=?", id, user.id, map = ::job) } ?: throw ApiProblem(404, "not-found")
-        val session = sessions[id]
+        val session = sessions[id]?.takeIf { it.user == user.id }
+        val job = db.read { single("SELECT * FROM api_playlist_job WHERE id=? AND user_id=?", id, user.id, map = ::job) }
+        // A job goes with its playlist, when that is deleted.
+        if (job == null) { if (session != null) sessions.remove(id); throw ApiProblem(404, "not-found") }
         if (job.state != "working" || session == null) { sessions.remove(id); return job.state }
         val ideas = if (job.kind == "ideas") try { ideas(user, said) } catch (_: IllegalArgumentException) { emptyList() } else emptyList()
         return db.write {
@@ -329,7 +342,7 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
                 when (job.kind) {
                     "ideas" -> if (keep(user, ideas)) null else "no-answer"
                     "questions" -> if (keepQuestions(user, job.recipe!!, said)) null else "no-answer"
-                    else -> session.tools?.draft.let { draft -> if (draft != null && place(user, job.recipe!!, draft)) null else if (worked) "no-playlist" else "maker-failed" }
+                    else -> session.tools.let { tools -> val draft = tools?.draft; if (draft != null && place(user, job.recipe!!, draft, tools.own)) null else if (worked) "no-playlist" else "maker-failed" }
                 }
             } catch (_: IllegalArgumentException) { "no-answer" } catch (_: ApiProblem) { "not-allowed" }
             execute("UPDATE api_playlist_job SET state=?,problem=?,finished=? WHERE id=?", if (problem == null) "done" else "failed", problem, clock(), id)
@@ -337,23 +350,40 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
             if (problem == null) "done" else "failed"
         }
     }
-    /** Puts [draft] in place and says whether anything of it is left to hear: a scan can have taken songs away since it was saved. */
-    private fun Db.Session.place(user: User, id: String, draft: PlaylistDraft): Boolean {
+    /** Puts [draft] in place and says whether anything of it is left to hear: a scan can have taken songs away since it was saved. [mine] are the songs their owner had put in when the job began. */
+    private fun Db.Session.place(user: User, id: String, draft: PlaylistDraft, mine: Set<Song>): Boolean {
         val recipe = recipe(user.id, id) ?: return false; val made = recipe.made; val same = made?.request == recipe.request; val lines = recipe.playlist?.let { ctx.apiUserData.lines(it) }.orEmpty()
-        // A song that stays keeps the copy that was in the list.
-        val songs = draft.songs.mapNotNull { (song, note) -> (listOf(lines.firstOrNull { it.second in song.copies }?.second, song.track) + song.copies).firstOrNull { it != null && ctx.access.canReadCatalog(user.id, "track", it) }?.let { it to note } }
-        if (songs.isEmpty()) return false
+        val (own, out) = if (made == null) emptySet<String>() to emptySet() else changes(made, lines)
+        val gone = out + mine.filter { song -> lines.none { it.second in song.copies } }.map { it.track }
+        fun here(track: String) = ctx.access.canReadCatalog(user.id, "track", track)
+        // A song that stays keeps the copy that was in the list. One that was taken out while the model worked stays out.
+        val drafted = draft.songs.mapNotNull { (song, note) ->
+            val there = lines.firstOrNull { it.second in song.copies }?.second
+            if (same && there == null && song.copies.any(gone::contains)) null else (listOf(there, song.track) + song.copies).firstOrNull { it != null && here(it) }?.let { it to note }
+        }
+        if (drafted.isEmpty()) return false
+        // What was put in meanwhile stays in, and so does a song that can't be heard at the moment, which the model never saw.
+        val songs = if (same) keeping(drafted, lines.map { it.second }.filter { it in own || !here(it) }.toSet(), lines.map { it.second }) { track -> made!!.songs.firstOrNull { it.track == track }?.note.orEmpty() } else drafted
         val now = recipe.playlist?.let { single("SELECT name,comment FROM playlist WHERE id=?", it) { row -> row.string("name") to row.string("comment") } }
         // What they called it, on the outline or by hand, stays; so does a description of theirs.
         val title = if (now != null && (now.first != made?.title || same && recipe.title == null)) now.first else recipe.title ?: draft.title
         val description = if (now != null && now.second != made?.description) now.second else draft.description
-        val (own, gone) = if (made == null) emptySet<String>() to emptySet() else changes(made, lines)
         val before = if (made == null || now == null) null else Version(now.first, now.second, made.request, made.at, lines.map { (entry, track) -> Version.Line(entry, track, made.songs.firstOrNull { it.entry == entry || it.track == track }?.note.orEmpty(), track in own) }, made.missing)
         val playlist = recipe.playlist ?: UUID.randomUUID().toString()
         val entries = ctx.apiUserData.put(playlist, user, title, description, songs.map { it.first }, songs.map { (track) -> lines.firstOrNull { it.second == track }?.first })
         val next = Version(title, description, recipe.request, clock(), songs.zip(entries) { (track, note), entry -> Version.Line(entry, track, note, same && track in own) }, json(draft.missing.map { (artist, name) -> j("artist" to artist, "title" to name) }).jsonArray)
         execute("UPDATE api_playlist_recipe SET playlist_id=?,made=?,previous=?,removed=?,new_songs=0,expires=NULL WHERE user_id=? AND id=?", playlist, next.json().toString(), before?.json()?.toString(), json(if (same) recipe.removed + gone else emptySet()).toString(), user.id, id)
         return true
+    }
+    /** [list] with those of [stay] that it leaves out, each behind the song it follows in the list as it is [now]; what stands at the end there stays at the end. */
+    private fun keeping(list: List<Pair<String, String>>, stay: Set<String>, now: List<String>, note: (String) -> String): List<Pair<String, String>> {
+        val kept = list.toMutableList(); fun at(track: String) = kept.indexOfLast { it.first == track }
+        now.forEachIndexed { i, track ->
+            if (track !in stay || at(track) >= 0) return@forEachIndexed
+            val last = now.drop(i + 1).all { at(it) < 0 }
+            kept.add(if (last) kept.size else (now.take(i).map(::at).lastOrNull { it >= 0 } ?: -1) + 1, track to note(track))
+        }
+        return kept
     }
     private fun answer(said: String): JsonObject = said.indexOf('{').let { from -> if (from < 0) throw IllegalArgumentException() else Json.parseToJsonElement(said.substring(from, said.lastIndexOf('}') + 1)).jsonObject }
     private fun JsonObject.said(name: String, most: Int): String? = (get(name) as? JsonPrimitive)?.contentOrNull?.trim()?.take(most)?.takeIf(String::isNotEmpty)
@@ -396,7 +426,7 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
     }
     internal fun tidy() {
         for (session in sessions.values) runCatching {
-            if (clock() - session.alive > SILENT_AFTER) { val user = ctx.users.byId(session.user); if (session.tools?.draft != null && user != null) finish(user, session.job, true, "") else release(session.job, "maker-stopped") }
+            if (clock() - session.alive > SILENT_AFTER || clock() - session.began > LONGEST) { val user = ctx.users.byId(session.user); if (session.tools?.draft != null && user != null) finish(user, session.job, true, "") else release(session.job, "maker-stopped") }
             else if (session.untold && clock() - session.told >= TELL_EVERY) tellLater(session)
         }.onFailure { log.warn("Looking after a playlist job failed", it) }
         synchronized(held) { held.values.removeIf { clock() - it.used > KEEP_LIBRARY } }
@@ -444,6 +474,7 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
         private const val LOOK_EVERY = 5 * SECOND
         private const val TELL_EVERY = 2 * SECOND
         private const val SILENT_AFTER = 3 * MINUTE
+        private const val LONGEST = 60 * MINUTE
         private const val SETTLE = MINUTE
         private const val KEEP_LIBRARY = 30 * MINUTE
         private const val SAY_EVERY = 10 * MINUTE

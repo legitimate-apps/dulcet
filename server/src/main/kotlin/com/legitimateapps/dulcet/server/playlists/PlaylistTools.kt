@@ -19,7 +19,7 @@ class PlaylistDraft(val title: String, val description: String, val songs: List<
  * What a playlist maker can do: look through the library as [listener] knows it, and hand over one list. Reading needs
  * no further check, because the library holds only what this listener may hear; the list is checked here before it counts.
  */
-class PlaylistTools(private val db: Db, val listener: PlaylistListener, private val seed: Long, /** Notes of songs that stay in a list being updated. */ private val notes: Map<Song, String> = emptyMap(), /** Songs the listener put in, and those they took out. */ private val own: Set<Song> = emptySet(), private val removed: Set<Song> = emptySet()) {
+class PlaylistTools(private val db: Db, val listener: PlaylistListener, private val seed: Long, /** Notes of songs that stay in a list being updated. */ private val notes: Map<Song, String> = emptyMap(), /** Songs the listener put in, and those they took out. */ internal val own: Set<Song> = emptySet(), private val removed: Set<Song> = emptySet()) {
     private val library = listener.library
     private val shown = LinkedHashSet<Song>()
     /** Every song that came up so far, in order. */

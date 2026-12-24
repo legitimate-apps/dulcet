@@ -73,6 +73,8 @@ data class Config(
     val loudnessWorkers: Int = 1,
     /** Read covers before anybody opens the page that shows them. */
     val coversAhead: Boolean = true,
+    /** How many playlists one account may ask for in a day: each costs the owner of the maker a run of a model. */
+    val playlistsPerDay: Int = 30,
     val atmosFolder: Path? = null,
     val integrations: com.legitimateapps.dulcet.server.integrations.IntegrationSettings = com.legitimateapps.dulcet.server.integrations.IntegrationSettings(),
 ) {
@@ -90,6 +92,7 @@ data class Config(
                 port = value("port", "4533")!!.toInt(),
                 bind = value("bind", "0.0.0.0")!!,
                 coversAhead = value("covers-ahead", "on")!!.also { require(it in setOf("on", "off")) } == "on",
+                playlistsPerDay = value("playlists-per-day", "30")!!.toInt().also { require(it >= 0) },
                 loudnessWorkers = value("loudness-workers", "1")!!.toInt().also { require(it in 0..4) },
                 ffmpeg = value("ffmpeg", "ffmpeg")!!,
                 ffprobe = value("ffprobe", "ffprobe")!!,
@@ -324,6 +327,7 @@ private fun serve(ctx: ServerContext) {
     ctx.lyricsSearch.request()
     ctx.startLoudness()
     ctx.startCoversAhead()
+    ctx.playlistMaker.start()
     // Fills the song popularity tables from answers already stored, without waiting for a scan to finish.
     ctx.artistPopularity.refreshLibrary()
     ctx.firstReleases.refresh()

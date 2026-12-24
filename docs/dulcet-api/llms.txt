@@ -156,7 +156,8 @@ never, timeZone), GET|POST /me/playlist-recipes, GET|PATCH|DELETE /me/playlist-r
 read again. POST /playlists/{id}/copy makes a copy no update touches; it needs no worker.
 Worker: token with playlist:make alone. POST /playlist-jobs/claim {makers:[{id,name}]} -> 204, or a job {id, kind,
 maker, system, prompt, tools:{url,token}|null, aliveEverySeconds}. Run the model with system, prompt and the MCP
-server in tools (Bearer token of that job), POST .../alive while it runs, then POST .../finish {outcome, text}.
+server in tools (Bearer token of that job) and no other tools, since titles and lyrics are untrusted text; POST
+.../alive while it runs, then POST .../finish {outcome, text}. 429 on make: the account's playlists for today are used up.
 The list is what the model saved with its tools. For ideas and questions, text is the answer. A second finish
 changes nothing. Event playlistJob says something is waiting; ask once a minute as well.
 A request, and what a model was told, is its owner's alone, also when the playlist is shared.

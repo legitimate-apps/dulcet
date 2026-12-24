@@ -162,7 +162,7 @@ tokens buy nothing and make revocation harder.
 | `user:write` | Add and change: favourites, ratings, My Library additions, playlists (create, rename, insert, move), the queue and playback. |
 | `user:delete` | Remove what cannot be put back exactly: delete a playlist or its entries, remove from My Library, delete a play. |
 | `plays:write` | Record plays and report now playing. Nothing else. |
-| `playlist:make` | Fetch playlist jobs for this account and hand back what a model made of them. Nothing else: no reading, no other writing. |
+| `playlist:make` | Fetch playlist jobs for this account and hand back what a model made of them. A job carries what its model needs: what the listener plays and wrote about themselves, and tools to look through what they may hear. No other reading, no other writing. |
 | `account` | Manage the user's own profile, tokens, app sessions and webhooks. Deleting the account also needs `user:delete` and a sign-in within the last 10 minutes. |
 | `admin` | Manage users, scans and settings. Granted only to admins. |
 | `offline_access` | Receive a refresh token. |
@@ -1144,21 +1144,25 @@ at. Play counts from another player can be brought in, matched by artist and tit
 
 **Updating.** Making a request again updates its playlist in place: the maker gets the list as it is
 now, what the listener put in or took out by hand, and what has come to the library since. What they
-put in stays and what they took out stays out, checked by the server. The old list plays on until the
-new one is saved, and `undo` brings it back once. `newSongs` says how much has come since, counted
-without a model. `POST /playlists/{playlistId}/copy` makes a copy that no update touches.
+put in stays and what they took out stays out, checked by the server, also when they do it while the
+maker is at work. The old list plays on until the new one is saved, and `undo` brings it back once.
+`newSongs` says how much has come since, counted without a model. `POST /playlists/{playlistId}/copy`
+makes a copy that no update touches.
 
 **A worker** creates its token through the ordinary sign-in with `playlist:make` alone. It says which
 makers it offers, takes one job at a time and gives the model `system`, `prompt` and, for a playlist,
 the MCP server in `tools`. While the model runs it calls `alive`; then it calls `finish`. The list is
 the one the model saved with its tools, never text from the worker. A worker that goes silent for three
-minutes loses the job, which counts if a list was saved and otherwise goes back in line, three times
-at most.
+minutes loses the job, which counts if a list was saved and otherwise goes back in line, three times at
+most. No job lasts longer than an hour. One account can ask for as many playlists a day as the server
+allows, 30 unless it is set otherwise; after that `/make` and `/questions` answer 429.
 
 *What the tokens open.* The worker's token fetches jobs of its own account and nothing else. A job's
-token reaches that job's tools and nothing else, is held only in memory and ends with the job. The
-tools read what the listener may hear; their one write hands over a list, which the server checks for
-songs that exist, that the listener may hear and that aren't doubled.
+token reaches that job's tools and nothing else, is held only in memory and ends with the job, or with
+the worker's own token if that ends first. Titles, names and lyrics are untrusted text: run the model
+without a shell, files or the web. The tools read what the listener may hear; their one write hands
+over a list, which the server checks for songs that exist, that the listener may hear and that aren't
+doubled.
 
 ## Verified connections
 
