@@ -24,6 +24,9 @@ internal class DulcetLibraryTestServer(val inner: SessionTestServer = SessionTes
     var advertise = true
     var advertisedVersions: List<Int> = listOf(1, 2)
     var shows: String = "added"
+
+    /** The `server` object as the server writes it, or null for one that has none. */
+    var serverTotals: String? = null
     var atmosSongId: String? = null
 
     /** `getArtists` names a picture for every artist; song and album credits never do. */
@@ -167,7 +170,7 @@ internal class DulcetLibraryTestServer(val inner: SessionTestServer = SessionTes
             """{"id":"${m.id}","title":"Song ${m.id}","album":"${album.name}","albumId":"${album.id}","artist":"Artist One","artistId":"artist-1","duration":60,"dulcetInLibrary":true$mix}"""
         }
         val counts = listOf("artist", "album", "song").map { kind -> members.count { it.kind == kind } }
-        val showsField = if (2 in advertisedVersions) ""","shows":"$shows"""" else ""
+        val showsField = (if (2 in advertisedVersions) ""","shows":"$shows"""" else "") + serverTotals?.let { ""","server":$it""" }.orEmpty()
         return envelope(
             """"dulcetLibrary":{"artistCount":${counts[0]},"albumCount":${counts[1]},"songCount":${counts[2]}$showsField""" +
                 (clock?.let { ""","changed":"$it"""" } ?: "") +
@@ -1197,6 +1200,24 @@ class MyLibraryTest {
         assertEquals(listOf(albumId(3)), snap.albumIds())
         assertFalse(session.myLibrary.setShowsEverything(true))
         assertEquals(0, server.count("setDulcetLibraryShows"))
+    }
+
+    @Test
+    fun theServersNumbersComeWithTheLibraryAndWithEveryLaterLook() = sessionTest { env ->
+        val server = DulcetLibraryTestServer()
+        server.serverAdd("album", albumId(3))
+        val session = online(session(env, server))
+        session.myLibrary.refresh()
+        fun totals() = session.myLibrary.snapshot(MyLibrarySort.RecentlyAdded).serverTotals
+        assertNull(totals(), "a server that does not say")
+
+        server.serverTotals = """{"artistCount":789,"albumCount":4458,"songCount":44051,"genreCount":585,"playlistCount":3}"""
+        assertEquals(MyLibraryRefreshOutcome.Unchanged, session.myLibrary.refresh())
+        assertEquals(ServerLibraryTotals(789, 4458, 44051, 585, 3), totals(), "though nothing in the person's own library changed")
+
+        server.serverTotals = """{"artistCount":789,"albumCount":4458}"""
+        session.myLibrary.refresh()
+        assertNull(totals(), "half an answer is none")
     }
 
     @Test
