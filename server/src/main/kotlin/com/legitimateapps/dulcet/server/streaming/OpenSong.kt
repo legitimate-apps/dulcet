@@ -42,6 +42,8 @@ internal class OpenSong(
     private var move = 0
     private var running = false
     private var body: InputStream? = null
+    /** When the running request last delivered something; 0 until it has. */
+    private var gotAt = 0L
     private var failure: Throwable? = null
     /** Whether it broke for good; whoever wants the song then opens it anew. */
     val failed get() = synchronized(lock) { failure != null }
@@ -57,7 +59,7 @@ internal class OpenSong(
         while (true) {
             ensureActive()
             // Together, or a jump in between would put the old place's sound at the new one.
-            val (start, mine) = synchronized(lock) { missing(at)?.also { at = it }.also { running = it != null } to move }
+            val (start, mine) = synchronized(lock) { missing(at)?.also { at = it }.also { running = it != null; gotAt = 0 } to move }
             if (start == null) { wake.receive(); continue }
             var uri: URI? = null
             try {
@@ -101,6 +103,7 @@ internal class OpenSong(
                     // A song may end a little before the length it declared; the rest is silence. One that breaks off is asked for again.
                     if (read < 0 && size - at > SHORT) throw SongFailure("the song broke off")
                     if (read < 0) while (at < size) fill(buffer.apply { fill(0) }, buffer.size) else fill(buffer, read)
+                    gotAt = System.nanoTime()
                     at < size && (at % BLOCK != 0L || filled[(at / BLOCK).toInt()] < length((at / BLOCK).toInt()))
                 }
                 news.value++
@@ -131,7 +134,6 @@ internal class OpenSong(
         val block = (offset / BLOCK).toInt()
         val into = (offset % BLOCK).toInt()
         var movedAt = 0L
-        var newsAt = System.nanoTime()
         return withTimeoutOrNull(WAIT_MILLIS) {
             var part: ByteArray? = null
             while (part == null) {
@@ -141,25 +143,35 @@ internal class OpenSong(
                     else {
                         failure?.let { throw it }
                         // Two readers far apart would pull the request to and fro, so each moves it now and then only.
-                        // A request that has brought nothing for a while is given up and made again.
-                        val stalled = System.nanoTime() - maxOf(newsAt, movedAt) > STALL_NANOS
+                        // A request that began to deliver and then stopped is given up and made again.
+                        val stalled = gotAt != 0L && System.nanoTime() - gotAt > STALL_NANOS
                         val coming = !stalled && running && offset >= at - at % BLOCK && offset <= at + SOON
                         if (!coming && System.nanoTime() - movedAt > PATIENCE_NANOS) {
                             movedAt = System.nanoTime()
-                            at = offset - into
-                            move++
-                            running = true
-                            runCatching { body?.close() }
-                            body = null
-                            wake.trySend(Unit)
+                            moveTo(offset - into)
                         }
                     }
                 }
-                if (part == null && withTimeoutOrNull(1_000) { news.first { it != seen } } != null) newsAt = System.nanoTime()
+                if (part == null) withTimeoutOrNull(1_000) { news.first { it != seen } }
             }
             used = System.nanoTime()
             part
-        } ?: throw SongFailure("the song stopped arriving")
+        } ?: run {
+            // Whoever asks next gets a new request, not the one that hangs.
+            synchronized(lock) { if (failure == null && filled[block] <= into) moveTo(offset - into) }
+            throw SongFailure("the song stopped arriving")
+        }
+    }
+
+    /** Gives the running request up for one at [place]; called with the lock held. */
+    private fun moveTo(place: Long) {
+        at = place
+        move++
+        running = true
+        gotAt = 0
+        runCatching { body?.close() }
+        body = null
+        wake.trySend(Unit)
     }
 
     fun close() {
