@@ -1399,7 +1399,8 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
                 )
             ),
             rows: rows,
-            topResultIndex: top
+            topResultIndex: top,
+            serverPending: publication.serverPending
         )
     }
 }

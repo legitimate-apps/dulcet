@@ -138,14 +138,6 @@ enum DulcetReaderCopy {
         deviceOffline ? DulcetStrings.offlineUnavailable : DulcetStrings.trackStreamingUnavailable
     }
 
-    /// A scope describes where rows came from. The screen's connection status describes why.
-    static func searchScopeLabel(_ scope: DulcetReaderSearchScope?) -> String? {
-        switch scope {
-        case .deviceWhileServerPending: DulcetStrings.readerSearchScopeDevice
-        default: nil
-        }
-    }
-
     static func countKind(_ items: [DulcetReaderItem]) -> DulcetReaderCountKind {
         guard let first = items.first?.kind, items.allSatisfy({ $0.kind == first }) else { return .items }
         return switch first {

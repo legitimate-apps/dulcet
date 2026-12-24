@@ -1369,7 +1369,7 @@ public class AppleLibrarySearchSubscription internal constructor(
         val numbered = AppleLibrarySearchPublication(
             publication.query, sequence, publication.scope, publication.errorKind,
             publication.seenArtistCount, publication.seenAlbumCount, publication.seenTrackCount, publication.rows,
-            publication.topResultIndex,
+            publication.topResultIndex, publication.serverPending,
         )
         memory.shown(numbered.query, numbered.rows)
         client.onMain { deliver(numbered) }
@@ -1395,6 +1395,7 @@ public class AppleLibrarySearchSubscription internal constructor(
         seenTrackCount = null,
         rows = memory.failureRows,
         topResultIndex = null,
+        serverPending = false,
     )
 
     /** Made on a closed client: one statement of fact, never silence. */
@@ -1407,7 +1408,7 @@ public class AppleLibrarySearchSubscription internal constructor(
     /** `closed`, for the query last typed. */
     private fun emitClosed() {
         val publication = AppleLibrarySearchPublication(
-            lastTyped.load() ?: "", 1, "deviceServerFailed", "closed", null, null, null, emptyList(), null,
+            lastTyped.load() ?: "", 1, "deviceServerFailed", "closed", null, null, null, emptyList(), null, false,
         )
         client.onMain { listener.load()?.onSearchPublication(publication) }
     }

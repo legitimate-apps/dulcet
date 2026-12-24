@@ -1426,7 +1426,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
     /// 1. A favourite made on an album page shows at once and reaches the server (CONF-84).
     /// 2. A fresh launch with only the saved account opens Listen Now, reconnects without a tap,
     ///    and still shows that favourite (CONF-76, CONF-10b).
-    /// 3. Search finds the album after reconnect and clears the device-only scope.
+    /// 3. Search finds the album after reconnect.
     /// 4. Removing the favourite reaches the server, leaving the fixture as it started.
     /// The server is read back over `/rest` with the disposable account.
     @MainActor
@@ -1519,11 +1519,6 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         let firstResult = dulcetSearchResults(in: app).firstMatch
         XCTAssertTrue(firstResult.waitForExistence(timeout: 10),
             "Connected search must answer: " + app.debugDescription)
-        // The scope's icon carries the same identifier; the sentence is the text.
-        let scope = app.staticTexts["dulcet.search.scope"].firstMatch
-        XCTAssertTrue(scope.waitForNonExistence(timeout: 30),
-            "The device-only search scope must clear after the server answers")
-        let scopeLabel = scope.exists ? scope.label : "<none>"
         let resultLabel = firstResult.exists ? firstResult.label : "<none>"
         // The ranker orders by match tier, then type (spec §16.15), so the album need not be rank 0:
         // it must be among the device's rows. Rank 0 is only reported.
@@ -1577,7 +1572,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         XCTAssertEqual(awaitServerAlbumStarred(album, configuration: configuration, expected: false, timeout: 20), false,
             "Removing the favourite must reach the server")
         print("DULCET READER PROOF PASS destination=\(compact ? "compact" : "regular")"
-            + " relaunch=auto-connected scope=\(scopeLabel.debugDescription) rank0=\(resultLabel.debugDescription)"
+            + " relaunch=auto-connected rank0=\(resultLabel.debugDescription)"
             + " album-row=\(albumRank)")
     }
 

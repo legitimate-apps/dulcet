@@ -5314,7 +5314,7 @@ than a committed generation. What changes is that **the result carries an honest
 | scope | when | label |
 |---|---|---|
 | `serverAndDevice` | the server search completed and local rows were merged | none needed, or "Your server" |
-| `deviceWhileServerPending` | fewer than two characters, or the server request is in flight | "On this device" until replaced |
+| `deviceWhileServerPending` | too few letters for this server (§18.1), or the request is in flight | nothing: a line that comes and goes moves the rows under it |
 | `deviceOffline` | the server is unreachable | Android: "Searching what's available offline — 1,204 albums and 9,870 tracks on this device". Apple: the shared connection status names the confirmed cause, and each row says whether it plays (§28, 2026-11-27) |
 | `deviceServerFailed(kind)` | the server search failed | Android: the device label plus the §18.12 kind. Apple: transport failures use the same connection status as `deviceOffline`. Other failures are stated when there are no matches to show. |
 
@@ -8813,6 +8813,10 @@ argue against the recorded rationale — not as filling in a blank.
 **2026-12-24 — `search3` states `dulcetListens` for artists and albums, and answers for the artist when the song isn't here
 (§18.1).** The figure is the listens of their songs together, an artist's by the albums that are theirs. Equal matches go by it.
 One letter brings the names that begin with it. The empty search, which lists the whole library, is as before.
+
+**2026-12-24 — A search no longer says "On this device" while the server's answer is on its way (§16.15).** The line stood
+above the results for about half a second and the whole page moved up when it went. The publication says instead whether the
+server was asked (`serverPending`), so one letter with nothing on the device waits for a server that answers one letter.
 
 **2026-12-24 — A station passes songs that are gone (§12.12).** On Apple a "not found" that was a song's very first
 answer lost its code on the way to the core and stopped the queue; it keeps it now and the song is skipped, a library

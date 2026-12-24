@@ -576,13 +576,6 @@ struct DulcetSearchView: View {
         ScrollView {
             // Tight enough that the first row under a second heading shows on the first screen.
             VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
-                if let label = reader?.scopeLabel {
-                    Label(label, systemImage: "wifi.slash")
-                        .font(.caption.weight(.medium))
-                        .dulcetForeground(.secondaryTextOnWindow)
-                        .lineLimit(nil)
-                        .accessibilityIdentifier("dulcet.search.scope")
-                }
                 if selectedGroup != nil {
                     Button(DulcetStrings.searchAllResults) { selectedGroup = nil }
                         .buttonStyle(.borderless)
@@ -680,12 +673,6 @@ struct DulcetSearchView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: DulcetSpacing.xl) {
                     pageHeading
-                    if let label = reader?.scopeLabel {
-                        Label(label, systemImage: "desktopcomputer")
-                            .font(.caption.weight(.medium))
-                            .dulcetForeground(.secondaryTextOnWindow)
-                            .accessibilityIdentifier("dulcet.search.scope")
-                    }
                     if let selectedGroup {
                         everyMatch(selectedGroup, width: width)
                     } else {
@@ -840,13 +827,6 @@ struct DulcetSearchView: View {
                     .font(.footnote)
                     .dulcetForeground(.secondaryTextOnWindow)
                     .accessibilityIdentifier("dulcet.search.resultCount")
-            }
-            if let label = reader?.scopeLabel {
-                Label(label, systemImage: "iphone")
-                    .font(.caption.weight(.medium))
-                    .dulcetForeground(.secondaryTextOnWindow)
-                    .lineLimit(nil)
-                    .accessibilityIdentifier("dulcet.search.scope")
             }
             // Selection is the macOS Table's idiom; touch shares the library's single-activation
             // idiom instead -- one press on a row routes its semantic action (play a track, open
@@ -1467,11 +1447,9 @@ struct DulcetReaderSearchContent {
     var isSettlingConnection = false
     /// These rows are for the words before; they stay until those for the new ones are there.
     var isHeldOver = false
+    /// This device's own first answer is a moment away. The page from before the first letter stays for it.
+    var isAboutToAnswer = false
     let onActivate: (DulcetReaderSearchRow) -> Void
-
-    var scopeLabel: String? {
-        isSettlingConnection ? nil : DulcetReaderCopy.searchScopeLabel(publication?.scope)
-    }
 
     /// What the screen says for the reader's search (§16.15).
     enum Presentation: Equatable {
@@ -1494,7 +1472,7 @@ struct DulcetReaderSearchContent {
     var presentation: Presentation {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return .idle }
-        guard let publication else { return isDeviceOnly ? .checkingDevice : .waiting }
+        guard let publication else { return isAboutToAnswer ? .idle : isDeviceOnly ? .checkingDevice : .waiting }
         if !publication.rows.isEmpty { return .rows }
         if isSettlingConnection, !isDeviceOnly, publication.scope.isConnectionFailure { return .waiting }
         switch publication.scope {
@@ -1502,7 +1480,7 @@ struct DulcetReaderSearchContent {
             if isDeviceOnly { return .offlineNoMatches(nil) }
             // Nothing on the device yet; the server's answer is still coming for a query it is
             // asked. The core bounds this wait (LibrarySearchConfig.serverAnswerDeadlineMillis).
-            return trimmed.count >= 2 ? .waiting : .noMatches
+            return publication.serverPending ? .waiting : .noMatches
         case .serverAndDevice:
             return .noMatches
         case let .deviceServerFailed(kind, _):

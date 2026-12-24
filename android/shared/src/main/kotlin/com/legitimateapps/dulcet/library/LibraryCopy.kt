@@ -204,10 +204,9 @@ public fun Resources.orderLine(publication: AndroidLibraryPublication): String? 
         getString(if (publication.freshness.isOffline()) R.string.library_local_view else R.string.library_sorted_device)
     } else null
 
-/** The label of a search's scope (§16.15); null when the server answered and nothing needs saying. */
+/** The label of a search's scope (§16.15); null when the server answered or is about to: a line that comes and goes would move the rows. */
 public fun Resources.searchScopeLabel(scope: AndroidLibrarySearchScope?): String? = when (scope) {
-    null, AndroidLibrarySearchScope.ServerAndDevice -> null
-    AndroidLibrarySearchScope.DeviceWhileServerPending -> getString(R.string.search_scope_device)
+    null, AndroidLibrarySearchScope.ServerAndDevice, AndroidLibrarySearchScope.DeviceWhileServerPending -> null
     is AndroidLibrarySearchScope.DeviceOffline -> getString(
         R.string.search_scope_offline,
         getQuantityString(R.plurals.search_scope_albums, scope.seen.albums.toQuantity(), scope.seen.albums),

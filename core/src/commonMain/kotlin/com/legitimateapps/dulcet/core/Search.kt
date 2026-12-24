@@ -333,6 +333,8 @@ internal data class LibrarySearchPublication(
      * to lead (see [topResultIndex]). The rows themselves never move for it.
      */
     val topResultIndex: Int? = null,
+    /** The server's answer to [query] is on its way. False when it is not asked: too few letters for it. */
+    val serverPending: Boolean = false,
 )
 
 /**
@@ -384,7 +386,7 @@ internal class LibrarySearchSession(
     private val local = SeenCacheSearch(reader.cache, reader.downloads)
 
     /** Dulcet Server answers one letter with the best-known names that begin with it; others with whatever holds it. */
-    val minimumServerQueryLength: Int get() = if (reader.listsSongsByTitle) 1 else config.minimumServerQueryLength
+    private val minimumServerQueryLength: Int get() = if (reader.listsSongsByTitle) 1 else config.minimumServerQueryLength
     private var text = ""
     private var generation = 0L
     private var serverJob: Job? = null
@@ -468,7 +470,7 @@ internal class LibrarySearchSession(
         }
         scope = if (serverUnreachable) SearchScope.DeviceOffline(local.counts()) else SearchScope.DeviceWhileServerPending
         publish(matches.userStates, checkCurrent)
-        if (normalizeSearchText(trimmed).isEmpty() || trimmed.length < minimumServerQueryLength) return
+        if (!asksServer(trimmed)) return
         val submitted = generation
         serverJob = reader.scope.launch {
             delay(config.debounceMillis)
@@ -479,6 +481,8 @@ internal class LibrarySearchSession(
             }
         }
     }
+
+    private fun asksServer(trimmed: String) = normalizeSearchText(trimmed).isNotEmpty() && trimmed.length >= minimumServerQueryLength
 
     private fun cancelServerRead() {
         serverJob?.cancel()
@@ -633,7 +637,7 @@ internal class LibrarySearchSession(
 
     private fun reReadQuietly() {
         val trimmed = text.trim()
-        if (normalizeSearchText(trimmed).isEmpty() || trimmed.length < minimumServerQueryLength) {
+        if (!asksServer(trimmed)) {
             if (scope != SearchScope.DeviceWhileServerPending) query(text)
             return
         }
@@ -908,7 +912,7 @@ internal class LibrarySearchSession(
             ?: rows.indexOfFirst { it.lyricLine != null }.takeIf { it >= 0 }
         checkCurrent()
         sequence += 1
-        listener(LibrarySearchPublication(text, sequence, scope, rows, top))
+        listener(LibrarySearchPublication(text, sequence, scope, rows, top, serverPending = scope == SearchScope.DeviceWhileServerPending && asksServer(text.trim())))
     }
 
     private fun SearchResultItem.member(): CacheListMember = CacheListMember(

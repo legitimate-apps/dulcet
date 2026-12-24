@@ -235,6 +235,8 @@ public class AppleLibrarySearchPublication internal constructor(
     public val seenTrackCount: Long?,
     public val rows: List<AppleLibrarySearchRow>,
     public val topResultIndex: Int?,
+    /** The server's answer is on its way; false when this query is not sent to it. */
+    public val serverPending: Boolean,
 )
 
 /**
@@ -537,6 +539,7 @@ internal fun LibrarySearchPublication.toApple(): AppleLibrarySearchPublication {
         seenTrackCount = seen?.tracks,
         rows = rows.map { it.toApple(rankById.getValue(it.item.id)) },
         topResultIndex = topResultIndex,
+        serverPending = serverPending,
     )
 }
 

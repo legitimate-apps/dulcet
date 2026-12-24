@@ -2056,6 +2056,9 @@ public final class DulcetReaderSearchModel {
         session?.forgetSurface(DulcetReaderSurface(self))
     }
 
+    /// It has been asked, and answers from this device at once.
+    var isListening: Bool { subscription != nil }
+
     /// The publication for the text in the field: an older query's rows are not shown under a
     /// newer one.
     public var current: DulcetReaderSearchPublication? {

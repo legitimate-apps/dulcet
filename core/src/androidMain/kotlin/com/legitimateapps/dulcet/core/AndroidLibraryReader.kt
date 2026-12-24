@@ -1576,7 +1576,7 @@ public class AndroidLibrarySearch internal constructor(
 
     private fun publish(publication: LibrarySearchPublication) {
         val converted = try {
-            publication.toAndroid(sequence + 1, session?.minimumServerQueryLength ?: LibrarySearchConfig().minimumServerQueryLength)
+            publication.toAndroid(sequence + 1)
         } catch (_: Throwable) {
             readerFailed()
         }
