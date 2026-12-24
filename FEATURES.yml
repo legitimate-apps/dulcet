@@ -6660,7 +6660,7 @@
       "platforms": {
         "macos": {
           "status": "partial",
-          "reason": "Core: PlaylistPeopleTest in :core:jvmTest (someone added is on the page and in the list before the server answers and gone again when it refuses; a shared playlist opened without a connection is new no longer, the server hears it at the next one, and a list read later doesn't bring it back). DulcetKit: thePeopleOfAPlaylistAreNamedInOneLine in PlaylistLibrariesTests (the line of names for two, three and many, with the person first on the page and last in a list). Not yet looked at in the app, and not yet a UI test.",
+          "reason": "Core: PlaylistPeopleTest in :core:jvmTest (someone added is on the page and in the list before the server answers and gone again when it refuses; a shared playlist opened without a connection is new no longer, the server hears it at the next one, and a list read later doesn't bring it back). DulcetKit: thePeopleOfAPlaylistAreNamedInOneLine in PlaylistLibrariesTests (the line of names for two, three and many, with the person first on the page and last in a list). The names on a playlist's page and in the list, New in the list and the sidebar, adding, removing, leaving one that is in the Server Library, the question before stopping, a change the server refuses and the page without a connection were used in the Mac app against a disposable Dulcet Server with made-up accounts, mostly in light, the maker's and the member's page in dark too; not yet a UI test.",
           "promotion_condition": {
             "status": "blocked",
             "blocked_on": "playlist-people-ui-proof",
@@ -6669,7 +6669,7 @@
         },
         "ios": {
           "status": "partial",
-          "reason": "Core: PlaylistPeopleTest in :core:jvmTest (someone added is on the page and in the list before the server answers and gone again when it refuses; a shared playlist opened without a connection is new no longer, the server hears it at the next one, and a list read later doesn't bring it back). DulcetKit: thePeopleOfAPlaylistAreNamedInOneLine in PlaylistLibrariesTests (the line of names for two, three and many, with the person first on the page and last in a list). The names on a playlist's page and in the list, New and the number on Library's tab, adding, removing, stopping and leaving were used on an iPhone 18 Pro simulator against a disposable Dulcet Server with made-up accounts, in light and dark; not yet a UI test.",
+          "reason": "Core: PlaylistPeopleTest in :core:jvmTest (someone added is on the page and in the list before the server answers and gone again when it refuses; a shared playlist opened without a connection is new no longer, the server hears it at the next one, and a list read later doesn't bring it back). DulcetKit: thePeopleOfAPlaylistAreNamedInOneLine in PlaylistLibrariesTests (the line of names for two, three and many, with the person first on the page and last in a list). The names on a playlist's page and in the list, New and the number on Library's tab, adding, removing, stopping and leaving were used on an iPhone 18 Pro simulator against a disposable Dulcet Server with made-up accounts, in light and dark, and the maker's page with the largest text; not yet a UI test.",
           "promotion_condition": {
             "status": "blocked",
             "blocked_on": "playlist-people-ui-proof",
@@ -6678,7 +6678,7 @@
         },
         "ipados": {
           "status": "partial",
-          "reason": "Core: PlaylistPeopleTest in :core:jvmTest (someone added is on the page and in the list before the server answers and gone again when it refuses; a shared playlist opened without a connection is new no longer, the server hears it at the next one, and a list read later doesn't bring it back). DulcetKit: thePeopleOfAPlaylistAreNamedInOneLine in PlaylistLibrariesTests (the line of names for two, three and many, with the person first on the page and last in a list). Not yet looked at in the app, and not yet a UI test.",
+          "reason": "Core: PlaylistPeopleTest in :core:jvmTest (someone added is on the page and in the list before the server answers and gone again when it refuses; a shared playlist opened without a connection is new no longer, the server hears it at the next one, and a list read later doesn't bring it back). DulcetKit: thePeopleOfAPlaylistAreNamedInOneLine in PlaylistLibrariesTests (the line of names for two, three and many, with the person first on the page and last in a list). The names on a playlist's page and in the list, New in the list, adding, removing, the questions before stopping and leaving, and a change the server refuses were used on an 11-inch iPad Pro simulator against a disposable Dulcet Server with made-up accounts, in light, the maker's and the member's page in dark and with the largest text too, and without a connection in dark; not yet a UI test.",
           "promotion_condition": {
             "status": "blocked",
             "blocked_on": "playlist-people-ui-proof",
