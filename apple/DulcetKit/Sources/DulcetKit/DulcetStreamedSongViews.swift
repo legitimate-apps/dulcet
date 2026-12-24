@@ -32,8 +32,8 @@ private struct DulcetSongRequestWatch: ViewModifier {
                 }
                 reader.refreshWishlist(.init())
                 while (try? await Task.sleep(for: .seconds(30))) != nil {
-                    // Only a request that is on its way changes by itself.
-                    if model.publication?.wishes.contains(where: { !$0.isRefused && !["fulfilled", "unavailable"].contains($0.wish?.state) }) == true {
+                    // A request changes by itself until its music is there, also after it once said there is none.
+                    if model.publication?.wishes.contains(where: { !$0.isRefused && $0.wish?.state != "fulfilled" }) == true {
                         reader.refreshWishlist(.init())
                     }
                 }
