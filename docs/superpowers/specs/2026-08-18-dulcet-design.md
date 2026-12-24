@@ -8781,6 +8781,15 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-23 — The people of a playlist, in the app (`dulcetLibrary` v4, §29.9).** Whoever made a playlist and
+may share adds and removes people who have an account on the server, and each of them can leave. The playlist's
+page and its row in My Library name them, and one that somebody shared is new until the person opens it. A change
+shows before the server answers and is taken back when it refuses. The word that a playlist was opened is the
+only one that waits for a connection; everything else about people needs the server. Version 4 covers these calls,
+so the app asks for nothing else. The core keeps the names and the "new" on `cache_playlist` (SQLDelight schema
+v24) and a playlist's page of people as it was last read. **OBSERVED** in `PlaylistPeopleTest`, against an
+in-process server that answers by the wire contract.
+
 **2026-12-23 — The Mac's Songs are as long as the server's list, and the reader can go to a place in it (§16.9, §16.12).**
 Where the server gives a total, the table has a row for every song and one that is not read yet is empty: it
 takes no selection, menu, play or drag, and VoiceOver passes over it. When the table rests on such rows, the
@@ -17986,6 +17995,14 @@ A playlist shared with people by name says so to those in it: `dulcetPeople` is 
 included, and `getPlaylist` names who added each song (`dulcetAddedBy`, `dulcetAddedById`, `dulcetAddedByMe`).
 Its rows then end in a small disc with that person's initial, "Y" on one's own. A song whose adder the server
 doesn't know has none, and nobody outside the playlist is told any of this.
+
+`dulcetPeopleNames` names the first five of them, the maker first, and `dulcetNew` marks a playlist that somebody
+shared and the person hasn't opened. `getDulcetPlaylistPeople` answers who is in it and, for a maker who may
+share, who could be added; only then does the app offer to change anything. `updateDulcetPlaylistPeople` adds and
+removes, or leaves, and its answer goes into the cached playlist, so no list has to be read again for it. After
+leaving, the list is read anew. `seenDulcetPlaylist` follows when the person opens the page; opened without a
+connection, the mark goes at once and the call is sent with the outboxes at the next one, and a list read before
+that doesn't bring it back. People are told apart by id, because two can have one name.
 
 **One seam for the wire.** Detection, paging and add/remove go through `MyLibraryTransport`.
 `OpenSubsonicMyLibraryTransport` is the only implementation; another protocol can replace it
