@@ -63,7 +63,7 @@ enum DulcetCollectionDownloadState: Equatable {
 }
 
 /// The circle after Play: an arrow that downloads, a ring that fills, then a check. The ring and the check
-/// open to Remove Download, so one tap never takes music off the device.
+/// ask first, so one tap never takes music off the device.
 struct DulcetCollectionDownloadAction: View {
     let state: DulcetCollectionDownloadState
     let identifier: String
@@ -71,39 +71,42 @@ struct DulcetCollectionDownloadAction: View {
     let download: (Bool) -> Void
     let remove: () -> Void
 
+    @State private var asks = false
+
     var body: some View {
-        Group {
+        Button {
+            if state == .offered { download(false) } else { asks = true }
+        } label: {
             switch state {
-            case .offered:
-                Button { download(false) } label: { mark("arrow.down") }
-                    .accessibilityLabel(DulcetStrings.download)
-            case .waitingForWiFi:
-                Menu {
-                    Button(DulcetStrings.downloadNow, systemImage: "arrow.down.circle") { download(true) }
-                    removeButton
-                } label: { mark("arrow.down").opacity(0.5) }
-                    .accessibilityLabel(DulcetStrings.downloadWaitingForWiFi)
+            case .offered: mark("arrow.down")
+            case .waitingForWiFi: mark("arrow.down").opacity(0.5)
             case let .arriving(count, of: total):
-                Menu { removeButton } label: {
-                    mark("arrow.down").hidden()
-                        .overlay { DulcetPlaylistDownloadRing(fraction: total == 0 ? 0 : Double(count) / Double(total), size: 20) }
-                }
-                .accessibilityLabel(total == 0 ? DulcetStrings.downloading : DulcetStrings.playlistDownloading(count, of: total))
-            case .here:
-                Menu { removeButton } label: { mark("checkmark") }
-                    .accessibilityLabel(DulcetStrings.downloaded)
+                mark("arrow.down").hidden()
+                    .overlay { DulcetPlaylistDownloadRing(fraction: total == 0 ? 0 : Double(count) / Double(total), size: 20) }
+            case .here: mark("checkmark")
             }
         }
-        .menuStyle(.button)
+        .accessibilityLabel(name)
         .buttonStyle(.bordered)
         .controlSize(.large)
         .buttonBorderShape(.circle)
+        .confirmationDialog(DulcetStrings.removeDownload, isPresented: $asks) {
+            if state == .waitingForWiFi {
+                Button(DulcetStrings.downloadNow) { download(true) }
+            }
+            Button(DulcetStrings.removeDownload, role: .destructive, action: remove)
+        }
         .accessibilityIdentifier(identifier)
     }
 
-    private var removeButton: some View {
-        Button(DulcetStrings.removeDownload, systemImage: "minus.circle", role: .destructive, action: remove)
-            .dulcetMenuGlyphs()
+    private var name: String {
+        switch state {
+        case .offered: DulcetStrings.download
+        case .waitingForWiFi: DulcetStrings.downloadWaitingForWiFi
+        case let .arriving(count, of: total):
+            total == 0 ? DulcetStrings.downloading : DulcetStrings.playlistDownloading(count, of: total)
+        case .here: DulcetStrings.downloaded
+        }
     }
 
     /// As large as Shuffle's circle: its line of text and its symbol, unseen under the mark.
