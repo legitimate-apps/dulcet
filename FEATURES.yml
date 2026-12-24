@@ -6589,7 +6589,7 @@
         },
         "android": {
           "status": "planned",
-          "reason": "Android keeps its tabs this round (spec 29.11)."
+          "reason": "Built: on an API 34 phone emulator against a disposable Dulcet Server, Radio was opened from its tab, Your Station and Discovery were started, paused, resumed and carried on after a relaunch, and songs of a connected service played, were sought in and followed one another (2026-12-24). No test drives the page yet."
         },
         "androidtv": {
           "status": "planned",

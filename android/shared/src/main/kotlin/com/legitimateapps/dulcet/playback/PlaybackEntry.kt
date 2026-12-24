@@ -110,11 +110,16 @@ public class PlaybackBinding {
     private var controller: AndroidPlaybackController? = null
     private var held: ((AndroidPlaybackController) -> Unit)? = null
 
+    /** Counts what was chosen to play, so a slower choice can tell that a later one was made. */
+    public var choices: Int = 0
+        private set
+
     /** Whether a Play is waiting for the service to bind. */
     public val holding: Boolean get() = held != null
 
     /** Runs [action] on the bound controller now, or holds it, replacing any held, until one binds. */
     public fun play(action: (AndroidPlaybackController) -> Unit) {
+        choices++
         val bound = controller
         android.util.Log.d("DulcetPlaybackBinding", "play binding=${System.identityHashCode(this)} bound=${bound != null}")
         if (bound != null) { held = null; action(bound) } else held = action
