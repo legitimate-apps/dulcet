@@ -570,6 +570,13 @@ JOIN cache_track AS t ON t.server_id = m.server_id AND t.raw_id = m.raw_id
 WHERE m.server_id = ? AND m.list_key = ? AND m.item_kind = 'track' AND t.gone = 0
 ORDER BY m.position;
 
+-- What a list's picture can be made of: its first songs, with the albums they are on.
+selectListTrackCovers:
+SELECT t.raw_id, t.album_raw_id, t.artwork_key FROM cache_list_member AS m
+JOIN cache_track AS t ON t.server_id = m.server_id AND t.raw_id = m.raw_id
+WHERE m.server_id = ? AND m.list_key = ? AND m.item_kind = 'track' AND t.gone = 0
+ORDER BY m.position LIMIT :count;
+
 selectListPlaylistRows:
 SELECT m.position, p.* FROM cache_list_member AS m
 JOIN cache_playlist AS p ON p.server_id = m.server_id AND p.raw_id = m.raw_id

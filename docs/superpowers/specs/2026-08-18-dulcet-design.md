@@ -4944,7 +4944,8 @@ offline on Android; on Apple only over an empty list); `unverified(changing)` (t
 1. every list page a screen requested and received, plus at most **one page of look-ahead** past the
    viewport;
 2. every album, artist and playlist the person **opened** (the detail read, with tracks or entries);
-3. **detail look-ahead** (below): the `getAlbum` of albums in or next to the viewport;
+3. **detail look-ahead** (below): the `getAlbum` of albums in or next to the viewport, and once the
+   `getPlaylist` of playlists there;
 4. every entity returned by a search the person ran (the entities, not the result list);
 5. the metadata of every track that was queued or played — already cached by (1)–(4), because a
    track can only be queued from a screen that read it — **pinned** while it is in the queue;
@@ -4967,6 +4968,9 @@ the next viewport-height beyond it, most-central first, subject to all of:
 - online only, and not on a network the platform reports as constrained or expensive (Low Data Mode,
   a metered connection);
 - cancelled as soon as its album leaves the look-ahead region.
+
+A list of playlists reads ahead the same way, each playlist only while its songs were never read on this
+device: its row or tile shows the covers of its first songs, the same picture as its page (§18.6).
 
 At the sizes measured in §16.9 (~3 KB and ~5 ms per `getAlbum` on a LAN — a two-track album; real
 albums are larger, ASSUMED under 20 KB), a settled viewport costs under 0.5 MB and is bounded by

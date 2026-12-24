@@ -294,7 +294,7 @@ private struct DulcetMacSidebarLabel: View {
         let row = HStack(spacing: DulcetSpacing.xs) {
             Group {
                 if let item = entry.item {
-                    DulcetArtworkView(artwork: item.artwork, size: artworkSize, role: item.kind == .artist ? .artist : .cover)
+                    DulcetReaderItemArtwork(item: item, size: artworkSize)
                 } else {
                     Image(systemName: entry.symbol)
                 }

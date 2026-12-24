@@ -754,7 +754,6 @@ extension DulcetStrings {
     static let playlistCancel = dynamicText("playlist.cancel", fallback: "Cancel")
     static let playlistWithdraw = dynamicText("playlist.withdraw", fallback: "Don\u{2019}t Send")
     static let playlistDismiss = dynamicText("playlist.dismiss", fallback: "OK")
-    static let playlistNoneEditable = dynamicText("playlist.noneEditable", fallback: "You have no playlists you can add to yet.")
     static func playlistCreated(_ name: String) -> String {
         String(format: dynamicText("playlist.created", fallback: "Created “%@”."), name)
     }

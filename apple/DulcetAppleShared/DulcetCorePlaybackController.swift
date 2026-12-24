@@ -4850,7 +4850,8 @@ extension DulcetReaderItem {
             standing: item.kind == "playlist" ? DulcetPlaylistStanding(
                 ownerName: item.ownerName, isOwn: item.own, inMyLibrary: item.inMyLibrary, inServerLibrary: item.inServerLibrary,
                 isKeepable: item.keepable, mayRename: item.mayRename, mayPublish: item.mayPublish, mayDelete: item.mayDelete
-            ) : nil
+            ) : nil,
+            covers: DulcetReaderItem.covers(ofSongs: item.covers, on: item.providerInstanceId)
         )
     }
 

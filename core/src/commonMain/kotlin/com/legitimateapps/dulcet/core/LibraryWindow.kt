@@ -1602,7 +1602,7 @@ internal class ListWindow(
         viewport = visiblePositions.min()..visiblePositions.max()
         viewportFirstRawId = published.getOrNull(from)?.rawId
         viewportSerial += 1
-        if (query is LibraryQuery.AlbumList && published.isNotEmpty()) {
+        if ((query is LibraryQuery.AlbumList || query is LibraryQuery.PlaylistList) && published.isNotEmpty()) {
             val itemsFrom = firstIndex.coerceIn(0, published.lastIndex)
             val itemsTo = lastIndex.coerceIn(itemsFrom, published.lastIndex)
             reader.lookAhead.viewportChanged(this, published, itemsFrom, itemsTo)
@@ -2600,6 +2600,7 @@ internal suspend fun LibraryReader.readPlaylistDetail(
     sent.requireOk("getPlaylist", parameters)
     val now = cache.now()
     val listKey = playlistDetailListKey(rawId)
+    val covers = cache.playlistCovers(rawId)
     // Entries keep their duplicates (§18.6): positions are distinct, ids may repeat.
     val (playlist, entries) = parseReaderPlaylist(sent.response.body, rawId)
     cache.writeWholeList(
@@ -2610,7 +2611,18 @@ internal suspend fun LibraryReader.readPlaylistDetail(
     )
     cache.markPlaylistDetail(sent.issueSeq, rawId)
     liveListReads[listKey] = cache.now()
+    if (cache.playlistCovers(rawId) != covers) playlistCoversChanged(rawId)
     return PlaylistDetailRead(playlist, entries, sent.issueSeq)
+}
+
+/** [DetailLookAhead]'s read. What fails here is read when the playlist is opened. */
+internal suspend fun LibraryReader.readPlaylistAhead(rawId: String) {
+    try {
+        listLock(playlistDetailListKey(rawId)).withLock { readPlaylistDetail(rawId, sessionEpoch) }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Throwable) {
+    }
 }
 
 /** A playlist as one `getPlaylist` read it: its header, entries in the server's order, and issue sequence. */

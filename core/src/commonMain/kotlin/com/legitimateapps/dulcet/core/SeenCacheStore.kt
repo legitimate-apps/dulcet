@@ -504,6 +504,16 @@ internal fun lyricsSourceFromCacheWireName(value: String): LyricsSource = when (
 
 internal data class SeenCacheCounts(val artists: Long, val albums: Long, val tracks: Long)
 
+/** A song whose cover stands for its album in a playlist's picture (§18.6). */
+internal data class PlaylistCover(val trackRawId: String, val albumRawId: String?, val artworkKey: String?)
+
+/** How many covers a playlist's picture shows. */
+internal const val PLAYLIST_COVERS = 4
+
+/** Named covers first, as on the playlist's page; more than four, so an album without a picture can give up its place. */
+internal fun List<PlaylistCover>.onePerAlbum(): List<PlaylistCover> =
+    sortedBy { it.artworkKey == null }.distinctBy { it.albumRawId ?: it.artworkKey ?: it.trackRawId }.take(PLAYLIST_COVERS * 2)
+
 /**
  * One account's namespace. Obtainable only through [SeenCacheStore.bind]; there is no other
  * constructor path, which is what makes the binding check impossible to skip.
@@ -1169,6 +1179,13 @@ internal class BoundSeenCache internal constructor(
         queries.selectListMembers(serverId, listKey).executeAsList().map {
             CachedListPosition(it.position.toInt(), CacheListMember(CacheItemKind.fromWireName(it.item_kind), it.raw_id))
         }
+
+    /** One cover for each album among the first songs of a playlist read on this device, in its order. */
+    fun playlistCovers(playlistRawId: String): List<PlaylistCover> {
+        val key = playlistDetailListKey(playlistRawId)
+        fun among(count: Long) = queries.selectListTrackCovers(serverId, key, count, ::PlaylistCover).executeAsList().onePerAlbum()
+        return among(12).takeIf { found -> found.count { it.artworkKey != null } >= PLAYLIST_COVERS } ?: among(60)
+    }
 
     fun deleteList(listKey: String) = database.transaction { deleteListInTransaction(listKey) }
 

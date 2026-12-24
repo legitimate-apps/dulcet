@@ -985,6 +985,11 @@ internal class LibraryReader(
         visibleHandles().filter { it.query.serverList == LibraryQuery.Playlists || it.mentionsAny(rawIds) }.forEach { it.republish() }
     }
 
+    /** A playlist's songs were read here, and with them the picture its rows and tiles show. */
+    internal fun playlistCoversChanged(rawId: String) {
+        visibleHandles().filter { it.query is LibraryQuery.PlaylistList && it.mentionsAny(setOf(rawId)) }.forEach { it.republish() }
+    }
+
     /**
      * Re-reads a one-response list live after the device itself changed it on the server (a
      * playlist created or deleted), so the cached list and every open screen on it show the server's
@@ -1960,6 +1965,8 @@ internal sealed interface LibraryItem {
         val pendingChanges: Boolean = false,
         /** Created on this device and not yet on the server: its id is a local one, never sent. */
         val local: Boolean = false,
+        /** What its picture is made of; empty until its songs have been read here, and [artworkKey] stands in. */
+        val covers: List<PlaylistCover> = emptyList(),
         /** The maker's name as people know them; [owner] is the account's. */
         val ownerName: String? = null,
         /** The person signed in made it. */

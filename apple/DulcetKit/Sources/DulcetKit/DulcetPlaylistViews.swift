@@ -18,6 +18,25 @@ extension DulcetPresentationStore {
     }
 }
 
+/// A row's or a tile's picture. A playlist wears the covers its page shows, so two that begin with the
+/// same album can be told apart.
+struct DulcetReaderItemArtwork: View {
+    let item: DulcetReaderItem
+    let size: CGFloat
+
+    var body: some View {
+#if os(tvOS)
+        DulcetArtworkView(artwork: item.artwork, size: size, role: item.kind == .artist ? .artist : .cover)
+#else
+        if item.kind == .playlist, item.covers.count > 1 {
+            DulcetCollectionArtwork(covers: item.covers, fallback: item.artwork, size: size)
+        } else {
+            DulcetArtworkView(artwork: item.artwork, size: size, role: item.kind == .artist ? .artist : .cover)
+        }
+#endif
+    }
+}
+
 #if !os(tvOS)
 /// A square cover that also fits two or three albums without repeating any.
 struct DulcetCollectionArtwork: View {
@@ -1260,12 +1279,6 @@ private struct DulcetAddToPlaylistSheet: View {
                             .accessibilityIdentifier("dulcet.addToPlaylist.playlist")
                         }
                     }
-                    if let window = model.window, editable.isEmpty, window.freshness != .loading {
-                        Text(DulcetStrings.playlistNoneEditable)
-                            .font(.callout)
-                            .dulcetForeground(.secondaryTextOnWindow)
-                            .padding(.horizontal, DulcetTVFocusedRowButtonStyle.plateInset)
-                    }
                 }
                 .dulcetNavigationTitle(DulcetStrings.playlistAddTo, keepsTVNavigationBar: true)
             }
@@ -1276,16 +1289,12 @@ private struct DulcetAddToPlaylistSheet: View {
                 List {
                     Button(DulcetStrings.playlistNewEllipsis, systemImage: "plus") { naming = true }
                         .accessibilityIdentifier("dulcet.addToPlaylist.new")
-                    let editable = (model.window?.items ?? []).filter(\.isEditable)
-                    if let window = model.window, editable.isEmpty, window.freshness != .loading {
-                        Text(DulcetStrings.playlistNoneEditable).dulcetForeground(.secondaryTextOnWindow)
-                    }
-                    ForEach(editable) { item in
+                    ForEach((model.window?.items ?? []).filter(\.isEditable)) { item in
                         Button {
                             store.playlistEditor?.add(addition, to: item.id.rawID)
                         } label: {
                             HStack(spacing: DulcetSpacing.sm) {
-                                DulcetArtworkView(artwork: item.artwork, size: DulcetMetrics.denseRowArtworkSize)
+                                DulcetReaderItemArtwork(item: item, size: DulcetMetrics.denseRowArtworkSize)
                                 VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
                                     Text(item.displayTitle)
                                         .dulcetForeground(.primaryTextOnWindow)

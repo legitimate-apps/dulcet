@@ -263,6 +263,8 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable {
     public let isPublic: Bool?
     /// Playlists only: whose library it is in, and what the person may do with it.
     public let standing: DulcetPlaylistStanding
+    /// Playlists only: what the picture is made of, once its songs have been read here.
+    public let covers: [DulcetArtwork]
     /// Tracks only: whether the server has a Dolby Atmos mix of this song (spec §29.4). It says
     /// nothing about what is playing.
     public let hasAtmosMix: Bool
@@ -311,7 +313,8 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable {
         trackGainDb: Double? = nil,
         trackPeak: Double? = nil,
         lastPlayed: Date? = nil,
-        standing: DulcetPlaylistStanding? = nil
+        standing: DulcetPlaylistStanding? = nil,
+        covers: [DulcetArtwork] = []
     ) {
         guard let itemKind = DulcetReaderItemKind(rawValue: kind) else { return nil }
         self.kind = itemKind
@@ -351,6 +354,17 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable {
         self.comment = comment
         self.isPublic = isPublic
         self.standing = standing ?? .init(isOwn: self.editable, mayRename: self.editable, mayDelete: self.editable)
+        self.covers = covers
+    }
+
+    /// The covers of songs named as the core names them: track, album and picture in turn, empty where unknown.
+    public static func covers(ofSongs names: [String], on server: String) -> [DulcetArtwork] {
+        stride(from: 0, to: names.count - names.count % 3, by: 3).map { at in
+            let album = names[at + 1], key = names[at + 2]
+            return DulcetArtwork.derived(seed: names[at], serverID: server, artworkKey: key.isEmpty ? nil : key)
+                .forTrack(.init(providerInstanceID: server, rawID: names[at]),
+                          album: album.isEmpty ? nil : .init(providerInstanceID: server, rawID: album), artist: nil)
+        }
     }
 
     /// The name to draw. A genre's name is its id; an item whose name the server never gave says

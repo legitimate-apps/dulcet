@@ -1194,7 +1194,7 @@ struct DulcetReaderTile: View {
 
     private var standardTileContent: some View {
         let artist = item.kind == .artist
-        let artwork = DulcetArtworkView(artwork: item.artwork, size: width, role: artist ? .artist : .cover)
+        let artwork = DulcetReaderItemArtwork(item: item, size: width)
         return VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
             Group {
                 // Album and playlist art already has its final corners in DulcetArtworkView.
@@ -1347,7 +1347,7 @@ struct DulcetReaderListRow: View {
                         : AnyLayout(HStackLayout(spacing: labelSpacing))
                     identityLayout {
                     if item.kind != .genre {
-                        DulcetArtworkView(artwork: item.artwork, size: artworkSize, role: item.kind == .artist ? .artist : .cover)
+                        DulcetReaderItemArtwork(item: item, size: artworkSize)
                             .clipShape(item.kind == .artist
                                 ? AnyShape(Circle())
                                 : AnyShape(RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius(forSize: artworkSize), style: .continuous)))
