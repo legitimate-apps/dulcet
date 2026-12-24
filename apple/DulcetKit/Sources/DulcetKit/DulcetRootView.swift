@@ -789,7 +789,6 @@ private struct DulcetTabSidebarLibrary: ViewModifier {
         }
         playlists.open(in: session)
         if !session.libraryDepth.pins.isEmpty { pinned.open(in: session) }
-        store.serverCounts.read(from: session)
     }
 }
 
