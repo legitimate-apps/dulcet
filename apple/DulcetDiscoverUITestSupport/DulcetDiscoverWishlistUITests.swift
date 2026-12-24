@@ -1002,7 +1002,7 @@ import UIKit
         print("DISCOVER_ROUTE scopedAlbumId=\(albumId) scopedPlaybackId=\(trackId)")
     }
 
-    private func openAlbumInLibrary() {
+    func openAlbumInLibrary() {
         let more = app.descendants(matching: .any)["discover.album.more"].firstMatch
         XCTAssertTrue(more.waitForExistence(timeout: 30)); activate(more)
 #if os(macOS)
