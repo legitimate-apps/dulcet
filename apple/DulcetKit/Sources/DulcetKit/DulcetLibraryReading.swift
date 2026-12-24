@@ -412,7 +412,7 @@ public final class DulcetLibrarySession {
     /// The saved account's first sign-in is still on its way, so nothing is known of the server yet.
     private var awaitsFirstAnswer = false
     /// The server is away as far as anyone can tell now, rather than not reached yet.
-    var isSettledOffline: Bool { ownsConnectionMessage && !(mode == .deviceOnly && awaitsFirstAnswer && !isDeviceOffline) }
+    var isSettledOffline: Bool { serverIsAway || ownsConnectionMessage && !(mode == .deviceOnly && awaitsFirstAnswer && !isDeviceOffline) }
 
     /// Home and New, made with each reader so that neither starts empty when the device has it.
     private(set) var homePage: DulcetShelfPageModel?
