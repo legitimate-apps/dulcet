@@ -107,6 +107,7 @@ internal data class MyLibraryPage(
     val songsByAlbum: Set<String> = emptySet(),
     /** When each listed item came into the library, where the server says it. */
     val addedAt: Map<Pair<CacheItemKind, String>, Long> = emptyMap(),
+    val serverTotals: ServerLibraryTotals? = null,
 ) {
     val witness: MyLibraryWitness get() = MyLibraryWitness(libraryClock, artistCount, albumCount, songCount, showsEverything)
 }
@@ -162,7 +163,7 @@ internal class OpenSubsonicMyLibraryTransport(private val reader: LibraryReader)
         val body = parseReaderDulcetLibrary(sent.response.body)
         val clock = if (body.songSet == null) body.libraryClock else body.libraryClock?.let { "$it$SONGS_IN_CLOCK${body.songCount}:${body.songSet}" }
         return MyLibraryPage(sent.issueSeq, clock, body.artistCount, body.albumCount, body.songCount, body.entities, body.showsEverything,
-            songSet = body.songSet, songsByAlbum = body.songsByAlbum, addedAt = body.addedAt)
+            serverTotals = body.serverTotals, songSet = body.songSet, songsByAlbum = body.songsByAlbum, addedAt = body.addedAt)
     }
 
     override suspend fun setMembership(target: LibraryEntityRef, member: Boolean, albumSongs: Boolean) {
@@ -489,8 +490,6 @@ internal data class MyLibraryAlbum(
     val memberSongCount: Int,
     val pending: Boolean,
     val rank: Long,
-    /** Shown only because songs of it are downloaded on this device: not a member on the server. */
-    val deviceOnly: Boolean = false,
     /** When the newest of what shows it was added, the album or a song of it; epoch milliseconds, version 3 only. */
     val addedAt: Long? = null,
 )
@@ -500,23 +499,15 @@ internal data class MyLibraryArtist(
     val explicitlyAdded: Boolean,
     val pending: Boolean,
     val rank: Long,
-    /** Shown only for downloaded music on this device. */
-    val deviceOnly: Boolean = false,
     /** When the newest of what shows them was added: the artist, an album or a song. As [MyLibraryAlbum.addedAt]. */
     val addedAt: Long? = null,
 )
 
 /**
- * [deviceOnly]: downloaded on this device and not a member on the server. [addedAt]: when it was added,
+ * [addedAt]: when it was added,
  * or its album where it is in through that alone; epoch milliseconds, version 3 only.
  */
-internal data class MyLibrarySong(val record: CacheTrackRecord, val pending: Boolean, val rank: Long, val deviceOnly: Boolean = false, val addedAt: Long? = null)
-
-/**
- * The rank of music shown only because it is downloaded: below every member, because the device
- * keeps no time for a download that could be compared with a member's rank (spec §29.9).
- */
-internal const val MY_LIBRARY_DEVICE_RANK: Long = Long.MIN_VALUE / 2
+internal data class MyLibrarySong(val record: CacheTrackRecord, val pending: Boolean, val rank: Long, val addedAt: Long? = null)
 
 /** Where the device's copy of the library stands. */
 internal enum class MyLibrarySyncState { Never, Syncing, Current, Cached, Offline, Failed }
@@ -547,14 +538,15 @@ internal data class MyLibrarySnapshot(
     val albumSongs: Boolean = false,
     /** Songs a pending change takes out of the library, whatever is known of their album. */
     val takenOutSongs: Set<String> = emptySet(),
+    /** What the server last said it holds; null from a server that does not say, and before the first answer. */
+    val serverTotals: ServerLibraryTotals? = null,
 ) {
     /**
-     * The albums to say an artist has. The server's count is of its whole discography; offline, or
-     * for an artist shown only for downloaded music, "N albums" is what this device holds under that
-     * artist (round 5: an artist with one album on the device said 8).
+     * The albums to say an artist has. The server's count is of its whole discography; offline
+     * "N albums" is what My Library holds under that artist (round 5: an artist with one album on the device said 8).
      */
     fun albumCountFor(artist: MyLibraryArtist): Int? =
-        if (syncState == MyLibrarySyncState.Offline || artist.deviceOnly) {
+        if (syncState == MyLibrarySyncState.Offline) {
             albums.count { album -> album.record.credits.any { it.artistRawId == artist.record.rawId } }
         } else artist.record.albumCount
 
@@ -614,6 +606,7 @@ internal class MyLibrary(
     private var refreshRequested = false
     private var syncing = false
     private var lastError: DomainError? = null
+    private var serverTotals: ServerLibraryTotals? = null
     private var refreshedThisSession = false
     private var publishedOnline = true
 
@@ -766,8 +759,33 @@ internal class MyLibrary(
             lastError = (outcome as? MyLibraryRefreshOutcome.Failed)?.error
             refreshedThisSession = refreshedThisSession || outcome !is MyLibraryRefreshOutcome.Failed
             changed()
+            if (outcome !is MyLibraryRefreshOutcome.Failed) reader.scope.launch { guardedSuspend { readArtistPictures() } }
             outcome
         }
+    }
+
+    private val picturesAskedFor = mutableSetOf<String>()
+
+    /**
+     * An artist who is here only for a song or an album is known by the name in its credits, which carry
+     * no picture. One `getArtists` answers for all of them, and each is asked for once.
+     */
+    private suspend fun readArtistPictures() {
+        if (!reader.online || availability() != MyLibraryAvailability.Available) return
+        val missing = snapshot(MyLibrarySort.RecentlyAdded).artists.filter { it.record.artworkKey == null }
+            .mapTo(mutableSetOf()) { it.record.rawId }.apply { removeAll(picturesAskedFor) }
+        if (missing.isEmpty()) return
+        picturesAskedFor += missing
+        val sent = try {
+            reader.sendChecked("getArtists", emptyMap())
+        } catch (_: LibraryRequestFailure) {
+            // Another refresh asks again.
+            picturesAskedFor -= missing
+            return
+        }
+        val artists = parseReaderArtists(sent.response.body).filter { it.rawId in missing }
+        reader.cache.writeEntities(CacheWriteStamp(sent.issueSeq, reader.cache.now(), null), CacheEntitySource.ListPage, CacheEntities(artists = artists))
+        if (artists.any { it.artworkKey != null }) changed()
     }
 
     /**
@@ -804,6 +822,47 @@ internal class MyLibrary(
         return guarded(null) { buildSnapshot(sort) } ?: MyLibrarySnapshot(
             availability(), MyLibrarySyncState.Failed, lastError, null, emptyList(), emptyList(), emptyList(), emptyMap(), emptySet(), emptySet(), false,
         )
+    }
+
+    private var searchable: MyLibrarySearchable? = null
+
+    /**
+     * What a search of My Library may find, or null when the server offers none: then the ordinary
+     * search answers. It is what was added or downloaded, whatever the Library's lists are set to show,
+     * and the songs of every added album. Kept until something changes.
+     */
+    fun searchable(): MyLibrarySearchable? {
+        reader.checkConfined()
+        val state = store.state()
+        if (availability() != MyLibraryAvailability.Available) return null
+        return (searchable ?: buildSearchable().also { searchable = it }).copy(
+            complete = state?.complete == true,
+            error = lastError.takeIf { state?.complete != true && !syncing },
+        )
+    }
+
+    private fun buildSearchable(): MyLibrarySearchable {
+        val cache = reader.cache
+        val members = mutableSetOf<Pair<CacheItemKind, String>>()
+        store.members().forEach { members += it.kind to it.rawId }
+        outbox.all().filter { it.field == MutationField.InLibrary }.forEach { change ->
+            val key = change.target.kind.cacheKind to change.target.rawId
+            if (change.value == 1) members += key else members -= key
+        }
+        fun ids(kind: CacheItemKind) = members.filter { it.first == kind }.mapTo(mutableSetOf()) { it.second }
+        val artists = ids(CacheItemKind.Artist)
+        val albums = ids(CacheItemKind.Album)
+        val addedAlbums = albums.toSet()
+        val songs = ids(CacheItemKind.Track)
+        songs += guarded(DownloadedTrackSets.Empty) { reader.downloads.trackSets(cache.serverId) }.downloaded
+        songs.forEach { id ->
+            val record = cache.track(id)?.record ?: return@forEach
+            record.albumRawId?.let(albums::add)
+            record.credits.mapNotNullTo(artists) { it.artistRawId }
+        }
+        albums.forEach { id -> cache.album(id)?.record?.credits?.mapNotNullTo(artists) { it.artistRawId } }
+        addedAlbums.forEach { songs += cache.trackIdsForAlbum(it) }
+        return MyLibrarySearchable(artists, albums, songs, addedAlbums)
     }
 
     // ---- Internals --------------------------------------------------------------------------------
@@ -935,6 +994,7 @@ internal class MyLibrary(
     }
 
     private fun writePage(page: MyLibraryPage) {
+        serverTotals = page.serverTotals
         reader.cache.writeEntities(CacheWriteStamp(page.issueSeq, reader.cache.now(), null), CacheEntitySource.ListPage, page.entities)
     }
 
@@ -999,6 +1059,7 @@ internal class MyLibrary(
     }
 
     private fun changed() {
+        searchable = null
         listeners.toList().forEach { listener -> guarded(Unit) { listener() } }
     }
 
@@ -1046,24 +1107,15 @@ internal class MyLibrary(
         val addedAt = { rank: Long -> if (rank in places.indices) places[rank.toInt()].at else null }
         val members = ranks.keys.groupBy({ it.first }, { it.second }).mapValues { it.value.toSet() }
 
-        val memberSongs = members[CacheItemKind.Track].orEmpty().mapNotNull { id ->
+        val songs = members[CacheItemKind.Track].orEmpty().mapNotNull { id ->
             val record = cached[id]?.record ?: cache.track(id)?.record ?: return@mapNotNull null
             MyLibrarySong(record, (CacheItemKind.Track to id) in pendingKeys, ranks.getValue(CacheItemKind.Track to id), addedAt = addedAt(ranks.getValue(CacheItemKind.Track to id)))
         }
-        // Downloaded music is the person's own on this device (CORPUS §5c): it joins every list here,
-        // online and offline, without a server write (spec §28, 2026-11-26). Its pinned metadata is
-        // always cached (§16.14), so these rows paint with no network.
-        val memberSongIds = members[CacheItemKind.Track].orEmpty()
-        // One read of the downloads per snapshot, shared by every row: the device-only songs and
-        // each song's playability need the same pass over the download table.
+        // One read of the downloads per snapshot, shared by every row, for whether each song can play.
+        // Music that is only downloaded is not listed here: it is under Downloaded (spec §28, 2026-12-23).
         val downloads = guarded(DownloadedTrackSets.Empty) { reader.downloads.trackSets(cache.serverId) }
-        val deviceSongs = downloads.downloaded
-            .filter { it !in memberSongIds }
-            .mapNotNull { id -> cache.track(id)?.record?.let { MyLibrarySong(it, pending = false, rank = MY_LIBRARY_DEVICE_RANK, deviceOnly = true) } }
-        val songs = memberSongs + deviceSongs
-        val memberSongsByAlbum = memberSongs.filter { it.record.albumRawId != null }.groupBy { it.record.albumRawId!! }
         val songsByAlbum = songs.filter { it.record.albumRawId != null }.groupBy { it.record.albumRawId!! }
-        val memberTrackAlbums = memberSongsByAlbum.keys.toSet()
+        val memberTrackAlbums = songsByAlbum.keys.toSet()
         publishedAlbumTrackIds = tracksOfMemberAlbums
 
         val albumIds = members[CacheItemKind.Album].orEmpty() + songsByAlbum.keys
@@ -1072,27 +1124,21 @@ internal class MyLibrary(
             val record = cache.album(id)?.record ?: songsByAlbum[id]?.first()?.record?.let { song ->
                 CacheAlbumRecord(rawId = id, title = song.albumTitle ?: return@let null, credits = song.credits, artworkKey = song.artworkKey)
             } ?: return@mapNotNull null
-            val albumMemberSongs = memberSongsByAlbum[id].orEmpty()
-            val deviceOnly = !explicit && albumMemberSongs.isEmpty()
-            val rank = when {
-                deviceOnly -> MY_LIBRARY_DEVICE_RANK
-                else -> maxOf(if (explicit) ranks.getValue(CacheItemKind.Album to id) else Long.MIN_VALUE, albumMemberSongs.maxOfOrNull { it.rank } ?: Long.MIN_VALUE)
-            }
-            MyLibraryAlbum(record, explicit, albumMemberSongs.size, (CacheItemKind.Album to id) in pendingKeys || albumMemberSongs.any { it.pending }, rank, deviceOnly, addedAt(rank))
+            val albumMemberSongs = songsByAlbum[id].orEmpty()
+            val rank = maxOf(if (explicit) ranks.getValue(CacheItemKind.Album to id) else Long.MIN_VALUE, albumMemberSongs.maxOfOrNull { it.rank } ?: Long.MIN_VALUE)
+            MyLibraryAlbum(record, explicit, albumMemberSongs.size, (CacheItemKind.Album to id) in pendingKeys || albumMemberSongs.any { it.pending }, rank, addedAt(rank))
         }
 
         val artistRanks = mutableMapOf<String, Long>()
         val artistPending = mutableSetOf<String>()
-        val artistsFromMembers = mutableSetOf<String>()
-        fun contribute(artistId: String?, rank: Long, pending: Boolean, deviceOnly: Boolean) {
+        fun contribute(artistId: String?, rank: Long, pending: Boolean) {
             if (artistId == null) return
             artistRanks[artistId] = maxOf(artistRanks[artistId] ?: Long.MIN_VALUE, rank)
             if (pending) artistPending += artistId
-            if (!deviceOnly) artistsFromMembers += artistId
         }
-        members[CacheItemKind.Artist].orEmpty().forEach { contribute(it, ranks.getValue(CacheItemKind.Artist to it), (CacheItemKind.Artist to it) in pendingKeys, false) }
-        albums.forEach { album -> album.record.credits.forEach { contribute(it.artistRawId, album.rank, album.pending, album.deviceOnly) } }
-        songs.forEach { song -> song.record.credits.forEach { contribute(it.artistRawId, song.rank, song.pending, song.deviceOnly) } }
+        members[CacheItemKind.Artist].orEmpty().forEach { contribute(it, ranks.getValue(CacheItemKind.Artist to it), (CacheItemKind.Artist to it) in pendingKeys) }
+        albums.forEach { album -> album.record.credits.forEach { contribute(it.artistRawId, album.rank, album.pending) } }
+        songs.forEach { song -> song.record.credits.forEach { contribute(it.artistRawId, song.rank, song.pending) } }
         val creditedNames by lazy(LazyThreadSafetyMode.NONE) {
             buildMap {
                 albums.forEach { album -> album.record.credits.forEach { credit -> credit.artistRawId?.let { if (it !in this) put(it, credit.name) } } }
@@ -1104,7 +1150,7 @@ internal class MyLibrary(
                 val name = creditedNames[id] ?: return@mapNotNull null
                 CacheArtistRecord(rawId = id, name = name)
             }
-            MyLibraryArtist(record, id in members[CacheItemKind.Artist].orEmpty(), id in artistPending, rank, deviceOnly = id !in artistsFromMembers, addedAt = addedAt(rank))
+            MyLibraryArtist(record, id in members[CacheItemKind.Artist].orEmpty(), id in artistPending, rank, addedAt = addedAt(rank))
         }
 
         val syncState = when {
@@ -1122,15 +1168,15 @@ internal class MyLibrary(
             syncState = syncState,
             lastError = if (syncState == MyLibrarySyncState.Offline) null else lastError,
             lastReadAtWall = state?.readAtWall,
-            albums = reader.applyMyLibraryCategory(albums.sortedWith(order(sort, { it.rank }, { it.record.title }, { it.record.rawId }, stripArticles = true)), "myLibrary.albums", { it.record.rawId }, { it.rank }, if (sort == MyLibrarySort.RecentlyAdded) "recentlyAdded" else "title") { entry ->
+            albums = ordered(sort, albums.sortedWith(order(sort, { it.rank }, { it.record.title }, { it.record.rawId }, stripArticles = true)), "myLibrary.albums", { it.record.rawId }, { it.rank }) { entry ->
                 val r = entry.record
                 LibraryItem.Album(r.rawId, r.title, r.credits.firstOrNull()?.name, r.credits.firstOrNull()?.artistRawId, r.year, r.genre, r.durationMilliseconds, r.songCount, r.artworkKey, r.userState.starred, r.userState.userRating, r.userState.playCount, false, r.releaseTypes, r.originalReleaseDate, discographyGroup(r.releaseTypes), r.releaseDate)
             },
-            artists = reader.applyMyLibraryCategory(artists.sortedWith(order(sort, { it.rank }, { it.record.name }, { it.record.rawId }, stripArticles = true)), "myLibrary.artists", { it.record.rawId }, { it.rank }, if (sort == MyLibrarySort.RecentlyAdded) "recentlyAdded" else "title") { entry ->
+            artists = ordered(sort, artists.sortedWith(order(sort, { it.rank }, { it.record.name }, { it.record.rawId }, stripArticles = true)), "myLibrary.artists", { it.record.rawId }, { it.rank }) { entry ->
                 val r = entry.record
                 LibraryItem.Artist(r.rawId, r.name, r.albumCount, r.artworkKey, r.userState.starred, r.userState.userRating)
             },
-            songs = reader.applyMyLibraryCategory(songs.sortedWith(order(sort, { it.rank }, { it.record.title }, { it.record.rawId }, stripArticles = false)), "myLibrary.songs", { it.record.rawId }, { it.rank }, if (sort == MyLibrarySort.RecentlyAdded) "recentlyAdded" else "title") { entry ->
+            songs = ordered(sort, songs.sortedWith(order(sort, { it.rank }, { it.record.title }, { it.record.rawId }, stripArticles = false)), "myLibrary.songs", { it.record.rawId }, { it.rank }) { entry ->
                 val r = entry.record
                 LibraryItem.Track(r.rawId, r.title, r.albumRawId, r.albumTitle, r.credits.firstOrNull()?.name, r.credits.firstOrNull()?.artistRawId, r.discNumber, r.trackNumber, r.durationMilliseconds, r.sourceContainer, r.artworkKey, r.userState.starred, r.userState.userRating, r.userState.playCount, reader.trackPlayability(r.rawId, downloads.local), false, atmos = r.atmos,
                 trackGainDb = r.trackGainDb, trackPeak = r.trackPeak)
@@ -1138,14 +1184,20 @@ internal class MyLibrary(
             memberIds = members,
             albumsWithMemberSongs = memberTrackAlbums,
             tracksOfMemberAlbums = tracksOfMemberAlbums,
-            memberSongCounts = memberSongsByAlbum.mapValues { it.value.size },
+            memberSongCounts = songsByAlbum.mapValues { it.value.size },
             complete = state?.complete == true,
             showsEverything = availability == MyLibraryAvailability.Available && state?.canChooseShows == true && state.showsEverything,
             canChooseShows = availability == MyLibraryAvailability.Available && state?.canChooseShows == true,
             albumSongs = albumSongs,
             takenOutSongs = library.takenOut,
+            serverTotals = serverTotals.takeIf { availability == MyLibraryAvailability.Available },
         )
     }
+
+    /** Recently Added is newest first whatever order and filter were chosen on the pages of one kind. */
+    private fun <T> ordered(
+        sort: MyLibrarySort, items: List<T>, category: String, id: (T) -> String, rank: (T) -> Long, item: (T) -> LibraryItem,
+    ): List<T> = if (sort == MyLibrarySort.RecentlyAdded) items else reader.applyMyLibraryCategory(items, category, id, rank, item = item)
 
     private fun <T> order(sort: MyLibrarySort, rank: (T) -> Long, name: (T) -> String, id: (T) -> String, stripArticles: Boolean): Comparator<T> = when (sort) {
         MyLibrarySort.RecentlyAdded -> compareByDescending<T> { rank(it) }.thenBy { id(it) }
@@ -1168,6 +1220,25 @@ internal class MyLibrary(
         } catch (failure: Throwable) {
             reader.uncaughtFailures += failure
         }
+    }
+}
+
+/** The items a search of My Library may find ([MyLibrary.searchable]). */
+internal data class MyLibrarySearchable(
+    val artists: Set<String>,
+    val albums: Set<String>,
+    val songs: Set<String>,
+    /** Added whole: a song read since then belongs through its album. */
+    val addedAlbums: Set<String>,
+    /** The device has read the whole library, so what is not found is not in it. */
+    val complete: Boolean = false,
+    /** Why it has not, when the read failed. */
+    val error: DomainError? = null,
+) {
+    fun holds(type: SearchResultType, rawId: String, albumRawId: String?): Boolean = when (type) {
+        SearchResultType.Artist -> rawId in artists
+        SearchResultType.Album -> rawId in albums
+        SearchResultType.Track -> rawId in songs || (albumRawId != null && albumRawId in addedAlbums)
     }
 }
 

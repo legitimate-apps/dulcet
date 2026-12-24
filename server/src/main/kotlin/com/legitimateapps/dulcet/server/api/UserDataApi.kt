@@ -205,6 +205,9 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
             // to legacy readers even after journal pruning, so equal totals cannot hide a replacement.
             val sinceClause = if (since != null) " AND (li.added > ? OR EXISTS (SELECT 1 FROM api_library_receipt r WHERE r.user_id=li.user_id AND r.item_id=li.item_id AND r.at > ?))" else ""
             val sinceArgs = if(since!=null) listOf(since,since) else emptyList()
+            // Everything on the server this person may see, for the app's sidebar.
+            val everything = ctx.catalogCounts.totals(userId)
+            val publicPlaylists = ctx.catalogCounts.publicPlaylists()
             // One read, so the totals, the clock and the lists are of the same moment.
             db.read {
                 val songs = if (albumSongs) librarySongs(ctx.access, userId) else null
@@ -224,6 +227,13 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
                         this["songCount"] = counts["song"]
                         this["shows"] = shows
                         changed?.let { this["changed"] = Catalog.iso(it.toLong()) }
+                        child("server") {
+                            this["artistCount"] = everything.artists
+                            this["albumCount"] = everything.albums
+                            this["songCount"] = everything.songs
+                            this["genreCount"] = everything.genres
+                            this["playlistCount"] = publicPlaylists
+                        }
                         if (songs != null) this["songSet"] = songSet(songs.map { it.id })
                         if (type == null || type == "artist") catalog.artists(userId, "li.added IS NOT NULL$sinceClause", sinceArgs, order = "li.added DESC, ar.id", limit = size, offset = offset).dated("artist").forEach { add(it) }
                         if (type == null || type == "album") catalog.albums(userId, "li.added IS NOT NULL$sinceClause", sinceArgs, order = "li.added DESC, al.id", limit = size, offset = offset).dated("album").forEach { add(it) }

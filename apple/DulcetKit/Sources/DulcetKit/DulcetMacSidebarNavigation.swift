@@ -1,7 +1,7 @@
-#if os(macOS)
 import Foundation
 import SwiftUI
 
+#if os(macOS) || os(iOS)
 extension DulcetPresentationStore {
     /// The sidebar row that is lit. The player covers the place it was opened from, whose row stays lit.
     var sidebarRow: DulcetMacSidebarRow? {
@@ -31,9 +31,12 @@ extension DulcetPresentationStore {
         guard case let .page(row) = sidebarRow, before.contains(row), !now.contains(row) else { return }
         openLibraryRow(.myLibrarySection(.playlists), atFirstPage: true)
     }
+}
+#endif
 
-    // MARK: Between launches
-
+#if os(macOS)
+/// What the window comes back to at the next launch.
+extension DulcetPresentationStore {
     /// Opens the row the window was left on, once, when the library it belongs to is there.
     func restoreSidebarRow() {
         guard !hasRestoredSidebar, readerOwnsLibrary, let sidebarMemory else { return }
@@ -48,21 +51,15 @@ extension DulcetPresentationStore {
     }
 }
 
-/// The sidebar's lit row and closed headings, kept on this Mac between launches.
+/// The sidebar's lit row, kept on this Mac between launches.
 @MainActor
 public final class DulcetMacSidebarMemory {
     private let defaults: UserDefaults
     private static let rowKey = "dulcet.mac.sidebar.row"
-    private static let collapsedKey = "dulcet.mac.sidebar.collapsed"
     private static let panelKey = "dulcet.mac.panel"
     private static let artistKey = "dulcet.mac.artist"
 
     public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
-
-    var collapsed: Set<DulcetMacSidebarSection.ID> {
-        get { Set((defaults.stringArray(forKey: Self.collapsedKey) ?? []).compactMap(DulcetMacSidebarSection.ID.init)) }
-        set { defaults.set(newValue.map(\.rawValue).sorted(), forKey: Self.collapsedKey) }
-    }
 
     /// The artist chosen on the Artists page. Its id means something only on its own account.
     var artist: DulcetProviderItemID? {
@@ -88,6 +85,7 @@ public final class DulcetMacSidebarMemory {
         case let .page(route):
             switch route {
             case let .myLibrarySection(section): ["library", section.rawValue]
+            case let .serverSection(section): ["server", section.rawValue]
             case let .section(section): ["section", section.rawValue]
             case .downloaded: ["downloaded"]
             case .wishlist: ["wishlist"]
@@ -109,6 +107,7 @@ public final class DulcetMacSidebarMemory {
         switch kind {
         case "place": return DulcetSidebarDestination(rawValue: name).map(DulcetMacSidebarRow.destination)
         case "library": return DulcetMyLibrarySection(rawValue: name).map { .page(.myLibrarySection($0)) }
+        case "server": return DulcetMyLibrarySection(rawValue: name).map { .page(.serverSection($0)) }
         case "section": return DulcetLibrarySection(rawValue: name).map { .page(.section($0)) }
         case "downloaded": return .page(.downloaded)
         case "wishlist": return .page(.wishlist)

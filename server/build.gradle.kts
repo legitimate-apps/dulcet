@@ -45,12 +45,19 @@ licensee {
     allowUrl("https://opensource.org/license/mit")
 }
 
+// The names a mistyped search has to find are one table for the apps and the server (spec §18.1).
+// It is only text, so the server's tests compile the core's copy instead of depending on the core.
+val sharedSearchCases by tasks.registering(Sync::class) {
+    from(rootProject.file("core/src/commonTest/kotlin/com/legitimateapps/dulcet/core/SearchTypoCases.kt"))
+    into(layout.buildDirectory.dir("generated/shared-test-cases"))
+}
+kotlin.sourceSets.test { kotlin.srcDir(sharedSearchCases) }
+
 tasks.test {
     useJUnitPlatform()
-    // Whole test classes run side by side, each process with its own database and ports. Half the
-    // processors, so a two- or four-core runner is not asked for five servers at once.
-    maxParallelForks = (providers.environmentVariable("DULCET_TEST_PROCESSES").orNull?.toIntOrNull()
-        ?: (Runtime.getRuntime().availableProcessors() / 2)).coerceIn(1, 5)
+    // Whole test classes run side by side, each process with its own database and ports. Half of
+    // Gradle's workers (--max-workers, else the processors), so a small runner is not asked for five servers at once.
+    maxParallelForks = (gradle.startParameter.maxWorkerCount / 2).coerceIn(1, 5)
     // Tests make their own folders with createTempDirectory. They live here so a run leaves nothing
     // behind, and the next run clears what a failed one kept.
     val scratch = layout.buildDirectory.dir("tmp/test-scratch").get().asFile

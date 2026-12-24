@@ -346,20 +346,114 @@ class PlaybackQueueEditingTest {
     }
 
     @Test
-    fun manualNextDiscardsTheRegisteredPreloadAndStartsFresh() {
+    fun nextGoesOnWithThePreloadAndStartsNothing() = (0..2).forEach { reports ->
         val fixture = fixture()
-        val started = fixture.controller.replaceAndStart(request(listOf("a", "b")))
-        val first = assertNotNull(started.startDirective)
-        val preload = assertNotNull(fixture.controller.preloadNext(first.playbackSessionId).preloadDirective)
+        val (first, preload) = fixture.playingWithPreload("a", "b", "c", reports = reports)
 
-        val next = assertNotNull(fixture.controller.next().startDirective)
+        val next = fixture.controller.next(takesOverPreloaded = true)
 
-        assertEquals("b", next.itemId.rawId)
-        assertNotEquals(preload.playbackSessionId, next.playbackSessionId)
+        assertEquals(preload.attemptId, next.takeOverAttemptId)
+        assertNull(next.startDirective, "a start would open the entry a second time")
+        assertNull(next.discardedPreloadAttemptId)
+        assertEquals(1, next.snapshot.currentIndex)
+        assertEquals(preload.playbackSessionId, next.snapshot.currentSession?.playbackSessionId)
+        // The engine takes over after the queue has: what it still says of the skipped entry is over.
+        listOf(
+            PlaybackEngineEvent.Skipped(first.attemptId, 30.seconds, PlaybackSkipReason.User),
+            PlaybackEngineEvent.EndedNaturally(first.attemptId, 180.seconds),
+            PlaybackEngineEvent.AdvancedToPreloaded(first.attemptId, preload.attemptId),
+        ).forEach { late ->
+            val after = fixture.controller.recordPlaybackEvent(late)
+            assertEquals(emptyList(), after.effects)
+            assertNull(after.startDirective)
+            assertEquals(1, after.snapshot.currentIndex)
+        }
+        // Next again at once, before the entry has made a sound: the one after it, afresh.
+        val third = assertNotNull(fixture.controller.next(takesOverPreloaded = true).startDirective)
+        assertEquals("c", third.itemId.rawId)
+        val back = assertNotNull(fixture.controller.previous().startDirective)
+        assertEquals("b", back.itemId.rawId)
+        assertNotEquals(preload.playbackSessionId, back.playbackSessionId)
+        fixture.driver.close()
+    }
+
+    /** What is written down does not depend on how the next entry begins. */
+    @Test
+    fun aSkipOntoThePreloadRecordsWhatAFreshStartRecords() {
+        listOf(20 to emptyList(), 100 to listOf("a")).forEach { (heard, plays) ->
+            val (fresh, takenOver) = listOf(false, true).map { takesOver ->
+                val fixture = fixture()
+                val (first, _) = fixture.playingWithPreload("a", "b")
+                val listened = fixture.playPast(first.attemptId, heard)
+                val next = fixture.controller.next(takesOverPreloaded = takesOver)
+                assertEquals(takesOver, next.takeOverAttemptId != null)
+                val second = assertNotNull(next.snapshot.currentSession).currentAttempt.attemptId
+                val rest = fixture.playPast(second, 100)
+                fixture.driver.close()
+                assertEquals(plays + "b", (listened + next.effects + rest).submittedRawIds(), "$heard s, $takesOver")
+                next.effects
+            }
+            assertEquals(fresh, takenOver, "the position that is kept, the one that is cleared, and the play")
+            assertEquals(1, takenOver.filterIsInstance<PlaybackCoreEffect.PersistResumePosition>().size)
+        }
+    }
+
+    @Test
+    fun everyOtherNextStartsTheEntryAfresh() {
+        fun fresh(name: String, expected: String = "b",
+            skip: PlaybackQueueController.(AttemptId) -> PlaybackQueueTransition) {
+            val fixture = fixture()
+            val (first, preload) = fixture.playingWithPreload("a", "b", "c")
+            val after = fixture.controller.skip(preload.attemptId)
+            assertNull(after.takeOverAttemptId, name)
+            val start = assertNotNull(after.startDirective, name)
+            assertEquals(expected, start.itemId.rawId, name)
+            assertNotEquals(preload.playbackSessionId, start.playbackSessionId, name)
+            val late = fixture.controller.recordPlaybackEvent(
+                PlaybackEngineEvent.AdvancedToPreloaded(first.attemptId, preload.attemptId),
+            )
+            assertEquals(start.playbackSessionId, late.snapshot.currentSession?.playbackSessionId, name)
+            fixture.driver.close()
+        }
+        fresh("an engine that cannot, or does not hold it open yet") { next() }
+        fresh("the preload failed") { preload ->
+            recordPlaybackEvent(PlaybackEngineEvent.FailedBeforeStart(preload, DomainError.Transport.Unreachable))
+            next(takesOverPreloaded = true)
+        }
+        fresh("while paused") { next(shouldAutoPlay = false, takesOverPreloaded = true) }
+        fresh("another entry since an edit", expected = "c") {
+            remove(snapshot().entries[1].queueEntryId)
+            next(takesOverPreloaded = true)
+        }
+        fresh("the timer stops at this entry's end") {
+            setStopPoint(PlaybackStopPoint.EndOfCurrentEntry)
+            next(takesOverPreloaded = true)
+        }
+        fresh("the preload was given up") { preload ->
+            discardPreload(preload)
+            next(takesOverPreloaded = true)
+        }
+    }
+
+    /** The song ends while the person presses Next: they hear the one after it, never the one behind that. */
+    @Test
+    fun nextAtTheHeldEndGoesOnWithThePreload() {
+        val fixture = fixture()
+        val (first, preload) = fixture.playingWithPreload("a", "b", "c")
+        val listened = fixture.playPast(first.attemptId, 170)
+        val ended = fixture.controller.recordPlaybackEvent(PlaybackEngineEvent.EndedNaturally(first.attemptId, 180.seconds))
+
+        val next = fixture.controller.next(takesOverPreloaded = true)
+
+        assertEquals(preload.attemptId, next.takeOverAttemptId)
         val late = fixture.controller.recordPlaybackEvent(
             PlaybackEngineEvent.AdvancedToPreloaded(first.attemptId, preload.attemptId),
         )
-        assertEquals(next.playbackSessionId, late.snapshot.currentSession?.playbackSessionId)
+        assertEquals(1, late.snapshot.currentIndex)
+        assertEquals(listOf("a"), (listened + ended.effects + next.effects + late.effects).submittedRawIds())
+        // Nothing is held any more: the engine's refusal starts the entry afresh, and only that.
+        val again = assertNotNull(fixture.controller.replayCurrent().startDirective)
+        assertEquals("b", again.itemId.rawId)
         fixture.driver.close()
     }
 
@@ -464,6 +558,22 @@ class PlaybackQueueEditingTest {
                 shuffleRandom = Random(shuffleSeed),
             ),
         )
+    }
+
+    /** The first entry sounds, and the engine holds the second behind it. */
+    private fun Fixture.playingWithPreload(
+        vararg rawIds: String,
+        /** What the engine has said of the preload: nothing, Preparing, or Ready after it. */
+        reports: Int = 2,
+    ): Pair<PlaybackQueueStartDirective, PlaybackQueueStartDirective> {
+        val first = assertNotNull(controller.replaceAndStart(request(rawIds.toList())).startDirective)
+        controller.recordPlaybackEvent(PlaybackEngineEvent.PlaybackProgressBegan(first.attemptId, PlaybackWallClockTime(1), Duration.ZERO))
+        val preload = assertNotNull(controller.preloadNext(first.playbackSessionId).preloadDirective)
+        if (reports > 0) controller.recordPlaybackEvent(PlaybackEngineEvent.Preparing(preload.attemptId))
+        if (reports > 1) controller.recordPlaybackEvent(
+            PlaybackEngineEvent.Ready(preload.attemptId, 180.seconds, PlaybackSeekability.Seekable),
+        )
+        return first to preload
     }
 
     private fun request(

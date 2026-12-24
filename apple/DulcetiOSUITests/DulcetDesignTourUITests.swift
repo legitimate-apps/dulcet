@@ -335,21 +335,22 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
                     && app.staticTexts["You\u{2019}re offline"].firstMatch.waitForExistence(timeout: 30) && self.settle(app)
             }
         }
-        let sections = app.segmentedControls["dulcet.downloaded.section"].firstMatch
+        let songsRow = app.buttons["dulcet.downloaded.section.songs"].firstMatch
         step("pd-\(phase)-downloaded-albums", app) {
             guard self.openDestination("Library", sidebar: "dulcet.sidebar.library", in: app, compact: compact) else { return false }
             guard self.openSectionLink(app.buttons["dulcet.library.downloaded"].firstMatch, in: app) else { return false }
-            return sections.waitForExistence(timeout: 15) && self.settle(app, seconds: 2)
+            return songsRow.waitForExistence(timeout: 15) && self.settle(app, seconds: 2)
         }
         for name in ["Artists", "Playlists", "Songs"] {
             step("pd-\(phase)-downloaded-\(name.lowercased())", app) {
-                let segment = sections.buttons[name].firstMatch
-                guard segment.waitForExistence(timeout: 5) else { return false }
-                segment.tap()
-                return self.settle(app, seconds: 2)
+                if !songsRow.exists { app.navigationBars.buttons["BackButton"].firstMatch.tap() }
+                let row = app.buttons["dulcet.downloaded.section.\(name.lowercased())"].firstMatch
+                guard row.waitForExistence(timeout: 5) else { return false }
+                row.tap()
+                return app.navigationBars[name].firstMatch.waitForExistence(timeout: 10) && self.settle(app, seconds: 2)
             }
         }
-        sections.buttons["Albums"].firstMatch.tap()
+        if !songsRow.exists { app.navigationBars.buttons["BackButton"].firstMatch.tap() }
         if phase != "online" {
             for query in ["Conformance", "Double"] {
                 step("pd-offline-search-\(query.lowercased())", app) {
@@ -2116,7 +2117,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
                 && app.buttons["dulcet.library.album"].firstMatch.waitForExistence(timeout: 30) }
             let link = app.buttons["dulcet.reader.section.albums"].firstMatch
             return self.openSectionLink(link, in: app)
-                && app.navigationBars[nativeAccount ? "Server Albums" : "Albums"].firstMatch.waitForExistence(timeout: 15)
+                && app.navigationBars["Albums"].firstMatch.waitForExistence(timeout: 15)
                 && app.buttons["dulcet.library.album"].firstMatch.waitForExistence(timeout: 30)
         }
         if nativeAccount {
@@ -2238,8 +2239,12 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
                 field.tap()
                 field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Threshold".count))
             }
-            self.dismissKeyboard(in: app)
+            // With nothing opened from Search yet, the words stand in while the field is in use.
             return app.buttons["dulcet.search.recent.Threshold"].firstMatch.waitForExistence(timeout: 15) && self.settle(app)
+        }
+        step("search-genres", app) {
+            self.dismissKeyboard(in: app)
+            return self.settle(app)
         }
         step("search-empty", app) {
             let field = dulcetSearchField(in: app)

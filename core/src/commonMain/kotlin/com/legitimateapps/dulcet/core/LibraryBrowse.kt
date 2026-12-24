@@ -915,7 +915,24 @@ internal data class DulcetLibraryPageBody(
     val songsByAlbum: Set<String> = emptySet(),
     /** Version 3 only: when each listed item came into the library. */
     val addedAt: Map<Pair<CacheItemKind, String>, Long> = emptyMap(),
+    val serverTotals: ServerLibraryTotals? = null,
 )
+
+/** How much music is on the server that this account may see. */
+internal data class ServerLibraryTotals(val artists: Int, val albums: Int, val songs: Int, val genres: Int, val playlists: Int)
+
+/** Null unless the server states all of them: Dulcet Server does since it counts them once for each scan. */
+private fun JsonObject.serverLibraryTotals(): ServerLibraryTotals? {
+    val server = this["server"] as? JsonObject ?: return null
+    fun count(name: String): Int? = server.int(name)?.takeIf { it >= 0 }
+    return ServerLibraryTotals(
+        artists = count("artistCount") ?: return null,
+        albums = count("albumCount") ?: return null,
+        songs = count("songCount") ?: return null,
+        genres = count("genreCount") ?: return null,
+        playlists = count("playlistCount") ?: return null,
+    )
+}
 
 internal fun parseReaderDulcetLibrary(body: String): DulcetLibraryPageBody {
     val payload = parseLibraryEnvelope(body)?.payload ?: malformed()
@@ -950,6 +967,7 @@ internal fun parseReaderDulcetLibrary(body: String): DulcetLibraryPageBody {
         songSet = library.string("songSet")?.takeIf(String::isNotBlank),
         songsByAlbum = songsByAlbum,
         addedAt = addedAt,
+        serverTotals = library.serverLibraryTotals(),
     )
 }
 

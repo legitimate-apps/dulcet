@@ -247,6 +247,8 @@ public class ApplePlaybackQueueTransitionDto internal constructor(
     public val skippedAfterFailureQueueEntryId: String? = null,
     /** The sleep timer's stop point was reached here; the owner ends its timer. */
     public val stopPointReached: Boolean = false,
+    /** Next reached the preload the engine holds open: tell the engine to take this attempt over now. */
+    public val takeOverAttemptId: String? = null,
 )
 
 public class ApplePlaybackDeliveryConfigurationOutcomeDto internal constructor(
@@ -827,10 +829,17 @@ public class ApplePlaybackQueueClient private constructor(
         controllerOrThrow().previous(shouldAutoPlay)
     }
 
-    public fun nextForSession(playbackSessionId: String, shouldAutoPlay: Boolean): ApplePlaybackQueueTransitionDto =
-        runClosed {
-            controllerOrThrow().nextForSession(PlaybackSessionId(playbackSessionId), shouldAutoPlay)
-        }
+    /**
+     * Pass `takesOverPreloaded` when the engine holds its preloaded item open and can go on to it; the
+     * transition then names `takeOverAttemptId` if Next uses it, and starts the entry afresh if not.
+     */
+    public fun nextForSession(
+        playbackSessionId: String,
+        shouldAutoPlay: Boolean,
+        takesOverPreloaded: Boolean,
+    ): ApplePlaybackQueueTransitionDto = runClosed {
+        controllerOrThrow().nextForSession(PlaybackSessionId(playbackSessionId), shouldAutoPlay, takesOverPreloaded)
+    }
 
     public fun previousForSession(playbackSessionId: String, shouldAutoPlay: Boolean): ApplePlaybackQueueTransitionDto =
         runClosed {
@@ -1531,6 +1540,7 @@ private fun PlaybackQueueTransition.toAppleDto(entries: EntryDtos) = ApplePlayba
     errorKind = null,
     preloadDirective = preloadDirective?.toAppleDto(),
     discardedPreloadAttemptId = discardedPreloadAttemptId?.value,
+    takeOverAttemptId = takeOverAttemptId?.value,
     skippedAfterFailureQueueEntryId = skippedAfterFailure?.value,
     stopPointReached = stopPointReached,
 )

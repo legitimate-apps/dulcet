@@ -190,8 +190,8 @@ public class AppleMyLibrarySubscription internal constructor(
  *   `cached` (from an earlier session), `offline` (the reader is offline: the lists are the
  *   device's and no refresh failure is reported) or `failed` (the last refresh failed; [errorKind]
  *   says why, the lists still show what the device has).
- * - Lists hold only items whose details the device has; [membership] covers every item. They
- *   include music downloaded on this device that is not a member (`deviceOnly`), online and offline.
+ * - Lists hold only items whose details the device has; [membership] covers every item. Music
+ *   that is only downloaded is not in them; it is under Downloaded.
  */
 public class AppleMyLibraryPublication internal constructor(
     public val sequence: Int,
@@ -205,6 +205,12 @@ public class AppleMyLibraryPublication internal constructor(
     public val songs: List<AppleMyLibrarySong>,
     public val showsEverything: Boolean,
     public val canChooseShows: Boolean,
+    /** What the server holds, each -1 while it has not said. */
+    public val serverArtistCount: Int,
+    public val serverAlbumCount: Int,
+    public val serverSongCount: Int,
+    public val serverGenreCount: Int,
+    public val serverPlaylistCount: Int,
     private val snapshot: MyLibrarySnapshot,
 ) {
     /**
@@ -246,8 +252,6 @@ public class AppleMyLibraryAlbum internal constructor(
     public val memberSongCount: Int,
     /** An add or remove of it, or of one of its member songs, has not reached the server yet. */
     public val pending: Boolean,
-    /** Shown only because songs of it are downloaded on this device; not a member on the server. */
-    public val deviceOnly: Boolean,
     /**
      * `downloaded` when one of its songs is on this device, `streamable` online, otherwise
      * `unavailableOffline`: nothing of it can play now, so play actions are not offered.
@@ -265,8 +269,6 @@ public class AppleMyLibraryArtist internal constructor(
     public val albumCount: Int,
     public val explicitlyAdded: Boolean,
     public val pending: Boolean,
-    /** Shown only for music downloaded on this device. */
-    public val deviceOnly: Boolean,
     /** When the newest of what shows them was added: the artist, an album or a song. Null as for an album. */
     public val addedAtEpochMillis: Long?,
 )
@@ -284,8 +286,6 @@ public class AppleMyLibrarySong internal constructor(
     public val pending: Boolean,
     public val sourceContainer: String?,
     public val playability: String?,
-    /** Downloaded on this device and not a member on the server. */
-    public val deviceOnly: Boolean,
     public val atmos: Boolean = false,
     public val trackGainDb: Double? = null,
     public val trackPeak: Double? = null,
@@ -345,23 +345,28 @@ internal fun MyLibrarySnapshot.toApple(sequence: Int, reader: LibraryReader? = n
         AppleMyLibraryAlbum(
             album.record.rawId, album.record.title, credit?.name, credit?.artistRawId, album.record.year ?: 0,
             album.record.artworkKey, album.record.songCount ?: -1, album.explicitlyAdded, album.memberSongCount, album.pending,
-            album.deviceOnly, reader?.let { albumPlayability(album.record.rawId in downloadedAlbums, it.songsCanStream).appleKind() }, album.addedAt,
+            reader?.let { albumPlayability(album.record.rawId in downloadedAlbums, it.songsCanStream).appleKind() }, album.addedAt,
         )
     },
     artists = if (availability == MyLibraryAvailability.Unavailable) emptyList() else artists.map {
-        AppleMyLibraryArtist(it.record.rawId, it.record.name, it.record.artworkKey, albumCountFor(it) ?: -1, it.explicitlyAdded, it.pending, it.deviceOnly, it.addedAt)
+        AppleMyLibraryArtist(it.record.rawId, it.record.name, it.record.artworkKey, albumCountFor(it) ?: -1, it.explicitlyAdded, it.pending, it.addedAt)
     },
     songs = if (availability == MyLibraryAvailability.Unavailable) emptyList() else songs.map { song ->
         val credit = song.record.credits.firstOrNull()
         AppleMyLibrarySong(
             song.record.rawId, song.record.title, song.record.albumRawId, song.record.albumTitle,
             credit?.name, credit?.artistRawId ?: reader?.cache?.artistLinkFor(credit), song.record.durationMilliseconds ?: -1L, song.record.artworkKey, song.pending, song.record.sourceContainer?.appleKind(),
-            reader?.trackPlayability(song.record.rawId, downloaded)?.appleKind(), song.deviceOnly, atmos = song.record.atmos,
+            reader?.trackPlayability(song.record.rawId, downloaded)?.appleKind(), atmos = song.record.atmos,
             trackGainDb = song.record.trackGainDb, trackPeak = song.record.trackPeak, addedAtEpochMillis = song.addedAt,
         )
     },
     showsEverything = if (availability == MyLibraryAvailability.Unavailable) false else showsEverything,
     canChooseShows = if (availability == MyLibraryAvailability.Unavailable) false else canChooseShows,
+    serverArtistCount = serverTotals?.artists ?: -1,
+    serverAlbumCount = serverTotals?.albums ?: -1,
+    serverSongCount = serverTotals?.songs ?: -1,
+    serverGenreCount = serverTotals?.genres ?: -1,
+    serverPlaylistCount = serverTotals?.playlists ?: -1,
     snapshot = this,
 )
 }
