@@ -283,9 +283,9 @@ cache identity behavior.
 
 #### Covers are read ahead
 
-After a start and after a scan the server reads the covers it does not know yet, those of the newest and
-the most played albums first, so that the first person to open an album does not wait for them. It reads
-one file at a time and stops while a scan runs or somebody is being answered, so a large library takes
+After a start and after a scan the server reads the covers it does not know yet, so that the first person
+to open an album does not wait for them: one for every album, then the pictures in all other songs, each
+time those of the newest and the most played albums first. It reads one file at a time and stops while a scan runs or somebody is being answered, so a large library takes
 hours the first time. It goes on after a restart. A file it could not read is tried again after an hour.
 The pictures are kept in the data folder, each different one once, and answer both the Dulcet API and
 `getCoverArt` under `/rest`; that one still makes the size an app asks for the first time. A file that
