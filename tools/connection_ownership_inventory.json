@@ -333,6 +333,12 @@
       "source": "account.normalizedBaseUrl"
     },
     {
+      "file": "core/src/appleMain/kotlin/com/legitimateapps/dulcet/core/AppleServerAdministrationFacade.kt",
+      "kind": "transport_snapshot",
+      "type": "AuthenticatedEndpointCredentials",
+      "source": "account.normalizedBaseUrl"
+    },
+    {
       "file": "android/shared/src/main/kotlin/com/legitimateapps/dulcet/AccountCredentialStore.kt",
       "kind": "ownership",
       "type": "PlaybackEndpointAccount",
