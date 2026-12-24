@@ -50,6 +50,9 @@ public struct DulcetMyLibrarySnapshot: Sendable {
     /// The person has their Library show all the music on the server. What they added stays in
     /// `albums`, `artists` and `songs`, and shows again when they turn this off.
     public var showsEverything: Bool
+    /// Its first read has not answered yet, so having nothing means nothing. A later read of an empty
+    /// library leaves the page saying so.
+    var isFillingFirst: Bool { syncState == "syncing" && lastReadAt == nil }
     /// The server keeps that choice.
     public var canChooseShows: Bool
     /// The server keeps playlists in both libraries, so each has a list of its own (spec §29.9).

@@ -16,7 +16,7 @@ struct DulcetTouchLibraryRoot: View {
     private var isEmpty: Bool { library.albums.isEmpty && library.artists.isEmpty && library.songs.isEmpty }
 
     /// Its first read has answered, so an empty library is known to be one.
-    private var isKnownEmpty: Bool { isEmpty && library.syncState != "syncing" && library.syncState != "never" }
+    private var isKnownEmpty: Bool { isEmpty && !library.isFillingFirst && library.syncState != "never" }
 
     var body: some View {
         // Opened outside the List, whose lazy rows may never appear to start a read.
