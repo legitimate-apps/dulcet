@@ -223,7 +223,7 @@ public final class DulcetServerAdminModel {
         among.first { $0.id == wanted }?.id ?? among.first?.id
     }
 
-    private func run(_ work: (any DulcetServerAdministering) async throws -> DulcetServerAdminState) async {
+    private func run(_ work: @MainActor (any DulcetServerAdministering) async throws -> DulcetServerAdminState) async {
         guard let server, !isWorking else { return }
         isWorking = true; problem = nil
         defer { isWorking = false }
