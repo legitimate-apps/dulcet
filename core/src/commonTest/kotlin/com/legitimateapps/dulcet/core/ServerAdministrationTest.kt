@@ -37,7 +37,11 @@ class ServerAdministrationTest {
             overrides["${request.method.value} ${request.path}"]?.let { return answer(it.first, it.second) }
             return when (request.path) {
                 "/dulcet/v1/capabilities" -> answer(200, """{"capabilities":{${if (offersSession) "\"dulcet.session\":{\"versions\":[1]}" else ""}}}""")
-                "/dulcet/v1/session" -> if (request.json!!.getValue("password").jsonPrimitive.content == password) pair() else answer(401, "{}")
+                "/dulcet/v1/session" -> when {
+                    request.json!!.getValue("password").jsonPrimitive.content != password -> answer(401, "{}")
+                    "offline_access" !in request.json!!.getValue("scopes").toString() -> answer(200, """{"access_token":"$access"}""")
+                    else -> pair()
+                }
                 "/oauth/token" -> if (request.form!!.getValue("refresh_token") == refresh) pair() else answer(400, """{"error":"invalid_grant"}""")
                 else -> if (request.bearer == null || request.bearer != access) answer(401, "{}") else when (request.path) {
                     "/dulcet/v1/admin/wish-delivery" -> answer(200, """{"to":"${request.json?.get("to")?.jsonPrimitive?.content ?: "off"}","approval":true,"from":"settings","waiting":0}""")

@@ -13,19 +13,19 @@ final class DulcetCoreServerAdministration: DulcetServerAdministering {
 
     static func model(credentialStore: any DulcetProviderInstanceCredentialStoring) -> DulcetServerAdminModel {
         DulcetServerAdminModel {
-            guard let sessions = credentialStore as? any DulcetServerSessionStoring, let id = credentialStore.providerInstanceID,
-                  let request = try? credentialStore.load() else { return nil }
+            let sessions = credentialStore as? any DulcetServerSessionStoring
+            guard let id = credentialStore.providerInstanceID, let request = try? credentialStore.load() else { return nil }
             return .init(id: "\(id)#\(credentialStore.credentialGeneration)") {
                 DulcetCoreServerAdministration(id: id, request: request, sessions: sessions)
             }
         }
     }
 
-    private init(id: String, request: DulcetAccountConnectRequest, sessions: any DulcetServerSessionStoring) {
+    private init(id: String, request: DulcetAccountConnectRequest, sessions: (any DulcetServerSessionStoring)?) {
         let account = AppleServerAdminAccount(
             normalizedBaseUrl: request.serverURL, username: request.username, password: request.password,
             allowLocalHttp: request.allowLocalHTTP, deviceName: "Dulcet on \(Self.device)",
-            savedSession: sessions.serverSession(providerInstanceID: id))
+            savedSession: sessions?.serverSession(providerInstanceID: id))
         client = AppleServerAdminClient(account: account) { [weak sessions] session in
             MainActor.assumeIsolated { sessions?.saveServerSession(session, providerInstanceID: id) }
         }

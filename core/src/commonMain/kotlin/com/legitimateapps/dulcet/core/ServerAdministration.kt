@@ -251,7 +251,8 @@ internal class ServerAdministration(
     private suspend fun openSession(password: String): String {
         val answer = exchange.send(ServerAdminRequest(HttpMethod.Post, "$API/session", json = buildJsonObject {
             put("username", username); put("password", password); put("clientId", CLIENT_ID); put("name", deviceName)
-            putJsonArray("scopes") { add(JsonPrimitive("admin")) }
+            // Without `offline_access` the server gives no refresh token, and the page would ask for the password again.
+            putJsonArray("scopes") { add(JsonPrimitive("admin")); add(JsonPrimitive("offline_access")) }
         }))
         return when (answer.status) {
             200 -> keep(answer)
