@@ -10502,7 +10502,7 @@ posters for artists it does not, and Jellyfin or Emby keep a Primary image per a
 MusicBrainz provider id. Using them adds no third party: Lidarr's lookup already asks its own
 metadata service on the operator's behalf. OBSERVED from Lidarr's source (develop branch, read 2026-11-25; `src/Lidarr.Api.V1/Artist/ArtistController.cs`,
 `src/NzbDrone.Core/MediaCover/MediaCoverService.cs`, `src/NzbDrone.Core/MediaCover/MediaCoverProxy.cs`): `GET /api/v1/artist?mbId=` returns at most the one
-library artist; posters are stored at `/MediaCover/{id}/poster.jpg` with 500 and 250 px copies; a
+library artist; posters are read at `/api/v1/mediacover/artist/{id}/poster.jpg` with 500 and 250 px copies; a
 lookup hit outside the library names a `/MediaCoverProxy/{sha256}/{file}` path that Lidarr keeps for
 24 hours in memory. ASSUMED: Emby answers the same `/Artists/AlbumArtists` and `/Items/{id}/Images`
 shape and `MusicBrainzArtist` provider id as Jellyfin (no Emby server was called).

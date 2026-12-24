@@ -38,11 +38,11 @@ class ArtistImagesTest {
 
     @Test fun libraryArtistComesFromLidarrMediaCoverWithKeyOnlyInHeader() = runBlocking<Unit> {
         FixtureDiscoverUpstream().use { l -> Db.temporary().use { db -> http().use { h ->
-            l.json("/api/v1/artist", libraryArtist(7)); l.respond("/MediaCover/7/poster.jpg", body = png)
+            l.json("/api/v1/artist", libraryArtist(7)); l.respond("/api/v1/mediacover/artist/7/poster.jpg", body = png)
             val chain = Integrations.from(IntegrationSettings(lidarr = lidarr(l)), h, DiscoverCache(db))
             val image = assertNotNull(chain.artistImage(ArtistRef(mbid.uppercase(), "Artist"), Reach.Library))
             assertContentEquals(png, image.bytes); assertEquals("image/png", image.contentType)
-            assertEquals(listOf("/api/v1/artist", "/MediaCover/7/poster.jpg"), l.requests.map { it.path })
+            assertEquals(listOf("/api/v1/artist", "/api/v1/mediacover/artist/7/poster.jpg"), l.requests.map { it.path })
             assertEquals(mapOf("mbId" to mbid), l.requests[0].query); assertEquals(mapOf("lastWrite" to "638700000000000000"), l.requests[1].query)
             assertTrue(l.requests.all { it.headers["x-api-key"] == lidarrKey })
             l.requests.forEach { assertNoCanary(it.path + it.query, "a request URL") }
@@ -132,7 +132,7 @@ class ArtistImagesTest {
             val item = "0123456789abcdef0123456789abcdef"
             j.json("/Artists/AlbumArtists", """{"Items":[{"Id":"$item","ProviderIds":{"MusicBrainzArtist":"$mbid"},"ImageTags":{"Primary":"f00d"}}]}""")
             j.respond("/Items/$item/Images/Primary", body = png)
-            l.json("/api/v1/artist", libraryArtist(7)); l.respond("/MediaCover/7/poster.jpg", body = artworkFixture("gif"))
+            l.json("/api/v1/artist", libraryArtist(7)); l.respond("/api/v1/mediacover/artist/7/poster.jpg", body = artworkFixture("gif"))
             val jellyfinFirst = Integrations.from(IntegrationSettings(lidarr = lidarr(l), jellyfin = jellyfin(j), artistImageOrder = listOf("jellyfin", "lidarr")), h, DiscoverCache(db))
             assertContentEquals(png, assertNotNull(jellyfinFirst.artistImage(ArtistRef(mbid, ""), Reach.Library)).bytes)
             assertTrue(l.requests.isEmpty())
@@ -147,11 +147,11 @@ class ArtistImagesTest {
     @Test fun bytesThatAreNotAWholeImageAreRefusedAndNotCached() = runBlocking<Unit> {
         FixtureDiscoverUpstream().use { l -> Db.temporary().use { db -> http().use { h ->
             l.json("/api/v1/artist", libraryArtist(7))
-            l.respond("/MediaCover/7/poster.jpg", body = "<html>login</html>".toByteArray()); l.respond("/MediaCover/7/poster-500.jpg", body = png.copyOf(png.size - 4))
+            l.respond("/api/v1/mediacover/artist/7/poster.jpg", body = "<html>login</html>".toByteArray()); l.respond("/api/v1/mediacover/artist/7/poster-500.jpg", body = png.copyOf(png.size - 4))
             val chain = Integrations.from(IntegrationSettings(lidarr = lidarr(l)), h, DiscoverCache(db))
             assertNull(chain.artistImage(ArtistRef(mbid, ""), Reach.Library))
-            assertEquals(listOf("/api/v1/artist", "/MediaCover/7/poster.jpg", "/MediaCover/7/poster-500.jpg"), l.requests.map { it.path })
-            l.respond("/MediaCover/7/poster.jpg", body = png)
+            assertEquals(listOf("/api/v1/artist", "/api/v1/mediacover/artist/7/poster.jpg", "/api/v1/mediacover/artist/7/poster-500.jpg"), l.requests.map { it.path })
+            l.respond("/api/v1/mediacover/artist/7/poster.jpg", body = png)
             assertContentEquals(png, assertNotNull(chain.artistImage(ArtistRef(mbid, ""), Reach.Library)).bytes, "a refused body was not cached")
         } } }
     }
@@ -193,7 +193,7 @@ class ArtistImagesTest {
         val alpha = "11111111-1111-4111-8111-111111111111"; val epsilon = "55555555-5555-4555-8555-555555555555"; val zeta = "66666666-6666-4666-8666-666666666666"
         val gamma = "33333333-3333-4333-8333-333333333333"; val delta = "44444444-4444-4444-8444-444444444444"
         FixtureDiscoverUpstream().use { l ->
-            l.json("/api/v1/artist", libraryArtist(7, artist = alpha)); l.respond("/MediaCover/7/poster.jpg", body = png)
+            l.json("/api/v1/artist", libraryArtist(7, artist = alpha)); l.respond("/api/v1/mediacover/artist/7/poster.jpg", body = png)
             val root = Files.createTempDirectory("artist-images-credits")
             val ctx = scannedContext(root, IntegrationSettings(lidarr = lidarr(l)), mapOf(
                 // One id for two credits: it cannot be told whose it is, so neither credit takes it from this track.
@@ -280,7 +280,7 @@ class ArtistImagesTest {
 
     @Test fun aLockedRenderWarmsInTheBackgroundAndTellsClientsToReReadTheArtist() = runBlocking<Unit> {
         FixtureDiscoverUpstream().use { l ->
-            l.json("/api/v1/artist", libraryArtist(7)); l.respond("/MediaCover/7/poster.jpg", body = png)
+            l.json("/api/v1/artist", libraryArtist(7)); l.respond("/api/v1/mediacover/artist/7/poster.jpg", body = png)
             val root = Files.createTempDirectory("artist-images-warm")
             val ctx = scannedContext(root, IntegrationSettings(lidarr = lidarr(l)))
             try {
@@ -288,7 +288,7 @@ class ArtistImagesTest {
                 val first = ctx.db.read { ctx.artwork.image("ar-$artist", null) }!!
                 assertFalse(first.bytes.contentEquals(png), "the first locked render answers from the library without waiting")
                 ctx.integrations.awaitRefreshes()
-                assertEquals(listOf("/api/v1/artist", "/MediaCover/7/poster.jpg"), l.requests.map { it.path })
+                assertEquals(listOf("/api/v1/artist", "/api/v1/mediacover/artist/7/poster.jpg"), l.requests.map { it.path })
                 val journalled = ctx.db.read { query("SELECT id FROM api_journal WHERE seq>? AND type='artist'", head) { it.string("id") } }
                 assertEquals(listOf(artist), journalled, "clients are told the artist's artwork changed")
                 val second = ctx.db.read { ctx.artwork.image("ar-$artist", null) }!!
@@ -331,7 +331,7 @@ class ArtistImagesTest {
 
     @Test fun anAlbumsOwnPicturesNeverBecomeTheArtistPhotoInAMultiDiscLayout() {
         FixtureDiscoverUpstream().use { l ->
-            l.json("/api/v1/artist", libraryArtist(7)); l.respond("/MediaCover/7/poster.jpg", body = png)
+            l.json("/api/v1/artist", libraryArtist(7)); l.respond("/api/v1/mediacover/artist/7/poster.jpg", body = png)
             val root = Files.createTempDirectory("artist-images-discs")
             val ctx = scannedContext(root, IntegrationSettings(lidarr = lidarr(l)), mapOf("Artist/Album/CD1/01.flac" to oneArtist.values.single()))
             try {
@@ -354,7 +354,7 @@ class ArtistImagesTest {
 
     @Test fun libraryArtistPrefersItsFolderFileThenTheConnectionsThenAnAlbumCover() {
         FixtureDiscoverUpstream().use { l ->
-            l.json("/api/v1/artist", libraryArtist(7)); l.respond("/MediaCover/7/poster.jpg", body = png)
+            l.json("/api/v1/artist", libraryArtist(7)); l.respond("/api/v1/mediacover/artist/7/poster.jpg", body = png)
             val root = Files.createTempDirectory("artist-images-library")
             val ctx = scannedContext(root, IntegrationSettings(lidarr = lidarr(l)))
             try {
@@ -388,7 +388,7 @@ class ArtistImagesTest {
 
     @Test fun discoverArtistTilesGetAnArtworkIdThatResolvesThroughTheChainAtTileSize() = runBlocking<Unit> {
         FixtureDiscoverUpstream().use { l ->
-            l.json("/api/v1/artist", libraryArtist(7)); l.respond("/MediaCover/7/poster.jpg", body = jpeg(900))
+            l.json("/api/v1/artist", libraryArtist(7)); l.respond("/api/v1/mediacover/artist/7/poster.jpg", body = jpeg(900))
             l.respond("/api/v1/artist/lookup", query = mapOf("term" to "lidarr:$other"), body = "[]".toByteArray())
             val root = Files.createTempDirectory("artist-images-discover")
             val ctx = scannedContext(root, IntegrationSettings(lidarr = lidarr(l)))
@@ -410,7 +410,7 @@ class ArtistImagesTest {
      * id once a photo replaces the album cover that stood in, or it shows the stand-in for ever (2026-11-26). */
     @Test fun anArtistsCoverArtIdChangesWhenAPhotoArrivesAndTheOldIdStillAnswers() = io.ktor.server.testing.testApplication {
         FixtureDiscoverUpstream().use { l ->
-            l.json("/api/v1/artist", libraryArtist(7)); l.respond("/MediaCover/7/poster.jpg", body = png)
+            l.json("/api/v1/artist", libraryArtist(7)); l.respond("/api/v1/mediacover/artist/7/poster.jpg", body = png)
             val root = Files.createTempDirectory("artist-images-version")
             val ctx = scannedContext(root, IntegrationSettings(lidarr = lidarr(l)))
             try {
@@ -430,7 +430,7 @@ class ArtistImagesTest {
                 // A client that read this id before the tool had the photo (or before Connections were configured)
                 // holds the album cover under it. Rendering the artist queued a background ask of the configured tools.
                 ctx.integrations.awaitRefreshes()
-                assertEquals(listOf("/api/v1/artist", "/MediaCover/7/poster.jpg"), l.requests.map { it.path }, "the render alone asked")
+                assertEquals(listOf("/api/v1/artist", "/api/v1/mediacover/artist/7/poster.jpg"), l.requests.map { it.path }, "the render alone asked")
                 val after = coverArt()
                 assertNotEquals(before, after, "the id changes once the photo is known")
                 assertTrue(after.startsWith("ar-${artist}_"), after)
