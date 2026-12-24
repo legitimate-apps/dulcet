@@ -23,6 +23,29 @@ class OnDeviceMediaTest {
         assertEquals(sets, reader.trackSets(SERVER))
     }
 
+    /** Automatic downloads are asked for the newest addition first, so their batch arrives the wrong way round. */
+    @Test
+    fun theLatestDownloadComesFirstWhetherItWasAskedForOrAutomatic() {
+        fun picked(id: String) = OnDeviceMedia.KeptDownload(id, null)
+        fun automatic(id: String, added: Long) = OnDeviceMedia.KeptDownload(id, added)
+        val asked = listOf(
+            picked("oldest"), automatic("added-3", 3), automatic("added-1", 1), automatic("added-7", 7),
+            automatic("added-5", 5), picked("tapped"), automatic("old-addition", 2), picked("oldest"),
+        )
+        assertEquals(
+            listOf("oldest", "old-addition", "tapped", "added-7", "added-5", "added-3", "added-1"),
+            OnDeviceMedia.newestFirst(asked),
+        )
+        assertEquals(emptyList(), OnDeviceMedia.newestFirst(emptyList()))
+    }
+
+    @Test
+    fun theOrderNamesExactlyTheDownloadedSongs() = withAlbumOnPhone { database, root ->
+        val sets = OnDeviceMedia.trackSets(database.database, SERVER, FileSystem.SYSTEM, root)
+        assertEquals(sets.downloaded, sets.newestFirst.toSet())
+        assertEquals(sets.downloaded.size, sets.newestFirst.size)
+    }
+
     @Test
     fun aDownloadedAlbumListsOnlyItsDownloadedSongsAndCountsThem() {
         val album = LibraryItem.Album(

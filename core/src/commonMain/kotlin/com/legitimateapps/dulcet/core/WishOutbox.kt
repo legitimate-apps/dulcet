@@ -174,13 +174,13 @@ internal class WishOutbox(
                     val receipt=store.receipt(mutation.operationId)
                     if(receipt?.removed==true) continue
                     if(intent.status=="pending" || store.receiptIssue(mutation.operationId)>readIssue) {
-                        rows.removeAll {it.wish?.target==mutation.target || it.key==intent.rowKey}
+                        rows.removeAll {it.wish?.isFor(mutation.target)==true || it.key==intent.rowKey}
                         rows+=WishRow(intent.rowKey,if(intent.status=="pending") null else receipt?.wish,if(intent.status=="pending") mutation else null,intent.status=="pending",null)
                     }
                 }
             } else if(mutation is WishMutation.Reject && intent.status!="failed" && (intent.status=="pending" || store.receiptIssue(mutation.operationId)>readIssue)) {
                 if(latest[intent.targetKey]?.let {intents.indexOf(it)>intents.indexOf(intent)}==true) continue
-                val index=rows.indexOfFirst {if(mutation.wishId!=null) it.wish?.id==mutation.wishId else it.wish?.target==mutation.target}
+                val index=rows.indexOfFirst {if(mutation.wishId!=null) it.wish?.id==mutation.wishId else it.wish?.isFor(mutation.target)==true}
                 if(index>=0) {
                     val receipt=store.receipt(mutation.operationId)
                     rows[index]=rows[index].copy(wish=if(intent.status=="pending") rows[index].wish else receipt?.wish ?: rows[index].wish,pending=intent.status=="pending")

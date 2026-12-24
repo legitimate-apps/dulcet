@@ -472,6 +472,25 @@ internal class LibraryReader(
         get() = hasPersonalLibrary() ||
             ServerIdentityPolicy.isDulcetServer(cache.depthValue(SERVER_IDENTITY_CATEGORY, SERVER_IDENTITY_KEY).orEmpty())
 
+    /** Whether the server lists songs in the orders of [ServerSongSort]; as last learned, until it is asked. */
+    internal val serverSortsSongs: Boolean
+        get() = !songSortsRefused && listsSongsByTitle && cache.depthValue(SONG_SORT_CATEGORY, SONG_SORT_KEY) == "1"
+
+    /** The server refused an order it offers: for this session, songs are listed by title alone. */
+    internal var songSortsRefused = false
+
+    internal suspend fun learnServerSongSorts() {
+        val offered = try {
+            1 in readOpenSubsonicExtensions()["dulcetSongSort"].orEmpty()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            return // unanswered: what was learned before stands
+        }
+        val known = if (offered) "1" else "0"
+        if (cache.depthValue(SONG_SORT_CATEGORY, SONG_SORT_KEY) != known) cache.depthPut(SONG_SORT_CATEGORY, SONG_SORT_KEY, known)
+    }
+
     /** The epoch keys under which the Songs list was found longer than the device sorts. */
     internal val songsTooManyUnder = mutableSetOf<String?>()
 
@@ -1033,7 +1052,7 @@ internal class LibraryReader(
     fun open(query: LibraryQuery, listener: (LibraryPublication) -> Unit): LibraryWindowHandle {
         checkConfined()
         val handle: ReaderHandle = when (query) {
-            LibraryQuery.Downloaded, LibraryQuery.DownloadedAlbums, LibraryQuery.DownloadedArtists,
+            LibraryQuery.Downloaded, LibraryQuery.DownloadedAlbums, LibraryQuery.DownloadedAlbumsRecent, LibraryQuery.DownloadedArtists,
             LibraryQuery.DownloadedPlaylists, LibraryQuery.Pinned, LibraryQuery.RecentlySearched, is LibraryQuery.ArtistTopSongs ->
                 LibraryDepthWindow(this, query, listener)
             is LibraryQuery.Album -> AlbumDetailWindow(this, query, listener)
@@ -1664,6 +1683,9 @@ internal sealed interface LibraryQuery {
     data object Downloaded : LibraryQuery
     /** Downloaded, browsed by album, artist or playlist: each derived from the downloaded songs. */
     data object DownloadedAlbums : LibraryQuery
+
+    /** The same albums, the one with the latest download first. */
+    data object DownloadedAlbumsRecent : LibraryQuery
     data object DownloadedArtists : LibraryQuery
     data object DownloadedPlaylists : LibraryQuery
     data object Pinned : LibraryQuery
@@ -1745,6 +1767,24 @@ internal data class LibraryPublication(
     val songsOrder: LibrarySongsOrder? = null,
 )
 
+private const val SONG_SORT_CATEGORY = "server.songSort"
+private const val SONG_SORT_KEY = "offered"
+
+/** The orders Dulcet Server lists every song in on request (`dulcetSongSort`). Its title order needs none. */
+internal enum class ServerSongSort(val wireName: String, val byPlays: Boolean = false) {
+    TitleDescending("titleDescending"),
+    Time("time"), TimeDescending("timeDescending"),
+    Artist("artist"), ArtistDescending("artistDescending"),
+    Album("album"), AlbumDescending("albumDescending"),
+    Genre("genre"), GenreDescending("genreDescending"),
+    MostPlayed("mostPlayed", byPlays = true), LeastPlayed("leastPlayed", byPlays = true),
+    LastPlayed("lastPlayed", byPlays = true), LastPlayedAscending("lastPlayedAscending", byPlays = true);
+
+    companion object {
+        fun named(sort: String): ServerSongSort? = entries.firstOrNull { it.wireName.equals(sort, ignoreCase = true) }
+    }
+}
+
 /**
  * The order a Songs list is in, stated so that a screen never names another (§16.9). OpenSubsonic
  * has no list of all songs by title: only a list held whole on this device, or one the server says
@@ -1757,6 +1797,8 @@ internal data class LibrarySongsOrder(
     val choosable: Boolean,
     /** Whether every song was read, so there is nothing more to load. */
     val whole: Boolean,
+    /** Whether the orders to choose from are the server's ([ServerSongSort]) and no others. */
+    val byServer: Boolean = false,
 ) {
     companion object {
         const val SERVER = "server"
@@ -1888,6 +1930,9 @@ internal sealed interface LibraryItem {
         val atmos: Boolean = false,
         val trackGainDb: Double? = null,
         val trackPeak: Double? = null,
+        val genre: String? = null,
+        /** When this account last played it, in ISO 8601, as the server last said. */
+        val played: String? = null,
     ) : LibraryItem
 
     data class Playlist(
@@ -2051,7 +2096,12 @@ internal data class PlaylistOverlayView(
  * track whose file is on the device and playable, [downloaded] is the subset the person's download
  * policy keeps (a cache-only row is local but never downloaded).
  */
-internal data class DownloadedTrackSets(val local: Set<String>, val downloaded: Set<String>) {
+internal data class DownloadedTrackSets(
+    val local: Set<String>,
+    val downloaded: Set<String>,
+    /** [downloaded], the latest one first ([OnDeviceMedia.newestFirst]). */
+    val newestFirst: List<String> = downloaded.toList(),
+) {
     companion object {
         val Empty = DownloadedTrackSets(emptySet(), emptySet())
     }

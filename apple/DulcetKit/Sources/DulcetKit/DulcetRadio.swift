@@ -214,28 +214,23 @@ enum DulcetRadioMetrics {
 
 struct DulcetRadioView: View {
     @Environment(DulcetPresentationStore.self) private var store
-    @State private var sections: [DulcetRadioSection]?
-    @State private var failure: DulcetReaderErrorKind??
-    /// The last read found the device offline and asked only for what this device had: reconnecting
-    /// the same reader reads the server then.
-    @State private var waitingForNetwork = false
-    @State private var reads: [any DulcetLibraryReaderCancellable] = []
-    @State private var readGeneration = 0
+    @State private var page = DulcetRadioPageModel()
 
     var body: some View {
         DulcetReaderPage(title: DulcetSidebarDestination.radio.windowTitle, sectionSpacing: 0, titleHeadsPage: true) { width in
             content(width: width)
         }
-        .refreshable { read() }
-        .task(id: store.librarySession?.readerGeneration) { read() }
+        .refreshable { page.read(in: store.librarySession) }
+        .task(id: store.librarySession?.readerGeneration) { page.read(in: store.librarySession) }
         .onChange(of: store.librarySession?.isOnline) { _, online in
-            if online == true, failure != nil || waitingForNetwork { read() }
+            if online == true { page.readAgain(in: store.librarySession) }
         }
-        .onDisappear { reads.forEach { $0.cancel() }; reads = [] }
-        .dulcetMacRefresh { read() }
+        .onChange(of: store.librarySession?.answeredReconnects) { _, _ in page.readAgain(in: store.librarySession) }
+        .onDisappear { page.close(in: store.librarySession) }
+        .dulcetMacRefresh { page.read(in: store.librarySession) }
         .accessibilityIdentifier("dulcet.radio")
         .dulcetPageStatus {
-            DulcetReaderAccountBanner(style: .page, serverReadFailed: failure != nil && store.librarySession?.isOnline == true)
+            DulcetReaderAccountBanner(style: .page, serverReadFailed: page.failure != nil && store.librarySession?.isOnline == true)
         }
         .environment(\.dulcetAccountMessageShown, store.readerConnectionIndicator(serverReadFailed: false) != nil)
     }
@@ -245,7 +240,7 @@ struct DulcetRadioView: View {
         if !online {
             // Stations are made on the server as they play: offline there is nothing to start.
             DulcetReaderUnavailableView(reason: .notCachedOffline, subject: .list)
-        } else if let sections, !sections.isEmpty {
+        } else if let sections = page.sections, !sections.isEmpty {
             ForEach(sections) { section in
                 if section.id == "moreGenres" {
                     DulcetRadioList(section: section, width: width)
@@ -253,8 +248,8 @@ struct DulcetRadioView: View {
                     DulcetRadioShelf(section: section, width: width)
                 }
             }
-        } else if sections != nil || failure != nil {
-            if case let .some(.some(kind)) = failure, sections == nil {
+        } else if page.sections != nil || page.failure != nil {
+            if case let .some(.some(kind)) = page.failure, page.sections == nil {
                 DulcetReaderUnavailableView(reason: .failed(kind), subject: .list)
             } else {
                 Text(DulcetStrings.radioNoStations)
@@ -265,33 +260,69 @@ struct DulcetRadioView: View {
             ProgressView().frame(maxWidth: .infinity, minHeight: DulcetListenNowShelfMetrics.waitingHeight)
         }
     }
+}
 
-    /// The page as last read at once, then the server's.
-    private func read() {
-        reads.forEach { $0.cancel() }
-        reads = []
-        readGeneration += 1
-        let mine = readGeneration
-        waitingForNetwork = false
-        guard let radio = store.librarySession?.radio else { return }
-        reads.append(radio.cachedRadioPage { cached in
-            guard mine == readGeneration, sections == nil, let cached else { return }
+/// The Radio page's stations: as last read at once, then the server's.
+@MainActor
+@Observable
+final class DulcetRadioPageModel {
+    private(set) var sections: [DulcetRadioSection]?
+    private(set) var failure: DulcetReaderErrorKind??
+    /// The last read found the device offline and asked only for what this device had: reconnecting
+    /// the same reader reads the server then.
+    @ObservationIgnored private var waitingForNetwork = false
+    @ObservationIgnored private var reads: [any DulcetLibraryReaderCancellable] = []
+    @ObservationIgnored private var generation = 0
+
+    func read(in session: DulcetLibrarySession?) {
+        stop()
+        let mine = generation
+        guard let session, let radio = session.radio else { return }
+        reads.append(radio.cachedRadioPage { [weak self] cached in
+            guard let self, mine == generation, sections == nil, let cached else { return }
             sections = cached
         })
-        guard store.librarySession?.isOnline != false else {
+        guard session.isOnline else {
             waitingForNetwork = true
             return
         }
-        reads.append(radio.radioPage { outcome in
-            guard mine == readGeneration else { return }
+        let answers = session.answeredReconnects
+        reads.append(radio.radioPage { [weak self, weak session] outcome in
+            guard let self, mine == generation else { return }
             switch outcome {
             case let .answered(page):
                 sections = page
                 failure = nil
+                session?.noteSurfaceAnswered(.radio)
             case let .failed(kind):
                 failure = .some(kind)
+                guard let session, kind?.isTransportFailure == true else { return }
+                // A window that reopens on Radio reads before its reader is connected. The answer that
+                // connected it may already be here, and no other would bring the page back.
+                if session.answeredReconnects != answers {
+                    read(in: session)
+                } else {
+                    session.noteSurfaceTransportFailure(from: .radio)
+                }
             }
         })
+    }
+
+    /// The server can be asked again: only a page that is missing its answer does.
+    func readAgain(in session: DulcetLibrarySession?) {
+        if failure != nil || waitingForNetwork { read(in: session) }
+    }
+
+    func close(in session: DulcetLibrarySession?) {
+        stop()
+        session?.forgetSurface(.radio)
+    }
+
+    private func stop() {
+        generation += 1
+        reads.forEach { $0.cancel() }
+        reads = []
+        waitingForNetwork = false
     }
 }
 

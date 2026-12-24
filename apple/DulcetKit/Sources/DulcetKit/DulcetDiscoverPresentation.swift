@@ -160,7 +160,9 @@ public struct DulcetDiscoverStatus: Sendable {
     }
     func row(for item: DulcetDiscoverItem) -> DulcetWishRow? {
         guard let target = item.target else { return nil }
-        return ((publication?.wishes ?? []) + (publication?.home?.recentWishes ?? [])).first { ($0.wish?.target ?? $0.pendingAdd?.target) == target }
+        return ((publication?.wishes ?? []) + (publication?.home?.recentWishes ?? [])).first {
+            ($0.wish?.target ?? $0.pendingAdd?.target) == target || $0.wish?.matchedTarget == target
+        }
     }
     func add(_ item: DulcetDiscoverItem, source: DulcetWishSource) {
         mutationError = nil

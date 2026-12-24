@@ -240,6 +240,7 @@ public struct DulcetLibraryNotice: Sendable, Hashable, Identifiable {
 /// A screen that reads through the session, for telling one screen's fault from the server's.
 enum DulcetReaderSurface: Hashable {
     case discoverHome
+    case radio
     /// A library window or search model, forgotten when it opens or closes.
     case model(ObjectIdentifier)
 
@@ -285,7 +286,8 @@ public final class DulcetLibrarySession {
     /// Screens whose reads got no answer. An answered reconnect does not clear a screen: the server
     /// answered that, and the screen failed again.
     @ObservationIgnored private var failingSurfaces: [DulcetReaderSurface: SurfaceFailures] = [:]
-    @ObservationIgnored private var answeredReconnects = 0
+    /// Observed: a page that reads once and failed reads again when the server has answered.
+    private(set) var answeredReconnects = 0
     @ObservationIgnored private var recoveryRetryWait: Duration = .zero
     @ObservationIgnored private var discoverHomeFailed = false
     private static let backgroundRecoveryRetryLimit = 3
@@ -1600,6 +1602,9 @@ public final class DulcetLibraryWindowModel {
         if showsLeftContent, window.items.isEmpty, window.freshness == .loading || window.itemsState == .loading { return }
         showsLeftContent = false
 #endif
+        // A list left at a letter is still stored from there on. A page opened again starts at the top,
+        // which is being read; until then it is loading, not a list that begins at P.
+        if self.window == nil, window.leadingOffset > 0, case .cached(.revalidating, _) = window.freshness { return }
         if window.freshness.isConnectionFailure {
             session?.noteSurfaceTransportFailure(from: DulcetReaderSurface(self))
         } else if window.freshness == .live, self.window?.freshness != .live {
@@ -1615,8 +1620,9 @@ public final class DulcetLibraryWindowModel {
         if let header = window.header { session?.observe([header]) }
         let atStart = self.window?.leadingOffset == 0 && window.leadingOffset == 0
             && visible.values.contains { $0.index == 0 }
-        let rowsMoved = placeVisibleRows(in: window) || visible.isEmpty
-        if let request = anchorRequest(for: window, holdsPlace: rowsMoved && !atStart) {
+        let rowsMoved = placeVisibleRows(in: window) || visible.isEmpty && anchoredRowMoved(in: window)
+        // A page with no rows yet has no place to hold.
+        if self.window != nil || window.anchorIsChosen, let request = anchorRequest(for: window, holdsPlace: rowsMoved && !atStart) {
             anchorRequest = request
         }
         // A publication that changes the list's start re-arms load before; load more re-arms on a
@@ -1728,6 +1734,13 @@ public final class DulcetLibraryWindowModel {
             rowFrames[id] = nil
         }
         return true
+    }
+
+    /// Whether the row the reader holds stands elsewhere in the window about to be shown. Behind another
+    /// tab no row is on screen, and the list keeps its own place unless rows arrived above it.
+    private func anchoredRowMoved(in next: DulcetLibraryWindow) -> Bool {
+        guard let held = next.anchorID, let window else { return true }
+        return window.items.firstIndex { $0.id.rawID == held } != next.items.firstIndex { $0.id.rawID == held }
     }
 
     private func anchorRequest(for window: DulcetLibraryWindow, holdsPlace: Bool) -> DulcetListAnchorRequest? {

@@ -909,6 +909,12 @@ internal data class DulcetLibraryPageBody(
     val songCount: Int,
     val entities: CacheEntities,
     val showsEverything: Boolean? = null,
+    /** Version 3 only: the figure over the ids of every song in the library. */
+    val songSet: String? = null,
+    /** Version 3 only: the listed songs that are in through their album alone. */
+    val songsByAlbum: Set<String> = emptySet(),
+    /** Version 3 only: when each listed item came into the library. */
+    val addedAt: Map<Pair<CacheItemKind, String>, Long> = emptyMap(),
     val serverTotals: ServerLibraryTotals? = null,
 )
 
@@ -937,6 +943,16 @@ internal fun parseReaderDulcetLibrary(body: String): DulcetLibraryPageBody {
         "added" -> false
         else -> null
     }
+    val songsByAlbum = mutableSetOf<String>()
+    val addedAt = mutableMapOf<Pair<CacheItemKind, String>, Long>()
+    for ((name, kind) in listOf("artist" to CacheItemKind.Artist, "album" to CacheItemKind.Album, "song" to CacheItemKind.Track)) {
+        library.arrayOrEmpty(name).forEach { element ->
+            val item = element as? JsonObject ?: return@forEach
+            val id = item.string("id") ?: return@forEach
+            item.string("dulcetAdded")?.let(::parseIsoInstantMillis)?.let { addedAt[kind to id] = it }
+            if (item["dulcetInLibraryByAlbum"] == JsonPrimitive(true)) songsByAlbum += id
+        }
+    }
     return DulcetLibraryPageBody(
         libraryClock = library.string("changed")?.takeIf(String::isNotBlank),
         artistCount = count("artistCount"),
@@ -948,6 +964,9 @@ internal fun parseReaderDulcetLibrary(body: String): DulcetLibraryPageBody {
             tracks = library.arrayOrEmpty("song").map { (it as? JsonObject ?: malformed()).readerTrack(null) }.distinctBy { it.rawId },
         ),
         showsEverything = showsEverything,
+        songSet = library.string("songSet")?.takeIf(String::isNotBlank),
+        songsByAlbum = songsByAlbum,
+        addedAt = addedAt,
         serverTotals = library.serverLibraryTotals(),
     )
 }
@@ -1047,6 +1066,7 @@ internal fun parseLookupSong(body: String, rawId: String): CacheTrackRecord? {
         atmos = song.hasAtmosMix(),
         trackGainDb = song.songGainDb(),
         trackPeak = song.songPeak(),
+        genre = song.string("genre")?.takeIf(String::isNotBlank),
         sourceSizeBytes = song.long("size")?.takeIf { it >= 0 },
         artworkKey = lenientId("coverArt"),
         userState = tolerant { song.readerUserState(withPlays = true) } ?: CacheUserState(),
@@ -1127,6 +1147,7 @@ private fun JsonObject.readerTrack(albumRawId: String?): CacheTrackRecord = Cach
     atmos = hasAtmosMix(),
     trackGainDb = songGainDb(),
     trackPeak = songPeak(),
+    genre = string("genre")?.takeIf(String::isNotBlank),
     sourceSizeBytes = long("size")?.takeIf { it >= 0 },
     artworkKey = optionalOpaqueId("coverArt"),
     userState = readerUserState(withPlays = true),

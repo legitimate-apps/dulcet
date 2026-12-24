@@ -357,6 +357,7 @@ private suspend fun search(ctx: ServerContext, call: Call, container: String): R
     val artistOffset = call.int("artistOffset", 0)
     val albumOffset = call.int("albumOffset", 0)
     val songOffset = call.int("songOffset", 0)
+    if (words.isEmpty() && artistCount == 0 && albumCount == 0 && songCount > 0) return songsInOrder(ctx, call, container, SongOrders.Sort.Title)
     val artists: List<Node>
     val albums: List<Node>
     val songs: List<Node>
@@ -373,11 +374,7 @@ private suspend fun search(ctx: ServerContext, call: Call, container: String): R
         albums = ctx.catalog.albumsById(userId, page("album", albumCount, albumOffset))
         songs = ctx.catalog.songsById(userId, page("track", songCount, songOffset), elementName = "song")
     }
-    if (words.isEmpty() && artistCount == 0 && albumCount == 0 && songCount > 0) {
-        call.ktor.response.headers.append("X-Total-Count", ctx.catalog.countSongs(userId).toString())
-    } else {
-        withListens(ctx, songs)
-    }
+    withListens(ctx, songs)
     return ok {
         child(container) {
             artists.forEach { add(it) }

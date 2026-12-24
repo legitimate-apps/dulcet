@@ -143,6 +143,11 @@ Fulfilled comes only from a complete scan match plus My Library; partial/unknown
 Discover returns age/stale; uncached outage503, generation expiry410. Images only from the server.
 Core, native readers/outboxes and app UI are later work; optional conformance profiles remain planned.
 
+Optional wish jobs v1: check capability dulcet.wishJobs. Scope wish:fulfil (admins grant it) opens /wish-jobs only.
+claim -> alive every aliveEverySeconds -> finish taken|unavailable|failed; PATCH reports requested|searching|unavailable.
+One job per album, never says who asked. Look before you add; after a lost answer GET the job, never repeat blindly.
+Only a server scan makes a job done. Delivery is off until PUT /admin/wish-delivery.
+
 ## Verified connections (compatibility stage)
 
 Read connections.md: dulcetRoutes:1 is authenticated form POST /rest/getDulcetConnections.view,
