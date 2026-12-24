@@ -7,6 +7,7 @@ import io.ktor.client.engine.ProxyBuilder
 import io.ktor.client.engine.okhttp.OkHttp
 import okhttp3.Authenticator
 import okhttp3.ConnectionPool
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import okhttp3.CookieJar
 import okhttp3.Call
@@ -34,12 +35,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.withContext
 
+private const val MAX_IDLE_CONNECTIONS = 5
+private const val IDLE_CONNECTION_SECONDS = 30L
+
 internal actual fun createAccountHttpClient(
     transport: AccountClientTransport,
     strictMediaFraming: Boolean,
     configure: HttpClientConfig<*>.() -> Unit,
 ): HttpClient = run {
-    val pool = ConnectionPool()
+    // A request is never sent again by itself, so none may go out on a connection the server has already
+    // closed: the next song would fail after a long one. Dulcet Server closes an idle one after 45 seconds.
+    val pool = ConnectionPool(MAX_IDLE_CONNECTIONS, IDLE_CONNECTION_SECONDS, TimeUnit.SECONDS)
     val observedTopology = AtomicLong(ConnectionNetworkEvents.generation())
     HttpClient(OkHttp) {
         engine {

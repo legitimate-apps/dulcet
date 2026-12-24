@@ -8827,6 +8827,14 @@ round. The server's and the core's side stay in `core-ci` (`run-discover-wishlis
 `FEATURES.yml` cells those tests proved say `partial`. `core-ci` now resolves Android's evidence on every run with all its
 legs, since nothing it cites is dispatch-only any more.
 
+**2026-12-24 — Home's Top Songs goes by what most people know, across genres (§18.1, §29.4.1).** It compared artists by
+ListenBrainz's listeners, who prefer rock: Radiohead, Muse and Red Hot Chili Peppers filled its first ten. Deezer gives
+every song a rank that compares songs of different artists, and Dulcet Server now keeps it with the list it already asks
+for, also for artists with one song here. Christmas songs are left out; a song less than a year old stands at most ten
+places above its place by listeners; a song held under two artists' names comes once; at most two songs per artist stay.
+An artist Deezer doesn't know keeps the place its listeners give it. The shelf changes over as a whole, once ranks are in
+for 95 of 100 artists. Search, Radio, albums and the playlist maker still go by listeners.
+
 **2026-12-24 — A slow source is answered for, not waited for (§29.10).** MusicBrainz took 8 to 11 s for an answer
 (**OBSERVED** 2026-12-24) and the server gave up on a connection after 5, so no album from Discover could be opened,
 however often one tried, and nothing was kept for the next time. Now the source gets its time in the background and a
@@ -8913,6 +8921,13 @@ gate, a CI helper, a resolver, a capture tool or a UI-test helper are gone, with
 the controls that guard credentials, release signing and the PROD channel, self-hosted runner access and the
 migration fixtures, and the ones that run the apps' own download and account-removal code. Older entries name
 scripts that no longer exist.
+
+**2026-12-24 — Radio on Android phones (§29.11).** Radio is a fifth tab, between Browse and Search, with the page, the
+stations and the songs of a connected service as on iPhone, and Streaming services is in the account page. A service's
+song is never put in the streaming cache and has the request in the heart's place. A sign-in that a site's cookies end
+opens inside the app and leaves nothing there; every other page opens in a tab of the person's browser. Taste from the
+phone's own library stays Apple's. Listen Now is called Home there, as on iPhone, so five words fit a 360 dp phone and
+still grow with the font scale. Android TV keeps its sections.
 
 **2026-12-24 — Radio on Apple TV (§29.11).** The page, its stations and the songs of a connected service are there as on
 the other Apple platforms, with the request in the heart's place; a service is connected on another device. Its sections
@@ -18346,7 +18361,7 @@ later core/app/conformance controls and pre-PROD conditions.
 
 ### 29.11 Radio in the apps
 
-The Radio tab (iPhone, iPad, Mac, Apple TV) draws `dulcetRadio`'s sections where the server advertises version 1, and
+The Radio tab (iPhone, iPad, Mac, Apple TV, Android phones) draws `dulcetRadio`'s sections where the server advertises version 1, and
 otherwise the same page from plain OpenSubsonic: Artist Stations from the artists of `getAlbumList2` `frequent` then
 `random`, Stations by Genre from `getGenres` (at least 25 songs, the twenty largest; the rest with at least 50 are More
 Genres, A to Z),

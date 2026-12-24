@@ -4,6 +4,7 @@ import com.legitimateapps.dulcet.server.api.TopSongs
 import com.legitimateapps.dulcet.server.auth.User
 import com.legitimateapps.dulcet.server.db.Db
 import com.legitimateapps.dulcet.server.discover.DiscoverSettings
+import com.legitimateapps.dulcet.server.discover.KnownSong
 import com.legitimateapps.dulcet.server.discover.PopularRecording
 import com.legitimateapps.dulcet.server.discover.SongPopularity
 import io.ktor.server.testing.testApplication
@@ -167,6 +168,30 @@ class HomeStorefrontTest {
         assertEquals(listOf("Loop/1", "Known/1", "Known/2"), ids(alice, "topSongs", december, 3), "at most two songs per artist")
         store.store("ar-Many people", emptyList())
         assertEquals(listOf("Loop"), ids(alice, "essentials", december), "an answer that no longer names a song withdraws its figure")
+    }
+
+    @Test fun `top songs are what most people know, each once, without Christmas, and only when nearly every artist has ranks`() = world {
+        val alice = ctx.users.create("alice", "password", false)
+        for ((n, name) in listOf("Rock", "Pop", "Diva", "Star", "Obscure").withIndex()) artist(name, mbid(n + 1))
+        fun songs(id: String, artist: String, vararg songs: Triple<String, Int, Long>, date: String = "2001-02-03") {
+            album(id, artist, songs = songs.size, date = date) { songs[it - 1].first }
+            ctx.db.write { songs.forEachIndexed { i, (_, rank, listeners) ->
+                if (rank > 0) execute("INSERT INTO track_rank VALUES(?,?)", "$id/${i + 1}", rank)
+                execute("INSERT INTO track_popularity VALUES(?,?)", "$id/${i + 1}", listeners)
+            } }
+        }
+        songs("Loud", "Rock", Triple("Deep Cut", 500, 900), Triple("Anthem", 700, 800), *Array(14) { Triple("Filler $it", 0, 700L - it) })
+        songs("Hits", "Pop", Triple("Everywhere", 990, 100), Triple("Dance", 980, 90), Triple("Third", 970, 80))
+        songs("Winter", "Pop", Triple("Christmas Morning", 999, 50), Triple("Silent Night", 998, 40), Triple("Fireside", 997, 30))
+        songs("Duet", "Diva", Triple("Smile", 995, 70)); songs("Duet Again", "Star", Triple("Smile", 995, 60), Triple("Dance", 600, 20))
+        songs("Fresh", "Star", Triple("Out Today", 1000, 10), date = "2026-12-18")
+        songs("Nobody's", "Obscure", Triple("Unlisted", 0, 850))
+        fun ranked(vararg artists: String) = artists.forEach { ctx.artistPopularity.known.keep("ar-$it", if (it == "Obscure") emptyList() else listOf(KnownSong("x", 1))) }
+        val listened = listOf("Loud/1", "Nobody's/1", "Loud/2", "Hits/1", "Hits/2")
+        ranked("Rock", "Pop", "Diva", "Star")
+        assertEquals(listened, ids(alice, "topSongs", december, 5))
+        ranked("Obscure")
+        assertEquals(listOf("Duet Again/1", "Nobody's/1", "Hits/1", "Hits/2", "Loud/2"), ids(alice, "topSongs", december, 5))
     }
 
     @Test fun `a record with no figures is not represented by its intro, a skit or a clip`() = world {

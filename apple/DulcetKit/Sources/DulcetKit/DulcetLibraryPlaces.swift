@@ -98,12 +98,15 @@ struct DulcetLibraryLine: ViewModifier {
     }
 }
 
+extension EnvironmentValues {
+    /// The song's number on the album being looked at, where the copy here stands on another.
+    @Entry var dulcetNumberOnPage: Int?
+}
+
 #if os(iOS)
 extension EnvironmentValues {
     /// What the page's list says first, under its title.
     @Entry var dulcetLibraryLine: String?
-    /// The song's number on the album being looked at, where the copy here stands on another.
-    @Entry var dulcetNumberOnPage: Int?
 }
 
 /// The library a list belongs to, as the first thing in it, so it leaves with the large title.

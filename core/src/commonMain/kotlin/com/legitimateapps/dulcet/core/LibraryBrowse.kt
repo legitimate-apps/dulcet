@@ -703,7 +703,7 @@ internal fun JsonObject.songPeak(): Double? =
 internal fun JsonObject.hasAtmosMix(): Boolean = this["atmos"] == JsonPrimitive(true)
 
 /** The recording code of a song from a streaming service, the first where a server names several. */
-private fun JsonObject.streamedIsrc(): String? = if (string("dulcetService") == null) null else
+internal fun JsonObject.streamedIsrc(): String? = if (string("dulcetService") == null) null else
     (this["isrc"] as? JsonArray)?.firstNotNullOfOrNull { (it as? JsonPrimitive)?.takeIf { code -> code.isString }?.content?.takeIf(String::isNotBlank) }
 
 /** One OpenSubsonic `song` object as a track; a song without an id or title is malformed. */
