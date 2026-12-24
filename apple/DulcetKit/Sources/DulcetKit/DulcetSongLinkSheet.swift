@@ -282,9 +282,16 @@ struct DulcetSongLinkSheet: View {
         return parts.isEmpty ? (isLooking ? " " : "") : parts.joined(separator: " \u{00B7} ")
     }
 
+#if os(macOS)
+    /// A Mac sheet has the color of a control, so a tile in that color would be a hole.
+    private static let emptyCoverColor = Color.dulcetPlate
+#else
+    private static let emptyCoverColor = Color.dulcetControl
+#endif
+
     private func emptyCover(size: CGFloat, isLooking: Bool) -> some View {
         RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius(forSize: size), style: .continuous)
-            .fill(Color.dulcetControl)
+            .fill(Self.emptyCoverColor)
             .frame(width: size, height: size)
             .overlay {
                 if isLooking {
