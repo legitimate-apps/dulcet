@@ -65,7 +65,7 @@ enum DulcetCollectionDownloadState: Equatable {
 }
 
 /// The circle after Play: an arrow that downloads, a ring that fills, then a check. The ring and the check
-/// ask first, so one tap never takes music off the device.
+/// open a menu, so one tap never takes music off the device. A question would stand over Play, unreadable.
 struct DulcetCollectionDownloadAction: View {
     let state: DulcetCollectionDownloadState
     let identifier: String
@@ -73,31 +73,32 @@ struct DulcetCollectionDownloadAction: View {
     let download: (Bool) -> Void
     let remove: () -> Void
 
-    @State private var asks = false
-
     var body: some View {
-        Button {
-            if state == .offered { download(false) } else { asks = true }
-        } label: {
-            switch state {
-            case .offered: mark("arrow.down")
-            case .waitingForWiFi: mark("arrow.down").opacity(0.5)
-            case let .arriving(count, of: total):
-                mark("arrow.down").hidden()
-                    .overlay { DulcetPlaylistDownloadRing(fraction: total == 0 ? 0 : Double(count) / Double(total), size: 20) }
-            case .here: mark("checkmark")
+        Group {
+            if state == .offered {
+                Button { download(false) } label: { mark("arrow.down") }
+            } else {
+                Menu {
+                    if state == .waitingForWiFi {
+                        Button(DulcetStrings.downloadNow, systemImage: "arrow.down.circle") { download(true) }
+                    }
+                    Button(DulcetStrings.removeDownload, systemImage: "minus.circle", role: .destructive, action: remove)
+                } label: {
+                    switch state {
+                    case .offered, .waitingForWiFi: mark("arrow.down").opacity(0.5)
+                    case let .arriving(count, of: total):
+                        mark("arrow.down").hidden()
+                            .overlay { DulcetPlaylistDownloadRing(fraction: total == 0 ? 0 : Double(count) / Double(total), size: 20) }
+                    case .here: mark("checkmark")
+                    }
+                }
+                .menuStyle(.button)
             }
         }
         .accessibilityLabel(name)
         .buttonStyle(.bordered)
         .controlSize(.large)
         .buttonBorderShape(.circle)
-        .confirmationDialog(DulcetStrings.removeDownload, isPresented: $asks) {
-            if state == .waitingForWiFi {
-                Button(DulcetStrings.downloadNow) { download(true) }
-            }
-            Button(DulcetStrings.removeDownload, role: .destructive, action: remove)
-        }
         .accessibilityIdentifier(identifier)
     }
 
