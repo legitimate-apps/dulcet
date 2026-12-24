@@ -192,7 +192,7 @@ public enum DulcetReaderItemKind: String, Sendable, Hashable, CaseIterable, Coda
 
 /// What a playlist is to the person looking at it, as their server says it: whose library it is in, and
 /// what they may do with it (spec §29.9). Where the server has one list, every playlist is in My Library.
-public struct DulcetPlaylistStanding: Sendable, Hashable {
+public struct DulcetPlaylistStanding: Sendable, Hashable, Codable {
     /// The maker's name as people know them; the item's `owner` is the account's.
     public var ownerName: String?
     public var isOwn: Bool
