@@ -259,7 +259,7 @@ struct DulcetRequestButton: View {
                 model.add(item, source: .init(type: "search", id: item.id))
             }
             .font(.subheadline.weight(.semibold))
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.dulcetProminent)
             .buttonBorderShape(.capsule)
             .fixedSize()
             .frame(minHeight: DulcetMetrics.minimumTouchTarget)
