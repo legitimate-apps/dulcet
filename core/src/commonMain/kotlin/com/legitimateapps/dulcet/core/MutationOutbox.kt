@@ -1012,6 +1012,9 @@ internal class LibraryReaderSession(
     /** The Radio page and a station's first songs (§29.4). */
     val radio = RadioReader(reader, discoverStore)
 
+    /** Playlists made on request (§30.6): nothing of it is there without a maker on the server. */
+    val playlistMaker = PlaylistMakerReader(reader, discoverStore, formPost)
+
     private val searches = mutableListOf<LibrarySearchSession>()
 
     /**

@@ -985,6 +985,11 @@ internal class LibraryReader(
         visibleHandles().filter { it.query.serverList == LibraryQuery.Playlists || it.mentionsAny(rawIds) }.forEach { it.republish() }
     }
 
+    /** Re-reads the open screens on [query], after its content changed on the server without this device writing it. */
+    internal suspend fun rereadOpen(query: LibraryQuery) {
+        if (online) visibleHandles().filter { it.query == query }.forEach { it.revalidate(RevalidateCause.Refresh) }
+    }
+
     /**
      * Re-reads a one-response list live after the device itself changed it on the server (a
      * playlist created or deleted), so the cached list and every open screen on it show the server's
