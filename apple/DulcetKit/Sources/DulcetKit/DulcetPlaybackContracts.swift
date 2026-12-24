@@ -77,6 +77,8 @@ public struct DulcetPlaybackPlan: Sendable, CustomStringConvertible, CustomDebug
     public var isAtmosRendition = false
     public var soundCheckGain: Float? = nil
     public var soundCheckSession: DulcetSoundCheckSession?
+    /// While listening together: what every listener's device calls this song's audio.
+    public var sharedName: String?
 
     public init(
         playbackSessionID: DulcetPlaybackSessionID,

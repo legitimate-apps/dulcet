@@ -1132,7 +1132,30 @@ enum DulcetStrings {
     }
 }
 
+extension DulcetStrings {
+    static let listenTogether = String(localized: "listen.together", defaultValue: "Listen Together", bundle: .module)
+    static let stopListening = String(localized: "listen.together.leave", defaultValue: "Stop Listening Together", bundle: .module)
+    static let listenAlone = String(localized: "listen.together.waiting", defaultValue: "Waiting for others", bundle: .module)
+    static let listenRejoins = String(
+        localized: "listen.together.missing.next", defaultValue: "You\u{2019}ll be back with the next song", bundle: .module)
+
+    static func listening(withOthers count: Int) -> String {
+        count == 1
+            ? String(localized: "listen.together.one", defaultValue: "Listening with 1 other", bundle: .module)
+            : String(localized: "listen.together.count", defaultValue: "Listening with \(count) others", bundle: .module)
+    }
+
+    static func listenMissing(_ title: String) -> String {
+        String(localized: "listen.together.missing", defaultValue: "\u{201C}\(title)\u{201D} isn\u{2019}t in your music", bundle: .module)
+    }
+}
+
 public enum DulcetPlaybackStrings {
+    public static let listeningTogether = String(
+        localized: "listen.together.source",
+        defaultValue: "Listening Together",
+        bundle: .module
+    )
     public static let thisDevice = String(
         localized: "player.thisDevice",
         defaultValue: "This Device",

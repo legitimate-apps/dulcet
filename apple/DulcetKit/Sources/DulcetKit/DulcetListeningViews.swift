@@ -1,0 +1,56 @@
+#if os(iOS) || os(macOS)
+import SwiftUI
+
+/// Opens the system's share sheet, where SharePlay sends the invitation, or leaves the session.
+struct DulcetListenTogetherMenuItem: View {
+    @Environment(DulcetPresentationStore.self) private var store
+    let track: DulcetTrack
+
+    var body: some View {
+        if let listening = store.listenTogether {
+            if listening.isOn {
+                Button(DulcetStrings.stopListening, systemImage: "shareplay.slash") { listening.leave() }
+                    .accessibilityIdentifier("dulcet.listen.leave")
+            } else if track.streamed == nil, let activity = listening.activity(for: track) {
+                ShareLink(item: activity, preview: SharePreview(track.title)) {
+                    Label(DulcetStrings.listenTogether, systemImage: "shareplay")
+                }
+                .accessibilityIdentifier("dulcet.listen.start")
+            }
+        }
+    }
+}
+
+/// Above the title while a session is on: how many listen, or why nothing sounds here.
+struct DulcetListeningLine: View {
+    @Environment(DulcetPresentationStore.self) private var store
+
+    var body: some View {
+        if let listening = store.listenTogether, listening.isOn {
+            Group {
+                if let title = listening.missingTitle {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(DulcetStrings.listenMissing(title))
+                        Text(DulcetStrings.listenRejoins)
+                    }
+                } else {
+                    Menu {
+                        Button(DulcetStrings.stopListening, systemImage: "shareplay.slash") { listening.leave() }
+                    } label: {
+                        Label(listening.listeners > 1 ? DulcetStrings.listening(withOthers: listening.listeners - 1) : DulcetStrings.listenAlone,
+                              systemImage: "shareplay")
+                    }
+                    .menuStyle(.button)
+                    .menuIndicator(.hidden)
+                    .buttonStyle(.plain)
+                    .dulcetHoverEffect()
+                }
+            }
+            .font(.footnote.weight(.medium))
+            .lineLimit(1)
+            .dulcetForeground(.secondaryTextOnWindow)
+            .accessibilityIdentifier("dulcet.listen.line")
+        }
+    }
+}
+#endif

@@ -4,7 +4,8 @@ import Foundation
 /// A song as listeners name it to each other. It carries no server address, account or sign-in:
 /// each device finds the song in its own library.
 public struct DulcetListenEntry: Codable, Equatable, Identifiable, Sendable {
-    public let id: UUID
+    /// The queue entry's own id on the device that added it.
+    public let id: String
     public let title: String
     public let artists: [String]
     public let album: String?
@@ -12,9 +13,21 @@ public struct DulcetListenEntry: Codable, Equatable, Identifiable, Sendable {
     /// The song's id on the server it was added from. Only a device on that server may use it.
     public let songID: String
     public let serverToken: String
+    /// What a device on that same server needs to play the song without asking for it first.
+    let media: Media?
 
-    public init(id: UUID = UUID(), title: String, artists: [String], album: String?, seconds: Double?,
-                songID: String, serverToken: String) {
+    struct Media: Codable, Equatable, Sendable {
+        var container: DulcetAudioContainer?
+        var albumID: String?
+        var artistIDs: [String?]?
+        var artworkKey: String?
+        var atmos: Bool?
+        var gain: Double?
+        var peak: Double?
+    }
+
+    init(id: String, title: String, artists: [String], album: String?, seconds: Double?,
+         songID: String, serverToken: String, media: Media? = nil) {
         self.id = id
         self.title = title
         self.artists = artists
@@ -22,12 +35,34 @@ public struct DulcetListenEntry: Codable, Equatable, Identifiable, Sendable {
         self.seconds = seconds
         self.songID = songID
         self.serverToken = serverToken
+        self.media = media
     }
 
-    public init(_ track: DulcetTrack, serverToken: String) {
-        self.init(title: track.title, artists: track.artistNames, album: track.albumTitle,
-                  seconds: track.duration.map { Double($0.components.seconds) + Double($0.components.attoseconds) / 1e18 },
-                  songID: track.id.rawID, serverToken: serverToken)
+    public init(id: String, _ track: DulcetTrack, serverToken: String) {
+        let artists = track.credits.filter { $0.role == .artist }
+        self.init(id: id, title: track.title, artists: artists.map(\.name), album: track.albumTitle,
+                  seconds: track.duration.map { $0 / .seconds(1) }, songID: track.id.rawID, serverToken: serverToken,
+                  media: Media(container: track.sourceContainer, albumID: track.albumID?.rawID,
+                               artistIDs: artists.map { $0.id?.rawID },
+                               artworkKey: track.artwork.remoteReference?.artworkKey,
+                               atmos: track.hasAtmosMix ? true : nil, gain: track.trackGainDb, peak: track.trackPeak))
+    }
+
+    /// The song itself, on a device whose own server is the one it was added from.
+    func track(onServer providerInstanceID: String) -> DulcetTrack {
+        func id(_ raw: String) -> DulcetProviderItemID { .init(providerInstanceID: providerInstanceID, rawID: raw) }
+        let artistIDs = media?.artistIDs ?? []
+        return DulcetTrack(
+            id: id(songID), title: title,
+            credits: artists.enumerated().map { place, name in
+                DulcetCredit(role: .artist, name: name, id: artistIDs.indices.contains(place) ? artistIDs[place].map(id) : nil)
+            },
+            albumTitle: album, duration: seconds.map { .seconds($0) }, sourceContainer: media?.container, mediaSourceID: nil,
+            artwork: DulcetArtwork(seed: songID, palette: .indigoCoral, remoteReference: media?.artworkKey.map {
+                DulcetArtworkReference(serverID: providerInstanceID, artworkKey: $0, albumID: media?.albumID, isSong: true)
+            }),
+            albumID: media?.albumID.map(id), hasAtmosMix: media?.atmos ?? false,
+            trackGainDb: media?.gain, trackPeak: media?.peak)
     }
 
     /// Names a server only within one session: the same server gives another token in the next
@@ -42,16 +77,18 @@ public struct DulcetListenEntry: Codable, Equatable, Identifiable, Sendable {
 }
 
 /// One listener's change to the shared queue.
-public enum DulcetListenChange: Codable, Equatable, Sendable {
+public enum DulcetListenChange: Equatable, Sendable {
     /// Starts something else for everyone.
-    case replace([DulcetListenEntry], current: UUID?)
+    case replace([DulcetListenEntry], current: String?)
     /// Adds after the named song, or at the end when it is nil or gone.
-    case add([DulcetListenEntry], after: UUID?)
-    case remove(UUID)
-    case move(UUID, after: UUID?)
-    /// Skip, Previous, a tapped song or a song's own end. It names the song it leaves, so two
-    /// people who skip the same song at once skip one song.
-    case go(from: UUID?, to: UUID?)
+    case add([DulcetListenEntry], after: String?)
+    case remove([String])
+    /// The order of the named songs. Songs it does not name keep their places after the one before them.
+    case arrange([String])
+    /// Skip, Previous, a tapped song or a song's own end. It names the turn it leaves, so two
+    /// people who skip the same song at once skip one song. `playing` is whether music sounds then,
+    /// `ended` that the song before it came to its own end, as it is about to on every device.
+    case go(leaving: Int, to: String, playing: Bool, ended: Bool)
 }
 
 /// The queue everyone in the session shares. Always sent whole, so whoever joins late or misses a
@@ -66,11 +103,32 @@ public struct DulcetListenState: Codable, Equatable, Sendable {
     public fileprivate(set) var revision = 0
     public fileprivate(set) var author: UUID
     public fileprivate(set) var entries: [DulcetListenEntry] = []
-    public fileprivate(set) var current: UUID?
+    public fileprivate(set) var current: String?
+    /// Counts the songs begun. The system remembers the time of a song by its name, and would take a
+    /// song that comes round again to the time it had before, so every turn has a name of its own.
+    public fileprivate(set) var turn = 0
+    /// Counts the queues begun, so that a device knows a new one from changes to the one it has.
+    public fileprivate(set) var list = 0
+    public fileprivate(set) var playing = true
+    /// This turn followed the one before it by itself.
+    public fileprivate(set) var ended = false
     /// The number of each listener's newest change this queue contains.
     fileprivate var applied: [String: Int] = [:]
 
     fileprivate init(author: UUID) { self.author = author }
+
+    public var upcoming: ArraySlice<DulcetListenEntry> {
+        entries.firstIndex { $0.id == current }.map { entries[($0 + 1)...] } ?? []
+    }
+
+    /// The name every device gives the audio of `entry` in this turn, or in the one after it.
+    public func audioName(_ entry: String, next: Bool = false) -> String { "\(entry)#\(turn + (next ? 1 : 0))" }
+
+    func sounding(_ playing: Bool) -> Self {
+        var copy = self
+        copy.playing = playing
+        return copy
+    }
 
     /// Every device orders any two states the same way, so all settle on one.
     fileprivate func isNewer(than other: Self) -> Bool {
@@ -82,32 +140,44 @@ public struct DulcetListenState: Codable, Equatable, Sendable {
         case let .replace(new, start):
             entries = new
             current = new.contains { $0.id == start } ? start : new.first?.id
+            turn += 1
+            list += 1
+            playing = true
+            ended = false
         case let .add(new, anchor):
             let fresh = new.filter { item in !entries.contains { $0.id == item.id } }
             entries.insert(contentsOf: fresh, at: position(after: anchor) ?? entries.endIndex)
-            current = current ?? fresh.first?.id
-        case let .remove(id):
+        case let .remove(ids):
             // The song that is playing leaves by a skip, never by being removed under everyone.
-            guard id != current else { return }
-            entries.removeAll { $0.id == id }
-        case let .move(id, anchor):
-            guard id != anchor, let from = entries.firstIndex(where: { $0.id == id }) else { return }
-            let entry = entries.remove(at: from)
-            entries.insert(entry, at: position(after: anchor) ?? entries.endIndex)
-        case let .go(from, to):
-            guard current == from, to == nil || entries.contains(where: { $0.id == to }) else { return }
+            entries.removeAll { $0.id != current && ids.contains($0.id) }
+        case let .arrange(ids):
+            arrange(ids)
+        case let .go(leaving, to, plays, byItself):
+            guard turn == leaving, entries.contains(where: { $0.id == to }) else { return }
             current = to
+            turn += 1
+            playing = plays
+            ended = byItself
         }
         trim()
     }
 
-    private func position(after id: UUID?) -> Int? {
+    private func position(after id: String?) -> Int? {
         id.flatMap { id in entries.firstIndex { $0.id == id } }.map { $0 + 1 }
+    }
+
+    /// Puts the named songs, in their order, into the places those songs hold now.
+    private mutating func arrange(_ ids: [String]) {
+        let known = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var seen: Set<String> = []
+        let wanted = ids.filter { known[$0] != nil && seen.insert($0).inserted }
+        let places = entries.indices.filter { seen.contains(entries[$0].id) }
+        for (place, id) in zip(places, wanted) { entries[place] = known[id]! }
     }
 
     private mutating func trim() {
         guard let now = entries.firstIndex(where: { $0.id == current }) else {
-            entries = Array(entries.suffix(Self.maximumPlayed))
+            entries = Array(entries.prefix(Self.maximumUpcoming))
             return
         }
         entries = Array(entries[max(0, now - Self.maximumPlayed)...min(entries.count - 1, now + Self.maximumUpcoming)])
@@ -134,7 +204,7 @@ public struct DulcetListenQueue: Sendable {
     public mutating func perform(_ change: DulcetListenChange) -> DulcetListenState? {
         var next = state
         next.apply(change)
-        guard next.entries != state.entries || next.current != state.current else { return nil }
+        guard next != state else { return nil }
         count += 1
         mine.append((count, change))
         mine = Array(mine.suffix(Self.remembered))
@@ -145,11 +215,16 @@ public struct DulcetListenQueue: Sendable {
     /// of a change of this listener's, so that two songs added at the same moment both stay.
     public mutating func receive(_ other: DulcetListenState) -> DulcetListenState? {
         guard other.format == DulcetListenState.currentFormat, other.isNewer(than: state) else { return nil }
+        let sameList = other.list == state.list
         state = other
         let known = other.applied[me.uuidString] ?? 0
         var next = other
-        for item in mine where item.number > known { next.apply(item.change) }
-        guard next.entries != other.entries || next.current != other.current else { return nil }
+        for item in mine where item.number > known {
+            // A queue begun meanwhile by someone else stands: this one's was for the old queue.
+            if case .replace = item.change, !sameList { continue }
+            next.apply(item.change)
+        }
+        guard next != other else { return nil }
         return publish(next, containing: count)
     }
 

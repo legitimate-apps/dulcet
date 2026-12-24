@@ -8,7 +8,7 @@ import Testing
     private static let c = UUID(uuidString: "00000000-0000-0000-0000-00000000000C")!
 
     private func song(_ title: String, _ artist: String = "Ada", album: String? = "One", seconds: Double? = 200) -> DulcetListenEntry {
-        DulcetListenEntry(title: title, artists: [artist], album: album, seconds: seconds, songID: title, serverToken: "t")
+        DulcetListenEntry(id: UUID().uuidString, title: title, artists: [artist], album: album, seconds: seconds, songID: title, serverToken: "t")
     }
 
     private func track(_ title: String, _ artist: String = "Ada", album: String? = "One", seconds: Int? = 200) -> DulcetTrack {
@@ -50,10 +50,10 @@ import Testing
     @Test(arguments: 1...20) func twoPeopleSkippingTheSameSongSkipOne(seed: Int) {
         let songs = [song("1"), song("2"), song("3")]
         var queues = started(songs, [Self.a, Self.b])
-        let sent = queues.indices.map { i in (queues[i].me, queues[i].perform(.go(from: songs[0].id, to: songs[1].id))!) }
+        let sent = queues.indices.map { i in (queues[i].me, queues[i].perform(.go(leaving: 1, to: songs[1].id, playing: true, ended: false))!) }
         settle(&queues, sent, seed: UInt64(seed))
         #expect(queues.allSatisfy { $0.state.current == songs[1].id })
-        let again = queues[0].perform(.go(from: songs[0].id, to: songs[1].id))
+        let again = queues[0].perform(.go(leaving: 1, to: songs[1].id, playing: true, ended: false))
         #expect(again == nil)
     }
 
@@ -71,9 +71,9 @@ import Testing
         let songs = [song("1"), song("2")]
         var queue = started(songs, [Self.a])[0]
         let old = queue.state
-        let playing = queue.perform(.remove(songs[0].id))
+        let playing = queue.perform(.remove([songs[0].id]))
         #expect(playing == nil)
-        let removed = queue.perform(.remove(songs[1].id))
+        let removed = queue.perform(.remove([songs[1].id]))
         #expect(removed?.entries == [songs[0]])
         let reply = queue.receive(old)
         #expect(reply == nil && queue.state.entries == [songs[0]])
@@ -82,7 +82,7 @@ import Testing
     @Test func aWholeLibraryStillFitsInOneMessage() throws {
         let long = String(repeating: "Ä long title ", count: 6)
         let token = DulcetListenEntry.serverToken(serverIdentity: "server", session: Self.a)
-        let songs = (0..<40_000).map { DulcetListenEntry(title: "\(long)\($0)", artists: [long], album: long, seconds: 200, songID: UUID().uuidString, serverToken: token) }
+        let songs = (0..<40_000).map { DulcetListenEntry(id: UUID().uuidString, title: "\(long)\($0)", artists: [long], album: long, seconds: 200, songID: UUID().uuidString, serverToken: token) }
         var queue = DulcetListenQueue(me: Self.a)
         let sent = queue.perform(.replace(songs, current: songs[500].id))
         let state = try #require(sent)
