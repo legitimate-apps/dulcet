@@ -343,10 +343,10 @@ struct DulcetServerAdminPage: View {
         Form {
             if let state = model.state {
                 if state.deliversTo != nil { requests(state) }
+                if model.picked == "lidarr" { lidarr(state) }
                 if !state.unmatched.isEmpty {
                     Section(DulcetStrings.serverUnmatched) { ForEach(state.unmatched) { needsAlbum($0) } }
                 }
-                if model.picked == "lidarr" { lidarr(state) }
                 let people = state.people.filter { $0.publishesPlaylists != nil }
                 if !people.isEmpty {
                     Section(DulcetStrings.serverPeople) { ForEach(people) { person($0) } }
@@ -380,7 +380,8 @@ struct DulcetServerAdminPage: View {
         } message: {
             if model.isUnencrypted { Text(DulcetStrings.serverUnencrypted) }
         }
-        .alert(unmatched?.title ?? "", isPresented: Binding(get: { unmatched != nil }, set: { if !$0 { unmatched = nil } }), presenting: unmatched) { album in
+        .dulcetAlertTakesTyping(model.asksPassword)
+        .alert(unmatched?.title ?? DulcetStrings.serverAlbumLink, isPresented: Binding(get: { unmatched != nil }, set: { if !$0 { unmatched = nil } }), presenting: unmatched) { album in
             TextField(DulcetStrings.serverAlbumLink, text: $link).autocorrectionDisabled()
             Button(DulcetStrings.serverAlbumUse) {
                 if let id = DulcetServerUnmatchedAlbum.releaseGroup(in: link) { Task { await model.setAlbum(id, for: album) } }
@@ -391,6 +392,7 @@ struct DulcetServerAdminPage: View {
         } message: { album in
             if let artist = album.artist { Text(artist) }
         }
+        .dulcetAlertTakesTyping(unmatched != nil)
     }
 
     private func needsAlbum(_ album: DulcetServerUnmatchedAlbum) -> some View {

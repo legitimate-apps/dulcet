@@ -10,7 +10,7 @@ import java.time.Instant
  * item that disappears and comes back keeps its stars, ratings, play counts and membership.
  */
 object Schema {
-    internal const val VERSION = 15
+    internal const val VERSION = 16
 
     private val migrations: List<String> = listOf(
         """
@@ -272,6 +272,72 @@ object Schema {
         }
     }
 
+    /** Journals a change to the playlists `p` for which [which] holds: for everyone while one is public, otherwise for its maker and members. */
+    internal fun playlistChanged(which: String, at: String): String {
+        fun rows(person: String, from: String, condition: String) = "SELECT 'playlist',p.id,$person,'upsert',$at FROM $from WHERE $condition AND ($which)"
+        return "INSERT INTO api_journal(type,id,user_id,op,at) " + listOf(
+            rows("NULL", "playlist p", "p.public=1"),
+            rows("p.owner_id", "playlist p", "p.public=0"),
+            rows("m.user_id", "playlist p JOIN playlist_member m ON m.playlist_id=p.id", "p.public=0 AND m.user_id<>p.owner_id"),
+        ).joinToString(" UNION ALL ")
+    }
+
+    /**
+     * Schema v16: the people a playlist's maker named. The triggers of earlier versions journalled a private
+     * playlist for its maker alone and are created only when missing, so they go here and [installJournal]
+     * makes the present ones in the same transaction.
+     */
+    private fun migratePlaylistMembers(s: Db.Session) = with(s) {
+        execute("""CREATE TABLE IF NOT EXISTS playlist_member (
+            playlist_id TEXT NOT NULL REFERENCES playlist(id) ON DELETE CASCADE,
+            user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+            added INTEGER NOT NULL,
+            added_by TEXT NOT NULL,
+            seen INTEGER,
+            PRIMARY KEY (playlist_id, user_id)
+        )""")
+        execute("CREATE INDEX IF NOT EXISTS playlist_member_user ON playlist_member(user_id, playlist_id)")
+        for (table in listOf("playlist", "playlist_track")) for (action in listOf("insert", "update", "delete"))
+            execute("DROP TRIGGER IF EXISTS api_${table}_$action")
+    }
+
+    /** What an administrator set for an account. Made here too, because the account routes make it only after the migration. */
+    internal const val USER_ACCESS = """CREATE TABLE IF NOT EXISTS api_user_access(
+        user_id TEXT PRIMARY KEY REFERENCES user(id) ON DELETE CASCADE,
+        source_ids TEXT,
+        permissions TEXT NOT NULL DEFAULT '{}')"""
+
+    /**
+     * Schema v16, once: `share` was enough to publish before, so whoever has a public playlist now keeps the say over it as
+     * a right of the account, which an administrator can take away like any other. Administrators need nothing stored.
+     */
+    private fun publishersKeepTheirSay(s: Db.Session) = with(s) {
+        execute(USER_ACCESS)
+        execute("""INSERT INTO api_user_access(user_id,permissions) SELECT u.id,json_set(COALESCE(a.permissions,'{}'),'$.publishPlaylists',json('true'))
+            FROM user u LEFT JOIN api_user_access a ON a.user_id=u.id
+            WHERE u.is_admin=0 AND EXISTS(SELECT 1 FROM playlist WHERE owner_id=u.id AND public=1) AND COALESCE(json_extract(a.permissions,'$.share'),1)<>0
+            ON CONFLICT(user_id) DO UPDATE SET permissions=excluded.permissions""")
+    }
+
+    /**
+     * A playlist kept in somebody's library leaves it when they can no longer read it, whichever way that happens, and the
+     * library clock moves for everyone whose own playlists became others. Naming somebody never takes a kept row away.
+     */
+    private fun installPlaylistsInLibraries(s: Db.Session) = with(s) {
+        val now = "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)"
+        fun moved(people: String) = "INSERT INTO meta(key,value) SELECT 'library_changed:'||u.id,CAST($now AS TEXT) FROM user u WHERE u.id IN ($people) " +
+            "ON CONFLICT(key) DO UPDATE SET value=CAST(MAX(CAST(value AS INTEGER)+1,CAST(excluded.value AS INTEGER)) AS TEXT);"
+        execute("CREATE TRIGGER IF NOT EXISTS library_playlist_withdrawn AFTER UPDATE OF public ON playlist WHEN OLD.public=1 AND NEW.public=0 BEGIN " +
+            "DELETE FROM library_item WHERE item_type='playlist' AND item_id=NEW.id AND user_id<>NEW.owner_id AND user_id NOT IN (SELECT user_id FROM playlist_member WHERE playlist_id=NEW.id); END")
+        execute("CREATE TRIGGER IF NOT EXISTS library_playlist_deleted AFTER DELETE ON playlist BEGIN DELETE FROM library_item WHERE item_type='playlist' AND item_id=OLD.id; ${moved("OLD.owner_id")} END")
+        execute("CREATE TRIGGER IF NOT EXISTS library_playlist_made AFTER INSERT ON playlist BEGIN ${moved("NEW.owner_id")} END")
+        execute("CREATE TRIGGER IF NOT EXISTS library_playlist_named AFTER INSERT ON playlist_member BEGIN ${moved("NEW.user_id")} END")
+        execute("CREATE TRIGGER IF NOT EXISTS library_playlist_unnamed AFTER DELETE ON playlist_member BEGIN " +
+            "DELETE FROM library_item WHERE item_type='playlist' AND item_id=OLD.playlist_id AND user_id=OLD.user_id AND NOT EXISTS(SELECT 1 FROM playlist WHERE id=OLD.playlist_id AND public=1); ${moved("OLD.user_id")} END")
+        execute("CREATE TRIGGER IF NOT EXISTS library_playlist_kept AFTER INSERT ON library_item WHEN NEW.item_type='playlist' BEGIN ${moved("NEW.user_id")} END")
+        execute("CREATE TRIGGER IF NOT EXISTS library_playlist_left AFTER DELETE ON library_item WHEN OLD.item_type='playlist' BEGIN ${moved("OLD.user_id")} END")
+    }
+
     private fun installJournal(s: Db.Session) = with(s) {
         execute("CREATE TABLE IF NOT EXISTS api_journal (seq INTEGER PRIMARY KEY AUTOINCREMENT,type TEXT NOT NULL,id TEXT NOT NULL,user_id TEXT,op TEXT NOT NULL,at INTEGER NOT NULL,reason TEXT,replaced_by TEXT,stamp TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))))")
         execute("CREATE INDEX IF NOT EXISTS api_journal_entity ON api_journal(type,id,user_id,seq)")
@@ -302,16 +368,24 @@ object Schema {
             execute("CREATE TRIGGER IF NOT EXISTS api_source_track_${action.lowercase()} AFTER $action ON track BEGIN INSERT INTO api_journal(type,id,op,at) VALUES('source',CAST($ref.folder_id AS TEXT),'upsert',$now); END")
         }
         execute("CREATE TRIGGER IF NOT EXISTS api_source_track_update AFTER UPDATE OF folder_id ON track WHEN OLD.folder_id<>NEW.folder_id BEGIN INSERT INTO api_journal(type,id,op,at) VALUES('source',CAST(OLD.folder_id AS TEXT),'upsert',$now); INSERT INTO api_journal(type,id,op,at) VALUES('source',CAST(NEW.folder_id AS TEXT),'upsert',$now); END")
-        for (table in listOf("annotation", "library_item", "playlist", "playlist_track")) {
+        for (table in listOf("annotation", "library_item", "playlist", "playlist_track", "playlist_member")) {
             for ((action, ref) in listOf("INSERT" to "NEW", "UPDATE" to "NEW", "DELETE" to "OLD")) {
-                val type = if (table in listOf("annotation", "library_item")) "itemState" else "playlist"
-                val id = when(table) { "playlist" -> "$ref.id"; "playlist_track" -> "$ref.playlist_id"; else -> "$ref.item_id" }
-                val user = if (table == "playlist") "CASE WHEN $ref.public=1 THEN NULL ELSE $ref.owner_id END" else if (table == "playlist_track") "(SELECT CASE WHEN public=1 THEN NULL ELSE owner_id END FROM playlist WHERE id=$ref.playlist_id)" else "$ref.user_id"
-                val op = if (table == "playlist" && action == "DELETE") "delete" else "upsert"
-                execute("CREATE TRIGGER IF NOT EXISTS api_${table}_${action.lowercase()} AFTER $action ON $table ${if(table == "playlist_track") "WHEN EXISTS(SELECT 1 FROM playlist WHERE id=$ref.playlist_id)" else ""} BEGIN INSERT INTO api_journal(type,id,user_id,op,at,reason) VALUES('$type',$id,$user,'$op',$now,${if(op == "delete") "'deleted'" else "NULL"}); END")
+                if (table == "playlist_member" && action == "UPDATE") continue
+                val entry = when {
+                    table in listOf("annotation", "library_item") -> "INSERT INTO api_journal(type,id,user_id,op,at) VALUES('itemState',$ref.item_id,$ref.user_id,'upsert',$now);"
+                    // Its members' rows go with it, and the trigger on those tells them.
+                    table == "playlist" && action == "DELETE" -> "INSERT INTO api_journal(type,id,user_id,op,at,reason) VALUES('playlist',OLD.id,CASE WHEN OLD.public=1 THEN NULL ELSE OLD.owner_id END,'delete',$now,'deleted');"
+                    else -> playlistChanged(if (table == "playlist") "p.id=$ref.id" else "p.id=$ref.playlist_id", now) + ";"
+                }
+                // Whoever is taken off a playlist drops it, unless they can still read it: the feed then sends it instead.
+                val dropped = if (table == "playlist_member" && action == "DELETE") "INSERT INTO api_journal(type,id,user_id,op,at,reason) VALUES('playlist',OLD.playlist_id,OLD.user_id,'delete',$now,CASE WHEN EXISTS(SELECT 1 FROM playlist WHERE id=OLD.playlist_id) THEN 'hidden' ELSE 'deleted' END);" else ""
+                execute("CREATE TRIGGER IF NOT EXISTS api_${table}_${action.lowercase()} AFTER $action ON $table BEGIN $entry $dropped END")
             }
         }
+        // That somebody has opened a playlist is news for their other devices and for nobody else.
+        execute("CREATE TRIGGER IF NOT EXISTS api_playlist_member_seen AFTER UPDATE OF seen ON playlist_member WHEN OLD.seen IS NOT NEW.seen BEGIN INSERT INTO api_journal(type,id,user_id,op,at) VALUES('playlist',NEW.playlist_id,NEW.user_id,'upsert',$now); END")
         execute("CREATE TRIGGER IF NOT EXISTS api_playlist_visibility AFTER UPDATE OF public ON playlist WHEN OLD.public=1 AND NEW.public=0 BEGIN INSERT INTO meta(key,value) VALUES('api_visibility_epoch','1') ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(value AS INTEGER)+1 AS TEXT); END")
+        installPlaylistsInLibraries(this)
         execute("INSERT OR IGNORE INTO api_group_identity(type,key,id) SELECT 'source',CAST(id AS TEXT),CAST(id AS TEXT) FROM music_folder")
         execute("INSERT OR IGNORE INTO api_group_identity(type,key,id) SELECT 'genre',genre,lower(hex(randomblob(16))) FROM track_genre GROUP BY genre")
         for ((action,ref) in listOf("INSERT" to "NEW","DELETE" to "OLD")) {
@@ -324,7 +398,7 @@ object Schema {
         }
         if (fresh) {
             execute("INSERT INTO api_journal(type,id,user_id,op,at) SELECT 'itemState',item_id,user_id,'upsert',$now FROM annotation UNION SELECT 'itemState',item_id,user_id,'upsert',$now FROM library_item")
-            execute("INSERT INTO api_journal(type,id,user_id,op,at) SELECT 'playlist',id,CASE WHEN public=1 THEN NULL ELSE owner_id END,'upsert',$now FROM playlist")
+            execute(playlistChanged("1=1", now))
             execute("INSERT INTO meta VALUES('api_journal_initialized','1')")
         }
     }
@@ -391,12 +465,16 @@ object Schema {
                 execute("PRAGMA user_version = ${version + 1}")
                 current = version + 1
             }
-            if (current < VERSION) {
-                migrateCatalogOrder(this)
-                execute("PRAGMA user_version = $VERSION")
-            }
+            if (current < 15) migrateCatalogOrder(this)
+            if (current < 16) migratePlaylistMembers(this)
             installLyrics(this)
             installJournal(this)
+            if (current < 16) {
+                publishersKeepTheirSay(this)
+                // Who may change a playlist is decided anew with v16, and part of how it is shown: clients read them all again.
+                execute(playlistChanged("1=1", System.currentTimeMillis().toString()))
+            }
+            if (current < VERSION) execute("PRAGMA user_version = $VERSION")
         }
     }
 }

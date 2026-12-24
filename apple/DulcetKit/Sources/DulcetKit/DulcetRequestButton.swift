@@ -66,7 +66,7 @@ enum DulcetRequestSize {
 #if os(macOS)
         self == .page ? 48 : 36
 #else
-        self == .page ? 66 : 48
+        self == .page ? 75 : 48 // As high as Play beside it.
 #endif
     }
 }

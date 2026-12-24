@@ -76,6 +76,7 @@ struct DulcetSearchView: View {
 #if os(iOS) || os(macOS)
     /// Where to look for music the server doesn't have, once it has answered.
     var missing: DulcetSearchMissingSource?
+    @State private var rest = DulcetSearchRest()
     /// The server keeps a My Library: every song and album says whether it is there, and a tap changes it.
     var offersAdd = false
     /// The genres are the server's, so they don't stand under My Library.
@@ -221,6 +222,10 @@ struct DulcetSearchView: View {
 
             searchContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+#if os(iOS) || os(macOS)
+                .environment(rest)
+                .onChange(of: searchQuery) { _, _ in rest.items = [:] }
+#endif
 #if os(tvOS)
                 // Results run off the bottom of the screen, as a shelf runs off its side, rather
                 // than being cut along a line short of it through whatever heading is passing.
@@ -391,7 +396,7 @@ struct DulcetSearchView: View {
 #if os(iOS) || os(macOS)
     @ViewBuilder private var missingMusic: some View {
         if let missing, selectedGroup == nil, asksElsewhere {
-            DulcetSearchMissing(source: missing, query: searchQuery)
+            DulcetSearchMissing(source: missing, query: searchQuery, shown: Set(allResults.filter { $0.kind == .album }.map(\.id.rawID)))
         }
     }
 
@@ -944,6 +949,7 @@ struct DulcetSearchView: View {
                             DulcetSearchResultMenuItems(result: result, readerRow: row) { activate(result.id) }
                         }
                         .modifier(DulcetSearchRowQueueDrag(result: result, isUnavailableOffline: row?.isUnavailableOffline == true))
+                        DulcetSearchRestButton(result: result)
                         if result.kind == .album, let target = addTarget(row) {
                             DulcetMyLibraryButton(target: target, style: .glyph, itemTitle: result.displayTitle)
                         }
@@ -1346,6 +1352,7 @@ private struct DulcetSearchResultIdentity: View {
             .accessibilityLabel(DulcetStrings.searchResultAccessibility(
                 title: result.displayTitle, subtitle: result.spokenSubtitle, kind: result.kind.displayTitle))
             .accessibilityIdentifier("dulcet.search.top.\(place)")
+            DulcetSearchRestButton(result: result)
             if let addTarget { DulcetMyLibraryButton(target: addTarget, style: .inline, itemTitle: result.displayTitle) }
             DulcetMacRowMore(title: result.displayTitle, pair: DulcetTrackRowSurface.plate.secondaryPair, identifier: "dulcet.search.more.\(place)") {
                 menuItems

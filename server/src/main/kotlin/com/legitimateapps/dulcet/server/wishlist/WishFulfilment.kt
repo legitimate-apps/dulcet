@@ -92,7 +92,11 @@ class WishFulfilment(private val ctx:ServerContext,private val clock:()->Long=Sy
         if(target==null) {
             val here=local.filter { SongTitles.album(it.name)==SongTitles.album(wish.snapshot.title) && SongTitles.sameArtist(it.artist,wish.snapshot.artist.orEmpty()) }.map { LibraryRef(it.albumId,"album") }.distinct()
             // Asked for because part of it was missing: until its own id is known, a part of it is not the album.
-            val whole=wish.externalIds[DEEZER_ALBUM]?.let { ctx.discoverMatcher.openAlbum(wish.userId,ctx.deezer.album(it).value).first.status!="partlyHeld" } ?: true
+            // An album Deezer no longer lists has nothing left to count it against: what is here is the album.
+            val whole=wish.externalIds[DEEZER_ALBUM]?.let { id ->
+                val page=try { ctx.deezer.album(id).value } catch(_:UpstreamNotFound) { return@let true }
+                ctx.discoverMatcher.openAlbum(wish.userId,page).first.status!="partlyHeld"
+            } ?: true
             return if(here.isEmpty() || !whole)null else Availability("held",here,"name")
         }
         if(candidate.isEmpty())return null

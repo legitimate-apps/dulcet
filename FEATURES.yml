@@ -6532,6 +6532,57 @@
       }
     },
     {
+      "id": "playlists.made",
+      "title": "Playlists made on request by a model outside the server: from an idea, an artist's Essentials or one's own words; updated in place, undone once, copied to a playlist that stays",
+      "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#306-optional-playlists-made-on-request",
+      "gates": [
+        "account:authenticated",
+        "extension:dulcetPlaylistMaker:1"
+      ],
+      "conformance": [],
+      "platforms": {
+        "macos": {
+          "status": "partial",
+          "reason": "Server: PlaylistMakerTest in :server:test. Core: PlaylistMakerTest in :core:jvmTest (a request read with everything the maker said, a new one kept before it is made, one this version cannot read left out, nothing else asked of a server without a maker, outlines there before any request and none for an artist with few songs, a made playlist in the lists once its request says so). Ideas, the request and what goes in were looked at in the Mac app against a disposable Dulcet Server with a real worker; not yet a UI test.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "playlist-maker-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server with a scripted worker in place of a model, make a playlist from an idea and from typed words on this platform, update it, undo that and copy it."
+          }
+        },
+        "ios": {
+          "status": "partial",
+          "reason": "Server: PlaylistMakerTest in :server:test. Core: PlaylistMakerTest in :core:jvmTest (a request read with everything the maker said, a new one kept before it is made, one this version cannot read left out, nothing else asked of a server without a maker, outlines there before any request and none for an artist with few songs, a made playlist in the lists once its request says so). On an iPhone 18 Pro simulator against a disposable Dulcet Server with a real worker, playlists were made from an idea and from typed words, updated and copied; not yet a UI test.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "playlist-maker-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server with a scripted worker in place of a model, make a playlist from an idea and from typed words on this platform, update it, undo that and copy it."
+          }
+        },
+        "ipados": {
+          "status": "partial",
+          "reason": "Server: PlaylistMakerTest in :server:test. Core: PlaylistMakerTest in :core:jvmTest (a request read with everything the maker said, a new one kept before it is made, one this version cannot read left out, nothing else asked of a server without a maker, outlines there before any request and none for an artist with few songs, a made playlist in the lists once its request says so). As iOS, looked at on an iPad simulator; not yet a UI test.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "playlist-maker-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server with a scripted worker in place of a model, make a playlist from an idea and from typed words on this platform, update it, undo that and copy it."
+          }
+        },
+        "tvos": {
+          "status": "planned",
+          "reason": "Apple TV shows made playlists like any other; asking for one is not offered there (spec 30.6)."
+        },
+        "android": {
+          "status": "planned",
+          "reason": "Android shows made playlists like any other; asking for one is not offered there yet (spec 30.6)."
+        },
+        "androidtv": {
+          "status": "planned",
+          "reason": "Android TV shows made playlists like any other; asking for one is not offered there (spec 30.6)."
+        }
+      }
+    },
+    {
       "id": "playback.equalizer",
       "title": "EQ presets for stereo playback",
       "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#1215-equalizer",

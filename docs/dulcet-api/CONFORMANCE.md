@@ -58,6 +58,7 @@ test mode:
 ```sh
 ./gradlew :dulcet-api-conformance:fatJar
 export DULCET_TOKEN=...          # user A: catalog:read media:read user:read user:write user:delete plays:write account
+                                 # DA-PL-3 publishes a playlist: on a server with permissions.publishPlaylists, turn it on for user A
 export DULCET_TOKEN_B=...        # user B, a second ordinary user
 export DULCET_ADMIN_TOKEN=...    # an admin, for scans, source visibility and the test hooks
 java -jar dulcet-api-conformance/build/dist/dulcet-api-conformance.jar \
@@ -353,6 +354,16 @@ zero new calls. Server JUnit evidence does not establish core or native app beha
 The existing runnable MCP profile does filter optional tool definitions by advertised capability
 version as well as scope. This preserves scope-only checks for all existing tools and prevents
 optional Discover/Wishlist tools from becoming mandatory on other Dulcet API servers.
+
+## Planned optional playlist maker profile
+
+`DA-PLAYLISTS-1` is a planned profile name, not a runnable profile or an earned compatibility claim.
+This lane supplies server fixture tests and a complete contract. A future profile must run against a
+disposable local fixture with a scripted worker in place of a model, and test: that a `playlist:make`
+token opens the three job routes and nothing else, that a job token opens only its own job and ends
+with it, that a second finish changes nothing, that an update keeps what the listener put in and leaves
+out what they took out, that undo restores the list, and that a request is never visible to anyone but
+its owner.
 
 ## Planned optional wish jobs profile
 

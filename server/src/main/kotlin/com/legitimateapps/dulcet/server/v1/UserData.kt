@@ -1,7 +1,10 @@
 package com.legitimateapps.dulcet.server.v1
 
 import com.legitimateapps.dulcet.server.ServerContext
+import com.legitimateapps.dulcet.server.auth.User
 import com.legitimateapps.dulcet.server.auth.PasswordVault
+import com.legitimateapps.dulcet.server.auth.PlaylistAction
+import com.legitimateapps.dulcet.server.auth.PlaylistAnswer
 import com.legitimateapps.dulcet.server.api.markLibraryChanged
 import com.legitimateapps.dulcet.server.db.Db
 import io.ktor.http.ContentType
@@ -45,6 +48,9 @@ class ApiUserData(private val ctx: ServerContext) {
             execute("INSERT OR IGNORE INTO api_play_id SELECT id FROM api_play")
             execute("CREATE TABLE IF NOT EXISTS api_now_playing(user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,device_id TEXT NOT NULL,payload TEXT NOT NULL,expires_at INTEGER NOT NULL,PRIMARY KEY(user_id,device_id))")
             execute("CREATE TABLE IF NOT EXISTS api_playlist_entry(playlist_id TEXT NOT NULL REFERENCES playlist(id) ON DELETE CASCADE,position INTEGER NOT NULL,track_id TEXT NOT NULL,entry_id TEXT NOT NULL,added INTEGER NOT NULL,PRIMARY KEY(playlist_id,position),UNIQUE(playlist_id,entry_id))")
+            // A table of its own: an earlier version, gone back to, writes the entries without naming their columns. It keeps their ids, and so who added them.
+            execute("CREATE TABLE IF NOT EXISTS api_playlist_adder(playlist_id TEXT NOT NULL REFERENCES playlist(id) ON DELETE CASCADE,entry_id TEXT NOT NULL,user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,PRIMARY KEY(playlist_id,entry_id))")
+            execute("CREATE INDEX IF NOT EXISTS api_playlist_adder_user ON api_playlist_adder(user_id)")
             for((table,device) in listOf("api_now_playing" to "device_id","now_playing" to "client")) {
                 for((action,ref) in listOf("INSERT" to "NEW","UPDATE" to "NEW","DELETE" to "OLD")) {
                     val op=if(action=="DELETE") "delete" else "upsert"
@@ -101,7 +107,7 @@ class ApiUserData(private val ctx: ServerContext) {
         delete("/me/plays/{playId}") { val p=call.principal(ctx,"user:delete"); deletePlay(p,call.parameters["playId"]!!); call.send(JsonNull,204) }
         put("/me/now-playing") {
             val p=call.principal(ctx,"plays:write"); val body=call.body(); val device=text(body,"deviceId"); val track=text(body,"trackId")
-            if(itemType(track)!="track") throw ApiProblem(404,"not-found")
+            if(itemType(track,p)!="track") throw ApiProblem(404,"not-found")
             val state=text(body,"state"); if(state !in setOf("playing","paused","buffering")) throw ApiProblem(400,"invalid-request")
             val position=body["positionMs"]?.jsonPrimitive?.takeUnless { it.isString }?.longOrNull ?: throw ApiProblem(400,"invalid-request")
             val ttl=if("ttlSeconds" in body) body["ttlSeconds"]?.jsonPrimitive?.takeUnless { it.isString }?.intOrNull ?: throw ApiProblem(400,"invalid-request") else 120
@@ -125,7 +131,7 @@ class ApiUserData(private val ctx: ServerContext) {
             val p=call.principal(ctx,"user:read"); val owner=call.request.queryParameters["owner"]?.let { if(it=="me") p.user.id else it }
             val sort=when(call.request.queryParameters["sort"] ?: "name") { "name" -> "name COLLATE NOCASE,id"; "-updatedAt" -> "changed DESC,id"; "-createdAt" -> "created DESC,id"; else -> throw ApiProblem(400,"invalid-request") }
             val result=db.read {
-                val ids=query("SELECT id FROM playlist WHERE (owner_id=? OR public=1) AND (? IS NULL OR owner_id=?) ORDER BY $sort",p.user.id,owner,owner) { it.string("id") }
+                val ids=query("SELECT id FROM playlist p WHERE ${ctx.access.playlists.readable(p.user.id,"p")} AND (? IS NULL OR owner_id=?) ORDER BY $sort",owner,owner) { it.string("id") }
                 page(call,p,"playlists",ids.mapNotNull { resource("playlist",it,p) })
             }
             call.send(result)
@@ -139,28 +145,39 @@ class ApiUserData(private val ctx: ServerContext) {
         get("/playlists/{playlistId}") { val p=call.principal(ctx,"user:read"); val result=db.read { val row=resource("playlist",call.parameters["playlistId"]!!,p) ?: throw ApiProblem(404,"not-found"); call.stamp(ctx,p); row }; call.send(result,etag=tag(result)) }
         patch("/playlists/{playlistId}") {
             val p=call.principal(ctx,"user:write"); val id=call.parameters["playlistId"]!!; val body=call.body()
-            db.write {
-                owned(id,p); checkMatch(call,id,p)
-                val requestedVisibility=if("visibility" in body) visibility(body) else null
-                if(requestedVisibility!=null) authorizePublication(p,requestedVisibility)
-                if("name" in body) execute("UPDATE playlist SET name=? WHERE id=?",playlistName(body),id)
-                if("description" in body) execute("UPDATE playlist SET comment=? WHERE id=?",body["description"]?.jsonPrimitive?.contentOrNull ?: "",id)
-                if(requestedVisibility!=null) execute("UPDATE playlist SET public=? WHERE id=?",requestedVisibility=="public",id)
-                execute("UPDATE playlist SET changed=? WHERE id=?",System.currentTimeMillis(),id)
+            val result=db.write {
+                require(id,p,PlaylistAction.Read); checkMatch(call,id,p)
+                val (oldName,oldDescription,wasPublic)=single("SELECT name,comment,public FROM playlist WHERE id=?",id) { Triple(it.string("name"),it.stringOrNull("comment").orEmpty(),it.bool("public")) }!!
+                // A client may send back what it was shown: only a value that differs is a change, and needs the say over it.
+                val name=if("name" in body) playlistName(body).takeIf { it!=oldName } else null
+                val description=if("description" in body) (body["description"]?.jsonPrimitive?.contentOrNull ?: "").takeIf { it!=oldDescription } else null
+                val public=if("visibility" in body) (visibility(body)=="public").takeIf { it!=wasPublic } else null
+                if(name!=null || description!=null) require(id,p,PlaylistAction.ChangeDetails)
+                if(public!=null) require(id,p,if(public) PlaylistAction.Publish else PlaylistAction.Withdraw)
+                if(name!=null) execute("UPDATE playlist SET name=? WHERE id=?",name,id)
+                if(description!=null) execute("UPDATE playlist SET comment=? WHERE id=?",description,id)
+                if(public!=null) execute("UPDATE playlist SET public=? WHERE id=?",public,id)
+                if(name!=null || description!=null || public!=null || ctx.access.playlists.may(p.user.id,id,PlaylistAction.ChangeSongs)) execute("UPDATE playlist SET changed=? WHERE id=?",System.currentTimeMillis(),id)
+                // An administrator who takes somebody's playlist back from everyone gets this last answer about it.
+                playlist(id,p)!!
             }
-            val result=resource("playlist",id,p)!!; call.send(result,etag=tag(result))
+            call.send(result,etag=tag(result))
         }
         delete("/playlists/{playlistId}") {
             val p=call.principal(ctx,"user:delete"); val id=call.parameters["playlistId"]!!
-            db.write { if(long("SELECT COUNT(*) FROM playlist WHERE id=?",id)>0) { owned(id,p); checkMatch(call,id,p); execute("DELETE FROM playlist WHERE id=?",id) } }; call.send(JsonNull,204)
+            db.write { if(ctx.access.playlists.may(p.user.id,id,PlaylistAction.Read)) { require(id,p,PlaylistAction.Delete); checkMatch(call,id,p); execute("DELETE FROM playlist WHERE id=?",id) } }; call.send(JsonNull,204)
         }
         get("/playlists/{playlistId}/items") {
             val p=call.principal(ctx,"user:read"); val id=call.parameters["playlistId"]!!
             val result=db.read {
                 val playlist=resource("playlist",id,p) ?: throw ApiProblem(404,"not-found")
                 val revision=playlist["revision"]!!.jsonPrimitive.content
-                val items=entries(id).mapIndexed { i,e ->
-                    val base=j("entryId" to e.id,"position" to i,"itemId" to e.track,"addedAt" to stamp(e.added))
+                // Who added what is between the people of the playlist, not for everyone who may read it.
+                val people=if(ctx.access.playlists.belongs(p.user.id,id)) query("SELECT u.id,u.name,a.display_name FROM user u LEFT JOIN api_profile a ON a.user_id=u.id WHERE u.id IN (SELECT user_id FROM api_playlist_adder WHERE playlist_id=?)",id) {
+                    it.string("id") to JsonObject(j("id" to it.string("id"),"name" to it.string("name"))+(it.stringOrNull("display_name")?.let { name -> j("displayName" to name) } ?: j()))
+                }.toMap() else emptyMap()
+                val items=playlistEntries(id).mapIndexed { i,e ->
+                    val base=JsonObject(j("entryId" to e.id,"position" to i,"itemId" to e.track,"addedAt" to stamp(e.added))+(people[e.addedBy]?.let { j("addedBy" to it) } ?: j()))
                     if("catalog:read" in p.scopes) JsonObject(base+mapOf("track" to (ctx.apiCatalog.resource("track",e.track,p) ?: JsonNull))) else base
                 }
                 JsonObject(page(call,p,"playlist:$id",items,revision)+mapOf("revision" to JsonPrimitive(revision)))
@@ -192,7 +209,7 @@ class ApiUserData(private val ctx: ServerContext) {
                 if(state["libraryAddedAt"]!=JsonNull) records+=JsonObject(base+j("kind" to "libraryMember","libraryAddedAt" to state["libraryAddedAt"]))
             }
             db.read { query("SELECT id FROM playlist WHERE owner_id=? ORDER BY id",p.user.id) { it.string("id") } }.forEach { id ->
-                val pl=resource("playlist",id,p)!!; val items=db.read { entries(id).map { j("entryId" to it.id,"itemId" to it.track,"addedAt" to stamp(it.added)) } }
+                val pl=resource("playlist",id,p)!!; val items=db.read { playlistEntries(id).map { j("entryId" to it.id,"itemId" to it.track,"addedAt" to stamp(it.added)) } }
                 records+=JsonObject(pl+mapOf("kind" to JsonPrimitive("playlist"),"items" to JsonArray(items)))
             }
             ctx.apiUsers.resource(p.user.id)?.let { records+=JsonObject(it+j("kind" to "account")) }
@@ -213,7 +230,7 @@ class ApiUserData(private val ctx: ServerContext) {
     }
 
     fun itemState(id:String,p:Principal):JsonObject = db.read {
-        val type=itemType(id) ?: string("SELECT item_type FROM annotation WHERE user_id=? AND item_id=? UNION SELECT item_type FROM library_item WHERE user_id=? AND item_id=?",p.user.id,id,p.user.id,id)?.let(::apiType) ?: "track"
+        val type=itemType(id,p) ?: string("SELECT item_type FROM annotation WHERE user_id=? AND item_id=? UNION SELECT item_type FROM library_item WHERE user_id=? AND item_id=?",p.user.id,id,p.user.id,id)?.let(::apiType) ?: "track"
         val legacy=legacyType(type)
         val annotation=single("SELECT starred,rating,play_count,played FROM annotation WHERE user_id=? AND item_type=? AND item_id=?",p.user.id,legacy,id) { r ->
             val rating=r.int("rating"); val exact=single("SELECT value FROM api_rating WHERE user_id=? AND item_id=? AND legacy_value=?",p.user.id,id,rating) { it.int("value") }
@@ -226,12 +243,17 @@ class ApiUserData(private val ctx: ServerContext) {
     fun resource(type:String,id:String,p:Principal):JsonObject? = when(type) {
         "itemState" -> itemState(id,p)
         "play" -> db.read { single("SELECT payload FROM api_play WHERE user_id=? AND id=? AND payload IS NOT NULL",p.user.id,id) { Json.parseToJsonElement(it.string("payload")).jsonObject } }
-        "playlist" -> db.read { single("""SELECT p.*,u.name AS owner_name,(SELECT COUNT(*) FROM playlist_track WHERE playlist_id=p.id) AS item_count,
-            (SELECT COALESCE(SUM(t.duration),0) FROM playlist_track pt JOIN track t ON t.id=pt.track_id WHERE pt.playlist_id=p.id) AS duration FROM playlist p JOIN user u ON u.id=p.owner_id WHERE p.id=? AND (p.owner_id=? OR p.public=1)""",id,p.user.id) { r ->
-            j("id" to id,"type" to "playlist","name" to r.string("name"),"description" to r.stringOrNull("comment"),"owner" to j("id" to r.string("owner_id"),"name" to r.string("owner_name")),"visibility" to if(r.bool("public")) "public" else "private","readOnly" to (r.string("owner_id")!=p.user.id),"itemCount" to r.long("item_count"),"durationMs" to (r.double("duration")*1000).toLong(),"createdAt" to stamp(r.long("created")),"updatedAt" to stamp(r.long("changed")),"revision" to ctx.journal.revision("playlist",id))
-        } }
+        "playlist" -> if(ctx.access.playlists.may(p.user.id,id,PlaylistAction.Read)) playlist(id,p) else null
         else -> null
     }
+
+    /** As [p] is shown it; whoever calls has made sure that they may see it. */
+    private fun playlist(id:String,p:Principal):JsonObject? = db.read { single("""SELECT p.*,u.name AS owner_name,(SELECT display_name FROM api_profile WHERE user_id=p.owner_id) AS owner_display,(SELECT COUNT(*) FROM playlist_track WHERE playlist_id=p.id) AS item_count,
+            (SELECT COALESCE(SUM(t.duration),0) FROM playlist_track pt JOIN track t ON t.id=pt.track_id WHERE pt.playlist_id=p.id) AS duration FROM playlist p JOIN user u ON u.id=p.owner_id WHERE p.id=?""",id) { r ->
+            val may=ctx.access.playlists.allowed(p.user.id,id); val public=r.bool("public")
+            j("id" to id,"type" to "playlist","name" to r.string("name"),"description" to r.stringOrNull("comment"),"owner" to JsonObject(j("id" to r.string("owner_id"),"name" to r.string("owner_name"))+(r.stringOrNull("owner_display")?.let { j("displayName" to it) } ?: j())),"visibility" to if(public) "public" else "private","readOnly" to (PlaylistAction.ChangeSongs !in may),
+                "sharedWithMe" to (PlaylistAction.Leave in may),"permissions" to j("editDetails" to (PlaylistAction.ChangeDetails in may),"changeVisibility" to ((if(public) PlaylistAction.Withdraw else PlaylistAction.Publish) in may),"delete" to (PlaylistAction.Delete in may)),"itemCount" to r.long("item_count"),"durationMs" to (r.double("duration")*1000).toLong(),"createdAt" to stamp(r.long("created")),"updatedAt" to stamp(r.long("changed")),"revision" to ctx.journal.revision("playlist",id)).let { row -> ctx.access.playlists.people(p.user.id,id).takeIf { it.isNotEmpty() }?.let { people -> JsonObject(row+j("peopleCount" to people.size,"people" to people.take(5).map { one -> JsonObject(j("id" to one.id,"name" to one.account)+(one.display?.let { j("displayName" to it) } ?: j())) })) } ?: row }
+        } }
 
     internal fun change(p:Principal,id:String,op:String,rating:Int?,at:String?):JsonObject {
         val field=when(op) { "favorite","unfavorite" -> "favorite"; "rate","unrate" -> "rating"; "libraryAdd","libraryRemove" -> "library"; else -> throw ApiProblem(400,"invalid-request") }
@@ -239,9 +261,10 @@ class ApiUserData(private val ctx: ServerContext) {
         if(op=="rate" && (rating==null || rating !in 1..10)) throw ApiProblem(400,"invalid-request")
         val time=at?.let(::parseTime) ?: System.currentTimeMillis()
         return db.write {
-            val type=itemType(id) ?: if(op in setOf("libraryRemove","unfavorite","unrate")) string("SELECT item_type FROM annotation WHERE user_id=? AND item_id=? UNION SELECT item_type FROM library_item WHERE user_id=? AND item_id=?",p.user.id,id,p.user.id,id)?.let(::apiType) ?: "track" else throw ApiProblem(404,"not-found")
-            if(field=="library" && type !in setOf("artist","album","track")) throw ApiProblem(400,"invalid-request")
-            if(type=="playlist" && resource("playlist",id,p)==null) throw ApiProblem(404,"not-found")
+            val type=itemType(id,p) ?: if(op in setOf("libraryRemove","unfavorite","unrate")) string("SELECT item_type FROM annotation WHERE user_id=? AND item_id=? UNION SELECT item_type FROM library_item WHERE user_id=? AND item_id=?",p.user.id,id,p.user.id,id)?.let(::apiType) ?: "track" else throw ApiProblem(404,"not-found")
+            if(field=="library" && type !in setOf("artist","album","track","playlist")) throw ApiProblem(400,"invalid-request")
+            // Their own playlists and those shared with them are there already, for as long as they are.
+            if(field=="library" && type=="playlist" && ctx.access.playlists.belongs(p.user.id,id)) return@write JsonObject(itemState(id,p)+j("applied" to true))
             val last=single("SELECT at FROM api_state_clock WHERE user_id=? AND item_id=? AND field=?",p.user.id,id,field) { it.long("at") }
             if(last!=null && time<last) return@write JsonObject(itemState(id,p)+j("applied" to false))
             val legacy=legacyType(type)
@@ -256,7 +279,7 @@ class ApiUserData(private val ctx: ServerContext) {
                     execute("INSERT INTO api_rating VALUES (?,?,?,?) ON CONFLICT(user_id,item_id) DO UPDATE SET value=excluded.value,legacy_value=excluded.legacy_value",p.user.id,id,rating,stars)
                 }
                 "unrate" -> { execute("UPDATE annotation SET rating=0 WHERE user_id=? AND item_type=? AND item_id=?",p.user.id,legacy,id); execute("DELETE FROM api_rating WHERE user_id=? AND item_id=?",p.user.id,id) }
-                "libraryAdd" -> execute("INSERT OR IGNORE INTO library_item VALUES (?,?,?,?)",p.user.id,legacy,id,time)
+                "libraryAdd" -> execute("INSERT OR IGNORE INTO library_item(user_id,item_type,item_id,added) VALUES (?,?,?,?)",p.user.id,legacy,id,time)
                 "libraryRemove" -> execute("DELETE FROM library_item WHERE user_id=? AND item_type=? AND item_id=?",p.user.id,legacy,id)
             }
             execute("DELETE FROM api_state_mutation WHERE user_id=? AND item_id=?",p.user.id,id)
@@ -279,7 +302,7 @@ class ApiUserData(private val ctx: ServerContext) {
         if(listened<0) throw ApiProblem(400,"invalid-request")
         return db.write {
             if(long("SELECT COUNT(*) FROM api_play_id WHERE id=?",id)>0) return@write j("id" to id,"status" to "duplicate")
-            if(itemType(track)!="track") return@write j("id" to id,"status" to "unknownTrack")
+            if(itemType(track,p)!="track") return@write j("id" to id,"status" to "unknownTrack")
             val now=System.currentTimeMillis()
             if(listened==0L || started>now+300000L) return@write j("id" to id,"status" to "ignored")
             val stored=JsonObject(body+j("startedAt" to stamp(started),"recordedAt" to stamp(now)))
@@ -306,7 +329,7 @@ class ApiUserData(private val ctx: ServerContext) {
     }
     private fun members(p:Principal,library:Boolean,params:Map<String,String>):JsonObject = db.read {
         val types=params["types"]?.split(',')?.toSet()
-        val allowed=if(library) setOf("artist","album","track") else setOf("artist","album","track","playlist")
+        val allowed=setOf("artist","album","track","playlist")
         if(types!=null && !allowed.containsAll(types)) throw ApiProblem(400,"invalid-request")
         val rows=db.read {
             if(library) query("SELECT item_type,item_id,added AS at FROM library_item WHERE user_id=? ORDER BY added DESC,item_id",p.user.id) { Triple(apiType(it.string("item_type")),it.string("item_id"),it.long("at")) }
@@ -314,7 +337,7 @@ class ApiUserData(private val ctx: ServerContext) {
         }
         val items=rows.filter { types==null || it.first in types }.mapNotNull { (type,id,at) ->
             val name=when {
-                type=="playlist" -> string("SELECT name FROM playlist WHERE id=? AND (owner_id=? OR public=1)",id,p.user.id)
+                type=="playlist" -> string("SELECT name FROM playlist p WHERE id=? AND ${ctx.access.playlists.readable(p.user.id,"p")}",id)
                 !ctx.access.canReadCatalog(p.user.id,type,id) -> null
                 type=="track" -> string("SELECT title FROM track WHERE id=?",id)
                 type=="artist" || type=="album" -> string("SELECT name FROM $type WHERE id=?",id)
@@ -323,7 +346,7 @@ class ApiUserData(private val ctx: ServerContext) {
             name?.let { j("item" to j("id" to id,"type" to type,"name" to it),(if(library) "libraryAddedAt" else "favoritedAt") to stamp(at)) }
         }
         val result=page(p,if(library) "library" else "favorites",items,params=params)
-        if(library) JsonObject(result+mapOf("counts" to j("artist" to rows.count { it.first=="artist" },"album" to rows.count { it.first=="album" },"track" to rows.count { it.first=="track" }))) else result
+        if(library) JsonObject(result+mapOf("counts" to j("artist" to rows.count { it.first=="artist" },"album" to rows.count { it.first=="album" },"track" to rows.count { it.first=="track" },"playlist" to rows.count { it.first=="playlist" }))) else result
     }
 
     /** Sharing takes the owner's wish and their permission to, both as they are now. */
@@ -338,9 +361,9 @@ class ApiUserData(private val ctx: ServerContext) {
         val visibility=visibility(body); val now=System.currentTimeMillis(); val id=UUID.randomUUID().toString()
         db.write {
             validateTracks(ids,p)
-            authorizePublication(p,visibility)
+            if(visibility=="public" && !ctx.access.publishPlaylists(p.user.id)) throw ApiProblem(403,"permission-denied")
             execute("INSERT INTO playlist(id,owner_id,name,comment,public,created,changed) VALUES (?,?,?,?,?,?,?)",id,p.user.id,name,body["description"]?.jsonPrimitive?.contentOrNull ?: "",visibility=="public",now,now)
-            saveEntries(id,ids.map { Entry(UUID.randomUUID().toString(),it,now) })
+            savePlaylistEntries(id,ids.map { PlaylistEntry.new(it,p.user.id,now) })
         }
         return resource("playlist",id,p)!!
     }
@@ -365,7 +388,7 @@ class ApiUserData(private val ctx: ServerContext) {
             }
             "list_playlists" -> {
                 requireScopes(p,"user:read")
-                val rows=db.read { query("SELECT id FROM playlist WHERE owner_id=? OR public=1 ORDER BY name COLLATE NOCASE,id",p.user.id) { it.string("id") } }.mapNotNull { resource("playlist",it,p) }
+                val rows=db.read { query("SELECT id FROM playlist p WHERE ${ctx.access.playlists.readable(p.user.id,"p")} ORDER BY name COLLATE NOCASE,id") { it.string("id") } }.mapNotNull { resource("playlist",it,p) }
                 page(p,"playlists",rows,params=params)
             }
             "get_playlist" -> {
@@ -373,7 +396,7 @@ class ApiUserData(private val ctx: ServerContext) {
                 val id=text(args,"id")
                 val playlist=resource("playlist",id,p) ?: throw ApiProblem(404,"not-found")
                 val result=db.write {
-                    val rows=entries(id).mapIndexed { index,entry -> j("position" to index,"entryId" to entry.id,"track" to track(entry.track)) }
+                    val rows=playlistEntries(id).mapIndexed { index,entry -> j("position" to index,"entryId" to entry.id,"track" to track(entry.track)) }
                     page(p,"playlist:$id",rows,playlist["revision"]!!.jsonPrimitive.content,params)
                 }
                 j("playlist" to playlist,"entries" to result["items"],"nextCursor" to result["nextCursor"])
@@ -406,18 +429,18 @@ class ApiUserData(private val ctx: ServerContext) {
                 requireScopes(p,if(name=="remove_from_playlist") "user:delete" else "user:write")
                 val id=text(args,"playlistId")
                 db.write {
-                    owned(id,p)
+                    require(id,p,PlaylistAction.ChangeSongs)
                     if(name=="remove_from_playlist") checkRevision(id)
-                    val current=entries(id)
-                    val original=current.toList()
+                    val original=playlistEntries(id)
+                    val current=original.toMutableList()
                     if(name=="add_to_playlist") {
                         val ids=itemIds(args,true);validateTracks(ids,p)
-                        current.addAll(ids.map { Entry(UUID.randomUUID().toString(),it,System.currentTimeMillis()) })
+                        current.addAll(ids.map { PlaylistEntry.new(it,p.user.id) })
                     } else {
                         val ids=args["entryIds"]!!.jsonArray.map { it.jsonPrimitive.content }.toSet()
                         current.removeAll { it.id in ids }
                     }
-                    if(original!=current) saveEntries(id,current)
+                    if(original!=current) savePlaylistEntries(id,current)
                 }
                 resource("playlist",id,p)!!
             }
@@ -428,7 +451,7 @@ class ApiUserData(private val ctx: ServerContext) {
             "delete_playlist" -> {
                 requireScopes(p,"user:delete")
                 val id=text(args,"playlistId")
-                db.write { if(long("SELECT COUNT(*) FROM playlist WHERE id=?",id)>0) { owned(id,p);checkRevision(id);execute("DELETE FROM playlist WHERE id=?",id) } }
+                db.write { if(ctx.access.playlists.may(p.user.id,id,PlaylistAction.Read)) { require(id,p,PlaylistAction.Delete);checkRevision(id);execute("DELETE FROM playlist WHERE id=?",id) } }
                 j("deleted" to true)
             }
             "delete_play" -> { requireScopes(p,"user:delete");deletePlay(p,text(args,"playId"));j("deleted" to true) }
@@ -454,38 +477,38 @@ class ApiUserData(private val ctx: ServerContext) {
             else -> null
         }
     }
-    private data class Entry(val id:String,val track:String,val added:Long)
-    /** Reconcile legacy rewrites by occurrence, retaining identities for surviving duplicate tracks. */
-    private fun Db.Session.entries(id:String):MutableList<Entry> {
-        val stored=query("SELECT entry_id,track_id,added FROM api_playlist_entry WHERE playlist_id=? ORDER BY position",id) { Entry(it.string("entry_id"),it.string("track_id"),it.long("added")) }
-        val old=stored.toMutableList()
-        val now=System.currentTimeMillis()
-        val result=query("SELECT track_id FROM playlist_track WHERE playlist_id=? ORDER BY position",id) { it.string("track_id") }.map { track ->
-            val index=old.indexOfFirst { it.track==track }
-            if(index>=0) old.removeAt(index) else Entry(UUID.randomUUID().toString(),track,now)
-        }.toMutableList()
-        // Written only when `/rest` changed the list since: reading it does not wait for a writer otherwise.
-        if(result==stored) return result
-        execute("DELETE FROM api_playlist_entry WHERE playlist_id=?",id)
-        result.forEachIndexed { i,e -> execute("INSERT INTO api_playlist_entry VALUES (?,?,?,?,?)",id,i,e.track,e.id,e.added) }
-        return result
+    /** The entries of a playlist in order, each with its track. */
+    internal fun lines(id:String):List<Pair<String,String>> = db.read { playlistEntries(id).map { it.id to it.track } }
+    /** Who added each entry of a playlist, by entry; one that nobody is known for is left out. */
+    internal fun adders(id:String):Map<String,String> = db.read { playlistEntries(id).mapNotNull { entry -> entry.addedBy?.let { entry.id to it } }.toMap() }
+    /**
+     * Puts [tracks] in place as the whole list of [id], made for [owner] when it is new and else only where they may change it. A song given its
+     * former entry keeps it with the person who added it; another was added by [owner], who asked for the list.
+     * [adders] says it for a list that is put back: a song with nobody there, or with an account that is gone, was added by nobody known.
+     */
+    internal fun put(id:String,owner:User,name:String,description:String,tracks:List<String>,former:List<String?> = tracks.map { null },adders:List<String?>? = null):List<String> = db.write {
+        val now=System.currentTimeMillis();val free=playlistEntries(id).associateBy { it.id }.toMutableMap();val caller=Principal(owner,"",null,emptySet())
+        val there=single("SELECT name,comment FROM playlist WHERE id=?",id) { it.string("name") to it.stringOrNull("comment").orEmpty() }
+        if(there!=null) { require(id,caller,PlaylistAction.ChangeSongs);if(there!=name to description) require(id,caller,PlaylistAction.ChangeDetails) }
+        validateTracks(tracks.filter { track -> free.values.none { it.track==track } },caller)
+        if(there==null) execute("INSERT INTO playlist(id,owner_id,name,comment,public,created,changed) VALUES (?,?,?,?,0,?,?)",id,owner.id,name,description,now,now)
+        else execute("UPDATE playlist SET name=?,comment=? WHERE id=?",name,description,id)
+        val next=tracks.mapIndexed { i,track -> former.getOrNull(i)?.let(free::remove)?.takeIf { it.track==track } ?: PlaylistEntry.new(track,if(adders==null) owner.id else adders[i]?.takeIf { ctx.users.byId(it)!=null },now) }
+        savePlaylistEntries(id,next);next.map { it.id }
     }
-    private fun Db.Session.saveEntries(id:String,entries:List<Entry>) {
-        execute("DELETE FROM playlist_track WHERE playlist_id=?",id)
-        execute("DELETE FROM api_playlist_entry WHERE playlist_id=?",id)
-        entries.forEachIndexed { i,e ->
-            execute("INSERT INTO playlist_track VALUES (?,?,?)",id,i,e.track)
-            execute("INSERT INTO api_playlist_entry VALUES (?,?,?,?,?)",id,i,e.track,e.id,e.added)
-        }
-        execute("UPDATE playlist SET changed=? WHERE id=?",System.currentTimeMillis(),id)
+    /** A playlist of the caller's own with the same songs, those the caller may hear; it goes its own way from here. */
+    internal fun copy(p:Principal,id:String,name:String?):JsonObject = db.write {
+        val source=resource("playlist",id,p) ?: throw ApiProblem(404,"not-found");val copy=UUID.randomUUID().toString()
+        put(copy,p.user,name ?: source.getValue("name").jsonPrimitive.content,source["description"]?.jsonPrimitive?.contentOrNull ?: "",lines(id).map { it.second }.filter { ctx.access.canReadCatalog(p.user.id,"track",it) })
+        resource("playlist",copy,p)!!
     }
     private suspend fun mutateEntries(call:ApplicationCall,op:String) {
         val p=call.principal(ctx,if(op=="remove") "user:delete" else "user:write"); val id=call.parameters["playlistId"]!!
         val body=if(op=="remove") JsonObject(emptyMap()) else call.body()
         db.write {
-            owned(id,p); checkMatch(call,id,p,op=="replace")
-            val current=entries(id)
-            val original=current.toList()
+            require(id,p,PlaylistAction.ChangeSongs); checkMatch(call,id,p,op=="replace")
+            val original=playlistEntries(id)
+            val current=original.toMutableList()
             val next=when(op) {
                 "replace" -> {
                     val ids=itemIds(body,true)
@@ -497,14 +520,13 @@ class ApiUserData(private val ctx: ServerContext) {
                     // whose track left the catalog (listed with a null track), can be kept by naming it.
                     validateTracks(remaining,p)
                     if(dropped) requireScope(p,"user:delete")
-                    val pool=current.toMutableList()
-                    ids.map { track -> val index=pool.indexOfFirst { it.track==track }; if(index>=0) pool.removeAt(index) else Entry(UUID.randomUUID().toString(),track,System.currentTimeMillis()) }
+                    matchEntries(current,ids) { PlaylistEntry.new(it,p.user.id) }
                 }
                 "insert" -> {
                     val ids=itemIds(body,true); if(ids.isEmpty()) throw ApiProblem(400,"invalid-request"); validateTracks(ids,p)
                     val before=body["beforeEntryId"]?.jsonPrimitive?.contentOrNull
                     val index=if(before==null) current.size else current.indexOfFirst { it.id==before }.takeIf { it>=0 } ?: throw ApiProblem(404,"not-found")
-                    current.apply { addAll(index,ids.map { Entry(UUID.randomUUID().toString(),it,System.currentTimeMillis()) }) }
+                    current.apply { addAll(index,ids.map { PlaylistEntry.new(it,p.user.id) }) }
                 }
                 "move" -> {
                     val entry=call.parameters["entryId"]!!; val from=current.indexOfFirst { it.id==entry }; if(from<0) throw ApiProblem(404,"not-found")
@@ -517,13 +539,16 @@ class ApiUserData(private val ctx: ServerContext) {
                 }
                 else -> current.apply { removeAll { it.id==call.parameters["entryId"] } }
             }
-            if(next!=original) saveEntries(id,next)
+            if(next!=original) savePlaylistEntries(id,next)
         }
         if(op=="remove") call.send(JsonNull,204) else { val result=resource("playlist",id,p)!!; call.send(result,etag=tag(result)) }
     }
-    private fun Db.Session.owned(id:String,p:Principal) {
-        val owner=string("SELECT owner_id FROM playlist WHERE id=?",id) ?: throw ApiProblem(404,"not-found")
-        if(owner!=p.user.id) throw ApiProblem(403,"forbidden")
+    /** Called within the playlist mutation transaction, using the account's current policy. */
+    private fun require(id:String,p:Principal,action:PlaylistAction) = when(ctx.access.playlists.answer(p.user.id,id,action)) {
+        PlaylistAnswer.Yes -> Unit
+        PlaylistAnswer.No -> throw ApiProblem(403,"forbidden")
+        PlaylistAnswer.NeedsRight -> throw ApiProblem(403,"permission-denied")
+        PlaylistAnswer.Unknown -> throw ApiProblem(404,"not-found")
     }
     private fun checkMatch(call:ApplicationCall,id:String,p:Principal,required:Boolean=false) {
         val given=call.request.headers["If-Match"] ?: if(required) throw ApiProblem(428,"precondition-required") else return
@@ -532,10 +557,6 @@ class ApiUserData(private val ctx: ServerContext) {
     }
     private fun Db.Session.validateTracks(ids:List<String>,p:Principal) {
         if(ids.any { !ctx.access.canReadCatalog(p.user.id,"track",it) }) throw ApiProblem(404,"not-found")
-    }
-    /** Called within the playlist mutation transaction, using the account's current policy. */
-    private fun Db.Session.authorizePublication(p:Principal,visibility:String) {
-        if(visibility=="public" && !ctx.access.share(p.user.id)) throw ApiProblem(403,"permission-denied")
     }
     private fun itemIds(body:JsonObject,required:Boolean):List<String> {
         val raw=body["itemIds"] ?: if(required) throw ApiProblem(400,"invalid-request") else return emptyList()
@@ -546,7 +567,8 @@ class ApiUserData(private val ctx: ServerContext) {
     private fun playlistName(body:JsonObject):String=text(body,"name").also { if(it.length !in 1..200) throw ApiProblem(400,"invalid-request") }
     private fun visibility(body:JsonObject):String=(if("visibility" in body) text(body,"visibility") else "private").also { if(it !in setOf("private","public")) throw ApiProblem(400,"invalid-request") }
     private fun requireScope(p:Principal,scope:String) = requireScopes(p,scope)
-    private fun itemType(id:String):String? = db.read { listOf("track","album","artist","playlist").firstOrNull { long("SELECT COUNT(*) FROM $it WHERE id=?",id)>0 } }
+    /** Null for an id never issued, and for a playlist [p] may not know about. */
+    private fun itemType(id:String,p:Principal):String? = db.read { listOf("track","album","artist","playlist").firstOrNull { long("SELECT COUNT(*) FROM $it WHERE id=?",id)>0 } }?.takeIf { it!="playlist" || ctx.access.playlists.may(p.user.id,id,PlaylistAction.Read) }
     private fun legacyType(type:String)=if(type=="track") "song" else type
     private fun apiType(type:String)=if(type=="song") "track" else type
     private fun Db.Session.journal(type:String,id:String,user:String,op:String) { execute("INSERT INTO api_journal(type,id,user_id,op,at) VALUES (?,?,?,?,?)",type,id,user,op,System.currentTimeMillis()) }
