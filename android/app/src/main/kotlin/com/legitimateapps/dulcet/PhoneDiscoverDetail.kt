@@ -60,11 +60,11 @@ internal fun DiscoverDetailHeader(
     var saveError by remember(session, item.id) { mutableStateOf<DiscoverFailure?>(null) }
     val wishAction = when {
         wish != null && access?.canRemoveWish == true -> DetailAction(
-            R.string.discover_remove_wish, DulcetIcons.Wish, "discover.wish.${item.kind}.0") {
+            R.string.discover_remove_wish, DulcetIcons.Requested, "discover.wish.${item.kind}.0") {
             session.remove(wish.key) { saveError = (it as? DiscoverResult.Failed)?.error }
         }
         wish == null && access?.canAddWish == true && item.wishable && item.target != null -> DetailAction(
-            R.string.discover_add_wish, DulcetIcons.WishBorder, "discover.wish.${item.kind}.0") {
+            R.string.discover_add_wish, DulcetIcons.Request, "discover.wish.${item.kind}.0") {
             session.add(item, source) { saveError = (it as? DiscoverResult.Failed)?.error }
         }
         else -> null
@@ -198,7 +198,7 @@ internal fun DiscoverAlbumCard(
             }
             if (canRemove || canAdd) PhoneMenuItem(
                 text = { Text(stringResource(if (canRemove) R.string.discover_remove_wish else R.string.discover_add_wish)) },
-                leadingIcon = { Icon(if (canRemove) DulcetIcons.Wish else DulcetIcons.WishBorder, null) },
+                leadingIcon = { Icon(if (canRemove) DulcetIcons.Requested else DulcetIcons.Request, null) },
                 onClick = {
                     close()
                     if (canRemove) session.remove(checkNotNull(wish).key) { saveError = (it as? DiscoverResult.Failed)?.error }

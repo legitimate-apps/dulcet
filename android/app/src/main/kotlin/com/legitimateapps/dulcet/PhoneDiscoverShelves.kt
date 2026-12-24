@@ -346,7 +346,7 @@ private fun ShelfMusicItem(session: DiscoverWishlistSession, item: DiscoverItem,
             modifier = Modifier.testTag("$tag.openLibrary")) }
         if (canRemove || canAdd) PhoneMenuItem(
             text = { Text(stringResource(if (canRemove) R.string.discover_remove_wish else R.string.discover_add_wish)) },
-            leadingIcon = { Icon(if (canRemove) DulcetIcons.Wish else DulcetIcons.WishBorder, null) },
+            leadingIcon = { Icon(if (canRemove) DulcetIcons.Requested else DulcetIcons.Request, null) },
             onClick = {
                 close()
                 if (canRemove) session.remove(checkNotNull(wish).key) { if (lifetime.active) failure = (it as? DiscoverResult.Failed)?.error }

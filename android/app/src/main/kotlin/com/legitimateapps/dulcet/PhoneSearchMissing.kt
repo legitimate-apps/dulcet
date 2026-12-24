@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -28,7 +27,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import com.legitimateapps.dulcet.core.DiscoverItem
@@ -174,18 +172,14 @@ private fun MissingRow(missing: PhoneSearchMissing, item: DiscoverItem, index: I
         },
         trailing = when {
             wish != null -> ({
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.xs)) {
-                    Icon(DulcetIcons.Check, null, tint = MaterialTheme.colorScheme.primary)
-                    Text(wishStateName(wish, wish.wish?.state ?: "requested"), style = MaterialTheme.typography.labelLarge,
-                        modifier = Modifier.testTag("search.requested.$index"))
-                }
+                PhoneRequestedButton(item.title, wishStateName(wish, wish.wish?.state ?: "requested"), wish.wish?.state,
+                    remove = if (access?.canRemoveWish == true) ({ session.remove(wish.key) { refused = it is DiscoverResult.Failed } }) else null,
+                    modifier = Modifier.testTag("search.requested.$index"))
             })
             access?.canAddWish == true && item.wishable && item.target != null -> ({
-                val spoken = stringResource(R.string.search_request_named, item.title)
-                Button(
-                    onClick = { refused = false; session.add(item, WishSource("search", item.id)) { refused = it is DiscoverResult.Failed } },
-                    modifier = Modifier.testTag("search.request.$index").semantics { contentDescription = spoken },
-                ) { Text(stringResource(R.string.search_request)) }
+                PhoneRequestButton(item.title, Modifier.testTag("search.request.$index")) {
+                    refused = false; session.add(item, WishSource("search", item.id)) { refused = it is DiscoverResult.Failed }
+                }
             })
             else -> null
         },

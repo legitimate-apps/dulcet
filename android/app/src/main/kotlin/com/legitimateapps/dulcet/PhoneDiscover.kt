@@ -219,7 +219,7 @@ internal fun DiscoverItemActions(session: DiscoverWishlistSession, item: Discove
             }
             if (canWish) PhoneMenuItem(
                 text = { Text(stringResource(if (canRemove) R.string.discover_remove_wish else R.string.discover_add_wish)) },
-                leadingIcon = { Icon(if (canRemove) DulcetIcons.Wish else DulcetIcons.WishBorder, null) },
+                leadingIcon = { Icon(if (canRemove) DulcetIcons.Requested else DulcetIcons.Request, null) },
                 onClick = {
                     open = false
                     if (canRemove) session.remove(checkNotNull(wish).key) { failed((it as? DiscoverResult.Failed)?.error) }
@@ -240,12 +240,12 @@ internal fun DiscoverWishIcon(session: DiscoverWishlistSession, item: DiscoverIt
     if (wish != null && access?.canRemoveWish == true) {
         IconButton(onClick = { session.remove(wish.key) { failed((it as? DiscoverResult.Failed)?.error) } },
             modifier = modifier.testTag("discover.wish.${item.kind}.$index")) {
-            Icon(DulcetIcons.Wish, stringResource(R.string.discover_remove_wish_named, item.title), tint = MaterialTheme.colorScheme.primary)
+            Icon(DulcetIcons.Requested, stringResource(R.string.discover_remove_wish_named, item.title), tint = MaterialTheme.colorScheme.primary)
         }
     } else if (wish == null && access?.canAddWish == true && item.wishable && item.target != null) {
         IconButton(onClick = { session.add(item, source) { failed((it as? DiscoverResult.Failed)?.error) } },
             modifier = modifier.testTag("discover.wish.${item.kind}.$index")) {
-            Icon(DulcetIcons.WishBorder, stringResource(R.string.discover_add_wish_named, item.title), tint = MaterialTheme.colorScheme.primary)
+            Icon(DulcetIcons.Request, stringResource(R.string.discover_add_wish_named, item.title), tint = MaterialTheme.colorScheme.primary)
         }
     }
 }

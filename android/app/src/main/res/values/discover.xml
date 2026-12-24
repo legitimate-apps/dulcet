@@ -1,6 +1,5 @@
 <resources>
     <string name="search_not_on_server">Not on the Server</string>
-    <string name="search_request">Request</string>
     <string name="search_request_named">Request %1$s</string>
     <string name="search_elsewhere_failed">Couldn\u2019t look further</string>
     <string name="discover_search_hint">Search all music</string>
