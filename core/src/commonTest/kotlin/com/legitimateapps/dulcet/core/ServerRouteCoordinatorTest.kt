@@ -75,7 +75,7 @@ class ServerRouteCoordinatorTest {
         assertEquals(2, calls.size, "No idle preference polling")
     }
 
-    @Test fun hungRoutesHaveThreeSecondDeadlinesAtMostTwoProbesAndEightSecondRound() = runTest {
+    @Test fun hungRoutesShareAnEightSecondRoundAtMostTwoAtATime() = runTest {
         var active = 0; var peak = 0; var started = 0
         val coordinator = ServerRouteCoordinator((0..7).map { candidate("route$it", it) }, backgroundScope,
             ConnectionCandidateProbe { _, _ ->
@@ -166,6 +166,17 @@ class ServerRouteCoordinatorTest {
         assertEquals(asked + 1, calls, "It rests between two failures")
         answers = true; advanceTimeBy(2_001)
         assertNotNull(coordinator.acquire(), "Eight failures must not cost a minute")
+    }
+
+    /** Three round trips take seconds on EDGE, and a page that asks to be read again must not end the check. */
+    @Test fun aSlowLinesOnlyRouteHasTheWholeRoundAndAHintDuringItFailsNobody() = runTest {
+        var hint = 0L
+        val coordinator = ServerRouteCoordinator(listOf(candidate("home", 0)), backgroundScope,
+            ConnectionCandidateProbe { _, _ -> delay(7_000); null }, { true }, { testScheduler.currentTime }, { 1.0 },
+            recheckVersion = { hint })
+        val waiting = async { coordinator.acquire() }
+        runCurrent(); advanceTimeBy(2_000); hint++
+        assertNotNull(coordinator.acquire()); assertNotNull(waiting.await())
     }
 
     @Test fun identityMismatchQuarantinesCandidateAndRemovalDuringProbeCannotPublish() = runTest {

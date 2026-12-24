@@ -50,6 +50,8 @@ internal class ServerRouteCoordinator(
         val first = CompletableDeferred<RouteLease?>()
         var job: Job? = null
         var winner: RouteCandidate? = null
+        /** Ended by a hint, not by its probes. */
+        var superseded = false
         val probes = mutableMapOf<Int, Job>()
     }
     private var topology = 0L
@@ -65,28 +67,32 @@ internal class ServerRouteCoordinator(
     private val quarantined = mutableSetOf<String>()
 
     suspend fun acquire(): RouteLease? {
-        val pending = mutex.withLock {
-            val now = monotonicMillis()
-            if (observedTopology != topologyVersion()) {
-                observedTopology = topologyVersion()
-                observedRecheck = recheckVersion()
-                invalidateLocked(coalesce = true, clearCooldowns = true)
-            } else if (observedRecheck != recheckVersion()) {
-                observedRecheck = recheckVersion()
-                invalidateLocked(coalesce = false, clearCooldowns = false)
+        while (true) {
+            val pending = mutex.withLock {
+                val now = monotonicMillis()
+                if (observedTopology != topologyVersion()) {
+                    observedTopology = topologyVersion()
+                    observedRecheck = recheckVersion()
+                    invalidateLocked(coalesce = true, clearCooldowns = true)
+                } else if (observedRecheck != recheckVersion()) {
+                    observedRecheck = recheckVersion()
+                    invalidateLocked(coalesce = false, clearCooldowns = false)
+                }
+                selected?.takeIf { now >= lastUse && now - lastUse < IDLE_ADMISSION_MILLIS }?.let {
+                    lastUse = now
+                    return it
+                }
+                round ?: Round(topology, ++nextAttempt).also { next ->
+                    round = next
+                    next.job = scope.launch { runRound(next) }
+                }
             }
-            selected?.takeIf { now >= lastUse && now - lastUse < IDLE_ADMISSION_MILLIS }?.let {
-                lastUse = now
-                return it
-            }
-            round?.let { return@withLock it.first }
-            val next = Round(topology, ++nextAttempt)
-            round = next
-            next.job = scope.launch { runRound(next) }
-            next.first
+            // One cancelled waiter must not cancel admission for the other consumers.
+            val lease = pending.first.await()
+            if (lease != null) mutex.withLock { lastUse = monotonicMillis() }
+            // A hint during the round is no failure: on a slow line a round lasts seconds, and its successor decides.
+            if (lease != null || !pending.superseded) return lease
         }
-        // One cancelled waiter must not cancel admission for the other consumers.
-        return pending.await().also { if (it != null) mutex.withLock { lastUse = monotonicMillis() } }
     }
 
     /** Meaningful link/DNS/default-network/capability change, even while still online. */
@@ -105,7 +111,7 @@ internal class ServerRouteCoordinator(
         selected = null
         admissions.clear()
         if (clearCooldowns) failures.clear()
-        round?.let { it.first.complete(null); it.job?.cancel() }
+        round?.let { it.superseded = true; it.first.complete(null); it.job?.cancel() }
         round = null
     }
 
@@ -146,10 +152,12 @@ internal class ServerRouteCoordinator(
                                 if (!eligible) return@withPermit
                                 val error = try {
                                     // Share the remaining round across waiting pairs so eight
-                                    // hung candidates cannot starve a healthy last-priority WAN.
+                                    // hung candidates cannot starve a healthy last-priority WAN. With
+                                    // nobody waiting, a slow line may use all of it: a check takes
+                                    // three round trips.
                                     val waves = (ordered.size - index + MAX_PARALLEL - 1) / MAX_PARALLEL
                                     val remaining = (ROUND_MILLIS - (monotonicMillis() - roundStarted)).coerceAtLeast(1)
-                                    val deadline = minOf(PROBE_MILLIS, remaining / waves).coerceAtLeast(1)
+                                    val deadline = if (waves == 1) remaining else minOf(PROBE_MILLIS, remaining / waves).coerceAtLeast(1)
                                     withTimeout(deadline) { probe.verify(candidate.lease.baseUrl, candidate.lease.instanceId) }
                                 } catch (_: TimeoutCancellationException) {
                                     DomainError.Transport.Timeout

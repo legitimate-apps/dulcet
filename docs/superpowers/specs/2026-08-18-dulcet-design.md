@@ -8847,6 +8847,11 @@ the reader's reconnect took, and the app made "Can’t reach your server" of it.
 has failed, the connection's message is "Connecting to the server…", and a page that says "offline" asks for no second
 one.
 
+**2026-12-24 — A server's only address gets the time a slow line needs (Dulcet API connections).** The check of an
+address takes three round trips, OBSERVED 2.5 s at 0.8 s each, and had 3 s. It may take the whole round of 8 s when no
+other address waits for its turn. Requests behind a check that a return to the app or a new network path ended failed
+with it; they now wait for the next one.
+
 **2026-12-24 — Next no longer waits for the network when the song behind it is a FLAC (§12.5, §12.8).** OBSERVED on an
 iPhone at LTE speed: AVFoundation opens the item queued behind the one that plays, reads its first moments and asks for
 nothing more until its turn comes, even when the playing song has been complete for five seconds. Each piece took a

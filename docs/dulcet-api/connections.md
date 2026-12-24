@@ -177,9 +177,12 @@ past enrollment timestamp.
 
 The fixed order is HTTPS admission, the consumer's existing network-cost permission, then
 administrator priority and route ID. A shared account flight starts on demand, with 250 ms
-probe staggering, at most two concurrent probes, a 3 s candidate deadline and an 8 s round
-bound. Candidates share the remaining round budget, up to the 3 s ceiling, so hung
-higher-priority routes cannot starve a last-priority candidate. First success serves waiting work immediately; a better success in the same round
+probe staggering, at most two concurrent probes and an 8 s round bound. While others wait for
+their turn, a candidate has 3 s at most and only its share of the remaining round, so hung
+higher-priority routes cannot starve a last-priority candidate; with nobody waiting it may use
+the rest of the round, since a check takes three round trips and a slow line makes seconds of
+them. A recheck or topology hint during a round ends it without failing the requests behind it:
+they wait for the next round. First success serves waiting work immediately; a better success in the same round
 changes future selection. Successful admission expires after 60 s idle. Meaningful topology
 hints coalesce for 250 ms, including changes while the OS still reports online. No idle timer
 polls routes. Transport cooldowns use monotonic 1, 2, 4…60 s backoff with bounded jitter, so that
