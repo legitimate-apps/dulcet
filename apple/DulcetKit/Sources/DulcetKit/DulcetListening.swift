@@ -57,7 +57,7 @@ public struct DulcetListenActivity: GroupActivity, Transferable {
     private static let host = UUID()
     /// How long someone who joins waits for the others' queue before offering their own.
     private static let patience: Duration = .seconds(4)
-    private static let log = Logger(subsystem: "com.legitimateapps.dulcet", category: "Listening")
+    private nonisolated static let log = Logger(subsystem: "com.legitimateapps.dulcet", category: "Listening")
 
     public init(player: any DulcetListenPlaying,
                 account: @escaping () -> (providerInstanceID: String, serverIdentity: String)?) {
@@ -135,12 +135,15 @@ public struct DulcetListenActivity: GroupActivity, Transferable {
         let hosts = session.activity.host == Self.host
         Self.log.notice("session began hosts=\(hosts, privacy: .public)")
 
-        session.$state.sink { [weak self, weak session] state in
-            guard case .invalidated = state, let self, let session, self.session === session else { return }
-            Task { @MainActor in if self.session === session { self.end() } }
+        // The session reports on queues of its own; everything here belongs to the main one.
+        session.$state.receive(on: DispatchQueue.main).sink { [weak self, weak session] state in
+            guard case .invalidated = state else { return }
+            MainActor.assumeIsolated {
+                if let self, let session, self.session === session { self.end() }
+            }
         }.store(in: &watches)
-        session.$activeParticipants.scan((Set<Participant>(), Set<Participant>())) { ($0.1, $1) }
-            .receive(on: DispatchQueue.main)
+        session.$activeParticipants.receive(on: DispatchQueue.main)
+            .scan((Set<Participant>(), Set<Participant>())) { ($0.1, $1) }
             .sink { [weak self] before, now in
                 MainActor.assumeIsolated { self?.peopleChanged(from: before, to: now, me: me) }
             }.store(in: &watches)
@@ -149,10 +152,14 @@ public struct DulcetListenActivity: GroupActivity, Transferable {
                 for await (state, _) in messenger.messages(of: DulcetListenState.self) { link?.receive(state) }
             },
             Task { [weak self, weak link] in
-                try? await Task.sleep(for: Self.patience)
-                guard !Task.isCancelled, let self, let link, link.queue.state.turn == 0,
-                      DulcetListenQueue.speaker(among: self.session?.activeParticipants.map(\.id) ?? []) == me else { return }
-                link.startWithOwnQueue(reopens: true)
+                // The one who invited brings the queue, however long joining takes them. Only people left
+                // without them, and not somebody alone, start with one of their own.
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: Self.patience)
+                    guard !Task.isCancelled, let self, let link, link.queue.state.turn == 0 else { return }
+                    let here = self.session?.activeParticipants.map(\.id) ?? []
+                    if here.count > 1, DulcetListenQueue.speaker(among: here) == me { link.startWithOwnQueue(reopens: true) }
+                }
             },
         ]
         // First the shared names, which the coordinator asks for as soon as it is connected.
@@ -176,7 +183,7 @@ public struct DulcetListenActivity: GroupActivity, Transferable {
 
     private func send(_ state: DulcetListenState, to people: Participants, again: Bool = true) {
         guard let messenger else { return }
-        messenger.send(state, to: people) { [weak self] error in
+        messenger.send(state, to: people) { @Sendable [weak self] error in
             guard let error else { return }
             Self.log.notice("send failed: \(String(describing: type(of: error)), privacy: .public)")
             guard again else { return }
