@@ -168,7 +168,7 @@ private struct DulcetListenNowServerShelf: View {
                     DulcetLibraryShelf(title: DulcetStrings.newOnServer, identifier: "dulcet.listenNow.server.all",
                         items: window.items, width: width, offersAdd: true,
                         subtitle: DulcetListenNowShelf.newest.tileSubtitle) {
-                        store.pushReaderPage(.listenNowShelf(.newest))
+                        store.pushReaderPage(.serverSection(.recent))
                     }
                 }
             }

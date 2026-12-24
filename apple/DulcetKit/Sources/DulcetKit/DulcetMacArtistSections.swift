@@ -94,6 +94,24 @@ struct DulcetMacArtistTop: View {
     }
 }
 
+/// What stands under the photo comes at once with Top Songs, which would push the albums down if they came after them.
+/// Songs that take longer are not waited for.
+struct DulcetMacArrivesTogether<Content: View>: View {
+    let isReady: Bool
+    @ViewBuilder let content: () -> Content
+    @State private var hasCome = false
+
+    var body: some View {
+        if isReady || hasCome {
+            content().onAppear { hasCome = true }
+        } else {
+            Color.clear.frame(height: 0).task {
+                if (try? await Task.sleep(for: .milliseconds(500))) != nil { hasCome = true }
+            }
+        }
+    }
+}
+
 /// An artist's "… Essentials" as Music shows a featured playlist: its cover, its name, one button.
 private struct DulcetMacFeaturedPlaylist: View {
     @Environment(DulcetPresentationStore.self) private var store
