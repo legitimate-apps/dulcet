@@ -103,6 +103,8 @@ struct DulcetDiscoverDetailView: View {
     let openLibrary: (DulcetDiscoverLibraryRef) -> Void
     let openMetadata: (DulcetDiscoverDestination) -> Void
     let wishSourceOverride: DulcetWishSource?
+    /// The album as the library has it, whose own rows stand for the songs that are here.
+    @State private var library: DulcetLibraryWindow?
     init(reader: any DulcetDiscoverReading, destination: DulcetDiscoverDestination, openLibrary: @escaping (DulcetDiscoverLibraryRef) -> Void, openMetadata: @escaping (DulcetDiscoverDestination) -> Void, wishSourceOverride: DulcetWishSource? = nil) {
         _model = State(initialValue: DulcetDiscoverModel(reader: reader))
         _detail = State(initialValue: DulcetDiscoverDetailModel(reader: reader))
@@ -141,6 +143,14 @@ struct DulcetDiscoverDetailView: View {
                     }
                     if detail.requestedReleaseId == nil || album.selectedReleaseId == detail.requestedReleaseId {
                         songs(album)
+                            .background {
+                                if let ref = albumReferences.first {
+                                    DulcetReaderScreen(query: .album(rawID: ref.id)) { window in
+                                        Color.clear.onChange(of: window.window, initial: true) { _, window in library = window }
+                                    }
+                                    .id(ref.id)
+                                }
+                            }
                     }
                 }
                 if detail.loading { ProgressView().frame(maxWidth: .infinity) }
@@ -199,10 +209,14 @@ struct DulcetDiscoverDetailView: View {
             album.editions.first { $0.releaseId == album.selectedReleaseId }?.trackCount
                 ?? (album.tracks.nextCursor == nil && !album.tracks.items.isEmpty ? album.tracks.items.count : nil)
         }
+        // Some of its songs are here: "4 of 10 songs".
+        let part: String? = if item.availability.status == "partlyHeld", !model.isHere(item), let here = item.availability.matchedTrackCount,
+                               let total = item.availability.totalTrackCount { DulcetStrings.discoverSongsHere(here, total) } else { nil }
         return DulcetDetailHeader(
             title: item.title,
             titleIdentifier: titleIdentifier(item),
-            metadata: item.kind == "artist" ? nil : DulcetStrings.albumMetadata(year: year, trackCount: count),
+            metadata: item.kind == "artist" ? nil : part.map { [year?.formatted(.number.grouping(.never)), $0].compactMap { $0 }.joined(separator: " · ") }
+                ?? DulcetStrings.albumMetadata(year: year, trackCount: count),
             arrangement: arrangement,
             artworkSize: arrangement.artworkSize(width: pageWidth, accessibilitySize: accessibilitySize)
         ) { size in
@@ -212,7 +226,9 @@ struct DulcetDiscoverDetailView: View {
             credit(item)
         } accessory: {
             VStack(spacing: DulcetSpacing.xxs) {
-                if ["held", "partlyHeld"].contains(item.availability.status) { Text(DulcetDiscoverItemPresentation(item: item).availabilityText) }
+                if item.kind == "artist" ? ["held", "partlyHeld"].contains(item.availability.status) : item.availability.status == "partlyHeld" && part == nil {
+                    Text(DulcetDiscoverItemPresentation(item: item).availabilityText)
+                }
                 if model.row(for: item)?.pending == true { Text(DulcetStrings.discoverWaiting).accessibilityIdentifier("wishlist.pending") }
             }
             .font(.subheadline).dulcetForeground(.secondaryTextOnWindow)
@@ -315,8 +331,20 @@ struct DulcetDiscoverDetailView: View {
                     .accessibilityIdentifier("discover.item.\(song.id)")
                     .accessibilityLabel(DulcetStrings.readerRowAccessibility(song.title, DulcetDiscoverItemPresentation(item: song).availabilityText))
                 Group {
-                    if let held {
-                        Button { play(held) } label: { row }.buttonStyle(.plain)
+                    if let held, let own = library?.items.first(where: { $0.id.rawID == held.id }) {
+                        DulcetReaderTrackRow(
+                            item: own, index: song.position ?? index + 1, showsAlbum: false, showsArtwork: false,
+                            showsDuration: DulcetReaderTrackListPage.showsTrackDuration(.album),
+                            albumArtists: album.item.artist.map { [$0] } ?? [],
+                            showsLibraryQuickAction: DulcetReaderTrackListPage.showsLibraryQuickAction(.album)
+                        ) { _ in play(held) }
+                    } else if let held {
+                        // A copy from another album.
+                        HStack(spacing: DulcetSpacing.xs) {
+                            Button { play(held) } label: { row }.buttonStyle(.plain)
+                            DulcetMyLibraryButton(target: .init(kind: .track, id: .init(providerInstanceID: held.providerInstanceId, rawID: held.id)),
+                                                  style: .glyph, itemTitle: song.title)
+                        }
                     } else {
                         missing(song, on: album.item, row: row)
                     }
@@ -453,7 +481,7 @@ private struct DulcetDiscoverSongRow: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: DulcetSpacing.xs) {
-            Text(String(number)).monospacedDigit().dulcetForeground(.secondaryTextOnWindow)
+            Text(String(number)).font(.callout.monospacedDigit()).dulcetForeground(.secondaryTextOnWindow)
                 .frame(width: metrics.indexColumnWidth, alignment: .trailing)
             VStack(alignment: .leading, spacing: 0) {
                 Text(verbatim: title).dulcetForeground(isMissing ? .secondaryTextOnWindow : .primaryTextOnWindow)
@@ -461,7 +489,6 @@ private struct DulcetDiscoverSongRow: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .font(.callout)
         .modifier(DulcetSongRowHeight(artwork: false))
     }
 }

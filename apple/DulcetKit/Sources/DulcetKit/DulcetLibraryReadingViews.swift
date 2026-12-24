@@ -3172,7 +3172,7 @@ struct DulcetReaderTrackListPage: View {
 #endif
     }
 
-    private static func showsTrackDuration(_ kind: DulcetReaderItemKind) -> Bool {
+    static func showsTrackDuration(_ kind: DulcetReaderItemKind) -> Bool {
 #if os(iOS)
         kind != .album
 #else
@@ -3180,7 +3180,7 @@ struct DulcetReaderTrackListPage: View {
 #endif
     }
 
-    private static func showsLibraryQuickAction(_ kind: DulcetReaderItemKind) -> Bool {
+    static func showsLibraryQuickAction(_ kind: DulcetReaderItemKind) -> Bool {
 #if os(iOS)
         kind == .genre
 #elseif os(macOS)

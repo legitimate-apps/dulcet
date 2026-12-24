@@ -6,10 +6,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.LocalDate
 import java.time.YearMonth
 
@@ -23,12 +25,14 @@ class FirstReleases(
     private val db: Db,
     private val client: MusicBrainzClient,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val identity: AlbumIdentity? = null,
 ) : AutoCloseable {
     private val wake = Channel<Unit>(Channel.CONFLATED)
     /** Test hook: called after each round of lookups, whatever its outcome. */
     @Volatile var afterRefresh: (() -> Unit)? = null
 
     init {
+        db.write { execute("CREATE TABLE IF NOT EXISTS discover_open_released(target TEXT PRIMARY KEY,released TEXT NOT NULL) WITHOUT ROWID") }
         scope.launch {
             for (signal in wake) {
                 try { pending().forEach { lookup(it) }; library() }
@@ -81,6 +85,35 @@ class FirstReleases(
         db.write { execute("INSERT OR REPLACE INTO album_first_release(mbz_album_id,released) VALUES(?,?)", releaseMbid, date) }
     }
 
+    /**
+     * Deezer dates an album by the edition it sells, so one put up again in 2023 says 2023. The first date for the albums of its
+     * catalogue that have one here: from the library's own copy, or from MusicBrainz since somebody opened the page.
+     */
+    fun ofOpen(items: List<DiscoverItem>): List<DiscoverItem> = if (items.isEmpty()) items else db.read {
+        items.map { item ->
+            val target = item.externalIds[DEEZER_ALBUM] ?: return@map item
+            val copies = item.availability.libraryItems.filter { it.type == "album" }.mapNotNull {
+                string("SELECT f.released FROM album al JOIN album_first_release f ON f.mbz_album_id=lower(al.mbz_album_id) WHERE al.id=? AND al.mbz_album_id<>''", it.id)
+            }
+            (copies.minOrNull() ?: string("SELECT released FROM discover_open_released WHERE target=?", target))?.let(item::firstOut) ?: item
+        }
+    }
+
+    /** [item] with its first date, looked up once where none is kept. A page waits a second for it; a later answer serves the next one. */
+    suspend fun find(item: DiscoverItem): DiscoverItem {
+        val target = item.externalIds[DEEZER_ALBUM] ?: return item
+        val known = ofOpen(listOf(item)).single()
+        if (known !== item || identity == null || !client.enabled) return known
+        val answer = scope.async {
+            val date = try {
+                val album = identity.find(target, item.title, item.artist)
+                album?.releaseDate ?: album?.externalIds?.get(DiscoverKind.Album.registryKey)?.let { client.album(it).value.releaseDate }
+            } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+            date?.takeIf { lastDay(it) != null }?.also { db.write { execute("INSERT OR REPLACE INTO discover_open_released(target,released) VALUES(?,?)", target, it) } }
+        }
+        return withTimeoutOrNull(PAGE_WAIT) { answer.await() }?.let(item::firstOut) ?: item
+    }
+
     override fun close() { wake.close(); scope.cancel() }
 
     companion object {
@@ -88,6 +121,7 @@ class FirstReleases(
         /** MusicBrainz often answers "busy, try again in a second" several times running. */
         private const val BATCH_ATTEMPTS = 60
         private const val LONGEST_WAIT = 600_000L
+        private const val PAGE_WAIT = 1_000L
 
         /** The last day a full or partial date ("1999", "1999-04") can mean, or null when it is not a date. */
         fun lastDay(date: String): LocalDate? = runCatching {
@@ -99,3 +133,5 @@ class FirstReleases(
         }.getOrNull()
     }
 }
+
+private fun DiscoverItem.firstOut(date: String) = copy(releaseDate = date, year = date.take(4).toIntOrNull())
