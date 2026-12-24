@@ -12,6 +12,20 @@ class DiscoverMatcher(private val db:Db,private val access:AccountAccess,private
     private fun sameVersion(a:String,b:String)=SongTitles.sameVersion(a,b)
     private fun identifier(value:String?)=mbidOrNull(value)
     private data class Track(val id:String,val albumId:String,val title:String,val artist:String,val album:String,val albumArtist:String,val recording:String?,val release:String?,val group:String?,val disc:Int?,val position:Int?)
+    private class Held(val ref:LibraryRef,val name:String,val artist:String,val tracks:Int)
+    /** What the server has of albums that carry no MusicBrainz id, by name and artist in a simplified form. It never says less than it has: only a plain album
+     * of which most songs are missing is partly held. */
+    internal fun openAlbums(userId:String,albums:List<OpenAlbum>):List<Availability> {
+        val names=albums.map { SongTitles.album(it.item.title) }.toSet()
+        val held=db.read { query("SELECT t.album_id,t.album,t.album_artist,COUNT(*) AS tracks FROM track t WHERE ${access.catalogPredicate(userId,"track","t")} GROUP BY t.album_id") {
+            Held(LibraryRef(it.string("album_id"),"album"),it.string("album"),it.string("album_artist"),it.int("tracks"))
+        } }.filter { SongTitles.album(it.name) in names }.groupBy { SongTitles.album(it.name) }
+        return albums.map { album ->
+            val same=held[SongTitles.album(album.item.title)].orEmpty().filter { SongTitles.sameArtist(it.artist,album.item.artist.orEmpty()) }
+            val few=album.tracks!=null && SongTitles.plain(album.item.title) && same.all { it.tracks*2<=album.tracks }
+            if(same.isEmpty())Availability() else Availability(if(few)"partlyHeld" else "held",same.map { it.ref },"name")
+        }
+    }
     /** One request owns one lazy visible-catalog snapshot, never shared across users or requests. */
     fun session(userId:String)=MatchingSession(userId)
     fun match(userId:String,item:DiscoverItem,editions:List<Edition>?=null):Availability = session(userId).match(item,editions)

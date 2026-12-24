@@ -2,12 +2,14 @@ package com.legitimateapps.dulcet.server.discover
 
 import com.legitimateapps.dulcet.server.ServerContext
 import com.legitimateapps.dulcet.server.v1.*
+import com.legitimateapps.dulcet.server.wishlist.*
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.*
 import java.util.UUID
 
 /** Cache public metadata first; visibility, rejected matches and availability are always local. */
 class DiscoverService(private val ctx:ServerContext) {
-    companion object { const val ARTIST_TILE_EDGE=500 }
+    companion object { const val ARTIST_TILE_EDGE=500;private const val OPEN_PATIENCE=4_000L }
     private val ids=DiscoverIdentity(ctx.db,artistImages=ctx.integrations.configured)
     private val cursors=CursorCodec(ctx)
     private val shelves=DiscoverShelves(ctx.db,ctx.access,ctx.listenBrainz)
@@ -66,7 +68,8 @@ class DiscoverService(private val ctx:ServerContext) {
         enabled();require(query.isNotBlank() && query.codePointCount(0,query.length)<=500)
         val binding="search:${kind.wire}:$query"
         val prior=page.cursor?.let { continuation(userId,binding,it) }
-        val head=if(kind==DiscoverKind.Album && prior==null)ctx.lidarrCatalogue.albums(query) { ctx.musicBrainz.search(kind,query,0,100) } else ctx.musicBrainz.search(kind,query,0,100)
+        if(kind==DiscoverKind.Album && prior==null && ctx.wishJobs.delivery().to!=WishJobs.OFF)openAlbums(userId,query,page.limit)?.let { return it }
+        val head=ctx.musicBrainz.search(kind,query,0,100)
         if(prior!=null && prior.first.generation!=head.generation)throw ApiProblem(410,"cursor-expired")
         var snapshot=prior?.first ?: store(userId,binding,head,JsonArray(head.value.items.map(::itemJson)))
         var offset=prior?.second ?: 0;val result=mutableListOf<DiscoverItem>();val parts=mutableListOf<Cached<*>>(head)
@@ -82,7 +85,28 @@ class DiscoverService(private val ctx:ServerContext) {
         }
         ctx.db.write { execute("UPDATE discover_snapshot SET dependencies=? WHERE id=?",json(dependencies).toString(),snapshot.id) }
         val matching=ctx.discoverMatcher.session(userId)
-        return DiscoverPage(result.map { project(userId,it,matching=matching) },if(offset<head.value.total && !com.legitimateapps.dulcet.server.integrations.LidarrCatalogue.wrote(head.generation))cursor(userId,binding,snapshot,offset) else null,combineCached(parts,Unit).age)
+        return DiscoverPage(result.map { project(userId,it,matching=matching) },if(offset<head.value.total)cursor(userId,binding,snapshot,offset) else null,combineCached(parts,Unit).age)
+    }
+    /** Where what someone asks for goes to a program that can get it, the list comes from a catalogue that answers at once. Null when it doesn't: MusicBrainz does then. */
+    private suspend fun openAlbums(userId:String,query:String,limit:Int):DiscoverPage<DiscoverItem>? {
+        val found=try { withTimeoutOrNull(OPEN_PATIENCE) { ctx.deezer.albums(query) } } catch(_:UpstreamUnavailable) { null } catch(_:UpstreamNotFound) { null } ?: return null
+        return DiscoverPage(asked(userId,openItems(userId,found.value.take(limit))),null,found.age)
+    }
+    private fun openItems(userId:String,albums:List<OpenAlbum>)=ids.registerOpen(albums).zip(ctx.discoverMatcher.openAlbums(userId,albums)) { item,held -> item.copy(availability=held) }
+    /** An album this person asked for goes by the ids of that wish, so the app knows it again whichever catalogue it came from then. */
+    private fun asked(userId:String,items:List<DiscoverItem>):List<DiscoverItem> {
+        val wishes=ctx.wishlist.list(userId,WishFilter(DiscoverKind.Album)).filter { it.state!="fulfilled" }
+        if(wishes.isEmpty())return items
+        return items.map { item ->
+            val open=item.externalIds[DEEZER_ALBUM]
+            val wish=wishes.firstOrNull { open!=null && it.externalIds[DEEZER_ALBUM]==open } ?: wishes.firstOrNull { SongTitles.album(it.snapshot.title)==SongTitles.album(item.title) && SongTitles.sameArtist(it.snapshot.artist.orEmpty(),item.artist.orEmpty()) }
+            if(wish==null)item else item.copy(externalIds=wish.externalIds)
+        }
+    }
+    private suspend fun openAlbum(userId:String,id:String):DiscoverAlbumPage {
+        val page=ctx.deezer.album(id);val target="deezer:$id"
+        val songs=page.value.songs.map { DiscoverItem(id=unknown("$target:${it.position}"),kind=DiscoverKind.Song,title=it.title,artist=it.artist,wishable=false,disc=it.disc,position=it.position) }
+        return DiscoverAlbumPage(asked(userId,openItems(userId,listOf(page.value.album))).single(),emptyList(),null,DiscoverPage(songs,null,page.age))
     }
     suspend fun shelf(userId:String,id:String,page:PageRequest):DiscoverPage<DiscoverItem> {
         val matching=ctx.discoverMatcher.session(userId)
@@ -102,7 +126,7 @@ class DiscoverService(private val ctx:ServerContext) {
         return DiscoverArtistPage(project(userId,item.value,matching=matching),albums(userId,mbid,PageRequest(),matching))
     }
     suspend fun album(userId:String,mbid:String,releaseId:String?=null):DiscoverAlbumPage {
-        enabled();val group=canonicalMbid(mbid);val item=ctx.musicBrainz.album(group);val metadata=ctx.musicBrainz.editions(group)
+        enabled();deezerAlbum(mbid)?.let { return openAlbum(userId,it) };val group=canonicalMbid(mbid);val item=ctx.musicBrainz.album(group);val metadata=ctx.musicBrainz.editions(group)
         val editions=metadata.value.sortedWith(compareBy<Edition> { it.releaseDate ?: "9999" }.thenBy { it.releaseMbid })
         val selected=if(releaseId==null)editions.firstOrNull() else editions.firstOrNull { it.releaseMbid==canonicalMbid(releaseId) } ?: throw ApiProblem(404,"not-found")
         val matching=ctx.discoverMatcher.session(userId)
@@ -135,6 +159,7 @@ class DiscoverService(private val ctx:ServerContext) {
             val tile=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ctx.artwork.sized(image.key,com.legitimateapps.dulcet.server.media.Image(image.bytes,image.contentType),ARTIST_TILE_EDGE) }
             return DiscoverImage(tile.bytes,tile.contentType,CacheAge(System.currentTimeMillis(),0,false),false)
         }
+        source.cover?.let { return ctx.discoverArtwork.openCover(it) }
         // The named release's own front image first; an album then falls back to its release group's.
         val release=source.releaseMbid?.let { ctx.discoverArtwork.releaseThumbnail(it) }
         if(release!=null && !release.placeholder) return release

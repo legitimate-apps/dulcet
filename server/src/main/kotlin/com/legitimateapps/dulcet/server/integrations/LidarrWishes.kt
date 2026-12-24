@@ -60,6 +60,7 @@ class LidarrWishes(private val ctx: ServerContext) : AutoCloseable {
         if (there != null) return search(lidarr, there)
         val found = lidarr.lookup(mbid) ?: return Outcome("unavailable")
         if (!wanted()) return Outcome("withdrawn")
+        (found["artist"] as? JsonObject)?.number("id")?.takeIf { it > 0 }?.let { switchOn(lidarr, it, mbid) }
         val problem = try { lidarr.add(newAlbum(found, mbid, root, quality, metadata)); null } catch (e: CancellationException) { throw e } catch (e: Exception) { e }
         // Whatever the answer was, or if none came: what counts is whether the album is there now.
         val added = lidarr.album(mbid) ?: throw problem ?: Lidarr.Refused("not-added")
@@ -69,9 +70,22 @@ class LidarrWishes(private val ctx: ServerContext) : AutoCloseable {
     /** Lidarr knows the album already: only this one is switched on, and looked for unless all of it is there. */
     private suspend fun search(lidarr: Lidarr, album: JsonObject): Outcome {
         val id = album.number("id") ?: throw Lidarr.Refused("no-id")
-        if ((album["monitored"] as? JsonPrimitive)?.booleanOrNull != true) lidarr.monitor(id)
+        (album.number("artistId") ?: (album["artist"] as? JsonObject)?.number("id"))?.takeIf { it > 0 }?.let { switchOn(lidarr, it, album.text("foreignAlbumId").orEmpty()) }
+        if ((album["monitored"] as? JsonPrimitive)?.booleanOrNull != true) lidarr.monitor(listOf(id), true)
         if (((album["statistics"] as? JsonObject)?.get("percentOfTracks") as? JsonPrimitive)?.doubleOrNull?.let { it >= 100 } != true) lidarr.search(id)
         return Outcome("taken", id.toString())
+    }
+
+    /**
+     * An artist Lidarr has but doesn't monitor: only the first search would find the album, and nothing that turns up later.
+     * So the artist is switched on, after every other album still marked there is switched off: nothing but the wish may start.
+     */
+    private suspend fun switchOn(lidarr: Lidarr, artist: Int, mbid: String) {
+        fun on(row: JsonObject) = (row["monitored"] as? JsonPrimitive)?.booleanOrNull
+        if (on(lidarr.artist(artist)) != false) return
+        val others = lidarr.rows("album", mapOf("artistId" to "$artist")).filter { on(it) == true && !it.text("foreignAlbumId").equals(mbid, true) }.mapNotNull { it.number("id") }
+        if (others.isNotEmpty()) lidarr.monitor(others, false)
+        lidarr.monitorArtist(artist)
     }
 
     companion object {
@@ -120,7 +134,9 @@ internal class Lidarr private constructor(private val http: PoliteHttp, private 
     suspend fun album(mbid: String): JsonObject? = rows("album", mapOf("foreignAlbumId" to mbid)).firstOrNull { it.text("foreignAlbumId").equals(mbid, true) && (it.number("id") ?: 0) > 0 }
     suspend fun lookup(mbid: String): JsonObject? = rows("album/lookup", mapOf("term" to "lidarr:$mbid")).firstOrNull { it.text("foreignAlbumId").equals(mbid, true) }
     suspend fun add(album: JsonObject) { ask("POST", "album", body = album) }
-    suspend fun monitor(id: Int) { ask("PUT", "album/monitor", body = j("albumIds" to listOf(id), "monitored" to true)) }
+    suspend fun monitor(ids: List<Int>, on: Boolean) { ask("PUT", "album/monitor", body = j("albumIds" to ids, "monitored" to on)) }
+    suspend fun artist(id: Int): JsonObject = parse(ask("GET", "artist/$id")) as? JsonObject ?: throw Refused("not-lidarr")
+    suspend fun monitorArtist(id: Int) { ask("PUT", "artist/editor", body = j("artistIds" to listOf(id), "monitored" to true, "monitorNewItems" to "none")) }
     suspend fun search(id: Int) { ask("POST", "command", body = j("name" to "AlbumSearch", "albumIds" to listOf(id))) }
 
     private suspend fun ask(method: String, path: String, query: Map<String, String> = emptyMap(), body: JsonObject? = null, timeoutSeconds: Long = 45): UpstreamResponse {

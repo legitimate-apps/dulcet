@@ -1149,6 +1149,18 @@ request first; the wish then says `waitingForApproval`. Turning it on sends what
 on; earlier wishes only with `includeEarlier`. Lidarr's key is stored encrypted, never returned and never
 logged, and goes only to the address it was entered for. An artist that Lidarr doesn't know yet is added with
 this one album monitored and nothing else, now or later, so that one request never brings a whole discography.
+An artist that Lidarr has but doesn't monitor is switched on, after its other albums are switched off:
+Lidarr takes nothing that turns up later for an artist it doesn't monitor. One it monitors stays as it is.
+
+**An album without a MusicBrainz id.** While requests go somewhere, `/discover/search?kind=album` answers from
+Deezer's open catalogue, which is there at once, and from MusicBrainz only when that doesn't answer. Such an
+album has `externalIds.deezerAlbumId`; `deezer:` and that number stand for it in `/discover/albums/{mbid}`. What
+the server has of it is judged by artist and title, whatever the edition. A wish takes that id as it is and is
+there at once. Its `match` is `pending` until the server has found the album at MusicBrainz, then `found`, and
+the wish has both ids; only then is there a job. When it can't be certain, `match` is `none`: nothing is fetched,
+the wish stays `wanted`, and the server looks again after a week. An administrator can say which album it is, with
+PATCH `/admin/wishes/{wishId}` and `{"externalIds": {"musicbrainzReleaseGroupId": "..."}}`; once an album is
+known that answers 409.
 
 `wishlist.requested` and the admin wish routes work as before, with or without this capability.
 

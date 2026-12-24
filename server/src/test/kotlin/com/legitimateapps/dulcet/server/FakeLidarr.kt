@@ -14,6 +14,8 @@ class FakeLidarr(val key: String = "canary-lidarr-key-7731") : AutoCloseable {
     val requests = CopyOnWriteArrayList<Request>()
     val albums = CopyOnWriteArrayList<JsonObject>()
     val searched = CopyOnWriteArrayList<Int>()
+    /** Whether it monitors an artist; one that isn't here is monitored. */
+    val artists = mutableMapOf<Int, Boolean>()
     /** What its own catalogue knows, by release group. */
     val catalogue = mutableMapOf<String, JsonObject>()
     @Volatile var appName = "Lidarr"
@@ -53,7 +55,8 @@ class FakeLidarr(val key: String = "canary-lidarr-key-7731") : AutoCloseable {
         "GET rootfolder" -> 200 to JsonArray(listOf(j("id" to 1, "path" to "/music")))
         "GET qualityprofile" -> 200 to JsonArray(listOf(j("id" to 4, "name" to "Lossless")))
         "GET metadataprofile" -> 200 to JsonArray(listOf(j("id" to 1, "name" to "Standard")))
-        "GET album" -> 200 to JsonArray(albums.filter { it["foreignAlbumId"]!!.jsonPrimitive.content == query["foreignAlbumId"] })
+        "GET album" -> 200 to JsonArray(albums.filter { if ("artistId" in query) it["artistId"]?.toString() == query["artistId"] else it["foreignAlbumId"]!!.jsonPrimitive.content == query["foreignAlbumId"] })
+        "PUT artist/editor" -> { body!!["artistIds"]!!.jsonArray.forEach { artists[it.jsonPrimitive.int] = true }; 202 to JsonArray(emptyList()) }
         "GET album/lookup" -> query.getValue("term").let { term -> 200 to JsonArray(if (term.startsWith("lidarr:")) listOfNotNull(catalogue[term.removePrefix("lidarr:")]) else catalogue.values.filter { term.lowercase() in it["title"]!!.jsonPrimitive.content.lowercase() }) }
         "POST album" -> if (albums.any { it["foreignAlbumId"] == body!!["foreignAlbumId"] }) 400 to JsonArray(emptyList()) else {
             albums += JsonObject(body!! + j("id" to 100 + albums.size)); 201 to albums.last()
@@ -63,7 +66,7 @@ class FakeLidarr(val key: String = "canary-lidarr-key-7731") : AutoCloseable {
             albums.replaceAll { if (it["id"]!!.jsonPrimitive.int in ids) JsonObject(it + ("monitored" to body["monitored"]!!)) else it }; 202 to JsonArray(emptyList())
         }
         "POST command" -> { searched += body!!["albumIds"]!!.jsonArray.map { it.jsonPrimitive.int }; 201 to j("id" to 1) }
-        else -> 404 to j()
+        else -> if (method == "GET" && path.startsWith("artist/")) path.removePrefix("artist/").toInt().let { 200 to j("id" to it, "monitored" to (artists[it] ?: true)) } else 404 to j()
     }
     override fun close() { server.stop(0); executor.shutdownNow() }
 }
