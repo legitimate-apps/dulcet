@@ -76,7 +76,8 @@ internal class OpenSong(
             } catch (error: Exception) {
                 if (synchronized(lock) { move != mine }) continue
                 broken = uri
-                if (++failures >= 4) {
+                // From another account it is not tried again: each try would start the song there.
+                if (++failures >= 4 || error is OtherAccount) {
                     synchronized(lock) { failure = error; running = false }
                     news.value++
                     return@launch
