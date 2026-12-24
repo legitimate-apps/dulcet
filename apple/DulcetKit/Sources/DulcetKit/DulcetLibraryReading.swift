@@ -81,6 +81,13 @@ public protocol DulcetLibraryReading: AnyObject {
         _ query: DulcetLibraryQuery,
         onPublication: @escaping @MainActor (DulcetLibraryWindow) -> Void
     ) -> any DulcetLibraryWindowSubscribing
+    /// The next rows of a list for a queue started from it: those after the first of `after` the list still
+    /// holds, else from `offset`, until `count` of them can play. No page showing the list is moved.
+    /// Nil when that can't be said now, as offline with nothing further here.
+    func readOn(
+        _ query: DulcetLibraryQuery, after: [String], offset: Int, count: Int, sort: String?, filter: String?,
+        completion: @escaping @MainActor (DulcetListRun?) -> Void
+    )
     func subscribeSearch(
         onPublication: @escaping @MainActor (DulcetReaderSearchPublication) -> Void
     ) -> any DulcetLibrarySearchSubscribing
@@ -129,11 +136,33 @@ public protocol DulcetLibraryReading: AnyObject {
 }
 
 public extension DulcetLibraryReading {
+    func readOn(
+        _ query: DulcetLibraryQuery, after: [String], offset: Int, count: Int, sort: String?, filter: String?,
+        completion: @escaping @MainActor (DulcetListRun?) -> Void
+    ) { completion(nil) }
     func downloadsChanged() {}
     func networkPathRestored() { setOnline(true) }
     func expectServer(_ expected: Bool) {}
     func observeServerAnswers(_ listener: @escaping @MainActor () -> Void) {}
     func rejectServerIdentity() { setOnline(false) }
+}
+
+/// Part of a list, read for a queue.
+public struct DulcetListRun: Sendable {
+    /// The rows that can play.
+    public let items: [DulcetReaderItem]
+    /// Every row gone through to find them, and the place after the last.
+    public let passed: [String]
+    public let nextOffset: Int
+    /// The list has nothing after these.
+    public let ends: Bool
+
+    public init(items: [DulcetReaderItem], passed: [String], nextOffset: Int, ends: Bool) {
+        self.items = items
+        self.passed = passed
+        self.nextOffset = nextOffset
+        self.ends = ends
+    }
 }
 
 @MainActor
@@ -327,6 +356,8 @@ public final class DulcetLibrarySession {
     public private(set) var playlists: DulcetPlaylistEditor?
     /// Playlists made on request, for a reader whose server can have them made (§30.6).
     public private(set) var playlistMaker: DulcetPlaylistMaker?
+    /// Who is in a playlist; it has nothing to say where the server keeps one list of them.
+    public private(set) var playlistPeople: DulcetPlaylistPeople?
     /// Negotiation and lifecycle reports for the saved account, before the reader may send.
     @ObservationIgnored public var onSavedReconnectRequested: (@MainActor () -> Void)?
     @ObservationIgnored public var onServerIdentityChanged: (@MainActor () -> Void)?
@@ -374,6 +405,10 @@ public final class DulcetLibrarySession {
     /// Home and New, made with each reader so that neither starts empty when the device has it.
     private(set) var homePage: DulcetShelfPageModel?
     private(set) var newPage: DulcetShelfPageModel?
+#if os(iOS) || os(macOS)
+    /// Where both are kept for the next start. Nil keeps nothing.
+    @ObservationIgnored public var pageFiles: DulcetPageFiles?
+#endif
 
     /// What was played here and the server's Recently Played may not say yet.
     @ObservationIgnored private(set) var playedAlbums = DulcetPlayedAlbums()
@@ -587,6 +622,7 @@ public final class DulcetLibrarySession {
         carriedPlaylistQuestions = nil
         playlists = (made as? any DulcetPlaylistEditing).map { DulcetPlaylistEditor(editing: $0, session: self, carried: carried) }
         playlistMaker = (made as? any DulcetPlaylistMaking).map { DulcetPlaylistMaker(making: $0) { [weak self] in self?.post($0) } }
+        playlistPeople = (made as? any DulcetPlaylistPeopleReading).map { DulcetPlaylistPeople(reading: $0) }
         startReachability()
         if requested == .connected {
             observeConnection(start: made.connect)
@@ -595,6 +631,10 @@ public final class DulcetLibrarySession {
             window.readerChanged()
         }
     }
+
+#if os(iOS) || os(macOS)
+    func shows(_ page: DulcetShelfPageModel) -> Bool { page === homePage || page === newPage }
+#endif
 
     private func openPages(storedFirst: Bool, reader: any DulcetLibraryReading) {
         let home = DulcetShelfPageModel(kind: .home, session: self)
@@ -605,8 +645,8 @@ public final class DulcetLibrarySession {
         let new = DulcetShelfPageModel(kind: .new, session: self)
         if storedFirst, let reader = reader as? any DulcetStoredPageReading {
             let stored = reader.readStoredPages(DulcetShelfPageModel.storedQueries(.home), then: DulcetShelfPageModel.storedQueries(.new))
-            home.start(from: stored.0)
-            new.start(from: stored.1)
+            home.start(from: account.flatMap { pageFiles?.read(home.fileName, account: $0) } ?? stored.0)
+            new.start(from: account.flatMap { pageFiles?.read(new.fileName, account: $0) } ?? stored.1)
         } else {
             for page in [home, new] { page.startEmpty() }
         }
@@ -634,6 +674,10 @@ public final class DulcetLibrarySession {
     /// Closes the reader. `completion` runs once its thread has stopped, which is when the
     /// account's rows may be deleted (§14.7 step 6).
     public func close(completion: @escaping @MainActor () -> Void = {}) {
+#if os(iOS) || os(macOS)
+        // Closing is what comes before an account's rows are deleted.
+        pageFiles?.removeAll()
+#endif
         // A reader waiting for the previous one to close is never made.
         awaitingOpen = nil
 #if os(macOS)
@@ -695,6 +739,8 @@ public final class DulcetLibrarySession {
         playlists = nil
         playlistMaker?.close()
         playlistMaker = nil
+        playlistPeople?.close()
+        playlistPeople = nil
         for window in windows.allObjects {
             window.dropSubscription()
         }

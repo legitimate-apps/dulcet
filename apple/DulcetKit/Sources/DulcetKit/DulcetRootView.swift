@@ -744,9 +744,14 @@ private struct DulcetTabSidebarProbe: ViewModifier {
     func body(content: Content) -> some View {
         content
             .background { DulcetSidebarTextLimit() }
-            .onChange(of: placement, initial: true) { _, placement in
-                guard let placement else { return }
-                store.sidebarBeganListingLibrary(placement == .sidebar)
+            .onChange(of: placement, initial: true) { before, placement in
+                // A page the sidebar has only just drawn still reads the bar's old place (OBSERVED on iPadOS 27.0:
+                // the opened sidebar lost both libraries again). Only a page that saw it open can say it folded.
+                if placement == .sidebar {
+                    store.sidebarBeganListingLibrary(true)
+                } else if placement != nil, before == .sidebar {
+                    store.sidebarBeganListingLibrary(false)
+                }
             }
     }
 }
@@ -784,12 +789,14 @@ private struct DulcetTabSidebarLibrary: ViewModifier {
 
     private func read() {
         pinned.close()
-        guard isRegular, let session = store.librarySession else {
+        guard let session = store.librarySession else {
             playlists.close()
             serverPlaylists.close()
             return
         }
+        // Without a sidebar too: Library's tab says how many shared playlists are new.
         playlists.open(in: session)
+        guard isRegular else { return serverPlaylists.close() }
         serverPlaylists.open(in: session)
         if !session.libraryDepth.pins.isEmpty { pinned.open(in: session) }
     }
@@ -852,10 +859,12 @@ private struct DulcetCompactShell: View {
                 ForEach(places) { destination in
                     tabPage(destination, systemAccessory: false)
                         .tabItem { tabLabel(destination) }
+                        .badge(destination == .library ? newPlaylists : 0)
                         .tag(destination)
                 }
             }
-            .modifier(DulcetMacPlaylistDialogs(store: store))
+            .modifier(DulcetTabSidebarLibrary(store: store, isRegular: false, playlists: sidebarPlaylists,
+                                              serverPlaylists: sidebarServerPlaylists, pinned: sidebarPinned))
         }
     }
 
@@ -1062,6 +1071,12 @@ private struct DulcetCompactShell: View {
             }
             .modifier(DulcetTabSidebarProbe(store: store))
         } label: { tabLabel(.library) }
+        .badge(newPlaylists)
+    }
+
+    /// Playlists shared with the person that they haven't opened, on Library's tab of a phone.
+    private var newPlaylists: Int {
+        horizontalSizeClass == .compact ? (sidebarPlaylists.window?.items ?? []).filter(\.standing.isNew).count : 0
     }
 
     /// One of Library's pages. Only the page showing is there: the others would all draw the one path.
@@ -1216,6 +1231,15 @@ struct DulcetDestinationStack: View {
         return libraryPath.wrappedValue.isEmpty
     }
 
+    /// The Library page puts its own button before the account's, which only the page that draws both can do.
+    private var rootDrawsAccount: Bool {
+#if os(iOS)
+        usesReader && sidebarRow == nil && destination == .library && store.myLibraryAvailable
+#else
+        false
+#endif
+    }
+
     var body: some View {
         // One concrete root and one destination registration survive reader/snapshot changes.
         // Group distributes a registration into its changing children; a split column or a
@@ -1242,7 +1266,7 @@ struct DulcetDestinationStack: View {
                     Color.dulcetWindow.ignoresSafeArea()
                 }
             }
-            .modifier(DulcetAccountToolbar(isEnabled: showsRoot))
+            .modifier(DulcetAccountToolbar(isEnabled: showsRoot && !rootDrawsAccount))
 #if os(macOS)
             .modifier(DulcetMacShowsPageBar())
             .modifier(DulcetMacPlayerBackButton(store: store))

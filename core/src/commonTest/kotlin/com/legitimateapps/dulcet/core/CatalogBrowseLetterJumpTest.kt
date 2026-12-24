@@ -43,6 +43,67 @@ class CatalogBrowseLetterJumpTest {
         assertEquals(requestsAfterOpen, env.server.log.size)
     }
 
+    /** A letter just before the end of a page comes with the rows under it, or it cannot reach the top of the screen. */
+    @Test
+    fun aLetterAtTheEndOfAPageComesWithTheRowsUnderIt() = readerTest { env ->
+        env.server.albums.clear()
+        ('A'..'Z').forEach { letter ->
+            repeat(19) { env.server.albums += FakeReaderServer.Album("al-$letter-$it", "$letter Album ${it.toString().padStart(2, '0')}", mutableListOf()) }
+        }
+        val reader = env.reader(noLookAhead)
+        reader.connect()
+        val pubs = Publications(env.server)
+        val handle = reader.open(LibraryQuery.AlbumList(AlbumListType.AlphabeticalByName), pubs)
+        advanceUntilIdle()
+        // F begins at 95 of the 100 rows already here, P at 285 and U at 380 of rows that are not.
+        for (letter in listOf("F", "P", "U")) {
+            handle.jumpToLetter(letter)
+            advanceUntilIdle()
+            val chosen = pubs.all.last { it.publication.anchor?.chosen == true }.publication
+            assertEquals("al-$letter-0", chosen.anchor?.itemRawId)
+            assertTrue(chosen.items.size - chosen.items.indexOfFirst { it.rawId == "al-$letter-0" } >= 40, letter)
+        }
+        handle.jumpToLetter("Z")
+        advanceUntilIdle()
+        assertEquals("al-Z-0", pubs.last.anchor?.itemRawId)
+    }
+
+    /** A queue started far down a long list reads on there, and the page showing the list keeps its rows. */
+    @Test
+    fun aQueueReadsOnWithoutMovingThePage() = readerTest { env ->
+        val songs = ('A'..'Z').flatMap { letter -> List(20) { "song-$letter-$it" to "$letter Track ${it.toString().padStart(2, '0')}" } }
+        env.server.responseOverride = { req ->
+            if (req.endpoint != "search3") null else {
+                val body = songs.drop(req.parameters.getValue("songOffset").toInt()).take(req.parameters.getValue("songCount").toInt())
+                    .joinToString(",") { (id, title) -> """{"id":"$id","title":"$title","album":"Album","albumId":"al-1","artist":"Artist","artistId":"ar-1","duration":180,"suffix":"flac"}""" }
+                LibraryEndpointResponse(200, """{"subsonic-response":{"status":"ok","searchResult3":{"song":[$body]}}}""", "<redacted>", totalCount = songs.size)
+            }
+        }
+        val reader = env.reader(noLookAhead, dulcetServer = true)
+        reader.connect()
+        val page = Publications(env.server)
+        val handle = reader.open(LibraryQuery.Songs(), page)
+        advanceUntilIdle()
+        handle.jumpToLetter("P")
+        advanceUntilIdle()
+        val shown = page.last
+
+        // The queue ends with N's last song. It was last seen three places from where it is now.
+        val last = songs.indexOfFirst { it.first == "song-N-19" }
+        val run = assertNotNull(reader.readOn(LibraryQuery.Songs(), listOf("song-N-19", "song-N-18"), last + 4, 30, "title" to "all"))
+        advanceUntilIdle()
+
+        assertEquals(songs.drop(last + 1).take(30).map { it.first }, run.items.map { it.rawId })
+        assertEquals(last + 31, run.nextOffset)
+        assertFalse(run.ends)
+        assertEquals(page.ids(shown), page.ids())
+        handle.setViewport(0, 5)
+        handle.loadMore()
+        advanceUntilIdle()
+        assertEquals(shown.leadingOffset, page.last.leadingOffset)
+        assertEquals(page.ids(shown), page.ids().take(shown.items.size))
+    }
+
     @Test
     fun songsLetterJumpBinarySearchesRebasesAndPreservesAnchorOnLoadBefore() = readerTest { env ->
         val buckets = listOf("#") + ('A'..'Z').map { it.toString() }

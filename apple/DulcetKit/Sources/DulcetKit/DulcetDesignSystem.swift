@@ -121,6 +121,14 @@ extension DulcetMetrics {
     /// Who put a song into a shared playlist, at the end of its row, and the initial's share of any person's disc.
     static let songRowPersonSize: CGFloat = 24
     static let personInitialShare: CGFloat = 0.46
+    /// A person on the page of who is in a playlist, and in the line that opens it: there the discs lie over
+    /// each other, with a ring of the page around each.
+    static let personRowSize: CGFloat = 40
+    static let personLineSize: CGFloat = 24
+    static let personLineOverlap: CGFloat = 6
+    static let personLineRing: CGFloat = 2
+    /// How much of the screen the page of people takes on a phone before its own height is known.
+    static let peopleSheetShare: CGFloat = 0.7
     /// A context menu's lifted preview: a cover's square, and an artist's circle.
     static let contextMenuCoverPreviewSize: CGFloat = 260
     static let contextMenuArtistPreviewSize: CGFloat = 200
@@ -237,6 +245,8 @@ extension DulcetMetrics {
     static let detailHeaderStackedArtworkSideRoom: CGFloat = 32
     /// The widest a detail header's Play and Shuffle pair runs.
     static let detailHeaderActionsMaxWidth: CGFloat = 400
+    /// The widest Play runs between the two circles on an album's or a playlist's page.
+    static let detailHeaderPlayMaxWidth: CGFloat = 176
 
     /// The one horizontal content margin, for a page `width` points wide. Every tab root, detail
     /// page, shelf, song row and destination status starts here, so the content sits on the

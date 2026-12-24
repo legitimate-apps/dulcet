@@ -782,6 +782,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         if let cachedFormat, cachedFormat.attempt == attempt { return cachedFormat.codec }
         if let read = currentRead, read.attempt == attempt {
             if read.quality == .kbps256, read.delivery.information?.container == .mp3 { return DulcetPlaybackStrings.automaticMP3 }
+            // A smaller stream is what the server made, not the file it was made from.
+            if read.quality != .original, let made = read.delivery.information?.container { return made.displayName }
             if !read.committed { return DulcetPlaybackStrings.unknownAudioFormat }
         }
         return track.sourceContainer?.displayName ?? DulcetPlaybackStrings.unknownAudioFormat
@@ -1709,6 +1711,15 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             return enqueue(addition, mode: "playNext")
         case let .playLater(addition):
             return enqueue(addition, mode: "playLater")
+        case let .goOn(addition, keptHeard):
+            // A queue that is gone by now is not started again.
+            guard let account, let queued = queueClient.snapshot().snapshot, !addition.tracks.isEmpty,
+                  queued.entries.first?.providerInstanceId == account.providerInstanceId else { return false }
+            catalog.merge(addition.tracks.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+            return applyEdit(queueClient.goOn(insertion: ApplePlaybackQueueInsertionDto(
+                items: addition.tracks.map { Self.queueItem($0) }, sourceKind: addition.sourceKind.rawValue, sourceRawId: nil,
+                sourceDisplayName: addition.sourceDisplayName, mode: "playLater"
+            ), keptHeard: Int32(clamping: keptHeard)))
         case let .move(entryID, toIndex):
             guard let coreIndex = coreIndex(forPresentedIndex: toIndex) else { return false }
             return applyEdit(queueClient.moveEntry(
@@ -4850,7 +4861,11 @@ extension DulcetReaderItem {
             standing: item.kind == "playlist" ? DulcetPlaylistStanding(
                 ownerName: item.ownerName, isOwn: item.own, inMyLibrary: item.inMyLibrary, inServerLibrary: item.inServerLibrary,
                 isKeepable: item.keepable, mayRename: item.mayRename, mayPublish: item.mayPublish, mayDelete: item.mayDelete,
-                people: Int(item.people)
+                people: Int(item.people),
+                named: stride(from: 0, to: item.peopleNames.count - item.peopleNames.count % 3, by: 3).map {
+                    DulcetPerson(id: item.peopleNames[$0], name: item.peopleNames[$0 + 1], isMe: item.peopleNames[$0 + 2] == "me")
+                },
+                isNew: item.isNew
             ) : nil,
             covers: DulcetReaderItem.covers(ofSongs: item.covers, on: item.providerInstanceId),
             addedBy: item.addedByMe || !item.addedByName.isEmpty

@@ -430,14 +430,13 @@ class PhoneGenresAndAlbumSortTest {
         network.lose()
         compose.waitForIdle()
         click("library.albums.sort")
-        click("library.albums.sort.highest")
+        click("library.albums.sort.alphabeticalbyartist")
         await("the authoritative local offline projection") {
-            observed("library.surface").surfaces["albums:Highest"]?.lastOrNull()?.order == com.legitimateapps.dulcet.core.AndroidLibraryItemsOrder.LocalView
+            observed("library.surface").surfaces["albums:AlphabeticalByArtist"]?.lastOrNull()?.order == com.legitimateapps.dulcet.core.AndroidLibraryItemsOrder.LocalView
         }
-        assertEquals("Top rated", text("library.albums.sort"))
-        assertEquals("Highest", savedSort())
+        assertEquals("AlphabeticalByArtist", savedSort())
         assertTrue(exists("library.albums.item.0"), "the albums this device has seen are shown")
-        assertTrue(server.requests("getAlbumList2").none { it["type"] == "highest" }, "the order chosen offline is not read")
+        assertTrue(server.requests("getAlbumList2").none { it["type"] == "alphabeticalByArtist" }, "the order chosen offline is not read")
         network.restore()
     }
 

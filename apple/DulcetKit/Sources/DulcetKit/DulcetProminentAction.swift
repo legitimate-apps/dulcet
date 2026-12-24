@@ -178,6 +178,7 @@ struct DulcetHeaderPlayAction: View {
                 systemImage: shownSymbol,
                 isEnabled: isEnabled,
                 isDefaultAction: isDefaultAction,
+                fillsWidth: fillsWidth,
                 controlSize: collectionControlSize,
                 action: action
             )

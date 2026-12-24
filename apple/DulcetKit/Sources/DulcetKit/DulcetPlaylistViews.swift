@@ -28,7 +28,7 @@ struct DulcetReaderItemArtwork: View {
 #if os(tvOS)
         DulcetArtworkView(artwork: item.artwork, size: size, role: item.kind == .artist ? .artist : .cover)
 #else
-        if item.kind == .playlist, item.covers.count > 1 {
+        if item.kind == .playlist, !item.covers.isEmpty {
             DulcetCollectionArtwork(covers: item.covers, fallback: item.artwork, size: size)
         } else {
             DulcetArtworkView(artwork: item.artwork, size: size, role: item.kind == .artist ? .artist : .cover)
@@ -118,7 +118,9 @@ private struct DulcetPlaylistsListPage: View {
 
     var body: some View {
         DulcetReaderScreen(query: query, showsDestinationStatus: true) { model in
-            DulcetReaderPage(title: DulcetStrings.readerPlaylists) { width in
+            // Its filter is what is typed, which must not take the field away.
+            DulcetReaderPage(title: DulcetStrings.readerPlaylists,
+                             order: store.librarySession?.libraryDepth.sorts[library.playlistsCategory] ?? "title") { width in
 #if os(tvOS)
                 if !isEmptyAndUnfiltered(model.window) {
                     DulcetLibraryCategoryControls(category: "playlists", offersArtist: false)
@@ -211,6 +213,7 @@ private struct DulcetPlaylistPageContent: View {
     @State private var renaming = false
     @State private var confirmingDelete = false
     @State private var addingSongs = false
+    @State private var showsPeople = false
 #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var editTitleUnderBar = false
@@ -247,7 +250,17 @@ private struct DulcetPlaylistPageContent: View {
                 DulcetPlaylistSongPicker(playlistID: id)
                     .environment(store)
             }
+            .sheet(isPresented: $showsPeople) {
+                if let item = model.window?.header, let people = store.librarySession?.playlistPeople {
+                    DulcetPlaylistPeopleSheet(people: people, item: item) {
+                        showsPeople = false
+                        store.popReader(to: Array(store.readerPath.dropLast()))
+                    }
+                    .environment(store)
+                }
+            }
 #endif
+            .dulcetReadsPeople(of: model.window?.header, in: store)
         }
     }
 
@@ -289,6 +302,7 @@ private struct DulcetPlaylistPageContent: View {
                     .dulcetForeground(.secondaryTextOnWindow)
                     .lineLimit(nil)
             }
+            if let item { DulcetPlaylistPeopleLine(standing: item.standing) }
             if let item, let status = DulcetPlaylistPresentation.status(of: item) {
                 Label(status, systemImage: item.hasPendingChanges || item.isLocalPlaylist ? "arrow.triangle.2.circlepath" : "person")
                     .font(.caption)
@@ -323,6 +337,7 @@ private struct DulcetPlaylistPageContent: View {
     private func stackedPage(_ model: DulcetLibraryWindowModel) -> some View {
         listing(model)
 #if os(macOS)
+            .dulcetPageBarItem(.people, isShown: store.offersPeople(of: model.window?.header)) { peopleButton }
             .dulcetPageBarItem(.action, isShown: showsEdit(model.window)) { if let window = model.window { editButton(window) } }
             .dulcetPageBarItem(.more, isShown: model.window?.header != nil) { if let window = model.window, let item = window.header { moreMenu(item, in: window) } }
 #elseif os(iOS)
@@ -424,6 +439,11 @@ private struct DulcetPlaylistPageContent: View {
         } credit: {
             EmptyView()
         } accessory: {
+#if os(tvOS)
+            if let item { DulcetPlaylistPeopleLine(standing: item.standing) }
+#else
+            if let item { DulcetPlaylistPeopleLine(standing: item.standing) { showsPeople = true } }
+#endif
             if let item, let status = DulcetPlaylistPresentation.status(of: item) {
                 Label(status, systemImage: item.hasPendingChanges || item.isLocalPlaylist ? "arrow.triangle.2.circlepath" : "person")
                     .font(.caption)
@@ -436,21 +456,46 @@ private struct DulcetPlaylistPageContent: View {
 #endif
         } actions: {
             if !playable.isEmpty {
-                DulcetCollectionActions {
-                    DulcetHeaderPlayAction(isCollectionAction: true, isPlaying: store.playsTarget(playTarget(window))) {
-                        store.pressPlay(playTarget(window)) {
-                            store.playReaderTracks(playable, sourceKind: playlistSourceKind(window), sourceID: playlistSourceID(window), sourceName: item?.displayTitle ?? "")
+#if os(iOS)
+                DulcetSongListActions {
+                    shuffleButton(window, playable: playable)
+                } play: {
+                    playButton(window, playable: playable, fillsWidth: true)
+                } download: {
+                    if store.offersPlaylistDownloads {
+                        DulcetCollectionDownloadAction(state: .init(playlist: store.playlistDownload(for: id)),
+                                                       identifier: "dulcet.playlist.downloadAction") { now in
+                            if now { store.downloadPlaylistNow(id) } else { store.setPlaylistDownload(id, wanted: true) }
+                        } remove: {
+                            store.setPlaylistDownload(id, wanted: false)
                         }
                     }
-                    .accessibilityIdentifier("dulcet.playlist.play")
-                } secondary: {
-                    DulcetHeaderShuffleAction(isEnabled: true) {
-                        store.playReaderTracks(playable, shuffle: true, sourceKind: playlistSourceKind(window), sourceID: playlistSourceID(window), sourceName: item?.displayTitle ?? "")
-                    }
-                    .accessibilityIdentifier("dulcet.playlist.shuffle")
                 }
+#else
+                DulcetCollectionActions {
+                    playButton(window, playable: playable)
+                } secondary: {
+                    shuffleButton(window, playable: playable)
+                }
+#endif
             }
         }
+    }
+
+    private func playButton(_ window: DulcetLibraryWindow, playable: [DulcetTrack], fillsWidth: Bool = false) -> some View {
+        DulcetHeaderPlayAction(fillsWidth: fillsWidth, isCollectionAction: true, isPlaying: store.playsTarget(playTarget(window))) {
+            store.pressPlay(playTarget(window)) {
+                store.playReaderTracks(playable, sourceKind: playlistSourceKind(window), sourceID: playlistSourceID(window), sourceName: window.header?.displayTitle ?? "")
+            }
+        }
+        .accessibilityIdentifier("dulcet.playlist.play")
+    }
+
+    private func shuffleButton(_ window: DulcetLibraryWindow, playable: [DulcetTrack]) -> some View {
+        DulcetHeaderShuffleAction(isEnabled: true) {
+            store.playReaderTracks(playable, shuffle: true, sourceKind: playlistSourceKind(window), sourceID: playlistSourceID(window), sourceName: window.header?.displayTitle ?? "")
+        }
+        .accessibilityIdentifier("dulcet.playlist.shuffle")
     }
 
 #if !os(tvOS)
@@ -459,6 +504,7 @@ private struct DulcetPlaylistPageContent: View {
     @ToolbarContentBuilder
     private func pageToolbar(_ window: DulcetLibraryWindow) -> some ToolbarContent {
         if let item = window.header {
+            if store.offersPeople(of: item) { ToolbarItem(placement: .primaryAction) { peopleButton } }
             if showsEdit(window) { ToolbarItem(placement: .primaryAction) { editButton(window) } }
             if item.keepTarget != nil {
                 ToolbarItem(placement: .primaryAction) { DulcetPlaylistKeepButton(item: item, style: .glyph) }
@@ -469,6 +515,15 @@ private struct DulcetPlaylistPageContent: View {
 
     private func showsEdit(_ window: DulcetLibraryWindow?) -> Bool {
         window?.header?.isEditable == true && store.playlistEditor != nil
+    }
+
+    private var peopleButton: some View {
+        Button(DulcetStrings.playlistPeople, systemImage: "person.2.fill") { showsPeople = true }
+            .dulcetToolbarMenuTint()
+            .accessibilityIdentifier("dulcet.playlist.people.button")
+#if os(macOS)
+            .help(DulcetStrings.playlistPeople)
+#endif
     }
 
     private func editButton(_ window: DulcetLibraryWindow) -> some View {
@@ -965,6 +1020,14 @@ struct DulcetPlaylistDownloadStatus: View {
     var body: some View {
         if let download = store.playlistDownload(for: id), download.wanted, download.songCount > 0 || !download.songsKnown {
             Group {
+#if os(iOS)
+                // The circle after Play says the rest.
+                if download.isWaitingForWiFi {
+                    Label(DulcetStrings.downloadWaitingForWiFi, systemImage: "arrow.down.circle.dotted")
+                } else if !download.isComplete, !download.isDownloading {
+                    Label(DulcetStrings.playlistDownloadWaiting, systemImage: "arrow.down.circle.dotted")
+                }
+#else
                 if download.isComplete {
                     Label(DulcetStrings.downloaded, systemImage: "arrow.down.circle.fill")
                 } else if download.isWaitingForWiFi {
@@ -982,6 +1045,7 @@ struct DulcetPlaylistDownloadStatus: View {
                     // Wanted, not all here, nothing moving: waiting for a connection.
                     Label(DulcetStrings.playlistDownloadWaiting, systemImage: "arrow.down.circle.dotted")
                 }
+#endif
             }
             .font(.caption)
             .dulcetForeground(.secondaryTextOnWindow)
@@ -991,8 +1055,10 @@ struct DulcetPlaylistDownloadStatus: View {
     }
 }
 
-private struct DulcetPlaylistDownloadRing: View {
+struct DulcetPlaylistDownloadRing: View {
     let fraction: Double
+    /// The same glyph size as a song row's download badge, unless the ring stands on its own.
+    var size = DulcetMetrics.songRowStatusGlyphSize
     var body: some View {
         ZStack {
             Circle().stroke(.tertiary, lineWidth: 2)
@@ -1000,8 +1066,7 @@ private struct DulcetPlaylistDownloadRing: View {
                 .stroke(.tint, style: StrokeStyle(lineWidth: 2, lineCap: .round))
                 .rotationEffect(.degrees(-90))
         }
-        // The same glyph size as a song row's download badge.
-        .frame(width: DulcetMetrics.songRowStatusGlyphSize, height: DulcetMetrics.songRowStatusGlyphSize)
+        .frame(width: size, height: size)
         .animation(.easeInOut(duration: 0.3), value: fraction)
     }
 }
