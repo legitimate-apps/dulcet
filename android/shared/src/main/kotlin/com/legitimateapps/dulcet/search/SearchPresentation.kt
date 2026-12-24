@@ -45,6 +45,8 @@ public data class SearchUiState(
     val answered: String = "",
     /** The core's word that the server's answer to [answered] is still coming. */
     val serverPending: Boolean = false,
+    /** One of [rows] has every word of the query, or nearly. */
+    val holdsAllWords: Boolean = true,
     /** Which library the person chose to search. */
     val place: SearchPlace = SearchPlace.ServerLibrary,
     /** My Library was asked and has nothing, so [rows] are the server's. */
@@ -160,8 +162,8 @@ public class SearchPresenter(
             // Only an answer to what is in the field now says that My Library has nothing.
             val nothing = own != null && own.rows.isEmpty() && !own.serverPending && own.query.trim() == state.query.trim()
             val shown = (if (state.place == SearchPlace.ServerLibrary || nothing) ofServer else own)
-                ?: return@update state.copy(rows = emptyList(), scope = null, answered = "", serverPending = false, serverInstead = false)
-            state.copy(rows = shown.rows, scope = shown.scope, answered = shown.query, serverPending = shown.serverPending,
+                ?: return@update state.copy(rows = emptyList(), scope = null, answered = "", serverPending = false, holdsAllWords = true, serverInstead = false)
+            state.copy(rows = shown.rows, scope = shown.scope, answered = shown.query, serverPending = shown.serverPending, holdsAllWords = shown.holdsAllWords,
                 serverInstead = nothing && shown.rows.isNotEmpty())
         }
     }

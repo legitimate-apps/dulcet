@@ -326,6 +326,8 @@ public data class AndroidLibrarySearchPublication(
      * (§18.1), which this device alone answers: the only case in which a search may show progress.
      */
     val serverPending: Boolean = false,
+    /** One of [rows] has every word that was typed, or nearly. Without one they are only alike. */
+    val holdsAllWords: Boolean = true,
 )
 
 /** Something a person can favourite or rate. */
@@ -548,6 +550,7 @@ internal fun SeenCacheCounts.toAndroid(): AndroidLibrarySeenCounts = AndroidLibr
 
 internal fun LibrarySearchPublication.toAndroid(sequence: Int): AndroidLibrarySearchPublication = AndroidLibrarySearchPublication(
     serverPending = serverPending,
+    holdsAllWords = holdsAllWords(),
     query = query,
     sequence = sequence,
     scope = when (val current = scope) {
