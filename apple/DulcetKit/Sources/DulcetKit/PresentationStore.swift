@@ -854,18 +854,24 @@ public final class DulcetPresentationStore {
 
     public func removeAccount() {
         guard let session = librarySession, session.reader != nil else {
-            source.send(.removeAccount)
+            removeAccountNow()
             return
         }
         // Changes that have not reached the server are offered first: signing out discards them.
         session.pendingChangeCount { [weak self] pending in
             guard let self else { return }
             if pending.count == 0 {
-                self.source.send(.removeAccount)
+                self.removeAccountNow()
             } else {
                 self.offerSignOut(pending: pending.count, phase: .asking(online: session.isOnline))
             }
         }
+    }
+
+    private func removeAccountNow() {
+        // The names and ids of what it was playing go with it.
+        queueFeeder.stop()
+        source.send(.removeAccount)
     }
 
     /// Keeps the account: the offer's default.
@@ -876,7 +882,7 @@ public final class DulcetPresentationStore {
     /// Signs out, discarding the unsent changes the offer counted.
     public func signOutDiscardingChanges() {
         signOutOffer = nil
-        source.send(.removeAccount)
+        removeAccountNow()
     }
 
     /// Sends the unsent changes, then signs out once none are left. If the server cannot be
@@ -890,7 +896,7 @@ public final class DulcetPresentationStore {
                 guard let self, self.signOutOffer?.phase == .sending else { return }
                 if reached, pending.count == 0 {
                     self.signOutOffer = nil
-                    self.source.send(.removeAccount)
+                    self.removeAccountNow()
                 } else {
                     self.offerSignOut(pending: pending.count, phase: reached ? .asking(online: true) : .sendFailed)
                 }
@@ -1316,7 +1322,7 @@ public final class DulcetPresentationStore {
     /// Play Next, Play Later, reorder, remove, clear upcoming, and jump to a queue row.
     public func editQueue(_ intent: DulcetQueueEditIntent) {
         switch intent {
-        case .move, .remove: break
+        case .move, .remove, .goOn: break
         // Play Next and Later start playback on an empty player; a jump or clear is a choice too.
         case .playNext, .playLater, .clearUpcoming, .jump: playbackChoice += 1
         }
@@ -1441,14 +1447,12 @@ public final class DulcetPresentationStore {
             songs: index == nil ? [] : entries.filter { !$0.isAutoplay }.map(\.track.id),
             playing: index.map { entries[...$0].filter { !$0.isAutoplay }.count - 1 } ?? 0,
             repeatsAll: playing?.repeatMode == .all,
-            entries: entries.map(\.id), playingEntry: index ?? 0
-        ), in: session) { [weak self] change in
-            switch change {
-            case let .add(tracks):
-                self?.source.send(.editQueue(.playLater(DulcetQueueAddition(
-                    tracks: tracks, sourceKind: .library, sourceID: nil, sourceDisplayName: DulcetStrings.library))))
-            case let .drop(entry): self?.source.send(.editQueue(.remove(entry)))
-            }
+            stopsAtEnd: playing?.sleepTimer?.choice == .endOfQueue
+        ), in: session) { [weak self] tracks, name in
+            self?.source.send(.editQueue(.goOn(
+                DulcetQueueAddition(tracks: tracks, sourceKind: .library, sourceID: nil, sourceDisplayName: name),
+                keepingHeard: DulcetQueueFeeder.keptHeard
+            )))
         }
     }
 

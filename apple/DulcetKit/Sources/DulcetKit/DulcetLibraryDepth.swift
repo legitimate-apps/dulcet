@@ -94,7 +94,7 @@ public extension DulcetLibrarySession {
                 return
             }
             store.playReaderTracks(tracks, shuffle: true, sourceKind: .library, sourceID: nil, sourceName: DulcetStrings.librarySongs)
-            if query == .shuffleSongs { store.queueFeeder.begin(.shuffle, queued: tracks, in: self) }
+            if query == .shuffleSongs { store.queueFeeder.begin(.shuffle, named: DulcetStrings.librarySongs, queued: tracks, in: self) }
         }
     }
 
@@ -517,7 +517,7 @@ struct DulcetLibrarySongsPage: View {
                 if downloaded {
                     store.playReaderTracks(window.playableTracks, startingAt: track, sourceKind: .library, sourceID: nil, sourceName: title)
                 } else {
-                    store.playSong(track, inSongs: window.playableTracks, of: model.query, sourceName: title)
+                    store.playSong(track, in: window, of: model.query, sourceName: title)
                 }
             }
             .id(item.id)

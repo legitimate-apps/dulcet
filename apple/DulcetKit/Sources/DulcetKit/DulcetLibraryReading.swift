@@ -78,6 +78,13 @@ public protocol DulcetLibraryReading: AnyObject {
         _ query: DulcetLibraryQuery,
         onPublication: @escaping @MainActor (DulcetLibraryWindow) -> Void
     ) -> any DulcetLibraryWindowSubscribing
+    /// The next rows of a list for a queue started from it: those after the first of `after` the list still
+    /// holds, else from `offset`, until `count` of them can play. No page showing the list is moved.
+    /// Nil when that can't be said now, as offline with nothing further here.
+    func readOn(
+        _ query: DulcetLibraryQuery, after: [String], offset: Int, count: Int, sort: String?, filter: String?,
+        completion: @escaping @MainActor (DulcetListRun?) -> Void
+    )
     func subscribeSearch(
         onPublication: @escaping @MainActor (DulcetReaderSearchPublication) -> Void
     ) -> any DulcetLibrarySearchSubscribing
@@ -121,11 +128,33 @@ public protocol DulcetLibraryReading: AnyObject {
 }
 
 public extension DulcetLibraryReading {
+    func readOn(
+        _ query: DulcetLibraryQuery, after: [String], offset: Int, count: Int, sort: String?, filter: String?,
+        completion: @escaping @MainActor (DulcetListRun?) -> Void
+    ) { completion(nil) }
     func downloadsChanged() {}
     func networkPathRestored() { setOnline(true) }
     func expectServer(_ expected: Bool) {}
     func observeServerAnswers(_ listener: @escaping @MainActor () -> Void) {}
     func rejectServerIdentity() { setOnline(false) }
+}
+
+/// Part of a list, read for a queue.
+public struct DulcetListRun: Sendable {
+    /// The rows that can play.
+    public let items: [DulcetReaderItem]
+    /// Every row gone through to find them, and the place after the last.
+    public let passed: [String]
+    public let nextOffset: Int
+    /// The list has nothing after these.
+    public let ends: Bool
+
+    public init(items: [DulcetReaderItem], passed: [String], nextOffset: Int, ends: Bool) {
+        self.items = items
+        self.passed = passed
+        self.nextOffset = nextOffset
+        self.ends = ends
+    }
 }
 
 @MainActor

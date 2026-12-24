@@ -1215,6 +1215,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         case let .editQueue(intent):
             guard let editor = playbackController as? any DulcetQueueEditing else { return }
             // Adding to an empty player plays the tracks instead: that is its own feedback.
+            if case .goOn = intent { editor.edit(intent); return }
             let addsToAQueue = playbackController?.currentPresentation.nowPlaying != nil
             if !editor.edit(intent) {
                 // Said out loud on the next publication: a swipe or a drag that changed nothing

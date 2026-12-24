@@ -1046,6 +1046,14 @@ internal class LibraryReader(
         return handle
     }
 
+    /** [ListWindow.readOn], without opening a screen. */
+    suspend fun readOn(
+        query: LibraryQuery, after: List<String>, offset: Int, count: Int, choice: Pair<String, String>? = null,
+    ): LibraryListRun? {
+        checkConfined()
+        return ListWindow(this, query, ListRequestSpec.of(query)) {}.readOn(after, offset, count, choice)
+    }
+
     /**
      * A home screen: N independent single-page windows, one per row (§16.9). Each row paints from
      * its own cache at once and is replaced when its own read lands; a failing row keeps its cached

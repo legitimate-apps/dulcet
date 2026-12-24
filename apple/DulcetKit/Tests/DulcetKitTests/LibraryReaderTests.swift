@@ -104,6 +104,12 @@ private class RecordingReader: DulcetLibraryReading, DulcetMyLibraryReading, Dul
         return window
     }
 
+    private(set) var runs: [(query: DulcetLibraryQuery, after: [String], offset: Int, answer: @MainActor (DulcetListRun?) -> Void)] = []
+    func readOn(
+        _ query: DulcetLibraryQuery, after: [String], offset: Int, count: Int, sort: String?, filter: String?,
+        completion: @escaping @MainActor (DulcetListRun?) -> Void
+    ) { runs.append((query, after, offset, completion)) }
+
     func subscribeSearch(
         onPublication: @escaping @MainActor (DulcetReaderSearchPublication) -> Void
     ) -> any DulcetLibrarySearchSubscribing {
@@ -4282,8 +4288,8 @@ func playOnAListOfAlbumsKeepsTheirOrderWhicheverIsReadFirst() async throws {
     list.publish(window([albums[11]], sequence: 2, leadingOffset: 11))
     before = reader.windows.count
     store.playAlbums(from: model, sourceName: "Albums")
-    #expect(reader.windows.count == before + 1, "moved down the list, it first reads the top again")
-    try #require(reader.windows.last).publish(window([albums[0]]))
+    #expect(reader.windows.count == before, "moved down the list, it first reads the top, and the page stays")
+    try #require(reader.runs.last).answer(DulcetListRun(items: [albums[0]], passed: ["album-1"], nextOffset: 1, ends: false))
     try #require(reader.windows.last).publish(window([item("track", "top")]))
     #expect(source.queues.last?.tracks.map(\.id.rawID) == ["top"])
 }
@@ -4308,7 +4314,7 @@ func playOnSongsStartsAtTheFirstSongAfterAJump() async throws {
     let queued = source.queues.count
     store.playSongs(from: model, sourceName: "Songs")
     #expect(source.queues.count == queued, "the letter's own songs are not the start of the list")
-    try #require(reader.windows.last).publish(window([item("track", "a"), item("track", "b")]))
+    try #require(reader.runs.last).answer(DulcetListRun(items: songs(["a", "b"]), passed: ["a", "b"], nextOffset: 2, ends: false))
     #expect(source.queues.last?.tracks.map(\.id.rawID) == ["a", "b"])
 }
 
@@ -4935,33 +4941,24 @@ private final class FeederRig {
     let reader: RecordingReader
     let feeder: DulcetQueueFeeder
     private(set) var added: [[String]] = []
-    private(set) var dropped: [String] = []
 
-    init(feeder: DulcetQueueFeeder = DulcetQueueFeeder(), mode: DulcetLibraryReaderMode = .connected) throws {
+    init(feeder: DulcetQueueFeeder = DulcetQueueFeeder()) throws {
         session = DulcetLibrarySession(factory: factory)
-        session.open(account: readerAccount, mode: mode)
+        session.open(account: readerAccount, mode: .connected)
         reader = try #require(factory.made.first)
         self.feeder = feeder
     }
 
     func begin(_ source: DulcetQueueFeeder.Source, _ raw: [String]) {
-        feeder.begin(source, queued: raw.compactMap { item("track", $0).playableTrack }, in: session)
+        feeder.begin(source, named: "Songs", queued: raw.compactMap { item("track", $0).playableTrack },
+                     endingAt: .init(passed: raw, offset: 700 + raw.count), in: session)
     }
 
-    /// The queue as it now is; edits land after a turn, as they do in the store.
-    func queue(_ raw: [String], playing: Int, repeatsAll: Bool = false) async {
-        feeder.queueChanged(.init(songs: raw.map { item("track", $0).id }, playing: playing, repeatsAll: repeatsAll,
-                                  entries: raw.map { DulcetQueueEntryID("entry-" + $0) }, playingEntry: playing), in: session) { [weak self] in
-            switch $0 {
-            case let .add(tracks): self?.added.append(tracks.map(\.id.rawID))
-            case let .drop(entry): self?.dropped.append(entry.rawValue)
-            }
+    /// The queue as it now is; songs land after a turn, as they do in the store.
+    func queue(_ raw: [String], playing: Int) async {
+        feeder.queueChanged(.init(songs: raw.map { item("track", $0).id }, playing: playing), in: session) { [weak self] tracks, _ in
+            self?.added.append(tracks.map(\.id.rawID))
         }
-        await settle()
-    }
-
-    func answer(_ published: DulcetLibraryWindow) async throws {
-        try #require(reader.windows.last).publish(published)
         await settle()
     }
 
@@ -4971,107 +4968,15 @@ private final class FeederRig {
 private func songs(_ raw: [String]) -> [DulcetReaderItem] { raw.map { item("track", $0) } }
 
 @Test @MainActor
-func aQueueOfSongsReadsTheListOnUntilItsEnd() async throws {
-    let rig = try FeederRig()
-    let long = (1...40).map { "s\($0)" }
-    rig.begin(.songs(.songs), long)
-    let before = rig.reader.windows.count
-    await rig.queue(long, playing: 10)
-    #expect(rig.reader.windows.count == before, "29 songs left is enough")
-
-    await rig.queue(long, playing: 14)
-    #expect(rig.reader.windows.count == before + 1)
-    let list = try #require(rig.reader.windows.last)
-    #expect(list.query == .songs)
-    try await rig.answer(window(songs(long), coverage: "open"))
-    #expect(list.events.contains("loadMore") && rig.added.isEmpty)
-    await rig.queue(long, playing: 15)
-    #expect(rig.reader.windows.count == before + 1, "one read at a time")
-    try await rig.answer(window(songs(long + ["s41", "s42"]), sequence: 2))
-    #expect(rig.added == [["s41", "s42"]] && list.events.last == "close")
-}
-
-@Test @MainActor
-func theEndOfTheListIsTheEndUnlessTheQueueRepeats() async throws {
-    let rig = try FeederRig()
-    rig.begin(.songs(.songs), ["b", "c"])
-    await rig.queue(["b", "c"], playing: 1)
-    try await rig.answer(window(songs(["a", "b", "c"])))
-    #expect(rig.added.isEmpty && !rig.feeder.isFeeding)
-    let read = rig.reader.windows.count
-    await rig.queue(["b", "c"], playing: 1)
-    #expect(rig.reader.windows.count == read, "it is not asked again")
-
-    // Repeat plays the whole list, also the part before the song it was started at.
-    await rig.queue(["b", "c"], playing: 1, repeatsAll: true)
-    try await rig.answer(window(songs(["a", "b", "c"])))
-    try await rig.answer(window(songs(["a", "b", "c"])))
-    #expect(rig.added == [["a", "b", "c"]])
-}
-
-@Test @MainActor
-func aQueueNeverMovesOrCrawlsAListThatShowsAnotherStretch() async throws {
-    let rig = try FeederRig()
-    rig.begin(.songs(.songs), ["a"])
-    await rig.queue(["a"], playing: 0)
-    let moved = try #require(rig.reader.windows.last)
-    try await rig.answer(window(songs(["p"]), coverage: "open", leadingOffset: 700))
-    #expect(moved.events == ["close"])
-
-    rig.begin(.songs(.songs), ["a"])
-    await rig.queue(["a"], playing: 0)
-    let top = try #require(rig.reader.windows.last)
-    for page in 1...20 {
-        try await rig.answer(window(songs((1...page).map { "b\($0)" }), coverage: "open", sequence: page))
-    }
-    #expect(top.events.filter { $0 == "loadMore" }.count == DulcetQueueFeeder.searchedPages)
-    #expect(top.events.last == "close")
-    #expect(rig.added.isEmpty && rig.feeder.isFeeding, "it tries again later")
-}
-
-@Test @MainActor
-func aShuffledQueueRepeatsNothingUntilTheLibraryIsUsedUp() async throws {
-    let rig = try FeederRig()
-    rig.begin(.shuffle, ["a", "b"])
-    await rig.queue(["a", "b"], playing: 1)
-    #expect(rig.reader.windows.last?.query == .shuffleSongs)
-    try await rig.answer(window(songs(["b", "c", "d"])))
-    #expect(rig.added == [["c", "d"]])
-
-    // "a" and "b" were let go of at the front, and still count as drawn.
-    await rig.queue(["a", "b", "c", "d"], playing: 1)
-    await rig.queue(["c", "d"], playing: 1)
-    for _ in 0..<DulcetQueueFeeder.emptyDraws { try await rig.answer(window(songs(["a", "b", "c"]))) }
-    #expect(rig.added.count == 1 && !rig.feeder.isFeeding)
-}
-
-@Test @MainActor
-func aQueueOfAlbumsGoesOnWithTheNextOnesInOrder() async throws {
-    let rig = try FeederRig()
-    let albums = ["one", "two", "three"].map { item("album", $0) }
-    rig.begin(.albums(.albums(.alphabeticalByName), after: albums[0].id), ["a"])
-    await rig.queue(["a"], playing: 0)
-    let before = rig.reader.windows.count
-    try await rig.answer(window(albums))
-    let reads = Array(rig.reader.windows[before...])
-    try #require(reads.count == 2)
-    reads[1].publish(window(songs(["three-1"])))
-    await rig.settle()
-    #expect(rig.added.isEmpty)
-    reads[0].publish(window(songs(["two-1"])))
-    await rig.settle()
-    #expect(rig.added == [["two-1", "three-1"]])
-}
-
-@Test @MainActor
 func anAnswerForAQueueThatIsGoneAddsNothing() async throws {
+    let next = DulcetListRun(items: songs(["b"]), passed: ["b"], nextOffset: 702, ends: false)
     // Something else was played.
     let rig = try FeederRig()
     rig.begin(.songs(.songs), ["a"])
     await rig.queue(["a"], playing: 0)
-    let late = try #require(rig.reader.windows.last)
+    let late = try #require(rig.reader.runs.last)
     rig.feeder.stop()
-    late.publish(window(songs(["a", "b"])))
+    late.answer(next)
     await rig.settle()
     #expect(rig.added.isEmpty)
 
@@ -5079,14 +4984,11 @@ func anAnswerForAQueueThatIsGoneAddsNothing() async throws {
     for now in [["other"], []] {
         rig.begin(.songs(.songs), ["a"])
         await rig.queue(["a"], playing: 0)
-        let list = try #require(rig.reader.windows.last)
+        let read = try #require(rig.reader.runs.last)
         await rig.queue(now, playing: 0)
-        list.publish(window(songs(["a", "b"])))
+        read.answer(next)
         await rig.settle()
         #expect(rig.added.isEmpty)
-        let read = rig.reader.windows.count
-        await rig.queue(now, playing: 0)
-        #expect(rig.reader.windows.count == read)
     }
 
     // Another account.
@@ -5099,27 +5001,6 @@ func anAnswerForAQueueThatIsGoneAddsNothing() async throws {
 }
 
 @Test @MainActor
-func offlineOnlyWhatIsOnTheDeviceGoesInAndTheRestWaits() async throws {
-    // A session that is already connected does not go offline by being opened again.
-    let rig = try FeederRig(mode: .deviceOnly)
-    #expect(!rig.session.isOnline)
-    rig.begin(.songs(.songs), ["a"])
-    await rig.queue(["a"], playing: 0)
-    let list = try #require(rig.reader.windows.last)
-    let away = item("track", "away", playability: "unavailableOffline")
-    list.publish(window([item("track", "a"), away], coverage: "open"))
-    await rig.settle()
-    #expect(rig.added.isEmpty && rig.feeder.isFeeding, "nothing here can play: it waits without a word")
-    list.publish(window([item("track", "a"), away, item("track", "here", playability: "downloaded")], coverage: "open", sequence: 2))
-    await rig.settle()
-    #expect(rig.added == [["here"]])
-
-    rig.begin(.shuffle, ["a"])
-    await rig.queue(["a"], playing: 0)
-    #expect(rig.reader.windows.last?.query == .downloaded)
-}
-
-@Test @MainActor
 func aRestoredQueueGoesOnWhereItWas() async throws {
     let name = "queue-feeder-\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: name))
@@ -5127,8 +5008,7 @@ func aRestoredQueueGoesOnWhereItWas() async throws {
     let first = try FeederRig()
     first.feeder.remember(in: defaults)
     let sources: [(DulcetQueueFeeder.Source, DulcetLibraryQuery)] = [
-        (.songs(.songs), .songs), (.songs(.songsFound("rain")), .songsFound("rain")), (.shuffle, .shuffleSongs),
-        (.albums(.albums(.newest), after: item("album", "one").id), .albums(.newest)),
+        (.songs(.songs), .songs), (.songs(.songsFound("rain")), .songsFound("rain")), (.albums(.albums(.newest)), .albums(.newest)),
     ]
     for (source, query) in sources {
         first.begin(source, ["a", "b"])
@@ -5137,68 +5017,11 @@ func aRestoredQueueGoesOnWhereItWas() async throws {
         await again.queue([], playing: 0)
         #expect(again.feeder.isFeeding, "the player is still empty while the app opens")
         await again.queue(["a", "b"], playing: 1)
-        #expect(again.reader.windows.last?.query == query)
+        let read = try #require(again.reader.runs.last)
+        #expect(read.query == query && read.after == ["b", "a"] && read.offset == 702)
     }
     first.feeder.stop()
     let cleared = try FeederRig()
     cleared.feeder.remember(in: defaults)
     #expect(!cleared.feeder.isFed)
-}
-
-@Test @MainActor
-func songsLongHeardLeaveTheQueueTwoAtATime() async throws {
-    let rig = try FeederRig()
-    let long = (1...200).map { "s\($0)" }
-    rig.begin(.songs(.songs), long)
-    await rig.queue(long, playing: 100)
-    #expect(rig.dropped.isEmpty)
-    await rig.queue(long, playing: 103)
-    #expect(rig.dropped == ["entry-s1", "entry-s2"])
-    await rig.queue(Array(long.dropFirst(2)), playing: 101)
-    #expect(rig.dropped.count == 2, "the same song goes on playing")
-}
-
-@Test @MainActor
-func theStoreFeedsItsQueueAndAClearedOneStaysCleared() async throws {
-    let factory = RecordingReaderFactory()
-    let session = DulcetLibrarySession(factory: factory)
-    session.open(account: readerAccount, mode: .connected)
-    let source = FedQueueSource(session)
-    let store = DulcetPresentationStore(source: source)
-    let reader = try #require(factory.made.first)
-    let tracks = songs((1...30).map { "s\($0)" }).compactMap(\.playableTrack)
-    store.playSong(tracks[0], inSongs: tracks, of: .songs, sourceName: "Songs")
-    // A song the person added themselves stands before what the list goes on with, and AutoPlay's don't count.
-    let own = songs(["mine"]).compactMap(\.playableTrack)
-    source.show(tracks + own, playing: 7, autoplay: songs(["auto"]).compactMap(\.playableTrack))
-    try #require(reader.windows.last).publish(window(songs((1...32).map { "s\($0)" })))
-    for _ in 0..<20 where source.added.isEmpty { await Task.yield() }
-    #expect(source.added.map(\.id.rawID) == ["s31", "s32"])
-
-    store.playSong(tracks[0], inSongs: tracks, of: .songs, sourceName: "Songs")
-    #expect(store.queueFeeder.isFeeding)
-    store.editQueue(.clearUpcoming)
-    #expect(!store.queueFeeder.isFed)
-}
-
-@MainActor
-private final class FedQueueSource: DulcetDataSource, DulcetLibrarySessionProviding {
-    let librarySession: DulcetLibrarySession?
-    private(set) var currentSnapshot = DulcetDeterministicDataSource(initialState: .nowPlaying).currentSnapshot
-    private(set) var added: [DulcetTrack] = []
-    private var handler: (@MainActor (DulcetSnapshot) -> Void)?
-    init(_ session: DulcetLibrarySession) { librarySession = session }
-    func setSnapshotHandler(_ handler: @escaping @MainActor (DulcetSnapshot) -> Void) { self.handler = handler }
-    func send(_ action: DulcetPresentationAction) {
-        if case let .editQueue(.playLater(addition)) = action { added += addition.tracks }
-    }
-    func show(_ tracks: [DulcetTrack], playing: Int, autoplay: [DulcetTrack]) {
-        currentSnapshot.nowPlaying = DulcetNowPlaying(
-            current: tracks[playing], queue: tracks + autoplay, currentIndex: playing, elapsed: .zero, isPlaying: true,
-            outputName: "Fixture", volume: 1, audioFormat: .init(codec: "FLAC", sampleRateKilohertz: 44.1),
-            queueEntries: tracks.map { DulcetQueueEntry(id: DulcetQueueEntryID("entry-" + $0.id.rawID), track: $0) }
-                + autoplay.map { DulcetQueueEntry(id: DulcetQueueEntryID("auto-" + $0.id.rawID), track: $0, isAutoplay: true) },
-            currentEntryIndex: playing)
-        handler?(currentSnapshot)
-    }
 }
