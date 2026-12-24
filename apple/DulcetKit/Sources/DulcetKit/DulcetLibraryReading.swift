@@ -660,6 +660,8 @@ public final class DulcetLibrarySession {
         // Apple TV's shelves open as they appear: its focus follows the first one up.
         home.startEmpty()
 #else
+        // Its small file first: the player's bar is what is drawn first.
+        playerCover = account.flatMap { account in pageFiles.map { DulcetPlayerCoverFile(files: $0, account: account) } }
         let new = DulcetShelfPageModel(kind: .new, session: self)
         if storedFirst, let reader = reader as? any DulcetStoredPageReading {
             let stored = reader.readStoredPages(DulcetShelfPageModel.storedQueries(.home), then: DulcetShelfPageModel.storedQueries(.new))
@@ -668,7 +670,6 @@ public final class DulcetLibrarySession {
         } else {
             for page in [home, new] { page.startEmpty() }
         }
-        playerCover = account.flatMap { account in pageFiles.map { DulcetPlayerCoverFile(files: $0, account: account) } }
         newPage = new
 #endif
         homePage = home
