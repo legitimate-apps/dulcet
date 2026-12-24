@@ -51,6 +51,7 @@ import com.legitimateapps.dulcet.downloads.AccountDownloadRequests
 import com.legitimateapps.dulcet.downloads.rememberDownloadStatuses
 import com.legitimateapps.dulcet.library.LibrarySession
 import com.legitimateapps.dulcet.library.MyLibrarySession
+import com.legitimateapps.dulcet.library.libraryResources
 import com.legitimateapps.dulcet.library.rememberSurface
 import androidx.compose.ui.platform.LocalContext
 import com.legitimateapps.dulcet.core.DiscoverAlbum
