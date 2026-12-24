@@ -100,7 +100,7 @@ class DiscoverService(private val ctx:ServerContext) {
         val fitting=if(items.size<=limit)items else items.sortedBy { it.availability.status=="held" }.take(limit)
         return DiscoverPage(asked(userId,fitting),null,found.age)
     }
-    private fun openItems(userId:String,albums:List<OpenAlbum>)=ids.registerOpen(albums).zip(ctx.discoverMatcher.openAlbums(userId,albums)) { item,held -> item.copy(availability=held) }
+    private fun openItems(userId:String,albums:List<OpenAlbum>)=ids.registerOpen(albums).zip(ctx.discoverMatcher.openAlbums(userId,albums)) { item,held -> item.copy(availability=held) }.let(ctx.firstReleases::ofOpen)
     /** An album this person asked for goes by the ids of that wish, so the app knows it again whichever catalogue it came from then. */
     private fun asked(userId:String,items:List<DiscoverItem>):List<DiscoverItem> {
         val wishes=ctx.wishlist.list(userId,WishFilter(DiscoverKind.Album)).filter { it.state!="fulfilled" }
@@ -116,7 +116,7 @@ class DiscoverService(private val ctx:ServerContext) {
     private suspend fun openAlbum(userId:String,id:String):DiscoverAlbumPage {
         val page=ctx.deezer.album(id);val target="deezer:$id"
         val (availability,here)=ctx.discoverMatcher.openAlbum(userId,page.value)
-        val shown=asked(userId,ids.registerOpen(listOf(page.value.album))).single().copy(availability=availability)
+        val shown=asked(userId,listOf(ctx.firstReleases.find(ids.registerOpen(listOf(page.value.album)).single().copy(availability=availability)))).single()
         val songs=page.value.songs.zip(here) { song,held -> DiscoverItem(id=unknown("$target:${song.disc}:${song.position}"),kind=DiscoverKind.Song,title=song.title,artist=song.artist,
             externalIds=song.isrc?.let { mapOf(SONG_ISRC to it) }.orEmpty(),artworkId=shown.artworkId,wishable=song.isrc!=null,disc=song.disc,position=song.position,
             availability=if(held==null)Availability() else Availability("held",listOf(held),"name")) }

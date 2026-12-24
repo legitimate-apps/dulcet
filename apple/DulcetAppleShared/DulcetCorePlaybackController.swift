@@ -4868,7 +4868,11 @@ extension DulcetReaderItem {
             standing: item.kind == "playlist" ? DulcetPlaylistStanding(
                 ownerName: item.ownerName, isOwn: item.own, inMyLibrary: item.inMyLibrary, inServerLibrary: item.inServerLibrary,
                 isKeepable: item.keepable, mayRename: item.mayRename, mayPublish: item.mayPublish, mayDelete: item.mayDelete,
-                people: Int(item.people)
+                people: Int(item.people),
+                named: stride(from: 0, to: item.peopleNames.count - item.peopleNames.count % 3, by: 3).map {
+                    DulcetPerson(id: item.peopleNames[$0], name: item.peopleNames[$0 + 1], isMe: item.peopleNames[$0 + 2] == "me")
+                },
+                isNew: item.isNew
             ) : nil,
             covers: DulcetReaderItem.covers(ofSongs: item.covers, on: item.providerInstanceId),
             addedBy: item.addedByMe || !item.addedByName.isEmpty

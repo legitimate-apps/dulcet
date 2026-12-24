@@ -180,7 +180,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     /** An artist's popular songs for getTopSongs; behind one small interface so it can move to Connections. */
     val artistPopularity = com.legitimateapps.dulcet.server.discover.ListenBrainzArtistPopularity(listenBrainz, com.legitimateapps.dulcet.server.discover.SongPopularity(db))
     val similarArtists = com.legitimateapps.dulcet.server.discover.SimilarArtists(listenBrainz)
-    val firstReleases = com.legitimateapps.dulcet.server.discover.FirstReleases(db, musicBrainz)
+    val firstReleases = com.legitimateapps.dulcet.server.discover.FirstReleases(db, musicBrainz, identity = albumIdentity)
     val discoverArtwork = com.legitimateapps.dulcet.server.discover.CoverArtClient(discoverHttp,discoverCache,config.discover,testingOverride={config.testMode && testing.discoverArtworkAllowLoopback})
     val wishlist = com.legitimateapps.dulcet.server.wishlist.WishlistService(this)
     val discoverMatcher = com.legitimateapps.dulcet.server.discover.DiscoverMatcher(db,access,rejectedForUser=wishlist::rejectionLookup)
@@ -262,8 +262,9 @@ fun Application.dulcetModule(ctx: ServerContext) {
     launch {
         while (isActive) {
             delay(60_000)
-            ctx.apiAuth.maintenance()
-            ctx.journal.prune()
+            // A pass that fails must not end the ones after it; one that the closing server cuts short is no failure.
+            runCatching { ctx.apiAuth.maintenance() }.onFailure { if (isActive) log.warn("sign-in maintenance failed", it) }
+            runCatching { ctx.journal.prune() }.onFailure { if (isActive) log.warn("change journal maintenance failed", it) }
         }
     }
     val api = ctx.restApi()

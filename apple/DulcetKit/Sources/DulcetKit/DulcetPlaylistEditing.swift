@@ -418,19 +418,25 @@ public enum DulcetPlaylistPresentation {
         } else if item.hasPendingChanges {
             parts.append(DulcetStrings.playlistChangesPending)
         }
-        if !item.standing.isOwn, let maker = item.makerName {
+        // Where people share it, its page and its row name them.
+        if !item.standing.isOwn, item.standing.named.isEmpty, let maker = item.makerName {
             parts.append(DulcetStrings.playlistOwnedBy(maker))
         }
         return parts.isEmpty ? nil : parts.joined(separator: " \u{00B7} ")
     }
 
     /// The line under a playlist's name in a library's list: who made it, how many songs, and what has yet to
-    /// reach the server. Server Library names every maker, My Library only other people.
+    /// reach the server. Server Library names every maker, My Library only other people, and everyone in a
+    /// playlist that people share.
     static func line(for item: DulcetReaderItem, in library: DulcetLibraryPlace) -> String {
         let maker = library == .server || !item.standing.isOwn ? item.makerName : nil
         let waits = item.isLocalPlaylist ? DulcetStrings.playlistNotYetOnServer
             : item.hasPendingChanges ? DulcetStrings.playlistChangesPending : nil
-        return [maker, item.songCount.map { DulcetStrings.readerCount(.tracks, $0) }, waits]
+        let songs = item.songCount.map { DulcetStrings.readerCount(.tracks, $0) }
+        if library == .myLibrary, let people = DulcetPeopleLine.inList(item.standing) {
+            return [songs, people.text, waits].compactMap { $0 }.joined(separator: " \u{00B7} ")
+        }
+        return [maker, songs, waits]
             .compactMap { $0 }.joined(separator: " \u{00B7} ")
     }
 }

@@ -172,17 +172,23 @@ class DeezerClient(private val http: PoliteHttp, private val cache: DiscoverCach
             return row[b.length]
         }
 
-        /** The typed artist's own albums, best known first; what is called exactly what was typed, then the album a song of that name is on, then the rest as answered; singles and imitations last. */
+        /** The typed artist's own albums, best known first; the title typed beside its artist, what is called exactly what was typed, then the album a song of that name is on, then the rest as answered; singles and imitations last. */
         internal fun order(query: String, named: List<OpenAlbum>, songs: List<Pair<String, OpenAlbum>>, own: List<OpenAlbum> = emptyList()): List<OpenAlbum> {
             val typed = SongTitles.album(query)
+            fun beside(title: String, artist: String?): Boolean {
+                val name = SongTitles.album(title); val by = SongTitles.artist(artist.orEmpty()).replace(" ", "")
+                return name.isNotEmpty() && by.isNotEmpty() && (typed == name + by || typed == by + name)
+            }
+            fun meant(album: OpenAlbum) = beside(album.item.title, album.item.artist)
             fun single(album: OpenAlbum) = album.item.primaryType == "Single"
             fun copy(album: OpenAlbum) = !COPY.containsMatchIn(query) && COPY.containsMatchIn(album.item.title + " " + album.item.artist.orEmpty())
             val known = named.associateBy { it.item.externalIds[DEEZER_ALBUM] }
             // A song's row doesn't say what kind of record it is on.
-            val on = songs.filter { SongTitles.album(it.first) == typed }.map { known[it.second.item.externalIds[DEEZER_ALBUM]] ?: it.second }
-                .filter { SongTitles.album(it.item.title) != typed }.distinctBy { it.item.externalIds[DEEZER_ALBUM] }.take(3)
+            val (theirs, called) = songs.filter { beside(it.first, it.second.item.artist) || SongTitles.album(it.first) == typed }.partition { beside(it.first, it.second.item.artist) }
+            val on = (theirs + called).map { known[it.second.item.externalIds[DEEZER_ALBUM]] ?: it.second }
+                .filter { SongTitles.album(it.item.title) != typed && !meant(it) }.distinctBy { it.item.externalIds[DEEZER_ALBUM] }.take(3)
             val rest = named.filter { !single(it) }
-            val all = own.filter { !single(it) } + rest.filter { SongTitles.album(it.item.title) == typed } + on + rest + (own + named).filter(::single)
+            val all = own.filter { !single(it) } + rest.filter(::meant) + rest.filter { SongTitles.album(it.item.title) == typed } + on + rest + (own + named).filter(::single)
             val ordered = all.filterNot(::copy) + all.filter(::copy)
             val editions = ordered.groupBy { SongTitles.album(it.item.title) to SongTitles.artist(it.item.artist.orEmpty()) }
             // The plain edition stands for the others.

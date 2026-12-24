@@ -44,7 +44,8 @@ them, and disconnecting Apple Music deletes them.
 
 **Safely.** `answerDulcetStreamingStep` takes `values` only in the body of a POST. Connecting works from the home
 network, and from elsewhere once the server knows its https address (`public-url` or `routes`); until then the
-first step is `failed` with the `reason` `https-required`. A browser that comes back from a service is asked whether to connect it to the named
+first step is `failed` with the `reason` `https-required`. A proxy at home has to name itself with
+`X-Forwarded-For`, or a call through it counts as one from home. A browser that comes back from a service is asked whether to connect it to the named
 account, so a sign-in link sent to somebody else can't take their service unnoticed.
 
 Somebody else's connection or service is `70`. When Music Assistant doesn't answer, the error is `0` with the reason

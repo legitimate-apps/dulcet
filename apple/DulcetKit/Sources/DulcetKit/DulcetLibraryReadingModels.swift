@@ -206,9 +206,14 @@ public struct DulcetPlaylistStanding: Sendable, Hashable, Codable {
     public var mayDelete: Bool
     /// How many people are in it, the maker included; 0 for a playlist nobody shares.
     public var people: Int
+    /// The first of them by name, the maker first; empty where the server doesn't say.
+    public var named: [DulcetPerson]
+    /// Someone shared it with the person, who hasn't opened it yet.
+    public var isNew: Bool
 
     public init(ownerName: String? = nil, isOwn: Bool = false, inMyLibrary: Bool = true, inServerLibrary: Bool = false,
-                isKeepable: Bool = false, mayRename: Bool = false, mayPublish: Bool = false, mayDelete: Bool = false, people: Int = 0) {
+                isKeepable: Bool = false, mayRename: Bool = false, mayPublish: Bool = false, mayDelete: Bool = false, people: Int = 0,
+                named: [DulcetPerson] = [], isNew: Bool = false) {
         self.ownerName = ownerName
         self.isOwn = isOwn
         self.inMyLibrary = inMyLibrary
@@ -218,6 +223,8 @@ public struct DulcetPlaylistStanding: Sendable, Hashable, Codable {
         self.mayPublish = mayPublish
         self.mayDelete = mayDelete
         self.people = people
+        self.named = named
+        self.isNew = isNew
     }
 }
 
@@ -578,7 +585,9 @@ public struct DulcetLibraryWindow: Sendable, Hashable {
     public var growsAtEnd: Bool {
         if songsOrder?.whole == true { return false }
         return switch coverage {
-        case .open, .unverifiedScanning, .unverifiedNoEpoch: true
+        case .open, .unverifiedNoEpoch: true
+        // While the server scans, an album's or a playlist's own page says so too, with every song already here.
+        case .unverifiedScanning: header == nil || (total ?? 0) > leadingOffset + items.count
         case .complete, .unverifiedChanging, nil: false
         }
     }

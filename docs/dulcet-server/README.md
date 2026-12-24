@@ -77,7 +77,7 @@ until its address and the server's own are set.
 Each person connects their own services in the app, and puts the one to ask first on top. Dulcet Server makes a user
 for them at Music Assistant, so nobody plays from somebody else's account. Apple Music has been tried. Spotify (needs
 Premium), TIDAL, Deezer, Qobuz and SoundCloud can be connected too, but nobody here has listened through them yet:
-please say how it went. YouTube Music needs a token generator beside Music Assistant; connect it there and share it.
+please say how it went. YouTube Music needs a token generator beside Music Assistant; connect it there as its administrator.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -96,7 +96,7 @@ docker run -d --name dulcet --network dulcet -p 4533:4533 -v /path/to/music:/mus
 
 Dulcet Server turns off Music Assistant's copying of a connected account's library right after it is connected. A
 deleted account's services are removed from Music Assistant. If the address leads to another Music Assistant than
-before, everyone connects their services anew: nobody's token is sent to it.
+before, everyone connects their services anew; the password for the one before is kept, in case it comes back.
 
 Music Assistant calls the players at an address with a secret in it. Calls from outside the home network or through
 a proxy get a 404, and a song is fetched only from where Music Assistant itself says it serves them. Which artists

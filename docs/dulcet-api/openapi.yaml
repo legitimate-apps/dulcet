@@ -9298,7 +9298,7 @@ components:
         playlistId: {type: [string, 'null']}
         madeAt: {type: [string, 'null'], format: date-time}
         newSongs: {type: integer, description: 'Songs by the artists in the list that came to the library since it was made. Counted after a scan, without a model.'}
-        canUndo: {type: boolean}
+        canUndo: {type: boolean, description: False too after an update that left every song as it was.}
         createdAt: {type: string, format: date-time}
         expiresAt: {type: [string, 'null'], format: date-time}
         notes:

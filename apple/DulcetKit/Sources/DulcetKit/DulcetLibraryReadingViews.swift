@@ -1435,6 +1435,7 @@ struct DulcetReaderListRow: View {
                     }
                     }
                     Spacer(minLength: DulcetSpacing.xs)
+                    if item.standing.isNew { DulcetNewMark() }
                     if !offersKeeping {
                         Image(systemName: "chevron.forward")
                             .font(.caption.weight(.semibold))
@@ -1502,7 +1503,8 @@ struct DulcetReaderListRow: View {
         case .artist: showsCounts ? item.albumCount.map(DulcetStrings.artistReleaseCount) ?? "" : ""
         case .playlist:
             // Whose it is when not the person's, and what has yet to reach the server (§18.6).
-            [showsCounts ? item.songCount.map { DulcetStrings.readerCount(.tracks, $0) } : nil, DulcetPlaylistPresentation.status(of: item)]
+            [showsCounts ? item.songCount.map { DulcetStrings.readerCount(.tracks, $0) } : nil, DulcetPeopleLine.inList(item.standing)?.text,
+             DulcetPlaylistPresentation.status(of: item)]
                 .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " \u{00B7} ")
         case .genre: DulcetStrings.readerGenreSummary(albums: item.albumCount, songs: item.songCount)
         case .album: item.albumSubtitle
@@ -1512,7 +1514,8 @@ struct DulcetReaderListRow: View {
 
     private var accessibilityLabel: String {
         let title = rank.map { DulcetStrings.readerRowAccessibility($0.formatted(), item.displayTitle) } ?? item.displayTitle
-        return subtitle.isEmpty ? title : DulcetStrings.readerRowAccessibility(title, subtitle)
+        let said = subtitle.isEmpty ? title : DulcetStrings.readerRowAccessibility(title, subtitle)
+        return item.standing.isNew ? DulcetStrings.readerRowAccessibility(said, DulcetStrings.playlistIsNew) : said
     }
 }
 
@@ -1982,6 +1985,18 @@ struct DulcetReaderItemMenuItems: View {
         }
     }
 }
+
+#if os(macOS)
+/// The words over an album's buttons stand on them, so a status that came and went would move its name.
+private struct DulcetKeepsStatusRoom: ViewModifier {
+    func body(content: Content) -> some View {
+        ZStack(alignment: .leading) {
+            Text(verbatim: "\u{00A0}").font(.caption).accessibilityHidden(true)
+            content
+        }
+    }
+}
+#endif
 
 /// An album's download status under its detail header: mirrors playlist download status so a
 /// person sees when tracks are waiting for Wi-Fi, downloading, or all on this device.
@@ -3285,7 +3300,7 @@ struct DulcetReaderTrackListPage: View {
 #endif
     }
 
-    private static func showsTrackDuration(_ kind: DulcetReaderItemKind) -> Bool {
+    static func showsTrackDuration(_ kind: DulcetReaderItemKind) -> Bool {
 #if os(iOS)
         kind != .album
 #else
@@ -3293,7 +3308,7 @@ struct DulcetReaderTrackListPage: View {
 #endif
     }
 
-    private static func showsLibraryQuickAction(_ kind: DulcetReaderItemKind) -> Bool {
+    static func showsLibraryQuickAction(_ kind: DulcetReaderItemKind) -> Bool {
 #if os(iOS)
         kind == .genre
 #elseif os(macOS)
@@ -3339,6 +3354,9 @@ struct DulcetReaderTrackListPage: View {
         } accessory: {
             if kind == .album, showCompleteAlbum == nil, store.downloadsEnabled {
                 DulcetAlbumDownloadStatus(tracks: window.items.compactMap(\.playableTrack))
+#if os(macOS)
+                    .modifier(DulcetKeepsStatusRoom())
+#endif
             }
         } actions: {
 #if os(tvOS)
@@ -4067,7 +4085,7 @@ struct DulcetReaderSearchScreen: View {
         results
             // One field in the toolbar for both tabs, with the tabs beside it.
             .environment(\.dulcetShellSearchField, true)
-            .modifier(DulcetMacSearchField(text: $store.searchQuery) { store.librarySession?.rememberSearch(store.searchQuery) })
+            .modifier(DulcetMacSearchField(text: $store.searchQuery) { store.finishTypingSearch() })
             .toolbar {
                 if offersScopes { ToolbarItem(placement: .primaryAction) { scopePicker.fixedSize() } }
             }

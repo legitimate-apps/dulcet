@@ -1650,7 +1650,8 @@ internal class ListWindow(
         val coversLocally = !spec.paged || !reader.online || state?.coverage == CacheCoverage.Complete || allHere ||
             // Only a server that lists songs by title can be searched for a letter.
             (query is LibraryQuery.Songs && !reader.listsSongsByTitle) ||
-            (placement != null && current.isNotEmpty() && windowCoversLetter(current, target, firstOffset, mode, placement))
+            (placement != null && current.isNotEmpty() && windowCoversLetter(current, target, firstOffset, mode, placement) &&
+                (reader.serverUnreachable || hasRowsUnder(localIdx, current, state)))
         if (coversLocally) {
             val effectivePlacement = placement ?: CatalogLetterPlacement.LettersFirst
             val chosen = localIdx ?: fallbackIndexForLetter(current, target, effectivePlacement)
@@ -1695,6 +1696,18 @@ internal class ListWindow(
 
     private fun isLoaded(position: Int): Boolean =
         cache.listState(spec.listKey)?.let { position in it.firstLoadedOffset until it.endLoadedOffset } == true
+
+    /**
+     * A letter goes to the top of the screen only with a screen of rows under it. Where the loaded rows end
+     * sooner, the shell stops short of it, and rows that arrive later no longer bring it up.
+     */
+    private fun hasRowsUnder(index: Int?, rows: List<LibraryItem>, state: CachedListState?): Boolean =
+        index == null || index + ROWS_UNDER_A_LETTER <= rows.size || state?.total?.let { state.endLoadedOffset >= it } == true
+
+    private fun withRowsUnder(position: Int, total: Int?): IntRange {
+        val last = position + ROWS_UNDER_A_LETTER - 1
+        return position..(if (total != null) minOf(last, total - 1).coerceAtLeast(position) else last)
+    }
 
     /** Reads the window anew around [positions], wherever it stood. Returns whether there is still a screen to go on for. */
     private suspend fun moveWindow(positions: IntRange, epoch: CatalogEpoch): Boolean {
@@ -1756,7 +1769,7 @@ internal class ListWindow(
             }
             val totalKnown = cache.listState(spec.listKey)?.total
             val targetOffset = if (totalKnown != null && totalKnown > 0) rawOffset.coerceIn(0, totalKnown - 1) else rawOffset
-            if (!moveWindow(targetOffset..targetOffset, epoch)) return@live
+            if (!moveWindow(withRowsUnder(targetOffset, totalKnown), epoch)) return@live
             // If the binary search stopped slightly before the target letter's first item and that
             // item landed on the next page, step forward one page so the target letter is in view.
             val rowsAfter = itemsOf(cache.listRows(spec.listKey), dedupe = true).first
@@ -1766,7 +1779,7 @@ internal class ListWindow(
                 stateAfter != null && stateAfter.coverage != CacheCoverage.Complete &&
                 (stateAfter.total == null || stateAfter.endLoadedOffset < stateAfter.total)
             ) {
-                moveWindow(stateAfter.endLoadedOffset..stateAfter.endLoadedOffset, reader.sessionEpoch ?: epoch)
+                moveWindow(withRowsUnder(stateAfter.endLoadedOffset, stateAfter.total), reader.sessionEpoch ?: epoch)
             }
             val finalRows = itemsOf(cache.listRows(spec.listKey), dedupe = true).first
             val anchorIdx = findLocalIndexForLetter(finalRows, target, mode, placement)
@@ -2336,6 +2349,9 @@ private fun fallbackIndexForLetter(items: List<LibraryItem>, target: String, pla
     }
 }
 
+/** More rows than the largest iPad shows at once, in a list or a grid. */
+private const val ROWS_UNDER_A_LETTER = 40
+
 private fun windowCoversLetter(
     items: List<LibraryItem>,
     target: String,
@@ -2898,4 +2914,6 @@ internal fun CachedPlaylist.toItem() = LibraryItem.Playlist(
     editable = record.readonly == false,
     ownerName = record.ownerName,
     people = record.people,
+    peopleNames = record.peopleNames,
+    isNew = record.isNew,
 )

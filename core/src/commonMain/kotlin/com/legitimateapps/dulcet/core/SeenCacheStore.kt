@@ -340,6 +340,10 @@ internal data class CachePlaylistRecord(
     val mayDelete: Boolean? = null,
     /** How many people are in it, the maker included; null for a playlist nobody shares. */
     val people: Int? = null,
+    /** The first of them by name, the maker first. */
+    val peopleNames: List<PlaylistPerson> = emptyList(),
+    /** Someone shared it with this account, which hasn't opened it yet. */
+    val isNew: Boolean = false,
     /** Who put each song in, by the song's id. Null in a response without the songs, which leaves what is known. */
     val addedBy: Map<String, PlaylistAdder>? = null,
 )
@@ -854,7 +858,7 @@ internal class BoundSeenCache internal constructor(
                 playlist.comment, playlist.isPublic?.toLong(), playlist.readonly?.toLong(),
                 playlist.ownerName, playlist.inLibrary?.toLong(), playlist.shared?.toLong(),
                 playlist.mayRename?.toLong(), playlist.mayPublish?.toLong(), playlist.mayDelete?.toLong(),
-                playlist.people?.toLong(), playlist.addedBy?.toCacheText(),
+                playlist.people?.toLong(), playlist.addedBy?.toCacheText(), playlist.peopleNames.toCacheText(), playlist.isNew.toLong(),
             )
             return true
         }
@@ -876,6 +880,9 @@ internal class BoundSeenCache internal constructor(
             may_delete = playlist.mayDelete?.toLong(),
             people = playlist.people?.toLong(),
             added_by = playlist.addedBy?.toCacheText(),
+            people_names = playlist.peopleNames.toCacheText(),
+            // Opened here is opened, whatever a server says that hasn't heard of it.
+            is_new = if (playlist.isNew && existing.is_new == PLAYLIST_OPENED) PLAYLIST_OPENED else playlist.isNew.toLong(),
             fetched_at_wall = stamp.fetchedAtWall,
             fetched_epoch = stamp.fetchedEpoch,
             issue_seq = stamp.issueSeq,
@@ -1272,6 +1279,25 @@ internal class BoundSeenCache internal constructor(
 
     fun playlist(rawId: String): CachedPlaylist? =
         queries.selectPlaylist(serverId, rawId).executeAsOneOrNull()?.toCached()
+
+    /** Who is in a playlist now, as the server answered a change of it. */
+    fun adoptPlaylistPeople(rawId: String, people: List<PlaylistPerson>, issueSeq: Long) {
+        val named = people.takeIf { it.size > 1 }.orEmpty()
+        queries.adoptPlaylistPeople(named.size.toLong().takeIf { it > 0 }, named.take(PLAYLIST_PEOPLE_NAMED).toCacheText(), issueSeq, serverId, rawId)
+    }
+
+    fun adoptPlaylistLeft(rawId: String, issueSeq: Long) = queries.adoptPlaylistLeft(issueSeq, serverId, rawId)
+
+    /** The person opened it; the server is still to be told ([playlistsOpened]). */
+    fun markPlaylistOpened(rawId: String) = queries.markPlaylistOpened(serverId, rawId)
+
+    fun playlistsOpened(): List<String> = queries.selectPlaylistsOpened(serverId).executeAsList()
+
+    /** The server knows it was opened. A list asked for before that may still say it is new, and is older than [issueSeq]. */
+    fun adoptPlaylistSeen(rawId: String, issueSeq: Long) {
+        val row = queries.selectPlaylistSequences(serverId, rawId).executeAsOneOrNull() ?: return
+        queries.adoptPlaylistSeen(maxOf(row.issue_seq, issueSeq), serverId, rawId)
+    }
 
     /** The album's present tracks in server order (gone tracks excluded). */
     fun albumTracks(albumRawId: String): List<CachedTrack> =
@@ -1839,12 +1865,15 @@ internal class BoundSeenCache internal constructor(
             comment, is_public?.let { it == 1L }, readonly?.let { it == 1L },
             owner_name, in_library?.let { it == 1L }, shared?.let { it == 1L },
             may_rename?.let { it == 1L }, may_publish?.let { it == 1L }, may_delete?.let { it == 1L },
-            people?.toInt(),
+            people?.toInt(), playlistPeople(people_names), isNew = is_new == 1L,
         ),
         CacheRowState(fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone == 1L),
         detailComplete = detail_complete == 1L,
     )
 }
+
+/** `cache_playlist.is_new` of a playlist opened here that the server still calls new. */
+private const val PLAYLIST_OPENED = 2L
 
 /** The list key under which a playlist's ordered entries are cached (duplicates kept, §18.6). */
 internal fun playlistDetailListKey(playlistRawId: String): String =
@@ -1952,6 +1981,6 @@ internal fun backfillSeenCacheNormalization(database: DulcetDatabase) {
 private fun SelectListAlbumRows.asTable() = Cache_album(server_id, raw_id, title, normalized_title, artist_name, artist_raw_id, year, genre, duration_milliseconds, song_count, artwork_key, starred, starred_at, user_rating, play_count, played, detail_complete, detail_issue_seq, detail_fetched_epoch, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone)
 private fun SelectListArtistRows.asTable() = Cache_artist(server_id, raw_id, name, normalized_name, album_count, artwork_key, starred, starred_at, user_rating, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone)
 private fun SelectListTrackRows.asTable() = Cache_track(server_id, raw_id, album_raw_id, album_ordinal, title, normalized_title, album_title, normalized_album_title, artist_name, artist_raw_id, disc_number, track_number, duration_milliseconds, source_container, artwork_key, starred, starred_at, user_rating, play_count, played, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone, metadata_missing, atmos, track_gain_db, track_peak, genre)
-private fun SelectListPlaylistRows.asTable() = Cache_playlist(server_id, raw_id, name, song_count, duration_milliseconds, owner, artwork_key, detail_complete, detail_issue_seq, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone, comment, is_public, readonly, owner_name, in_library, shared, may_rename, may_publish, may_delete, people, added_by)
+private fun SelectListPlaylistRows.asTable() = Cache_playlist(server_id, raw_id, name, song_count, duration_milliseconds, owner, artwork_key, detail_complete, detail_issue_seq, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone, comment, is_public, readonly, owner_name, in_library, shared, may_rename, may_publish, may_delete, people, added_by, people_names, is_new)
 
 private fun Boolean.toLong(): Long = if (this) 1L else 0L
