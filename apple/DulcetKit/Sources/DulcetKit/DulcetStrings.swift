@@ -69,7 +69,7 @@ enum DulcetStrings {
     }
     static func offlineDownloadProgress(completed: Int, remaining: Int) -> String {
         if remaining == 0 { return formatted("album.downloadedCount", "%@ downloaded", readerCount(.tracks, completed)) }
-        formatted("offline.downloadProgress", "%1$@ downloaded · %2$@ remaining", groupedNumber(completed), groupedNumber(remaining))
+        return formatted("offline.downloadProgress", "%1$@ downloaded · %2$@ remaining", groupedNumber(completed), groupedNumber(remaining))
     }
     static func offlineDownloadWaitingForWiFi(completed: Int, waiting: Int) -> String {
         if completed > 0 {
@@ -799,9 +799,9 @@ enum DulcetStrings {
     static let readerErrorTLS = text("reader.error.tls", "your server\u{2019}s certificate isn\u{2019}t trusted")
     static let readerErrorAccessRefused = text("reader.error.accessRefused", "your server refused access")
     static let readerErrorServer = text("reader.error.server", "your server couldn\u{2019}t answer")
-    static let readerUnavailableAlbum = text("reader.unavailable.album", "You haven\u{2019}t opened this album on this device.")
-    static let readerUnavailableList = text("reader.unavailable.list", "You haven\u{2019}t opened this on this device.")
-    static let readerUnavailableAlbumTracks = text("reader.unavailable.albumTracks", "This album\u{2019}s songs aren\u{2019}t on this device.")
+    static let readerUnavailableAlbum = text("reader.unavailable.album", "Not Available Offline")
+    static let readerUnavailableList = text("reader.unavailable.list", "Not Available Offline")
+    static let readerUnavailableAlbumTracks = text("reader.unavailable.albumTracks", "Not Available Offline")
     static let readerUnavailableGone = text("reader.unavailable.gone", "This is no longer on your server.")
     static let readerUnavailableInternal = text("reader.unavailable.internal", "Couldn\u{2019}t load this · something went wrong on this device.")
     static let readerUnavailableClosed = text("reader.unavailable.closed", "This screen has closed.")
