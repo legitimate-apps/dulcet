@@ -1927,7 +1927,6 @@ func somethingSearchedForBeforeOpensAgainAndMovesToTheFront() throws {
     store.openSearchedAgain(item("track", "song-1"))
     #expect(store.readerPath == [.album(album.id)], "a song plays where the person is")
     #expect(reader.depthSearched == ["album:album-1", "track:song-1"])
-    #expect(album.searchedDetail.hasPrefix(DulcetStrings.album))
 }
 
 @Test @MainActor

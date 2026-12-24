@@ -878,6 +878,8 @@ private struct DulcetCompactShell: View {
                         if let title = section.title { Text(title) }
                     }
                     .tabPlacement(.sidebarOnly)
+                    // With only its rows hidden, the folded bar shows the section as a tab beside Library (OBSERVED on iPadOS 27).
+                    .hidden(!store.sidebarListsLibrary)
                     .sectionActions {
                         if section.id == .library, store.librarySession?.playlists != nil {
                             Button(DulcetStrings.playlistNew, systemImage: "plus") { store.playlistDialogs.namesNew = true }

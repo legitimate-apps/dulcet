@@ -118,7 +118,7 @@ internal class CoversAhead(private val ctx: ServerContext, private val busy: () 
         Files.newInputStream(checkNotNull(musicFile(ctx.config.musicFolder, file))).use { it.readNBytes(64 * 1024) }.isNotEmpty()
     }.getOrDefault(false)
 
-    /** The pictures that are not known yet, those of the newest and the most played albums first. */
+    /** The pictures that are not known yet: one for every album, then the rest, those of the newest and the most played albums first. */
     private fun unread(): List<Picture> = ctx.db.read {
         val root = ctx.config.musicFolder
         val folders = string("SELECT value FROM meta WHERE key=?", Scanner.FOLDER_ART_SOURCES)?.let { Json.parseToJsonElement(it).jsonObject }.orEmpty()
@@ -135,8 +135,12 @@ internal class CoversAhead(private val ctx: ServerContext, private val busy: () 
             GROUP BY t.album_id ORDER BY SUM(a.play_count) DESC,t.album_id""") { it.string("id") }.withIndex().associate { it.value to it.index }
         fun place(album: String) = minOf(newest[album] ?: Int.MAX_VALUE, played[album] ?: Int.MAX_VALUE)
         // Both lists are in order already and the sort keeps it: an album's own cover, then its songs'.
+        val sorted = (covers + songs).sortedWith(compareBy({ place(it.album) }, { it.album }))
+        // One for every album first: that is what pages of albums show. Reading all songs takes hours.
+        val seen = HashSet<String>()
+        val (first, others) = sorted.partition { seen.add(it.album) }
         // No more than are remembered, or a library larger than that would be read over and over.
-        (covers + songs).sortedWith(compareBy({ place(it.album) }, { it.album })).let { all ->
+        (first + others).let { all ->
             all.take((MOST - long("SELECT COUNT(*) FROM api_artwork_source WHERE key IN (SELECT 'embedded|'||identity FROM track_file_identity_v2)")).coerceIn(0, all.size.toLong()).toInt())
         }
     }
