@@ -747,6 +747,7 @@
 "server.lidarr.wrongKey" = "Wrong API key";
 "server.lidarr.notLidarr" = "That isn't Lidarr";
 "server.lidarr.tooOld" = "Lidarr is too old";
+"server.lidarr.noRecycleBin" = "Set a Recycling Bin in Lidarr first";
 "server.lidarr.noAnswer" = "No answer";
 "server.people" = "Can Add Playlists to Server Library";
 "server.password.title" = "Enter Your Password";

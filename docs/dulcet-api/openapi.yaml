@@ -9643,7 +9643,7 @@ components:
       required: [ok, problem, version, rootFolders, qualityProfiles, metadataProfiles]
       properties:
         ok: {type: boolean}
-        problem: {type: [string, 'null'], description: 'Open set: `unreachable`, `refused-key`, `not-lidarr`, `too-old`.'}
+        problem: {type: [string, 'null'], description: 'Open set: `unreachable`, `refused-key`, `not-lidarr`, `too-old`, `no-recycle-bin`.'}
         version: {type: [string, 'null']}
         rootFolders: {type: array, items: {type: string}}
         qualityProfiles: {type: array, items: {$ref: '#/components/schemas/LidarrProfile'}}
