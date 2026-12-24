@@ -173,15 +173,18 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     val albumIdentity = com.legitimateapps.dulcet.server.discover.AlbumIdentity(deezer,musicBrainz)
     val songIdentity = com.legitimateapps.dulcet.server.discover.SongIdentity(deezer,musicBrainz,albumIdentity)
     val listenBrainz = com.legitimateapps.dulcet.server.discover.ListenBrainzClient(discoverHttp,discoverCache,config.discover)
-    /** Tools beside Dulcet (Lidarr, Jellyfin, Emby); empty unless configured. */
-    val integrations = com.legitimateapps.dulcet.server.integrations.Integrations.from(config.integrations,discoverHttp,discoverCache,testingOverride={config.testMode && testing.discoverArtworkAllowLoopback}).also { chain ->
+    private val knownSongs = com.legitimateapps.dulcet.server.discover.KnownSongs(db, deezer)
+    /** Tools beside Dulcet (Lidarr, Jellyfin, Emby), each only when configured, and Deezer where the server may ask it about artists. */
+    val integrations = com.legitimateapps.dulcet.server.integrations.Integrations.from(config.integrations,discoverHttp,discoverCache,testingOverride={config.testMode && testing.discoverArtworkAllowLoopback},
+        deezer=com.legitimateapps.dulcet.server.integrations.DeezerArtistImages(knownSongs,discoverCache,config.discover.deezerImagesUrl) { discoverArtwork.artistPhoto(it) }.takeIf { listenBrainz.popularityConfigured }).also { chain ->
         // A library artist whose Connections photo changed is journalled, so v1 clients re-read its artwork reference.
-        chain.onArtistImageChanged = { mbid -> db.write { execute("INSERT INTO api_journal(type,id,op,at) SELECT 'artist',id,'upsert',? FROM artist WHERE mbz_artist_id=?",System.currentTimeMillis(),mbid) } }
+        chain.onArtistImageChanged = { key -> db.write { execute("INSERT INTO api_journal(type,id,op,at) SELECT 'artist',id,'upsert',? FROM artist WHERE mbz_artist_id=? OR id=?",System.currentTimeMillis(),key,key.removePrefix(com.legitimateapps.dulcet.server.integrations.Integrations.LIBRARY)) } }
         // /rest artist coverArt ids carry the photo's version, so clients that cache by id see a new photo.
-        if (chain.configured) catalog.artistImageVersion = { mbid -> chain.artistImageVersion(com.legitimateapps.dulcet.server.integrations.ArtistRef(mbid, "")) }
+        if (chain.configured) catalog.artistImageVersion = { id, mbid -> chain.artistImageVersion(com.legitimateapps.dulcet.server.integrations.ArtistRef(mbid, "", id)) }
     }
     /** Which of an artist's songs people know, for everything that ranks songs. */
-    val artistPopularity = com.legitimateapps.dulcet.server.discover.ArtistPopularity(listenBrainz, com.legitimateapps.dulcet.server.discover.KnownSongs(db, deezer), com.legitimateapps.dulcet.server.discover.SongPopularity(db))
+    val artistPopularity = com.legitimateapps.dulcet.server.discover.ArtistPopularity(listenBrainz, knownSongs, com.legitimateapps.dulcet.server.discover.SongPopularity(db),
+        busy = { transcoder.active || waiting.any() }, photos = com.legitimateapps.dulcet.server.integrations.LibraryArtistPhotos(db, knownSongs, integrations).takeIf { integrations.configured })
     val similarArtists = com.legitimateapps.dulcet.server.discover.SimilarArtists(listenBrainz)
     val firstReleases = com.legitimateapps.dulcet.server.discover.FirstReleases(db, musicBrainz, identity = albumIdentity)
     val discoverArtwork = com.legitimateapps.dulcet.server.discover.CoverArtClient(discoverHttp,discoverCache,config.discover,testingOverride={config.testMode && testing.discoverArtworkAllowLoopback})
@@ -198,7 +201,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     val playlistMaker = com.legitimateapps.dulcet.server.playlists.PlaylistMaker(this)
     val playlistFolders = com.legitimateapps.dulcet.server.playlists.PlaylistFolders(this)
     val scanner = Scanner(db, config.musicFolder, Probe(config.ffprobe), atmosFolder = config.atmosFolder, afterLyricsScan = { lyricsSearch.request(); coversAhead?.request() }, afterCatalogCommit={ delta -> loudness?.request(); wishFulfilment.enqueue(delta); artistPopularity.refreshLibrary(); firstReleases.refresh(); home.prepare(); radio.prepare(); songOrders.prepare() })
-    override fun close() { serviceSongs.close(); playlistMaker.close(); mp3Cache.close(); lyricsSearch.close(); loudness?.close(); coversAhead?.close(); discover.close(); charts.close(); discoverCache.close(); integrations.close();wishFulfilment.close();wishJobs.close();lidarrWishes.close();artistPopularity.close();similarArtists.close();firstReleases.close();discoverHttp.close() }
+    override fun close() { serviceSongs.close(); playlistMaker.close(); mp3Cache.close(); lyricsSearch.close(); loudness?.close(); firstYears?.close(); coversAhead?.close(); discover.close(); charts.close(); discoverCache.close(); integrations.close();wishFulfilment.close();wishJobs.close();lidarrWishes.close();artistPopularity.close();similarArtists.close();firstReleases.close();discoverHttp.close() }
     val artwork = Artwork(db, config.musicFolder, config.dataFolder.resolve("cache"), config.ffmpeg, access, playlistPictures::covers, integrations.takeIf { it.configured }).also { it.kept = apiMedia::picture }
     val transcoder = Transcoder(config.ffmpeg)
     internal val mp3Cache = com.legitimateapps.dulcet.server.media.Mp3Cache(transcoder)
@@ -206,6 +209,12 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     fun startLoudness() {
         loudness = com.legitimateapps.dulcet.server.media.Loudness(db, config) { scanner.isScanning || transcoder.active }
         loudness?.request()
+    }
+    private var firstYears: com.legitimateapps.dulcet.server.scan.FirstYears? = null
+    fun startFirstYears() {
+        firstYears = com.legitimateapps.dulcet.server.scan.FirstYears(db, config.musicFolder, Probe(config.ffprobe), busy = { scanner.isScanning || transcoder.active || waiting.any() }) {
+            home.prepare(); radio.prepare(); songOrders.prepare()
+        }.also { it.start() }
     }
     internal val waiting = com.legitimateapps.dulcet.server.media.WaitingRequests()
     private var coversAhead: com.legitimateapps.dulcet.server.v1.CoversAhead? = null
@@ -362,6 +371,7 @@ private fun serve(ctx: ServerContext) {
     if (ctx.config.scanOnStart) ctx.scanner.startOrJoin { launchBackground(it) }
     ctx.lyricsSearch.request()
     ctx.startLoudness()
+    ctx.startFirstYears()
     ctx.startCoversAhead()
     ctx.playlistMaker.start()
     // Fills the song popularity tables from answers already stored, without waiting for a scan to finish.

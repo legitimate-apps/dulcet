@@ -266,9 +266,8 @@ struct DulcetRadioView: View {
             if case let .some(.some(kind)) = page.failure, page.sections == nil {
                 DulcetReaderUnavailableView(reason: .failed(kind), subject: .list)
             } else {
-                Text(DulcetStrings.radioNoStations)
-                    .dulcetForeground(.secondaryTextOnWindow)
-                    .frame(maxWidth: .infinity, minHeight: DulcetListenNowShelfMetrics.waitingHeight)
+                DulcetStateMessage(symbol: DulcetSidebarDestination.radio.symbolName, title: DulcetStrings.radioNoStations)
+                    .embeddedInScrollingPage()
             }
         } else {
             ProgressView().frame(maxWidth: .infinity, minHeight: DulcetListenNowShelfMetrics.waitingHeight)

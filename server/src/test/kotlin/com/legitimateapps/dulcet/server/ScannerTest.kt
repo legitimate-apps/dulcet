@@ -874,6 +874,38 @@ class ScannerTest {
         assertTrue(ctx.lastScanMillis()!! > stamp!!, "clients read the catalogue again")
     }
 
+    /**
+     * What an earlier version read of a reissue loses the edition's year and nothing else, and clients hear only of that.
+     * A file that is away holds up no other, and has its turn when it is back.
+     */
+    @Test fun aReissueReadEarlierGetsTheYearItFirstCameOutIn() {
+        Fixtures.track(music.resolve("a/1.flac"), tags = mapOf("title" to "A", "album" to "A", "date" to "2013-04-16", "originaldate" to "1977-02-04"))
+        Fixtures.track(music.resolve("b/1.flac"), tags = mapOf("title" to "B", "album" to "B", "date" to "1999-05-04"))
+        ctx.scanner.scan()
+        fun years(table: String) = ctx.db.read { query("SELECT year FROM $table ORDER BY search") { it.intOrNull("year") } }
+        fun rest() = ctx.db.read { query("SELECT * FROM track ORDER BY id") { row -> listOf("id", "path", "album_id", "release_date", "created", "updated", "mtime").map(row::stringOrNull) } }
+        assertEquals(listOf(1977, 1999), years("track")); assertEquals(listOf(1977, 1999), years("album"))
+        ctx.db.write {
+            for (table in listOf("track", "album")) { execute("UPDATE $table SET year=2013 WHERE year=1977"); execute("UPDATE $table SET year=2001 WHERE year=1999") }
+            execute("DELETE FROM meta WHERE key=?", com.legitimateapps.dulcet.server.scan.FirstYears.DONE)
+        }
+        val before = rest(); val stamp = ctx.lastScanMillis()!!
+        fun pass(): List<String> {
+            val told = ctx.db.read { long("SELECT MAX(seq) FROM api_journal") }
+            com.legitimateapps.dulcet.server.scan.FirstYears(ctx.db, music, com.legitimateapps.dulcet.server.scan.Probe(ctx.config.ffprobe), missingWait = 0).use { it.run() }
+            return ctx.db.read { query("SELECT type FROM api_journal WHERE seq>? ORDER BY seq", told) { it.string("type") } }
+        }
+        fun done() = ctx.db.read { string("SELECT value FROM meta WHERE key='first_years'") }
+        val file = music.resolve("b/1.flac"); val away = music.resolve("away"); Files.move(file, away)
+        assertEquals(listOf("track", "album"), pass())
+        assertEquals(listOf(1977, 2001), years("track")); assertEquals(listOf(1977, 2001), years("album")); assertEquals(null, done())
+        assertTrue(ctx.lastScanMillis()!! > stamp, "clients read the catalogue again")
+        Files.move(away, file)
+        assertEquals(listOf("track", "album"), pass())
+        assertEquals(listOf(1977, 1999), years("track")); assertEquals(listOf(1977, 1999), years("album")); assertEquals("1", done())
+        assertEquals(before, rest())
+    }
+
     @Test fun failedNewFilesCannotCauseTotalCatalogRemoval() {
         Fixtures.track(music.resolve("song.flac"))
         ctx.scanner.scan()

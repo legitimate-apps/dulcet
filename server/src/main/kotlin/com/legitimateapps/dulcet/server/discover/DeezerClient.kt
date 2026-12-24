@@ -5,6 +5,8 @@ import kotlinx.serialization.json.*
 /** An album found in Deezer's open catalogue. [cover] names its picture there. */
 data class OpenAlbum(val item: DiscoverItem, val cover: String?, val tracks: Int?)
 /** An artist and a song in Deezer's open catalogue. [preview] is the half minute of the song anyone may hear, [rank] how much it is played, up to about a million. */
+/** An artist of a name that was searched for. [picture] names their photo there; null when Deezer has none and shows a silhouette. */
+internal class CalledArtist(val id: String, val picture: String?)
 data class OpenArtistRow(val id: String, val name: String, val fans: Long, val picture: String? = null)
 data class OpenSongRow(val id: String, val title: String, val artist: String, val seconds: Int, val isrc: String?, val explicit: Boolean, val preview: String?, val rank: Int)
 data class OpenAlbumPage(val album: OpenAlbum, val barcode: String?, val songs: List<EditionTrack>, val fans: Long = 0)
@@ -46,12 +48,14 @@ class DeezerClient(private val http: PoliteHttp, private val cache: DiscoverCach
         if (answer.status != 200) throw UpstreamUnavailable(reason = UpstreamFailure.HttpStatus)
         return try { Json.parseToJsonElement(answer.body.decodeToString()).obj().rows("data").map { it.obj() } } catch (_: Exception) { throw UpstreamUnavailable(reason = UpstreamFailure.Parse) }
     }
-    /** The ids of the artists of exactly that name, the one with the most followers first. */
-    internal suspend fun artistsCalled(name: String): List<String> = rows("/search/artist", mapOf("q" to name, "limit" to "25"))
+    /** The artists of exactly that name, the one with the most followers first. */
+    internal suspend fun artistsCalled(name: String): List<CalledArtist> = rows("/search/artist", mapOf("q" to name, "limit" to "25"))
         .filter { SongTitles.artist(it.text("name").orEmpty()) == SongTitles.artist(name) }.sortedByDescending { it.text("nb_fan")?.toLongOrNull() ?: 0 }
-        .mapNotNull { it.text("id")?.takeIf(ID::matches) }
+        .mapNotNull { row -> row.text("id")?.takeIf(ID::matches)?.let { CalledArtist(it, picture(row)) } }
+    /** The silhouette stands under no name, or under that of an empty file. */
+    private fun picture(artist: JsonObject) = artist.text("picture_small")?.let(ARTIST_PICTURE::find)?.groupValues?.get(1)?.takeIf { it != NO_PICTURE }
     /** The songs an artist is known for, best known first. */
-    internal suspend fun knownSongs(artistId: String): List<KnownSong> = rows("/artist/$artistId/top", mapOf("limit" to "100")).mapNotNull { row -> row.text("title")?.let { KnownSong(it.take(500), row.text("rank")?.toIntOrNull() ?: 0) } }
+    internal suspend fun knownSongs(artistId: String): List<KnownSong> = rows("/artist/$artistId/top", mapOf("limit" to "100")).mapNotNull { row -> row.text("title")?.let { KnownSong(it.take(500), row.text("rank")?.toIntOrNull() ?: 0, row.text("duration")?.toIntOrNull()) } }
     internal suspend fun albumNames(artistId: String): List<String> = rows("/artist/$artistId/albums", mapOf("limit" to "100")).mapNotNull { it.text("title")?.take(500) }
 
     /**
@@ -192,7 +196,7 @@ class DeezerClient(private val http: PoliteHttp, private val cache: DiscoverCach
     private fun artistRows(root: JsonObject) = root.rows("data").mapNotNull { element ->
         val artist = element.obj()
         OpenArtistRow(artist.text("id")?.takeIf(ID::matches) ?: return@mapNotNull null, artist.text("name") ?: return@mapNotNull null, artist.text("nb_fan")?.toLongOrNull() ?: 0,
-            artist.text("picture_small")?.let { ARTIST_PICTURE.find(it) }?.groupValues?.get(1))
+            picture(artist))
     }
     /** The half minute of a song anyone may hear, or null. Only from Deezer's own hosts. */
     internal suspend fun preview(address: String): ByteArray? {
@@ -216,6 +220,7 @@ class DeezerClient(private val http: PoliteHttp, private val cache: DiscoverCach
         private val ID = Regex("\\d{1,20}")
         val COVER = Regex("[0-9a-f]{32}")
         private val PLAYLIST_PICTURE = Regex("/images/((?:playlist|cover)/[0-9a-f]{32})/")
+        private const val NO_PICTURE = "d41d8cd98f00b204e9800998ecf8427e"
         private val ARTIST_PICTURE = Regex("/images/artist/([0-9a-f]{32})/")
         private val DATE = Regex("(?!0)\\d{4}-\\d{2}-\\d{2}")
         /** "Various Artists". */

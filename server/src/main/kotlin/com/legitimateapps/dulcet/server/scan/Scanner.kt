@@ -233,7 +233,7 @@ class Scanner(
                         try { read() } catch (error: FfprobeException) { if (stillThere()) read() else throw error }
                     } catch (error: Exception) {
                         failures.incrementAndGet()
-                        if (error is FfprobeException && stillThere()) broken.add(file.relative)
+                        if (error is FfprobeException && !error.isLate && stillThere()) broken.add(file.relative)
                         log.warn("could not read tags of a file ({}): {}", file.name, error.message)
                         null
                     } finally {

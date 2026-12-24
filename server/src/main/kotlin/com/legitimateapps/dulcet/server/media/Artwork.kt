@@ -193,11 +193,10 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
     private fun remoteArtistImage(artistId: String): Source? {
         val source = artistImages ?: return null
         val row = db.read { single("SELECT name, mbz_artist_id FROM artist WHERE id = ?", artistId) { it.string("name") to it.stringOrNull("mbz_artist_id") } } ?: return null
-        if (row.second.isNullOrBlank()) return null
         // Library pages ask only the operator's own tools; a failure falls back to the album cover. Inside a database
         // transaction (catalog pages render artwork references there) only the cache is read, and a refresh is queued:
         // a slow tool must never hold the lock every other request and the scanner wait on.
-        val ref = com.legitimateapps.dulcet.server.integrations.ArtistRef(row.second, row.first)
+        val ref = com.legitimateapps.dulcet.server.integrations.ArtistRef(row.second?.takeIf(String::isNotBlank), row.first, artistId)
         val reach = com.legitimateapps.dulcet.server.integrations.Reach.Library
         val held = db.heldByCurrentThread()
         val image = when (val cached = source.cachedArtistImageLookup(ref, reach, queueRefresh = held)) {

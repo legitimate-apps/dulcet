@@ -138,7 +138,7 @@ class RadioLibrary private constructor(
                 }
                 query("SELECT id,name,lower(mbz_artist_id) AS mbid FROM artist") { artistNames[it.string("id")] = it.string("name") to it.stringOrNull("mbid")?.ifEmpty { null } }
                 rows = query(
-                    """SELECT t.id,t.title,t.album_id,t.artist_id,t.album_artist_id,t.duration,COALESCE(t.release_date,CAST(t.year AS TEXT)) AS released,COALESCE(p.listeners,0) AS listeners
+                    """SELECT t.id,t.title,t.album_id,t.artist_id,t.album_artist_id,t.duration,CAST(t.year AS TEXT) AS released,COALESCE(p.listeners,0) AS listeners
                         FROM track t LEFT JOIN track_popularity p ON p.track_id=t.id WHERE $visible ORDER BY t.album_id,COALESCE(t.disc_no,1),COALESCE(t.track_no,9999),t.id""",
                 ) { Row(it.string("id"), it.string("title"), it.string("album_id"), it.string("artist_id"), it.string("album_artist_id"), it.double("duration"), year(it.stringOrNull("released")), it.long("listeners")) }
             }
