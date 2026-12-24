@@ -223,6 +223,8 @@ struct DulcetPlaylistRequestSheet: View {
     @State private var ingredients: [DulcetPlaylistIngredient] = []
 #if os(iOS)
     @State private var height = PresentationDetent.medium
+#else
+    @FocusState private var isTyping: Bool
 #endif
 
     var body: some View {
@@ -236,6 +238,9 @@ struct DulcetPlaylistRequestSheet: View {
                         if isOpen { inside }
                         TextField(DulcetStrings.playlistAnythingElse, text: $words, axis: .vertical)
                             .textFieldStyle(.plain)
+#if os(macOS)
+                            .focused($isTyping)
+#endif
                             .padding(DulcetSpacing.sm)
                             .background(.quaternary, in: RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius, style: .continuous))
                             .accessibilityIdentifier("dulcet.playlist.request.words")
@@ -245,20 +250,28 @@ struct DulcetPlaylistRequestSheet: View {
                                 .dulcetForeground(.primaryTextOnWindow)
                                 .accessibilityIdentifier("dulcet.playlist.request.failed")
                         }
-                        DulcetProminentAction(recipe.isOutline ? DulcetStrings.playlistMake : DulcetStrings.playlistUpdate,
-                                              isEnabled: !maker.sending.contains(recipe.id), isDefaultAction: true, fillsWidth: true,
-                                              controlSize: .large, accessibilityIdentifier: "dulcet.playlist.request.make") {
-                            maker.make(recipe, asked: asked)
-                        }
+#if os(iOS)
+                        DulcetProminentAction(makeTitle, isEnabled: !maker.sending.contains(recipe.id), isDefaultAction: true, fillsWidth: true,
+                                              controlSize: .large, accessibilityIdentifier: "dulcet.playlist.request.make", action: make)
+#endif
                     }
                 }
                 .padding(DulcetSpacing.lg)
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(DulcetStrings.playlistDone) { dismiss() }
+                    Button(recipe.isActive ? DulcetStrings.playlistDone : DulcetStrings.playlistCancel) { dismiss() }
                         .accessibilityIdentifier("dulcet.playlist.request.done")
                 }
+#if os(macOS)
+                if !recipe.isActive {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(makeTitle, action: make)
+                            .disabled(maker.sending.contains(recipe.id))
+                            .accessibilityIdentifier("dulcet.playlist.request.make")
+                    }
+                }
+#endif
             }
         }
         .onAppear {
@@ -271,7 +284,8 @@ struct DulcetPlaylistRequestSheet: View {
         .presentationDragIndicator(.visible)
         .onChange(of: isOpen && !recipe.isActive) { _, isLong in height = isLong ? .large : .medium }
 #else
-        .frame(minWidth: 420, idealWidth: 460, minHeight: 320, idealHeight: isOpen ? 560 : 340) // design-token: allow the request's own window size on the Mac
+        .defaultFocus($isTyping, true)
+        .frame(width: 460, height: recipe.isActive ? 340 : isOpen ? 520 : 236) // design-token: allow the request's own window size on the Mac
 #endif
     }
 
@@ -371,6 +385,10 @@ struct DulcetPlaylistRequestSheet: View {
         }
         .frame(maxWidth: .infinity)
     }
+
+    private var makeTitle: String { recipe.isOutline ? DulcetStrings.playlistMake : DulcetStrings.playlistUpdate }
+
+    private func make() { maker.make(recipe, asked: asked) }
 
     private var progress: String {
         guard recipe.state == .working else { return DulcetStrings.playlistWaiting }

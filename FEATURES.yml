@@ -6514,6 +6514,57 @@
       }
     },
     {
+      "id": "playlists.libraries",
+      "title": "Playlists in My Library and in the Server Library: keep somebody else's, and put one's own there with the right to",
+      "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#299-my-library-in-the-apps",
+      "gates": [
+        "account:authenticated",
+        "extension:dulcetLibrary:4"
+      ],
+      "conformance": [],
+      "platforms": {
+        "macos": {
+          "status": "partial",
+          "reason": "Core: PlaylistLibrariesTest (each library's own list, a server playlist kept and let go, kept without the server and sent on reconnect, one's own put on the server with the right to and taken out without it, a server with one list), PlaylistDownloadTest and PlaylistColumnsMigrationTest in :core:jvmTest. The sidebar's two Playlists rows and the server's page were looked at in the Mac app against a disposable Dulcet Server; not yet a UI test.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "playlist-libraries-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server with two accounts, put a playlist into the Server Library on this platform, keep it from the other account and leave it again, and read each step back from the server."
+          }
+        },
+        "ios": {
+          "status": "partial",
+          "reason": "Core: PlaylistLibrariesTest (each library's own list, a server playlist kept and let go, kept without the server and sent on reconnect, one's own put on the server with the right to and taken out without it, a server with one list), PlaylistDownloadTest and PlaylistColumnsMigrationTest in :core:jvmTest. Both lists, + and \u2713, the menu's Add to and Remove from Server Library and a new playlist on the server were used on an iPhone 18 Pro simulator against a disposable Dulcet Server; not yet a UI test.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "playlist-libraries-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server with two accounts, put a playlist into the Server Library on this platform, keep it from the other account and leave it again, and read each step back from the server."
+          }
+        },
+        "ipados": {
+          "status": "partial",
+          "reason": "Core: PlaylistLibrariesTest (each library's own list, a server playlist kept and let go, kept without the server and sent on reconnect, one's own put on the server with the right to and taken out without it, a server with one list), PlaylistDownloadTest and PlaylistColumnsMigrationTest in :core:jvmTest. As iOS, looked at on an iPad simulator; not yet a UI test.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "playlist-libraries-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server with two accounts, put a playlist into the Server Library on this platform, keep it from the other account and leave it again, and read each step back from the server."
+          }
+        },
+        "tvos": {
+          "status": "planned",
+          "reason": "Apple TV keeps one list of every playlist the account may read this round (spec 29.9)."
+        },
+        "android": {
+          "status": "planned",
+          "reason": "Android keeps one list of every playlist the account may read this round (spec 29.9)."
+        },
+        "androidtv": {
+          "status": "planned",
+          "reason": "Android TV keeps one list of every playlist the account may read this round (spec 29.9)."
+        }
+      }
+    },
+    {
       "id": "playback.equalizer",
       "title": "EQ presets for stereo playback",
       "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#1215-equalizer",
