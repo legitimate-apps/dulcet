@@ -43,10 +43,8 @@ struct DulcetMacArtistPhotoPage<Hero: View, MenuItems: View, Content: View>: Vie
         .background(Color.dulcetWindow)
         .dulcetDetailNavigationTitle(title, visible: titleInBar)
         .dulcetPageBarItem(.more, isShown: !title.isEmpty) {
-            Menu(DulcetStrings.more, systemImage: "ellipsis", content: menu)
+            DulcetPageMoreMenu(identifier: "dulcet.artist.more", items: menu)
                 .modifier(DulcetToolbarMenuFollowsItsGlass())
-                .accessibilityLabel(DulcetStrings.more)
-                .accessibilityIdentifier("dulcet.artist.more")
         }
     }
 }

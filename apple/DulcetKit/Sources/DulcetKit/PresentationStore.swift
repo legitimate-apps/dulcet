@@ -1121,6 +1121,11 @@ public final class DulcetPresentationStore {
     }
 #endif
 
+#if os(macOS)
+    /// Where the column with the pages is in the window.
+    var pageColumn: CGRect = .zero
+#endif
+
     /// Pushes a page on top of the showing destination's stack.
     public func pushReaderPage(_ route: DulcetReaderRoute) { pushReaderPage(route, from: nil) }
 
