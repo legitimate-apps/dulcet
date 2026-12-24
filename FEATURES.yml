@@ -8212,6 +8212,56 @@
           "reason": "Support is not offered on a television (spec 18.13)."
         }
       }
+    },
+    {
+      "id": "server.administration",
+      "title": "Server settings in the app for an administrator: where requests go, the Lidarr connection, requests that need an album, and who may add playlists to the server library",
+      "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#30-dulcet-api",
+      "gates": [
+        "server:dulcet.session:1"
+      ],
+      "conformance": [],
+      "platforms": {
+        "macos": {
+          "status": "partial",
+          "reason": "The page is compiled and wired into Settings for an administrator of a Dulcet Server. ServerAdministrationTest (core) covers the sign-in, the kept session, an unencrypted connection and its end; DulcetServerAdminTests (DulcetKit) covers the page's model; ApiAuthTest covers the server's side. OBSERVED on macOS: not yet looked at.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "server-administration-ui-proof",
+            "reason": "A UI test on a Mac must open Settings, Server against the local disposable Dulcet Server, connect a stand-in for Lidarr and read the state back."
+          }
+        },
+        "ios": {
+          "status": "partial",
+          "reason": "The page is compiled and wired into Settings for an administrator of a Dulcet Server. ServerAdministrationTest (core) covers the sign-in, the kept session, an unencrypted connection and its end; DulcetServerAdminTests (DulcetKit) covers the page's model; ApiAuthTest covers the server's side. OBSERVED 2026-12-23 on an iPhone simulator against a local disposable Dulcet Server: choosing Lidarr, connecting to a stand-in for it, and the list of requests that need an album.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "server-administration-ui-proof",
+            "reason": "A UI test on iPhone must open Settings, Server against the local disposable Dulcet Server, connect a stand-in for Lidarr and read the state back."
+          }
+        },
+        "ipados": {
+          "status": "partial",
+          "reason": "The page is compiled and wired into Settings for an administrator of a Dulcet Server. ServerAdministrationTest (core) covers the sign-in, the kept session, an unencrypted connection and its end; DulcetServerAdminTests (DulcetKit) covers the page's model; ApiAuthTest covers the server's side. OBSERVED 2026-12-23 on an iPad simulator against a local disposable Dulcet Server: the page and the list of requests that need an album.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "server-administration-ui-proof",
+            "reason": "A UI test on iPad must open Settings, Server against the local disposable Dulcet Server, connect a stand-in for Lidarr and read the state back."
+          }
+        },
+        "tvos": {
+          "status": "n/a",
+          "reason": "Server settings are offered on iPhone, iPad and Mac, never on a television."
+        },
+        "android": {
+          "status": "planned",
+          "reason": "The page is Apple only for now."
+        },
+        "androidtv": {
+          "status": "n/a",
+          "reason": "Server settings are not offered on a television."
+        }
+      }
     }
   ]
 }

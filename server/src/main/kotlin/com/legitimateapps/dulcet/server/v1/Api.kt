@@ -111,12 +111,13 @@ suspend fun ApplicationCall.send(value: JsonElement, status: Int = 200, etag: St
     // An answer made outside a transaction, with somebody else's server asked in between, goes only to who may still have it.
     if(!deferred && request.httpMethod==HttpMethod.Get) attributes.getOrNull(askedKey)?.let { (p,scopes) -> ctx?.apiAuth?.live(p,*scopes.toTypedArray()) }
     val effectiveTag = etag ?: if (cacheable && request.httpMethod == HttpMethod.Get && status == 200 && ctx != null) "${ctx.journal.instanceId}.${hash(value.toString())}" else null
+    val admin = attributes.getOrNull(askedKey)?.second?.contains("admin") == true
     val quoted = effectiveTag?.let { if (it.startsWith('"')) it else "\"$it\"" }
     if (quoted != null) {
         header(HttpHeaders.ETag, quoted)
-        header(HttpHeaders.CacheControl, "private")
+        header(HttpHeaders.CacheControl, if (admin) "private, no-store" else "private")
         header(HttpHeaders.Vary, "Authorization")
-    }
+    } else if (admin && response.headers[HttpHeaders.CacheControl] == null) header(HttpHeaders.CacheControl, "no-store")
     attributes.getOrNull(syncKey)?.let { header("Dulcet-Sync-Cursor",it) }
     if (quoted != null && request.httpMethod == HttpMethod.Get && request.headers[HttpHeaders.IfNoneMatch]?.split(',')?.map(String::trim)?.any { it == quoted || it == "W/$quoted" || it == "*" } == true) {
         attributes.put(responseKey, CachedResponse("",304,quoted,j()))
@@ -264,7 +265,7 @@ class DulcetApi(private val ctx: ServerContext) {
             whole(ctx).get("/capabilities") {
                 val header=call.request.headers[HttpHeaders.Authorization]
                 val p=header?.let { call.principal(ctx) }
-                val fields=j("apiVersion" to "1.0","server" to serverInfo(),"capabilities" to j("dulcet.sync" to j("versions" to listOf(1)),"dulcet.home" to j("versions" to listOf(1))).let { kotlinx.serialization.json.JsonObject(it + (if(ctx.config.routes.isNotEmpty()) j("dulcet.routes" to j("versions" to listOf(1))) else j()) + (if(ctx.config.discover.enabled) j("dulcet.discover" to j("versions" to listOf(1))) else j()) + (if(ctx.config.discover.wishlistEnabled) j("dulcet.wishlist" to j("versions" to listOf(1)),"dulcet.wishJobs" to j("versions" to listOf(1))) else j())) },"limits" to j("maxPageSize" to 500,"maxBatchSize" to 500,"maxAlbumTracks" to 500,"syncRetentionDays" to 90,"maxTokenLifetimeDays" to 365,"mediaUrlTtlSeconds" to 21600,"artworkUrlTtlSeconds" to 604800),"auth" to j("flows" to listOf("authorization_code","device_code","refresh_token","personal_token"),"scopes" to API_SCOPES.toList()))
+                val fields=j("apiVersion" to "1.0","server" to serverInfo(),"capabilities" to j("dulcet.sync" to j("versions" to listOf(1)),"dulcet.session" to j("versions" to listOf(1)),"dulcet.home" to j("versions" to listOf(1))).let { kotlinx.serialization.json.JsonObject(it + (if(ctx.config.routes.isNotEmpty()) j("dulcet.routes" to j("versions" to listOf(1))) else j()) + (if(ctx.config.discover.enabled) j("dulcet.discover" to j("versions" to listOf(1))) else j()) + (if(ctx.config.discover.wishlistEnabled) j("dulcet.wishlist" to j("versions" to listOf(1)),"dulcet.wishJobs" to j("versions" to listOf(1))) else j())) },"limits" to j("maxPageSize" to 500,"maxBatchSize" to 500,"maxAlbumTracks" to 500,"syncRetentionDays" to 90,"maxTokenLifetimeDays" to 365,"mediaUrlTtlSeconds" to 21600,"artworkUrlTtlSeconds" to 604800),"auth" to j("flows" to listOf("authorization_code","device_code","refresh_token","personal_token"),"scopes" to API_SCOPES.toList()))
                 call.send(if(p==null) fields else JsonObject(fields+j("permissions" to j("scopes" to p.scopes.toList(),"download" to ("media:read" in p.scopes && ctx.apiUsers.download(p.user.id)),"admin" to ("admin" in p.scopes)))))
             }
             get("/openapi.yaml") { call.respondText(DulcetApi::class.java.classLoader.getResourceAsStream("dulcet-api/openapi.yaml")!!.bufferedReader().use { it.readText() },ContentType.parse("application/yaml")) }

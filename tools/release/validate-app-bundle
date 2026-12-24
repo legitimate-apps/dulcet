@@ -55,6 +55,7 @@ URL_HOSTS = {
     "support.apple.com",       # the Keychain help link on the connect screen
     "getdulcet.com",           # the privacy policy linked from the support page (spec §18.13)
     "apps.apple.com",          # the App Store's subscription settings, opened from the same page on a Mac
+    "musicbrainz.org",         # its album search, opened in the browser from the administrators' Server page (spec §22.3)
     "music.example.com",       # the server field's placeholder (a reserved example domain)
     "music.example.invalid",   # a design-capture fixture compiled into shared Swift (reserved .invalid)
     "query.invalid",           # a base the Kotlin core resolves relative queries against (reserved .invalid)

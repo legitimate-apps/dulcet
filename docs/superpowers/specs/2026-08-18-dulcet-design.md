@@ -8297,7 +8297,8 @@ routes existed for `DulcetMacRelease`). `tools/verify_release_policy.py` now hol
   (OBSERVED 2026-09-26): the bare scheme prefixes in UI copy, `www.apple.com` (plist DTDs),
   `support.apple.com`, `music.example.com` (a placeholder), `music.example.invalid` and
   `query.invalid` (reserved names in shared code), `localhost` and `127.0.0.1` (Ktor's default and a
-  loopback pattern), and `ktor.io` and `youtrack.jetbrains.com` (library diagnostics). The authority
+  loopback pattern), and `ktor.io` and `youtrack.jetbrains.com` (library diagnostics). Since then
+  `musicbrainz.org` is on it: its album search, opened in the browser from the Server page. The authority
   is captured, then parsed rather than merely matched: userinfo up to the last `@` is dropped, a
   bracketed IPv6 literal is a host of its own, percent-escapes are decoded, and a *captured*
   authority that parses to neither a hostname nor an IP literal is refused. The capture is an
@@ -8783,11 +8784,38 @@ each song whether the server has it, and leads to its artist, `deezer:` in `/dis
 Radiohead ISRC Deezer names a collection by several artists, MusicBrainz the studio album. Additive: `isrc` and
 `deezerArtistId` in `externalIds`, `artistItem` on an album page's item.
 
+**2026-12-23 — The Mac's Songs are as long as the server's list, and the reader can go to a place in it (§16.9, §16.12).**
+Where the server gives a total, the table has a row for every song and one that is not read yet is empty: it
+takes no selection, menu, play or drag, and VoiceOver passes over it. When the table rests on such rows, the
+reader reads the window anew at their positions with the page after it (`jumpToPositions`); a newer place ends
+the read for an older one. Offline, with words typed or without a total the table has the rows it has. While
+another order is read whose first rows are not here, the rows of the order left stay.
+
+**2026-12-23 — Dulcet API v1 gains `POST /session` (§30).** The apps use `/rest` with the password they
+keep, and an administrator's page needs Dulcet API. A second sign-in in a browser would only be in the
+person's way, and an administrator's rights must not ride in a `/rest` query. So an app may exchange the
+password, sent in the body, for the token endpoint's access and refresh token. Only the password counts:
+the `t` and `s` of `/rest` stand in URLs. The limits are the sign-in page's; `admin` stays with
+administrators; the grant can be seen and revoked under `/me/tokens` and ends with the password.
+Announced as `dulcet.session` v1; without it the app shows no administrator's page.
+The stored password goes only over HTTPS by itself; over plain HTTP the person types it. The session is
+kept in the Keychain on that device and revoked on the server when the account is removed.
+
+**2026-12-23 — A scan takes nothing out of a library (§29).** When a scan divided an album, whoever had added
+it kept a row for an album that was gone, and so lost its songs, their favourite and their rating; a song that
+left an added album was lost to them too. Now each song that goes to another album stays in their library as a
+song, with the time the album was added. The new albums are not added, since they may hold many songs the
+person never chose. That holds for songs whose files are away during that scan, for songs that go on as another
+edition, and for an album that joins one that was there already, unless the person had added that one too. Two
+copies of one release still become one, and an album that only gets another name stays added. The favourite, the
+rating and the play count of a divided album go to the part with most of its songs, of equal parts the one with
+the lowest id. The library clock `changed` moves for each person whose rows a scan rewrites.
+
 **2026-12-23 — An added album brings its songs into My Library, and one song can leave alone (§29.9;
 `dulcetLibrary` version 3).** An added album stood under Albums only: its songs were missing under Songs, in
 their count and in Shuffle, and removing one song removed the album. With `albumSongs=true` the server lists
 and counts them, worked out on every read and stored nowhere, so a song a scan brings is in at once. Removing
-one song replaces the album's row by rows for its other songs. A scan moves no library clock, so the answer
+one song replaces the album's row by rows for its other songs. A scan that brings songs moves no library clock, so the answer
 also has a figure over the song ids (`songSet`), which the app compares and checks its own set against. The
 probe the app sends at each start used to compare the clock alone. The answer says when each item was added
 too (`dulcetAdded`), and Recently Added goes by it. The server's tables stay as they are, the device keeps the
