@@ -85,8 +85,9 @@ object SongOrder {
     }
 
     /** Out for less than a year, by its oldest copy. Where only the year is known, the middle of it stands for the day. */
-    private fun isNew(song: Song, today: LocalDate): Boolean = song.copies.all { copy ->
-        val date = copy.released ?: return false
+    private fun isNew(song: Song, today: LocalDate) = isNew(song.copies.map { it.released }, today)
+    internal fun isNew(released: List<String?>, today: LocalDate): Boolean = released.all { copy ->
+        val date = copy ?: return false
         val day = runCatching { LocalDate.parse(date.take(10)) }.getOrNull() ?: date.take(4).toIntOrNull()?.let { LocalDate.of(it, 7, 1) } ?: return false
         day > today.minusYears(1)
     }
@@ -95,11 +96,11 @@ object SongOrder {
     private const val DEEZER = 2.5
     private const val NEAR = 6.0
     private const val FAR = 60
-    private const val LIFT = 10
+    internal const val LIFT = 10
     /** The list ends at 100; a few of those are left out as doubles. */
     private const val WHOLE = 90
     /** Songs whose place on a list of December says little; with [SeasonalAlbums.isChristmasSong]. */
-    private val season = Regex("\\b(december|holidays?|santa|sleigh|reindeer|snowman)\\b", RegexOption.IGNORE_CASE)
+    internal val season = Regex("\\b(december|holidays?|santa|sleigh|reindeer|snowman)\\b", RegexOption.IGNORE_CASE)
     private val part = Regex("\\b(part|pt|parts|vol|volume|no)\\b\\.?\\s*(\\d|[ivx]+\\b|one|two)", RegexOption.IGNORE_CASE)
 
     /** Cheap and only ever too generous, so that thousands of recordings of songs not held here cost nothing. */
