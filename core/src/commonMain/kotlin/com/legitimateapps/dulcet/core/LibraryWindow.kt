@@ -2392,9 +2392,11 @@ private fun CacheCoverage.toPublic(): LibraryCoverage = when (this) {
  */
 internal class AlbumDetailWindow(
     reader: LibraryReader,
-    private val album: LibraryQuery.Album,
+    asked: LibraryQuery.Album,
     listener: (LibraryPublication) -> Unit,
-) : ReaderHandle(reader, album, listener) {
+) : ReaderHandle(reader, asked, listener) {
+    /** The album asked for, or the one that has taken its place on the server since. */
+    private var album = asked
     private var gone = false
 
     /** Fresh only when its MEMBERSHIP was read under the current epoch (review finding S1). */
@@ -2441,6 +2443,12 @@ internal class AlbumDetailWindow(
                 failure = null
                 internalFailure = false
                 gone = false
+            }
+            is DetailReadResult.Replaced -> {
+                failure = null
+                internalFailure = false
+                gone = false
+                album = album.copy(rawId = result.rawId)
             }
             DetailReadResult.Gone -> {
                 failure = null

@@ -899,11 +899,16 @@ internal class PlaylistEditor(
     suspend fun appendAlbum(playlistId: String, albumRawId: String): PlaylistEditRecord {
         reader.checkConfined()
         val cached = cache.album(albumRawId)
+        var album = albumRawId
         if (cached == null || !cached.detailComplete) {
             if (!reader.online) return PlaylistEditRecord.NotCached
-            if (reader.readAlbumDetail(albumRawId) != DetailReadResult.Read) return PlaylistEditRecord.NotCached
+            when (val read = reader.readAlbumDetail(albumRawId)) {
+                DetailReadResult.Read -> Unit
+                is DetailReadResult.Replaced -> album = read.rawId
+                else -> return PlaylistEditRecord.NotCached
+            }
         }
-        val tracks = cache.albumTracks(albumRawId).map { it.rawId }
+        val tracks = cache.albumTracks(album).map { it.rawId }
         if (tracks.isEmpty()) return PlaylistEditRecord.NotCached
         return append(playlistId, tracks)
     }

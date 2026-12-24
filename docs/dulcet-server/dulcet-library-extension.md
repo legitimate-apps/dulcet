@@ -26,6 +26,11 @@ playlists, starred lists and the rest. It always means the item's own row: a son
 through its album does not carry it, in any version. Clients that do not know the extension ignore the attribute,
 as the OpenSubsonic spec requires of unknown fields.
 
+An album whose files another release has replaced gets a new id, and its songs keep theirs. `getAlbum`
+with the old id still answers error 70, with the album that took its place in the error's
+`dulcetReplacedBy`, when there is exactly one and the caller may see it. People's favourites and My
+Library entries have moved to it already.
+
 ## `addToDulcetLibrary`
 
 | Parameter | Repeatable | Meaning |

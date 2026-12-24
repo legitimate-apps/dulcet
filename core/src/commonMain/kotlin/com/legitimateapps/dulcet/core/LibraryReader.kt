@@ -1475,11 +1475,13 @@ internal class LibraryReader(
      */
     internal suspend fun readAlbumDetail(albumRawId: String): DetailReadResult {
         var seq = 0L
+        var replacement: String? = null
         return try {
             val parameters = mapOf("id" to albumRawId)
             val sent = send("getAlbum", parameters)
             // The sequence is known before the envelope is judged: a not-found is recorded with it.
             seq = sent.issueSeq
+            replacement = sent.replacement()?.takeIf { it != albumRawId }
             sent.requireOk("getAlbum", parameters)
             val scanning = sent.before?.scanning ?: true
             val epochKey = sessionEpoch?.key
@@ -1501,11 +1503,18 @@ internal class LibraryReader(
         } catch (failure: Throwable) {
             val error = failure.asReaderError()
             if (error.isNotFound() && seq > 0) {
+                // Read first: the songs that are in the new album are not gone with this one.
+                val followed = replacement?.let { readAlbumDetail(it) }
+                if (followed is DetailReadResult.Failed || followed == DetailReadResult.Refused) return followed
                 cache.markAlbumNotFound(seq, albumRawId)
                 // A gone album holds no scan-time read to re-read once the scan ends.
                 detailsReadWhileScanning -= albumRawId
                 liveDetailReads[albumRawId] = cache.now()
-                DetailReadResult.Gone
+                when (followed) {
+                    DetailReadResult.Read -> DetailReadResult.Replaced(checkNotNull(replacement))
+                    is DetailReadResult.Replaced -> followed
+                    else -> DetailReadResult.Gone
+                }
             } else {
                 DetailReadResult.Failed(error)
             }
@@ -1537,6 +1546,10 @@ internal class SentResponse(
     val response: LibraryEndpointResponse,
 ) {
     /** Returns this response when its envelope is `ok`; a failure envelope throws its [DomainError]. */
+    /** The album that Dulcet Server says took the place of the one asked for: another release's files came in for it. */
+    fun replacement(): String? = ((parseLibraryEnvelope(response.body)?.payload?.get("error") as? JsonObject)
+        ?.get("dulcetReplacedBy") as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
+
     suspend fun requireOk(endpoint: String, parameters: Map<String, String>): SentResponse {
         LibraryEndpointTransport { _, _ -> response }.checkedRequest(endpoint, parameters)
         return this
@@ -1556,6 +1569,9 @@ internal expect fun currentThreadIdentity(): Long
 internal sealed interface DetailReadResult {
     data object Read : DetailReadResult
     data object Gone : DetailReadResult
+
+    /** Gone, and the album in its place, [rawId], was read. */
+    data class Replaced(val rawId: String) : DetailReadResult
     data class Failed(val error: DomainError) : DetailReadResult
 
     /** Not sent: the reader went offline while the read waited ([ReaderSendRefused]). Owed, not failed. */
