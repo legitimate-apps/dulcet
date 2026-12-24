@@ -323,7 +323,7 @@ public enum DulcetArtworkSizeBucket: Int, Sendable, Hashable, CaseIterable {
     }
 }
 
-public struct DulcetProviderItemID: Sendable, Hashable {
+public struct DulcetProviderItemID: Sendable, Hashable, Codable {
     public let providerInstanceID: String
     public let rawID: String
 
@@ -902,6 +902,11 @@ public struct DulcetAudioFormat: Sendable, Hashable {
     /// The song's Dolby Atmos mix is what plays (spec §29.4): the plan the server accepted asked
     /// for the mix, after any fallback to stereo. Never just the song having one.
     public let isDolbyAtmos: Bool
+
+    /// What plays has lost nothing: a file of one of these kinds, not a smaller copy made from it.
+    var isLossless: Bool {
+        !isDolbyAtmos && ["FLAC", "ALAC", "WAV", "AIFF"].contains(codec.prefix { $0 != " " }.uppercased())
+    }
 
     public init(codec: String, sampleRateKilohertz: Double, isDolbyAtmos: Bool = false) {
         self.codec = codec

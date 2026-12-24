@@ -65,6 +65,21 @@ internal object OnDeviceMedia {
         return DownloadedTrackSets(local, downloaded, newestFirst(kept))
     }
 
+    /** Which of [among] can play from this device: only their files are checked, however much is downloaded. */
+    fun localTracks(
+        database: DulcetDatabase,
+        serverId: String,
+        fileSystem: FileSystem?,
+        root: Path?,
+        among: Set<String>,
+    ): Set<String> {
+        if (among.isEmpty()) return emptySet()
+        return database.downloadsQueries.selectDownloadsForServer(serverId).executeAsList().filter {
+            it.raw_id in among && stateIsPlayable(it.state) &&
+                fileIsPlayable(fileSystem, root, it.file_relative_path, it.expected_byte_length)
+        }.mapTo(mutableSetOf()) { it.raw_id }
+    }
+
     /** A kept download; [automaticAddedAt] is when its song joined the library, for an automatic one. */
     internal data class KeptDownload(val rawId: String, val automaticAddedAt: Long?)
 

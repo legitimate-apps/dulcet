@@ -210,17 +210,23 @@ struct DulcetRootTitle: ViewModifier {
     }
 }
 
+#if os(iOS)
+struct DulcetAccountButton: View {
+    @Environment(\.dulcetOpenAccount) private var open
+    var body: some View {
+        Button(action: open) { Image(systemName: "person.crop.circle") }
+            .accessibilityLabel(DulcetStrings.accountSection)
+            .accessibilityIdentifier("dulcet.account.open")
+    }
+}
+#endif
+
 struct DulcetAccountToolbar: ViewModifier {
     var isEnabled = true
-    @Environment(\.dulcetOpenAccount) private var open
     func body(content: Content) -> some View {
 #if os(iOS)
         content.toolbar {
-            if isEnabled { ToolbarItem(placement: .topBarTrailing) {
-                Button(action: open) { Image(systemName: "person.crop.circle") }
-                    .accessibilityLabel(DulcetStrings.accountSection)
-                    .accessibilityIdentifier("dulcet.account.open")
-            } }
+            if isEnabled { ToolbarItem(placement: .topBarTrailing) { DulcetAccountButton() } }
         }
 #else
         content
