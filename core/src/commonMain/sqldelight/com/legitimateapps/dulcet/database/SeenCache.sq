@@ -527,6 +527,11 @@ insertListMember:
 INSERT OR REPLACE INTO cache_list_member(server_id, list_key, position, item_kind, raw_id)
 VALUES (?, ?, ?, ?, ?);
 
+copyListMembers:
+INSERT OR REPLACE INTO cache_list_member(server_id, list_key, position, item_kind, raw_id)
+SELECT server_id, :to_list, position, item_kind, raw_id FROM cache_list_member
+WHERE server_id = :server_id AND list_key = :from_list;
+
 selectListMembers:
 SELECT position, item_kind, raw_id FROM cache_list_member
 WHERE server_id = ? AND list_key = ?

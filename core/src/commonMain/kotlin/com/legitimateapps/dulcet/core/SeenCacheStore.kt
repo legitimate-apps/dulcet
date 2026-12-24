@@ -1162,6 +1162,13 @@ internal class BoundSeenCache internal constructor(
         }
     }
 
+    /** Makes the list [state] names hold the rows of the list [from], and nothing else. */
+    fun copyList(from: String, state: CachedListState) = database.transaction {
+        saveListInTransaction(state)
+        queries.deleteListMembers(serverId, state.listKey)
+        queries.copyListMembers(to_list = state.listKey, server_id = serverId, from_list = from)
+    }
+
     fun saveListState(state: CachedListState) = saveListInTransaction(state)
 
     private fun saveListInTransaction(state: CachedListState) {

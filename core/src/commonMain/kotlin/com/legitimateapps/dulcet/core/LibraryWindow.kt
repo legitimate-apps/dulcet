@@ -1644,7 +1644,7 @@ internal class ListWindow(
         val target = normalizeCatalogIndexLetter(letter) ?: return
         val mode = letterJumpMode() ?: return
         val current = published
-        val state = cache.listState(shownListKey)
+        val state = cache.listState(spec.listKey)
         val allHere = publishedSongsOrder?.whole == true
         val firstOffset = if (allHere) 0 else state?.firstLoadedOffset ?: 0
         val placement = knownPlacement(current, firstOffset, state?.windowEpoch, mode)
@@ -1910,13 +1910,11 @@ internal class ListWindow(
         }
     }
 
-    /** The stored list this page shows: its own piece, or without the server the copy that begins at the top. */
-    private val shownListKey: String
-        get() = if (query == WholeAlbumList.QUERY && !reader.online) reader.wholeAlbums.listKeyWithoutServer() else spec.listKey
-
     private fun listSnapshot(): LibraryPublication {
-        val listKey = shownListKey
-        val state = cache.listState(listKey)
+        val restored = query == WholeAlbumList.QUERY && (!reader.online || reader.serverUnreachable) && reader.wholeAlbums.restorePage()
+        // A page read before that no longer fits what the list holds now.
+        if (restored) generation += 1
+        val state = cache.listState(spec.listKey)
         filteredSongs(state)?.let { songs ->
             val (sort, filter) = songsChoice ?: ("title" to "all")
             touchShown(spec.listKey)
@@ -1928,8 +1926,8 @@ internal class ListWindow(
         if (state == null || (state.endLoadedOffset == state.firstLoadedOffset && !liveThisSession && state.coverage != CacheCoverage.Complete)) {
             return catalogPreview() ?: localViewOrEmpty()
         }
-        touchShown(listKey)
-        val (read, readPositions) = itemsOf(cache.listRows(listKey), dedupe = true)
+        touchShown(spec.listKey)
+        val (read, readPositions) = itemsOf(cache.listRows(spec.listKey), dedupe = true)
         val songsOrder = songsOrder(state)
         if (query is LibraryQuery.Songs && read.isEmpty() && cache.localTracks().isNotEmpty()) return localViewOrEmpty(forceSeen = true)
         // Pending playlist creates, deletes and renames are overlaid like a pending star (§18.6).
@@ -1947,6 +1945,10 @@ internal class ListWindow(
         publishedPositions = positions
         val current = reader.sessionEpoch
         val liveUnderCurrent = liveThisSession && current != null && state.windowEpoch == current.key
+        if (restored && pendingAnchor == null && published.isNotEmpty()) {
+            val place = items.indexOfFirst { it.rawId == viewportFirstRawId }
+            if (place >= 0) pendingAnchor = LibraryAnchor(items[place].rawId, place)
+        }
         val anchor = pendingAnchor.also { pendingAnchor = null }
         return LibraryPublication(
             query = query,

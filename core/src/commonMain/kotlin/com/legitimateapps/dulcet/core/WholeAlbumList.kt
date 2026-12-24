@@ -11,7 +11,7 @@ import kotlinx.coroutines.launch
  * A page's own list is one connected piece, and a letter far down puts another in its place. Without
  * the server that page would begin at the letter. This copy is read from the top while the page is open
  * and nobody scrolls, one request at a time, and never on a metered or constrained network. Its page
- * shows it only without the server (§16.14).
+ * takes it over only without the server (§16.14).
  *
  * It is read again only when the server's albums are others than the ones it was read of, whatever the
  * scans since: [CachedListState.windowEpoch] holds what the server said of them then, not a scan.
@@ -49,12 +49,20 @@ internal class WholeAlbumList(private val reader: LibraryReader) {
         job = null
     }
 
-    /** The list to show without the server: the copy, unless the page's own begins as early and goes as far. */
-    fun listKeyWithoutServer(): String {
-        val copy = reader.cache.listState(LIST_KEY)?.takeIf { it.endLoadedOffset > 0 } ?: return spec.listKey
-        val own = reader.cache.listState(spec.listKey) ?: return LIST_KEY
-        if (copy.coverage == CacheCoverage.Complete) return LIST_KEY
-        return if (own.firstLoadedOffset == 0 && own.endLoadedOffset >= copy.endLoadedOffset) spec.listKey else LIST_KEY
+    /**
+     * Without the server: gives the page's list the rows of the copy where that holds more, and says
+     * whether it did. They are of no scan, so the first read with the server back replaces them.
+     */
+    fun restorePage(): Boolean {
+        val copy = reader.cache.listState(LIST_KEY)?.takeIf { it.endLoadedOffset > 0 } ?: return false
+        val own = reader.cache.listState(spec.listKey)
+        if (own != null) {
+            val hasStart = own.firstLoadedOffset == 0 && own.endLoadedOffset > 0
+            // A copy still being read must not take away rows further down that somebody looks at.
+            if (copy.endLoadedOffset < own.endLoadedOffset || (hasStart && copy.endLoadedOffset == own.endLoadedOffset)) return false
+        }
+        reader.cache.copyList(LIST_KEY, copy.copy(listKey = spec.listKey, windowEpoch = null, lastAccessWall = reader.cache.now()))
+        return true
     }
 
     private fun mayRead() = reader.online && !reader.networkConstrained

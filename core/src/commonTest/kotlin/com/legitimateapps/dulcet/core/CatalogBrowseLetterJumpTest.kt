@@ -519,9 +519,18 @@ class CatalogBrowseLetterJumpTest {
         advanceUntilIdle()
         assertEquals(all, pubs.ids())
         assertEquals(0, pubs.last.leadingOffset)
+        assertEquals("al-P-0", pubs.last.anchor?.itemRawId, "the rows on the screen stay")
         handle.jumpToLetter("C")
         advanceUntilIdle()
         assertEquals("al-C-0", pubs.last.anchor?.itemRawId)
         assertEquals(all, pubs.ids())
+
+        val at = pubs.ids().indexOf("al-C-0")
+        handle.setViewport(at, at + 5)
+        reader.setOnline(true)
+        advanceUntilIdle()
+        assertEquals(LibraryFreshness.Live, pubs.last.freshness)
+        assertEquals("al-C-0", pubs.last.anchor?.itemRawId ?: "al-C-0")
+        assertTrue("al-C-0" in pubs.ids())
     }
 }
