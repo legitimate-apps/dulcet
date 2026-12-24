@@ -20,6 +20,7 @@ class OpenSongTest {
     private val song = ByteArray(1_500_000) { (it * 31 + it / 7919).toByte() }
     private val asked = CopyOnWriteArrayList<Int>()
     @Volatile private var refuse = 0
+    @Volatile private var stall = false
 
     private fun playing(shortBy: Int = 0, block: suspend (OpenSong) -> Unit) {
         val threads = Executors.newCachedThreadPool()
@@ -30,6 +31,7 @@ class OpenSongTest {
                 asked += start
                 if (refuse > 0) { refuse--; x.sendResponseHeaders(404, -1); x.close(); return@createContext }
                 x.sendResponseHeaders(206, 0)
+                if (stall) { stall = false; x.responseBody.write(song, start, 70_000); x.responseBody.flush(); runCatching { Thread.sleep(60_000) }; return@createContext }
                 // A head start, then slower than it is read.
                 runCatching { x.responseBody.use { out -> for (at in start until song.size - shortBy step 20_000) { out.write(song, at, minOf(20_000, song.size - shortBy - at)); out.flush(); if (at - start > 300_000) Thread.sleep(2) } } }
             }
@@ -72,5 +74,27 @@ class OpenSongTest {
     @Test fun `an address that stopped working is asked for again`() {
         refuse = 2
         playing { open -> assertContentEquals(song.copyOfRange(0, 300_000), open.range(0, 300_000)) }
+    }
+
+    @Test fun `a song that stops arriving is asked for again`() {
+        stall = true
+        playing { open -> assertContentEquals(song.copyOfRange(0, 300_000), open.range(0, 300_000)) }
+        assertEquals(2, asked.size)
+    }
+
+    @Test fun `one that cannot be had is over, and one let go asks for nothing more`() {
+        refuse = 100
+        playing { open ->
+            assertFailsWith<java.io.IOException> { open.read(0, 1_000) }
+            assertTrue(open.failed)
+        }
+        refuse = 0; asked.clear()
+        playing { open ->
+            open.read(0, 1_000)
+            open.close()
+            assertFailsWith<java.io.IOException> { open.read(400_000, 1_000) }
+            kotlinx.coroutines.delay(1_000)
+            assertEquals(1, asked.size)
+        }
     }
 }

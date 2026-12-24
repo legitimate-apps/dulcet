@@ -68,7 +68,7 @@ internal class Players(private val assistant: MusicAssistant, private val settin
 
     /** Has [player] fetch [media] (a Music Assistant uri) and answers with the address it is handed. */
     suspend fun play(player: Player, media: String): Handed = try { hand(player, media) } catch (error: MusicAssistantFailure) {
-        if (error.status == 409 || !UNAVAILABLE.containsMatchIn(error.message.orEmpty())) throw error
+        if (error.status == 409 || player.queue != null && !UNAVAILABLE.containsMatchIn(error.details)) throw error
         // It lost sight of the player, as after a restart on either side.
         player.queue = null
         signOn()

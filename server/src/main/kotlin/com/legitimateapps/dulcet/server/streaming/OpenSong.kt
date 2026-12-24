@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -16,6 +17,9 @@ import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.time.Duration
+
+/** A song from a service that did not come or did not go on. Its text names nothing but the reason, so a log may have it. */
+internal class SongFailure(message: String) : IOException(message)
 
 /**
  * One song from a streaming service while somebody listens to it. It is held in memory only and
@@ -39,6 +43,8 @@ internal class OpenSong(
     private var running = false
     private var body: InputStream? = null
     private var failure: Throwable? = null
+    /** Whether it broke for good; whoever wants the song then opens it anew. */
+    val failed get() = synchronized(lock) { failure != null }
     private val wake = Channel<Unit>(Channel.CONFLATED)
     /** Changes whenever there is something new to read. */
     private val news = MutableStateFlow(0)
@@ -49,9 +55,10 @@ internal class OpenSong(
         var broken: URI? = null
         var failures = 0
         while (true) {
-            val start = synchronized(lock) { missing(at)?.also { at = it }.also { running = it != null } }
+            ensureActive()
+            // Together, or a jump in between would put the old place's sound at the new one.
+            val (start, mine) = synchronized(lock) { missing(at)?.also { at = it }.also { running = it != null } to move }
             if (start == null) { wake.receive(); continue }
-            val mine = synchronized(lock) { move }
             var uri: URI? = null
             try {
                 uri = address(broken)
@@ -84,7 +91,7 @@ internal class OpenSong(
             HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(20)).header("Range", "bytes=$start-").build(), HttpResponse.BodyHandlers.ofInputStream(),
         )
         response.body().use { input ->
-            if (response.statusCode() != 206) throw IOException("status ${response.statusCode()}")
+            if (response.statusCode() != 206) throw SongFailure("status ${response.statusCode()}")
             synchronized(lock) { if (move != mine) return true; body = input }
             val buffer = ByteArray(16 * 1024)
             while (true) {
@@ -92,7 +99,7 @@ internal class OpenSong(
                 val more = synchronized(lock) {
                     if (move != mine) return true
                     // A song may end a little before the length it declared; the rest is silence. One that breaks off is asked for again.
-                    if (read < 0 && size - at > SHORT) throw IOException("the song broke off")
+                    if (read < 0 && size - at > SHORT) throw SongFailure("the song broke off")
                     if (read < 0) while (at < size) fill(buffer.apply { fill(0) }, buffer.size) else fill(buffer, read)
                     at < size && (at % BLOCK != 0L || filled[(at / BLOCK).toInt()] < length((at / BLOCK).toInt()))
                 }
@@ -124,6 +131,7 @@ internal class OpenSong(
         val block = (offset / BLOCK).toInt()
         val into = (offset % BLOCK).toInt()
         var movedAt = 0L
+        var newsAt = System.nanoTime()
         return withTimeoutOrNull(WAIT_MILLIS) {
             var part: ByteArray? = null
             while (part == null) {
@@ -133,7 +141,9 @@ internal class OpenSong(
                     else {
                         failure?.let { throw it }
                         // Two readers far apart would pull the request to and fro, so each moves it now and then only.
-                        val coming = running && offset >= at - at % BLOCK && offset <= at + SOON
+                        // A request that has brought nothing for a while is given up and made again.
+                        val stalled = System.nanoTime() - maxOf(newsAt, movedAt) > STALL_NANOS
+                        val coming = !stalled && running && offset >= at - at % BLOCK && offset <= at + SOON
                         if (!coming && System.nanoTime() - movedAt > PATIENCE_NANOS) {
                             movedAt = System.nanoTime()
                             at = offset - into
@@ -145,16 +155,17 @@ internal class OpenSong(
                         }
                     }
                 }
-                if (part == null) withTimeoutOrNull(1_000) { news.first { it != seen } }
+                if (part == null && withTimeoutOrNull(1_000) { news.first { it != seen } } != null) newsAt = System.nanoTime()
             }
             used = System.nanoTime()
             part
-        } ?: throw IOException("the song stopped arriving")
+        } ?: throw SongFailure("the song stopped arriving")
     }
 
     fun close() {
         job.cancel()
-        synchronized(lock) { move++; runCatching { body?.close() }; body = null; blocks.fill(null); filled.fill(0) }
+        synchronized(lock) { failure = failure ?: SongFailure("the song was let go"); move++; runCatching { body?.close() }; body = null; blocks.fill(null); filled.fill(0) }
+        news.value++
     }
 
     companion object {
@@ -166,5 +177,6 @@ internal class OpenSong(
         private const val SHORT = 160 * 1024L
         private const val WAIT_MILLIS = 20_000L
         private const val PATIENCE_NANOS = 3_000_000_000L
+        private const val STALL_NANOS = 7_000_000_000L
     }
 }

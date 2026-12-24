@@ -30,6 +30,7 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
     companion object {
         /** A personal station needs this many songs to be offered. */
         const val MIN_SONGS = 25
+        private val MIXED = setOf("you", "discovery", "artist", "genre")
         const val MIN_DECADE = 100
         const val MIN_GENRE = 50
         const val SHELF = 20
@@ -164,7 +165,7 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
                 }
             }
             liked.forEach { (song, liking) -> if (song !in refused) artists.merge(song.artistId, liking, Double::plus) }
-            // What they play outside this server says as much about their artists as what they play here.
+            // What is known of their listening outside this server says as much about their artists as what they play here.
             val outside = ctx.serviceSongs.outside(user)
             if (outside.isNotEmpty()) {
                 val scale = maxOf(OUTSIDE, artists.values.maxOrNull() ?: 0.0) / outside.values.max()
@@ -410,15 +411,9 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         } ?: return null
         var similar = 0L
         fun mine(count: Int) = station.play(pinned, count).also { similar = it.second }.first
-        // Unheard, Keep Going and the decades are the library's own; the other stations also bring songs from the services.
-        val new = ctx.serviceSongs
-        val seed = pinned.seed(station.id, -2)
-        val songs = when (station.id.substringBefore(':')) {
-            "you" -> new.mix(user, seed, pinned.since, offset, size, ::mine)
-            "discovery" -> new.only(user, seed, pinned.since, offset, size, ::mine)
-            "artist", "genre" -> new.near(user, station.id, pinned.random + pinned.since, seed, offset, size, { leading(library, station.id) }, ::mine)
-            else -> mine(offset + size).drop(offset)
-        }
+        // Unheard, Keep Going and the decades are the library's own; the others also bring songs from the services, to those who have them.
+        val songs = if (station.id.substringBefore(':') !in MIXED) mine(offset + size).drop(offset)
+            else ctx.serviceSongs.station(user, station.id, "${pinned.random}~${pinned.since}", pinned.seed(station.id, -2), offset, size, { leading(library, station.id) }, ::mine)
         return Page(station.id, station.title, pinned.text(pinned.similar ?: similar), songs)
     }
 

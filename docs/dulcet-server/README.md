@@ -61,6 +61,23 @@ the server's administrator and serve every user, because their answers are share
 | `integration-artist-images` | `lidarr,jellyfin,emby,lidarr-feed` | The artist-image sources in the order they are asked; `off` asks none. A configured connection left out of the list is not asked for images. Naming a source no configured connection offers stops the server at startup. |
 | `integration-lidarr-image-hosts` | `images.lidarr.audio` | Comma-separated exact host names from which a poster that Lidarr's lookup names may be fetched directly. |
 
+### Songs from streaming services
+
+Radio can mix in songs the server doesn't have. A [Music Assistant](https://www.music-assistant.io) beside the
+server plays them from the streaming services connected there; Dulcet Server signs on to it as eight UPnP players
+and passes each song on while it plays. A song is held in memory only, belongs to the person it was found for and
+can't be downloaded. Off until the first three settings are set.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `integration-music-assistant-url`, `integration-music-assistant-api-key` | absent | The Music Assistant and a token of it. Its DLNA player provider has to be on. |
+| `integration-music-assistant-player-url` | absent | This server's own address as Music Assistant reaches it, best a fixed IP address: `http://192.0.2.10:4533`. |
+| `integration-music-assistant-users` | nobody | The names of the accounts that get these songs, separated by commas. With one name, what was played lately on the connected service also counts for that person's stations. |
+
+Music Assistant calls the players at an address with a secret in it. Calls from outside the home network or through
+a proxy get a 404, and a song is fetched only from where Music Assistant itself says it serves them. Which artists
+are alike is asked of Deezer's public catalogue, without anything about the person.
+
 ### Requests: albums the server doesn't have
 
 A person can ask for an album that isn't on the server. Where that goes is off until an administrator

@@ -181,7 +181,7 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
             val profile = runCatching { Json.parseToJsonElement(call.body ?: "{}").jsonObject }.getOrNull()
                 ?: throw SubsonicError(10, "Invalid client profile")
             // A song from a service comes in one form, which every app plays, whatever limit it names.
-            if (ctx.serviceSongs.isId(mediaId)) return@handler ok { put(decide(ctx, Media(mediaId, Path.of(""), "mp3", "audio/mpeg", com.legitimateapps.dulcet.server.streaming.ServiceSongs.BITRATE, "mp3", 2, 44_100, null), JsonObject(profile - "maxAudioBitrate"))) }
+            if (ctx.serviceSongs.isId(mediaId)) return@handler ok { put(decide(ctx, Media(mediaId, Path.of(""), "mp3", "audio/mpeg", com.legitimateapps.dulcet.server.streaming.ServiceSongs.BITRATE, "mp3", 2, 44_100, null), JsonObject(profile - "maxAudioBitrate" - "transcodingProfiles"))) }
             val media = media(mediaId, call) ?: throw SubsonicError.notFound("Song")
             val mix = if (profile["atmos"] == JsonPrimitive(true)) atmos(mediaId, call) else null
             ok { put(decide(ctx, mix ?: media, profile, fallback = if (mix != null) media else null)) }

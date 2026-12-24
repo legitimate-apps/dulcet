@@ -24,7 +24,11 @@ import java.time.Duration
  * [playerUrl] is this server's own address as Music Assistant reaches it: Dulcet signs on there as
  * players and is handed the address of each song.
  */
-data class MusicAssistantSettings(val endpoint: ServiceEndpoint, val playerUrl: String) {
+data class MusicAssistantSettings(
+    val endpoint: ServiceEndpoint, val playerUrl: String,
+    /** The names of the accounts that get songs from its services; nobody else does. */
+    val users: Set<String> = emptySet(),
+) {
     override fun toString() = "MusicAssistantSettings(configured)"
     companion object {
         fun load(value: (String, String?) -> String?): MusicAssistantSettings? {
@@ -33,13 +37,13 @@ data class MusicAssistantSettings(val endpoint: ServiceEndpoint, val playerUrl: 
             if (all.all { it == null }) return null
             require(all.none { it == null }) { "integration-music-assistant-url, -api-key and -player-url are set together" }
             com.legitimateapps.dulcet.server.discover.DiscoverSettings.validateBase(all[2]!!)
-            return MusicAssistantSettings(ServiceEndpoint(all[0]!!, all[1]!!), all[2]!!)
+            return MusicAssistantSettings(ServiceEndpoint(all[0]!!, all[1]!!), all[2]!!, text("users").orEmpty().split(',').map(String::trim).filter(String::isNotEmpty).toSet())
         }
     }
 }
 
-/** Music Assistant answered with an error, or did not answer. [status] is its HTTP status, 0 without one. */
-internal class MusicAssistantFailure(val status: Int, message: String) : Exception(message)
+/** Music Assistant answered with an error, or did not answer. [status] is its HTTP status, 0 without one; its own words are in [details], which no log gets. */
+internal class MusicAssistantFailure(val status: Int, message: String, val details: String = "") : Exception(message)
 
 /** Music Assistant's command interface: every command is a POST to `/api`, the token rides in a header. */
 internal class MusicAssistant(private val endpoint: ServiceEndpoint) {
@@ -58,9 +62,9 @@ internal class MusicAssistant(private val endpoint: ServiceEndpoint) {
         }
         if (response.statusCode() !in 200..299) {
             val details = runCatching { (json.parseToJsonElement(response.body()) as JsonObject).text("details") }.getOrNull()
-            throw MusicAssistantFailure(response.statusCode(), "$command: ${details ?: "status ${response.statusCode()}"}")
+            throw MusicAssistantFailure(response.statusCode(), "$command: status ${response.statusCode()}", details.orEmpty())
         }
-        return withContext(Dispatchers.Default) { if (response.body().isBlank()) JsonNull else json.parseToJsonElement(response.body()) }
+        return withContext(Dispatchers.Default) { if (response.body().isBlank()) JsonNull else runCatching { json.parseToJsonElement(response.body()) }.getOrElse { throw MusicAssistantFailure(0, "$command: no JSON") } }
     }
 }
 

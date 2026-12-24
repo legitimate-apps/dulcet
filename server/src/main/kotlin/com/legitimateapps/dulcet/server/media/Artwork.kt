@@ -193,6 +193,13 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
     /** A sized copy of an image from outside the library, through the same resize cache as library art. */
     fun sized(key: String, image: Image, size: Int): Image = resized(Source.Remote(key, image), image, size)
 
+    /** [image] in the size asked for, kept nowhere. */
+    fun shrunk(image: Image, size: Int): Image {
+        val edge = size.coerceIn(16, 2048)
+        val decoded = runCatching { ImageIO.read(ByteArrayInputStream(image.bytes)) }.getOrNull()?.takeIf { it.width > edge || it.height > edge } ?: return image
+        return Image(encodeJpeg(scale(decoded, edge)), "image/jpeg")
+    }
+
     private fun playlistSource(playlistId: String, user: com.legitimateapps.dulcet.server.auth.User): Source? {
         val tracks = db.read { query("SELECT track_id FROM playlist_track WHERE playlist_id = ? ORDER BY position LIMIT 20", playlistId) { it.string("track_id") } }
         return tracks.filter { access.canReadCatalog(user.id,"track",it) }.firstNotNullOfOrNull { trackSource(it,user) }
