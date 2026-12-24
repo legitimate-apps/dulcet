@@ -271,10 +271,6 @@ struct DulcetMyLibraryEmptyState: View {
             Text(DulcetStrings.myLibraryEmptyTitle)
                 .font(.headline)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(DulcetStrings.myLibraryEmptyBody)
-                .font(.subheadline)
-                .dulcetForeground(.secondaryTextOnWindow)
-                .fixedSize(horizontal: false, vertical: true)
             Button(DulcetStrings.findMusic, systemImage: DulcetSidebarDestination.browse.symbolName) { store.navigate(to: .browse) }
                 .buttonStyle(.bordered)
                 .padding(.top, DulcetSpacing.xs)
@@ -295,11 +291,6 @@ struct DulcetMyLibraryEmptyState: View {
         // bottom safe area before it can take focus.
         VStack(alignment: .center, spacing: DulcetSpacing.sm) {
             Text(DulcetStrings.myLibraryEmptyTitle).font(.title2.weight(.semibold))
-            Text(DulcetStrings.myLibraryEmptyBody)
-                .font(.callout)
-                .dulcetForeground(.secondaryTextOnWindow)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 1200)
             Button(DulcetStrings.browseSection) { store.navigate(to: .browse) }
                 .buttonStyle(DulcetTVActionButtonStyle())
                 .controlSize(.large)
@@ -310,15 +301,9 @@ struct DulcetMyLibraryEmptyState: View {
         // Keep its action inside the TV safe area even before it receives focus.
         .padding(.bottom, 80)
 #else
-#if os(macOS)
-        let message: String? = nil
-#else
-        let message: String? = DulcetStrings.myLibraryEmptyBody
-#endif
         DulcetStateMessage(
             symbol: "music.note.house",
             title: DulcetStrings.myLibraryEmptyTitle,
-            message: message,
             action: DulcetStateAction(
                 DulcetStrings.findMusic,
                 isDefaultAction: false,
@@ -476,7 +461,7 @@ struct DulcetMyLibrarySectionPage: View {
                                     }
                                     .padding(.bottom, DulcetSpacing.md)
                                 }
-                                collection(library, width: max(0, geometry.size.width - inset * 2))
+                                collection(library, width: max(0, geometry.size.width - inset * 2), height: geometry.size.height)
                             }
                         }
                         .listRowInsets(EdgeInsets(top: 0, leading: inset, bottom: 0, trailing: inset))
@@ -499,7 +484,7 @@ struct DulcetMyLibrarySectionPage: View {
                         VStack(alignment: .leading, spacing: DulcetSpacing.md) {
                             if let library = store.librarySession?.myLibrary {
                                 if section == .songs && !library.songs.isEmpty { DulcetMyLibraryShuffle(songs: library.songs) }
-                                collection(library, width: geometry.size.width)
+                                collection(library, width: geometry.size.width, height: geometry.size.height)
                             }
                         }
                         .padding(DulcetSpacing.md)
@@ -547,7 +532,7 @@ struct DulcetMyLibrarySectionPage: View {
         .onChange(of: store.librarySession?.readerGeneration) { _, _ in applySort() }
     }
 
-    @ViewBuilder private func collection(_ library: DulcetMyLibrarySnapshot, width: CGFloat) -> some View {
+    @ViewBuilder private func collection(_ library: DulcetMyLibrarySnapshot, width: CGFloat, height: CGFloat) -> some View {
 #if os(macOS)
         if section == .albums, library.albums.isEmpty, !library.isFillingFirst {
             nothingYet(DulcetStrings.noAlbums, buttonTitle: DulcetStrings.browseServerAlbums,
@@ -559,10 +544,10 @@ struct DulcetMyLibrarySectionPage: View {
             nothingYet(DulcetStrings.noSongs, buttonTitle: DulcetStrings.findMusic,
                        identifier: "dulcet.myLibrary.songs.empty") { store.navigate(to: .browse) }
         } else {
-            rows(library, width: width)
+            rows(library, width: width, height: height)
         }
 #else
-        rows(library, width: width)
+        rows(library, width: width, height: height)
 #endif
     }
 
@@ -579,7 +564,7 @@ struct DulcetMyLibrarySectionPage: View {
 #endif
 
 #if os(iOS)
-    @ViewBuilder private func rows(_ library: DulcetMyLibrarySnapshot, width: CGFloat) -> some View {
+    @ViewBuilder private func rows(_ library: DulcetMyLibrarySnapshot, width: CGFloat, height: CGFloat) -> some View {
         if let nothing = nothing(in: library) {
             if !library.isFillingFirst {
                 DulcetStateMessage(
@@ -590,7 +575,7 @@ struct DulcetMyLibrarySectionPage: View {
                         store.pushReaderPage(.serverSection(section))
                     }
                 )
-                .embeddedInScrollingPage()
+                .embeddedInList(pageHeight: height)
             }
         } else {
             DulcetMyLibraryCollection(library: library, section: section, width: width)
@@ -607,7 +592,7 @@ struct DulcetMyLibrarySectionPage: View {
         }
     }
 #else
-    @ViewBuilder private func rows(_ library: DulcetMyLibrarySnapshot, width: CGFloat) -> some View {
+    @ViewBuilder private func rows(_ library: DulcetMyLibrarySnapshot, width: CGFloat, height: CGFloat) -> some View {
 #if !os(tvOS)
         if library.albums.isEmpty && library.artists.isEmpty && library.songs.isEmpty {
             if !library.isFillingFirst { DulcetMyLibraryEmptyState() }
@@ -1033,6 +1018,8 @@ struct DulcetLibraryShelf: View {
     var limit = DulcetLibraryHomeContent.shelfLimit
     /// The covers carry the + that adds an album to My Library.
     var offersAdd = false
+    /// The line under an album's name, where it isn't artist and year.
+    var subtitle: (DulcetReaderItem) -> String? = { _ in nil }
     let seeAll: () -> Void
     @Environment(\.displayScale) private var displayScale
     @State private var settledWidth: CGFloat?
@@ -1045,7 +1032,7 @@ struct DulcetLibraryShelf: View {
             header.dulcetHideListRowSeparator()
 #endif
             let grid = DulcetArtworkGrid(items: Array(items.prefix(limit)), width: width) { item, _, size in
-                DulcetReaderTile(item: item, width: size, showsLibraryButtonOnCover: offersAdd)
+                DulcetReaderTile(item: item, width: size, subtitle: subtitle(item), showsLibraryButtonOnCover: offersAdd)
             }
             Group {
 #if os(iOS)

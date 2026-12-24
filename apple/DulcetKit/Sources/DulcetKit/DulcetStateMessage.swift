@@ -10,8 +10,8 @@ import SwiftUI
 /// (the largest text sizes, a phone with the keyboard up), inside its own vertical scroll view.
 /// Give it the whole content area. Inside a page that already scrolls (a list's empty body under
 /// its header) call `.embeddedInScrollingPage()`: it then takes no scroll view of its own, and
-/// sits `DulcetSpacing.xxl` below what is above it, the same offset on every such page; on the Mac
-/// it stands in the middle of the window. The body wraps at `DulcetMetrics.stateMessageMaxWidth`.
+/// stands in the middle of the window, or `DulcetSpacing.xxl` below the header it `followsHeader`
+/// (always so on Apple TV). The body wraps at `DulcetMetrics.stateMessageMaxWidth`.
 ///
 /// Actions: at most one prominent action, which the `action:` initializer draws as a large
 /// `DulcetProminentAction`. A page with a second, lesser action (Skip beside Try Again) passes
@@ -47,6 +47,8 @@ struct DulcetStateMessage<Actions: View>: View {
     var accessibilityIdentifier: String?
     private var embedded = false
     private var followsHeader = false
+    /// Set for a row of a list: how tall the page is.
+    private var listPageHeight: CGFloat?
     private var unreachableServer: String?
     @ViewBuilder let actions: () -> Actions
 
@@ -65,12 +67,22 @@ struct DulcetStateMessage<Actions: View>: View {
     }
 
     /// For a message inside a page that already scrolls: no scroll view of its own, a fixed
-    /// offset from the content above it. The Mac centres it in the window, unless it `followsHeader`:
+    /// offset from the content above it. It is centred in the window, unless it `followsHeader`:
     /// under a cover the page would scroll for it.
     func embeddedInScrollingPage(followsHeader: Bool = false) -> Self {
         var copy = self
         copy.embedded = true
         copy.followsHeader = followsHeader
+        return copy
+    }
+
+    /// For a message that is a row of a `List`: a row cannot take its height from the window (on iOS it
+    /// is then not drawn at all), so it is told the page's, or takes a phone's.
+    func embeddedInList(pageHeight: CGFloat = DulcetMetrics.stateMessagePageHeight, followsHeader: Bool = false) -> Self {
+        var copy = embeddedInScrollingPage(followsHeader: followsHeader)
+#if os(iOS)
+        copy.listPageHeight = pageHeight
+#endif
         return copy
     }
 
@@ -87,14 +99,17 @@ struct DulcetStateMessage<Actions: View>: View {
 
     var body: some View {
         if embedded {
-#if os(macOS)
+#if !os(tvOS)
             if followsHeader {
                 below
+            } else if let listPageHeight {
+                unavailableView
+                    .frame(maxWidth: .infinity, minHeight: listPageHeight * DulcetMetrics.stateMessageShare)
             } else {
                 // In the middle of the window, where the pages that do not scroll have theirs.
                 unavailableView
                     .frame(maxWidth: .infinity)
-                    .containerRelativeFrame(.vertical) { height, _ in height * DulcetMetrics.macStateMessageShare }
+                    .containerRelativeFrame(.vertical) { height, _ in height * DulcetMetrics.stateMessageShare }
             }
 #else
             below
@@ -225,6 +240,7 @@ struct DulcetStateAction {
 
 /// The single prominent action slot of `DulcetStateMessage`, at the large control size.
 struct DulcetStateMessageAction: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let action: DulcetStateAction?
 
     var body: some View {
@@ -239,6 +255,10 @@ struct DulcetStateMessageAction: View {
             )
             .labelStyle(.titleAndIcon)
             .accessibilityLabel(action.accessibilityLabel ?? action.title)
+#if os(iOS)
+            // A title of three lines makes a capsule a circle, with the words at its edge.
+            .buttonBorderShape(dynamicTypeSize.isAccessibilitySize ? .roundedRectangle : .automatic)
+#endif
         }
     }
 }

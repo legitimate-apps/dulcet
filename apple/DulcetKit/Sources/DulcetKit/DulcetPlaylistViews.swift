@@ -199,7 +199,7 @@ private struct DulcetPlaylistsListPage: View {
     private var playlistsEmptyState: DulcetReaderEmptyState? {
 #if os(tvOS)
         guard (store.librarySession?.libraryDepth.filters["playlists"] ?? "all") == "all" else { return nil }
-        return DulcetReaderEmptyState(title: DulcetStrings.readerNoPlaylists, hint: DulcetStrings.readerAddPlaylistsHint,
+        return DulcetReaderEmptyState(title: DulcetStrings.readerNoPlaylists, hint: nil,
                                       systemImage: "music.note.list")
 #else
         guard typed.isEmpty else { return nil }

@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.core
 
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -551,5 +552,44 @@ class CatalogBrowseLetterJumpTest {
         assertEquals(LibraryFreshness.Live, pubs.last.freshness)
         assertEquals("al-C-0", pubs.last.anchor?.itemRawId ?: "al-C-0")
         assertTrue("al-C-0" in pubs.ids())
+    }
+
+    /** The first letter after the server went asks it in vain, and the rows kept on this device answer instead. */
+    @Test
+    fun theFirstLetterAfterTheServerWentIsAnsweredHere() = readerTest { env ->
+        env.server.albums.clear()
+        ('A'..'Z').forEach { letter ->
+            repeat(20) { env.server.albums += FakeReaderServer.Album("al-$letter-$it", "$letter Album ${it.toString().padStart(2, '0')}", mutableListOf()) }
+        }
+        val reader = env.reader(noLookAhead.copy(keepsWholeAlbumList = true, wholeAlbumListPageSize = 200))
+        reader.connect()
+        reader.setForeground(true)
+        val pubs = Publications(env.server)
+        val handle = reader.open(WholeAlbumList.QUERY, pubs)
+        advanceTimeBy(5_000)
+        handle.setViewport(0, 5)
+        advanceTimeBy(5_000)
+        handle.jumpToLetter("Y")
+        advanceTimeBy(5_000)
+        val shown = pubs.ids().indexOf("al-Y-3")
+        handle.setViewport(shown, shown + 5)
+        advanceTimeBy(5_000)
+        assertTrue(pubs.last.leadingOffset > 0)
+
+        // The read fails before the question whether the server is there at all is answered.
+        env.server.holdMatching = { it.endpoint == "ping" }
+        env.server.beforeRespond = { throw LibraryRequestFailure(DomainError.Transport.Unreachable) }
+        val before = pubs.all.size
+        handle.jumpToLetter("A")
+        advanceTimeBy(5_000)
+        assertFalse(reader.serverUnreachable)
+        env.server.holdMatching = null
+        env.server.release()
+        advanceTimeBy(5_000)
+        assertTrue(reader.serverUnreachable)
+        assertEquals(env.server.albums.map { it.id }, pubs.ids())
+        assertEquals("al-A-0", pubs.all.drop(before).last { it.publication.anchor != null }.publication.anchor?.itemRawId)
+        reader.setForeground(false)
+        handle.close()
     }
 }

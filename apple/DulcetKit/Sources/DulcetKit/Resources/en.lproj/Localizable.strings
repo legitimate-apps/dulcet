@@ -116,11 +116,7 @@
 "player.lossless" = "Lossless";
 "player.audioFormatBitrate" = "%1$@ %2$@ kbps";
 "empty.title" = "Your Music, Wherever You Listen";
-"empty.body" = "Connect your music server to browse your library and start listening.";
-"empty.footnote" = "Dulcet keeps account credentials in the system Keychain and sends no analytics.";
 "library.empty.connected.title" = "This Library Is Empty";
-"library.empty.connected.body" = "The connected server returned no artists or albums.";
-"library.empty.connected.footnote" = "Dulcet reads the server again whenever you open Library.";
 "library.savedAccount.disconnected.body" = "This server account is saved, but Dulcet has not connected during this launch.";
 "library.savedAccount.disconnected.footnote" = "Dulcet reconnects automatically when the server is reachable.";
 "library.loading.title" = "Reading your library…";
@@ -438,7 +434,6 @@
 "reader.unavailable.closed" = "This screen has closed.";
 "reader.empty" = "Nothing Here Yet";
 "reader.playlists.empty.title" = "No Playlists Yet";
-"reader.playlists.empty.hint" = "Gather songs into a playlist to play them together.";
 "reader.coverage.scanning" = "Your server is updating its library · music may appear here soon";
 "reader.coverage.changing" = "This list kept changing while it was read · it may be incomplete";
 "reader.availableOffline" = "Available offline";
@@ -515,8 +510,6 @@
 "myLibrary.browseServerAlbums" = "Browse Server Albums";
 "myLibrary.browseServerArtists" = "Browse Server Artists";
 "myLibrary.empty.title" = "Your Library Starts Here";
-"myLibrary.empty.body.tv" = "Find music in Browse and add the albums, artists and songs you want to keep here.";
-"myLibrary.empty.body" = "Find music in New and add the albums, artists and songs you want to keep here.";
 
 "myLibrary.refresh" = "Refresh Library";
 "myLibrary.refreshFailed" = "Couldn’t refresh your library. %@";
@@ -807,7 +800,6 @@
 "reader.page.serverUnreachable" = "Can’t reach your server";
 "reader.page.refreshFailed" = "Couldn’t refresh · %@";
 
-"discover.wishlistEmptyBody" = "Music you ask for shows up here.";
 "discover.wishlistFilters" = "Filter Requests";
 "discover.wishlistRefresh" = "Refresh Requests";
 "discover.wishlistNoMatches" = "No Matching Requests";

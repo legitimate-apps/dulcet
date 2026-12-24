@@ -124,11 +124,6 @@ enum DulcetStrings {
         )
     }
     static let myLibraryEmptyTitle = text("myLibrary.empty.title", "Your Library Starts Here")
-#if os(tvOS)
-    static let myLibraryEmptyBody = text("myLibrary.empty.body.tv", "Find music in Browse and add the albums, artists and songs you want to keep here.")
-#else
-    static let myLibraryEmptyBody = text("myLibrary.empty.body", "Find music in New and add the albums, artists and songs you want to keep here.")
-#endif
     static let findMusic = text("myLibrary.findMusic", "Find Music")
     static let sidebar = text("sidebar.title", "Sidebar")
     static let listenNow = text("sidebar.listenNow", "Listen Now")
@@ -335,11 +330,7 @@ enum DulcetStrings {
     static let queue = text("player.queue", "Queue")
     static let playingOn = text("player.playingOn", "Playing on")
     static let firstRunTitle = text("empty.title", "Your Music, Wherever You Listen")
-    static let firstRunBody = text("empty.body", "Connect your music server to browse your library and start listening.")
-    static let firstRunFootnote = text("empty.footnote", "Dulcet keeps account credentials in the system Keychain and sends no analytics.")
     static let connectedEmptyTitle = text("library.empty.connected.title", "This Library Is Empty")
-    static let connectedEmptyBody = text("library.empty.connected.body", "The connected server returned no artists or albums.")
-    static let connectedEmptyFootnote = text("library.empty.connected.footnote", "Dulcet reads the server again whenever you open Library.")
     static let savedAccountDisconnectedBody = text("library.savedAccount.disconnected.body", "This server account is saved, but Dulcet has not connected during this launch.")
     static let savedAccountDisconnectedFootnote = text("library.savedAccount.disconnected.footnote", "Dulcet reconnects automatically when the server is reachable.")
     static let libraryLoadingTitle = text("library.loading.title", "Reading your library…")
@@ -859,7 +850,6 @@ enum DulcetStrings {
     static let readerNoFavorites = text("reader.favorites.empty.title", "No Favorites Yet")
     static let readerEmptyList = text("reader.empty", "Nothing Here Yet")
     static let readerNoPlaylists = text("reader.playlists.empty.title", "No Playlists Yet")
-    static let readerAddPlaylistsHint = text("reader.playlists.empty.hint", "Gather songs into a playlist to play them together.")
     static let readerCoverageScanning = text("reader.coverage.scanning", "Your server is updating its library · music may appear here soon")
     static let readerCoverageChanging = text("reader.coverage.changing", "This list kept changing while it was read · it may be incomplete")
     static let readerAvailableOffline = text("reader.availableOffline", "Available offline")

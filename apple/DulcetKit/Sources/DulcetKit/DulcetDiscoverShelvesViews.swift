@@ -5,6 +5,9 @@ import SwiftUI
 /// asked for is a small mark on the cover.
 struct DulcetDiscoverShelfItem: View {
     static let tileSide = DulcetDiscoverMetrics.tileSide
+    @Environment(DulcetPresentationStore.self) private var store: DulcetPresentationStore?
+    @Environment(\.dulcetZoom) private var zoom
+    @State private var zoomID = UUID()
     let model: DulcetDiscoverModel
     let item: DulcetDiscoverItem
     let source: DulcetWishSource
@@ -33,9 +36,10 @@ struct DulcetDiscoverShelfItem: View {
     }
     private func open() {
         if let libraryReference { openLibrary(libraryReference) } else { navigate(.init(item: item, source: source)) }
+        store?.lastPageGrows(from: zoomID)
     }
     var body: some View {
-        tile.contextMenu {
+        tile.dulcetZoomSource(zoomID, in: zoom).contextMenu {
             if canWish && !wished {
                 Button(DulcetStrings.discoverWishFor(item.title), systemImage: "arrow.down.to.line") { model.add(item, source: source) }
             }
@@ -106,6 +110,24 @@ struct DulcetDiscoverPlaylistTile: View {
     }
 }
 
+/// The tile of a playlist from outside; its page grows out of it.
+struct DulcetDiscoverPlaylistButton: View {
+    @Environment(DulcetPresentationStore.self) private var store
+    @Environment(\.dulcetZoom) private var zoom
+    @State private var zoomID = UUID()
+    let summary: DulcetDiscoverPlaylistSummary
+    let reader: any DulcetDiscoverReading
+    let side: CGFloat
+
+    var body: some View {
+        Button { store.pushReaderPage(.discoverPage(.playlist(summary.id)), from: zoomID) } label: {
+            DulcetDiscoverPlaylistTile(summary: summary, reader: reader, side: side)
+        }
+        .buttonStyle(.plain)
+        .dulcetZoomSource(zoomID, in: zoom)
+    }
+}
+
 /// All of a shelf from outside, or the songs of a playlist there.
 struct DulcetDiscoverListView: View {
     @Environment(DulcetPresentationStore.self) private var store
@@ -162,10 +184,8 @@ struct DulcetDiscoverListView: View {
         } else if let answer = page.shelf {
             if !answer.playlists.isEmpty {
                 DulcetArtworkGrid(items: answer.playlists, width: width) { playlist, _, side in
-                    Button { store.pushReaderPage(.discoverPage(.playlist(playlist.id))) } label: {
-                        DulcetDiscoverPlaylistTile(summary: playlist, reader: model.reader, side: side)
-                    }
-                    .buttonStyle(.plain).accessibilityIdentifier("discover.playlists.item." + playlist.id)
+                    DulcetDiscoverPlaylistButton(summary: playlist, reader: model.reader, side: side)
+                        .accessibilityIdentifier("discover.playlists.item." + playlist.id)
                 }
             } else {
                 DulcetArtworkGrid(items: shelf?.listed(answer.items) ?? answer.items, width: width) { item, _, side in

@@ -38,7 +38,9 @@ enum DulcetMetrics {
     static let macInsetListRowMargins: CGFloat = 8
     /// How much of a scrolling page's height a message in place of its content takes: the page's title
     /// stands above it, and the player's bar floats over the end.
-    static let macStateMessageShare: CGFloat = 0.8
+    static let stateMessageShare: CGFloat = 0.8
+    /// The height of a page whose list cannot tell its message.
+    static let stateMessagePageHeight: CGFloat = 600
     static let macArtistListMinWidth: CGFloat = 180
     /// The width a page's covers are kept near. Music's: four across in a window 1,180 points wide, five
     /// at 1,518, and three in the smallest.
