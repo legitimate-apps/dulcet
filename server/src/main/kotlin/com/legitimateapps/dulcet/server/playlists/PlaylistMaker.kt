@@ -55,12 +55,12 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
 
     /** One state of a made playlist: enough to put it back, and to tell what its owner changed by hand. */
     private class Version(val title: String, val description: String, val request: String, val at: Long, val songs: List<Line>, val missing: JsonArray) {
-        class Line(val entry: String, val track: String, val note: String, /** Put in by the owner, so it stays until they take it out. */ val mine: Boolean)
-        fun json() = j("title" to title, "description" to description, "request" to request, "at" to at, "songs" to songs.map { j("entry" to it.entry, "track" to it.track, "note" to it.note, "mine" to it.mine) }, "missing" to missing)
+        class Line(val entry: String, val track: String, val note: String, /** Put in by the owner, so it stays until they take it out. */ val mine: Boolean, /** Who had added it, for a list that is put back. */ val by: String? = null)
+        fun json() = j("title" to title, "description" to description, "request" to request, "at" to at, "songs" to songs.map { j("entry" to it.entry, "track" to it.track, "note" to it.note, "mine" to it.mine, "by" to it.by) }, "missing" to missing)
         companion object {
             fun of(text: String?): Version? = text?.let { Json.parseToJsonElement(it).jsonObject }?.let { v ->
                 fun said(name: String) = v.getValue(name).jsonPrimitive.content
-                Version(said("title"), said("description"), said("request"), v.getValue("at").jsonPrimitive.long, v.getValue("songs").jsonArray.map { it.jsonObject }.map { Line(it.getValue("entry").jsonPrimitive.content, it.getValue("track").jsonPrimitive.content, it.getValue("note").jsonPrimitive.content, it.getValue("mine").jsonPrimitive.boolean) }, v.getValue("missing").jsonArray)
+                Version(said("title"), said("description"), said("request"), v.getValue("at").jsonPrimitive.long, v.getValue("songs").jsonArray.map { it.jsonObject }.map { Line(it.getValue("entry").jsonPrimitive.content, it.getValue("track").jsonPrimitive.content, it.getValue("note").jsonPrimitive.content, it.getValue("mine").jsonPrimitive.boolean, it["by"]?.jsonPrimitive?.contentOrNull) }, v.getValue("missing").jsonArray)
             }
         }
     }
@@ -181,8 +181,8 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
         if (before == null || playlist == null || ctx.apiUserData.lines(playlist).map { it.second } != recipe.made?.songs?.map { it.track }) throw ApiProblem(409, "conflict", "There is nothing to undo")
         // A song that has left the library since can't come back.
         val here = ctx.apiUserData.lines(playlist).map { it.second }.toSet(); val songs = before.songs.filter { it.track in here || ctx.access.canReadCatalog(user.id, "track", it.track) }
-        val entries = ctx.apiUserData.put(playlist, user, before.title, before.description, songs.map { it.track }, songs.map { it.entry })
-        val now = Version(before.title, before.description, before.request, before.at, songs.zip(entries) { line, entry -> Version.Line(entry, line.track, line.note, line.mine) }, before.missing)
+        val entries = ctx.apiUserData.put(playlist, user, before.title, before.description, songs.map { it.track }, songs.map { it.entry }, songs.map { it.by })
+        val now = Version(before.title, before.description, before.request, before.at, songs.zip(entries) { line, entry -> Version.Line(entry, line.track, line.note, line.mine, line.by) }, before.missing)
         execute("UPDATE api_playlist_recipe SET made=?,previous=NULL,request=? WHERE user_id=? AND id=?", now.json().toString(), before.request, user.id, id)
         tell(user.id, id); scope.launch { runCatching { recount(user.id) } }; get(user, id)
     }
@@ -376,7 +376,8 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
         // What they called it, on the outline or by hand, stays; so does a description of theirs.
         val title = if (now != null && (now.first != made?.title || same && recipe.title == null)) now.first else recipe.title ?: draft.title
         val description = if (now != null && now.second != made?.description) now.second else draft.description
-        val before = if (made == null || now == null) null else Version(now.first, now.second, made.request, made.at, lines.map { (entry, track) -> Version.Line(entry, track, made.songs.firstOrNull { it.entry == entry || it.track == track }?.note.orEmpty(), track in own) }, made.missing)
+        val adders = recipe.playlist?.let { ctx.apiUserData.adders(it) }.orEmpty()
+        val before = if (made == null || now == null) null else Version(now.first, now.second, made.request, made.at, lines.map { (entry, track) -> Version.Line(entry, track, made.songs.firstOrNull { it.entry == entry || it.track == track }?.note.orEmpty(), track in own, adders[entry]) }, made.missing)
         val playlist = recipe.playlist ?: UUID.randomUUID().toString()
         val entries = ctx.apiUserData.put(playlist, user, title, description, songs.map { it.first }, songs.map { (track) -> lines.firstOrNull { it.second == track }?.first })
         val next = Version(title, description, recipe.request, clock(), songs.zip(entries) { (track, note), entry -> Version.Line(entry, track, note, same && track in own) }, json(draft.missing.map { (artist, name) -> j("artist" to artist, "title" to name) }).jsonArray)

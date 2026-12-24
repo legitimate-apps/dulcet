@@ -15,10 +15,7 @@ class ApiUsers(private val ctx: ServerContext) {
 
     init {
         db.write {
-            execute("""CREATE TABLE IF NOT EXISTS api_user_access(
-                user_id TEXT PRIMARY KEY REFERENCES user(id) ON DELETE CASCADE,
-                source_ids TEXT,
-                permissions TEXT NOT NULL DEFAULT '{}')""")
+            execute(com.legitimateapps.dulcet.server.db.Schema.USER_ACCESS)
             for ((table, idColumn) in listOf("user" to "id", "api_user_access" to "user_id")) {
                 for ((action, ref, op) in listOf(Triple("INSERT", "NEW", "upsert"), Triple("UPDATE", "NEW", "upsert"), Triple("DELETE", "OLD", "delete"))) {
                     execute("CREATE TRIGGER IF NOT EXISTS api_users_${table}_${action.lowercase()} AFTER $action ON $table BEGIN INSERT INTO api_journal(type,id,user_id,op,at) VALUES('user',$ref.$idColumn,$ref.$idColumn,'$op',CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)); END")
@@ -94,7 +91,7 @@ class ApiUsers(private val ctx: ServerContext) {
         if (long("SELECT COUNT(*) FROM user WHERE name=?", username) > 0) throw ApiProblem(409, "conflict", "Username already exists")
         val user = ctx.users.create(username, password, role)
         execute("INSERT INTO api_profile(user_id,display_name) VALUES(?,?)", user.id, display)
-        execute("INSERT INTO api_user_access VALUES(?,?,?)", user.id, access?.let { jArray(it).toString() }, permission.toString())
+        execute("INSERT INTO api_user_access(user_id,source_ids,permissions) VALUES(?,?,?)", user.id, access?.let { jArray(it).toString() }, permission.toString())
         resource(user.id)!!
     }
 
@@ -155,9 +152,11 @@ class ApiUsers(private val ctx: ServerContext) {
         resource(id)!!
     }
 
-    /** The name a playlist's maker goes by is part of how the playlist is shown. */
-    internal fun Db.Session.makerRenamed(id: String) =
-        execute(com.legitimateapps.dulcet.server.db.Schema.playlistChanged("p.owner_id=${quoted(id)}", System.currentTimeMillis().toString()))
+    /** The name somebody goes by is part of how the playlists they made and the songs they added are shown. */
+    internal fun Db.Session.makerRenamed(id: String) = playlistsChanged("p.owner_id=${quoted(id)} OR ${addedTo(id)}")
+    private fun addedTo(id: String) = "p.id IN (SELECT playlist_id FROM api_playlist_adder WHERE user_id=${quoted(id)})"
+    private fun Db.Session.playlistsChanged(which: String) =
+        execute(com.legitimateapps.dulcet.server.db.Schema.playlistChanged(which, System.currentTimeMillis().toString()))
     private fun quoted(id: String) = "'${id.replace("'", "''")}'"
     private fun administratorsPublish(): Nothing = throw ApiProblem(422, "invalid-request", "An administrator can always publish playlists")
 
@@ -165,6 +164,8 @@ class ApiUsers(private val ctx: ServerContext) {
         val user = ctx.users.byId(id) ?: return@write
         if (user.isAdmin) protectLastAdmin(id)
         execute("DELETE FROM now_playing WHERE user_id=?", id)
+        // The songs they added to other people's playlists stay, and nobody is named for them any more.
+        playlistsChanged("p.owner_id<>${quoted(id)} AND ${addedTo(id)}")
         execute("DELETE FROM user WHERE id=?", id)
     }
 

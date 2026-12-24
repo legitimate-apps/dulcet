@@ -274,7 +274,7 @@ object Schema {
 
     /** Journals a change to the playlists `p` for which [which] holds: for everyone while one is public, otherwise for its maker and members. */
     internal fun playlistChanged(which: String, at: String): String {
-        fun rows(person: String, from: String, condition: String) = "SELECT 'playlist',p.id,$person,'upsert',$at FROM $from WHERE $condition AND $which"
+        fun rows(person: String, from: String, condition: String) = "SELECT 'playlist',p.id,$person,'upsert',$at FROM $from WHERE $condition AND ($which)"
         return "INSERT INTO api_journal(type,id,user_id,op,at) " + listOf(
             rows("NULL", "playlist p", "p.public=1"),
             rows("p.owner_id", "playlist p", "p.public=0"),
@@ -293,11 +293,30 @@ object Schema {
             user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,
             added INTEGER NOT NULL,
             added_by TEXT NOT NULL,
+            seen INTEGER,
             PRIMARY KEY (playlist_id, user_id)
         )""")
         execute("CREATE INDEX IF NOT EXISTS playlist_member_user ON playlist_member(user_id, playlist_id)")
         for (table in listOf("playlist", "playlist_track")) for (action in listOf("insert", "update", "delete"))
             execute("DROP TRIGGER IF EXISTS api_${table}_$action")
+    }
+
+    /** What an administrator set for an account. Made here too, because the account routes make it only after the migration. */
+    internal const val USER_ACCESS = """CREATE TABLE IF NOT EXISTS api_user_access(
+        user_id TEXT PRIMARY KEY REFERENCES user(id) ON DELETE CASCADE,
+        source_ids TEXT,
+        permissions TEXT NOT NULL DEFAULT '{}')"""
+
+    /**
+     * Schema v16, once: `share` was enough to publish before, so whoever has a public playlist now keeps the say over it as
+     * a right of the account, which an administrator can take away like any other. Administrators need nothing stored.
+     */
+    private fun publishersKeepTheirSay(s: Db.Session) = with(s) {
+        execute(USER_ACCESS)
+        execute("""INSERT INTO api_user_access(user_id,permissions) SELECT u.id,json_set(COALESCE(a.permissions,'{}'),'$.publishPlaylists',json('true'))
+            FROM user u LEFT JOIN api_user_access a ON a.user_id=u.id
+            WHERE u.is_admin=0 AND EXISTS(SELECT 1 FROM playlist WHERE owner_id=u.id AND public=1) AND COALESCE(json_extract(a.permissions,'$.share'),1)<>0
+            ON CONFLICT(user_id) DO UPDATE SET permissions=excluded.permissions""")
     }
 
     /**
@@ -351,6 +370,7 @@ object Schema {
         execute("CREATE TRIGGER IF NOT EXISTS api_source_track_update AFTER UPDATE OF folder_id ON track WHEN OLD.folder_id<>NEW.folder_id BEGIN INSERT INTO api_journal(type,id,op,at) VALUES('source',CAST(OLD.folder_id AS TEXT),'upsert',$now); INSERT INTO api_journal(type,id,op,at) VALUES('source',CAST(NEW.folder_id AS TEXT),'upsert',$now); END")
         for (table in listOf("annotation", "library_item", "playlist", "playlist_track", "playlist_member")) {
             for ((action, ref) in listOf("INSERT" to "NEW", "UPDATE" to "NEW", "DELETE" to "OLD")) {
+                if (table == "playlist_member" && action == "UPDATE") continue
                 val entry = when {
                     table in listOf("annotation", "library_item") -> "INSERT INTO api_journal(type,id,user_id,op,at) VALUES('itemState',$ref.item_id,$ref.user_id,'upsert',$now);"
                     // Its members' rows go with it, and the trigger on those tells them.
@@ -362,6 +382,8 @@ object Schema {
                 execute("CREATE TRIGGER IF NOT EXISTS api_${table}_${action.lowercase()} AFTER $action ON $table BEGIN $entry $dropped END")
             }
         }
+        // That somebody has opened a playlist is news for their other devices and for nobody else.
+        execute("CREATE TRIGGER IF NOT EXISTS api_playlist_member_seen AFTER UPDATE OF seen ON playlist_member WHEN OLD.seen IS NOT NEW.seen BEGIN INSERT INTO api_journal(type,id,user_id,op,at) VALUES('playlist',NEW.playlist_id,NEW.user_id,'upsert',$now); END")
         execute("CREATE TRIGGER IF NOT EXISTS api_playlist_visibility AFTER UPDATE OF public ON playlist WHEN OLD.public=1 AND NEW.public=0 BEGIN INSERT INTO meta(key,value) VALUES('api_visibility_epoch','1') ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(value AS INTEGER)+1 AS TEXT); END")
         installPlaylistsInLibraries(this)
         execute("INSERT OR IGNORE INTO api_group_identity(type,key,id) SELECT 'source',CAST(id AS TEXT),CAST(id AS TEXT) FROM music_folder")
@@ -447,8 +469,11 @@ object Schema {
             if (current < 16) migratePlaylistMembers(this)
             installLyrics(this)
             installJournal(this)
-            // Who may change a playlist that everyone sees is decided anew with v16, so clients read those again.
-            if (current < 16) execute(playlistChanged("p.public=1", System.currentTimeMillis().toString()))
+            if (current < 16) {
+                publishersKeepTheirSay(this)
+                // Who may change a playlist is decided anew with v16, and part of how it is shown: clients read them all again.
+                execute(playlistChanged("1=1", System.currentTimeMillis().toString()))
+            }
             if (current < VERSION) execute("PRAGMA user_version = $VERSION")
         }
     }

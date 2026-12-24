@@ -170,9 +170,23 @@ What the calling user may do with a playlist is part of every `playlist` element
 | `dulcetOwnerName` | The display name of the playlist's maker. Absent when there is none. |
 | `dulcetInLibrary` | `true` when it belongs in the caller's My Library: their own, shared with them by name, or kept with `addToDulcetLibrary`. |
 | `dulcetShared` | `true` when somebody else made it and shared it with the caller by name. |
+| `dulcetPeople` | How many people are in it, the maker included. Only from 2 up, and only for the maker and those people. |
 | `dulcetMayRename` | `true` when the caller may change its name and description now. |
 | `dulcetMayPublish` | `true` when the caller may flip `public` from what it is now: put a private playlist in for everyone, or take a public one out. |
 | `dulcetMayDelete` | `true` when the caller may delete it. |
+
+The server remembers who added each song. Every `entry` of `getPlaylist` says so to the playlist's maker and the
+people it is shared with, and to nobody else who may read it:
+
+| Field | Meaning |
+|---|---|
+| `dulcetAddedBy` | The display name of the person who added this song, or their user name when they have none. |
+| `dulcetAddedById` | That person's id, the one Dulcet API uses. |
+| `dulcetAddedByMe` | `true` when that person is the caller. |
+
+All are absent when nobody is known: for songs from before the server kept this, and once the person's account
+is gone. A song keeps its person when the list is reordered or other songs come and go. Of two equal songs, the
+one that is taken out goes with its person; `updatePlaylist` with `songIndexToRemove` says which one that is.
 
 The same rule decides the writes, so an absent field means that the call answers error `50`:
 
@@ -203,7 +217,8 @@ or taken back from everyone.
 
 `getDulcetLibrary` carries `publishesPlaylists: true` when the calling account has the right to publish.
 Administrators always have it. For everyone else it is off until an administrator turns it on, over Dulcet
-API only (`permissions.publishPlaylists` on `PATCH /dulcet/v1/users/{userId}`).
+API only (`permissions.publishPlaylists` on `PATCH /dulcet/v1/users/{userId}`). An account that already had a
+public playlist, and may share, got it when the server was upgraded to this.
 
 ## Why an extension, not stars or a playlist
 

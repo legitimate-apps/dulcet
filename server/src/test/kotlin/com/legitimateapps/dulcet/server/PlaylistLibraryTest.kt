@@ -59,7 +59,7 @@ class PlaylistLibraryTest {
         everyone.forEach { it.follow() }
         suspend fun moved() = everyone.map { it.moved() }
         fun sql(statement: String, vararg args: Any?) = ctx.db.write { execute(statement, *args) }
-        fun name(id: String) = sql("INSERT INTO playlist_member VALUES(?,?,1,?)", id, friend.user.id, maker.user.id)
+        fun name(id: String) = sql("INSERT INTO playlist_member(playlist_id,user_id,added,added_by) VALUES(?,?,1,?)", id, friend.user.id, maker.user.id)
         fun unname(id: String) = sql("DELETE FROM playlist_member WHERE playlist_id=? AND user_id=?", id, friend.user.id)
         fun public(id: String, value: Boolean) = sql("UPDATE playlist SET public=? WHERE id=?", value, id)
 

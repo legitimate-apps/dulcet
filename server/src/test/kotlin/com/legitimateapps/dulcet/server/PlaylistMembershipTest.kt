@@ -38,7 +38,7 @@ class PlaylistMembershipTest {
             discover = com.legitimateapps.dulcet.server.discover.DiscoverSettings(enabled = false), port = 0, bind = "127.0.0.1", ffmpeg = Fixtures.ffmpeg, ffprobe = Fixtures.ffprobe, lrclibUrl = null, scanOnStart = false)
         val file = config.dataFolder.resolve("dulcet.db")
         val old = ServerContext(config, Db.open(file))
-        for (name in listOf("maker", "member", "stranger")) old.users.create(name, "membership-password", false)
+        for (name in listOf("maker", "member", "stranger", "publisher", "private-only", "not-sharing")) old.users.create(name, "membership-password", false)
         old.db.write {
             rewindToSchema15()
             for (id in listOf("track", "track2")) execute("""INSERT INTO track(id,path,folder_id,parent_dir,mtime,size,title,album,album_id,artist,artist_id,album_artist,album_artist_id,duration,bitrate,suffix,content_type,created,updated,search)
@@ -47,16 +47,25 @@ class PlaylistMembershipTest {
                 execute("INSERT INTO playlist SELECT ?,id,?,'',?,1000,1000 FROM user WHERE name='maker'", id, "The $id one", public)
                 execute("INSERT INTO playlist_track VALUES(?,0,'track')", id)
             }
+            for (name in listOf("publisher", "private-only", "not-sharing")) execute("INSERT INTO playlist SELECT name,id,name,'',?,1000,1000 FROM user WHERE name=?", name != "private-only", name)
+            for ((name, set) in listOf("publisher" to """{"download":false}""", "not-sharing" to """{"share":false}""")) execute("INSERT INTO api_user_access(user_id,permissions) SELECT id,? FROM user WHERE name=?", set, name)
         }
-        val rows = old.db.read { long("SELECT COUNT(*) FROM api_journal") }
+        val rows = old.db.read { long("SELECT COUNT(*) FROM api_journal WHERE type='playlist'") }
         old.close(); old.db.close()
         val db = Db.open(file)
         Schema.migrate(db)
         db.read {
             assertEquals(Schema.VERSION.toLong(), long("PRAGMA user_version"))
-            assertEquals(rows + 1, long("SELECT COUNT(*) FROM api_journal"), "Upgrading only has the public playlist read again, for who may change it now")
+            assertEquals(rows + 5, long("SELECT COUNT(*) FROM api_journal WHERE type='playlist'"), "Upgrading has each playlist read again once, for who may change it now")
             assertEquals(listOf("private track", "public track"), query("SELECT p.id,t.track_id FROM playlist p JOIN playlist_track t ON t.playlist_id=p.id ORDER BY p.id") { it.string("id") + " " + it.string("track_id") })
         }
+        // Whoever has published keeps the say over it, once, unless they may not share. Nothing else about the account changes.
+        fun set(name: String) = db.read { string("SELECT permissions FROM api_user_access WHERE user_id=(SELECT id FROM user WHERE name=?)", name) }?.let { Json.parseToJsonElement(it) }
+        assertEquals(listOf(j("publishPlaylists" to true), j("download" to false, "publishPlaylists" to true), null, j("share" to false)), listOf("maker", "publisher", "private-only", "not-sharing").map(::set))
+        db.write { execute("UPDATE api_user_access SET permissions='{}'") }
+        Schema.migrate(db)
+        assertEquals(j(), set("publisher"), "What an administrator takes away stays away")
+        db.write { execute("DELETE FROM user WHERE name IN ('publisher','private-only','not-sharing')") }
         return ServerContext(config, db)
     }
 
@@ -77,7 +86,7 @@ class PlaylistMembershipTest {
         suspend fun held(): List<String> = Json.parseToJsonElement(get("/sync/changes?start=snapshot&types=playlist").bodyAsText()).jsonObject["changes"]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content }
     }
 
-    private fun ServerContext.name(playlist: String, person: String) = db.write { execute("INSERT INTO playlist_member SELECT ?,?,2000,owner_id FROM playlist WHERE id=?", playlist, person, playlist) }
+    private fun ServerContext.name(playlist: String, person: String) = db.write { execute("INSERT INTO playlist_member(playlist_id,user_id,added,added_by) SELECT ?,?,2000,owner_id FROM playlist WHERE id=?", playlist, person, playlist) }
     private fun ServerContext.unname(playlist: String, person: String) = db.write { execute("DELETE FROM playlist_member WHERE playlist_id=? AND user_id=?", playlist, person) }
 
     @Test fun anUpgradedDatabaseTellsMakerAndMembersAndNobodyElse() = testApplication {

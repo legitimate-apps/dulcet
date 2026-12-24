@@ -8807,8 +8807,10 @@ and change a playlist (§29.4).** The rule used to be written out at each place 
 an admin as a reader of everything, as Navidrome does. The rule now lives in one function, a playlist can have
 members beside its maker, and existing databases get new change triggers with schema 16. Naming members has no
 route yet. An admin can now change a public playlist of somebody else. Publishing takes the new account permission
-`publishPlaylists`, off by default and set by an admin, where `share` used to be enough. A readable playlist can be kept in My Library
-(`dulcetLibrary` version 4).
+`publishPlaylists`, off by default and set by an admin, where `share` used to be enough; whoever had a public playlist and may share
+gets it once, in the upgrade. A readable playlist can be kept in My Library
+(`dulcetLibrary` version 4), and the server remembers who added each song of a playlist, for the people of that
+playlist only.
 
 **2026-12-23 — A scan takes nothing out of a library (§29).** When a scan divided an album, whoever had added
 it kept a row for an album that was gone, and so lost its songs, their favourite and their rating; a song that

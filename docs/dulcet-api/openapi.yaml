@@ -8337,6 +8337,7 @@ components:
         visibility: {type: string, description: 'Known values: `private`, `public`.'}
         readOnly: {type: boolean, description: True when the requesting user cannot change its items.}
         sharedWithMe: {type: boolean, description: True when somebody else made it and shared it with the requesting user by name.}
+        peopleCount: {type: integer, minimum: 2, description: 'How many people are in it, the maker included. Only from two up and only for one of them, otherwise left out.'}
         permissions:
           type: object
           description: What else the requesting user may do with it now. The same rule decides the writes.
@@ -8377,6 +8378,11 @@ components:
           description: Present only when the token holds `catalog:read`.
           $ref: '#/components/schemas/Track'
         addedAt: {type: string, format: date-time}
+        addedBy:
+          description: >
+            Who added this song. Only for the playlist's maker and the people it is shared with, and left out
+            when nobody is known for it.
+          $ref: '#/components/schemas/UserRef'
 
     PlaylistItemPage:
       allOf:

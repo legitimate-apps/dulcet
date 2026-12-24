@@ -140,6 +140,11 @@ class PlaylistMakerTest {
             // By hand, and over /rest as another app would: the second song goes, one of their own comes.
             client.rest("updatePlaylist", "alice", "password", "playlistId" to playlist, "songIndexToRemove" to "1", "songIdToAdd" to "R5/5", "name" to "My name for it")
             assertEquals(listOf("R1/1", "R3/1", "R4/1", "R5/5"), client.items(playlist, token))
+            // One of the songs was added by somebody else, and stays theirs through an update that drops it and an undo that brings it back.
+            val bob = ctx.users.create("bob", "password", false)
+            fun added() = ctx.apiUserData.adders(playlist).let { by -> ctx.apiUserData.lines(playlist).map { (entry, track) -> track + when (by[entry]) { alice.id -> " alice"; bob.id -> " bob"; else -> " nobody" } } }
+            ctx.db.write { execute("UPDATE api_playlist_adder SET user_id=? WHERE playlist_id=? AND entry_id=?", bob.id, playlist, ctx.apiUserData.lines(playlist).first { it.second == "R3/1" }.first) }
+            assertEquals(listOf("R1/1 alice", "R3/1 bob", "R4/1 alice", "R5/5 alice"), added())
             // New music by an artist in the list, and by one that isn't.
             ctx.db.write { execute("UPDATE track SET created=? WHERE id IN ('R1/10','R1/11','R6/1')", System.currentTimeMillis() + 60_000); execute("INSERT OR REPLACE INTO meta(key,value) VALUES('last_scan','later')") }
             val given = client.get("/me/playlist-recipes/$id/ingredients", token).body.each("items").associateBy { it.said("kind") }
@@ -158,6 +163,7 @@ class PlaylistMakerTest {
             assertEquals(mapOf("R1/10" to "new here", "R4/1" to updated.each("notes").first { it.said("trackId") == "R4/1" }.said("note")), updated.each("notes").associate { it.said("trackId") to it.said("note") }.filterKeys { it != "R1/1" }, "a song that stays keeps its note")
             val undone = client.post("/me/playlist-recipes/$id/undo", token)
             assertEquals(200, undone.status); assertEquals(listOf("R1/1", "R3/1", "R4/1", "R5/5"), client.items(playlist, token)); assertEquals(JsonPrimitive(false), undone.body["canUndo"])
+            assertEquals(listOf("R1/1 alice", "R3/1 bob", "R4/1 alice", "R5/5 alice"), added())
             assertEquals(409, client.post("/me/playlist-recipes/$id/undo", token).status)
             // Taken out once stays out, also after an undo and another update.
             client.post("/me/playlist-recipes/$id/make", token)
