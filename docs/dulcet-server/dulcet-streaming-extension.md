@@ -17,7 +17,7 @@ follow [Discover](dulcet-discover-extension.md).
 | `setDulcetStreamingTaste` | `artists` | none |
 
 `dulcetStreaming` has `service[]`, what the person can play from in the order it is asked, and `available[]`, what
-can be connected: `apple_music`, `spotify`, `tidal`, `ytmusic`, `deezer`, `qobuz`, `soundcloud`. A service has `id`,
+can be connected: `apple_music`, `spotify`, `tidal`, `deezer`, `qobuz`, `soundcloud`. A service has `id`,
 `service`, `account` where it says whose it is, `own`, and `working`. One with `own` false is shared with the person
 and not theirs to end.
 
@@ -26,7 +26,7 @@ service's own words.
 
 | `type` | What it is |
 |---|---|
-| `form` | `fields[]` to fill in. A field has `key`, `label`, `type` (`text`, `secret`, `switch`, `choice` with `options[]`, `note`), `required`, `advanced`, and may have `help`, `link`, `value` and `error`. `error` on the step is about all of it. |
+| `form` | `fields[]` to fill in. A field has `key`, `label`, `type` (`text`, `secret`, `switch`, `choice` with `options[]`, `note`), `required`, `advanced`, and may have `help`, `link`, `value` and `error`. `error` on the step is about all of it. Where the form has a `url`, nobody types: the person signs in on that page, and a field's `cookie` names the cookie that holds its value then. |
 | `open` | A page to open in a browser at `url`, with a `code` to enter where there is one. |
 | `wait` | Something is happening elsewhere; `progress` says what, `image` may be a picture to scan. |
 | `done` | Connected. |
