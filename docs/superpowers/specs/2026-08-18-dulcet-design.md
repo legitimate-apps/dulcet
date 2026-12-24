@@ -8798,6 +8798,11 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-24 — Playlists go into folders (`dulcetPlaylistFolders` v1, §29.9).** A person sorts the playlists of their
+My Library into folders, and folders into folders. Each person's are their own, so a playlist several people have is
+where each of them put it. Two tables of the server's own hold them, and the tables that were there are as they were: a
+server one version back runs on the same database and shows one flat list, as other OpenSubsonic apps do.
+
 **2026-12-24 — A slow source is answered for, not waited for (§29.10).** MusicBrainz took 8 to 11 s for an answer
 (**OBSERVED** 2026-12-24) and the server gave up on a connection after 5, so no album from Discover could be opened,
 however often one tried, and nothing was kept for the next time. Now the source gets its time in the background and a
@@ -18138,6 +18143,16 @@ removes, or leaves, and its answer goes into the cached playlist, so no list has
 leaving, the list is read anew. `seenDulcetPlaylist` follows when the person opens the page; opened without a
 connection, the mark goes at once and the call is sent with the outboxes at the next one, and a list read before
 that doesn't bring it back. People are told apart by id, because two can have one name.
+
+**Folders of playlists** are a person's own and stand in My Library only; the Server Library's list stays flat. The
+server says them with `getPlaylists` ([`dulcetPlaylistFolders`](../../dulcet-server/dulcet-playlist-folders-extension.md)),
+and every published list of the person's playlists carries the whole tree (`PlaylistFolders.kt`), the apps' own changes
+in it from the moment they are made. Those wait in the outbox like any other change, by folder and by playlist, the last
+word winning, so a folder can be made and filled without a connection; a folder gets its id on the device. The server
+refuses to put a folder into itself, which two devices can ask of it with a move each while they are apart. The second
+one takes its move back and says so. A page of playlists shows folders first, by name, each with the pictures of four
+playlists in it, and typing there looks through all of them. Deleting a folder leaves its playlists, one level up.
+iPhone, iPad and Mac make and fill folders; Apple TV, CarPlay and Android open them.
 
 **One seam for the wire.** Detection, paging and add/remove go through `MyLibraryTransport`.
 `OpenSubsonicMyLibraryTransport` is the only implementation; another protocol can replace it
