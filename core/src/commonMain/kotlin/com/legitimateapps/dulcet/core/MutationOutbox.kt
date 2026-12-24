@@ -988,7 +988,7 @@ internal class LibraryReaderSession(
             flushRecordingFailure { otherOutboxes.flush() }
         },
         playlistOverlay = object : LibraryPlaylistOverlay {
-            override fun item(cached: CachedPlaylist, pending: PendingUserState?) = playlistsRef.item(cached, pending)
+            override fun item(cached: CachedPlaylist, pending: PendingUserState?, covers: List<PlaylistCover>) = playlistsRef.item(cached, pending, covers)
             override fun resolve(rawId: String) = playlistsRef.resolve(rawId)
             override fun isLocal(rawId: String) = playlistsRef.isLocal(rawId)
             override fun overlayList(items: List<LibraryItem>) = playlistsRef.overlayList(items)

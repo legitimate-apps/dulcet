@@ -323,7 +323,7 @@ public enum DulcetArtworkSizeBucket: Int, Sendable, Hashable, CaseIterable {
     }
 }
 
-public struct DulcetProviderItemID: Sendable, Hashable {
+public struct DulcetProviderItemID: Sendable, Hashable, Codable {
     public let providerInstanceID: String
     public let rawID: String
 

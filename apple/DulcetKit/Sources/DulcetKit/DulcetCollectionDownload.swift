@@ -103,6 +103,7 @@ struct DulcetCollectionDownloadAction: View {
 
     private var removeButton: some View {
         Button(DulcetStrings.removeDownload, systemImage: "minus.circle", role: .destructive, action: remove)
+            .dulcetMenuGlyphs()
     }
 
     /// As large as Shuffle's circle: its line of text and its symbol, unseen under the mark.

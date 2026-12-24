@@ -407,6 +407,13 @@ struct DulcetLibraryCategoryControls: View {
     }
 }
 
+extension DulcetPresentationStore {
+    /// The order and filter chosen for a category's page, as one value.
+    func listOrder(_ category: String) -> String {
+        "\(librarySession?.libraryDepth.sorts[category] ?? "title") \(librarySession?.libraryDepth.filters[category] ?? "all")"
+    }
+}
+
 struct DulcetLibrarySongsPage: View {
     @Environment(DulcetPresentationStore.self) private var store
     let downloaded: Bool
@@ -476,6 +483,7 @@ struct DulcetLibrarySongsPage: View {
                 title: title,
                 freshness: model.window?.freshness,
                 windowModel: model,
+                order: "\(songsSort(model)) \(store.librarySession?.libraryDepth.filters["songs"] ?? "all")",
                 catalogIndexModel: showsIndex ? model : nil
             ) { _ in
                 // Keep the Downloaded status in the scrolling document. Its intrinsic text

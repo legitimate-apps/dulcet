@@ -35,6 +35,13 @@ extension View {
     }
 }
 
+private extension View {
+    /// While this is on screen and `recipe` is being made, how it is going is asked for.
+    func dulcetFollows(_ recipe: DulcetPlaylistRecipe, by maker: DulcetPlaylistMaker?) -> some View {
+        task(id: recipe.isActive) { if recipe.isActive { await maker?.follow(recipe.id) } }
+    }
+}
+
 private struct DulcetArtistPlaylistLook: Hashable {
     let artist: DulcetProviderItemID
     let generation: Int?
@@ -42,6 +49,7 @@ private struct DulcetArtistPlaylistLook: Hashable {
 }
 
 struct DulcetPlaylistRecipeArtwork: View {
+    @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let recipe: DulcetPlaylistRecipe
     let size: CGFloat
@@ -61,6 +69,7 @@ struct DulcetPlaylistRecipeArtwork: View {
         .opacity(recipe.isOutline && !recipe.isActive ? 0.4 : 1)
         .overlay { if recipe.isOutline || recipe.isActive { edge } }
         .accessibilityHidden(true)
+        .dulcetFollows(recipe, by: store.playlistMaker)
     }
 
     @ViewBuilder private var edge: some View {
@@ -140,8 +149,8 @@ private struct DulcetPlaylistWordsField: View {
             .frame(minHeight: DulcetMetrics.minimumTouchTarget)
             .padding(.horizontal, DulcetSpacing.md)
             .background(.quaternary, in: Capsule())
-            if maker.askFailure != nil {
-                Text(DulcetStrings.playlistMakeFailed)
+            if let problem = maker.askProblem {
+                Text(problem)
                     .font(.callout)
                     .dulcetForeground(.primaryTextOnWindow)
                     .accessibilityIdentifier("dulcet.playlists.words.failed")
@@ -243,8 +252,8 @@ struct DulcetPlaylistRequestSheet: View {
                             .padding(DulcetSpacing.sm)
                             .background(.quaternary, in: RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius, style: .continuous))
                             .accessibilityIdentifier("dulcet.playlist.request.words")
-                        if maker.failures[recipe.id] != nil || recipe.failed {
-                            Text(DulcetStrings.playlistMakeFailed)
+                        if let problem = maker.problems[recipe.id] ?? (recipe.failed ? DulcetPlaylistMaker.notMade(recipe) : nil) {
+                            Text(problem)
                                 .font(.callout)
                                 .dulcetForeground(.primaryTextOnWindow)
                                 .accessibilityIdentifier("dulcet.playlist.request.failed")
@@ -411,10 +420,10 @@ struct DulcetPlaylistRequestSheet: View {
 /// On a made playlist's page: that it is being updated, the songs that came since, or the way back from the last update.
 struct DulcetPlaylistUpdateStatus: View {
     @Environment(DulcetPresentationStore.self) private var store
-    let id: DulcetProviderItemID
+    let item: DulcetReaderItem
 
     var body: some View {
-        if let maker = store.playlistMaker, let recipe = maker.recipe(ofPlaylist: id) {
+        if let maker = store.playlistMaker, let recipe = maker.recipe(ofPlaylist: item.id) {
             Group {
                 if recipe.isActive {
                     Button { maker.opened = recipe } label: {
@@ -423,11 +432,12 @@ struct DulcetPlaylistUpdateStatus: View {
                     .buttonStyle(.plain)
                     .font(.caption)
                     .dulcetForeground(.secondaryTextOnWindow)
-                } else if recipe.newSongs > 0 {
+                    .dulcetFollows(recipe, by: maker)
+                } else if item.isEditable, recipe.newSongs > 0 {
                     Button(DulcetStrings.playlistUpdateWith(recipe.newSongs), systemImage: "sparkles") { maker.make(recipe) }
                         .buttonStyle(.bordered)
                         .disabled(maker.sending.contains(recipe.id))
-                } else if recipe.canUndo, maker.finished?.id == recipe.id {
+                } else if item.isEditable, recipe.canUndo, maker.finished?.id == recipe.id {
                     Button(DulcetStrings.playlistUndoUpdate, systemImage: "arrow.uturn.backward") { maker.undo(recipe) }
                         .buttonStyle(.bordered)
                         .disabled(maker.sending.contains(recipe.id))
@@ -442,8 +452,8 @@ struct DulcetPlaylistUpdateStatus: View {
 struct DulcetPlaylistMadeMenuItems: View {
     @Environment(DulcetPresentationStore.self) private var store
     let item: DulcetReaderItem
-    /// What its page shows. A tile knows none, and they are read when they are wanted.
-    var songs: [String]?
+    /// False where it is known to have no songs.
+    var hasSongs = true
 
     var body: some View {
         if item.isEditable, let maker = store.playlistMaker, let recipe = maker.recipe(ofPlaylist: item.id) {
@@ -456,18 +466,21 @@ struct DulcetPlaylistMadeMenuItems: View {
                 }
             }
         }
-        if store.playlistEditor != nil, songs?.isEmpty != true {
+        if store.playlistEditor != nil, hasSongs, item.songCount != 0, let query = item.trackListQuery {
+            // Always of the whole list as it is now, whatever part of it a page has on screen.
             Button(DulcetStrings.playlistCopy, systemImage: "plus.square.on.square") {
-                if let songs { copy(songs) } else if let query = item.trackListQuery {
-                    store.librarySession?.resolveTracks(of: query, waitForFresh: true) { _, window in copy(window.items.map(\.id.rawID)) }
-                }
+                store.librarySession?.resolveTracks(of: query, waitForFresh: true) { _, window in copy(window) }
             }
             .accessibilityIdentifier("dulcet.playlist.copy")
         }
     }
 
-    private func copy(_ songs: [String]) {
-        guard !songs.isEmpty else { return }
+    private func copy(_ window: DulcetLibraryWindow) {
+        let songs = window.items.map(\.id.rawID)
+        guard !songs.isEmpty, window.leadingOffset == 0, songs.count >= window.total ?? 0 else {
+            store.librarySession?.post(DulcetStrings.playlistCopyFailed)
+            return
+        }
         let day = Date.now.formatted(.dateTime.month(.abbreviated).day())
         store.playlistEditor?.perform(.create(name: DulcetStrings.playlistCopyName(item.displayTitle, day: day), songs: songs, inServerLibrary: false)) { result in
             guard let copy = result.localID else { return }
@@ -508,7 +521,6 @@ extension DulcetStrings {
     static let playlistIdeas = dynamicText("playlist.ideas", fallback: "Ideas")
     static let playlistIdeaRemove = dynamicText("playlist.idea.remove", fallback: "Not for Me")
     static let playlistMake = dynamicText("playlist.make", fallback: "Make")
-    static let playlistMakeFailed = dynamicText("playlist.make.failed", fallback: "It couldn\u{2019}t be made.")
     static let playlistAnythingElse = dynamicText("playlist.request.words", fallback: "Anything else?")
     static let playlistRequest = dynamicText("playlist.request", fallback: "Request")
     static let playlistMadeBy = dynamicText("playlist.request.maker", fallback: "Made by")
@@ -519,6 +531,7 @@ extension DulcetStrings {
     static let playlistUpdating = dynamicText("playlist.updating", fallback: "Updating")
     static let playlistUndoUpdate = dynamicText("playlist.update.undo", fallback: "Undo Update")
     static let playlistCopy = dynamicText("playlist.copy", fallback: "Copy to New Playlist")
+    static let playlistCopyFailed = dynamicText("playlist.copy.failed", fallback: "It couldn\u{2019}t be copied.")
 
     static func playlistMakeNamed(_ name: String) -> String {
         dynamicFormatted("playlist.make.named", fallback: "Make %@", name)

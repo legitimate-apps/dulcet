@@ -157,7 +157,8 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     val apiWebhooks = com.legitimateapps.dulcet.server.v1.ApiWebhooks(this, config.webhookAllowPrivateTargets, config.webhookAllowOtherPorts)
     val apiMcp = com.legitimateapps.dulcet.server.v1.ApiMcp(this)
     val dulcetApi = com.legitimateapps.dulcet.server.v1.DulcetApi(this)
-    val catalog = Catalog(db, access)
+    internal val songPictures = com.legitimateapps.dulcet.server.media.SongPictures(db)
+    val catalog = Catalog(db, access).also { it.ownPictures = songPictures::albums }
     internal val songOrders = com.legitimateapps.dulcet.server.api.SongOrders(db, access)
     internal val catalogCounts = com.legitimateapps.dulcet.server.api.CatalogCounts(db, access, catalog)
     val home = HomeRecommendations(this)

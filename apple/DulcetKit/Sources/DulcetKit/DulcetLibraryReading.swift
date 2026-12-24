@@ -405,6 +405,10 @@ public final class DulcetLibrarySession {
     /// Home and New, made with each reader so that neither starts empty when the device has it.
     private(set) var homePage: DulcetShelfPageModel?
     private(set) var newPage: DulcetShelfPageModel?
+#if os(iOS) || os(macOS)
+    /// Where both are kept for the next start. Nil keeps nothing.
+    @ObservationIgnored public var pageFiles: DulcetPageFiles?
+#endif
 
     /// What was played here and the server's Recently Played may not say yet.
     @ObservationIgnored private(set) var playedAlbums = DulcetPlayedAlbums()
@@ -617,7 +621,7 @@ public final class DulcetLibrarySession {
         let carried = carriedPlaylistQuestions?.account == account ? carriedPlaylistQuestions?.questions ?? [] : []
         carriedPlaylistQuestions = nil
         playlists = (made as? any DulcetPlaylistEditing).map { DulcetPlaylistEditor(editing: $0, session: self, carried: carried) }
-        playlistMaker = (made as? any DulcetPlaylistMaking).map { DulcetPlaylistMaker(making: $0) }
+        playlistMaker = (made as? any DulcetPlaylistMaking).map { DulcetPlaylistMaker(making: $0) { [weak self] in self?.post($0) } }
         streamingServices = (made as? any DulcetStreamingConnecting).map { DulcetStreamingServices(server: $0) }
         startReachability()
         if requested == .connected {
@@ -628,6 +632,10 @@ public final class DulcetLibrarySession {
         }
     }
 
+#if os(iOS) || os(macOS)
+    func shows(_ page: DulcetShelfPageModel) -> Bool { page === homePage || page === newPage }
+#endif
+
     private func openPages(storedFirst: Bool, reader: any DulcetLibraryReading) {
         let home = DulcetShelfPageModel(kind: .home, session: self)
 #if os(tvOS)
@@ -637,8 +645,8 @@ public final class DulcetLibrarySession {
         let new = DulcetShelfPageModel(kind: .new, session: self)
         if storedFirst, let reader = reader as? any DulcetStoredPageReading {
             let stored = reader.readStoredPages(DulcetShelfPageModel.storedQueries(.home), then: DulcetShelfPageModel.storedQueries(.new))
-            home.start(from: stored.0)
-            new.start(from: stored.1)
+            home.start(from: account.flatMap { pageFiles?.read(home.fileName, account: $0) } ?? stored.0)
+            new.start(from: account.flatMap { pageFiles?.read(new.fileName, account: $0) } ?? stored.1)
         } else {
             for page in [home, new] { page.startEmpty() }
         }
@@ -666,6 +674,10 @@ public final class DulcetLibrarySession {
     /// Closes the reader. `completion` runs once its thread has stopped, which is when the
     /// account's rows may be deleted (§14.7 step 6).
     public func close(completion: @escaping @MainActor () -> Void = {}) {
+#if os(iOS) || os(macOS)
+        // Closing is what comes before an account's rows are deleted.
+        pageFiles?.removeAll()
+#endif
         // A reader waiting for the previous one to close is never made.
         awaitingOpen = nil
 #if os(macOS)
@@ -1130,7 +1142,31 @@ public final class DulcetLibrarySession {
 
     /// Records the favourite state of every entity a screen was shown, so surfaces that hold an
     /// older copy of a track -- Now Playing, the lock screen -- say what the screens say.
+#if os(macOS)
+    /// Albums the pages have shown, so that one opened from there has its name and cover in its first picture.
+    @ObservationIgnored private var albumsSeen: [DulcetProviderItemID: DulcetReaderItem] = [:]
+    private static let albumsSeenLimit = 1_000
+
+    private func noteSeen(_ album: DulcetReaderItem) {
+        if albumsSeen.count >= Self.albumsSeenLimit { albumsSeen.removeAll(keepingCapacity: true) }
+        albumsSeen[album.id] = album
+    }
+
+    /// An album's page before its songs are read. Nil for one no page has shown.
+    func pageBeforeItIsRead(_ query: DulcetLibraryQuery) -> DulcetLibraryWindow? {
+        guard case let .album(rawID) = query, let account else { return nil }
+        let id = DulcetProviderItemID(providerInstanceID: account.providerInstanceID, rawID: rawID)
+        guard let album = albumsSeen[id] ?? myLibrary.albums.first(where: { $0.id == id }) else { return nil }
+        return DulcetLibraryWindow(sequence: 0, freshness: .loading, coverage: nil, total: nil, leadingOffset: 0,
+                                   header: album, items: [], itemsState: "loading", order: "server",
+                                   anchorRawID: nil, anchorIndex: nil)
+    }
+#endif
+
     func observe(_ items: [DulcetReaderItem]) {
+#if os(macOS)
+        for item in items where item.kind == .album { noteSeen(item) }
+#endif
         var tracks: [DulcetTrack] = []
         for item in items where item.kind == .track || item.kind == .album || item.kind == .artist {
             if item.kind == .track, let track = item.playableTrack { tracks.append(track) }
@@ -1144,6 +1180,11 @@ public final class DulcetLibrarySession {
     }
 
     func observe(_ rows: [DulcetReaderSearchRow]) {
+#if os(macOS)
+        for row in rows where row.result.kind == .album {
+            if let album = DulcetReaderItem(found: row.result, row: row) { noteSeen(album) }
+        }
+#endif
         for row in rows {
             recordPublishedRating(row.rating, for: row.id)
             guard let favourite = row.isFavourite, knownFavourites[row.id] != favourite else { continue }
@@ -1547,10 +1588,11 @@ public final class DulcetLibraryWindowModel {
     /// Whose rows these are. The session names a new account before the page has let go of the old one's rows.
     @ObservationIgnored private var rowsOwner: String?
 
-    /// Gives a window that has no rows yet what the page last showed.
+    /// Gives a window that has no rows yet what the page last showed, or an album's name and cover.
     func startWhereLeft(in session: DulcetLibrarySession) {
         guard window == nil,
-              let left = session.leftContent.window(for: query, of: session.account?.providerInstanceID) else { return }
+              let left = session.leftContent.window(for: query, of: session.account?.providerInstanceID)
+                  ?? session.pageBeforeItIsRead(query) else { return }
         window = left
         showsLeftContent = true
     }

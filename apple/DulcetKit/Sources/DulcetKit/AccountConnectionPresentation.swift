@@ -3241,10 +3241,33 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
                 guard let data = await read(key),
                       let image = await DulcetArtworkMemoryCache.decodeOffMain(data, maximumPixelSize: key.sizeBucket.rawValue)
                 else { return found.add(nil) }
-                found.add((key, data, image))
+                found.add(DulcetReadPicture(key: key, data: data, image: image))
             }
         }
-        for (key, data, image) in found.pictures(within: limit) { artworkMemoryCache.insert(data, image: image, for: key) }
+        for picture in found.pictures(within: limit) { artworkMemoryCache.insert(picture.data, image: picture.image, for: picture.key) }
+    }
+
+    public func artworkData(_ reference: DulcetArtworkReference, sizeBucket: DulcetArtworkSizeBucket) -> (key: DulcetArtworkCacheKey, data: Data)? {
+        guard reference.serverID == providerInstanceID, accountRemovalID == nil,
+              let key = pictureKey(for: reference, bucket: sizeBucket, otherSizes: true),
+              let data = artworkMemoryCache.data(for: key) else { return nil }
+        return (key, data)
+    }
+
+    public func bringArtwork(_ pictures: [DulcetReadPicture]) {
+        guard accountRemovalID == nil else { return }
+        for picture in pictures where picture.key.serverID == providerInstanceID {
+            if artworkMemoryCache.data(for: picture.key) == nil {
+                artworkMemoryCache.insert(picture.data, image: picture.image, for: picture.key)
+            }
+            guard let owner = picture.owner else { continue }
+            if !picture.key.isMade {
+                if ownerArtworkKeys[owner] == nil { ownerArtworkKeys[owner] = picture.key.artworkKey }
+            } else if case let .album(album) = owner, madeCovers[album.rawID] == nil {
+                // Not settled: once connected, the album is asked again whether it has a cover by now.
+                madeCovers[album.rawID] = (picture.key.artworkKey, false)
+            }
+        }
     }
 
     private func pictureKey(for reference: DulcetArtworkReference, bucket: DulcetArtworkSizeBucket,

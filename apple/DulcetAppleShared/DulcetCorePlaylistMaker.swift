@@ -38,7 +38,7 @@ extension DulcetCoreLibraryReader: DulcetPlaylistMaking {
         }
     }
 
-    func readPlaylistIngredients(id: String?, asked: DulcetPlaylistRequest,
+    func readPlaylistIngredients(id: String, asked: DulcetPlaylistRequest,
                                  completion: @escaping @MainActor ([DulcetPlaylistIngredient]?) -> Void) {
         _ = maker.ingredients(id: id, asked: asked.core) { outcome in
             let copy = outcome.items?.map {
@@ -50,16 +50,14 @@ extension DulcetCoreLibraryReader: DulcetPlaylistMaking {
 }
 
 private extension DulcetPlaylistRequest {
-    var core: PlaylistRequest {
-        PlaylistRequest(title: title, request: request, seeds: seeds?.map { PlaylistSeed(type: $0.kind, id: $0.rawID) }, maker: makerID)
-    }
+    var core: PlaylistRequest { PlaylistRequest(request: request, maker: makerID) }
 }
 
 private extension DulcetPlaylistRecipe {
     init(core recipe: PlaylistRecipe, on server: String) {
         self.init(id: recipe.id, state: recipe.state, isSuggested: recipe.origin == "suggested", title: recipe.title, request: recipe.request,
                   makerID: recipe.maker, covers: recipe.covers, serverID: server, considered: Int(recipe.progress?.considered ?? 0),
-                  failed: recipe.problem != nil, playlistRawID: recipe.playlistId, newSongs: Int(recipe.newSongs), canUndo: recipe.canUndo,
+                  failed: recipe.problem != nil, playlistRawID: recipe.playlistId, madeAt: recipe.madeAt, newSongs: Int(recipe.newSongs), canUndo: recipe.canUndo,
                   notes: Dictionary(recipe.notes.map { ($0.trackId, $0.note) }, uniquingKeysWith: { first, _ in first }),
                   missing: recipe.missing.map { .init(artist: $0.artist, title: $0.title) })
     }

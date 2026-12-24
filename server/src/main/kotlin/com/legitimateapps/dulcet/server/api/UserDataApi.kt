@@ -235,6 +235,14 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
                 val counts = listOf("artist", "album", "song").associateWith { if (it == "song" && songs != null) songs.size else countLibraryRows(ctx.access, userId, it) }
                 val shows = libraryShows(userId)
                 val changed = string("SELECT value FROM meta WHERE key = ?", "library_changed:$userId")
+                val publishes = ctx.access.publishPlaylists(userId)
+                // What getPlaylists says and can change. Of each playlist: itself, whose library it is in, who is in it, and whether it is new to
+                // the caller. Of all of them: what people are called, and what the caller may do.
+                val playlists = query("""SELECT p.id||' '||p.changed||' '||p.public||' '||(${ctx.access.playlists.collected(userId, "p")})||' '||
+                    (SELECT COUNT(*)||' '||COALESCE(SUM(m.added),0)||' '||COALESCE(SUM(m.user_id=? AND m.seen IS NULL),0) FROM playlist_member m WHERE m.playlist_id=p.id) AS state
+                    FROM playlist p WHERE ${ctx.access.playlists.readable(userId, "p")}""", userId) { it.string("state") } +
+                    query("SELECT u.id||' '||u.name||' '||u.is_admin||' '||COALESCE(a.display_name,'') AS person FROM user u LEFT JOIN api_profile a ON a.user_id=u.id") { it.string("person") } +
+                    "publishes $publishes"
                 /** When each listed item came into the library, which only version 3 says. */
                 fun List<Node>.dated(itemType: String): List<Node> {
                     if (songs == null || isEmpty()) return this
@@ -248,13 +256,15 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
                         this["songCount"] = counts["song"]
                         this["shows"] = shows
                         changed?.let { this["changed"] = Catalog.iso(it.toLong()) }
-                        if (ctx.access.publishPlaylists(userId)) this["publishesPlaylists"] = true
+                        if (publishes) this["publishesPlaylists"] = true
+                        this["playlistSet"] = songSet(playlists)
                         child("server") {
                             this["artistCount"] = everything.artists
                             this["albumCount"] = everything.albums
                             this["songCount"] = everything.songs
                             this["genreCount"] = everything.genres
                             this["playlistCount"] = publicPlaylists
+                            this["albumSet"] = everything.albumSet
                         }
                         if (songs != null) this["songSet"] = songSet(songs.map { it.id })
                         if (type == null || type == "artist") catalog.artists(userId, "li.added IS NOT NULL$sinceClause", sinceArgs, order = "li.added DESC, ar.id", limit = size, offset = offset).dated("artist").forEach { add(it) }

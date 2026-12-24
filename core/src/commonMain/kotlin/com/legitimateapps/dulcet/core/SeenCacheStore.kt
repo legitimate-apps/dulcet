@@ -516,6 +516,7 @@ internal data class PlaylistCover(val trackRawId: String, val albumRawId: String
 
 /** How many covers a playlist's picture shows. */
 internal const val PLAYLIST_COVERS = 4
+private const val LISTS_AT_ONCE = 400
 
 /** Named covers first, as on the playlist's page; more than four, so an album without a picture can give up its place. */
 internal fun List<PlaylistCover>.onePerAlbum(): List<PlaylistCover> =
@@ -684,9 +685,16 @@ internal class BoundSeenCache internal constructor(
         entities.artists.forEach { if (upsertArtist(stamp, it)) written += it.rawId }
         entities.albums.forEach { if (upsertAlbumSummary(stamp, source, it)) written += it.rawId }
         entities.tracks.forEach { if (upsertTrack(stamp, source, it, albumOrdinal = null)) written += it.rawId }
-        entities.playlists.forEach { if (upsertPlaylist(stamp, it)) written += it.rawId }
+        if (entities.playlists.isNotEmpty()) {
+            // A server with playlists in two libraries leaves `dulcetInLibrary` out where it is false (spec §29.9). Null stays for one that never says.
+            val unsaid = if (keepsTwoPlaylistLists()) false else null
+            entities.playlists.forEach { if (upsertPlaylist(stamp, it.copy(inLibrary = it.inLibrary ?: unsaid))) written += it.rawId }
+        }
         return written
     }
+
+    private fun keepsTwoPlaylistLists(): Boolean =
+        database.myLibraryQueries.selectState(serverId).executeAsOneOrNull()?.let { it.advertised == 1L && it.playlist_libraries == 1L } == true
 
     private fun upsertArtist(stamp: CacheWriteStamp, artist: CacheArtistRecord): Boolean {
         val existing = queries.selectArtistIssueSeq(serverId, artist.rawId).executeAsOneOrNull()
@@ -1190,11 +1198,16 @@ internal class BoundSeenCache internal constructor(
             CachedListPosition(it.position.toInt(), CacheListMember(CacheItemKind.fromWireName(it.item_kind), it.raw_id))
         }
 
-    /** One cover for each album among the first songs of a playlist read on this device, in its order. */
-    fun playlistCovers(playlistRawId: String): List<PlaylistCover> {
-        val key = playlistDetailListKey(playlistRawId)
-        fun among(count: Long) = queries.selectListTrackCovers(serverId, key, count, ::PlaylistCover).executeAsList().onePerAlbum()
-        return among(12).takeIf { found -> found.count { it.artworkKey != null } >= PLAYLIST_COVERS } ?: among(60)
+    /** For each of these playlists that was read on this device, one cover for each album among its first songs, in its order. */
+    fun playlistCovers(playlistRawIds: Collection<String>): Map<String, List<PlaylistCover>> {
+        fun among(songs: Long, playlists: Collection<String>) = playlists.chunked(LISTS_AT_ONCE).flatMap { some ->
+            queries.selectListTrackCovers(serverId, some.map(::playlistDetailListKey), songs) { list, track, album, artwork -> list to PlaylistCover(track, album, artwork) }
+                .executeAsList()
+        }.groupBy({ playlistRawIdOfDetailKey(it.first)!! }, { it.second }).mapValues { it.value.onePerAlbum() }
+        val first = among(12, playlistRawIds)
+        // Twelve songs are nearly always enough; the others are looked through further.
+        val short = first.filterValues { covers -> covers.count { it.artworkKey != null } < PLAYLIST_COVERS }.keys
+        return if (short.isEmpty()) first else first + among(60, short)
     }
 
     fun deleteList(listKey: String) = database.transaction { deleteListInTransaction(listKey) }

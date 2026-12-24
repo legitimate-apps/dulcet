@@ -975,6 +975,10 @@ internal class LibraryReader(
     /** Set by [MyLibrary]: null where the server has one list of playlists, or has not said. */
     var playlistLibraries: () -> PlaylistLibraries? = { null }
 
+    /** What the pictures of these playlists are made of. A server without the two libraries keeps the picture it has for each. */
+    internal fun playlistCovers(rawIds: Collection<String>): Map<String, List<PlaylistCover>> =
+        if (rawIds.isEmpty() || playlistLibraries() == null) emptyMap() else cache.playlistCovers(rawIds)
+
     /**
      * Playlist editing's hook (§18.6): a pending playlist edit must be in the next publication of
      * the playlist list — which may not yet show the playlist at all (a create) — and of every screen
@@ -2119,8 +2123,11 @@ internal fun interface LibraryMutationOverlay {
  * it is never written into the cache.
  */
 internal interface LibraryPlaylistOverlay {
-    /** A cached playlist as this account sees it: whose library it is in and what may be done with it. [pending] is an unsent + or its removal. */
-    fun item(cached: CachedPlaylist, pending: PendingUserState?): LibraryItem.Playlist
+    /**
+     * A cached playlist as this account sees it: whose library it is in and what may be done with it. [pending] is an unsent + or its
+     * removal, [covers] what its picture is made of.
+     */
+    fun item(cached: CachedPlaylist, pending: PendingUserState?, covers: List<PlaylistCover>): LibraryItem.Playlist
 
     /** The id a playlist screen reads: a playlist created here resolves to its server id once known. */
     fun resolve(rawId: String): String = rawId
@@ -2140,7 +2147,7 @@ internal interface LibraryPlaylistOverlay {
 
     companion object {
         val None: LibraryPlaylistOverlay = object : LibraryPlaylistOverlay {
-            override fun item(cached: CachedPlaylist, pending: PendingUserState?) = cached.toItem()
+            override fun item(cached: CachedPlaylist, pending: PendingUserState?, covers: List<PlaylistCover>) = cached.toItem().copy(covers = covers)
         }
     }
 }
@@ -2189,6 +2196,12 @@ internal class ReaderDownloads(private val source: DownloadedTrackSource) : Down
     override fun localTrackRawIds(serverId: String): Set<String> =
         if (reading) trackSets(serverId).local else source.localTrackRawIds(serverId)
 
+    override fun localTracks(serverId: String, among: Set<String>): Set<String> = when {
+        among.isEmpty() -> emptySet()
+        reading -> trackSets(serverId).local.intersect(among)
+        else -> source.localTracks(serverId, among)
+    }
+
     override fun downloadedTrackRawIds(serverId: String): Set<String> =
         if (reading) trackSets(serverId).downloaded else source.downloadedTrackRawIds(serverId)
 }
@@ -2198,6 +2211,10 @@ internal fun interface DownloadedTrackSource {
     fun downloadedTrackRawIds(serverId: String): Set<String>
 
     fun localTrackRawIds(serverId: String): Set<String> = downloadedTrackRawIds(serverId)
+
+    /** [localTrackRawIds] for the songs of one page, without checking every other downloaded file. */
+    fun localTracks(serverId: String, among: Set<String>): Set<String> =
+        if (among.isEmpty()) emptySet() else localTrackRawIds(serverId).intersect(among)
 
     /**
      * Both sets from ONE read of the download table and one file check per row. Callers that need
@@ -2233,6 +2250,9 @@ internal fun interface DownloadedTrackSource {
 
             // The rule lives in one place (OnDeviceMedia); this source is its reader-side view.
             override fun localTrackRawIds(serverId: String): Set<String> = trackSets(serverId).local
+
+            override fun localTracks(serverId: String, among: Set<String>): Set<String> =
+                OnDeviceMedia.localTracks(database, serverId, fileSystem, root, among)
 
             override fun downloadedTrackRawIds(serverId: String): Set<String> =
                 trackSets(serverId).downloaded

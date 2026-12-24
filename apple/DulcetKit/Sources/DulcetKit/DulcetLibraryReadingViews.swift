@@ -2059,6 +2059,24 @@ struct DulcetReaderEmptyState {
     var action: DulcetStateAction? = nil
 }
 
+/// On the Mac a page that is there within a moment shows no spinner first.
+struct DulcetLateProgress: ViewModifier {
+#if os(macOS)
+    @State private var late = false
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(late ? 1 : 0)
+            .task {
+                guard (try? await Task.sleep(for: .milliseconds(400))) != nil else { return }
+                late = true
+            }
+    }
+#else
+    func body(content: Content) -> some View { content }
+#endif
+}
+
 /// The body of a list screen: its status, then its rows, or the statement in their place.
 struct DulcetReaderListBody<Rows: View>: View {
     let model: DulcetLibraryWindowModel
@@ -2100,6 +2118,7 @@ struct DulcetReaderListBody<Rows: View>: View {
                     rows(window)
                     if window.freshness == .loading || window.itemsState == .loading {
                         ProgressView()
+                            .modifier(DulcetLateProgress())
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, DulcetSpacing.sm)
                             .accessibilityLabel(DulcetStrings.loadingMore)
@@ -2232,6 +2251,8 @@ struct DulcetReaderListPage<Content: View>: View {
     var freshness: DulcetReaderFreshness? = nil
     /// The window this page scrolls, when it can be asked to move.
     var windowModel: DulcetLibraryWindowModel? = nil
+    /// The order and filter the rows are in. On iPhone and iPad a new one opens at the top.
+    var order: String? = nil
     var catalogIndexModel: DulcetLibraryWindowModel? = nil
     var albumArtwork: DulcetArtwork? = nil
     /// The songs in order, on a page whose rows are identified by position.
@@ -2267,6 +2288,7 @@ struct DulcetReaderListPage<Content: View>: View {
                     }
                 }
                 .modifier(DulcetListAnchoring(model: windowModel, proxy: proxy))
+                .id(order)
                 .dulcetReaderFreshness(freshness)
             }
             .overlay(alignment: .trailing) {
@@ -2319,6 +2341,8 @@ struct DulcetReaderPage<Content: View>: View {
     var sectionSpacing: CGFloat = DulcetSpacing.md
     /// The window this page scrolls, when it can be asked to move.
     var windowModel: DulcetLibraryWindowModel? = nil
+    /// The order and filter the rows are in. On iPhone and iPad a new one opens at the top.
+    var order: String? = nil
     var catalogIndexModel: DulcetLibraryWindowModel? = nil
     var songOrder: [DulcetProviderItemID] = []
     /// On the Mac the title stands large in the page and leaves with it, as in Music's Home; the toolbar has none.
@@ -2376,6 +2400,9 @@ struct DulcetReaderPage<Content: View>: View {
                     titleAboveViewport = bottom < 0
                 }
                 .modifier(DulcetListAnchoring(model: windowModel, proxy: proxy))
+#if os(iOS)
+                .id(order)
+#endif
 #if os(macOS)
                 .modifier(DulcetMacSongReveal(proxy: proxy, songOrder: songOrder))
 #endif
@@ -2746,6 +2773,7 @@ struct DulcetReaderAlbumGridView: View {
                 title: title,
                 keepsTVNavigationBar: keepsTVNavigationBar,
                 windowModel: model,
+                order: category.map { store.listOrder($0) },
                 catalogIndexModel: DulcetCatalogIndex.isAvailable(for: .albums(type)) ? model : nil
             ) { width in
 #if os(tvOS)
@@ -2861,6 +2889,7 @@ struct DulcetReaderSimpleListView: View {
         return DulcetReaderPage(
             title: title,
             windowModel: model,
+            order: query == .artists ? store.listOrder("artists") : nil,
             catalogIndexModel: showsIndex ? model : nil
         ) { _ in
 #if os(tvOS)
@@ -3143,7 +3172,7 @@ struct DulcetReaderTrackListPage: View {
                 }
 #endif
             } else {
-                ProgressView().frame(maxWidth: .infinity, minHeight: 120)
+                ProgressView().modifier(DulcetLateProgress()).frame(maxWidth: .infinity, minHeight: 120)
             }
         }
 #if os(iOS)
@@ -3296,7 +3325,7 @@ struct DulcetReaderTrackListPage: View {
         DulcetDetailHeader(
             title: kind == .genre && Self.namesGenreInBar ? nil : (genreName ?? item?.displayTitle ?? String()),
             titleIdentifier: "dulcet.\(kind.rawValue).title",
-            metadata: detailLine(item, window: window),
+            metadata: headerLine(item, window: window),
             arrangement: arrangement,
             artworkSize: kind == .genre ? 0 : arrangement.artworkSize(width: width, accessibilitySize: accessibilitySize)
         ) { size in
@@ -3337,6 +3366,13 @@ struct DulcetReaderTrackListPage: View {
             if kind == .album, !openedFromDownloaded, store.libraryIsPicked, let target = item.favouriteTarget {
                 ToolbarItem(placement: .primaryAction) {
                     DulcetMyLibraryButton(target: target, style: .glyph, itemTitle: item.displayTitle)
+                }
+            }
+#elseif os(macOS)
+            if kind == .album, store.libraryIsPicked, let target = item.favouriteTarget {
+                ToolbarItem(placement: .primaryAction) {
+                    DulcetMyLibraryButton(target: target, style: .toolbar, itemTitle: item.displayTitle)
+                        .dulcetToolbarMenuTint()
                 }
             }
 #endif
@@ -3425,6 +3461,15 @@ struct DulcetReaderTrackListPage: View {
             store.playReaderTracks(playable, shuffle: true, sourceKind: sourceKind, sourceID: id, sourceName: title(window))
         }
         .accessibilityIdentifier("dulcet.\(kind.rawValue).shuffle")
+    }
+
+    /// The line under the name. On the Mac it keeps its room while the page is read, so the name above it stays put.
+    private func headerLine(_ item: DulcetReaderItem?, window: DulcetLibraryWindow) -> String? {
+        let line = detailLine(item, window: window)
+#if os(macOS)
+        if window.itemsState == .loading, (line ?? "").isEmpty { return "\u{00A0}" }
+#endif
+        return line
     }
 
     private func detailLine(_ item: DulcetReaderItem?, window: DulcetLibraryWindow) -> String? {

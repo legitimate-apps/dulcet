@@ -184,6 +184,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     /// Called on the main thread when what the reader's detail warm-up should read has changed.
     var automaticDownloadDetailsChanged: (@MainActor () -> Void)?
     private var reconciled = false
+    private var reconciledWithEnrolledConnections = false
     /// Starts waiting for this device's media to be read after a launch or an account change.
     private var localMediaWaiters: [@MainActor () -> Void] = []
     private var automaticDownloadContactPermitted = false
@@ -577,6 +578,13 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             normalizedBaseUrl: account.normalizedServerURL,
             username: account.username
         ) else { return }
+        // Signing in to the account this launch already read keeps what was read: the files and rows
+        // are the same, and a restored queue goes on finding its songs.
+        // `setAutomaticDownloadContactPermitted` then validates the server and wakes the transfers.
+        if standsReconciled(for: account) {
+            automaticDownloadContactPermitted = false
+            return
+        }
         automaticDownloadContactPermitted = false
         remoteEligible = false
         identityRejected = false
@@ -648,6 +656,20 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 finishReconciliation(tasks: tasks)
             }
         }
+    }
+
+    /// Whether the reconciled client already belongs to exactly this account: same address, same
+    /// credentials, same media binding, a server identity still accepted, and the same answer to
+    /// whether its connections are enrolled, which decides if restored tasks may go on.
+    private func standsReconciled(for account: DulcetPlaybackAccount) -> Bool {
+        guard reconciled, !identityRejected, let current = self.account, let client else { return false }
+        return current.providerInstanceID == account.providerInstanceID &&
+            current.normalizedServerURL == account.normalizedServerURL &&
+            current.username == account.username && current.password == account.password &&
+            current.allowLocalHTTP == account.allowLocalHTTP &&
+            current.credentialGeneration == account.credentialGeneration &&
+            client.isServerIdentityAccepted && client.isMediaBindingCurrent() &&
+            client.connectionsEnrolled == reconciledWithEnrolledConnections
     }
 
     func requestDownload(_ track: DulcetTrack) {
@@ -1776,6 +1798,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         removedTaskIdentifiers.formUnion(removed.map(\.taskIdentifier))
         removed.forEach { $0.cancel() }
         reconciled = true
+        reconciledWithEnrolledConnections = client.connectionsEnrolled
         excludeDownloadRootFromBackup()
         updatePlaybackProtection()
         releaseLocalMediaWaiters()

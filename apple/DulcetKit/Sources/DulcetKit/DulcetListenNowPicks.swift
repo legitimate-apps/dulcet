@@ -65,6 +65,12 @@ struct DulcetListenNowPick: Identifiable, Hashable, Sendable {
         }
     }
 
+    /// The covers the card shows: four, or the first that has a picture alone where fewer have one.
+    func covers(withoutPicture: Set<DulcetArtworkReference>) -> [DulcetArtwork] {
+        let mosaic = DulcetPlaylistPresentation.mosaicCovers(from: mosaicCandidates, withoutPicture: withoutPicture)
+        return mosaic.count == 4 ? mosaic : Array((mosaic.isEmpty ? artworks : mosaic).prefix(1))
+    }
+
     /// The distinct album covers a mix's mosaic draws from, more than the four it shows, so a
     /// cover the server has no picture for can give its tile to the next one.
     var mosaicCandidates: [DulcetArtwork] {

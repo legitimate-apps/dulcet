@@ -540,9 +540,10 @@ private fun LibraryBrowseRequest.endpointCredentials() = AuthenticatedEndpointCr
  * A request that failed, as [error]. [mayHaveArrived] says, for a [DomainError.Transport.Unreachable],
  * that the request may have reached the server although no answer did — the connection was made and
  * then lost — so it proves nothing about whether the server applied it (§18.6). It is false for a
- * request refused unsent, or one whose connection was never made ([provesNeverConnected]).
+ * request refused unsent, or one whose connection was never made ([provesNeverConnected]). [reason] is
+ * the word Dulcet Server's own endpoints give beside the code, such as `rate-limited`.
  */
-internal open class LibraryRequestFailure(val error: DomainError, val mayHaveArrived: Boolean = false) : Exception()
+internal open class LibraryRequestFailure(val error: DomainError, val mayHaveArrived: Boolean = false, val reason: String? = null) : Exception()
 
 internal suspend fun LibraryEndpointTransport.checkedRequest(
     endpoint: String,
@@ -572,7 +573,7 @@ internal fun LibraryEndpointResponse.okPayload(): JsonObject {
         val code = error.int("code") ?: -1
         val message = error?.string("message").orEmpty()
         throw LibraryRequestFailure(
-            AccountConnectionContract.mapSubsonicError(code, message, redactedUrl),
+            AccountConnectionContract.mapSubsonicError(code, message, redactedUrl), reason = error?.string("reason"),
         )
     }
     return envelope.payload
@@ -924,6 +925,8 @@ internal data class DulcetLibraryPageBody(
     val showsEverything: Boolean? = null,
     /** `dulcetLibrary` version 4: this account may put playlists in the Server Library. */
     val publishesPlaylists: Boolean = false,
+    /** Version 4: the figure over the playlists this account can see. */
+    val playlistSet: String? = null,
     /** Version 3 only: the figure over the ids of every song in the library. */
     val songSet: String? = null,
     /** Version 3 only: the listed songs that are in through their album alone. */
@@ -980,6 +983,7 @@ internal fun parseReaderDulcetLibrary(body: String): DulcetLibraryPageBody {
         ),
         showsEverything = showsEverything,
         publishesPlaylists = library.readerBoolean("publishesPlaylists") == true,
+        playlistSet = library.string("playlistSet")?.takeIf(String::isNotBlank),
         songSet = library.string("songSet")?.takeIf(String::isNotBlank),
         songsByAlbum = songsByAlbum,
         addedAt = addedAt,

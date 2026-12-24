@@ -154,6 +154,7 @@ private struct DulcetLibraryRowsList: View {
         var id: String { "\(place.rawValue).\(row.rawValue)" }
     }
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Binding var rows: DulcetLibraryRows
     let offered: (DulcetLibraryPlace) -> [DulcetLibraryRows.Entry]
 
@@ -185,7 +186,11 @@ private struct DulcetLibraryRowsList: View {
             HStack(spacing: DulcetSpacing.md) {
                 Image(systemName: id.isShown ? "checkmark.circle.fill" : "circle").font(.title3)
                     .dulcetForeground(id.isShown ? .primaryTextOnWindow : .secondaryTextOnWindow)
-                Label(name.title, systemImage: name.symbol).dulcetForeground(.primaryTextOnWindow)
+                // As on the page itself, large text stands without its symbol.
+                Group {
+                    if dynamicTypeSize.isAccessibilitySize { Text(name.title) } else { Label(name.title, systemImage: name.symbol) }
+                }
+                .dulcetForeground(.primaryTextOnWindow)
                 Spacer(minLength: 0)
             }
             .frame(minHeight: DulcetMetrics.minimumTouchTarget)

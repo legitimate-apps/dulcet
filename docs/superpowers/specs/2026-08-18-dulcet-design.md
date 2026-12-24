@@ -3419,7 +3419,10 @@ and reconciliation against a changed server item. The platform owns the **execut
   says it resumes, and it asks only about a row whose transfer ended and was recorded (`queued` or
   `interrupted`); a row still `downloading` with no task died mid-write, and its file is always
   deleted (§28, 2026-10-05). Apple resumes none; Android resumes a row of its own account that holds
-  `Range` resume data.
+  `Range` resume data. A row recorded `complete` or `stale` whose file has its recorded length stands:
+  the file is not opened and the row is not written. A missing file, or one of another length, is
+  handled as before. Playback validates the file it opens. On Apple, signing in to the account this
+  launch has already reconciled does not reconcile it again (§28, 2026-12-23).
 - **Apple: a process that dies with a download outstanding (§28, 2026-10-07).** The background
   session finishes the transfer without the app, and the next process to launch reconciles it into the
   downloaded row with the same `downloadId`. That launch may be the system's or the person's, and a
@@ -8860,6 +8863,16 @@ edition, and for an album that joins one that was there already, unless the pers
 copies of one release still become one, and an album that only gets another name stays added. The favourite, the
 rating and the play count of a divided album go to the part with most of its songs, of equal parts the one with
 the lowest id. The library clock `changed` moves for each person whose rows a scan rewrites.
+
+**2026-12-23 — A start no longer opens every downloaded file, and Home's stored page keeps its covers (§14.5,
+§16.14).** Reconciliation read the first 64 KiB of each finished download, checked them, and wrote the row
+again; on Apple on the main thread, once at launch and once more after signing in. OBSERVED in the iOS simulator
+with 58 songs, optimized build, five starts on a heavily loaded computer: the main thread did not rest between
+Home's first and second frame (0.46 to 0.73 s), and 0.10 to 0.33 s of that was this work. The effect on an
+iPhone is not measured yet. A finished file at its recorded length now stands without being read, and the same
+account is reconciled once. The stored page now also holds covers the app made itself and covers it had in
+another size, remembers which cards have none, and is written a second after a change and when the app leaves
+the foreground.
 
 **2026-12-23 — An added album brings its songs into My Library, and one song can leave alone (§29.9;
 `dulcetLibrary` version 3).** An added album stood under Albums only: its songs were missing under Songs, in
