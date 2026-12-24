@@ -507,22 +507,6 @@ def method_emission_associations(source: str, cited: dict[str, set[str]]) -> set
             # Filtering an otherwise whole-suite invocation needs explicit support.
             if any(word.startswith("-skip-testing:") for word in words):
                 selected = set()
-        native_command = command + 1 if words[command] == "run:" and command + 1 < len(words) else command
-        proof = "tools/ci/run-discover-wishlist-proofs"
-        position = native_command if words[native_command] == proof else None
-        if words[native_command] == "tools/ci/with-discover-wishlist-fixture" and "--" in words:
-            after = words.index("--") + 1
-            if after < len(words) and words[after] == proof:position = after
-        if position is not None:
-            arguments = words[position + 1:]
-            mode = next((word for word in arguments if word in {"iphone", "ipad", "macos"}), "")
-            # Each invocation emits an exact legacy or shelf inventory. The native runtime
-            # guard independently requires those identities and the matching device idiom.
-            sys.path.insert(0, str(Path(__file__).resolve().parent / "ci"))
-            from discover_proof_report import expected_suite, expected_tests, shelf_tests
-            inventory = (shelf_tests(mode) if "--shelves" in arguments else expected_tests(mode)) if mode and "--build-for-testing" not in arguments else []
-            selected = {(expected_suite(mode), method) for method in inventory
-                        if expected_suite(mode) in cited.get(method, set())}
         if words[:2] == ["python3", "tools/swift-testing-junit"]:
             if len(words) == 5:
                 resolved.update(pair for pair in selected if pair[0] == words[4])
@@ -1112,101 +1096,6 @@ def cancels_in_progress(lines: list[str]) -> bool:
     return False
 
 
-def discover_native_condition_errors(lines: list[str]) -> list[str]:
-    """Planned native proofs collect evidence even if a preceding baseline leg fails.
-
-    The aggregate still requires every leg to succeed. Cancellation stops all remaining work.
-    """
-    result = []
-    expected = "${{ !cancelled() && needs.apple-plan.outputs.discover == 'true' }}"
-    for name, start, end in job_spans(lines):
-        if name in {"discover-wishlist-iphone", "discover-wishlist-ipad", "discover-wishlist-macos"}:
-            if job_properties(lines, start, end).get("if") != expected:
-                result.append(f"job {name} must run every planned native proof unless cancelled")
-    return result
-
-
-def discover_diagnostic_selector_errors(lines: list[str]) -> list[str]:
-    """A focused reproduction cannot narrow a default, push or plain dispatch run."""
-    expected = "${{ inputs.discover_only == true && inputs.discover_ipad_case == 'sidebar' && 'DulcetDiscoverWishlistIPadUITests/testIPadSidebarSelectionSurvivesWishlistDetailAndResize' || inputs.discover_only == true && inputs.discover_ipad_case == 'everywhere' && 'DulcetDiscoverWishlistIPadUITests/testEverywhereQueryPagesAndHeldRouting' || inputs.discover_only == true && inputs.discover_ipad_case == 'offline' && 'DulcetDiscoverWishlistIPadUITests/testOfflineWishRelaunchRemoveAndScanArrival' || 'DulcetDiscoverWishlistIPadUITests' }}"
-    errors = []
-    for line in lines:
-        entry = mapping_entry(line)
-        if entry and entry[1] == "DULCET_DISCOVER_ONLY_TEST" and entry[2] != expected:
-            errors.append("Discover native selector must guard every focused case with discover_only == true and fall back to the complete iPad suite")
-    return errors
-
-
-def discover_ios_test_compile_errors(lines: list[str]) -> list[str]:
-    """Discover integration compiles shared test sources for iOS, not only its framework."""
-    spans=list(job_spans(lines))
-    if not any(name in {'discover-wishlist-iphone','discover-wishlist-ipad'} for name,_,_ in spans):
-        return []
-    for name,start,end in spans:
-        if name!='apple-conformance-core':continue
-        for step in job_steps(lines,start,end):
-            if step.get('if') or step.get('continue-on-error','false')!='false':continue
-            for words in evidence_commands(str(step.get('run',''))):
-                command=next((i for i,word in enumerate(words) if not re.match(r'^\w+=',word)),0)
-                if (words[command] in {'./gradlew','tools/run-gradle-exclusive'}
-                    and ':core:compileTestKotlinIosSimulatorArm64' in words
-                    and not set(words).intersection({'-x','--exclude-task','-m','--dry-run'})):
-                    return []
-        return ['Discover integration must compile :core:compileTestKotlinIosSimulatorArm64 in a blocking apple-conformance-core step']
-    return []
-
-
-def discover_native_fixture_errors(lines: list[str]) -> list[str]:
-    """Each dedicated native job drives its full mode inside the finite fixture."""
-    errors = []
-    for name, start, end in job_spans(lines):
-        modes = {"discover-wishlist-" + mode: mode for mode in ("iphone", "ipad", "macos", "android")}
-        if name not in modes:
-            continue
-        invoked = False
-        for step in job_steps(lines, start, end):
-            if step.get("if") or step.get("continue-on-error", "false") != "false":
-                continue
-            inputs = step.get("with") or {}
-            source = str(step.get("run", "")) + "\n" + str(inputs.get("script", ""))
-            for words in evidence_commands(source):
-                command = next((i for i, word in enumerate(words) if not re.match(r"^\w+=", word)), 0)
-                if words[command] != "tools/ci/with-discover-wishlist-fixture" or "--" not in words:
-                    continue
-                child = words[words.index("--") + 1:]
-                if child == ["tools/ci/run-discover-wishlist-proofs", modes[name]]:
-                    invoked = True
-        if not invoked:
-            errors.append(f"job {name} must execute its full native mode inside with-discover-wishlist-fixture in a blocking step")
-    return errors
-
-
-def discover_parity_artifact_path_errors(lines: list[str]) -> list[str]:
-    """Restore the directory stripped from each single-directory Discover JUnit upload."""
-    spans = {name: (start, end) for name, start, end in job_spans(lines)}
-    if 'apple-ci' not in spans:
-        return []
-    consumers = job_steps(lines, *spans['apple-ci'])
-    errors = []
-    for mode in ('macos', 'iphone', 'ipad'):
-        job = 'discover-wishlist-' + mode
-        if job not in spans:
-            continue
-        artifact = 'dulcet-apple-parity-evidence-' + job + '-'
-        directory = '${{ runner.temp }}/dulcet-discover-' + mode + '-junit'
-        for role, steps, action in (
-            ('upload', job_steps(lines, *spans[job]), 'actions/upload-artifact@'),
-            ('download', consumers, 'actions/download-artifact@'),
-        ):
-            paths = [str(step.get('with', {}).get('path', '')).strip("\"'")
-                     for step in steps
-                     if str(step.get('uses', '')).startswith(action)
-                     and str(step.get('with', {}).get('name', '')).startswith(artifact)]
-            if paths != [directory]:
-                errors.append(f'Discover {mode} parity artifact must {role} exactly {directory}; single-directory uploads contain bare JUnit files')
-    return errors
-
-
 # spec §21.1 caveat 1: runs-on for every job is a STANDARD hosted label and nothing else. A larger
 # runner is billed even on a public repository and fails as a bill, not as a red build, so this is
 # an allowlist rather than a list of forbidden suffixes: any label not matched here is refused,
@@ -1252,11 +1141,6 @@ for workflow in workflows:
     # attempt, so a "Re-run failed jobs" of one emulator leg could never go green -- the jobs it
     # left alone had uploaded under attempt 1. Checked in every workflow, not only the two known
     # aggregators, so a new aggregator cannot reintroduce it.
-    errors.extend(discover_native_condition_errors(lines))
-    errors.extend(discover_diagnostic_selector_errors(lines))
-    errors.extend(discover_native_fixture_errors(lines))
-    errors.extend(discover_ios_test_compile_errors(lines))
-    errors.extend(discover_parity_artifact_path_errors(lines))
     errors.extend(partial_rerun_errors(workflow, lines))
     # core-ci's stale-evidence argument rests on its result check running before any download.
     # That was enforced only for apple-ci, and twelve edits to the real core-ci.yml that defeat it
@@ -1356,8 +1240,7 @@ APPLE_AGGREGATOR = "apple-ci"
 # §21.5 gives connections one Mac/account job and three independent native device jobs, plus
 # apple-release-compile, apple-core-native-test and the iOS, macOS and tvOS platform legs running
 # in parallel with each other on the merge gate (2026-12-08), so Release compilation, native core
-# tests and each platform's proofs never lengthen one another's wall time. Discover jobs remain
-# sequenced behind conformance. Count each matrix member as one slot; the three platform legs make
+# tests and each platform's proofs never lengthen one another's wall time. Count each matrix member as one slot; the three platform legs make
 # the measured maximum twelve.
 MAX_APPLE_MACOS_JOBS = 12
 

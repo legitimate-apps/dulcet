@@ -7932,8 +7932,8 @@ compact shell opening Now Playing), `apple-release-compile` in parallel (unsigne
 builds of all five app schemes `release.yml` archives), and `apple-core-native-test` in parallel when
 core or Gradle build inputs change (`:core:macosArm64Test` against the native SQLite driver).
 `apple-platform`'s iPadOS steps and its two support-page steps (§18.13, on iPhone and iPad against a
-local `.storekit` file), the conformance, connections and Apple Discover/Wishlist jobs,
-`apple-design-tour`, and `core-ci`'s `discover-wishlist-android` run on `workflow_dispatch` only —
+local `.storekit` file), the conformance and connections jobs and
+`apple-design-tour` run on `workflow_dispatch` only —
 neither `apple-ci` nor `apple-design-tour` carries a `schedule` trigger. The concurrency group includes
 the event name, so a merge cannot cancel a release's full dispatch.
 
@@ -7981,11 +7981,9 @@ the event name, so a merge cannot cancel a release's full dispatch.
    (GitHub Docs, *Troubleshooting required status checks*, fetched 2026-09-29): a workflow skipped by
    path filtering leaves its checks "Pending" and blocks merging, while "a job is skipped by a
    conditional" reports "Success". So the workflow always runs, each leg checks
-   `needs.apple-plan.outputs.<leg> == 'true'` (the sequenced Discover jobs also use `!cancelled()`),
+   `needs.apple-plan.outputs.<leg> == 'true'`,
    and the required job named `apple-ci`
    always runs (`if: always()`) and decides.
-   `discover` follows `conformance`, so a merge-gate run skips all three Discover/Wishlist jobs and
-   a full dispatch runs them; diagnostic Discover-only dispatch remains dispatch-only.
 3. **`apple-ci` checks each leg against the plan:** the plan job must succeed, a planned leg must
    report `success`, and an unplanned leg must report `skipped`. Anything else fails, including an
    empty plan output. It downloads and resolves `FEATURES.yml` evidence only on a run that planned
@@ -8019,13 +8017,11 @@ the event name, so a merge cannot cancel a release's full dispatch.
 5. **`core-ci` runs its merge-gate core and playback legs on every pull request**, including `core-build`,
    `conformance-env-linux` (about 3.5 minutes) and the `android-emulator` phone and TV playback legs,
    and on every push to `main` that does not rest on its pull request (item 1), so Linux and Android live-server conformance and playback
-   still gate every merge. `discover-wishlist-android` runs on `workflow_dispatch` only via
-   `core-plan` (`discover == 'true'`), matching the Apple Discover/Wishlist legs; `core-ci` downloads
-   and resolves Android `FEATURES.yml` parity evidence on that dispatch.
+   still gate every merge. Whenever those legs ran, `core-ci` downloads and resolves Android's
+   `FEATURES.yml` parity evidence.
 
 **What this gives up, stated so it is not rediscovered as a defect.** A pull request can merge with
-a change that breaks Darwin conformance, an iPad layout, a conformance-only
-step, `discover-wishlist-android`, or a
+a change that breaks Darwin conformance, an iPad layout, a conformance-only step, or a
 `FEATURES.yml` citation. The main push does not catch it either: it runs the same merge gate or rests on it, and
 there is no scheduled run to surface it between dispatches. No PROD release can ship without
 a full dispatch and full evidence resolution on its commit; a DEV build needs only the merge gate.
@@ -8812,6 +8808,12 @@ thread had waited for another reader. What these last changes do on an iPhone is
 My Library into folders, and folders into folders. Each person's are their own, so a playlist several people have is
 where each of them put it. Two tables of the server's own hold them, and the tables that were there are as they were: a
 server one version back runs on the same database and shows one flat list, as other OpenSubsonic apps do.
+
+**2026-12-24 — The Discover and Wishlist app tests and their four jobs are gone (§21.6).** `discover-wishlist-macos`,
+`-iphone`, `-ipad` and `-android` ran only by dispatch, took the longest of all, and tested pages that change with every
+round. The server's and the core's side stay in `core-ci` (`run-discover-wishlist-proofs components` and `sessions`). The
+`FEATURES.yml` cells those tests proved say `partial`. `core-ci` now resolves Android's evidence on every run with all its
+legs, since nothing it cites is dispatch-only any more.
 
 **2026-12-24 — A slow source is answered for, not waited for (§29.10).** MusicBrainz took 8 to 11 s for an answer
 (**OBSERVED** 2026-12-24) and the server gave up on a connection after 5, so no album from Discover could be opened,

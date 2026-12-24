@@ -33,13 +33,13 @@ when `main` moves so they rebase once instead of twice.
 gate, and the push to `main` reuses its result when the squashed commit has the PR head's exact tree and
 the PR's checks were green (`tools/proved_tree.py`; amended 2026-12-24); in every other case the push
 runs the gate again: `core-ci` (`core-build`, `conformance-env-linux` and the phone/TV
-`android-emulator` playback legs; `discover-wishlist-android` is dispatch-only), `parity-gate`, and
+`android-emulator` playback legs), `parity-gate`, and
 `apple-ci`'s parallel merge-gate legs — the three platform legs (`apple-platform` for iOS,
 `apple-platform-macos`, `apple-platform-tvos`) and `apple-release-compile` when Apple inputs
 change (every Apple app built in Debug and unsigned Release covering every scheme
 `release.yml` archives, the Kit tests and a UI smoke), plus `apple-core-native-test`
 (`:core:macosArm64Test`) when shared Kotlin core or Gradle build inputs change. Darwin conformance,
-connections, Discover/Wishlist, `apple-design-tour` and the iPadOS steps run on `workflow_dispatch`
+connections, `apple-design-tour` and the iPadOS steps run on `workflow_dispatch`
 only (neither workflow has a `schedule` trigger). A PR that touches conformance or server-protocol
 machinery can be proved before merge by dispatching on its branch:
 

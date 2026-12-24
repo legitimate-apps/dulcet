@@ -620,7 +620,6 @@ targets:
       - DulcetiOSUITests
       - DulcetMyLibraryUITestSupport
       - DulcetWindowUITestSupport
-      - DulcetDiscoverUITestSupport
       # The App Store the support proof buys from. Test bundles and the DEV Run schemes use it;
       # no app target may, and tools/release/validate-app-bundle refuses an app that carries one.
       - path: DulcetStoreKit/Dulcet.storekit
