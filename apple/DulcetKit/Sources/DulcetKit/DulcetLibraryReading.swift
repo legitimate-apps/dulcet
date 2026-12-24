@@ -1174,31 +1174,38 @@ public final class DulcetLibrarySession {
     /// Records the favourite state of every entity a screen was shown, so surfaces that hold an
     /// older copy of a track -- Now Playing, the lock screen -- say what the screens say.
 #if !os(tvOS)
-    /// Albums the pages have shown, so that one opened from there has its name and cover in its first picture.
-    @ObservationIgnored private var albumsSeen: [DulcetProviderItemID: DulcetReaderItem] = [:]
-    private static let albumsSeenLimit = 1_000
+    /// Albums and artists the pages have shown, so that one opened from there has its name and picture at once.
+    @ObservationIgnored private var itemsSeen: [DulcetProviderItemID: DulcetReaderItem] = [:]
+    private static let itemsSeenLimit = 1_000
 
-    private func noteSeen(_ album: DulcetReaderItem) {
-        if albumsSeen.count >= Self.albumsSeenLimit { albumsSeen.removeAll(keepingCapacity: true) }
-        albumsSeen[album.id] = album
+    private func noteSeen(_ item: DulcetReaderItem) {
+        if itemsSeen.count >= Self.itemsSeenLimit { itemsSeen.removeAll(keepingCapacity: true) }
+        itemsSeen[item.id] = item
     }
 
-    /// An album the pages show now or have shown.
-    private func albumShown(_ id: DulcetProviderItemID) -> DulcetReaderItem? {
-        if let seen = albumsSeen[id] { return seen }
+    /// An album or artist the pages show now or have shown.
+    private func itemShown(_ id: DulcetProviderItemID, else added: [DulcetReaderItem]) -> DulcetReaderItem? {
+        if let seen = itemsSeen[id] { return seen }
         let shown = windows.allObjects.lazy.compactMap { $0.window?.items.first { $0.id == id } }.first
-            ?? myLibrary.albums.first { $0.id == id }
+            ?? added.first { $0.id == id }
         if let shown { noteSeen(shown) }
         return shown
     }
 
-    /// An album's page before its songs are read. Nil for one no page has shown.
+    /// An album's page before its songs are read, or an artist's before their albums are. Nil for one no page has shown.
     func pageBeforeItIsRead(_ query: DulcetLibraryQuery) -> DulcetLibraryWindow? {
-        guard case let .album(rawID) = query, let account else { return nil }
-        let id = DulcetProviderItemID(providerInstanceID: account.providerInstanceID, rawID: rawID)
-        guard let album = albumShown(id) else { return nil }
+        guard let account else { return nil }
+        func shown(_ rawID: String, else added: [DulcetReaderItem]) -> DulcetReaderItem? {
+            itemShown(DulcetProviderItemID(providerInstanceID: account.providerInstanceID, rawID: rawID), else: added)
+        }
+        let header: DulcetReaderItem? = switch query {
+        case let .album(rawID): shown(rawID, else: myLibrary.albums)
+        case let .artist(rawID): shown(rawID, else: myLibrary.artists)
+        default: nil
+        }
+        guard let header else { return nil }
         return DulcetLibraryWindow(sequence: 0, freshness: .loading, coverage: nil, total: nil, leadingOffset: 0,
-                                   header: album, items: [], itemsState: "loading", order: "server",
+                                   header: header, items: [], itemsState: "loading", order: "server",
                                    anchorRawID: nil, anchorIndex: nil)
     }
 #endif
@@ -1206,8 +1213,8 @@ public final class DulcetLibrarySession {
     func observe(_ items: [DulcetReaderItem]) {
 #if !os(tvOS)
         // A whole library would push out everything else, itself included; its page is asked instead.
-        if items.count < Self.albumsSeenLimit {
-            for item in items where item.kind == .album { noteSeen(item) }
+        if items.count < Self.itemsSeenLimit {
+            for item in items where item.kind == .album || item.kind == .artist { noteSeen(item) }
         }
 #endif
         var tracks: [DulcetTrack] = []
@@ -1224,8 +1231,8 @@ public final class DulcetLibrarySession {
 
     func observe(_ rows: [DulcetReaderSearchRow]) {
 #if !os(tvOS)
-        for row in rows where row.result.kind == .album {
-            if let album = DulcetReaderItem(found: row.result, row: row) { noteSeen(album) }
+        for row in rows {
+            if let item = DulcetReaderItem(found: row.result, row: row) { noteSeen(item) }
         }
 #endif
         for row in rows {

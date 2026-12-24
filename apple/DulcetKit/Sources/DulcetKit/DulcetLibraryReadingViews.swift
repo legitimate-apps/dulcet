@@ -3480,15 +3480,13 @@ struct DulcetReaderTrackListPage: View {
             }
 #endif
             ToolbarItem(placement: .primaryAction) {
-                Menu {
+                DulcetPageMoreMenu(identifier: "dulcet.\(kind.rawValue).more") {
                     DulcetReaderItemMenuItems(
                         item: item,
                         albumTracks: kind == .album ? window?.items.compactMap(\.downloadableTrack) : nil
                     )
                 }
-                label: { Label(DulcetStrings.more, systemImage: "ellipsis") }
-                    .dulcetToolbarMenuTint()
-                    .accessibilityIdentifier("dulcet.\(kind.rawValue).more")
+                .dulcetToolbarMenuTint()
             }
         }
     }
@@ -3766,11 +3764,13 @@ struct DulcetReaderArtistPage: View {
             if let header = model.window?.header { DulcetReaderItemMenuItems(item: header) }
         } content: { width in
             if let window = model.window {
-                DulcetMacArtistTop(id: id, model: topSongs, width: width)
-                DulcetReaderListBody(model: model, subject: window.header == nil ? .list : .albumTracks) { _ in
-                    DulcetMacArtistShelves(id: id, items: window.items, width: width)
+                DulcetMacArrivesTogether(isReady: topSongs.window.map { $0.freshness != .loading && $0.itemsState != .loading } ?? false) {
+                    DulcetMacArtistTop(id: id, model: topSongs, width: width)
+                    DulcetReaderListBody(model: model, subject: window.header == nil ? .list : .albumTracks) { _ in
+                        DulcetMacArtistShelves(id: id, items: window.items, width: width)
+                    }
+                    DulcetMacSimilarArtists(id: id, width: width)
                 }
-                DulcetMacSimilarArtists(id: id, width: width)
             } else {
                 ProgressView().frame(maxWidth: .infinity, minHeight: 120) // design-token: allow the shared artist page's loading placeholder
             }
@@ -3898,12 +3898,8 @@ struct DulcetReaderArtistPage: View {
         }
 #if !os(tvOS)
         .dulcetPageBarItem(.more) {
-            // Built from a title, as the playlist page's is: a Mac menu with a custom label
-            // reached accessibility as no element at all.
-            Menu(DulcetStrings.more, systemImage: "ellipsis") { DulcetReaderItemMenuItems(item: header) }
+            DulcetPageMoreMenu(identifier: "dulcet.artist.more") { DulcetReaderItemMenuItems(item: header) }
                 .dulcetToolbarMenuTint()
-                .accessibilityLabel(DulcetStrings.more)
-                .accessibilityIdentifier("dulcet.artist.more")
         }
 #endif
     }
