@@ -387,6 +387,9 @@ public class AndroidPlaybackController internal constructor(
     private val preparedRawIds = mutableMapOf<AttemptId, String>()
     private val localLeases = mutableMapOf<AttemptId, AndroidLocalPlaybackLease>()
 
+    /** Where [item] may be kept while it streams: nowhere for a streaming service's song (spec §29.11). */
+    internal fun streamCache(item: ProviderItemId): AndroidLocalPlaybackSource? = localPlans.takeIf { metadata[item]?.service == null }
+
     private fun preparePlaybackSource(plan: PlaybackPlan, player: Player) {
         (player as? ExoPlayer)?.setWakeMode(androidPlaybackWakeMode(plan, Build.VERSION.SDK_INT))
         preparedRawIds[checkNotNull(plan.androidAttemptId)] = checkNotNull(plan.androidItemId).rawId
@@ -407,8 +410,7 @@ public class AndroidPlaybackController internal constructor(
                     val source = ProgressiveMediaSource.Factory(
                         AndroidPlaybackDataSourceFactory(plan, AndroidCachingPlaybackResource(
                             httpPlaybackResource(plan), plan,
-                            // A streaming service's song is never kept on the device.
-                            localPlans.takeIf { metadata[plan.itemId]?.service == null },
+                            streamCache(plan.itemId),
                         ).also { streamResources.put(plan.attemptId, it)?.close() }, count,
                             boundedOriginalRecovery = pendingResume?.let { it > 0 && !plan.isTranscoded() } == true,
                         ),
