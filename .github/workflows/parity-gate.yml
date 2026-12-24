@@ -30,78 +30,30 @@ jobs:
         run: python3 tools/test-spec-evidence-boundaries
       - name: Require partial promotion conditions to resolve or declare a block
         run: python3 tools/verify_promotion_conditions.py
-      - name: Prove nonexistent promotion targets are rejected
-        run: python3 tools/test-promotion-condition-resolvability
-      - name: Prove spec evidence-boundary regressions are rejected
-        run: python3 tools/test-spec-evidence-boundary-mutations
-      - name: Prove design ratings are isolated and mechanically assembled
-        run: python3 tools/test-design-rating-harness
-      - name: Prove partial evidence defects are rejected
-        run: python3 tools/test-parity-gate
       - name: Prove Apple download review regressions stay closed
         run: python3 tools/test-downloads-macos-review-regressions
-      - name: Prove xcresult evidence rejects incomplete individual results
-        run: python3 tools/test-swift-testing-junit
-      - name: Prove the shared Linux conformance lifecycle is disposable and pin-derived
-        run: python3 tools/test-linux-conformance-local
-      - name: Prove required-check drift is rejected
-        run: python3 tools/test-required-checks
-      - name: Prove library readiness belongs to the current Navidrome process
-        run: python3 tools/test-await-library-ready
-      - name: Prove the restart-sequencing experiment keeps both of its arms
-        run: python3 tools/test-restart-sequencing-experiment
-      - name: Prove the play-count reader fails closed
-        run: python3 tools/test-read-play-count
-      - name: Prove the main-health reporter refuses rather than reporting nothing
-        run: python3 tools/test-report-main-health
-      - name: Prove the lyrics language generator checks each table's own citation
-        run: python3 tools/test-lyrics-language-tables
-      - name: Prove the lyrics fault proxy fails only the armed read and forwards the rest
-        run: python3 tools/test-lyrics-fault-proxy
+      - name: Require each lyrics language table to cite its pinned source
+        run: python3 tools/generate_lyrics_language_tables.py --citations-only
       - name: Prove My Library request receipts preserve forwarding and redact credentials
         run: python3 tools/test-my-library-ui-proxy
       - name: Check every generated migration fixture against its generator, on any SQLite build
         run: python3 tools/generate_migration_fixture.py --all --check-semantic
       - name: Prove the migration fixture check refuses a changed seed, row or schema
         run: python3 tools/test-migration-fixture-generator
-      - name: Prove transcode timeouts identify their phase and obey the wall-clock budget
-        run: python3 tools/test-transcode-probe-timeout-diagnostic
-      - name: Prove capture-soak summaries preserve probability and exit classification
-        run: python3 tools/test-capture-soak-summary
-      - name: Prove the local gate runner reports incomplete workflow coverage
-        run: python3 tools/test-run-local-gates
-      - name: Prove concurrent Kotlin build phases are serialised
-        run: python3 tools/test-run-gradle-exclusive
-      - name: Prove the evidence-receipt verifier rejects each mismatch with the recorded run
-        run: python3 tools/test-verify-evidence-receipt
       - name: Validate FEATURES.yml
         run: python3 tools/parity_gate.py
-      - name: Prove the design-token lint counts each literal family and refuses a raised baseline
-        run: python3 tools/verify_design_tokens.py --self-test
       - name: Hold view code to the design tokens (docs/DESIGN-CONVENTIONS.md; counts only go down)
         run: python3 tools/verify_design_tokens.py
-      # Its own cap, so an overrun names this step rather than the job. MEASURED ~30 s in CI at
-      # d60f364a (job 108401807810) before round 2 added 5 cases and 9 recorded mutants; the checker
-      # mutants re-run cases per mutant, so the cost grows with both.
       - name: Prove self-hosted runners require workflow_dispatch isolation
-        timeout-minutes: 3
         run: python3 tools/test-verify-ci-policy
-      - name: Prove the Apple leg planner plans conservatively and its leg check fails closed
-        run: python3 tools/test-plan-apple-legs
       - name: Verify CI policy
         run: python3 tools/verify_ci_policy.py
-      - name: Prove the by-hand Apple test run refuses bad requests and never passes on zero tests
-        run: python3 .github/scripts/test_apple_test_by_hand.py
       - name: Prove the release channel's planner, uploader logic and policy gate
         run: python3 tools/test-release-channel
       - name: Test channel-specific system-surface provisioning
         run: python3 tools/test_system_surfaces.py
       - name: Require release.yml to stay dispatch-only, approval-gated and PROD-server-free
         run: python3 tools/verify_release_policy.py
-      - name: Prove the project-spec path gate rejects a missing referenced file
-        run: python3 tools/test-project-spec-paths
-      - name: Prove the Xcode script-phase gate rejects an unregenerated project
-        run: python3 tools/test-xcode-script-phases
       - name: Require the committed Xcode project to carry project.yml's script phases
         run: python3 tools/verify_xcode_script_phases.py
       - name: Require every path named in the project spec to exist

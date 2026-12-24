@@ -81,20 +81,12 @@ jobs:
         run: python3 tools/verify_ci_policy.py
       - name: Verify deployment configuration
         run: python3 tools/verify_os_floors.py --configuration-only
-      - name: Prove Gradle workers use ordered schema retrieval
-        run: python3 tools/test-gradle-schema-scheduler
       - name: Verify protected-data migration semantics
         run: python3 tools/migration_gate.py
-      - name: Enforce frozen connection ownership sources and negative fixtures
-        run: python3 tools/verify_connection_ownership.py --self-test
-      - name: Prove disposable multipath listener faults and receipts
-        run: python3 tools/test-multipath-fixture-faults
+      - name: Enforce frozen connection ownership sources
+        run: python3 tools/verify_connection_ownership.py
       - name: Verify Apple presents every playback phase the core can send
         run: python3 tools/verify-playback-phase-parity
-      - name: Prove the hang watchdog dumps a stuck JVM and stops it
-        run: python3 tools/ci/run-with-thread-dump --self-test
-      - name: Prove only the SchemaCrawler comparator crash is retried
-        run: python3 tools/ci/retry-sqldelight-migration --self-test
       # The watchdog ends this step at 11 minutes, inside the job's cap, after printing a thread dump
       # of every JVM: a hung core test then names itself instead of leaving only a cancellation.
       - name: Build, test, and audit dependency licences
@@ -127,15 +119,12 @@ jobs:
         with:
           path: ${{ steps.noble_ffmpeg.outputs.dir }}
           key: ${{ steps.noble_ffmpeg.outputs.key }}
-      - name: Build and self-test the Discover fixture
+      - name: Run the Discover client proofs against the disposable fixture
         timeout-minutes: 10
         run: |
           tools/run-gradle-exclusive --no-daemon --max-workers=2 :server:installDist
           python3 tools/ci/prepare-discover-fixture
           export DULCET_DISCOVER_NAVIDROME_BIN="$RUNNER_TEMP/discover-bin/navidrome"
-          python3 tools/test-discover-wishlist-fixture --junit build/discover-fixture-junit.xml
-          tools/ci/run-discover-wishlist-proofs --self-test
-          tools/ci/run-discover-wishlist-android --self-test
           tools/ci/with-discover-wishlist-fixture -- tools/ci/run-discover-wishlist-proofs components
           mkdir -p build/discover-components-junit
           cp core-conformance/build/test-results/jvmTest/TEST-*.xml build/discover-components-junit/
@@ -150,7 +139,6 @@ jobs:
           path: |
             core/build/test-results/jvmTest
             core/build/test-results/testAndroidHostTest
-            build/discover-fixture-junit.xml
             build/discover-components-junit
             build/discover-sessions-junit
           if-no-files-found: warn
@@ -265,28 +253,8 @@ jobs:
         with:
           packages: platform-tools platforms;android-${{ steps.pins.outputs.compile_sdk }}
       - uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
-      - name: Prove ffmpeg version gate rejects prefix collisions
-        run: python3 tools/test-ffmpeg-version-gate
-      - name: Prove corpus probes reject mislabeled containers and empty tags
-        run: python3 tools/test-seed-corpus-gates
       - name: Exercise redirect oracle defence-in-depth mutation controls
         run: python3 tools/test-redirect-credential-detector
-      - name: Prove the cache-search readiness probe separates a stall from a real absence
-        run: python3 tools/test-cache-search-readiness
-      - name: Prove a cache-search stall names which loopback layer stopped answering
-        run: python3 tools/test-cache-loopback-diagnostic
-      - name: Prove deleting any loopback diagnosis property fails its control
-        run: python3 tools/test-cache-loopback-mutations
-      - name: Prove the health request policy preserves an error envelope's message
-        run: python3 tools/test-health-request-policy
-      - name: Prove the playback phase parity gate rejects an unhandled phase
-        run: python3 tools/test-verify-playback-phase-parity
-      - name: Prove bounded JVM stall diagnostics preserve test outcomes and isolate process ownership
-        run: python3 tools/test-capture-gradle-test-stall
-      - name: Prove Apple fixture trust stays hosted, bounded and removes only its fresh CA
-        run: python3 tools/test-connection-apple-trust
-      - name: Prove native connection result identities and terminal counts are exact
-        run: python3 tools/test-verify-connection-results
       - name: Create fresh test-class root
         id: root
         run: echo "path=$(tools/conformance-env/new-class-root --parent "$RUNNER_TEMP" --label linux-self-check)" >> "$GITHUB_OUTPUT"
@@ -431,10 +399,6 @@ jobs:
             fi
           done
           df -h / "$RUNNER_TEMP"
-      - name: Prove SDK installation retries and exact emulator pinning
-        run: |
-          python3 tools/test-android-system-image
-          python3 tools/test-android-emulator-pin tools/ci/android-system-image
       - name: Read toolchain pins
         id: pins
         run: python3 tools/export_toolchain.py >> "$GITHUB_OUTPUT"

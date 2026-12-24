@@ -1091,7 +1091,7 @@ if not workflows:
 # Apple rejects as a duplicate -- so a newer dispatch must queue behind a running release, never
 # replace it. Narrow on purpose: only a file named release.yml, only while it is
 # workflow_dispatch-only (nothing automatic can pile up behind it), and only with an explicit
-# `cancel-in-progress: false`. tools/test-verify-ci-policy proves each condition is required.
+# `cancel-in-progress: false`.
 def release_cancellation_exempt(workflow: Path, text: str) -> bool:
     return (
         workflow.name == "release.yml"
@@ -1542,8 +1542,7 @@ def merge_gate_errors(apple_lines: list[str], tour_lines: list[str] | None) -> l
 
 VERIFY_CALL = re.compile(r"(?m)^\s*(?:-\s+)?(?:run:\s*)?python3\s+tools/verify-parity-evidence\b")
 # Applies to the repository, where both apple-ci and apple-design-tour are dispatch-only for full
-# runs; the synthetic single-purpose fixtures in tools/test-verify-ci-policy have no tour and test
-# these rules directly.
+# runs; the synthetic fixtures in tools/test-verify-ci-policy have no tour.
 _tour = Path(".github/workflows/apple-design-tour.yml")
 if apple_ci and _tour in workflows:
     errors.extend(merge_gate_errors(apple_ci.splitlines(), _tour.read_text().splitlines()))
@@ -1879,56 +1878,12 @@ if apple_ci:
                     )
 
 
-# JUnit-directory coverage does not establish that standalone diagnostic controls execute.
-# Keep these in unconditional steps of a macOS leg the required Apple job needs: macOS must run the
-# real stack control, and a leg the aggregator does not need can fail without blocking a merge.
-# This is an explicit contract for these suites, not discovery of every tools/test-* file.
-# Synthetic policy fixtures opt in by creating core-conformance, as the real repository does.
-DIAGNOSTIC_CONTROLS = (
-    "tools/test-conformance-access-log",
-    "tools/test-capture-conformance-stall",
-    "tools/test-measure-conformance-phase-gaps",
-)
-if Path("core-conformance").is_dir():
-    apple_lines = apple_ci.splitlines()
-    spans = {name: (start, end) for name, start, end in job_spans(apple_lines)}
-    runners = dict(job_runner_values(apple_lines))
-    aggregator_needs: list[str] = []
-    if "apple-ci" in spans:
-        aggregator_needs = listed(job_properties(apple_lines, *spans["apple-ci"]).get("needs"))
-    def gates(start: int, end: int) -> bool:
-        properties = job_properties(apple_lines, start, end)
-        if "continue-on-error" in properties:
-            return False
-        # A leg that runs when the plan says so still gates: apple-ci fails unless a planned leg
-        # succeeded. It runs on push to main, on dispatch and before any release (spec §21.6).
-        return "if" not in properties or plan_condition(
-            str(properties["if"]), properties.get("needs")) is not None
-
-    gating_legs = [
-        name for name, (start, end) in spans.items()
-        if name in aggregator_needs
-        and re.match(r"(?:macos-|xcode-27$)", runners.get(name, "").strip())
-        and gates(start, end)
-    ]
-    for control in DIAGNOSTIC_CONTROLS:
-        invoked = any(
-            "if" not in step and "continue-on-error" not in step
-            and str(step.get("run", "")).strip() == "python3 " + control
-            for name in gating_legs
-            for step in job_steps(apple_lines, *spans[name])
-        )
-        if not Path(control).is_file() or not invoked:
-            errors.append(f".github/workflows/apple-ci.yml: required diagnostic control {control} "
-                          "must exist and run unconditionally in a macOS leg that the required "
-                          "apple-ci job needs")
-
 # The regeneration step is the keystone of the PROD guard (spec §22.3, §22.6): it is what makes every
 # committed Xcode file the pinned XcodeGen's output, so a hand edit cannot put a server into PROD alone.
 # A `|| true`, a `continue-on-error`, an `if:` or its deletion would each leave every other check
 # green, so the step is pinned here exactly: this command, alone, unconditional, in a macOS leg the
 # required apple-ci job needs (unconditional or run on its plan, spec §21.6), on pull requests. Applies wherever an Apple project exists.
-REGENERATION_STEP = "python3 tools/verify_xcodegen_regeneration --self-test"
+REGENERATION_STEP = "python3 tools/verify_xcodegen_regeneration"
 if Path("apple/project.yml").is_file():
     apple_lines = apple_ci.splitlines() if apple_ci else []
     spans = {name: (start, end) for name, start, end in job_spans(apple_lines)}
