@@ -693,6 +693,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     private var artworkReplacedHandler: (@MainActor () -> Void)?
     /// The Lock Screen's copy of a replaced picture is the player's to refresh.
     public var onArtworkReplaced: (@MainActor (DulcetArtworkChange) -> Void)?
+    /// The account is about to leave this device; its credentials are still there.
+    public var onAccountEnding: (@MainActor () -> Void)?
     private var artworkGeneration = 0
     private var installingAuthenticatedAccount = false
     private var rejectedArtworkServerIDs: Set<String> = []
@@ -2892,10 +2894,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                 // filesystem errors, so return does not verify that cached files were erased.
                 // Before this point, failure/cancellation retains the saved credential; artwork
                 // may already be gone if failure occurs after its cleanup attempt.
-#if os(iOS) || os(macOS)
-                // Its token is read from the credential store, so before that is emptied.
-                self.serverAdmin?.end()
-#endif
+                self.onAccountEnding?()
                 do {
                     try self.credentialStore?.delete()
                 } catch {
