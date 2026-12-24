@@ -133,6 +133,8 @@ data class DiscoverGroup(val kind: String, val page: DiscoverPage?, val loading:
 @Serializable
 data class WishRow(val key: String, val wish: DiscoverWish?, val pendingAdd: WishMutation.Add?,
     val pending: Boolean, val error: DiscoverFailure?) { // key stable across acknowledgement
+    /** The server turned it down for good, so nothing has been asked for and it can be asked for again. */
+    val isRefused: Boolean get() = wish == null && !pending && error != null
     /** Whether this is the wish for [item], by either of its names. */
     fun isFor(item: DiscoverTarget?): Boolean = item != null && (wish?.isFor(item) ?: (pendingAdd?.target == item))
 }

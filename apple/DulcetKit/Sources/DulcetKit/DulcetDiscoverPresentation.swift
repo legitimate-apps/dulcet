@@ -195,6 +195,8 @@ public struct DulcetDiscoverStatus: Sendable {
     var album: DulcetDiscoverAlbum?
     var error: DulcetDiscoverFailure?
     var loading = false
+    /// The next songs or albums of a page already shown.
+    var loadingMore = false
     var requestedReleaseId: String?
     @ObservationIgnored private let selection = DulcetDiscoverDetailSelection()
     @ObservationIgnored private var operation: (any DulcetLibraryReaderCancellable)?
@@ -209,7 +211,7 @@ public struct DulcetDiscoverStatus: Sendable {
     func loadArtist(_ mbid: String) {
         let generation = selection.begin()
         DulcetUIProofMarkers.detail("loadArtist", context: "model=\(ObjectIdentifier(self)) reader=\(ObjectIdentifier(reader)) mbid=\(mbid) generation=\(generation)")
-        operation?.cancel(); loading = true; error = nil
+        operation?.cancel(); loading = true; loadingMore = false; error = nil
         operation = reader.artist(mbid: mbid) { [weak self] result in
             guard let self else { return }
             let accepted = self.selection.accepts(generation)
@@ -223,7 +225,7 @@ public struct DulcetDiscoverStatus: Sendable {
     func loadAlbum(_ mbid: String, releaseId: String?) {
         let generation = selection.begin()
         DulcetUIProofMarkers.detail("loadAlbum", context: "model=\(ObjectIdentifier(self)) reader=\(ObjectIdentifier(reader)) mbid=\(mbid) release=\(releaseId ?? "nil") generation=\(generation)")
-        operation?.cancel(); requestedReleaseId = releaseId; loading = true; error = nil
+        operation?.cancel(); requestedReleaseId = releaseId; loading = true; loadingMore = false; error = nil
         operation = reader.album(mbid: mbid, releaseId: releaseId) { [weak self] result in
             guard let self else { return }
             let accepted = self.selection.accepts(generation)
@@ -235,10 +237,10 @@ public struct DulcetDiscoverStatus: Sendable {
         }
     }
     func loadMoreArtist(_ mbid: String) {
-        guard let artist, let cursor = artist.albums.nextCursor, !loading else { return }
-        let generation = selection.begin(); loading = true
+        guard let artist, let cursor = artist.albums.nextCursor, !loading, !loadingMore else { return }
+        let generation = selection.begin(); loadingMore = true; error = nil
         operation = reader.artistAlbums(mbid: mbid, cursor: cursor) { [weak self] result in
-            guard let self, self.selection.accepts(generation) else { return }; self.loading = false
+            guard let self, self.selection.accepts(generation) else { return }; self.loadingMore = false
             switch result {
             case let .success(page):
                 let old = self.artist?.albums.items ?? []
@@ -249,10 +251,10 @@ public struct DulcetDiscoverStatus: Sendable {
         }
     }
     func loadMoreTracks(_ mbid: String) {
-        guard let album, let releaseId = album.selectedReleaseId, let cursor = album.tracks.nextCursor, !loading else { return }
-        let generation = selection.begin(); loading = true
+        guard let album, let releaseId = album.selectedReleaseId, let cursor = album.tracks.nextCursor, !loading, !loadingMore else { return }
+        let generation = selection.begin(); loadingMore = true; error = nil
         operation = reader.albumTracks(mbid: mbid, releaseId: releaseId, cursor: cursor) { [weak self] result in
-            guard let self, self.selection.accepts(generation) else { return }; self.loading = false
+            guard let self, self.selection.accepts(generation) else { return }; self.loadingMore = false
             switch result {
             case let .success(page):
                 let old = self.album?.tracks.items ?? []; let ids = Set(old.map(\.id))

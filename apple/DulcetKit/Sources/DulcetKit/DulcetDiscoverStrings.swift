@@ -52,9 +52,6 @@ extension DulcetStrings {
     static func discoverUpdated(_ age: String) -> String {
         dynamicFormatted("discover.discoverUpdated", fallback: "Updated %@", age)
     }
-    static func discoverOpenLink(_ relation: String) -> String {
-        dynamicFormatted("discover.discoverOpenLink", fallback: "Open %@", relation)
-    }
     static func discoverEditionTitle(_ date: String, _ count: Int?) -> String {
         guard let count else { return date }
         return dynamicFormatted("discover.discoverEditionTitle", fallback: "%1$@ · %2$@", date, discoverSongCount(count))

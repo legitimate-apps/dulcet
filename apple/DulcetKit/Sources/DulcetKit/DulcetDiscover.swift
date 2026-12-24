@@ -285,6 +285,8 @@ public struct DulcetPendingWishAdd: Sendable, Hashable {
 }
 
 public struct DulcetWishRow: Sendable, Hashable {
+    /// The server turned it down for good, so nothing has been asked for and it can be asked for again.
+    public var isRefused: Bool { wish == nil && !pending && error != nil }
     public var key: String
     public var wish: DulcetDiscoverWish?
     public var pendingAdd: DulcetPendingWishAdd?

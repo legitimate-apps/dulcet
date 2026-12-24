@@ -95,12 +95,10 @@ extension View {
 struct DulcetDiscoverDetailView: View {
     @State private var model: DulcetDiscoverModel
     @State private var detail: DulcetDiscoverDetailModel
-    @Environment(\.openURL) private var openURL
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(DulcetPresentationStore.self) private var presentationStore: DulcetPresentationStore?
-#if os(macOS)
     @State private var pageWidth: CGFloat = 0
-#endif
+    @State private var titleAboveViewport = false
     let destination: DulcetDiscoverDestination
     let openLibrary: (DulcetDiscoverLibraryRef) -> Void
     let openMetadata: (DulcetDiscoverDestination) -> Void
@@ -122,53 +120,45 @@ struct DulcetDiscoverDetailView: View {
             VStack(alignment: .leading, spacing: DulcetSpacing.md) {
                 DulcetDiscoverStatusView(status: status) { detail.load(destination) }
                 if let item {
-#if os(macOS)
                     header(item)
-#else
-                    DulcetDiscoverArtworkView(reader: model.reader, artworkId: item.artworkId, size: 160, title: item.title)
-                    Text(verbatim: item.title).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                        .accessibilityIdentifier(titleIdentifier(item))
-                    if let artist = item.artist { Text(verbatim: artist).font(.title3).dulcetForeground(.secondaryTextOnWindow) }
-                    if let year = year(of: item) { Text(year).font(.subheadline).dulcetForeground(.secondaryTextOnWindow) }
-                    Text(DulcetDiscoverItemPresentation(item: item).availabilityText).font(.callout)
-                    wishActions(item)
-#endif
                     if let error = model.mutationError, error.code != "cancelled" { Text(DulcetStrings.discoverNotSaved).accessibilityIdentifier("discover.save-error") }
-                    ForEach(safeLinks(item.links), id: \.url) { link in
-                        Button(DulcetStrings.discoverOpenLink(link.relation)) { if let url = URL(string: link.url) { openURL(url) } }
-                    }
                 }
                 if let artist = detail.artist {
-                    ForEach(artist.albums.items, id: \.id) { album in detailLink(album) }
-                    if artist.albums.nextCursor != nil, case let .artist(mbid) = destination {
-                        Button(DulcetStrings.libraryLoadMore) { detail.loadMoreArtist(mbid) }.disabled(detail.loading)
+                    LazyVStack(spacing: 0) {
+                        ForEach(artist.albums.items, id: \.id) { album in
+                            DulcetSearchMissingRow(item: album, model: model, artistPage: artist.item.title) { open(album) }
+                        }
+                        if let cursor = artist.albums.nextCursor, case let .artist(mbid) = destination {
+                            more(cursor) { detail.loadMoreArtist(mbid) }
+                        }
                     }
                 }
                 if let album = detail.album {
-                    if !album.editions.isEmpty {
+                    if album.editions.count > 1 {
                         editionControl(album)
                             .accessibilityIdentifier("discover.edition")
                             .accessibilityValue(editionTitle(album, releaseId: album.selectedReleaseId))
                     }
                     if detail.requestedReleaseId == nil || album.selectedReleaseId == detail.requestedReleaseId {
-                        ForEach(album.tracks.items, id: \.id) { track in detailLink(track) }
-                        if album.tracks.nextCursor != nil, case let .album(mbid, _) = destination {
-                            Button(DulcetStrings.libraryLoadMore) { detail.loadMoreTracks(mbid) }.disabled(detail.loading)
-                        }
+                        songs(album)
                     }
                 }
-                if detail.loading { ProgressView() }
+                if detail.loading { ProgressView().frame(maxWidth: .infinity) }
                 Text(DulcetStrings.discoverCredit).font(.caption).dulcetForeground(.secondaryTextOnWindow)
             }
-#if os(macOS)
-            .padding(.horizontal, DulcetMetrics.contentMargin(forWidth: pageWidth) - DulcetSpacing.md)
-#endif
-            .padding(DulcetSpacing.md).frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, horizontalInset).padding(.vertical, DulcetSpacing.md).frame(maxWidth: .infinity, alignment: .leading)
         }
         .dulcetDiscoverConnection(status) { detail.load(destination) }
         .dulcetForeground(.primaryTextOnWindow)
-#if os(macOS)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
+#if os(iOS)
+        .coordinateSpace(name: "dulcet.detail.scroll")
+        .onPreferenceChange(DulcetDetailTitleBottom.self) { bottom in
+            if bottom.isFinite { titleAboveViewport = bottom < 0 }
+        }
+        .dulcetDetailNavigationTitle(item?.title ?? "", visible: titleAboveViewport)
+        .toolbarTitleDisplayMode(.inline)
+#else
         // The page shows its name itself; the window's menu entry and VoiceOver need it too.
         .dulcetDetailNavigationTitle(item?.title ?? "", visible: false)
 #endif
@@ -186,24 +176,27 @@ struct DulcetDiscoverDetailView: View {
         item.kind == "artist" ? "discover.artist.title" : "discover.album.title"
     }
 
-    private func year(of item: DulcetDiscoverItem) -> String? {
-        DulcetReleaseDatePresentation.year(item.year, originalReleaseDate: item.releaseDate)?.formatted(.number.grouping(.never))
-    }
-
-    private func wishActions(_ item: DulcetDiscoverItem) -> some View {
-        DulcetDiscoverWishActions(model: model, item: item, source: wishSource(item), openLibrary: openLibrary)
-            .disabled(detail.loading)
-    }
-
+    private var horizontalInset: CGFloat {
 #if os(macOS)
-    /// The same header as the library's album and artist pages.
+        DulcetMetrics.contentMargin(forWidth: pageWidth)
+#else
+        DulcetLibraryMetrics.horizontalInset(forWidth: pageWidth)
+#endif
+    }
+
+    /// The same header as the library's album and artist pages, the Request button where Play is there.
     private func header(_ item: DulcetDiscoverItem) -> some View {
         let accessibilitySize = dynamicTypeSize.isAccessibilitySize
         let arrangement = DulcetDetailHeaderArrangement.forWidth(pageWidth, accessibilitySize: accessibilitySize)
+        let year = DulcetReleaseDatePresentation.year(item.year, originalReleaseDate: item.releaseDate)
+        let count = detail.album.flatMap { album in
+            album.editions.first { $0.releaseId == album.selectedReleaseId }?.trackCount
+                ?? (album.tracks.nextCursor == nil && !album.tracks.items.isEmpty ? album.tracks.items.count : nil)
+        }
         return DulcetDetailHeader(
             title: item.title,
             titleIdentifier: titleIdentifier(item),
-            metadata: year(of: item),
+            metadata: item.kind == "artist" ? nil : DulcetStrings.albumMetadata(year: year, trackCount: count),
             arrangement: arrangement,
             artworkSize: arrangement.artworkSize(width: pageWidth, accessibilitySize: accessibilitySize)
         ) { size in
@@ -212,12 +205,63 @@ struct DulcetDiscoverDetailView: View {
         } credit: {
             if let artist = item.artist { Text(verbatim: artist).font(.title3).dulcetForeground(.secondaryTextOnWindow) }
         } accessory: {
-            Text(DulcetDiscoverItemPresentation(item: item).availabilityText).font(.callout)
+            VStack(spacing: DulcetSpacing.xxs) {
+                if ["held", "partlyHeld"].contains(item.availability.status) { Text(DulcetDiscoverItemPresentation(item: item).availabilityText) }
+                if model.row(for: item)?.pending == true { Text(DulcetStrings.discoverWaiting).accessibilityIdentifier("wishlist.pending") }
+            }
+            .font(.subheadline).dulcetForeground(.secondaryTextOnWindow)
         } actions: {
-            wishActions(item)
+            DulcetDiscoverWishActions(model: model, item: item, source: wishSource(item), openLibrary: openLibrary)
+                .disabled(detail.loading)
+        }
+        .padding(.bottom, DulcetSpacing.xs)
+    }
+
+    /// Numbered like an album in the library. A song the server has plays; the others are grey, as nothing happens on a tap.
+    private func songs(_ album: DulcetDiscoverAlbum) -> some View {
+        let songs = album.tracks.items
+        let discs = Set(songs.map { $0.disc ?? 1 }).count > 1
+        return LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(songs.enumerated()), id: \.element.id) { index, song in
+                let startsDisc = index == 0 || songs[index - 1].disc != song.disc
+                if discs, startsDisc {
+                    Text(DulcetStrings.discTitle(song.disc ?? 1))
+                        .font(.headline).dulcetForeground(.secondaryTextOnWindow)
+                        .padding(.top, index == 0 ? 0 : DulcetSpacing.lg).padding(.bottom, DulcetSpacing.xs)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                let held = DulcetDiscoverItemPresentation(item: song).libraryReferences.first
+                let row = DulcetDiscoverSongRow(number: song.position ?? index + 1, title: song.title,
+                    artist: song.artist == album.item.artist ? nil : song.artist, isMissing: held == nil)
+                Group {
+                    if let held {
+                        Button { openLibrary(held) } label: { row }.buttonStyle(.plain)
+                    } else {
+                        row.accessibilityElement(children: .ignore)
+                    }
+                }
+                .dulcetSongRowSeparator(above: !startsDisc, songRowShowingIndex: true, artwork: false)
+                .accessibilityIdentifier("discover.item.\(song.id)")
+                .accessibilityLabel(DulcetStrings.readerRowAccessibility(song.title, DulcetDiscoverItemPresentation(item: song).availabilityText))
+            }
+            if let cursor = album.tracks.nextCursor, case let .album(mbid, _) = destination {
+                more(cursor) { detail.loadMoreTracks(mbid) }
+            }
         }
     }
-#endif
+
+    /// The end of a list that goes on: coming into sight, it brings the rest.
+    private func more(_ cursor: String, load: @escaping () -> Void) -> some View {
+        Group {
+            if detail.error != nil {
+                Button(DulcetStrings.tryAgain, action: load).dulcetForeground(.accentTextOnWindow)
+            } else {
+                ProgressView().onAppear(perform: load)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: DulcetMetrics.minimumTouchTarget)
+        .id(cursor)
+    }
 
     @ViewBuilder
     private func editionControl(_ album: DulcetDiscoverAlbum) -> some View {
@@ -273,14 +317,34 @@ struct DulcetDiscoverDetailView: View {
         if case let .item(_, source) = destination { return source }
         return .init(type: sourceType, id: item.id)
     }
-    private func safeLinks(_ links: [DulcetDiscoverLink]) -> [DulcetDiscoverLink] {
-        links.filter { URL(string: $0.url).map { $0.scheme?.lowercased() == "https" && $0.host != nil && $0.user == nil && $0.password == nil } ?? false }
+    private func open(_ item: DulcetDiscoverItem) {
+        openMetadata(DulcetDiscoverDestination(item: item, source: .init(type: sourceType, id: self.item?.id)))
     }
-    private func detailLink(_ item: DulcetDiscoverItem) -> some View {
-        let destination = DulcetDiscoverDestination(item: item, source: .init(type: sourceType, id: self.item?.id))
-        return Button { openMetadata(destination) } label: { DulcetDiscoverItemRow(item: item, reader: model.reader) }
-        .buttonStyle(.plain).accessibilityIdentifier("discover.item.\(item.id)")
-        .accessibilityLabel(DulcetStrings.readerRowAccessibility(item.title, DulcetDiscoverItemPresentation(item: item).availabilityText))
+}
+
+private struct DulcetDiscoverSongRow: View {
+    let number: Int
+    let title: String
+    let artist: String?
+    let isMissing: Bool
+    private var metrics = DulcetSongRowMetrics()
+
+    init(number: Int, title: String, artist: String?, isMissing: Bool) {
+        self.number = number; self.title = title; self.artist = artist; self.isMissing = isMissing
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: DulcetSpacing.xs) {
+            Text(String(number)).monospacedDigit().dulcetForeground(.secondaryTextOnWindow)
+                .frame(width: metrics.indexColumnWidth, alignment: .trailing)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(verbatim: title).dulcetForeground(isMissing ? .secondaryTextOnWindow : .primaryTextOnWindow)
+                if let artist { Text(verbatim: artist).font(.caption).dulcetForeground(.secondaryTextOnWindow) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .font(.callout)
+        .modifier(DulcetSongRowHeight(artwork: false))
     }
 }
 
@@ -290,29 +354,24 @@ struct DulcetDiscoverWishActions: View {
     let source: DulcetWishSource
     let openLibrary: (DulcetDiscoverLibraryRef) -> Void
     var body: some View {
-        let row = model.row(for: item)
-        VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
-            if let row {
-                if row.pending { Text(DulcetStrings.discoverWaiting).accessibilityIdentifier("wishlist.pending") }
-                Button(DulcetStrings.discoverRemoveWish, systemImage: "bookmark.slash") { model.remove(row.key) }
-                    .dulcetDimsWhenDisabled()
-                    .disabled(model.publication?.access.canRemoveWish != true)
-                    .accessibilityIdentifier("discover.wish")
-            } else if DulcetDiscoverItemPresentation(item: item).canWish, model.publication?.access.canAddWish == true {
-                Button(DulcetStrings.discoverAddWish, systemImage: "arrow.down.to.line") { model.add(item, source: source) }
-                    .dulcetDimsWhenDisabled()
-                    .accessibilityIdentifier("discover.wish")
+        VStack(spacing: DulcetSpacing.xs) {
+            HStack(spacing: DulcetSpacing.sm) {
+                DulcetRequestButton(item: item, model: model, source: source, identifiers: ("discover.wish", "discover.wish"), size: .page)
+                ForEach(Array(references.enumerated()), id: \.offset) { _, ref in
+                    Button(ref.type == "song" ? DulcetStrings.play : DulcetStrings.discoverOpenLibrary) { openLibrary(ref) }
+                        .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
+                        .accessibilityIdentifier("discover.openLibrary")
+                }
             }
-            ForEach(Array(DulcetDiscoverItemPresentation(item: item).libraryReferences.enumerated()), id: \.offset) { _, ref in
-                let actionTitle = ref.type == "song" ? DulcetStrings.play : DulcetStrings.discoverOpenLibrary
-                Button(actionTitle) { openLibrary(ref) }
-                    .accessibilityIdentifier("discover.openLibrary")
-                if model.publication?.access.canRejectMatch == true {
-                    Button(DulcetStrings.discoverReject) { model.reject(item, ref: ref, wishId: row?.wish?.id) }.accessibilityIdentifier("discover.reject")
+            if model.publication?.access.canRejectMatch == true {
+                ForEach(Array(references.enumerated()), id: \.offset) { _, ref in
+                    Button(DulcetStrings.discoverReject) { model.reject(item, ref: ref, wishId: model.row(for: item)?.wish?.id) }
+                        .font(.footnote).accessibilityIdentifier("discover.reject")
                 }
             }
         }
     }
+    private var references: [DulcetDiscoverLibraryRef] { DulcetDiscoverItemPresentation(item: item).libraryReferences }
 }
 
 /// Decoded Discover covers for this run of the app, so a tile that scrolls back or a shelf visited a

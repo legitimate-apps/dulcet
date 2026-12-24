@@ -995,10 +995,8 @@ import UIKit
         let album = try XCTUnwrap(rest("getAlbum", params: ["id": albumId])["album"] as? [String: Any])
         let track = try XCTUnwrap((album["song"] as? [[String: Any]])?.first { $0["title"] as? String == "Fixture Song 10" })
         let trackId = try XCTUnwrap(track["id"] as? String)
-        // A song the server has isn't among what it lacks; its album's page still leads to it.
+        // A song the server has isn't among what it lacks; its album's page plays it.
         try search(); activate(item("album", 200)); activate(item("song", 10))
-        let play = app.buttons["discover.openLibrary"].firstMatch
-        XCTAssertTrue(play.waitForExistence(timeout: 15)); activate(play)
         print("DISCOVER_PLAY_UI markers=\(app.staticTexts["dulcet.debug.ui-markers"].firstMatch.label)")
         XCTAssertTrue(app.buttons["dulcet.mini-player.play-pause"].waitForExistence(timeout: 30))
         assertPlaybackReference(trackId)

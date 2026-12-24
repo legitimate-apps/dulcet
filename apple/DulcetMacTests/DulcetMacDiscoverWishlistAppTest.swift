@@ -210,8 +210,8 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         let albums = try await rest("getAlbumList2", ["type": "alphabeticalByName", "size": "100"])["albumList2"] as? [String: Any]
         let album = try XCTUnwrap((albums?["album"] as? [[String: Any]])?.first { $0["name"] as? String == "Fixture Album 00" })
         XCTAssertEqual(app.store.readerPath.last, .album(.init(providerInstanceID: try XCTUnwrap(app.session.account?.providerInstanceID), rawID: try XCTUnwrap(album["id"] as? String))))
-        // A song the server has isn't among what it lacks; its album's page still leads to it.
-        try await search(in: app); try await open("Fixture Album 00", in: app); try await open("Fixture Song 10", in: app); try await press("discover.openLibrary", in: app)
+        // A song the server has isn't among what it lacks; its album's page plays it.
+        try await search(in: app); try await open("Fixture Album 00", in: app); try await open("Fixture Song 10", in: app)
         try await waitUntil(timeout: .seconds(20), "Exact held track must play") { app.store.snapshot.nowPlaying?.current.title == "Fixture Song 10" }
     }
 
