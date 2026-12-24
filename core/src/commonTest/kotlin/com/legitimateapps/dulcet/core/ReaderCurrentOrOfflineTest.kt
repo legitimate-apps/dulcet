@@ -992,8 +992,8 @@ class ReaderCurrentOrOfflineTest {
 
     /**
      * One read that times out while the phone still has a network path says nothing about the
-     * server by itself: the reader asks it with one `ping`, and only a `ping` failing the same way
-     * makes undownloaded tracks unplayable. A later answered request makes them playable again.
+     * server by itself: the reader asks it with a `ping`, and only two of them failing the same way
+     * make undownloaded tracks unplayable. A later answered request makes them playable again.
      */
     @Test
     fun oneTimedOutReadLeavesUndownloadedTracksPlayableUnlessThePingAlsoFails() = sessionTest { env ->
@@ -1036,11 +1036,14 @@ class ReaderCurrentOrOfflineTest {
         assertEquals(setOf(LibraryPlayability.Streamable), detailPubs.last.undownloadedPlayability())
         slow.close()
 
-        // Control: the same timeout with a ping that fails too is an unreachable server.
+        // Control: the same timeout with pings that fail too is an unreachable server. One of them is not enough.
         env.server.failWithError["ping"] = DomainError.Transport.Timeout
         val down = session.reader.open(LibraryQuery.AlbumList(AlbumListType.Frequent)) {}
         runCurrent()
-        assertTrue(session.reader.serverUnreachable, "a timed-out ping must mark the server unreachable")
+        assertFalse(session.reader.serverUnreachable, "one lost ping must not make every song unplayable")
+        assertEquals(setOf(LibraryPlayability.Streamable), detailPubs.last.undownloadedPlayability())
+        advanceTimeBy(session.reader.config.serverProbeAgainMillis + 1)
+        assertTrue(session.reader.serverUnreachable, "two timed-out pings must mark the server unreachable")
         assertEquals(setOf(LibraryPlayability.UnavailableOffline), detailPubs.last.undownloadedPlayability())
         down.close()
 
@@ -1051,6 +1054,61 @@ class ReaderCurrentOrOfflineTest {
         assertEquals(setOf(LibraryPlayability.Streamable), detailPubs.last.undownloadedPlayability())
         session.reader.setForeground(false)
         detailHandle.close()
+    }
+
+    /**
+     * A dead spot: nothing fails and nothing comes. The reader notices it by itself, and a page with nothing to show
+     * says so although its read is still out. On a line that brings bytes of anything it never does, however long an
+     * answer takes: a song that fills a slow line must not make every other song unplayable.
+     */
+    @Test
+    fun aSilentLineIsNoticedAndASlowOneIsNot() = sessionTest { env ->
+        val session = LibraryReaderSession(
+            env.database.database, env.cache(), env.server, env.scope, LibraryReaderConfig(lookAheadMaxPerViewport = 0),
+            downloads = DownloadedTrackSource { emptySet() }, formPost = false, foreground = false,
+        )
+        session.reader.connect()
+        session.reader.setForeground(true)
+        runCurrent()
+        val away = mutableListOf<Boolean>()
+        session.reader.serverAwayChanged = { away += it }
+        env.server.holdBeforeApply += listOf("getAlbum", "ping")
+
+        val slowPubs = Recorder<LibraryPublication>(env.server)
+        val slow = session.reader.open(LibraryQuery.Album(albumId(3)), slowPubs)
+        repeat(60) {
+            advanceTimeBy(1_000)
+            ConnectionNetworkEvents.heard()
+        }
+        assertEquals(emptyList(), away, "a line that brings bytes is alive")
+        assertEquals(0, env.server.count("ping"))
+        assertEquals(LibraryFreshness.Loading, slowPubs.last.freshness)
+        slow.close()
+
+        val pubs = Recorder<LibraryPublication>(env.server)
+        val dead = session.reader.open(LibraryQuery.Album(albumId(4)), pubs)
+        advanceTimeBy(8_000)
+        assertEquals(emptyList(), away, "both pings have their own patience")
+        advanceTimeBy(5_000)
+        assertEquals(listOf(true), away)
+        assertEquals(LibraryFreshness.Unavailable(LibraryUnavailableReason.Failed(DomainError.Transport.Unreachable)), pubs.last.freshness)
+
+        // Something of the server's arrives: it is asked at once and not after the wait that has grown meanwhile.
+        advanceTimeBy(60_000)
+        env.server.holdBeforeApply -= "ping"
+        ConnectionNetworkEvents.heard()
+        advanceTimeBy(1_001)
+        assertEquals(listOf(true, false), away)
+        dead.close()
+
+        // A song waiting for its sound is enough, though the player's requests don't pass here.
+        env.server.release()
+        runCurrent()
+        env.server.holdBeforeApply += "ping"
+        session.reader.songWaits(true)
+        advanceTimeBy(13_000)
+        assertEquals(listOf(true, false, true), away)
+        session.reader.setForeground(false)
     }
 
     /**
@@ -1080,8 +1138,9 @@ class ReaderCurrentOrOfflineTest {
         env.server.failWithError["getAlbumList2"] = DomainError.Transport.Unreachable
         env.server.failWithError["ping"] = DomainError.Transport.Unreachable
         val list = session.reader.open(LibraryQuery.AlbumList(AlbumListType.Newest)) {}
+        advanceTimeBy(session.reader.config.serverProbeAgainMillis)
         runCurrent()
-        assertTrue(session.reader.serverUnreachable, "fixture: the read and its ping both failed")
+        assertTrue(session.reader.serverUnreachable, "fixture: the read and its pings all failed")
         assertEquals(setOf(LibraryPlayability.UnavailableOffline), detailPubs.last.undownloadedPlayability())
 
         env.server.failWithError.clear()
