@@ -244,15 +244,19 @@ public class AndroidPlaybackController internal constructor(
     private var networkAvailable = true
     private val queue = PlaybackQueueController(PersistentQueueStore(store.database), resumes,
         PlaybackIdentitySource { "$it:${UUID.randomUUID()}" }, canPlayItem = { item ->
-            // An explicit selection may be retained while this chosen connection revalidates.
-            // This admits queue identity only; start() still gates every remote request.
-            val reconnecting = serverContact?.isChosen() == true &&
-                heldQueueAuthorization != null &&
-                heldQueueAuthorization == AndroidServerIdentity.authorizationEpoch(account.providerInstanceId)
-            val remote = networkAvailable && (serverAvailable || localPlans == null || reconnecting)
-            val local = !remote && localPlans?.isLocallyPlayable(item.rawId) == true
-            remote || local
-        })
+            playsFromServer() || localPlans?.isLocallyPlayable(item.rawId) == true
+        }, deviceSongs = CachedDeviceAutoplaySource(store.database))
+
+    /** Whether the queue may count on the server; without it, only what is on this device plays. */
+    private fun playsFromServer(): Boolean {
+        // An explicit selection may be retained while this chosen connection revalidates.
+        // This admits queue identity only; start() still gates every remote request.
+        val reconnecting = serverContact?.isChosen() == true &&
+            heldQueueAuthorization != null &&
+            heldQueueAuthorization == AndroidServerIdentity.authorizationEpoch(account.providerInstanceId)
+        return networkAvailable && (serverAvailable || localPlans == null || reconnecting)
+    }
+
     private var wire = boundaries?.wireTransport?.invoke(account)?.let { PlaybackWireClient(account, it) }
         ?: PlaybackWireClient(account)
     /** The person's streaming quality and the network the service last reported (spec §12.5). */
@@ -658,7 +662,8 @@ public class AndroidPlaybackController internal constructor(
             if (closed) return@launch
             if (available) sender.invalidateCapabilities()
             networkAvailable = available
-            if (available) answerAutoplay()
+            queue.deviceSongsChanged()
+            answerAutoplay()
         }
     }
 
@@ -1276,7 +1281,21 @@ public class AndroidPlaybackController internal constructor(
         return true
     }
 
+    /** Songs on this device carry on where the server can't be asked (§14.8). */
+    private fun answerAutoplayFromDevice(): Boolean {
+        if (closed || !ownsActiveQueue() || playsFromServer() || autoplayJob != null || !wantsPlay) return false
+        val answer = queue.answerAutoplayFromDevice() ?: return false
+        answer.songs.forEach {
+            remember(AndroidTrack(account.providerInstanceId, it.rawId, it.title, it.artistName, it.albumTitle,
+                it.durationMilliseconds, it.artworkKey, it.albumRawId))
+        }
+        captureEdit(answer.transition)
+        publish()
+        return true
+    }
+
     private fun answerAutoplay() {
+        if (answerAutoplayFromDevice()) return
         if (closed || !ownsActiveQueue() || !contactOpen() || !networkAvailable || autoplayAuthenticationRefused || autoplayJob != null) return
         val remaining = autoplayRetryAt - android.os.SystemClock.elapsedRealtime()
         if (remaining > 0) {
@@ -2025,6 +2044,8 @@ public class AndroidPlaybackController internal constructor(
                     if (controller.closed) return@launch
                     if (available) controller.sender.invalidateCapabilities()
                     controller.serverAvailable = available
+                    controller.queue.deviceSongsChanged()
+                    if (!available) controller.answerAutoplay()
                 }
             }
         }

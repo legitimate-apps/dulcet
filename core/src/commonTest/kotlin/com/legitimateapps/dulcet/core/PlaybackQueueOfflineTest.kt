@@ -269,12 +269,45 @@ class PlaybackQueueOfflineTest {
         assertNull(queue.next().startDirective)
     }
 
+    @Test
+    fun autoplayGoesOnFromThisDeviceAndLeavesTheRequestToTheServerWhenNothingIsHere() {
+        fun song(id: String, artist: String, genre: String) = DeviceSong(id, id, artistName = artist, genre = genre)
+        val here = mutableListOf<DeviceSong>()
+        val source = object : DeviceAutoplaySource {
+            override fun songs(serverId: String) = here
+            override fun seed(serverId: String, rawId: String) = song(rawId, "SZA", "R&B")
+        }
+        withQueue(source) { queue, available ->
+            available += "tapped"
+            queue.setAutoplay(true)
+            queue.replaceAndStart(request(listOf("tapped")))
+            assertNull(queue.answerAutoplayFromDevice())
+
+            here += listOf(song("rock", "Rush", "Rock"), song("soul", "Sade", "r&b"), song("tapped", "SZA", "R&B")) +
+                (1..3).map { song("sza$it", "SZA", "R&B") } + song("file gone", "SZA", "R&B")
+            available += listOf("rock", "soul", "sza1", "sza2", "sza3")
+            queue.deviceSongsChanged()
+            val rows = assertNotNull(queue.answerAutoplayFromDevice()).transition.snapshot.entries.map { it.itemId.rawId }
+            // Two of SZA's in a row at most, then her genre before any other.
+            assertEquals(listOf("SZA", "SZA", "soul", "SZA", "SZA", "rock"),
+                rows.map { if (it.startsWith("sza") || it == "tapped") "SZA" else it })
+            assertEquals(rows.toSet().size, rows.size)
+        }
+        withQueue { queue, available ->
+            available += "tapped"
+            queue.setAutoplay(true)
+            queue.replaceAndStart(request(listOf("tapped")))
+            assertNull(queue.answerAutoplayFromDevice())
+            assertNotNull(queue.takeAutoplayRequest(), "The server is still asked once it answers")
+        }
+    }
+
     private fun request(ids: List<String>, start: Int = 0, shuffle: Boolean = false) = PlaybackQueueRequest(
         ids.map { PlaybackQueueItem(ProviderItemId("account", it), 180.seconds) },
         QueueSourceContext(QueueSourceKind.Library, null, "My Library"), start, shuffle,
     )
 
-    private fun withQueue(block: (PlaybackQueueController, MutableSet<String>) -> Unit) {
+    private fun withQueue(deviceSongs: DeviceAutoplaySource = DeviceAutoplaySource.None, block: (PlaybackQueueController, MutableSet<String>) -> Unit) {
         val driver = createTestDriver()
         try {
             val database = DulcetDatabaseStore.open(driver).database
@@ -284,6 +317,7 @@ class PlaybackQueueOfflineTest {
                 PersistentQueueStore(database), PersistentResumePositionStore(database),
                 PlaybackIdentitySource { "$it:${serial++}" }, shuffleRandom = Random(42),
                 canPlayItem = { it.providerInstanceId == "account" && it.rawId in available },
+                deviceSongs = deviceSongs,
             )
             block(controller, available)
         } finally {

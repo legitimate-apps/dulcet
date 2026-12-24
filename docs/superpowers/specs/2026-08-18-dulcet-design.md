@@ -3800,7 +3800,11 @@ the switch.
   changed or the account was disconnected changes nothing. Apple fills these rows this way because
   its queue store keeps no titles; Android reads the same window on restore.
 - AutoPlay entries are ordinary plays: scrobbles, resume positions and failures (§12.12) apply to
-  them unchanged. Offline, nothing is asked; the request waits for a connection.
+  them unchanged.
+- Where the server can't be asked (no network, or it does not answer), songs on the device carry on:
+  the same artist's first, then the same genre's, then any, none that is in the queue already, and an
+  artist at most twice in a row while there is anyone else. With nothing on the device the request
+  waits for a connection. What was added stays when the server is back; the next request asks it again.
 
 ---
 
@@ -8800,6 +8804,11 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-24 — A song from Search plays alone, and AutoPlay goes on without a server (§14.8).** The search's other
+hits were queued after the song tapped, though they share its words and not its music. Now similar music follows it.
+So that the same tap doesn't end after one song without a connection, AutoPlay chooses from the songs on the device
+where the server can't be asked.
 
 **2026-12-24 — A slow source is answered for, not waited for (§29.10).** MusicBrainz took 8 to 11 s for an answer
 (**OBSERVED** 2026-12-24) and the server gave up on a connection after 5, so no album from Discover could be opened,
