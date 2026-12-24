@@ -99,19 +99,26 @@ class FirstReleases(
         }
     }
 
-    /** [item] with its first date, looked up once where none is kept. A page waits a second for it; a later answer serves the next one. */
+    /**
+     * [item] with its first date, looked up once where none is kept. A page waits a second for it. When that isn't enough, or
+     * MusicBrainz can't be reached, the page has no date rather than the wrong one, and a later answer serves the next visit.
+     */
     suspend fun find(item: DiscoverItem): DiscoverItem {
         val target = item.externalIds[DEEZER_ALBUM] ?: return item
         val known = ofOpen(listOf(item)).single()
         if (known !== item || identity == null || !client.enabled) return known
+        val undated = item.copy(releaseDate = null, year = null)
         val answer = scope.async {
-            val date = try {
-                val album = identity.find(target, item.title, item.artist)
-                album?.releaseDate ?: album?.externalIds?.get(DiscoverKind.Album.registryKey)?.let { client.album(it).value.releaseDate }
-            } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-            date?.takeIf { lastDay(it) != null }?.also { db.write { execute("INSERT OR REPLACE INTO discover_open_released(target,released) VALUES(?,?)", target, it) } }
+            try {
+                // Deezer's own date stands only for an album MusicBrainz doesn't have.
+                val album = identity.find(target, item.title, item.artist) ?: return@async item
+                val date = (album.releaseDate ?: album.externalIds[DiscoverKind.Album.registryKey]?.let { client.album(it).value.releaseDate })
+                    ?.takeIf { lastDay(it) != null } ?: return@async item
+                db.write { execute("INSERT OR REPLACE INTO discover_open_released(target,released) VALUES(?,?)", target, date) }
+                item.firstOut(date)
+            } catch (e: CancellationException) { throw e } catch (_: Exception) { undated }
         }
-        return withTimeoutOrNull(PAGE_WAIT) { answer.await() }?.let(item::firstOut) ?: item
+        return withTimeoutOrNull(PAGE_WAIT) { answer.await() } ?: undated
     }
 
     override fun close() { wake.close(); scope.cancel() }
