@@ -457,21 +457,46 @@ private struct DulcetPlaylistPageContent: View {
             DulcetPlaylistDownloadStatus(id: id)
         } actions: {
             if !playable.isEmpty {
-                DulcetCollectionActions {
-                    DulcetHeaderPlayAction(isCollectionAction: true, isPlaying: store.playsTarget(playTarget(window))) {
-                        store.pressPlay(playTarget(window)) {
-                            store.playReaderTracks(playable, sourceKind: playlistSourceKind(window), sourceID: playlistSourceID(window), sourceName: item?.displayTitle ?? "")
+#if os(iOS)
+                DulcetSongListActions {
+                    shuffleButton(window, playable: playable)
+                } play: {
+                    playButton(window, playable: playable, fillsWidth: true)
+                } download: {
+                    if store.offersPlaylistDownloads {
+                        DulcetCollectionDownloadAction(state: .init(playlist: store.playlistDownload(for: id)),
+                                                       identifier: "dulcet.playlist.downloadAction") { now in
+                            if now { store.downloadPlaylistNow(id) } else { store.setPlaylistDownload(id, wanted: true) }
+                        } remove: {
+                            store.setPlaylistDownload(id, wanted: false)
                         }
                     }
-                    .accessibilityIdentifier("dulcet.playlist.play")
-                } secondary: {
-                    DulcetHeaderShuffleAction(isEnabled: true) {
-                        store.playReaderTracks(playable, shuffle: true, sourceKind: playlistSourceKind(window), sourceID: playlistSourceID(window), sourceName: item?.displayTitle ?? "")
-                    }
-                    .accessibilityIdentifier("dulcet.playlist.shuffle")
                 }
+#else
+                DulcetCollectionActions {
+                    playButton(window, playable: playable)
+                } secondary: {
+                    shuffleButton(window, playable: playable)
+                }
+#endif
             }
         }
+    }
+
+    private func playButton(_ window: DulcetLibraryWindow, playable: [DulcetTrack], fillsWidth: Bool = false) -> some View {
+        DulcetHeaderPlayAction(fillsWidth: fillsWidth, isCollectionAction: true, isPlaying: store.playsTarget(playTarget(window))) {
+            store.pressPlay(playTarget(window)) {
+                store.playReaderTracks(playable, sourceKind: playlistSourceKind(window), sourceID: playlistSourceID(window), sourceName: window.header?.displayTitle ?? "")
+            }
+        }
+        .accessibilityIdentifier("dulcet.playlist.play")
+    }
+
+    private func shuffleButton(_ window: DulcetLibraryWindow, playable: [DulcetTrack]) -> some View {
+        DulcetHeaderShuffleAction(isEnabled: true) {
+            store.playReaderTracks(playable, shuffle: true, sourceKind: playlistSourceKind(window), sourceID: playlistSourceID(window), sourceName: window.header?.displayTitle ?? "")
+        }
+        .accessibilityIdentifier("dulcet.playlist.shuffle")
     }
 
 #if !os(tvOS)
@@ -943,6 +968,14 @@ struct DulcetPlaylistDownloadStatus: View {
     var body: some View {
         if let download = store.playlistDownload(for: id), download.wanted, download.songCount > 0 || !download.songsKnown {
             Group {
+#if os(iOS)
+                // The circle after Play says the rest.
+                if download.isWaitingForWiFi {
+                    Label(DulcetStrings.downloadWaitingForWiFi, systemImage: "arrow.down.circle.dotted")
+                } else if !download.isComplete, !download.isDownloading {
+                    Label(DulcetStrings.playlistDownloadWaiting, systemImage: "arrow.down.circle.dotted")
+                }
+#else
                 if download.isComplete {
                     Label(DulcetStrings.downloaded, systemImage: "arrow.down.circle.fill")
                 } else if download.isWaitingForWiFi {
@@ -960,6 +993,7 @@ struct DulcetPlaylistDownloadStatus: View {
                     // Wanted, not all here, nothing moving: waiting for a connection.
                     Label(DulcetStrings.playlistDownloadWaiting, systemImage: "arrow.down.circle.dotted")
                 }
+#endif
             }
             .font(.caption)
             .dulcetForeground(.secondaryTextOnWindow)
@@ -969,8 +1003,10 @@ struct DulcetPlaylistDownloadStatus: View {
     }
 }
 
-private struct DulcetPlaylistDownloadRing: View {
+struct DulcetPlaylistDownloadRing: View {
     let fraction: Double
+    /// The same glyph size as a song row's download badge, unless the ring stands on its own.
+    var size = DulcetMetrics.songRowStatusGlyphSize
     var body: some View {
         ZStack {
             Circle().stroke(.tertiary, lineWidth: 2)
@@ -978,8 +1014,7 @@ private struct DulcetPlaylistDownloadRing: View {
                 .stroke(.tint, style: StrokeStyle(lineWidth: 2, lineCap: .round))
                 .rotationEffect(.degrees(-90))
         }
-        // The same glyph size as a song row's download badge.
-        .frame(width: DulcetMetrics.songRowStatusGlyphSize, height: DulcetMetrics.songRowStatusGlyphSize)
+        .frame(width: size, height: size)
         .animation(.easeInOut(duration: 0.3), value: fraction)
     }
 }
