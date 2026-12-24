@@ -6,6 +6,7 @@ import com.legitimateapps.dulcet.server.musicFile
 import org.slf4j.LoggerFactory
 import java.nio.file.Path
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -25,6 +26,7 @@ internal class FirstYears(
     private val log = LoggerFactory.getLogger(javaClass)
     private val threads = Executors.newFixedThreadPool(READERS) { work -> Thread(work, "first-years").apply { isDaemon = true; priority = Thread.MIN_PRIORITY } }
     @Volatile private var closed = false
+    private val refused = ConcurrentHashMap.newKeySet<String>()
 
     fun start() {
         if (db.read { string("SELECT value FROM meta WHERE key=?", DONE) } != null) return
@@ -48,7 +50,7 @@ internal class FirstYears(
             }
             if (files.isEmpty()) {
                 if (after.isEmpty()) return write(began)
-                // A file that wasn't there comes back, or the next scan takes its song out.
+                // A file that wasn't there or couldn't be read is asked for once more, or the next scan takes its song out.
                 if (isMissing) Thread.sleep(MISSING_WAIT)
                 after = ""; isMissing = false
                 continue
@@ -65,8 +67,8 @@ internal class FirstYears(
         val root = musicFolder.toRealPath()
         val source = musicFile(root, root.resolve(file.path)) ?: return null
         val year = try { TrackInfo.yearOf(probe.probe(source)) } catch (_: FfprobeException) {
-            // Damaged, it keeps the year it has. Gone meanwhile, it is asked for again.
-            musicFile(root, source) ?: return null
+            // Gone meanwhile, or on a share that faltered, it is asked for again. Damaged, it keeps the year it has.
+            if (musicFile(root, source) == null || refused.add(file.path)) return null
             file.year
         }
         return listOf(file.path, file.mtime, file.size, year)
