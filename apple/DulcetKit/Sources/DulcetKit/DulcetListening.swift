@@ -58,6 +58,14 @@ public struct DulcetListenActivity: GroupActivity, Transferable {
         arrivals = Task { [weak self] in
             for await session in DulcetListenActivity.sessions() { self?.begin(session) }
         }
+        #if DEBUG
+        // Shows the player's line without a session: `-dulcet-debug-listening 3` people, or a missing song's title.
+        if let shown = UserDefaults.standard.string(forKey: "dulcet-debug-listening") {
+            isOn = true
+            listeners = Int(shown) ?? 2
+            missingTitle = Int(shown) == nil ? shown : nil
+        }
+        #endif
     }
 
     /// What Share offers for the song that is playing; nil while nothing is.
