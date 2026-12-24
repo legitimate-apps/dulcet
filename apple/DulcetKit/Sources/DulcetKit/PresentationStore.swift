@@ -139,6 +139,10 @@ public enum DulcetReaderRoute: Hashable, Sendable {
     case downloadedAlbum(DulcetProviderItemID)
     case artist(DulcetProviderItemID)
     case artistTopSongs(DulcetProviderItemID)
+#if os(macOS)
+    /// All of an artist's releases of one kind: a shelf's "See All" on their page.
+    case artistReleases(DulcetProviderItemID, group: String)
+#endif
     case playlist(DulcetProviderItemID)
     case playlistFolder(DulcetProviderItemID)
     case genre(String)

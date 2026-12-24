@@ -653,6 +653,9 @@
 "libraryDepth.libraryEpsSingles" = "Singles & EPs";
 "libraryDepth.libraryCompilations" = "Compilations";
 "libraryDepth.libraryAppearsOn" = "Appears On";
+"libraryDepth.similarArtists" = "Similar Artists";
+"libraryDepth.featuredPlaylist" = "Featured Playlist";
+"libraryDepth.moreBy" = "More By %@";
 "libraryDepth.libraryDateUnknown" = "Release date unavailable";
 "libraryDepth.librarySortScope" = "This order applies to the loaded items. Your server does not offer a global song sort or creation dates for this category.";
 "libraryDepth.libraryRandomQueueHint" = "Starts a queue of up to 500 random server songs. Offline, shuffles the songs available on this device.";

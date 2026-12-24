@@ -1812,6 +1812,8 @@ internal sealed interface LibraryQuery {
     /** What was opened from Search on this device, the latest first. */
     data object RecentlySearched : LibraryQuery
     data class ArtistTopSongs(val rawId: String) : LibraryQuery
+    /** Artists the server holds that sound like this one, the closest first. */
+    data class SimilarArtists(val rawId: String) : LibraryQuery
     data object Genres : LibraryQuery
     data class SongsByGenre(val genre: String, val musicFolderId: String? = null) : LibraryQuery
 }

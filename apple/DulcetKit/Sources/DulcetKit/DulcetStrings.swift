@@ -550,6 +550,7 @@ enum DulcetStrings {
     }
 
     /// An artist summary's server count includes singles, EPs and compilations.
+    static func moreBy(_ artist: String) -> String { formatted("libraryDepth.moreBy", "More By %@", artist) }
     static func artistReleaseCount(_ count: Int) -> String {
         pluralized("library.artistReleaseCount", fallback: "%d releases", count: count)
     }

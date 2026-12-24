@@ -3141,6 +3141,9 @@ struct DulcetReaderRouteView: View {
         case let .artist(id): DulcetReaderArtistPage(id: id)
         case let .artistTopSongs(id): DulcetArtistTopSongsPage(id: id)
 #if os(macOS)
+        case let .artistReleases(id, group): DulcetMacArtistReleasesPage(id: id, group: group)
+#endif
+#if os(macOS)
         case let .genre(name): DulcetMacGenrePage(name: name)
 #else
         case let .genre(name): DulcetReaderTrackListPage(query: .songsByGenre(name), kind: .genre, id: nil, genreName: name)
@@ -3240,6 +3243,11 @@ struct DulcetReaderTrackListPage: View {
 #else
                 DulcetReaderListBody(model: model, subject: subject) { window in
                     tracks(window, model: model)
+                }
+#endif
+#if os(macOS)
+                if kind == .album, showCompleteAlbum == nil, typed.isEmpty, window.itemsState == .present, let album = window.header {
+                    DulcetMacMoreByArtist(album: album, width: width)
                 }
 #endif
             } else {
@@ -3712,7 +3720,7 @@ struct DulcetReaderArtistPage: View {
                 let playable = topSongs.window?.playableTracks ?? []
                 DulcetArtistHero(
                     title: header.displayTitle,
-                    metadata: DulcetArtistDiscography.releaseCountLabel(albums, publishedCount: header.albumCount),
+                    metadata: nil,
                     artwork: header.artwork,
                     fallback: DulcetArtistHeroLayout.newestAlbum(albums)?.artwork,
                     height: height,
@@ -3735,12 +3743,11 @@ struct DulcetReaderArtistPage: View {
             if let header = model.window?.header { DulcetReaderItemMenuItems(item: header) }
         } content: { width in
             if let window = model.window {
-                DulcetArtistTopSongsSection(id: id, model: topSongs)
-                    .accessibilityIdentifier("dulcet.artist.topSongs")
-                DulcetArtistPlaylistRow(id: id).padding(.bottom, DulcetSpacing.md)
+                DulcetMacArtistTop(id: id, model: topSongs, width: width)
                 DulcetReaderListBody(model: model, subject: window.header == nil ? .list : .albumTracks) { _ in
-                    DulcetArtistDiscography(items: window.items, width: width)
+                    DulcetMacArtistShelves(id: id, items: window.items, width: width)
                 }
+                DulcetMacSimilarArtists(id: id, width: width)
             } else {
                 ProgressView().frame(maxWidth: .infinity, minHeight: 120) // design-token: allow the shared artist page's loading placeholder
             }

@@ -842,6 +842,15 @@ internal fun parseReaderArtists(body: String): List<CacheArtistRecord> {
     }.distinctBy { it.rawId }
 }
 
+/** `getArtistInfo2`'s similar artists. A server without any leaves the list out; one it does not hold has no id. */
+internal fun parseReaderSimilarArtists(body: String): List<CacheArtistRecord> {
+    val payload = parseLibraryEnvelope(body)?.payload ?: malformed()
+    val info = payload["artistInfo2"] as? JsonObject ?: return emptyList()
+    return info.arrayOrEmpty("similarArtist").mapNotNull { it as? JsonObject }
+        .filter { !(it["id"] as? JsonPrimitive)?.content.isNullOrBlank() }
+        .map { it.readerArtist() }.distinctBy { it.rawId }
+}
+
 internal fun parseReaderArtist(body: String, expectedRawId: String): Pair<CacheArtistRecord, List<CacheAlbumRecord>> {
     val payload = parseLibraryEnvelope(body)?.payload ?: malformed()
     val artist = payload["artist"] as? JsonObject ?: malformed()
