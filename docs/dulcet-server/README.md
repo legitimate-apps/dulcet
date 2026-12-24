@@ -94,8 +94,9 @@ docker run -d --name dulcet --network dulcet -p 4533:4533 -v /path/to/music:/mus
   -e DULCET_INTEGRATION_MUSIC_ASSISTANT_PLAYER_URL=http://192.0.2.10:4533 dulcet-server
 ```
 
-Dulcet Server turns off Music Assistant's copying of a connected account's library, so nothing in it is read in bulk
-or changed.
+Dulcet Server turns off Music Assistant's copying of a connected account's library right after it is connected. A
+deleted account's services are removed from Music Assistant. If the address leads to another Music Assistant than
+before, everyone connects their services anew: nobody's token is sent to it.
 
 Music Assistant calls the players at an address with a secret in it. Calls from outside the home network or through
 a proxy get a 404, and a song is fetched only from where Music Assistant itself says it serves them. Which artists

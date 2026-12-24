@@ -106,7 +106,7 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         // That list is the connection's, so it speaks for a person only when nobody else uses it.
         // What Radio played there itself is in that list too, and Radio is not to learn from its own picks.
         val brought = ctx.db.read { query("SELECT DISTINCT artist FROM service_song WHERE user_id=? AND played IS NOT NULL", userId) { it.string("artist") } }.flatMapTo(HashSet()) { SongTitles.artists(it) + SongTitles.artist(it) }
-        val elsewhere = (if (own) playedAtServices(userId, services.of(userId).filter { it.own || songs.onlyOne }.mapTo(HashSet()) { it.instance }) else emptyList()).filter { name -> here.none { SongTitles.artist(it.name) == SongTitles.artist(name) } && SongTitles.artist(name) !in brought }
+        val elsewhere = (if (own) playedAtServices(userId, services.of(userId).filter { it.own || it.nobodys && songs.onlyOne }.mapTo(HashSet()) { it.instance }) else emptyList()).filter { name -> here.none { SongTitles.artist(it.name) == SongTitles.artist(name) } && SongTitles.artist(name) !in brought }
         val taste = here + elsewhere.map { TasteArtist(it, (here.firstOrNull()?.weight ?: 1.0) * ELSEWHERE) }
         if (taste.isEmpty()) return
         val strongest = taste.maxOf { it.weight }
@@ -214,7 +214,11 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         val album = track["album"] as? JsonObject
         if (CHRISTMAS.containsMatchIn(album?.text("name").orEmpty())) return null
         // Film and game music by one composer is no song to find; a film's album of songs by many artists is.
-        if (SCORE.containsMatchIn(album?.text("name").orEmpty()) && album?.get("artists").objects().any { SongTitles.sameArtist(it.text("name").orEmpty(), row.artist) }) return null
+        // Apple Music often names nobody for such an album, and then it could be either: left out.
+        if (SCORE.containsMatchIn(album?.text("name").orEmpty())) {
+            val by = album?.get("artists").objects().mapNotNull { it.text("name") }
+            if (by.isEmpty() || by.any { SongTitles.sameArtist(it, row.artist) }) return null
+        }
         val images = ((track["metadata"] as? JsonObject)?.get("images").objects() + listOfNotNull(track["image"] as? JsonObject, album?.get("image") as? JsonObject)).mapNotNull { it.text("path") }
         return ServiceSong(
             "", userId, source.service, "${source.instance}://track/${at(track, source)}", name(track), track["artists"].objects().mapNotNull { it.text("name") }.joinToString(", "),

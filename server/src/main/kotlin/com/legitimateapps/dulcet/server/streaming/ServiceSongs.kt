@@ -340,7 +340,11 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
     private suspend fun start(players: Players, player: Players.Player, song: ServiceSong): OpenSong {
         val asked = System.nanoTime()
         // As the person it is for, so it comes from their account.
-        suspend fun play() = players.play(player, song.uri) { command, timeout, arguments -> services!!.ask(song.userId, command, timeout, arguments) }.address
+        suspend fun play(): URI {
+            // With that account switched off Music Assistant would play the song from one that belongs to nobody.
+            if (!services!!.isOn(song.instance)) throw SongFailure("its account is switched off")
+            return players.play(player, song.uri) { command, timeout, arguments -> services.ask(song.userId, command, timeout, arguments) }.address
+        }
         val size = size(song, play())
         log.info("{} ready after {} ms", song.service, (System.nanoTime() - asked) / 1_000_000)
         return OpenSong(size, http, scope) { broken ->

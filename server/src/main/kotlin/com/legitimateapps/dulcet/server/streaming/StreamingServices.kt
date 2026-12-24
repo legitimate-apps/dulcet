@@ -17,8 +17,10 @@ import io.ktor.server.response.header
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.route
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -34,6 +36,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import org.slf4j.LoggerFactory
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -54,11 +57,18 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class StreamingServices internal constructor(private val ctx: ServerContext, private val settings: MusicAssistantSettings, private val admin: MusicAssistant, private val scope: CoroutineScope) {
     /** One connection of a person's: [instance] is its name at Music Assistant, [service] the kind. */
-    class Source(val instance: String, val service: String, val account: String?, val own: Boolean, val working: Boolean)
+    class Source(val instance: String, val service: String, val account: String?, val own: Boolean, val working: Boolean, /** It has no owner at Music Assistant. */ val nobodys: Boolean)
 
     private val http: HttpClient = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).followRedirects(HttpClient.Redirect.NEVER).connectTimeout(Duration.ofSeconds(5)).build()
     private val json = Json { ignoreUnknownKeys = true }
+    /** Held while somebody's user is made, while this server signs on, and while it reads who has what. The later never waits for an earlier. */
     private val making = Mutex()
+    private val signingOn = Mutex()
+    private val looking = Mutex()
+    @Volatile private var ready = false
+    /** What went wrong already, to say it once. */
+    private val said = ConcurrentHashMap.newKeySet<String>()
+    private val log = LoggerFactory.getLogger("dulcet-streaming")
     private val people = ConcurrentHashMap<String, MusicAssistant>()
     private val held = ConcurrentHashMap<String, List<Source>>()
     /** Called with the person whose services changed. */
@@ -69,36 +79,69 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
     /** What [userId] can play from, the one they want first in front. */
     fun of(userId: String): List<Source> = held.getOrPut(userId) {
         ctx.db.read {
-            query("SELECT * FROM service_source WHERE user_id=? ORDER BY place,instance", userId) { Source(it.string("instance"), it.string("service"), it.stringOrNull("account"), it.bool("own"), it.bool("working")) }
+            query("SELECT * FROM service_source WHERE user_id=? ORDER BY place,instance", userId) { Source(it.string("instance"), it.string("service"), it.stringOrNull("account"), it.bool("own"), it.bool("working"), it.bool("nobodys")) }
         }
     }
 
     /** Asks Music Assistant who has what. What it says of a person stands until it is asked again. */
-    internal suspend fun look() {
+    internal suspend fun look() = looking.withLock {
         val known = ctx.db.read { query("SELECT user_id FROM service_person") { it.string("user_id") } }.toSet()
         for (user in ctx.users.all()) if (user.id !in known && named(user.id)) person(user.id)
-        val sources = admin.call("config/providers").objects().filter { it.text("type") == "music" && it.text("domain") in SERVICES && it.text("enabled") == "true" }
+        val everything = admin.call("config/providers").objects()
+        clear(everything)
+        val ours = ctx.db.read { query("SELECT assistant_user FROM service_person") { it.string("assistant_user") } }.toSet()
+        val still = ctx.db.read { query("SELECT instance FROM service_quiet") { it.string("instance") } }.toSet()
+        for (source in everything) {
+            val instance = source.text("instance_id") ?: continue
+            if ((source["access"] as? JsonObject)?.text("owner") in ours && instance !in still) attempt("the copying of a library was not switched off") { quiet(instance, source.text("domain").orEmpty()) }
+        }
+        val sources = everything.filter { it.text("type") == "music" && it.text("domain") in SERVICES }
         val theirs = ctx.db.read { query("SELECT user_id,assistant_user FROM service_person") { it.string("user_id") to it.string("assistant_user") } }
         for ((userId, assistantUser) in theirs) {
             val all = sources.mapNotNull { source ->
                 val access = source["access"] as? JsonObject
-                val own = access?.text("owner") == assistantUser
+                val owner = access?.text("owner")
+                val own = owner == assistantUser
                 val shared = when (access?.text("sharing")) {
-                    null, "everyone", "members" -> named(userId)
+                    null -> owner == null && named(userId)
+                    "everyone", "members" -> named(userId)
                     "selected" -> (access["shared_users"] as? JsonArray).orEmpty().any { (it as? JsonPrimitive)?.contentOrNull == assistantUser }
                     else -> false
                 }
-                if (!own && !shared) return@mapNotNull null
-                Source(source.text("instance_id")!!, source.text("domain")!!, source.text("name")?.takeIf { it != source.text("default_name") }, own, source.text("status").let { it == null || it == "loaded" } && source.text("last_error") == null)
+                // One of theirs that is switched off stays in sight, or nobody could take it away.
+                val on = source.text("enabled") == "true"
+                if (!own && !(shared && on)) return@mapNotNull null
+                Source(source.text("instance_id")!!, source.text("domain")!!, source.text("name")?.takeIf { it != source.text("default_name") }, own, on && source.text("status").let { it == null || it == "loaded" } && source.text("last_error") == null, owner == null)
             }
             // Music Assistant plays from somebody's own account of a service before one that is shared with them.
             store(userId, all.filter { it.own || all.none { other -> other.own && other.service == it.service } })
         }
     }
 
+    /**
+     * Takes away what people whose account here was deleted had connected, and then their users there. Music Assistant
+     * itself keeps the connections of a deleted user, sign-in and all.
+     */
+    private suspend fun clear(sources: List<JsonObject>) {
+        for (user in ctx.db.read { query("SELECT assistant_user FROM service_person_left") { it.string("assistant_user") } }) {
+            attempt("the services of a deleted account were not removed") {
+                for (source in sources) if ((source["access"] as? JsonObject)?.text("owner") == user) admin.call("config/providers/remove") { put("instance_id", source.text("instance_id")) }
+                if (exists(user)) admin.call("auth/user/delete") { put("user_id", user) }
+                ctx.db.write { execute("DELETE FROM service_person_left WHERE assistant_user=?", user) }
+            }
+        }
+    }
+
+    private suspend fun exists(user: String) = admin.call("auth/users").objects().any { it.text("user_id") == user }
+
+    /** One person's trouble is not everybody's: [block] is tried again the next time, and the log says so once. */
+    private suspend fun attempt(what: String, block: suspend () -> Unit) {
+        try { block() } catch (error: CancellationException) { throw error } catch (error: Exception) { if (said.add(what)) log.warn("{}: {}", what, reason(error)) }
+    }
+
     private fun store(userId: String, now: List<Source>) {
         val before = of(userId)
-        fun same(a: Source, b: Source) = a.instance == b.instance && a.own == b.own && a.working == b.working && a.account == b.account
+        fun same(a: Source, b: Source) = a.instance == b.instance && a.own == b.own && a.working == b.working && a.nobodys == b.nobodys && a.account == b.account
         if (before.size == now.size && now.all { one -> before.any { same(it, one) } }) return
         val order = before.map { it.instance }
         put(userId, now.sortedBy { order.indexOf(it.instance).let { at -> if (at < 0) Int.MAX_VALUE else at } })
@@ -107,12 +150,15 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
     private fun put(userId: String, sources: List<Source>) {
         ctx.db.write {
             execute("DELETE FROM service_source WHERE user_id=?", userId)
-            batch("INSERT INTO service_source(user_id,instance,service,account,own,working,place) VALUES(?,?,?,?,?,?,?)", sources.mapIndexed { place, it -> listOf(userId, it.instance, it.service, it.account, if (it.own) 1 else 0, if (it.working) 1 else 0, place) })
+            batch("INSERT INTO service_source(user_id,instance,service,account,own,working,nobodys,place) VALUES(?,?,?,?,?,?,?,?)", sources.mapIndexed { place, it -> listOf(userId, it.instance, it.service, it.account, if (it.own) 1 else 0, if (it.working) 1 else 0, if (it.nobodys) 1 else 0, place) })
             execute("UPDATE service_person SET changed=? WHERE user_id=?", System.currentTimeMillis(), userId)
         }
         held[userId] = sources
         changed(userId)
     }
+
+    /** Whether a connection is switched on at Music Assistant at this moment. */
+    internal suspend fun isOn(instance: String): Boolean = (admin.call("config/providers/get") { put("instance_id", instance) } as? JsonObject)?.text("enabled") == "true"
 
     /** When the person's services or their order last changed. */
     internal fun changedAt(userId: String) = ctx.db.read { long("SELECT COALESCE(MAX(changed),0) FROM service_person WHERE user_id=?", userId) }
@@ -143,23 +189,53 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
     // ---- the first time ------------------------------------------------------------------------
 
     /**
-     * Sees that this server has an administrator's token. A Music Assistant nobody has set up yet gets
+     * Sees that this server is signed on as an administrator. A Music Assistant nobody has set up yet gets
      * this server as its administrator, so nobody has to open it; that works for a while after it started.
      */
-    internal suspend fun begin() = making.withLock {
-        if (admin.token != null) return@withLock
-        ctx.db.read { string("SELECT value FROM meta WHERE key=?", TOKEN) }?.let { sealed -> admin.token = ctx.users.vault.open(Base64.getDecoder().decode(sealed)); return@withLock }
-        val body = JsonObject(mapOf("username" to JsonPrimitive("dulcet"), "password" to JsonPrimitive(secret(24)), "device_name" to JsonPrimitive("Dulcet Server"))).toString()
-        val answer = try {
-            http.sendAsync(HttpRequest.newBuilder(URI("${settings.url}/setup")).timeout(Duration.ofSeconds(30)).header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString()).await()
-        } catch (error: java.io.IOException) { throw MusicAssistantFailure(0, "setup: ${error.javaClass.simpleName}") }
-        val first = (runCatching { json.parseToJsonElement(answer.body()) }.getOrNull() as? JsonObject)?.let { it.text("token") ?: it.text("access_token") }
-            ?: throw MusicAssistantFailure(answer.statusCode(), "Music Assistant was set up by somebody else or started too long ago: start it anew, or give integration-music-assistant-api-key")
-        // What a sign-in gives runs out; this one lasts.
-        val lasting = (MusicAssistant(settings.url, first).call("auth/token/create") { put("name", "Dulcet Server") } as? JsonPrimitive)?.contentOrNull ?: throw MusicAssistantFailure(0, "auth/token/create: no token")
-        ctx.db.write { execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", TOKEN, Base64.getEncoder().encodeToString(ctx.users.vault.seal(lasting))) }
-        admin.token = lasting
+    internal suspend fun begin() { if (!ready) signingOn.withLock { if (!ready) signOn() } }
+
+    private suspend fun signOn() {
+        // Tokens are for the Music Assistant that gave them. Another one at the address gets none of them.
+        val id = (runCatching { json.parseToJsonElement(get("/info")) }.getOrElse { throw MusicAssistantFailure(0, "info: ${it.javaClass.simpleName}") } as? JsonObject)?.text("server_id") ?: throw MusicAssistantFailure(0, "info: no server_id")
+        val before = ctx.db.read { string("SELECT value FROM meta WHERE key=?", SERVER) }
+        ctx.db.write {
+            if (before != null && before != id) {
+                for (table in listOf("service_source", "service_person", "service_person_left", "service_quiet")) execute("DELETE FROM $table")
+                execute("DELETE FROM meta WHERE key IN(?,?)", TOKEN, PASSWORD)
+            }
+            execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", SERVER, id)
+        }
+        if (before != null && before != id) { people.clear(); held.clear() }
+        if (settings.apiKey == null) {
+            admin.token = kept(TOKEN) ?: token()
+            admin.renew = { old -> signingOn.withLock { admin.token.takeIf { it != old } ?: token() } }
+        }
+        ready = true
     }
+
+    /** An administrator's token at a Music Assistant this server set up, or sets up now. */
+    private suspend fun token(): String {
+        // Kept before it is used: if the answer is lost, the next try signs in with it.
+        val earlier = kept(PASSWORD)
+        val password = earlier ?: secret(24).also { keep(PASSWORD, it) }
+        val first = enter("/setup", JsonObject(mapOf("username" to JsonPrimitive(USER), "password" to JsonPrimitive(password), "device_name" to JsonPrimitive("Dulcet Server"))))
+            ?: earlier?.let { enter("/auth/login", JsonObject(mapOf("credentials" to JsonObject(mapOf("username" to JsonPrimitive(USER), "password" to JsonPrimitive(it))), "device_name" to JsonPrimitive("Dulcet Server")))) }
+            ?: throw MusicAssistantFailure(0, "Music Assistant was set up by somebody else or started too long ago: start it anew, or give integration-music-assistant-api-key")
+        return ((MusicAssistant(settings.url, first).call("auth/token/create") { put("name", "Dulcet Server") } as? JsonPrimitive)?.contentOrNull ?: throw MusicAssistantFailure(0, "auth/token/create: no token")).also { keep(TOKEN, it) }
+    }
+
+    /** The token Music Assistant answers [path] with, or null where it refuses. */
+    private suspend fun enter(path: String, body: JsonObject): String? {
+        val request = HttpRequest.newBuilder(URI(settings.url + path)).timeout(Duration.ofSeconds(30)).header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body.toString())).build()
+        val answer = try { http.sendAsync(request, HttpResponse.BodyHandlers.ofString()).await() } catch (error: java.io.IOException) { throw MusicAssistantFailure(0, "$path: ${error.javaClass.simpleName}") }
+        if (answer.statusCode() >= 500) throw MusicAssistantFailure(answer.statusCode(), "$path: status ${answer.statusCode()}")
+        return (runCatching { json.parseToJsonElement(answer.body()) }.getOrNull() as? JsonObject)?.let { it.text("token") ?: it.text("access_token") }
+    }
+
+    private suspend fun get(path: String): String = http.sendAsync(HttpRequest.newBuilder(URI(settings.url + path)).timeout(Duration.ofSeconds(15)).build(), HttpResponse.BodyHandlers.ofString()).await().body()
+
+    private fun kept(key: String) = ctx.db.read { string("SELECT value FROM meta WHERE key=?", key) }?.let { sealed -> runCatching { ctx.users.vault.open(Base64.getDecoder().decode(sealed)) }.getOrNull() }
+    private fun keep(key: String, value: String) = ctx.db.write { execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", key, Base64.getEncoder().encodeToString(ctx.users.vault.seal(value))) }
 
     /** Has Music Assistant leave the person's library at the service alone: it copies it by default, and may write back. */
     private suspend fun quiet(instance: String, service: String) {
@@ -167,6 +243,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         if (syncs.isNotEmpty()) admin.call("config/providers/save") {
             put("provider_domain", service); put("instance_id", instance); putJsonObject("values") { syncs.forEach { put(it, false) } }
         }
+        ctx.db.write { execute("INSERT OR IGNORE INTO service_quiet(instance) VALUES(?)", instance) }
     }
 
     // ---- a person at Music Assistant -----------------------------------------------------------
@@ -175,7 +252,10 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
     internal suspend fun person(userId: String): MusicAssistant = people[userId] ?: making.withLock {
         people[userId] ?: run {
             val token = ctx.db.read { single("SELECT token FROM service_person WHERE user_id=?", userId) { it.bytes("token") } }?.let { runCatching { ctx.users.vault.open(it) }.getOrNull() } ?: sign(userId)
-            MusicAssistant(settings.url, token).also { people[userId] = it }
+            MusicAssistant(settings.url, token).also { person ->
+                person.renew = { old -> making.withLock { person.token.takeIf { it != old } ?: sign(userId) } }
+                people[userId] = person
+            }
         }
     }
 
@@ -184,36 +264,35 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         val name = ctx.users.byId(userId)?.name ?: throw SubsonicError.notFound("User")
         val held = ctx.db.read { string("SELECT assistant_user FROM service_person WHERE user_id=?", userId) }
         suspend fun token(user: String) = (admin.call("auth/token/create") { put("name", "Dulcet Server"); put("user_id", user) } as? JsonPrimitive)?.contentOrNull ?: throw MusicAssistantFailure(0, "auth/token/create: no token")
-        val renewed = held?.let { try { token(it) } catch (error: MusicAssistantFailure) { if (error.status == 0) throw error; null } }
-        val user = if (renewed != null) held else (admin.call("auth/user/create") {
+        // Another user only when theirs is gone: what they connected hangs on it.
+        val user = held?.takeIf { exists(it) } ?: (admin.call("auth/user/create") {
             put("username", "dulcet-" + secret(6).lowercase()); put("password", secret(24)); put("display_name", name)
         } as? JsonObject)?.text("user_id") ?: throw MusicAssistantFailure(0, "auth/user/create: no user")
-        val token = renewed ?: token(user)
+        val token = token(user)
         ctx.db.write {
             execute("INSERT INTO service_person(user_id,assistant_user,token,changed) VALUES(?,?,?,0) ON CONFLICT(user_id) DO UPDATE SET assistant_user=excluded.assistant_user,token=excluded.token", userId, user, ctx.users.vault.seal(token))
         }
         return token
     }
 
-    /** A command as [userId]. A token that has run out is replaced once. */
+    /** A command as [userId]. */
     internal suspend fun ask(userId: String, command: String, timeout: Duration = Duration.ofSeconds(30), arguments: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit = {}): JsonElement {
-        val assistant = person(userId)
-        return try { assistant.call(command, timeout, arguments) } catch (error: MusicAssistantFailure) {
-            if (error.status != 401) throw error
-            making.withLock { if (people[userId] === assistant) people[userId] = MusicAssistant(settings.url, sign(userId)) }
-            person(userId).call(command, timeout, arguments)
-        }
+        begin()
+        return person(userId).call(command, timeout, arguments)
     }
 
     // ---- connecting ----------------------------------------------------------------------------
 
     /** A connection being made. [relay] opens its pages on this server, for a browser that cannot reach Music Assistant. */
-    private class Flow(val id: String, val userId: String, val service: String) {
+    private class Flow(val id: String, val userId: String, val service: String, /** What they had connected when it began. */ val before: Set<String>) {
         val relay = secret(24)
         val began = System.currentTimeMillis()
         /** Forms without a question answered so far. */
         var skipped = 0
         @Volatile var developerToken: String? = null
+        val ending = Mutex()
+        /** How it ended, `done` or `failed`; kept for whoever asks once more. */
+        @Volatile var over: JsonObject? = null
     }
     private val flows = ConcurrentHashMap<String, Flow>()
 
@@ -224,14 +303,43 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         if (service !in OFFERED) throw SubsonicError.notFound("Service")
         flows.values.removeIf { System.currentTimeMillis() - it.began > FLOW_MILLIS }
         val step = ask(userId, "config/providers/setup", Duration.ofSeconds(60)) { put("provider_domain", service) } as? JsonObject ?: throw MusicAssistantFailure(0, "config/providers/setup: no step")
-        val flow = Flow(step.text("flow_id").orEmpty(), userId, service)
-        if (flow.id.isNotEmpty()) flows[flow.id] = flow
+        val flow = Flow(step.text("flow_id").orEmpty(), userId, service, owned(userId))
+        if (flow.id.isNotEmpty()) { flows[flow.id] = flow; watch(flow) }
         return present(flow, step, origin)
+    }
+
+    private fun owned(userId: String) = of(userId).filter { it.own }.mapTo(HashSet()) { it.instance }
+
+    /**
+     * Follows a connection to its end, whether or not the app still does: ten seconds after that Music
+     * Assistant begins to copy the person's library, unless it has been told not to.
+     */
+    private fun watch(flow: Flow) = scope.launch {
+        while (flows[flow.id] === flow && flow.over == null) {
+            delay(2_000)
+            if (System.currentTimeMillis() - flow.began > FLOW_MILLIS) { attempt("a connection nobody finished was not given up") { cancel(flow.userId, flow.id) }; return@launch }
+            attempt("a connection being made was not followed") { current(flow)?.let { if (it.text("type") == "finish") over(flow) } ?: over(flow) }
+        }
+    }
+
+    /** The step [flow] is at; null once Music Assistant has ended it, which it says only by not knowing it any more. */
+    private suspend fun current(flow: Flow): JsonObject? = try { ask(flow.userId, "config/flows/get") { put("flow_id", flow.id) } as JsonObject } catch (error: MusicAssistantFailure) {
+        // It has no other word for that than an error of its own.
+        if (error.status == 500) null else throw error
+    }
+
+    /** The end of [flow]: it worked if there is a connection now that was not there before. */
+    private suspend fun over(flow: Flow): JsonObject = flow.ending.withLock {
+        flow.over ?: run {
+            look()
+            val new = of(flow.userId).any { it.own && it.service == flow.service && it.instance !in flow.before }
+            j("id" to flow.id, "service" to flow.service, "type" to if (new) "done" else "failed").also { flow.over = it }
+        }
     }
 
     suspend fun step(userId: String, id: String, origin: String): JsonObject {
         val flow = flow(userId, id)
-        return present(flow, ask(userId, "config/flows/get") { put("flow_id", id) } as JsonObject, origin)
+        return flow.over ?: current(flow)?.let { present(flow, it, origin) } ?: over(flow)
     }
 
     /** Answers a form with [values]; at Apple Music's sign-in, with the `music-user-token` the device was given. */
@@ -256,7 +364,12 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
     suspend fun cancel(userId: String, id: String) {
         val flow = flow(userId, id)
         flows.remove(id)
-        ask(userId, "config/flows/abort") { put("flow_id", flow.id) }
+        if (flow.over != null) return
+        try { ask(userId, "config/flows/abort") { put("flow_id", flow.id) } } catch (error: MusicAssistantFailure) {
+            if (error.status != 500) throw error
+            // It had just worked, so it counts.
+            over(flow)
+        }
     }
 
     private suspend fun submit(flow: Flow, values: JsonObject) = ask(flow.userId, "config/flows/submit", Duration.ofSeconds(90)) { put("flow_id", flow.id); put("values", values) } as? JsonObject
@@ -294,13 +407,8 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
                 } else answer("open", "url" to returning(url, "$origin$PATH/callback/${flow.relay}"), "code" to step.text("copy_text"), "until" to until)
             }
             "progress" -> answer("wait", "progress" to step.text("progress_text"), "image" to step.text("image"), "until" to until)
-            "finish" -> {
-                flows.remove(flow.id)
-                (step["result"] as? JsonObject)?.text("instance_id")?.let { quiet(it, flow.service) }
-                look()
-                answer("done")
-            }
-            else -> { flows.remove(flow.id); answer("failed", "error" to step.text("reason")) }
+            "finish" -> over(flow)
+            else -> answer("failed", "error" to step.text("reason")).also { flow.over = it }
         }
     }
 
@@ -327,22 +435,33 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
 
     /** The pages a browser meets on the way. Their address is known only to who began the connection. */
     internal fun install(route: Route) {
-        route.route("$PATH/sign-in/{relay}") { handle { page(call) { flow -> flow.developerToken?.let { SIGN_IN.replace("%TOKEN%", JsonPrimitive(it).toString()).replace("%CALLBACK%", "../callback/${flow.relay}") } } } }
+        route.route("$PATH/sign-in/{relay}") { handle { page(call) { flow -> flow.developerToken?.let { SIGN_IN.replace("%TOKEN%", JsonPrimitive(it).toString()).replace("%CALLBACK%", "../callback/${flow.relay}").replace("%NAME%", name(flow)) } } } }
         route.route("$PATH/callback/{relay}") { handle { page(call) { flow ->
-            val values = LinkedHashMap<String, String>()
-            call.request.queryParameters.forEach { name, all -> all.firstOrNull()?.let { values[name] = it } }
-            if (call.request.httpMethod == HttpMethod.Post) {
-                val text = withContext(Dispatchers.IO) { call.receiveStream().use { it.readNBytes(MAX_BODY) } }.decodeToString()
-                if (call.request.contentType().match(ContentType.Application.Json)) (runCatching { json.parseToJsonElement(text) }.getOrNull() as? JsonObject)?.forEach { (name, value) -> (value as? JsonPrimitive)?.contentOrNull?.let { values[name] = it } }
-                else text.parseUrlEncodedParameters().forEach { name, all -> all.firstOrNull()?.let { values[name] = it } }
+            // Whoever signed in may have been sent here by somebody else, so the page says whose Dulcet this is and asks.
+            if (call.request.httpMethod != HttpMethod.Post) {
+                val back = call.request.queryParameters.entries().mapNotNull { (name, all) -> all.firstOrNull()?.let { name to it } }.toMap()
+                if ("error" !in back) return@page CONFIRM.replace("%SERVICE%", NAMES[flow.service] ?: "it").replace("%FIELDS%", back.entries.joinToString("") { (name, value) -> "<input type=hidden name=\"${Players.escape(name)}\" value=\"${Players.escape(value)}\">" }).replace("%NAME%", name(flow))
+                hand(flow, back)
+                return@page DONE
             }
-            hand(flow, values)
+            hand(flow, body(call) ?: return@page null)
             DONE
         } } }
     }
 
+    private fun name(flow: Flow) = Players.escape(ctx.users.byId(flow.userId)?.name.orEmpty())
+
+    /** What a page of ours sent; null when it can't be read, which is nobody's business to log. */
+    private suspend fun body(call: ApplicationCall): Map<String, String>? {
+        val text = withContext(Dispatchers.IO) { call.receiveStream().use { it.readNBytes(MAX_BODY) } }.decodeToString()
+        return runCatching {
+            if (call.request.contentType().match(ContentType.Application.Json)) (json.parseToJsonElement(text) as JsonObject).mapNotNull { (name, value) -> (value as? JsonPrimitive)?.contentOrNull?.let { name to it } }.toMap()
+            else text.parseUrlEncodedParameters().entries().mapNotNull { (name, all) -> all.firstOrNull()?.let { name to it } }.toMap()
+        }.getOrNull()
+    }
+
     private suspend fun page(call: ApplicationCall, content: suspend (Flow) -> String?) {
-        call.response.header("Cache-Control", "no-store"); call.response.header("Referrer-Policy", "no-referrer")
+        call.response.header("Cache-Control", "no-store"); call.response.header("Referrer-Policy", "no-referrer"); call.response.header("X-Frame-Options", "DENY")
         val flow = flows.values.firstOrNull { java.security.MessageDigest.isEqual(it.relay.toByteArray(), call.parameters["relay"].orEmpty().toByteArray()) && System.currentTimeMillis() - it.began < FLOW_MILLIS }
         val text = try { flow?.let { content(it) } } catch (_: MusicAssistantFailure) { null }
         if (text == null) call.respondText("", status = HttpStatusCode.NotFound) else call.respondText(text, ContentType.Text.Html)
@@ -358,6 +477,10 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         private val NOTES = setOf("alert", "label", "divider", "icon", "image", "url", "action", "unknown")
         private const val PATH = "/streaming"
         private const val TOKEN = "music_assistant_token"
+        private const val PASSWORD = "music_assistant_password"
+        private const val SERVER = "music_assistant_server"
+        private const val USER = "dulcet"
+        private val NAMES = mapOf(APPLE to "Apple Music", "spotify" to "Spotify", "tidal" to "TIDAL", "deezer" to "Deezer", "qobuz" to "Qobuz", "soundcloud" to "SoundCloud")
 
         /** A service whose sign-in Music Assistant takes as cookies: where to sign in, and the cookie for each field. */
         private class Browser(val page: String, val cookies: Map<String, String>)
@@ -374,14 +497,19 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         private val APP_TOKEN = Regex("app_token\\s*=\\s*\"([A-Za-z0-9_.-]+)\"")
         private fun secret(bytes: Int) = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(bytes).also(SecureRandom()::nextBytes)).replace('_', 'a').replace('-', 'b')
 
-        private const val STYLE = "<meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><meta name=color-scheme content='light dark'><style>body{font:17px -apple-system,system-ui,sans-serif;display:grid;place-items:center;min-height:90vh;margin:0}button{font:inherit;font-weight:600;color:#fff;background:#d6002f;border:0;border-radius:14px;padding:14px 28px}</style>"
-        private const val SIGN_IN = "<!doctype html><title>Apple Music</title>$STYLE<script src=https://js-cdn.music.apple.com/musickit/v3/musickit.js></script><button id=b>Sign In to Apple Music</button><script>b.onclick=async()=>{await MusicKit.configure({developerToken:%TOKEN%,app:{name:'Dulcet',build:'1'}});const t=await MusicKit.getInstance().authorize();if(!t)return;const r=await fetch('%CALLBACK%',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({'music-user-token':t,'music-user-token-timestamp':Math.floor(Date.now()/1000)})});if(r.ok)document.body.textContent='Connected'}</script>"
-        private const val DONE = "<!doctype html><title>Dulcet</title>$STYLE<p>Connected"
+        private const val STYLE = "<meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><meta name=color-scheme content='light dark'><style>body{font:17px -apple-system,system-ui,sans-serif;display:grid;place-items:center;min-height:90vh;margin:0;text-align:center}button{font:inherit;font-weight:600;color:#fff;background:#d6002f;border:0;border-radius:14px;padding:14px 28px}</style>"
+        private const val SIGN_IN = "<!doctype html><title>Apple Music</title>$STYLE<script src=https://js-cdn.music.apple.com/musickit/v3/musickit.js></script><main><p>%NAME% in Dulcet</p><button id=b>Sign In to Apple Music</button></main><script>b.onclick=async()=>{await MusicKit.configure({developerToken:%TOKEN%,app:{name:'Dulcet',build:'1'}});const t=await MusicKit.getInstance().authorize();if(!t)return;const r=await fetch('%CALLBACK%',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({'music-user-token':t,'music-user-token-timestamp':Math.floor(Date.now()/1000)})});if(r.ok)document.body.textContent='Go back to Dulcet'}</script>"
+        private const val DONE = "<!doctype html><title>Dulcet</title>$STYLE<p>Go back to Dulcet"
+        private const val CONFIRM = "<!doctype html><title>Dulcet</title>$STYLE<form method=post action='?'><p>Connect %SERVICE% to %NAME% in Dulcet?</p>%FIELDS%<button>Connect</button></form>"
 
         internal fun install(session: Db.Session) = with(session) {
             execute("CREATE TABLE IF NOT EXISTS service_person(user_id TEXT PRIMARY KEY REFERENCES user(id) ON DELETE CASCADE, assistant_user TEXT NOT NULL, token BLOB NOT NULL, changed INTEGER NOT NULL)")
+            // The connections whose copying of a library was switched off.
+            execute("CREATE TABLE IF NOT EXISTS service_quiet(instance TEXT PRIMARY KEY)")
+            execute("CREATE TABLE IF NOT EXISTS service_person_left(assistant_user TEXT PRIMARY KEY)")
+            execute("CREATE TRIGGER IF NOT EXISTS service_person_gone AFTER DELETE ON service_person BEGIN INSERT OR IGNORE INTO service_person_left VALUES(OLD.assistant_user); END")
             execute("""CREATE TABLE IF NOT EXISTS service_source(user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE, instance TEXT NOT NULL, service TEXT NOT NULL, account TEXT,
-                own INTEGER NOT NULL, working INTEGER NOT NULL, place INTEGER NOT NULL, PRIMARY KEY(user_id,instance))""")
+                own INTEGER NOT NULL, working INTEGER NOT NULL, nobodys INTEGER NOT NULL, place INTEGER NOT NULL, PRIMARY KEY(user_id,instance))""")
         }
     }
 }

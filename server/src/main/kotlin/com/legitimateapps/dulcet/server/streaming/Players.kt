@@ -180,8 +180,7 @@ internal class Players(private val assistant: MusicAssistant, private val settin
      */
     private fun fromAssistant(call: RoutingCall): Boolean {
         val peer = call.request.local.remoteAddress.substringBefore('%')
-        val near = runCatching { InetAddress.getByName(peer) }.getOrNull()?.let { it.isLoopbackAddress || it.isSiteLocalAddress || it.isLinkLocalAddress || it.address.size == 16 && it.address[0].toInt() and 0xfe == 0xfc } ?: false
-        val ok = near && FORWARDED.none { call.request.header(it) != null }
+        val ok = fromHome(call)
         if (!ok && refused.size < 20 && refused.add(peer)) log.warn("refused a call to this server's players from outside the home network or through a proxy")
         return ok
     }
@@ -259,7 +258,7 @@ internal class Players(private val assistant: MusicAssistant, private val settin
         return """<scpd xmlns="urn:schemas-upnp-org:service-1-0"><specVersion><major>1</major><minor>0</minor></specVersion><actionList>$list</actionList><serviceStateTable>$table<stateVariable sendEvents="yes"><name>LastChange</name><dataType>string</dataType></stateVariable></serviceStateTable></scpd>"""
     }
 
-    private companion object {
+    internal companion object {
         val FORWARDED = listOf("Forwarded", "X-Forwarded-For", "X-Real-IP", "Via")
         val UNAVAILABLE = Regex("unavailable|not available")
         const val ADDRESSES = "manual_discovery_ip_addresses"
@@ -292,6 +291,13 @@ internal class Players(private val assistant: MusicAssistant, private val settin
         )
         val numbers = mapOf("InstanceID" to "ui4", "Track" to "ui4", "NrTracks" to "ui4", "RelCount" to "i4", "AbsCount" to "i4", "CurrentVolume" to "ui2", "DesiredVolume" to "ui2", "CurrentMute" to "boolean")
         fun clock(seconds: Int) = "%d:%02d:%02d".format(seconds / 3600, seconds / 60 % 60, seconds % 60)
+        /** Whether a call comes straight from the home network, through no proxy that says so. */
+        internal fun fromHome(call: io.ktor.server.application.ApplicationCall): Boolean {
+            val near = runCatching { InetAddress.getByName(call.request.local.remoteAddress.substringBefore('%')) }.getOrNull()
+                ?.let { it.isLoopbackAddress || it.isSiteLocalAddress || it.isLinkLocalAddress || it.address.size == 16 && it.address[0].toInt() and 0xfe == 0xfc } ?: false
+            return near && FORWARDED.none { call.request.header(it) != null }
+        }
+
         fun escape(text: String) = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
         fun unescape(text: String) = text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
     }
