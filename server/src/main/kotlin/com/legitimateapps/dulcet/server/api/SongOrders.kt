@@ -18,7 +18,8 @@ import java.util.concurrent.FutureTask
 internal class SongOrders(
     private val db: Db,
     private val access: AccountAccess,
-    private val clock: () -> Long = System::currentTimeMillis,
+    /** Milliseconds that only ever go forward. */
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
     enum class Sort(val wireName: String, val personal: Boolean = false) {
         Title("title"), TitleDescending("titleDescending"),
@@ -48,8 +49,12 @@ internal class SongOrders(
     @Volatile internal var made = 0
         private set
 
-    /** After a scan every kept order is out of date: works out the one asked for last, before it is asked for again. */
-    fun prepare() { lastAsked?.let { (userId, sort) -> page(userId, sort, 0, 0) } }
+    /**
+     * After a scan every kept order is out of date: works out the one asked for last, before it is asked for again.
+     * It takes its reader first. Requests hold theirs while they wait for an order, so an order that is
+     * announced before it has a reader could wait for them for good.
+     */
+    fun prepare() { lastAsked?.let { (userId, sort) -> db.read { page(userId, sort, 0, 0) } } }
 
     fun page(userId: String, sort: Sort, offset: Int, limit: Int): Page {
         lastAsked = userId to sort
@@ -77,7 +82,8 @@ internal class SongOrders(
     private fun order(key: Key, fresh: Boolean): Order {
         val now = clock()
         val (entry, isMine) = synchronized(kept) {
-            kept.values.removeIf { it.work.isDone && now - it.madeAt >= KEPT_MILLIS }
+            // Only plays change an order between scans; a scan or other folders are seen by [page].
+            kept.entries.removeIf { (key, it) -> key.sort.personal && it.work.isDone && now - it.madeAt >= KEPT_MILLIS }
             val held = kept[key]
             // A person's plays change with every song, so the first page of those orders is made anew.
             if (held != null && !(fresh && held.work.isDone && now - held.madeAt >= FRESH_MILLIS)) {

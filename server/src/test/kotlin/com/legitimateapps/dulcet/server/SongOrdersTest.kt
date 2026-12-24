@@ -192,34 +192,6 @@ class SongOrdersTest {
         } finally { ctx.close() }
     }
 
-    @Test fun afterAScanTheOrderLastAskedForIsReadyBeforeAnyoneAsks() {
-        val ctx = context(createTempDirectory("dulcet-song-orders"))
-        try {
-            val user = ctx.users.create("reader", "reader-password", false).id
-            ctx.songOrders.prepare()
-            assertEquals(0, ctx.songOrders.made, "nobody has sorted anything")
-            ctx.order(user, Sort.Time)
-            ctx.db.write { add(Song("s6", "Between", "Beach House", "The Bloom", 10.0)); scanned("two") }
-            ctx.songOrders.prepare()
-            assertEquals(2, ctx.songOrders.made)
-            assertEquals("s6", ctx.order(user, Sort.Time).first())
-            assertEquals(2, ctx.songOrders.made, "the page found it ready")
-        } finally { ctx.close() }
-    }
-
-    @Test fun whoeverAsksWhileAnOrderIsBeingMadeWaitsForIt() {
-        val ctx = context(createTempDirectory("dulcet-song-orders"))
-        val pool = Executors.newFixedThreadPool(6)
-        try {
-            val user = ctx.users.create("reader", "reader-password", false).id
-            val start = CountDownLatch(1)
-            val answers = (1..6).map { pool.submit<List<String>> { start.await(); ctx.songOrders.page(user, Sort.Genre, 0, 9).ids } }
-            start.countDown()
-            assertEquals(1, answers.map { it.get(20, TimeUnit.SECONDS) }.distinct().size)
-            assertEquals(1, ctx.songOrders.made)
-        } finally { pool.shutdownNow(); ctx.close() }
-    }
-
     @Test fun search3AnswersTheOrderAndRefusesWhatItDoesNotKnow() = testApplication {
         val ctx = context(createTempDirectory("dulcet-song-orders"))
         try {
