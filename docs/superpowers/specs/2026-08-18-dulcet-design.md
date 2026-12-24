@@ -8764,7 +8764,8 @@ argue against the recorded rationale — not as filling in a blank.
 **2026-12-23 — Albums to ask for come from an open catalogue (§30.7).** Where requests are connected, the album
 search outside the server answers from Deezer's open catalogue instead of MusicBrainz, which stays the answer
 when Deezer fails. OBSERVED from a server's network: 13 of 13 searches answered in 0.27 to 0.58 s, against 5 of 20
-within 2 s before. The MusicBrainz id is looked up after someone asked: by barcode, by MusicBrainz's own link to
+within 2 s before. An artist's name
+brings that artist's own albums, best known first (OBSERVED: 20 searches in 0.24 to 0.73 s, the first 2.6 s). The MusicBrainz id is looked up after someone asked: by barcode, by MusicBrainz's own link to
 the album's page, or by exact title and artist when only one album fits (OBSERVED: 10 and 3 of 13 by barcode and
 name). Without a certain album nothing is fetched, and an administrator can name it. Additive: `deezerAlbumId` in
 `externalIds`, `match` on `Wish`, `externalIds` on the admin's PATCH.
