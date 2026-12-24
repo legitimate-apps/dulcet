@@ -203,6 +203,19 @@ class PlaybackStationQueueTest {
         assertNotNull(player.snapshot().station, "one unplayable page on this account is not three")
     }
 
+    /** The service a station's songs come from has gone: it passes them all and plays what the next page brings. */
+    @Test
+    fun aStationPassesEverySongThatIsGone() {
+        val player = Fixture().controller()
+        var current = assertNotNull(player.replaceAndStart(station(1..25)).startDirective)
+        player.appendStationPage(assertNotNull(player.also { repeat(16) { _ -> current = assertNotNull(it.next().startDirective) } }.takeAutoplayRequest()).key, items(26..50), returned = 25)
+        repeat(20) {
+            val gone = player.recordPlaybackEvent(PlaybackEngineEvent.FailedBeforeStart(current.attemptId, DomainError.Server.Known(70)))
+            current = assertNotNull(gone.startDirective, "stood still at ${current.itemId.rawId}")
+        }
+        assertEquals("song-37", current.itemId.rawId)
+    }
+
     @Test
     fun clearingUpNextLeavesTheClearedQueueAfterARelaunch() {
         val fixture = Fixture()

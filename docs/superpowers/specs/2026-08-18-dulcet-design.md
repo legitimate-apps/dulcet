@@ -2374,7 +2374,8 @@ each automatic skip costs at least one request against the server, and five unpl
 more about the server, or whatever answers for it, than about the entries. Five passes a short run
 of damaged files in one album -- on every lap under repeat-all, because each track that plays to its
 end begins a new pass (below) -- and stops a fault that fails every entry before it plays after five
-entries. **The pass.** A fault that lets each entry begin and then fails it -- a proxy that breaks
+entries. In a station it is the fortieth: its songs can all come from one streaming service that has just
+gone, and the server's next page is without it. **The pass.** A fault that lets each entry begin and then fails it -- a proxy that breaks
 every stream after its first range -- ends every chain with progress, so the chain alone does not
 bound it: under repeat-all it would loop for as long as the queue played. So an automatic skip is
 also bounded by what already failed: an entry that failed and was skipped past in the current pass
@@ -8800,6 +8801,10 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-24 — A station passes songs that are gone (§12.12).** On Apple a "not found" that was a song's very first
+answer lost its code on the way to the core and stopped the queue; it keeps it now and the song is skipped, a library
+song too. A station passes up to 39 such songs in a row instead of 4.
 
 **2026-12-24 — The Discover page is gone; New and Home have its shelves (§18.1).** Where requests go somewhere, New shows
 Top Songs Today, Top Albums Today and Popular Playlists (new shelf ids `topSongs`, `topAlbums`, `topPlaylists`), and what
