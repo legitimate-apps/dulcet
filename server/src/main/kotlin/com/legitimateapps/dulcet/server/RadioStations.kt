@@ -60,6 +60,9 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         /** How many artists of the most alike genres an artist's similar ones always include. */
         private const val NEAR = 20
         private const val UNHEARD_SONGS = 3000
+        /** After an artist, this many of the nearest others may always follow; one further off only when at least [FAR] as close as the nearest. */
+        private const val NEAREST = 12
+        private const val FAR = 0.15
         /** The phone's clock may run behind the server's, so a station's first play can be dated just before it. */
         private const val CLOCK_SLACK = 120_000L
         private const val FIGURES_AGE = 3_600_000L
@@ -197,6 +200,44 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         }.filterValues { it > 0 }
     }
 
+    /**
+     * Held artists beside [seeds] (artist id and how much it counts), each with how often it should come up. What
+     * stands beside several of them stands closer. Whoever hears one artist expects the nearest next, so closeness
+     * counts for more here than on a station, which has hours to fill, and far ones stay out where there are nearer.
+     */
+    private fun beside(library: RadioLibrary, seeds: Map<String, Double>): Map<String, Double> {
+        val closeness = HashMap<String, Double>()
+        for ((id, weight) in seeds) similar(library, library.artists.getValue(id), answer(library, id)).forEach { (other, close) -> if (other !in seeds) closeness.merge(other, close * weight, Double::plus) }
+        val nearest = closeness.entries.sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }.thenBy { it.key })
+        return nearest.filterIndexed { place, it -> place < NEAREST || it.value >= nearest[0].value * FAR }
+            .associate { (id, close) -> id to close.pow(1.5) * (library.artists.getValue(id).fame + 100).pow(0.25) }
+    }
+
+    /**
+     * Up to [count] songs to follow [seeds], another order every time: two by similar artists to one by the
+     * seeds themselves, never two in a row by the same. Without the songs [without] names, in any version.
+     */
+    internal fun following(user: String, seeds: Map<String, Double>, without: Set<String>, count: Int): List<String> {
+        val library = library(user)
+        val known = seeds.entries.filter { it.key in library.artists }.sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }.thenBy { it.key }).take(SEEDS).associate { it.key to it.value }
+        if (known.isEmpty()) return emptyList()
+        val others = beside(library, known)
+        val gone = without.mapNotNullTo(HashSet()) { library.songOf[it] }
+        fun picks(artists: Collection<String>) = artists.flatMap { library.artists.getValue(it).songs }.filter { it !in gone }.map { it.pick }
+        val season = christmas(System.currentTimeMillis())
+        val own = own(picks(known.keys), season, known::getValue)
+        val near = lane(picks(others.keys), HITS, season) { id, _ -> others.getValue(id) }
+        val session = Session(java.util.UUID.randomUUID().toString(), 0, null)
+        return play(session, "following", listOf(near, own), minOf(count, own.picks.size + near.picks.size)) { if (it % 3 == 1) 1 else 0 }
+    }
+
+    /** The held artists most like [artistId], the closest and best known first. */
+    internal fun similarArtists(user: String, artistId: String, count: Int): List<String> {
+        val library = library(user)
+        if (artistId !in library.artists) return emptyList()
+        return beside(library, mapOf(artistId to 1.0)).entries.sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }.thenBy { it.key }).take(count).map { it.key }
+    }
+
     private fun answer(library: RadioLibrary, artistId: String): List<String>? = library.artists[artistId]?.mbid?.let(ctx.similarArtists::cached)
 
     /**
@@ -274,6 +315,10 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         return Lane(weights.keys.toList(), weights::getValue, minOf(ARTIST_GAP, own.size / 2))
     }
 
+    /** Songs of the artists it is about. They need not wait twenty places for another album, or their hits would give way to every record they made. */
+    private fun own(picks: List<Pick>, christmas: Boolean, artist: (String) -> Double): Lane =
+        lane(picks, OWN_HITS, christmas) { id, _ -> artist(id) }.let { Lane(it.picks, it.weight, 1, minOf(OWN_ALBUM_GAP, 2 * (it.picks.map(Pick::album).distinct().size - 1))) }
+
     /**
      * The first [count] songs. [turn] names the lane to prefer at each place; a lane that has nothing
      * that fits is passed over, and the gaps give way only when no lane has. Every song plays once
@@ -328,8 +373,7 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         val answer = answer(library, artist.id).takeIf { session.similar != 0L }
         val season = christmas(session.since)
         val mine = artist.songs.map { it.pick }
-        // Its own songs need not wait twenty places for another album, or its hits would give way to every record it made.
-        val own = lane(mine, OWN_HITS, season) { _, _ -> 1.0 }.let { Lane(it.picks, it.weight, 1, minOf(OWN_ALBUM_GAP, 2 * (it.picks.map(Pick::album).distinct().size - 1))) }
+        val own = own(mine, season) { 1.0 }
         val closeness = similar(library, artist, answer)
         val others = lane(closeness.keys.flatMap { id -> library.artists.getValue(id).songs.map { it.pick } }, HITS, season) { id, fame -> closeness.getValue(id) * (fame + 100).pow(0.3) }
         val places = DailyTurn(session.seed(id(artist.id), -1)).let { order ->

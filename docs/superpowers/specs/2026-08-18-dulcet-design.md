@@ -8801,6 +8801,11 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-24 — What AutoPlay plays next is by similar artists.**
+`getSimilarSongs` and `getSimilarSongs2` drew other artists at random from everybody sharing any one genre. They
+now follow the measure of Radio's artist stations, nearest first with variety (§29.1), and `getArtistInfo` and
+`getArtistInfo2` answer with the similar artists held here instead of nothing.
+
 **2026-12-24 — The Discover page is gone; New and Home have its shelves (§18.1).** Where requests go somewhere, New shows
 Top Songs Today, Top Albums Today and Popular Playlists (new shelf ids `topSongs`, `topAlbums`, `topPlaylists`), and what
 the person asked for with its state. The two charts are Apple Music's public lists of one country, looked up at Deezer by
@@ -17668,15 +17673,20 @@ them.
   - Legacy `stream` and `getCoverArt` errors are envelopes.
   - `getTranscodeStream` errors are bare HTTP: 404 `Not Found` or 400 `Bad Request`, in plain text.
   - `getOpenSubsonicExtensions` needs no authentication.
-- `getSimilarSongs` / `getSimilarSongs2` accept a song, album or artist id and alternate songs
-  by the seed's performing/album artists with songs by other artists sharing its genres. Song
-  and album seeds draw artist neighbours from other albums and exclude the seed tracks; an
-  artist seed can return its own songs. Candidates vary between calls, contain no duplicates,
-  and use only the caller's visible tracks for both seed metadata and results. `count` defaults
-  to 50 and clamps to 0–500. Unknown/invisible ids return error 70; a visible seed with no
-  neighbours succeeds with an empty container. JSON and XML retain `similarSongs` /
-  `similarSongs2` with normal `song` children. **OBSERVED:** `SimilarSongsTest` exercises the
-  REST handlers with scanned disposable fixtures.
+- `getSimilarSongs` / `getSimilarSongs2` accept a song, album or artist id and answer with songs to
+  follow it, from this library alone. Two in three are by similar artists, by the measure Radio's artist
+  stations use (genres first, then ListenBrainz's stored list), nearer than there; the rest are by the
+  seed's own artists. They start with somebody else, never play one artist twice in a row while others are
+  left, and prefer better-known songs. Song and album seeds leave out the seed's album and other versions
+  of its songs; an artist seed can return its own songs. Where the measure has nothing or too little,
+  random songs by the seed's artists and by others sharing its genres fill up. Answers vary between calls,
+  contain no duplicates, and use only the caller's visible tracks for both seed metadata and results.
+  `count` defaults to 50 and clamps to 0–500. Unknown/invisible ids return error 70; a visible seed with no
+  neighbours succeeds with an empty container. JSON and XML retain `similarSongs` / `similarSongs2` with
+  normal `song` children. **OBSERVED:** `SimilarSongsTest` and `RadioStationsTest`.
+- `getArtistInfo` / `getArtistInfo2` answer with `similarArtist`: the most similar artists held here by the
+  same measure, best first, `count` of them (20 by default). There is no biography and nothing about artists
+  who are not here.
 - Advertised extensions: `formPost` 1, `songLyrics` 1 and 2, `transcodeOffset` 1, `transcoding` 1
   and `dulcetLibrary` 1. Dulcet also advertises `dulcetAtmos` 1, `dulcetHome` 1 and 2,
   `dulcetMp3Ranges` 1,

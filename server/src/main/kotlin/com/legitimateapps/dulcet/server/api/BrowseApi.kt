@@ -236,8 +236,8 @@ fun browseHandlers(ctx: ServerContext): Map<String, Handler> {
                 }
             }
         },
-        "getArtistInfo2" to { call -> call.required("id"); ok { child("artistInfo2") } },
-        "getArtistInfo" to { call -> call.required("id"); ok { child("artistInfo") } },
+        "getArtistInfo2" to { call -> artistInfo(ctx, call, "artistInfo2") },
+        "getArtistInfo" to { call -> artistInfo(ctx, call, "artistInfo") },
         "getAlbumInfo2" to { call -> call.required("id"); ok { child("albumInfo") } },
         "getAlbumInfo" to { call -> call.required("id"); ok { child("albumInfo") } },
         "getTopSongs" to { call ->
