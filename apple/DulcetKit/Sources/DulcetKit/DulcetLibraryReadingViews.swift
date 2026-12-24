@@ -2157,12 +2157,37 @@ struct DulcetReaderListHeader<Content: View>: View {
 /// the small centred name of the root it was opened from.
 struct DulcetLargePageTitle: ViewModifier {
     @Environment(\.dulcetReaderPage) private var page
+    let title: String
+    var keepsTVNavigationBar = false
+    /// The name standing in the page has left the screen, so the bar takes it.
+    let scrolledAway: Bool
+    /// The page inside names itself.
+    var isNamedInside = false
+
+#if os(iOS)
+    /// An iPad's bar shows an opened page's name small and centred whatever is asked of it, so the
+    /// page draws the name itself (``DulcetLibraryLineRow``).
+    static var standsInPage: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+#endif
 
     @ViewBuilder func body(content: Content) -> some View {
 #if os(iOS)
-        if page != nil { content.toolbarTitleDisplayMode(.large) } else { content }
+        if page == nil {
+            content.dulcetNavigationTitle(title)
+        } else if !Self.standsInPage {
+            content.dulcetNavigationTitle(title).toolbarTitleDisplayMode(.large)
+        } else if isNamedInside {
+            content
+        } else if #available(iOS 18.0, *) {
+            // Hidden, not empty: the back button and VoiceOver still read the name.
+            content.dulcetNavigationTitle(title)
+                .toolbarTitleDisplayMode(.inline)
+                .toolbar(removing: scrolledAway ? nil : .title)
+        } else {
+            content.dulcetDetailNavigationTitle(title, visible: scrolledAway)
+        }
 #else
-        content
+        content.dulcetNavigationTitle(title, keepsTVNavigationBar: keepsTVNavigationBar)
 #endif
     }
 }
@@ -2193,7 +2218,7 @@ struct DulcetReaderListPage<Content: View>: View {
             ScrollViewReader { proxy in
                 List {
                     Group {
-                        if !titleInHeader { DulcetLibraryLineRow() }
+                        if !titleInHeader { DulcetLibraryLineRow(title: title) }
                         content(geometry.size.width)
                     }
                     .listRowInsets(EdgeInsets(top: 0, leading: inset, bottom: 0, trailing: trailingInset))
@@ -2231,8 +2256,8 @@ struct DulcetReaderListPage<Content: View>: View {
         if titleInHeader {
             page.dulcetDetailNavigationTitle(title, visible: titleAboveViewport, showsArtworkUnderBar: albumArtwork != nil)
         } else {
-            page.dulcetNavigationTitle(title, keepsTVNavigationBar: keepsTVNavigationBar)
-                .modifier(DulcetLargePageTitle())
+            page.modifier(DulcetLargePageTitle(title: title, keepsTVNavigationBar: keepsTVNavigationBar,
+                                               scrolledAway: titleAboveViewport))
         }
 #else
         DulcetReaderPage(
@@ -2291,7 +2316,7 @@ struct DulcetReaderPage<Content: View>: View {
 #if os(macOS)
                         if titleHeadsPage { DulcetMacPageHeading(title: title) }
 #elseif os(iOS)
-                        if !titleInHeader { DulcetLibraryLineRow().padding(.bottom, -sectionSpacing) }
+                        if !titleInHeader { DulcetLibraryLineRow(title: title).padding(.bottom, -sectionSpacing) }
 #endif
                         content(max(0, geometry.size.width - indexReserve))
                     }
@@ -2344,8 +2369,8 @@ struct DulcetReaderPage<Content: View>: View {
         } else if titleHeadsPage {
             page.dulcetNavigationTitle(title).dulcetMacTitleHeadsPage()
         } else {
-            page.dulcetNavigationTitle(title, keepsTVNavigationBar: keepsTVNavigationBar)
-                .modifier(DulcetLargePageTitle())
+            page.modifier(DulcetLargePageTitle(title: title, keepsTVNavigationBar: keepsTVNavigationBar,
+                                               scrolledAway: titleAboveViewport))
         }
 #endif
     }

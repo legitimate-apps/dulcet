@@ -592,6 +592,7 @@ class ScannerTest {
         class Case(val name: String, val later: Boolean, val next: String, val longer: Double, val from: Pair<String, String>? = release(1))
         val cases = listOf(Case("Same", false, "Other/02.flac", 0.2), Case("Later", true, "Other/02.flac", 0.2),
             Case("Audio", true, "Other/02.mp3", 0.0), Case("Folder", true, "First/02.flac", 0.2), Case("Unnamed", true, "Other/02.flac", 0.2, null))
+        val user = ctx.users.create("someone", "pw", false)
         cases.forEachIndexed { i, case ->
             val seconds = 1.0 + i // each case its own audio
             putAnother()
@@ -602,6 +603,7 @@ class ScannerTest {
             Files.copy(music.resolve(first), copy)
             ctx.scanner.scan()
             val (id, album) = idAt(first) to albumAt(first)
+            ctx.db.write { execute("INSERT OR REPLACE INTO library_item VALUES(?,'album',?,?)", user.id, album, i) }
             drop(first)
             if (case.later) ctx.scanner.scan()
             put(next, seconds + case.longer, tags + release(2))
@@ -609,6 +611,8 @@ class ScannerTest {
             assertEquals(id, idAt(next), case.name)
             val other = albumAt(next)
             assertTrue(other != album, "${case.name}: another release is another album")
+            assertEquals(i.toLong(), ctx.db.read { long("SELECT added FROM library_item WHERE user_id=? AND item_type='song' AND item_id=?", user.id, id) }, "${case.name}: it stays with who added its album")
+            assertEquals(0L, ctx.db.read { long("SELECT COUNT(*) FROM library_item WHERE item_id=?", other) }, case.name)
             Files.createDirectories(music.resolve(first).parent)
             Files.copy(copy, music.resolve(first))
             ctx.scanner.scan()

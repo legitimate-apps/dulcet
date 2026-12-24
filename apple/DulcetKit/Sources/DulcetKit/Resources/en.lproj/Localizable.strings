@@ -352,6 +352,11 @@
 "find.albums" = "Find in Albums";
 "find.favorites" = "Find in Favorites";
 "find.recentlyAdded" = "Find in Recently Added";
+"added.thisWeek" = "This Week";
+"added.thisMonth" = "This Month";
+"added.lastThreeMonths" = "Last 3 Months";
+"added.lastSixMonths" = "Last 6 Months";
+"added.thisYear" = "This Year";
 "find.artists" = "Find in Artists";
 "find.playlist" = "Find in Playlist";
 "find.playlists" = "Find in All Playlists";

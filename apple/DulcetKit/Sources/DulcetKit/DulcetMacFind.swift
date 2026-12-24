@@ -258,6 +258,8 @@ struct DulcetMacAlbumsPage: View {
 /// The albums of the person's own library, all of them here: the grid, with the same find field.
 struct DulcetMacMyLibraryAlbumsPage: View {
     let albums: [DulcetReaderItem]
+    /// When each was added, for the page that goes by it.
+    var added: [String: Date] = [:]
     var find = DulcetStrings.findInAlbums
     @State private var text = ""
 
@@ -269,12 +271,10 @@ struct DulcetMacMyLibraryAlbumsPage: View {
             } else {
                 let inset = DulcetLibraryMetrics.horizontalInset(forWidth: geometry.size.width)
                 ScrollView {
-                    DulcetArtworkGrid(items: found, width: geometry.size.width) { item, _, size in
-                        DulcetReaderTile(item: item, width: size)
-                    }
-                    .padding(.horizontal, inset)
-                    .padding(.vertical, DulcetSpacing.lg)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    DulcetMacRecentlyAddedGrid(albums: found, added: added, width: geometry.size.width)
+                        .padding(.horizontal, inset)
+                        .padding(.vertical, DulcetSpacing.lg)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .modifier(DulcetSystemScrollChrome())
             }
