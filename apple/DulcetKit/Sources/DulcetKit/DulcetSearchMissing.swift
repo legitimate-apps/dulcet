@@ -33,7 +33,8 @@ struct DulcetSearchRestButton: View {
             self.item = item; _model = State(initialValue: DulcetDiscoverModel(reader: reader))
         }
         var body: some View {
-            DulcetRequestButton(item: item, model: model).onAppear { model.open() }.onDisappear { model.close() }
+            // The button is empty until the model is open, and an empty view never appears.
+            ZStack { DulcetRequestButton(item: item, model: model) }.onAppear { model.open() }.onDisappear { model.close() }
         }
     }
 }

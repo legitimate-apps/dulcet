@@ -422,9 +422,11 @@ struct DulcetSearchView: View {
         }
     }
 
+    private var hasServerAnswer: Bool { reader?.publication?.scope == .serverAndDevice }
+
     /// The server has answered, and it isn't plainly what was looked for. Going on to the end says it wasn't.
     private var asksElsewhere: Bool {
-        reader?.publication?.scope == .serverAndDevice && DulcetSearchMissingItems.isWorthAsking(searchQuery)
+        hasServerAnswer && DulcetSearchMissingItems.isWorthAsking(searchQuery)
             && (wentToEnd == searchQuery || !DulcetSearchMissingItems.isAnswered(by: allResults, query: searchQuery))
     }
 
@@ -679,7 +681,7 @@ struct DulcetSearchView: View {
                 .padding(.horizontal, inset)
                 .padding(.vertical, DulcetSpacing.lg)
             }
-            .modifier(DulcetSearchEnd { wentToEnd = searchQuery })
+            .modifier(DulcetSearchEnd(query: searchQuery, isAnswered: hasServerAnswer && !store.isTypingSearch) { wentToEnd = searchQuery })
         }
     }
 
@@ -833,6 +835,7 @@ struct DulcetSearchView: View {
                         .listRowBackground(Color.clear)
                 }
                 topResultCard
+                    .padding(.top, offersWords && !offeredWords.isEmpty ? DulcetSpacing.xs : 0)
                     .listRowInsets(EdgeInsets())
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
@@ -863,7 +866,7 @@ struct DulcetSearchView: View {
             // dismissal instead of committing to it the moment the scroll begins.
             .scrollDismissesKeyboard(.immediately)
             .modifier(DulcetSearchFieldEdge())
-            .modifier(DulcetSearchEnd { wentToEnd = searchQuery })
+            .modifier(DulcetSearchEnd(query: searchQuery, isAnswered: hasServerAnswer && !store.isTypingSearch) { wentToEnd = searchQuery })
             // An inset rather than a sibling, which would part the scroll view from the screen's
             // bottom edge; it stays reachable however far the rows have scrolled.
             .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -1129,17 +1132,33 @@ private struct DulcetTouchSearchResultCell<Content: View>: View {
 
 #if os(iOS) || os(macOS)
 /// Tells when the person has scrolled to the end. A page that fits on the screen has no end to go to.
+/// Tells when a person has gone on to the end of the results, or has all of them in view after Search was pressed.
 private struct DulcetSearchEnd: ViewModifier {
+    let query: String
+    let isAnswered: Bool
     let reached: () -> Void
+    @State private var fits = false
+
+    private struct Look: Equatable { let query: String, isWhole: Bool }
 
     func body(content: Content) -> some View {
         if #available(iOS 18.0, macOS 15.0, *) {
-            content.onScrollPhaseChange { before, now, context in
-                let page = context.geometry
-                guard before != .idle, now == .idle, page.contentOffset.y > 0,
-                      page.visibleRect.maxY >= page.contentSize.height - DulcetSpacing.xl else { return }
-                reached()
-            }
+            content
+                .onScrollPhaseChange { before, now, context in
+                    let page = context.geometry
+                    guard before != .idle, now == .idle, page.contentOffset.y > 0,
+                          page.visibleRect.maxY >= page.contentSize.height - DulcetSpacing.xl else { return }
+                    reached()
+                }
+                .onScrollGeometryChange(for: Bool.self) {
+                    $0.contentSize.height + $0.contentInsets.top + $0.contentInsets.bottom <= $0.containerSize.height
+                } action: { _, now in fits = now }
+                .task(id: Look(query: query, isWhole: fits && isAnswered)) {
+                    guard fits, isAnswered else { return }
+                    // The rows of the words before may still stand there for a moment.
+                    try? await Task.sleep(for: .milliseconds(400))
+                    if !Task.isCancelled { reached() }
+                }
         } else {
             content
         }

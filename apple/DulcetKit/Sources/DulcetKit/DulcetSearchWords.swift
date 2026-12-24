@@ -87,7 +87,8 @@ struct DulcetSearchWordRows: View {
                 .contentShape(.rect)
             }
             .dulcetRowButtonStyle()
-            .overlay(alignment: .bottom) { Divider() }
+            // In a stack of its own: beside the row's content a divider stands upright.
+            .overlay(alignment: .bottom) { VStack(spacing: 0) { Divider() } }
             .accessibilityLabel(word.text)
             .accessibilityIdentifier("dulcet.search.word.\(place)")
         }
