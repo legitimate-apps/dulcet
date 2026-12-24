@@ -661,6 +661,19 @@ func renderedFixtureStatesExerciseEveryRegisteredContrastPair() {
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
     }
 
+    // Search's best matches need a reader's answer: a song's row on their plate draws both of its pairs.
+    if let track = selecting.snapshot.albums.first?.tracks.first {
+        let card = NSHostingView(rootView: DulcetMacSearchCard {
+            DulcetTrackRow(track: track, showAlbum: true, index: 2, surface: .plate, onActivate: {})
+        }
+        .environment(selecting)
+        .onDulcetRegisteredContrastPairs { observed.formUnion($0) })
+        card.frame = NSRect(x: 0, y: 0, width: 480, height: 60)
+        card.layoutSubtreeIfNeeded()
+        card.displayIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+    }
+
     // A Listen Now card needs a library session too; render its caption, the artwork-tint pairs' site.
     let pickCaption = NSHostingView(rootView: DulcetListenNowPickCaption(title: "Album", subtitle: "Artist")
         .onDulcetRegisteredContrastPairs { observed.formUnion($0) })

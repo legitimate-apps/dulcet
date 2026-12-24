@@ -36,6 +36,8 @@ private class RecordingReader: DulcetLibraryReading, DulcetMyLibraryReading, Dul
     }
     func setLibraryPin(_ item: DulcetReaderItem, pinned: Bool) -> Bool { depthPins.append((item, pinned)); return true }
     func rememberSearch(_ text: String) -> Bool { depthSearches.append(text); return true }
+    var depthSearched: [String] = []
+    func rememberSearched(_ kind: DulcetReaderItemKind, rawID: String) -> Bool { depthSearched.append("\(kind.rawValue):\(rawID)"); return true }
     func clearRecentSearches() -> Bool { true }
 
     var libraryHandler: (@MainActor (DulcetMyLibrarySnapshot) -> Void)?
@@ -1826,7 +1828,7 @@ func backFromTheMenuBarLeavesOnePageAndOnlyOnTheLibrary() throws {
 
 #if !os(tvOS)
 @Test @MainActor
-func searchKeepsItsScopeAndEverywherePagesUntilTheAccountChanges() throws {
+func searchKeepsItsTabAndPagesUntilTheAccountChanges() throws {
     let saved = DulcetAccountConnectRequest(
         serverURL: "https://music.example.invalid",
         username: "listener",
@@ -1838,21 +1840,21 @@ func searchKeepsItsScopeAndEverywherePagesUntilTheAccountChanges() throws {
     store.searchKeepsPages = true
     #expect(store.searchScope == .server)
     store.navigate(to: .search)
-    store.searchScope = .everywhere
+    store.searchScope = .myLibrary
     store.searchQuery = "kali"
     let artist = DulcetReaderRoute.discover(.artist(mbid: "artist-1"))
     let album = DulcetReaderRoute.discover(.album(mbid: "album-1", releaseId: nil))
     store.pushReaderPage(artist)
     store.pushReaderPage(album)
-    #expect(store.selectedDestination == .search, "an Everywhere page opens inside Search")
+    #expect(store.selectedDestination == .search, "a page of music the server lacks opens inside Search")
     store.navigate(to: .library)
     store.navigate(to: .search)
     #expect(store.readerPath(for: .search) == [artist, album])
-    #expect(store.searchScope == .everywhere)
+    #expect(store.searchScope == .myLibrary)
     #expect(store.searchQuery == "kali")
     store.resetReaderNavigation()
     #expect(store.readerPath(for: .search).isEmpty)
-    #expect(store.searchScope == .server, "another account starts on its own server")
+    #expect(store.searchScope == .server, "another account starts on the server's music")
 }
 #endif
 
@@ -1906,6 +1908,26 @@ func aSearchResultOpensInsideSearchAndBackReturnsToTheSameResults() throws {
     store.showArtist(artistID)
     store.focusSearch()
     #expect(store.readerPath.isEmpty, "the search command comes back to the field")
+}
+
+@Test @MainActor
+func somethingSearchedForBeforeOpensAgainAndMovesToTheFront() throws {
+    let saved = DulcetAccountConnectRequest(
+        serverURL: "https://music.example.invalid", username: "listener", password: "fixture-password", allowLocalHTTP: false)
+    let factory = RecordingReaderFactory()
+    let (store, _, _) = readerModeStore(persisted: saved, providerInstanceID: "provider-reader", factory: factory)
+    store.searchKeepsPages = true
+    store.navigate(to: .search)
+    let reader = try #require(factory.made.first)
+
+    let album = item("album", "album-1")
+    store.openSearchedAgain(album)
+    #expect(store.selectedDestination == .search && store.readerPath == [.album(album.id)])
+    #expect(reader.depthSearched == ["album:album-1"])
+    store.openSearchedAgain(item("track", "song-1"))
+    #expect(store.readerPath == [.album(album.id)], "a song plays where the person is")
+    #expect(reader.depthSearched == ["album:album-1", "track:song-1"])
+    #expect(album.searchedDetail.hasPrefix(DulcetStrings.album))
 }
 
 @Test @MainActor
@@ -2752,6 +2774,20 @@ private final class HomeWhilePlaying {
             audioFormat: DulcetAudioFormat(codec: "MP3", sampleRateKilohertz: 44.1))))
     }
 
+    /// A station's reading: one song by each of `artists`, in this order.
+    func answerStation(_ artists: [String], sequence: Int) {
+        let songs = artists.map { artist in
+            DulcetReaderItem(kind: "track", providerInstanceID: "provider-reader", rawID: "song-" + artist, title: artist,
+                artistName: artist, artistRawID: artist, albumTitle: artist, albumRawID: "album-" + artist, year: nil,
+                genre: nil, durationMilliseconds: 1_000, songCount: nil, albumCount: nil, discNumber: nil, trackNumber: nil,
+                sourceContainer: "mp3", artworkKey: "cover-" + artist, owner: nil, favourite: nil, rating: nil,
+                playCount: nil, playability: "streamable", detailComplete: false, metadataMissing: false)!
+        }
+        reader.windows.last { $0.query == .listenNow(.artistStation) }?.publish(window(songs, sequence: sequence))
+    }
+
+    var station: DulcetListenNowPick? { page.picks.first { $0.id == "mix.artistStation" } }
+
     var recent: [String] { page.drawn[.recent]?.items.map(\.id.rawID) ?? [] }
     var jumpBackIn: String? { page.picks.first { $0.reason == .jumpBackIn }?.title }
 }
@@ -2769,6 +2805,25 @@ func whatWasJustPlayedLeadsHomeWhenTheListenerComesBack() throws {
     home.page.appear()
     #expect(home.recent == ["new", "old", "older"])
     #expect(home.jumpBackIn == "new" && before != "new")
+}
+
+/// The server draws a station at random for every reading. Another order is no other card, and nor is
+/// one artist fewer; other artists are.
+@Test @MainActor
+func aStationReadAgainKeepsItsCard() throws {
+    let home = try HomeWhilePlaying()
+    home.answerStation(["a", "b", "c", "d"], sequence: 2)
+    let first = try #require(home.station)
+    home.answerStation(["c", "a", "d", "b"], sequence: 3)
+    #expect(home.station == first)
+    home.answerStation(["d", "b", "a"], sequence: 4)
+    #expect(home.station == first)
+    // Coming back to the page is no reason either.
+    home.page.disappear()
+    home.page.appear()
+    #expect(home.station == first)
+    home.answerStation(["x", "y", "z", "a"], sequence: 5)
+    #expect(home.station?.artworks != first.artworks)
 }
 
 /// The player lies over Home, which stays on the screen all the while.
@@ -3226,7 +3281,7 @@ func editingASavedAccountPausesAutomaticRetriesAndRejectsLateCompletion() {
 }
 
 @Test @MainActor
-func aLibraryThatShowsEverythingOffersNothingToAddAndKeepsThePicks() throws {
+func whateverTheListsWereSetToShowThereAreTwoLibraries() throws {
     let factory = RecordingReaderFactory()
     let saved = DulcetAccountConnectRequest(serverURL: "https://music.example.invalid", username: "listener", password: "fixture-password", allowLocalHTTP: false)
     let (store, session, _) = readerModeStore(persisted: saved, providerInstanceID: "provider-reader", factory: factory)
@@ -3237,14 +3292,14 @@ func aLibraryThatShowsEverythingOffersNothingToAddAndKeepsThePicks() throws {
     reader.libraryHandler?(DulcetMyLibrarySnapshot(availability: .available))
     session.setMyLibraryShowsEverything(true) { answers.append($0) }
     #expect(answers == [false] && reader.libraryShowsAsked.isEmpty)
-    #expect(store.libraryIsPicked && !store.libraryShowsEverything)
+    #expect(store.libraryIsPicked)
 
     let pick = try #require(DulcetReaderItem(kind: "album", providerInstanceID: "provider-reader", rawID: "album", title: "Album",
         artistName: nil, artistRawID: nil, albumTitle: nil, albumRawID: nil, year: nil, genre: nil, durationMilliseconds: nil,
         songCount: 1, albumCount: nil, discNumber: nil, trackNumber: nil, sourceContainer: nil, artworkKey: nil, owner: nil,
         favourite: nil, rating: nil, playCount: nil, playability: nil, detailComplete: false, metadataMissing: false))
     reader.libraryHandler?(DulcetMyLibrarySnapshot(availability: .available, albums: [pick], showsEverything: true, canChooseShows: true))
-    #expect(store.myLibraryAvailable && store.libraryShowsEverything && !store.libraryIsPicked)
+    #expect(store.myLibraryAvailable && store.libraryIsPicked)
     #expect(session.myLibrary.albums == [pick], "what was added stays")
     store.selectMyLibrarySection(.albums)
     #expect(store.selectedDestination == .library, "Albums opens inside the Library")
@@ -3252,10 +3307,31 @@ func aLibraryThatShowsEverythingOffersNothingToAddAndKeepsThePicks() throws {
     // A refusal leaves the Library as it was.
     reader.libraryTakesShows = false
     session.setMyLibraryShowsEverything(false) { answers.append($0) }
-    #expect(answers == [false, false] && store.libraryShowsEverything)
+    #expect(answers == [false, false])
     reader.libraryTakesShows = true
     session.setMyLibraryShowsEverything(false) { answers.append($0) }
-    #expect(answers.last == true && reader.libraryShowsAsked == [false, false] && store.libraryIsPicked)
+    #expect(answers.last == true && reader.libraryShowsAsked == [false, false])
+}
+
+@Test @MainActor
+func eachListSaysWhichLibraryItIsAndHowMuchItHas() throws {
+    let factory = RecordingReaderFactory()
+    let saved = DulcetAccountConnectRequest(serverURL: "https://music.example.invalid", username: "listener", password: "fixture-password", allowLocalHTTP: false)
+    let (store, session, _) = readerModeStore(persisted: saved, providerInstanceID: "provider-reader", factory: factory)
+    let reader = try #require(factory.made.first)
+    #expect(store.libraryCount(of: .myLibrarySection(.albums)) == nil, "a server with one library says no numbers")
+    #expect(store.libraryLine(for: .serverSection(.albums)) == nil, "one library needs no name")
+
+    let windows = reader.windows.count
+    reader.libraryHandler?(DulcetMyLibrarySnapshot(availability: .available))
+    #expect(store.libraryLine(for: .serverSection(.albums)) == "Server Library", "an older server names no number")
+    reader.libraryHandler?(DulcetMyLibrarySnapshot(availability: .available, server: .init(artists: 789, albums: 4_458, songs: 44_051, genres: 585, playlists: 3)))
+    #expect(store.libraryCount(of: .serverSection(.songs)) == 44_051 && store.libraryCount(of: .section(.genres)) == 585)
+    #expect(store.libraryLine(for: .serverSection(.albums)) == "Server Library \u{00B7} \(DulcetStrings.readerCount(.albums, 4_458))")
+    #expect(store.libraryLine(for: .myLibrarySection(.albums)) == "My Library", "nothing in it yet")
+    #expect(store.libraryLine(for: .section(.favourites)) == "My Library")
+    #expect(store.libraryLine(for: .album(.init(providerInstanceID: "provider-reader", rawID: "a"))) == nil)
+    #expect(reader.windows.count == windows, "the numbers cost no list")
 }
 
 @Test @MainActor
@@ -3352,6 +3428,48 @@ func myLibraryMembershipUsesOnlyTheCurrentAccountAndClosesItsPublication() throw
     #expect(session.myLibrary.availability == .unknown)
     #expect(DulcetFavouriteOutcome(kind: "notSaved", targetKind: "album", rawID: "album", field: "inLibrary", errorKind: "forbidden").field == .inLibrary)
 }
+
+#if os(macOS)
+@Test @MainActor
+func anArtistInMyLibraryHasTheirAlbumsNewestFirstEachWithTheSongsThePersonHas() throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    session.open(account: readerAccount, mode: .deviceOnly)
+    let reader = try #require(factory.made.first)
+    func item(_ kind: String, _ id: String, artist: String, album: String? = nil, year: Int? = nil, number: Int? = nil) throws -> DulcetReaderItem {
+        try #require(DulcetReaderItem(kind: kind, providerInstanceID: readerAccount.providerInstanceID, rawID: id, title: id,
+            artistName: artist, artistRawID: artist, albumTitle: album, albumRawID: album, year: year, genre: nil, durationMilliseconds: nil,
+            songCount: kind == "album" ? 12 : nil, albumCount: nil, discNumber: nil, trackNumber: number, sourceContainer: nil, artworkKey: nil,
+            owner: nil, favourite: nil, rating: nil, playCount: nil, playability: nil, detailComplete: true, metadataMissing: false))
+    }
+    let artist = DulcetProviderItemID(providerInstanceID: readerAccount.providerInstanceID, rawID: "a")
+    let library = DulcetMyLibrarySnapshot(availability: .available, albums: [
+        try item("album", "old", artist: "a", year: 1999), try item("album", "new", artist: "a", year: 2020),
+        try item("album", "mix", artist: "various", year: 2010), try item("album", "other", artist: "b", year: 2024),
+    ], songs: [
+        try item("track", "new-2", artist: "guest", album: "new", number: 2), try item("track", "new-1", artist: "a", album: "new", number: 1),
+        try item("track", "mix-7", artist: "a", album: "mix", number: 7), try item("track", "mix-8", artist: "b", album: "mix", number: 8),
+        try item("track", "other-1", artist: "b", album: "other", number: 1),
+    ])
+
+    reader.libraryMembership = .partial
+    reader.libraryHandler?(library)
+    let some = DulcetMacLibraryArtistAlbum.albums(of: artist, in: session)
+    #expect(some.map(\.id.rawID) == ["new", "mix"], "an album without a song of it here is not listed")
+    #expect(some.map { $0.songs?.map(\.id.rawID) } == [["new-1", "new-2"], ["mix-7"]], "of someone else's album, only their songs")
+
+    reader.libraryMembership = .added
+    reader.libraryHandler?(library)
+    let whole = DulcetMacLibraryArtistAlbum.albums(of: artist, in: session)
+    #expect(whole.map(\.id.rawID) == ["new", "mix", "old"])
+    #expect(whole.map { $0.songs == nil } == [true, false, true], "an added album is read whole")
+    #expect(whole.map(\.songCount) == [12, 1, 12])
+
+    reader.libraryMembership = .notAdded
+    #expect(!DulcetMacLibraryArtistAlbum.keeps(.init(providerInstanceID: artist.providerInstanceID, rawID: "x"),
+                                               of: try #require(whole.first).id, in: session), "one taken out of an added album stays out")
+}
+#endif
 
 @Test @MainActor
 func myLibraryMembershipForwardsAlbumRawIDForTracksAndSearchRowsCarryAlbumID() throws {
@@ -4146,6 +4264,65 @@ func anArtistsPlayFromAlbumsQueuesAsTheArtist() async throws {
     let intent = try #require(source.queues.last)
     #expect(intent.sourceKind == .artist)
     #expect(intent.sourceID == artist)
+}
+
+// Play on Albums and Songs starts at the top of the whole list, even after a jump to a letter.
+@Test @MainActor
+func playOnAListOfAlbumsKeepsTheirOrderWhicheverIsReadFirst() async throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    session.open(account: readerAccount, mode: .connected)
+    let source = SystemActionTestSource(session)
+    let store = DulcetPresentationStore(source: source)
+    let reader = try #require(factory.made.first)
+    let model = DulcetLibraryWindowModel(query: .albums(.alphabeticalByName))
+    model.open(in: session)
+    let list = try #require(reader.windows.last)
+    let albums = (1...12).map { item("album", "album-\($0)") }
+
+    list.publish(window(albums))
+    var before = reader.windows.count
+    store.playAlbums(from: model, sourceName: "Albums")
+    let reads = Array(reader.windows[before...])
+    #expect(reads.count == DulcetPresentationStore.playedAlbumsLimit)
+    for (index, read) in reads.enumerated().reversed() {
+        #expect(source.queues.isEmpty, "nothing plays until every album is read")
+        read.publish(window([item("track", "t\(index + 1)")]))
+    }
+    #expect(source.queues.last?.tracks.map(\.id.rawID) == (1...10).map { "t\($0)" })
+    #expect(source.queues.last?.sourceKind == .library)
+
+    list.publish(window([albums[11]], sequence: 2, leadingOffset: 11))
+    before = reader.windows.count
+    store.playAlbums(from: model, sourceName: "Albums")
+    #expect(reader.windows.count == before + 1, "moved down the list, it first reads the top again")
+    try #require(reader.windows.last).publish(window([albums[0]]))
+    try #require(reader.windows.last).publish(window([item("track", "top")]))
+    #expect(source.queues.last?.tracks.map(\.id.rawID) == ["top"])
+}
+
+@Test @MainActor
+func playOnSongsStartsAtTheFirstSongAfterAJump() async throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    session.open(account: readerAccount, mode: .connected)
+    let source = SystemActionTestSource(session)
+    let store = DulcetPresentationStore(source: source)
+    let reader = try #require(factory.made.first)
+    let model = DulcetLibraryWindowModel(query: .songs)
+    model.open(in: session)
+    let list = try #require(reader.windows.last)
+
+    list.publish(window([item("track", "a"), item("track", "b")]))
+    store.playSongs(from: model, sourceName: "Songs")
+    #expect(source.queues.last?.tracks.map(\.id.rawID) == ["a", "b"])
+
+    list.publish(window([item("track", "p")], sequence: 2, leadingOffset: 700))
+    let queued = source.queues.count
+    store.playSongs(from: model, sourceName: "Songs")
+    #expect(source.queues.count == queued, "the letter's own songs are not the start of the list")
+    try #require(reader.windows.last).publish(window([item("track", "a"), item("track", "b")]))
+    #expect(source.queues.last?.tracks.map(\.id.rawID) == ["a", "b"])
 }
 
 @Test

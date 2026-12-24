@@ -163,6 +163,10 @@ public final class DulcetCachingPlaybackResource: DulcetProgressivePlaybackResou
     }
     public var receivedPlaybackBytes: UInt64 { source.receivedPlaybackBytes }
     public func beginPlaybackSeek() { source.beginPlaybackSeek() }
+    public func observeTransfers(_ observer: @escaping @Sendable (DulcetPlaybackTransferTiming) -> Void) -> Bool {
+        source.observeTransfers(observer)
+    }
+    public func holdTransfers(_ held: Bool) { source.holdTransfers(held) }
     public func wakeTransportRetries(topologyChanged: Bool) {
         source.wakeTransportRetries(topologyChanged: topologyChanged)
     }
@@ -198,7 +202,7 @@ struct DulcetOfflineLibrarySection: View {
                 } header: {
                     Text(DulcetStrings.offlineCacheSection)
                 } footer: {
-                    Text(DulcetStrings.offlineCacheHint)
+                    DulcetSettingNote(DulcetStrings.offlineCacheHint)
                 }
             } else {
                 VStack(alignment: .leading, spacing: DulcetSpacing.md) {
@@ -246,7 +250,7 @@ struct DulcetOfflineLibrarySection: View {
     @ViewBuilder
     private var offlineMusicFooter: some View {
         VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
-            Text(DulcetStrings.offlineAutomaticHint)
+            DulcetSettingNote(DulcetStrings.offlineAutomaticHint)
             if storage.automaticDownloadsEnabled {
                 Text(storage.waitingForWiFiAutomaticCount > 0
                      ? DulcetStrings.offlineDownloadWaitingForWiFi(

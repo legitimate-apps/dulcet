@@ -412,6 +412,12 @@ final class HostedApp {
         }
     }
 
+    /// What View > Refresh does, once the page on screen answers it. The menu bar belongs to the app's own store, not to this window's.
+    func refreshPage() async throws {
+        try await waitUntil(timeout: .seconds(20), "A page that can be refreshed must be on screen") { self.store.refreshablePages > 0 }
+        store.pageRefreshes += 1
+    }
+
     /// Opens a menu with `open` -- a secondary click, or AXPress on a menu button -- and performs
     /// the item titled `title` from inside the menu's tracking, which then ends. Returns what the
     /// menu offered. A context menu tracks inside the click's `sendEvent`; a SwiftUI menu button

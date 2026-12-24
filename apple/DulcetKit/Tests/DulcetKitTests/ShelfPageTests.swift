@@ -138,6 +138,22 @@ struct ShelfPageModelTests {
         #expect(reader.open == 0)
     }
 
+    /// Home is what the app opens on. It has its stored page while New's is still being read, and New
+    /// holds its places without keeping anybody waiting.
+    @Test func homeDoesNotWaitForNew() throws {
+        let session = open(StoredPageReader(stored: [.recent: 6, .newest: 8], otherPageIsSlow: true))
+        defer { session.close() }
+        let store = DulcetPresentationStore(source: SilentSource())
+        let home = try #require(session.homePage)
+        home.showStored(store: store, width: 402, scale: 3, accessibilityText: false)
+        #expect(home.isReady && home.layout.shown.contains(.shelf(.recent)))
+        let new = try #require(session.newPage)
+        let start = ContinuousClock.now
+        new.showStored(store: store, width: 402, scale: 3, accessibilityText: false)
+        #expect(ContinuousClock.now - start < .milliseconds(100))
+        #expect(!new.isReady && !new.layout.held.isEmpty)
+    }
+
     /// The refresh answers in place. What came or went above the last shelf waits for the next visit.
     @Test func aRefreshMovesNothingUntilTheNextVisit() async throws {
         let reader = StoredPageReader(stored: [.newReleases: 8, .newest: 8, .random: 8])
@@ -234,6 +250,15 @@ struct ShelfPageModelTests {
 }
 
 @MainActor
+private final class SilentSource: DulcetDataSource {
+    let currentSnapshot = DulcetSnapshot(state: .searchIdle, selectedDestination: .browse, accountConnected: true,
+        connectivity: .online(serverName: "Fixture"), albums: [], looseTracks: [], recentlyAddedTracks: [],
+        searchQuery: "", searchResults: [], captureDate: Date(timeIntervalSince1970: 0))
+    func setSnapshotHandler(_ handler: @escaping @MainActor (DulcetSnapshot) -> Void) {}
+    func send(_ action: DulcetPresentationAction) {}
+}
+
+@MainActor
 private final class StoredPageReader: DulcetLibraryReaderMaking, DulcetLibraryReading, DulcetStoredPageReading {
     private let stored: [DulcetListenNowShelf: Int]
     private var listeners: [DulcetListenNowShelf: @MainActor (DulcetLibraryWindow) -> Void] = [:]
@@ -242,7 +267,12 @@ private final class StoredPageReader: DulcetLibraryReaderMaking, DulcetLibraryRe
     private var asked: [String] = []
     var firstRequestWasTheStoredPages: Bool { asked.first == "stored" }
 
-    init(stored: [DulcetListenNowShelf: Int]) { self.stored = stored }
+    private let otherPageIsSlow: Bool
+
+    init(stored: [DulcetListenNowShelf: Int], otherPageIsSlow: Bool = false) {
+        self.stored = stored
+        self.otherPageIsSlow = otherPageIsSlow
+    }
 
     static func item(_ kind: String, _ id: String) -> DulcetReaderItem {
         DulcetReaderItem(kind: kind, providerInstanceID: "server", rawID: id, title: id, artistName: "Artist",
@@ -265,8 +295,13 @@ private final class StoredPageReader: DulcetLibraryReaderMaking, DulcetLibraryRe
     }
 
     func makeReader(account: DulcetLibraryReaderAccount, foreground: Bool) -> any DulcetLibraryReading { self }
-    func readStoredPages(_ queries: [DulcetLibraryQuery]) -> DulcetStoredPages {
+    func readStoredPages(_ first: [DulcetLibraryQuery], then second: [DulcetLibraryQuery]) -> (DulcetStoredPages, DulcetStoredPages) {
         asked.append("stored")
+        // The other page's part may take as long as it likes.
+        return (pages(first), otherPageIsSlow ? DulcetStoredPages(second) : pages(second))
+    }
+
+    private func pages(_ queries: [DulcetLibraryQuery]) -> DulcetStoredPages {
         let pages = DulcetStoredPages(queries)
         for query in queries {
             guard case let .listenNow(shelf) = query else { continue }
