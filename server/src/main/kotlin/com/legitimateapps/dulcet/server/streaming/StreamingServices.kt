@@ -77,7 +77,9 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
     internal suspend fun look() {
         val known = ctx.db.read { query("SELECT user_id FROM service_person") { it.string("user_id") } }.toSet()
         for (user in ctx.users.all()) if (user.id !in known && named(user.id)) person(user.id)
-        val sources = admin.call("config/providers").objects().filter { it.text("type") == "music" && it.text("domain") in SERVICES && it.text("enabled") == "true" }
+        val everything = admin.call("config/providers").objects()
+        clear(everything)
+        val sources = everything.filter { it.text("type") == "music" && it.text("domain") in SERVICES && it.text("enabled") == "true" }
         val theirs = ctx.db.read { query("SELECT user_id,assistant_user FROM service_person") { it.string("user_id") to it.string("assistant_user") } }
         for ((userId, assistantUser) in theirs) {
             val all = sources.mapNotNull { source ->
@@ -93,6 +95,18 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
             }
             // Music Assistant plays from somebody's own account of a service before one that is shared with them.
             store(userId, all.filter { it.own || all.none { other -> other.own && other.service == it.service } })
+        }
+    }
+
+    /**
+     * Takes away what people whose account here was deleted had connected, and then their users there. Music Assistant
+     * itself keeps the connections of a deleted user, sign-in and all.
+     */
+    private suspend fun clear(sources: List<JsonObject>) {
+        for (user in ctx.db.read { query("SELECT assistant_user FROM service_person_left") { it.string("assistant_user") } }) {
+            for (source in sources) if ((source["access"] as? JsonObject)?.text("owner") == user) admin.call("config/providers/remove") { put("instance_id", source.text("instance_id")) }
+            if (admin.call("auth/users").objects().any { it.text("user_id") == user }) admin.call("auth/user/delete") { put("user_id", user) }
+            ctx.db.write { execute("DELETE FROM service_person_left WHERE assistant_user=?", user) }
         }
     }
 
@@ -380,6 +394,8 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
 
         internal fun install(session: Db.Session) = with(session) {
             execute("CREATE TABLE IF NOT EXISTS service_person(user_id TEXT PRIMARY KEY REFERENCES user(id) ON DELETE CASCADE, assistant_user TEXT NOT NULL, token BLOB NOT NULL, changed INTEGER NOT NULL)")
+            execute("CREATE TABLE IF NOT EXISTS service_person_left(assistant_user TEXT PRIMARY KEY)")
+            execute("CREATE TRIGGER IF NOT EXISTS service_person_gone AFTER DELETE ON service_person BEGIN INSERT OR IGNORE INTO service_person_left VALUES(OLD.assistant_user); END")
             execute("""CREATE TABLE IF NOT EXISTS service_source(user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE, instance TEXT NOT NULL, service TEXT NOT NULL, account TEXT,
                 own INTEGER NOT NULL, working INTEGER NOT NULL, place INTEGER NOT NULL, PRIMARY KEY(user_id,instance))""")
         }
