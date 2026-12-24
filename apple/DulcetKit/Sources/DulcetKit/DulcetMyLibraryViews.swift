@@ -1018,6 +1018,8 @@ struct DulcetLibraryShelf: View {
     var limit = DulcetLibraryHomeContent.shelfLimit
     /// The covers carry the + that adds an album to My Library.
     var offersAdd = false
+    /// The line under an album's name, where it isn't artist and year.
+    var subtitle: (DulcetReaderItem) -> String? = { _ in nil }
     let seeAll: () -> Void
     @Environment(\.displayScale) private var displayScale
     @State private var settledWidth: CGFloat?
@@ -1030,7 +1032,7 @@ struct DulcetLibraryShelf: View {
             header.dulcetHideListRowSeparator()
 #endif
             let grid = DulcetArtworkGrid(items: Array(items.prefix(limit)), width: width) { item, _, size in
-                DulcetReaderTile(item: item, width: size, showsLibraryButtonOnCover: offersAdd)
+                DulcetReaderTile(item: item, width: size, subtitle: subtitle(item), showsLibraryButtonOnCover: offersAdd)
             }
             Group {
 #if os(iOS)

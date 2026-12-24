@@ -166,7 +166,8 @@ private struct DulcetListenNowServerShelf: View {
             VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
                 if let window = model.window, window.hasContent {
                     DulcetLibraryShelf(title: DulcetStrings.newOnServer, identifier: "dulcet.listenNow.server.all",
-                        items: window.items, width: width, offersAdd: true) {
+                        items: window.items, width: width, offersAdd: true,
+                        subtitle: DulcetListenNowShelf.newest.tileSubtitle) {
                         store.pushReaderPage(.listenNowShelf(.newest))
                     }
                 }
