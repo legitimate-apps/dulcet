@@ -84,6 +84,11 @@ extension DulcetMetrics {
     static let rowArtworkMaxSize: CGFloat = 88
     /// A playlist's cover in a list of playlists on iPhone and iPad.
     static let playlistRowArtworkSize: CGFloat = 64
+    /// A folder of playlists: the room around and between the covers in its picture, and its symbol while it is empty, as shares of its side.
+    static let folderGapShare: CGFloat = 0.08
+    static let folderSymbolShare: CGFloat = 0.4
+    /// The line around a folder that takes what is dragged over it.
+    static let dropOutlineWidth: CGFloat = 2
     /// The dots around a playlist nobody has had made yet, and the distance from one to the next.
     static let outlineDotSize: CGFloat = 3
     static let outlineDotSpacing: CGFloat = 8
@@ -191,6 +196,8 @@ extension DulcetMetrics {
     static let macSidePanelShare: CGFloat = 0.21
     /// The sheet that picks songs for a playlist on the Mac: room for about eight songs.
     static let macPickerSheetSize = CGSize(width: 480, height: 520)
+    /// The Mac's page of people is as high as what is on it, up to this.
+    static let macPeopleSheetMaxHeight: CGFloat = 640
 
     /// The artist hero's Play glyph frame inside its glass circle, and Shuffle's beside it.
     static let heroPlayGlyphFrame: CGFloat = 40

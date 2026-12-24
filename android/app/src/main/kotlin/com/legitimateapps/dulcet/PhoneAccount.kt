@@ -31,6 +31,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -46,6 +48,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.legitimateapps.dulcet.library.StreamingServicesSession
 import com.legitimateapps.dulcet.shared.R as SharedR
 import com.legitimateapps.dulcet.ui.DulcetIcons
 
@@ -56,7 +59,7 @@ import com.legitimateapps.dulcet.ui.DulcetIcons
  * to the account root first.
  */
 @Composable
-internal fun AccountPage(back: () -> Unit) {
+internal fun AccountPage(back: () -> Unit, services: StreamingServicesSession? = null) {
     val actions = LocalAccountActions.current ?: return
     var section by rememberSaveable { mutableStateOf("root") }
     BackHandler(enabled = section != "root") { section = "root" }
@@ -64,14 +67,16 @@ internal fun AccountPage(back: () -> Unit) {
         "playback" -> PlaybackSettingsPage(back = { section = "root" })
         "connections" -> ConnectionSettingsPage(back = { section = "root" })
         "storage" -> DownloadsStoragePage(back = { section = "root" })
-        else -> AccountHome(actions, back,
+        "streaming" -> if (services != null) StreamingServicesPage(services, back = { section = "root" })
+        else -> AccountHome(actions, back, services, openStreaming = { section = "streaming" },
             openConnections = { section = "connections" }, openPlayback = { section = "playback" }, openStorage = { section = "storage" })
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AccountHome(actions: AccountActions, back: () -> Unit, openConnections: () -> Unit, openPlayback: () -> Unit, openStorage: () -> Unit) {
+private fun AccountHome(actions: AccountActions, back: () -> Unit, services: StreamingServicesSession?, openStreaming: () -> Unit,
+                        openConnections: () -> Unit, openPlayback: () -> Unit, openStorage: () -> Unit) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     Scaffold(
         contentWindowInsets = WindowInsets(0),
@@ -134,6 +139,16 @@ private fun AccountHome(actions: AccountActions, back: () -> Unit, openConnectio
                 trailingChevron = true,
                 tag = "account.connections", onClick = openConnections,
             )
+            if (services != null) {
+                LaunchedEffect(services) { services.refresh() }
+                // Only where the server plays from a service.
+                if (services.state.collectAsState().value.available.isNotEmpty()) SettingRow(
+                    title = stringResource(R.string.streaming_services),
+                    leading = { Icon(DulcetIcons.Radio, null) },
+                    trailingChevron = true,
+                    tag = "account.streaming", onClick = openStreaming,
+                )
+            }
             AccountHeading(stringResource(R.string.settings_section))
             SettingRow(
                 title = stringResource(R.string.settings_playback),

@@ -122,8 +122,12 @@ class DiscoverIdentity(private val db:com.legitimateapps.dulcet.server.db.Db,pri
         if(query("PRAGMA table_info(discover_identity)") { it.string("name") }.none { it=="art_release" }) execute("ALTER TABLE discover_identity ADD COLUMN art_release TEXT")
         execute("CREATE TABLE IF NOT EXISTS discover_open_cover(target TEXT PRIMARY KEY,cover TEXT NOT NULL) WITHOUT ROWID")
     } }
+    /** The albums shown last, by release group: their names find the songs elsewhere when MusicBrainz isn't there. */
+    private val shown=object:LinkedHashMap<String,DiscoverItem>(64,0.75f,true) { override fun removeEldestEntry(eldest:Map.Entry<String,DiscoverItem>)=size>2000 }
+    fun shownAlbum(groupMbid:String):DiscoverItem?=synchronized(shown) { shown[groupMbid] }
     fun register(item:DiscoverItem):DiscoverItem {
         val mbid=item.externalIds[item.kind.registryKey] ?: return item.copy(wishable=false)
+        if(item.kind==DiscoverKind.Album && !item.artist.isNullOrBlank())synchronized(shown) { shown[canonicalMbid(mbid)]=item }
         val release=item.externalIds[ListenBrainzClient.COVER_ART_RELEASE]?.let { runCatching { canonicalMbid(it) }.getOrNull() }
         // Albums always carry an artwork id (their release group has a cover). A song carries one only when
         // its source names a release with a front image; an artist only when an artist image source is configured.

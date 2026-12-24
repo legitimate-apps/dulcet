@@ -634,7 +634,8 @@ public final class DulcetPlaylistEditor {
 
     /// Makes a playlist holding what the chooser is adding, and closes the chooser. As with `add`,
     /// only the chooser on screen can make one; with no addition this is the plain New Playlist.
-    public func createPlaylist(named name: String, with addition: DulcetPlaylistAddition?, inServerLibrary: Bool = false) {
+    /// `folder` is where one without songs goes at once.
+    public func createPlaylist(named name: String, with addition: DulcetPlaylistAddition?, inServerLibrary: Bool = false, folder: String? = nil) {
         if let addition, self.addition != addition { return }
         self.addition = nil
         switch addition {
@@ -646,7 +647,9 @@ public final class DulcetPlaylistEditor {
                 self?.perform(.appendAlbum(playlistID: localID, albumID: album))
             }
         case nil:
-            perform(.create(name: name, songs: [], inServerLibrary: inServerLibrary))
+            perform(.create(name: name, songs: [], inServerLibrary: inServerLibrary)) { [weak self] result in
+                if let folder, let localID = result.localID { self?.session?.playlistFolders?.put(newPlaylist: localID, into: folder) }
+            }
         }
     }
 

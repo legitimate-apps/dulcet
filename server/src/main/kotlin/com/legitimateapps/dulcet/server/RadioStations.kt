@@ -227,6 +227,26 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
             .mapNotNull { (id, weight) -> library.artists[id]?.let { TasteArtist(it.name, weight) } }
     }
 
+    /** For somebody whose plays say nothing yet: the artists they added to their library, else those the server has most songs by. */
+    internal fun ownedArtists(user: String): List<TasteArtist> {
+        val library = library(user)
+        val weights = HashMap<String, Double>()
+        ctx.db.read {
+            query("SELECT item_type,item_id FROM library_item WHERE user_id=?", user) {
+                val id = it.string("item_id")
+                when (it.string("item_type")) {
+                    "song" -> library.songOf[id]?.let { song -> weights.merge(song.artistId, 1.0, Double::plus) }
+                    "album" -> library.albumTracks[id]?.firstOrNull()?.let { pick -> weights.merge(pick.song.artistId, 2.0, Double::plus) }
+                    "artist" -> weights.merge(id, 2.0, Double::plus)
+                    else -> Unit
+                }
+            }
+        }
+        weights.keys.retainAll(library.artists.keys)
+        if (weights.isEmpty()) library.artists.values.forEach { artist -> artist.songs.count { !it.christmas }.let { if (it > 0) weights[artist.id] = sqrt(it.toDouble()) } }
+        return weights.map { (id, weight) -> TasteArtist(library.artists.getValue(id).name, weight) }
+    }
+
     // ---- orders --------------------------------------------------------------------------------
 
     /** One supply of songs a station draws from, with how often each should come up. */

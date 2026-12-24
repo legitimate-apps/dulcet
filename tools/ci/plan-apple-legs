@@ -6,22 +6,21 @@ Apple app built, the Kit tests and the UI smoke) and `apple-release-compile` onl
 changes something an Apple build can read, run `apple-core-native-test` (`:core:macosArm64Test`)
 when their diff changes core or build inputs, and never run the full UI conformance jobs. A plain
 dispatch runs every leg; a PROD release requires such a full run green on the exact commit it ships
-(tools/release_plan.py). --conformance-only true runs conformance and Discover; --discover-only true
-runs only the three Discover jobs as a diagnostic, without qualifying as a full release run. The
-required `apple-ci` job always runs, because a check that never reports blocks a merge forever.
+(tools/release_plan.py). --conformance-only true runs only the conformance jobs and does not qualify
+as a full release run. The required `apple-ci` job always runs, because a check that never reports
+blocks a merge forever.
 A push to `main` whose tree its pull request proved then skips what is planned here
 (tools/proved_tree.py, which only that event asks).
 
   plan-apple-legs plan --event EVENT [--changed-files FILE] [--push-before SHA]
-                       [--conformance-only true|false] [--discover-only true|false]
-      Prints `platform=true|false`, `core_native=true|false`, `conformance=true|false` and
-      `discover=true|false` as step outputs on stdout, and the reason on stderr. On a pull request
-      or push the changed paths come from FILE (one per line) or, when it is omitted, from git:
+                       [--conformance-only true|false]
+      Prints `platform=true|false`, `core_native=true|false` and `conformance=true|false` as step
+      outputs on stdout, and the reason on stderr. On a pull request or push the changed paths come from FILE (one per line) or, when it is omitted, from git:
       the merge commit Actions checks out for a pull request (`HEAD^1..HEAD`), and for a push the
       single commit whose only parent is --push-before. A diff that cannot be read that way, or
       reads empty, plans the platform and core_native legs. Unknown events plan every leg.
-      --conformance-only and --discover-only apply only to workflow_dispatch; they cannot change an
-      automatic event's plan.
+      --conformance-only applies only to workflow_dispatch; it cannot change an automatic event's
+      plan.
 
   plan-apple-legs require-leg PLANNED RESULT
       Exits 0 only for (PLANNED=true, RESULT=success) or (PLANNED=false, RESULT=skipped). Every
@@ -134,10 +133,8 @@ def core_native_affecting(path: str) -> bool:
 GATE_EVENTS = ("pull_request", "push")
 
 
-def plan(event: str, changed: list[str] | None, conformance_only: bool = False, discover_only: bool = False) -> tuple[bool, bool, str]:
+def plan(event: str, changed: list[str] | None, conformance_only: bool = False) -> tuple[bool, bool, str]:
     """(platform, conformance, reason). `changed` is None when the diff could not be read."""
-    if event == "workflow_dispatch" and discover_only:
-        return False, False, "manual dispatch requested Discover proofs only (not a full release run)"
     if event == "workflow_dispatch" and conformance_only:
         return False, True, "manual dispatch requested conformance only (not a full release run)"
     if event not in GATE_EVENTS:
@@ -190,9 +187,9 @@ def push_diff(before: str) -> list[str] | None:
     return names_between("HEAD^1", "HEAD")
 
 
-def plan_core_native(event: str, changed: list[str] | None, conformance_only: bool = False, discover_only: bool = False) -> bool:
+def plan_core_native(event: str, changed: list[str] | None, conformance_only: bool = False) -> bool:
     """Whether `:core:macosArm64Test` should run for this event and diff."""
-    if event == "workflow_dispatch" and (discover_only or conformance_only):
+    if event == "workflow_dispatch" and conformance_only:
         return False
     if event not in GATE_EVENTS:
         return True
@@ -208,7 +205,6 @@ def main() -> int:
     plan_parser.add_argument("--event", required=True)
     plan_parser.add_argument("--changed-files")
     plan_parser.add_argument("--conformance-only", choices=("true", "false"), default="false")
-    plan_parser.add_argument("--discover-only", choices=("true", "false"), default="false")
     plan_parser.add_argument("--push-before", default="", help="The push event's `before` SHA")
     require = commands.add_parser("require-leg")
     require.add_argument("planned")
@@ -234,21 +230,19 @@ def main() -> int:
             changed = merge_diff()
         else:
             changed = push_diff(arguments.push_before)
-    platform, conformance, reason = plan(arguments.event, changed, arguments.conformance_only == "true", arguments.discover_only == "true")
-    core_native = plan_core_native(arguments.event, changed, arguments.conformance_only == "true", arguments.discover_only == "true")
-    discover = conformance or (arguments.event == "workflow_dispatch" and arguments.discover_only == "true")
+    platform, conformance, reason = plan(arguments.event, changed, arguments.conformance_only == "true")
+    core_native = plan_core_native(arguments.event, changed, arguments.conformance_only == "true")
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(summary, "a", encoding="utf-8") as handle:
             handle.write(f"Apple leg plan: platform={str(platform).lower()}, "
                          f"core_native={str(core_native).lower()}, "
-                         f"conformance={str(conformance).lower()}, discover={str(discover).lower()}. {reason}\n\n")
+                         f"conformance={str(conformance).lower()}. {reason}\n\n")
     print(f"APPLE LEG PLAN platform={str(platform).lower()} "
           f"core_native={str(core_native).lower()} "
-          f"conformance={str(conformance).lower()} discover={str(discover).lower()}: {reason}", file=sys.stderr)
+          f"conformance={str(conformance).lower()}: {reason}", file=sys.stderr)
     print(f"platform={str(platform).lower()}")
     print(f"core_native={str(core_native).lower()}")
     print(f"conformance={str(conformance).lower()}")
-    print(f"discover={str(discover).lower()}")
     return 0
 
 

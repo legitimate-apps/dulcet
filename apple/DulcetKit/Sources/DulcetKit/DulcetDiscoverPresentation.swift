@@ -1,18 +1,23 @@
 import Foundation
 import Observation
 
+/// A page of the catalogue. `known` is what led there: it stands on the page until the page itself is read.
 public enum DulcetDiscoverDestination: Hashable, Sendable {
-    case artist(mbid: String)
-    case album(mbid: String, releaseId: String?)
+    case artist(mbid: String, known: DulcetDiscoverItem? = nil)
+    case album(mbid: String, releaseId: String?, known: DulcetDiscoverItem? = nil)
     case item(DulcetDiscoverItem, source: DulcetWishSource)
     public init(item: DulcetDiscoverItem, source: DulcetWishSource? = nil) {
         guard ["artist", "album", "song"].contains(item.kind), item.target?.kind == item.kind else {
             self = .item(item, source: source ?? .init(type: "search", id: item.id)); return
         }
         switch item.target?.kind {
-        case "artist": self = .artist(mbid: item.target!.mbid)
-        case "album": self = .album(mbid: item.target!.mbid, releaseId: nil)
-        default: self = .item(item, source: source ?? .init(type: "search", id: item.id))
+        case "artist": self = .artist(mbid: item.target!.mbid, known: item)
+        case "album": self = .album(mbid: item.target!.mbid, releaseId: nil, known: item)
+        default:
+            // A song from Search opens the album it was found on.
+            if let album = item.albumTarget, source == nil { self = .album(mbid: album.mbid, releaseId: nil) } else {
+                self = .item(item, source: source ?? .init(type: "search", id: item.id))
+            }
         }
     }
 }
@@ -43,18 +48,21 @@ public struct DulcetDiscoverStatus: Sendable {
     public let error: DulcetDiscoverFailure?
     public let connection: String
     public let now: Date
-    public init(age: DulcetDiscoverAge?, error: DulcetDiscoverFailure?, connection: String, now: Date = .now) {
-        self.age = age; self.error = error; self.connection = connection; self.now = now
+    /// Something read before is on screen, though none of it says when that was.
+    public let hasResults: Bool
+    public init(age: DulcetDiscoverAge?, error: DulcetDiscoverFailure?, connection: String, now: Date = .now, hasResults: Bool = false) {
+        self.age = age; self.error = error; self.connection = connection; self.now = now; self.hasResults = hasResults
     }
     /// The Discover transport uses this code for an unanswered server, as well as
     /// reads the library reader cannot send. The device's path comes from the session.
     var serverReadFailed: Bool { error?.code == "offline" }
 
     static func home(_ home: DulcetDiscoverHome, connection: String) -> Self {
+        let hasResults = home.shelves.contains { $0.page != nil }
         let shelves = home.shelves.map {
-            Self(age: $0.page?.age, error: $0.error ?? $0.page?.refreshError, connection: connection)
+            Self(age: $0.page?.age, error: $0.error ?? $0.page?.refreshError, connection: connection, hasResults: hasResults)
         }
-        let statuses = shelves + [Self(age: nil, error: home.wishesError, connection: connection)]
+        let statuses = shelves + [Self(age: nil, error: home.wishesError, connection: connection, hasResults: hasResults)]
         return statuses.first(where: \.serverReadFailed)
             ?? statuses.first(where: { $0.error?.code == "rate-limited" })
             ?? statuses.first(where: { $0.error != nil && $0.error?.code != "cancelled" && $0.age == nil })
@@ -80,7 +88,7 @@ public struct DulcetDiscoverStatus: Sendable {
         if error.code == "cancelled" { return nil }
         // An answer still on screen already says the refresh failed, with its age (`ageText`).
         if age != nil { return nil }
-        return DulcetStrings.discoverReadFailed
+        return hasResults ? DulcetStrings.discoverReadFailed : DulcetStrings.discoverLoadFailed
     }
     /// Whether the answer on screen is older than it should be: the server served a stale copy
     /// because its source was unreachable, or this device's refresh failed.
@@ -215,16 +223,37 @@ public struct DulcetDiscoverStatus: Sendable {
     var requestedReleaseId: String?
     @ObservationIgnored private let selection = DulcetDiscoverDetailSelection()
     @ObservationIgnored private var operation: (any DulcetLibraryReaderCancellable)?
+    /// A source behind the server can need longer than one answer may take. The server goes on asking it, so an open
+    /// page asks again by itself, and only then says that it couldn't.
+    private static let waits: [TimeInterval] = [3, 6, 12, 25]
+    @ObservationIgnored private var tries = 0
+    @ObservationIgnored private var retry: Task<Void, Never>?
     init(reader: any DulcetDiscoverReading) { self.reader = reader }
     func load(_ destination: DulcetDiscoverDestination) {
         switch destination {
-        case let .artist(mbid): loadArtist(mbid)
-        case let .album(mbid, releaseId): loadAlbum(mbid, releaseId: releaseId)
+        case let .artist(mbid, _): loadArtist(mbid)
+        case let .album(mbid, releaseId, _): loadAlbum(mbid, releaseId: releaseId)
         case .item: break
         }
     }
-    func loadArtist(_ mbid: String) {
+    func loadArtist(_ mbid: String) { tries = 0; readArtist(mbid) }
+    func loadAlbum(_ mbid: String, releaseId: String?) { tries = 0; readAlbum(mbid, releaseId: releaseId) }
+    private func failed(_ error: DulcetDiscoverFailure, _ generation: Int, again: @escaping () -> Void) {
+        guard error.code == "upstream-unavailable", tries < Self.waits.count else {
+            loading = false; self.error = error
+            return
+        }
+        // A source that is pausing can name minutes. The person isn't left waiting for those: the page says so and offers Try Again.
+        let wait = Self.waits[tries]
+        tries += 1
+        retry = Task { [weak self] in
+            guard (try? await Task.sleep(for: .seconds(wait))) != nil, self?.selection.accepts(generation) == true else { return }
+            again()
+        }
+    }
+    private func readArtist(_ mbid: String) {
         let generation = selection.begin()
+        retry?.cancel()
         DulcetUIProofMarkers.detail("loadArtist", context: "model=\(ObjectIdentifier(self)) reader=\(ObjectIdentifier(reader)) mbid=\(mbid) generation=\(generation)")
         operation?.cancel(); loading = true; loadingMore = false; error = nil
         operation = reader.artist(mbid: mbid) { [weak self] result in
@@ -233,12 +262,15 @@ public struct DulcetDiscoverStatus: Sendable {
             let outcome = switch result { case .success: "success"; case let .failure(error): error.code }
             DulcetUIProofMarkers.detail("artistCompletion", context: "model=\(ObjectIdentifier(self)) generation=\(generation) accepted=\(accepted) result=\(outcome)")
             guard accepted else { return }
-            self.loading = false
-            switch result { case let .success(value): self.artist = value; case let .failure(error): self.error = error }
+            switch result {
+            case let .success(value): self.loading = false; self.artist = value
+            case let .failure(error): self.failed(error, generation) { [weak self] in self?.readArtist(mbid) }
+            }
         }
     }
-    func loadAlbum(_ mbid: String, releaseId: String?) {
+    private func readAlbum(_ mbid: String, releaseId: String?) {
         let generation = selection.begin()
+        retry?.cancel()
         DulcetUIProofMarkers.detail("loadAlbum", context: "model=\(ObjectIdentifier(self)) reader=\(ObjectIdentifier(reader)) mbid=\(mbid) release=\(releaseId ?? "nil") generation=\(generation)")
         operation?.cancel(); requestedReleaseId = releaseId; loading = true; loadingMore = false; error = nil
         operation = reader.album(mbid: mbid, releaseId: releaseId) { [weak self] result in
@@ -247,8 +279,10 @@ public struct DulcetDiscoverStatus: Sendable {
             let outcome = switch result { case .success: "success"; case let .failure(error): error.code }
             DulcetUIProofMarkers.detail("albumCompletion", context: "model=\(ObjectIdentifier(self)) generation=\(generation) accepted=\(accepted) result=\(outcome)")
             guard accepted else { return }
-            self.loading = false
-            switch result { case let .success(value): self.album = value; case let .failure(error): self.error = error }
+            switch result {
+            case let .success(value): self.loading = false; self.album = value
+            case let .failure(error): self.failed(error, generation) { [weak self] in self?.readAlbum(mbid, releaseId: releaseId) }
+            }
         }
     }
     func loadMoreArtist(_ mbid: String) {
@@ -280,6 +314,6 @@ public struct DulcetDiscoverStatus: Sendable {
     }
     func close() {
         DulcetUIProofMarkers.detail("close", context: "model=\(ObjectIdentifier(self)) reader=\(ObjectIdentifier(reader)) loading=\(loading) albumPresent=\(album != nil)")
-        selection.close(); operation?.cancel(); operation = nil; loading = false
+        selection.close(); operation?.cancel(); operation = nil; retry?.cancel(); loading = false; loadingMore = false
     }
 }

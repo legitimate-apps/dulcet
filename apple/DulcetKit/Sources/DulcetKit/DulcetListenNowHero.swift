@@ -137,9 +137,9 @@ private struct DulcetListenNowPickCard: View {
 
     private var card: some View {
         content
-        // The card's colour is its artwork's: the field the player draws behind the same cover.
+        // The card's colour is that of the cover it shows first: the field the player draws behind it.
         .background {
-            DulcetPlayerBackdrop(artwork: pick.artworks.first ?? DulcetArtwork.derived(seed: pick.id, serverID: String(), artworkKey: nil))
+            DulcetPlayerBackdrop(artwork: pick.covers(withoutPicture: page.coverless).first ?? DulcetArtwork.derived(seed: pick.id, serverID: String(), artworkKey: nil))
         }
         .clipShape(RoundedRectangle(cornerRadius: DulcetListenNowHeroMetrics.cornerRadius, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: DulcetListenNowHeroMetrics.cornerRadius, style: .continuous))

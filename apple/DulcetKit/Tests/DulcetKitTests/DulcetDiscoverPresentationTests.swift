@@ -49,7 +49,7 @@ import Testing
         let unknown = DulcetDiscoverStatus(age: .init(receivedAt: now, stale: true), error: nil, connection: "online", now: now)
         #expect(unknown.ageText == DulcetStrings.discoverShowingEarlierResults, "an unknown age is never zero")
         let nothingShown = DulcetDiscoverStatus(age: nil, error: failure, connection: "online", now: now)
-        #expect(nothingShown.notice == DulcetStrings.discoverReadFailed, "without an answer the failure is stated in its place")
+        #expect(nothingShown.notice == DulcetStrings.discoverLoadFailed, "without an answer the failure is stated in its place")
     }
     private func relative(_ seconds: TimeInterval, now: Date) -> String {
         let formatter = RelativeDateTimeFormatter()

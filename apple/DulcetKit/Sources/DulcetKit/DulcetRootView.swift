@@ -896,7 +896,8 @@ private struct DulcetCompactShell: View {
                 let lit = store.sidebarRow.flatMap { sidebar.entry(for: $0, chosen: chosenEntry) }
                 ForEach(sidebar.sections.filter { $0.id != .places }) { section in
                     TabSection {
-                        ForEach(section.listedEntries(folded: store.foldedLists, keeping: lit)) { sidebarTab($0) }
+                        // A tab's label takes no arrow, so a folder opens as its page and lists nothing here.
+                        ForEach(section.listedEntries(folded: sidebar.folded, keeping: lit)) { sidebarTab($0) }
                     } header: {
                         if let title = section.title { Text(title) }
                     }
@@ -913,7 +914,7 @@ private struct DulcetCompactShell: View {
                             let isFolded = store.foldedLists.contains(list.id)
                             Button(isFolded ? DulcetStrings.unfold(row.title) : DulcetStrings.fold(row.title),
                                    systemImage: isFolded ? "chevron.right" : "chevron.down") { store.fold(list.id, !isFolded) }
-                                .accessibilityIdentifier("dulcet.sidebar.fold.\(list.id.rawValue)")
+                                .accessibilityIdentifier("dulcet.sidebar.fold.\(list.id.name)")
                         }
                     }
                 }
@@ -1055,7 +1056,7 @@ private struct DulcetCompactShell: View {
 
     private var sidebarContent: DulcetMacSidebarContent {
         listsLibrary
-            ? DulcetMacSidebarContent(store: store, playlists: sidebarPlaylists.window?.items ?? [],
+            ? DulcetMacSidebarContent(store: store, playlists: sidebarPlaylists.window?.items ?? [], folders: sidebarPlaylists.window?.playlistFolders,
                                       serverPlaylists: sidebarServerPlaylists.window?.items ?? [],
                                       pinned: sidebarPinned.window?.items ?? [])
             : DulcetMacSidebarContent(hasLibrary: false)

@@ -1123,6 +1123,23 @@ No admin Wishlist tool exists. Client `/rest` contracts are
 [dulcetDiscover](../dulcet-server/dulcet-discover-extension.md) and
 [dulcetWishlist](../dulcet-server/dulcet-wishlist-extension.md).
 
+## Optional playlist folders, version 1
+
+`dulcet.playlistFolders` is how a user sorts the playlists of their My Library. Folders are the user's own: nobody
+else sees them, and a shared playlist can be in another folder for each of its people.
+
+| Resource | Scope |
+|---|---|
+| GET, POST `/me/playlist-folders` | user:read, user:write |
+| PATCH, DELETE `/me/playlist-folders/{folderId}` | user:write, user:delete |
+| PUT, DELETE `/me/playlist-folders/{folderId}/playlists/{playlistId}` | user:write |
+
+`parentId` puts a folder into another one; null is the top. Deleting a folder deletes no playlist: what was in it moves
+up to where it was. Moving a folder into itself, or into one below it, is `409 conflict`. A playlist is in one folder at
+most, so putting it into another takes it out of the first. The change feed doesn't carry folders; read them again when
+your view opens. An app that uses `/rest` finds the same in
+[dulcetPlaylistFolders](../dulcet-server/dulcet-playlist-folders-extension.md).
+
 ## Optional playlist maker, version 1
 
 `dulcet.playlistMaker` lets a listener ask for a playlist in their own words and have a language
@@ -1227,12 +1244,18 @@ logged, and goes only to the address it was entered for. An artist that Lidarr d
 this one album monitored and nothing else, now or later, so that one request never brings a whole discography.
 What Lidarr already has stays as it is: only the requested album is monitored and searched for. Lidarr takes
 nothing that turns up later for an artist it doesn't monitor, so that one search runs again once a day until the album is there.
+The wish says `unavailable` when the album isn't on its way after an hour, or after a day for an artist Lidarr
+monitors. It is looked for all the same, and says `searching` again once a download runs.
 
 **An album without a MusicBrainz id.** While requests go somewhere, `/discover/search?kind=album` answers from
 Deezer's open catalogue, which is there at once, and from MusicBrainz only when that doesn't answer. Such an
 album has `externalIds.deezerAlbumId`; `deezer:` and that number stand for it in `/discover/albums/{mbid}`. What
 the server has of it is judged by artist and title, whatever the edition. A wish takes that id as it is and is
-there at once. Its `match` is `pending` until the server has found the album at MusicBrainz, then `found`, and
+there at once. The list is in the order of what was most likely meant: a well-known album of exactly that name, the
+songs of that name people know with the albums they are on, then the other albums, imitations last. With
+`withSongs=true` those songs are items of their own (`kind` is `song`), with `externalIds.isrc` for a wish and
+`externalIds.deezerAlbumId` for the album they were found on. The `match` of an album's wish is `pending` until the
+server has found the album at MusicBrainz, then `found`, and
 the wish has both ids; only then is there a job. When it can't be certain, `match` is `none`: nothing is fetched,
 the wish stays `wanted`, and the server looks again after a week. An administrator can say which album it is, with
 PATCH `/admin/wishes/{wishId}` and `{"externalIds": {"musicbrainzReleaseGroupId": "..."}}`; once an album is

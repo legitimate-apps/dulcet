@@ -14,12 +14,15 @@ class FakeLidarr(val key: String = "canary-lidarr-key-7731") : AutoCloseable {
     val requests = CopyOnWriteArrayList<Request>()
     val albums = CopyOnWriteArrayList<JsonObject>()
     val searched = CopyOnWriteArrayList<Int>()
+    /** Albums it is downloading, and whether that is going well. */
+    val queue = mutableMapOf<Int, String>()
     /** Whether it monitors an artist; one that isn't here is monitored. */
     val artists = mutableMapOf<Int, Boolean>()
     /** What its own catalogue knows, by release group. */
     val catalogue = mutableMapOf<String, JsonObject>()
     @Volatile var appName = "Lidarr"
     @Volatile var version = "3.1.0.4875"
+    @Volatile var recycleBin = "/bin"
     /** Answers this to every request instead. */
     @Volatile var refuse: Int? = null
     /** Refuses only to add an album. */
@@ -51,7 +54,9 @@ class FakeLidarr(val key: String = "canary-lidarr-key-7731") : AutoCloseable {
     }
     fun writes() = requests.filter { it.method != "GET" }
     private fun answer(method: String, path: String, query: Map<String, String>, body: JsonObject?): Pair<Int, JsonElement> = when ("$method $path") {
+        "GET config/mediamanagement" -> 200 to j("recycleBin" to recycleBin)
         "GET system/status" -> 200 to j("appName" to appName, "version" to version)
+        "GET queue/details" -> query.getValue("albumIds").toInt().let { id -> 200 to JsonArray(listOfNotNull(queue[id]?.let { j("albumId" to id, "trackedDownloadStatus" to it) })) }
         "GET rootfolder" -> 200 to JsonArray(listOf(j("id" to 1, "path" to "/music")))
         "GET qualityprofile" -> 200 to JsonArray(listOf(j("id" to 4, "name" to "Lossless")))
         "GET metadataprofile" -> 200 to JsonArray(listOf(j("id" to 1, "name" to "Standard")))

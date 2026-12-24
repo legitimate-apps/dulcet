@@ -139,6 +139,26 @@ class ConnectionTlsEnrollmentTest {
                             assertTrue(fixture.requests.all { it.port == fixture.port(1) && it.path.endsWith("/semanticRefusal.view") })
                             println("CONNECTIONS refusal headers=401,403,429 shapes=5 cut-body=15 requests=15 alias-cycles=0 retry-after=7")
                         } finally { client.close(); fixture.cutSemanticStatus = null }
+
+                        // A restored server: every address answers as another instance. The songs it still
+                        // names keep the account going, first one way and then back to the earlier instance.
+                        ConnectionRouteRegistry.forget(anchor.accountId)
+                        ConnectionEnrollmentStore(env.database).restore(anchor)
+                        env.driverForTest().execute(null, """INSERT INTO cache_track(server_id, raw_id, title, normalized_title,
+                            album_title, normalized_album_title, artist_name, duration_milliseconds, issue_seq, last_access_wall)
+                            VALUES ('${anchor.accountId}', 'kept', 'Kept', 'kept', 'Album', 'album', 'Artist', 60000, 1, 1),
+                                   ('${anchor.accountId}', 'also', 'Also', 'also', 'Album', 'album', 'Artist', 61000, 1, 1)""", 0)
+                        val gate = ServerIdentityGate(env.database, anchor.accountId, savedRequest)
+                        for (instance in listOf("restored-lineage", "fixture-lineage")) {
+                            fixture.lineage = instance
+                            // The first check finds the routes set aside for their new instance.
+                            val outcomes = List(2) { runBlocking { gate.validate() } }
+                            assertNull(outcomes.last(), "$instance: $outcomes")
+                            assertEquals(ServerIdentityPolicy.identity("dulcet", instance), ServerIdentityStore(env.database).read(anchor.accountId))
+                            val lease = runBlocking { ConnectionRouteRegistry.acquireSelection(anchor.normalizedBaseUrl, "listener") }.lease
+                            assertEquals(instance, assertNotNull(lease, "$instance: ordinary requests have an address again").instanceId)
+                            assertIs<AccountConnectionResult.Connected>(runBlocking { AccountConnector().connect(savedRequest) })
+                        }
                     } finally { ConnectionRouteRegistry.forget(anchor.accountId) }
                 }
             } finally {
@@ -155,6 +175,7 @@ class ConnectionTlsEnrollmentTest {
         val requests = CopyOnWriteArrayList<Request>()
         @Volatile var redirectExtensionsOutsideBase = false
         @Volatile var afterPing: (() -> Unit)? = null
+        @Volatile var lineage = "fixture-lineage"
         @Volatile var cutSemanticStatus: Int? = null
         private val servers: List<HttpsServer>
         init {
@@ -193,8 +214,13 @@ class ConnectionTlsEnrollmentTest {
                     if (call.requestURI.path == "/music/rest/ping.view") afterPing?.invoke()
                     val localBase = "https://localhost:${server.address.port}/music"
                     val response = when (call.requestURI.path) {
-                        "/.well-known/dulcet", "/music/.well-known/dulcet" -> """{"standard":"dulcet","apis":[{"version":"1","baseUrl":"$localBase/dulcet/v1","status":"current"}],"server":{"instanceId":"${if (server.address.port == port(2)) "different-lineage" else "fixture-lineage"}"},"authorizationServer":"$localBase"}"""
+                        "/.well-known/dulcet", "/music/.well-known/dulcet" -> """{"standard":"dulcet","apis":[{"version":"1","baseUrl":"$localBase/dulcet/v1","status":"current"}],"server":{"instanceId":"${if (server.address.port == port(2)) "different-lineage" else lineage}"},"authorizationServer":"$localBase"}"""
                         "/music/rest/getOpenSubsonicExtensions.view" -> envelope("\"openSubsonicExtensions\":[{\"name\":\"formPost\",\"versions\":[1]},{\"name\":\"dulcetRoutes\",\"versions\":[1]}]")
+                        "/music/rest/getSong.view" -> {
+                            val id = Regex("(?:^|&)id=([a-z]+)").find("${query.orEmpty()}&$body")?.groupValues?.get(1)
+                            val (title, seconds) = if (id == "kept") "Kept" to 60 else "Also" to 61
+                            envelope("\"song\":{\"id\":\"$id\",\"title\":\"$title\",\"album\":\"Album\",\"artist\":\"Artist\",\"duration\":$seconds}")
+                        }
                         "/music/rest/getUser.view" -> envelope("\"user\":{\"username\":\"listener\",\"downloadRole\":true}")
                         "/music/rest/getDulcetConnections.view" -> envelope(""""dulcetConnections":{"version":1,"revision":7,"instanceId":"fixture-lineage","principal":{"id":"fixture-user","username":"listener"},"routes":[{"id":"home","baseUrl":"${base(0)}","role":"private","priority":0},{"id":"remote","baseUrl":"${base(1)}","role":"public","priority":1},{"id":"different","baseUrl":"${base(2)}","role":"private","priority":2},{"id":"bad-name","baseUrl":"https://127.0.0.1:${port(3)}/music","role":"private","priority":3},{"id":"http","baseUrl":"http://localhost:${port(4)}/music","role":"local","priority":4}],"legacyOwnershipAnchors":[],"authAliases":[]}""")
                         else -> envelope()

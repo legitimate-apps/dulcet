@@ -254,6 +254,9 @@ internal fun PhoneMenuItem(
 ) = DropdownMenuItem(text, onClick, modifier, leadingIcon, trailingIcon, enabled, colors,
     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp))
 
+/** Words at the top of a menu, on its items' text line. */
+internal fun Modifier.menuHeading(): Modifier = padding(horizontal = DulcetSpacing.m, vertical = DulcetSpacing.s)
+
 /**
  * For a full-width item of a lazy list with 16 dp horizontal content padding, when the item carries
  * its own 16 dp keyline (a [ListItem], a scrolling chip row, the detail buttons). It undoes the

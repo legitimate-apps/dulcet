@@ -2,6 +2,7 @@ package com.legitimateapps.dulcet.server
 
 import com.legitimateapps.dulcet.server.api.TopSongs
 import com.legitimateapps.dulcet.server.discover.FirstReleases
+import com.legitimateapps.dulcet.server.discover.SongOrder
 import com.legitimateapps.dulcet.server.discover.SongTitles
 import java.time.Instant
 import java.time.LocalDate
@@ -29,6 +30,8 @@ class HomeStorefront(private val ctx: ServerContext, private val zone: ZoneId = 
         const val TURN_POOL = 60
         const val TURN_LEAD = 5
         const val TURN_LEAD_POOL = 20
+        /** Songs of one artist among Top Songs. */
+        const val PER_ARTIST = 2
         private val seasonStart = MonthDay.of(11, 15)
         fun inSeason(today: LocalDate) = MonthDay.from(today) >= seasonStart
         private val becauseIds = List(SEEDS) { "because${it + 1}" }
@@ -46,7 +49,7 @@ class HomeStorefront(private val ctx: ServerContext, private val zone: ZoneId = 
             "newReleases" -> of("New Releases", "Albums released in the last four months", "album", newReleases(user, today, limit))
             "newSongs" -> of("Best New Songs", "The most popular song from each new release", "track", newSongs(user, today, limit))
             "essentials" -> of("Essentials You Haven't Played", "Well-known albums you have not played or added", "album", essentials(user, today, limit))
-            "topSongs" -> of("Top Songs", "The most popular songs on your server", "track", topSongs(user, limit))
+            "topSongs" -> of("Top Songs", "The most popular songs on your server", "track", topSongs(user, today, limit))
             "christmas" -> of("Christmas", "Christmas and holiday albums", "album", if (inSeason(today)) christmas(user, limit) else emptyList())
             "hiRes" -> of("Hi-Res Lossless", "Albums above CD quality: 24-bit, over 48 kHz", "album", hiRes(user, today, limit))
             "hearTheRest" -> of("Hear the Rest", "Albums you have some songs from", "album", hearTheRest(user, limit))
@@ -159,7 +162,59 @@ class HomeStorefront(private val ctx: ServerContext, private val zone: ZoneId = 
         return (lead + (turn - lead.toSet())).take(limit)
     }
 
-    private fun topSongs(user: String, limit: Int): List<String> {
+    private fun topSongs(user: String, today: LocalDate, limit: Int): List<String> =
+        // One order or the other for the whole shelf: while the ranks come in, artist by artist, it would change all the time.
+        if (ctx.artistPopularity.rankedThroughout()) bestKnown(user, today, limit) else mostListened(user, limit)
+
+    /**
+     * What most people know, across genres: by Deezer's rank, which compares songs of different artists. ListenBrainz's
+     * listeners prefer rock. A list of what is played now is full of new songs and, in December, of Christmas songs. So
+     * those said to be Christmas songs are left out, and one that may be, or came out within the last year, stands at
+     * most [SongOrder.LIFT] places above its place by listeners, as within an artist. An artist Deezer doesn't know has
+     * only that place.
+     */
+    private fun bestKnown(user: String, today: LocalDate, limit: Int): List<String> {
+        class Song(val id: String, val artistId: String, val title: String, val albumId: String, val released: String?, val listed: Boolean, val credits: Set<String>, val figure: Long)
+        class Entry(val copies: List<Song>, val place: Int)
+        val seasonal = seasonalAlbums()
+        fun chosen(rows: Int): List<String> {
+            fun by(table: String, figure: String) = ctx.db.read {
+                query(
+                    """SELECT t.id,t.artist_id,t.title,t.album_id,COALESCE(t.release_date,t.year) AS released,p.$figure AS figure,
+                        (SELECT group_concat(x.artist_id,' ') FROM track_artist x WHERE x.track_id=t.id AND x.role='artist') AS credits
+                        FROM (SELECT track_id,$figure FROM $table ORDER BY $figure DESC,track_id LIMIT ?) p JOIN track t ON t.id=p.track_id WHERE ${tracksVisible(user)} ORDER BY p.$figure DESC,t.id""", rows,
+                ) {
+                    Song(it.string("id"), it.string("artist_id"), it.string("title"), it.string("album_id"), it.stringOrNull("released"), ctx.artistPopularity.isListed(it.string("artist_id")),
+                        it.stringOrNull("credits").orEmpty().split(' ').toSet() + it.string("artist_id"), it.long("figure"))
+                }
+            }.groupBy { it.artistId to SongTitles.work(it.title) }
+            fun festive(copies: List<Song>) = copies.any { it.albumId in seasonal || SeasonalAlbums.isChristmasSong(it.title) }
+            val ranked = by("track_rank", "rank").filterValues { !festive(it) }
+            val heard = by("track_popularity", "listeners")
+            val heardAt = heard.keys.withIndex().associate { it.value to it.index }
+            val entries = ranked.entries.mapIndexedNotNull { place, (song, copies) ->
+                val heldBack = copies.any { SongOrder.season.containsMatchIn(it.title) } || SongOrder.isNew(copies.map { it.released }, today)
+                if (heldBack) heardAt[song]?.let { Entry(copies, maxOf(place, it - SongOrder.LIFT)) } else Entry(copies, place)
+            } + heard.values.mapIndexedNotNull { place, copies -> if (copies.first().listed || festive(copies)) null else Entry(copies, place) }
+            val perArtist = HashMap<String, Int>()
+            val taken = HashMap<String, MutableList<Song>>()
+            return entries.sortedBy { it.place }.asSequence()
+                .filter { entry ->
+                    // Two artists' one song may be held under either's name. Another song of that title has other artists and another rank.
+                    val song = entry.copies.first()
+                    val same = taken.getOrPut(SongTitles.work(song.title)) { ArrayList() }
+                    val new = same.none { other -> other.credits.any(song.credits::contains) || other.listed && song.listed && other.figure == song.figure } &&
+                        song.credits.all { (perArtist[it] ?: 0) < PER_ARTIST }
+                    if (new) { same.add(song); song.credits.forEach { perArtist.merge(it, 1, Int::plus) } }
+                    new
+                }.take(limit)
+                .map { entry -> bestCopy(entry.copies.filter { SongTitles.sameVersion(it.title, entry.copies.first().title) }.map { it.id }) }.toList()
+        }
+        // Enough rows of each list for 50 songs in an ordinary library; all of them when the caller may see too few of those.
+        return chosen(500).takeIf { it.size == limit } ?: chosen(-1)
+    }
+
+    private fun mostListened(user: String, limit: Int): List<String> {
         class Song(val id: String, val artistId: String, val title: String)
         // Enough rows for any shelf size in an ordinary library; all of them when the caller may see too few of those.
         fun ranked(rows: Int): List<String> {
@@ -171,7 +226,7 @@ class HomeStorefront(private val ctx: ServerContext, private val zone: ZoneId = 
             }
             val perArtist = HashMap<String, Int>()
             return songs.groupBy { it.artistId to SongTitles.work(it.title) }.values.asSequence()
-                .filter { perArtist.merge(it.first().artistId, 1, Int::plus)!! <= 2 }.take(limit)
+                .filter { perArtist.merge(it.first().artistId, 1, Int::plus)!! <= PER_ARTIST }.take(limit)
                 .map { copies -> bestCopy(copies.filter { SongTitles.sameVersion(it.title, copies.first().title) }.map { it.id }) }.toList()
         }
         return ranked(1500).takeIf { it.size == limit } ?: ranked(-1)
