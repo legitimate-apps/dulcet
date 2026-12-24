@@ -49,6 +49,8 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
     internal class Original(val key: String, private val read: () -> Image?, private val instead: () -> Image) {
         /** The picture, or the placeholder and false when it cannot be read. */
         fun load(): Pair<Image, Boolean> = runCatching(read).getOrNull()?.let { it to true } ?: (instead() to false)
+        /** The picture, or null when the file has none. Throws when that could not be found out. */
+        fun loadOrThrow(): Image? = read()
     }
 
     /** [image] without the reading, which can take a program or a slow disk and so belongs outside the database. */
@@ -64,7 +66,27 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         return Original(key, { onPictureRead?.invoke(); load(found.source) }, { placeholder(null) })
     }
 
+    /**
+     * The picture in the song file or folder picture [file], for reading it before anybody asks. No copy of
+     * the file's own is kept, since most songs of an album hold the same one. Null when the file is not there.
+     */
+    internal fun ahead(file: Path, embedded: Boolean): Original? {
+        val stamp = readStamp(file) ?: return null
+        return Original(if (embedded) "embedded|$stamp" else stamp, {
+            onPictureRead?.invoke()
+            com.legitimateapps.dulcet.server.musicFile(musicFolder, file)?.let { found ->
+                val bytes = if (!embedded) Files.readAllBytes(found) else cachedPicture(stamp).takeIf { Files.isRegularFile(it) }?.let(Files::readAllBytes) ?: extractAhead(found)
+                bytes?.let { Image(it, sniff(it)) }
+            }
+        }, { placeholder(null) })
+    }
+
+    /** The picture kept under an [Original.key], if there is one. */
+    internal var kept: (key: String) -> ByteArray? = { null }
+    private fun keptImage(key: String): Image? = kept(key)?.let { Image(it, sniff(it)) }
+
     internal var onPictureRead: (() -> Unit)? = null
+    internal var aheadLimitMillis = 30_000L
     internal var identity: (Path) -> String = ::artworkFileIdentity
     private fun stamp(file: Path): String? {
         val files = RequestFiles.current ?: return readStamp(file)
@@ -179,7 +201,9 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
     private fun trackPath(trackId: String): Path? = db.read { string("SELECT path FROM track WHERE id = ?", trackId) }?.let(musicFolder::resolve)
 
     private fun load(source: Source): Image? = when (source) {
-        is Source.FolderFile -> com.legitimateapps.dulcet.server.musicFile(musicFolder, source.path)?.let(Files::readAllBytes)?.let { Image(it, sniff(it)) }
+        is Source.FolderFile -> com.legitimateapps.dulcet.server.musicFile(musicFolder, source.path)?.let { file ->
+            keptImage(identity(file)) ?: Files.readAllBytes(file).let { Image(it, sniff(it)) }
+        }
         is Source.Embedded -> com.legitimateapps.dulcet.server.musicFile(musicFolder, source.path)?.let(::embeddedImage)
         is Source.Remote -> source.image
     }
@@ -187,11 +211,15 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
     // Fixed stripes avoid an unbounded path-to-lock map and duplicate concurrent extraction.
     private val embeddedLocks = Array(64) { Any() }
 
+    private fun cachedPicture(stamp: String): Path = cacheFolder.resolve("art/embedded").resolve(stamp.take(2)).resolve(stamp)
+
     /** Source resolution and account access run before this cache is consulted. */
     private fun embeddedImage(file: Path): Image? = synchronized(embeddedLocks[(file.hashCode() and Int.MAX_VALUE) % embeddedLocks.size]) {
         val key = artworkFileIdentity(file)
-        val cached = cacheFolder.resolve("art/embedded").resolve(key.take(2)).resolve(key)
+        val cached = cachedPicture(key)
         if (Files.isRegularFile(cached)) return@synchronized Files.readAllBytes(cached).let { Image(it, sniff(it)) }
+        // Read ahead, or for the Dulcet API: that one is shared by all songs that hold the same picture.
+        keptImage("embedded|$key")?.let { return@synchronized it }
         val bytes = extractEmbedded(file) ?: return@synchronized null
         // Do not persist an extraction that raced a retag or file replacement.
         if (key == artworkFileIdentity(file)) {
@@ -205,9 +233,25 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         Image(bytes, sniff(bytes))
     }
 
-    private fun extractEmbedded(file: Path): ByteArray? {
-        val process = ProcessBuilder(listOf(ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin") + AUDIO_INPUT_ARGS + listOf("-i", file.toString(), "-an", "-map", "0:v:0", "-c:v", "copy", "-frames:v", "1", "-f", "image2pipe", "-"))
+    /** Null only when ffmpeg went through the file and found none; not when it could not start or had to be stopped. */
+    private fun extractAhead(file: Path): ByteArray? {
+        val process = startExtraction(file, listOf("nice", "-n", "19"))
+        // Reading what it prints has no end of its own while a drive hangs.
+        val stopped = java.util.concurrent.atomic.AtomicBoolean()
+        java.util.concurrent.CompletableFuture.delayedExecutor(aheadLimitMillis, TimeUnit.MILLISECONDS).execute { if (process.isAlive) { stopped.set(true); process.destroyForcibly() } }
+        val bytes = process.inputStream.readBytes()
+        val exit = process.waitFor()
+        // 126 and 127 come from nice, for a program it cannot run; 128 and a signal's number from one that was ended.
+        if (stopped.get() || exit == 126 || exit == 127 || exit in 129..159) throw java.io.IOException("ffmpeg did not finish: $exit")
+        return bytes.takeIf { it.isNotEmpty() && exit == 0 }
+    }
+
+    private fun startExtraction(file: Path, before: List<String> = emptyList()): Process =
+        ProcessBuilder(before + listOf(ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin") + AUDIO_INPUT_ARGS + listOf("-i", file.toString(), "-an", "-map", "0:v:0", "-c:v", "copy", "-frames:v", "1", "-f", "image2pipe", "-"))
             .redirectError(ProcessBuilder.Redirect.DISCARD).start()
+
+    private fun extractEmbedded(file: Path): ByteArray? {
+        val process = startExtraction(file)
         val bytes = process.inputStream.readBytes()
         if (!process.waitFor(30, TimeUnit.SECONDS)) process.destroyForcibly()
         return bytes.takeIf { it.isNotEmpty() && process.exitValue() == 0 }

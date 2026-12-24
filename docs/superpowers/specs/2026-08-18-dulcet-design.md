@@ -8775,6 +8775,32 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-23 — An added album brings its songs into My Library, and one song can leave alone (§29.9;
+`dulcetLibrary` version 3).** An added album stood under Albums only: its songs were missing under Songs, in
+their count and in Shuffle, and removing one song removed the album. With `albumSongs=true` the server lists
+and counts them, worked out on every read and stored nowhere, so a song a scan brings is in at once. Removing
+one song replaces the album's row by rows for its other songs. A scan moves no library clock, so the answer
+also has a figure over the song ids (`songSet`), which the app compares and checks its own set against. The
+probe the app sends at each start used to compare the clock alone. The answer says when each item was added
+too (`dulcetAdded`), and Recently Added goes by it. The server's tables stay as they are, the device keeps the
+time in a new column (20.sqm), and without the parameter the answers are version 2's. On versions 1 and 2 the
+app behaves as before.
+
+**2026-12-23 — My Library holds what was added; music that is only downloaded is under Downloaded (§29.9).**
+This replaces the choice of 2026-11-26, which merged downloads into My Library because Library showed its
+empty invitation to a person who had only downloaded music. Library has shown a page with their downloads
+instead since, and Downloaded has its own row. Merged in, the songs of a downloaded playlist stood among the
+person's own albums, artists and songs, and in their counts. A download still writes nothing to the server.
+
+**2026-12-23 — Dulcet Server reads covers before they are asked for (§29).** The first page to show an
+album waited until each of its songs' pictures had been read. After a start and after a scan the server
+now reads the ones it does not know, one file at a time at the lowest priority, the newest and the most
+played albums first. It waits while a scan runs, music is transcoded or a request is being answered, a
+long download for its first half minute. What was read is remembered by the file's identity, so a restart
+goes on where it stopped, and a file without a picture is asked once until it changes. A page that meets
+an unread cover reads it as before. The address of a picture is given out before it is written down, so
+asking for addresses no longer waits for a scan to finish writing.
+
 **2026-12-23 — On Apple, Next plays the song that is prepared already (§12.8).** Every Next used to throw the
 preloaded item away and open the same song again, so on a slow link the listener waited for bytes that had just
 been there. Next now takes the item over when its first bytes are here and it is the entry Next goes to; the
@@ -10104,7 +10130,7 @@ twice, two releases of one release group with one cover. Rows with no id are kep
 "New releases" with no Cover Art Archive image still show the placeholder note (the archive has no
 art for them, OBSERVED); falling back to the artist's photo is open.
 
-**2026-11-26 — Downloaded music is in My Library on this device (§29.9, §16.14).**
+**2026-11-26 — Downloaded music is in My Library on this device (§29.9, §16.14).** (Replaced on 2026-12-23.)
 Seen on an iPhone against a Dulcet Server: an album and a playlist were downloaded and played
 offline, yet Library > Albums showed the empty "Your Library Starts Here" invitation, because the
 person had added nothing to My Library, and offline Library > Songs said "Couldn't Refresh" over
@@ -17793,7 +17819,7 @@ difference are recorded in `docs/dulcet-server/README.md`.
 
 ### 29.9 My Library in the apps
 
-The client side of `dulcetLibrary` v1. Code: `core/.../MyLibrary.kt` (detection, refresh, read
+The client side of `dulcetLibrary` v1 to v3. Code: `core/.../MyLibrary.kt` (detection, refresh, read
 model, presentation), the favourites outbox (`MutationField.InLibrary`), `AppleMyLibraryClient` and
 `AndroidMyLibrary`. Tests: `MyLibraryTest`, against an in-process server that follows the wire
 contract.
@@ -17835,16 +17861,21 @@ the device, offline included.
 **Refresh.** The reader traps hold (TRAPS 18–19): there is no change token, `changed` is compared
 for equality only, offset paging is not a snapshot, and `lastScan` is never read for user state.
 
-1. Probe with `size=1`. If `changed` equals the clock of the last complete read, nothing changed.
+1. Probe with `size=1`. If `changed` equals the clock of the last complete read, nothing changed. From
+   version 3 on the clock held is `changed` with the answer's `songCount` and `songSet`, because a scan
+   changes an added album's songs without moving `changed`. If only those two differ, step 3 follows.
 2. Otherwise, if a complete read is held, read additions with `since` = held clock − 60 s. Accept
    it only if, for every kind, the held members plus the listed ones number exactly the server's
    total: the server's set contains what was added since and is contained in held ∪ added, so equal
-   sizes make them equal. Any removal fails the check.
+   sizes make them equal. Any removal fails the check. From version 3 on a scan can also take a song
+   away and bring another, which sizes cannot show, so for the songs the device works out `songSet`
+   over what it then holds and accepts the read only if that is the server's figure.
 3. Otherwise read everything, all three kinds per page, until every kind's list ends. The read is
    one state only if `changed` and the three totals are the same on its first and last page; then
    members it did not list, written before it began, stop being members. If the library changes
    under three reads in a row, the device keeps what it had, adds nothing as complete, and says
-   `unsettled`.
+   `unsettled`. From version 3 on this read also names each song's album: a cached song of an added
+   album that it does not list is `gone`, as after a detail read (§16.11 rule 1).
 
 Every listed element is also written to the seen-cache, so the lists have titles and artwork.
 
@@ -17862,18 +17893,23 @@ waits; once the server is known not to advertise the extension the change is ref
 the waiting changes' flush whether the extension is available or unavailable; withdrawal by a
 previously advertising server therefore resolves queued adds and removes with that same refusal,
 without sending membership requests. Outcomes use the favourite outcome stream with field
-`inLibrary`. Removing an album also removes its member songs. Removing a track whose membership
+`inLibrary`. Removing an album also removes its member songs. From version 3 on (`albumSongs=true`)
+removing a track takes out that track alone, also from an added album, and the action always says
+**Remove from Library**: the server replaces the album's row by rows for its other songs in one
+transaction, and the device shows the same at once, offline included. Waiting changes are applied to
+what is shown in the order they are sent, by the server's rules (`LibraryMembers`, which Automatic
+Downloads shares). After an album was added or a song removed, the library is read again, so an album
+added without opening it has its songs. On versions 1 and 2, removing a track whose membership
 comes only from its album targets that album through the existing album-removal operation, and the
-action says **Remove Album from Library** with the album clear from its row or player context. An
+action says **Remove Album from Library** with the album clear from its row or player context; an
 explicitly added song keeps **Remove from Library** and its own song operation. The client never
-expands this into independent sibling additions; an atomic single-song exception needs a later
-server-side operation.
+expands this into independent sibling additions.
 
 **Presentation.** Albums are the explicit members plus the albums of member songs; artists are the
-explicit members plus the artists of member albums and songs; songs are the explicit members. Each
-list also holds this device's downloads that are not members — the downloaded songs, their albums and
-their artists — marked `deviceOnly`, online and offline, without a server write (§28, 2026-11-26).
-Offline, the state is `offline` rather than a refresh failure. An
+explicit members plus the artists of member albums and songs; songs are the explicit members and,
+from version 3 on, every song of a member album, each once, ranked as its album where it has no row of
+its own. An album one song was taken out of is therefore an album shown for its songs. Music that is only downloaded, as a playlist's songs can be, is in none of these lists; it is under
+Downloaded (§28, 2026-12-23). Offline, the state is `offline` rather than a refresh failure. An
 album is `added` when it is a member, `partial` when only some of its songs are, `notAdded` when a
 complete read says neither, and `unknown` before any complete read or flag. A song is `added` when
 it is an explicit member or belongs to an `added` album (online, offline and after relaunch). Items
@@ -17888,14 +17924,15 @@ to Server Albums and Server Artists. On iPhone and iPad, add controls in Browse,
 the album page and Now Playing's More menu show the existing membership state and write through the
 same outbox as the corresponding menus.
 
-**Limits, ASSUMED until the server says otherwise.** The wire carries no added time, and each list
-is ordered within its kind only. Ranks from one full read are aligned from the newest of each kind,
+**Limits, ASSUMED until the server says otherwise.** Version 3 gives each listed item its added time
+(`dulcetAdded`), kept in `my_library_item.added_at`: Recently Added follows the times, and artists, albums and
+songs hand theirs to the shells. An add made here carries the device's time until a read brings the server's;
+an item shown for others takes the newest of theirs. Before version 3 the wire carries no added time, none
+is guessed, and each list is ordered within its kind only. Ranks from one full read are aligned from the newest of each kind,
 so an album shown only for its songs is placed among explicitly added albums by position, not by
-time; additions made on this device or read by a later `since` read are ordered exactly. An
-`added` time on each element would make this exact. A library member the catalog no longer holds
-counts in the server's totals but is never listed, so step 2 always falls back to a full read for
-that user. A scan that changes the catalog during a full read can shift offsets without moving
-`changed`; the totals check then does not detect it.
+time; additions made on this device or read by a later `since` read are ordered exactly. A scan that
+changes the catalog during a full read can shift offsets without moving
+`changed`; before version 3 the totals check then does not detect it.
 
 ### 29.10 Discover and Wishlist
 

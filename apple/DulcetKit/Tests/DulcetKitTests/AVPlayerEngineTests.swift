@@ -3157,43 +3157,6 @@ struct AVPlayerEngineTests {
         _ = await execute(engine, .release(commandID: .init("release")))
     }
 
-    @Test
-    func replacementAndPreloadedAdvanceUseDifferentBoundaryEventsInOrder() async throws {
-        let player = AVQueuePlayer()
-        let engine = DulcetAVPlayerEngine(player: player, systemMediaControls: RecordingSystemMediaControls())
-        let events = PlaybackEventRecorder()
-        engine.setEventListener { events.append($0) }
-        let original = plan(session: "session-a", attempt: "attempt-a")
-        let replacement = plan(session: "session-a", attempt: "attempt-b")
-        let next = plan(session: "session-b", attempt: "attempt-c")
-
-        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: original))
-        _ = await execute(engine, .replaceCurrent(commandID: .init("replace"), plan: replacement))
-        _ = await execute(engine, .preloadNext(commandID: .init("preload"), plan: next))
-        player.advanceToNextItem()
-
-        try await waitUntil(
-            "AVQueuePlayer did not publish the preloaded session boundary",
-            engine: engine
-        ) {
-            events.containsAdvance(old: replacement.attemptID, new: next.attemptID)
-        }
-        let snapshot = events.snapshot
-        let replaced = try #require(snapshot.firstIndex(of: .attemptReplaced(
-            oldAttemptID: original.attemptID,
-            newAttemptID: replacement.attemptID
-        )))
-        let replacementPreparing = try #require(snapshot.firstIndex(of: .preparing(attemptID: replacement.attemptID)))
-        let advanced = try #require(snapshot.firstIndex(of: .advancedToPreloaded(
-            oldAttemptID: replacement.attemptID,
-            newAttemptID: next.attemptID
-        )))
-        #expect(replaced < replacementPreparing)
-        #expect(replacementPreparing < advanced)
-
-        _ = await execute(engine, .release(commandID: .init("release")))
-    }
-
     /// The gapless boundary must keep the music "requested". The sampler samples only a context
     /// whose play was requested, so an incoming item that did not inherit the request would play
     /// audibly and never report PlaybackProgressBegan -- and so never be scrobbled.

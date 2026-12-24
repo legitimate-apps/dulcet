@@ -249,6 +249,9 @@ internal class LibraryDepthWindow(reader: LibraryReader, query: LibraryQuery, li
             LibraryQuery.Downloaded -> reader.downloads.downloadedTrackRawIds(cache.serverId).sorted().mapNotNull { id ->
                 cache.track(id)?.let { CachedListRow(0, CacheItemKind.Track, track = it) }
             }
+            LibraryQuery.DownloadedAlbumsRecent -> reader.downloads.trackSets(cache.serverId).newestFirst
+                .mapNotNull { cache.track(it)?.record?.albumRawId }.distinct().mapNotNull(cache::album)
+                .map { CachedListRow(0, CacheItemKind.Album, album = it) }
             LibraryQuery.DownloadedAlbums, LibraryQuery.DownloadedArtists -> {
                 val tracks = reader.downloads.downloadedTrackRawIds(cache.serverId).mapNotNull(cache::track)
                 if (current == LibraryQuery.DownloadedAlbums) {
