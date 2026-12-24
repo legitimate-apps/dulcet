@@ -160,6 +160,12 @@ private struct DulcetListAnchoring: ViewModifier {
         case .bottom: .bottom
         }
         proxy.scrollTo(request.id, anchor: anchor)
+#if os(iOS)
+        // A chosen letter shows its heading; where the row has none this finds nothing and stays.
+        if request.isChosen, request.alignment == .top {
+            proxy.scrollTo(DulcetLetteredRow.HeadingID(item: request.id), anchor: .top)
+        }
+#endif
     }
 }
 
@@ -2720,14 +2726,25 @@ struct DulcetReaderSimpleListView: View {
 #endif
             DulcetReaderListBody(model: model) { window in
                 LazyVStack(alignment: .leading, spacing: 0) {
+#if os(iOS)
+                    ForEach(DulcetLetteredRow.rows(window.items, lettered: showsIndex)) { row in
+                        switch row {
+                        case let .heading(letter, over: item):
+                            DulcetLetterHeading(letter: letter).id(DulcetLetteredRow.HeadingID(item: item))
+                        case let .item(index, item, _):
+                            DulcetReaderListRow(item: item, showsCounts: showsCounts, isSeparated: true)
+                                .id(item.id)
+                                .dulcetReaderRow(index, in: model)
+                        }
+                    }
+#else
                     ForEach(Array(window.items.enumerated()), id: \.element.id) { index, item in
                         DulcetReaderListRow(item: item, showsCounts: showsCounts, isSeparated: true, takesFocusOnArrival: index == 0)
                             .id(item.id)
                             .dulcetReaderRow(index, in: model)
-#if !os(iOS)
                         DulcetTrackListSeparator()
-#endif
                     }
+#endif
                 }
             }
         }
