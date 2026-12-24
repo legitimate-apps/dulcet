@@ -1,0 +1,46 @@
+# OpenSubsonic extension `dulcetStreaming`, version 1
+
+Dulcet Server advertises `{"name":"dulcetStreaming","versions":[1]}` where a Music Assistant is
+[set up](README.md#songs-from-streaming-services). With it a person connects the streaming services Radio may play
+new songs from. A connection is theirs alone. Transport, auth, GET/form POST, JSON/XML/JSONP and error envelopes
+follow [Discover](dulcet-discover-extension.md).
+
+| Method | Parameters | Response child |
+|---|---|---|
+| `getDulcetStreaming` | none | `dulcetStreaming` |
+| `orderDulcetStreaming` | repeated `id`, the first one asked first | the same |
+| `disconnectDulcetStreaming` | `id` | the same |
+| `connectDulcetStreaming` | `service` | `dulcetStreamingStep` |
+| `getDulcetStreamingStep` | `id` | the same |
+| `answerDulcetStreamingStep` | `id`, `values` | the same |
+| `cancelDulcetStreamingStep` | `id` | none |
+| `setDulcetStreamingTaste` | `artists` | none |
+
+`dulcetStreaming` has `service[]`, what the person can play from in the order it is asked, and `available[]`, what
+can be connected: `apple_music`, `spotify`, `tidal`, `ytmusic`, `deezer`, `qobuz`, `soundcloud`. A service has `id`,
+`service`, `account` where it says whose it is, `own`, and `working`. One with `own` false is shared with the person
+and not theirs to end.
+
+**Connecting** goes in steps. Each has the connection's `id`, `service` and a `type`; `title` and `text` are the
+service's own words.
+
+| `type` | What it is |
+|---|---|
+| `form` | `fields[]` to fill in. A field has `key`, `label`, `type` (`text`, `secret`, `switch`, `choice` with `options[]`, `note`), `required`, `advanced`, and may have `help`, `link`, `value` and `error`. `error` on the step is about all of it. |
+| `open` | A page to open in a browser at `url`, with a `code` to enter where there is one. |
+| `wait` | Something is happening elsewhere; `progress` says what, `image` may be a picture to scan. |
+| `done` | Connected. |
+| `failed` | It ended; `error` says why. |
+
+Read the step again every two seconds during `open` and `wait`. `until` is when the step runs out. Answers go in
+`values`, a JSON object of field keys; send them as a form POST, never in an address. At Apple Music's `open` step
+there is also a `developerToken`: an app that can sign in with it on the device answers with
+`{"music-user-token": "…"}` and needs no page.
+
+**What somebody plays elsewhere.** `setDulcetStreamingTaste` takes `artists`, a JSON object of up to 200 artist names
+with a weight above 0, as an app counted them in the music library on the device; `{}` forgets them. They decide whom
+the person's own station starts from. Each call replaces the one before, no other account and no administrator can read
+them, and disconnecting Apple Music deletes them.
+
+Somebody else's connection or service is `70`. When Music Assistant doesn't answer, the error is `0` with the reason
+`upstream-unavailable`.

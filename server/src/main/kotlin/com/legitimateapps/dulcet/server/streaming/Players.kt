@@ -31,6 +31,9 @@ import java.net.InetAddress
 import java.net.URI
 import java.util.UUID
 
+/** Sends Music Assistant a command. */
+internal typealias Command = suspend (String, java.time.Duration, kotlinx.serialization.json.JsonObjectBuilder.() -> Unit) -> kotlinx.serialization.json.JsonElement
+
 /** A song's address at Music Assistant, good until its player is given another. */
 internal class Handed(val address: URI)
 
@@ -68,16 +71,16 @@ internal class Players(private val assistant: MusicAssistant, private val settin
     private val signing = Mutex()
     private val refused: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
-    /** Has [player] fetch [media] (a Music Assistant uri) and answers with the address it is handed. */
-    suspend fun play(player: Player, media: String): Handed = try { hand(player, media) } catch (error: MusicAssistantFailure) {
+    /** Has [player] fetch [media] (a Music Assistant uri), asked for by [by], and answers with the address it is handed. */
+    suspend fun play(player: Player, media: String, by: Command = assistant::call): Handed = try { hand(player, media, by) } catch (error: MusicAssistantFailure) {
         if (error.status == 409 || player.queue != null && !UNAVAILABLE.containsMatchIn(error.details)) throw error
         // It lost sight of the player, as after a restart on either side.
         player.queue = null
         signOn()
-        hand(player, media)
+        hand(player, media, by)
     }
 
-    private suspend fun hand(player: Player, media: String): Handed = player.lock.withLock {
+    private suspend fun hand(player: Player, media: String, by: Command): Handed = player.lock.withLock {
         // The command before this one is over first, or its song's address would be taken for this one's.
         player.asked?.join()
         val queue = player.queue ?: throw MusicAssistantFailure(0, "${player.udn} is not available")
@@ -85,7 +88,7 @@ internal class Players(private val assistant: MusicAssistant, private val settin
         player.address = null
         player.handed = handed
         // Outlives a caller that gives up: Music Assistant goes on with it all the same.
-        val asked = scope.async { runCatching { assistant.call("player_queues/play_media", COMMAND) { put("queue_id", queue); put("media", media); put("option", "replace") } } }
+        val asked = scope.async { runCatching { by("player_queues/play_media", COMMAND) { put("queue_id", queue); put("media", media); put("option", "replace") } } }
         player.asked = asked
         try {
             // The address may come first, but a second command while the first runs would restart the song.
@@ -112,7 +115,8 @@ internal class Players(private val assistant: MusicAssistant, private val settin
      */
     suspend fun signOn() = signing.withLock {
         learnStreams()
-        val provider = assistant.call("config/providers").objects().firstOrNull { it.text("domain") == "dlna" }?.text("instance_id")
+        suspend fun dlna() = assistant.call("config/providers").objects().firstOrNull { it.text("domain") == "dlna" }?.text("instance_id")
+        val provider = dlna() ?: run { assistant.call("config/providers/setup") { put("provider_domain", "dlna") }; dlna() }
             ?: throw MusicAssistantFailure(0, "Music Assistant has no DLNA player provider")
         val held = (assistant.call("config/providers/get_value") { put("instance_id", provider); put("key", ADDRESSES) } as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
         val ours = all.map { "${settings.playerUrl}$path/${it.number}/description.xml" }
@@ -192,7 +196,7 @@ internal class Players(private val assistant: MusicAssistant, private val settin
         val port = setting("bind_port")?.toIntOrNull() ?: throw MusicAssistantFailure(0, "Music Assistant did not say where it serves songs")
         val named = setting("publish_ip")?.takeUnless { it == "auto" }
         val own = (assistant.call("info") as? JsonObject)?.text("base_url")
-        streams = listOfNotNull(named, URI(settings.endpoint.url).host, own?.let { runCatching { URI(it).host }.getOrNull() }).map { it to port }.toSet()
+        streams = listOfNotNull(named, URI(settings.url).host, own?.let { runCatching { URI(it).host }.getOrNull() }).map { it to port }.toSet()
     }
 
     private suspend fun xml(call: RoutingCall, text: String) = call.respondText("<?xml version=\"1.0\"?>$text", ContentType.Text.Xml)

@@ -25,7 +25,9 @@ import java.time.Duration
  * players and is handed the address of each song.
  */
 data class MusicAssistantSettings(
-    val endpoint: ServiceEndpoint, val playerUrl: String,
+    val url: String, val playerUrl: String,
+    /** An administrator's token; null where Dulcet Server is to set a new Music Assistant up by itself. */
+    internal val apiKey: String? = null,
     /** The names of the accounts that get songs from its services; nobody else does. */
     val users: Set<String> = emptySet(),
 ) {
@@ -33,11 +35,15 @@ data class MusicAssistantSettings(
     companion object {
         fun load(value: (String, String?) -> String?): MusicAssistantSettings? {
             fun text(name: String) = value("integration-music-assistant-$name", null)?.trim()?.trimEnd('/')?.takeIf(String::isNotEmpty)
-            val all = listOf("url", "api-key", "player-url").map(::text)
-            if (all.all { it == null }) return null
-            require(all.none { it == null }) { "integration-music-assistant-url, -api-key and -player-url are set together" }
-            com.legitimateapps.dulcet.server.discover.DiscoverSettings.validateBase(all[2]!!)
-            return MusicAssistantSettings(ServiceEndpoint(all[0]!!, all[1]!!), all[2]!!, text("users").orEmpty().split(',').map(String::trim).filter(String::isNotEmpty).toSet())
+            val url = text("url")
+            val key = text("api-key")
+            val playerUrl = text("player-url")
+            if (url == null && key == null && playerUrl == null) return null
+            require(url != null && playerUrl != null) { "integration-music-assistant-url and -player-url are set together" }
+            com.legitimateapps.dulcet.server.discover.DiscoverSettings.validateBase(playerUrl)
+            // Checks both the way every other address and key is.
+            ServiceEndpoint(url, key ?: "none")
+            return MusicAssistantSettings(url, playerUrl, key, text("users").orEmpty().split(',').map(String::trim).filter(String::isNotEmpty).toSet())
         }
     }
 }
@@ -46,14 +52,15 @@ data class MusicAssistantSettings(
 internal class MusicAssistantFailure(val status: Int, message: String, val details: String = "") : Exception(message)
 
 /** Music Assistant's command interface: every command is a POST to `/api`, the token rides in a header. */
-internal class MusicAssistant(private val endpoint: ServiceEndpoint) {
+internal class MusicAssistant(private val url: String, @Volatile var token: String?) {
     private val http: HttpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()
     private val json = Json { ignoreUnknownKeys = true }
 
     suspend fun call(command: String, timeout: Duration = Duration.ofSeconds(30), arguments: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit = {}): JsonElement {
+        val token = token ?: throw MusicAssistantFailure(0, "Music Assistant is not set up yet")
         val body = buildJsonObject { put("message_id", "1"); put("command", command); put("args", buildJsonObject(arguments)) }
-        val request = HttpRequest.newBuilder(URI("${endpoint.url}/api")).timeout(timeout)
-            .header("Content-Type", "application/json").header("Authorization", "Bearer ${endpoint.key()}")
+        val request = HttpRequest.newBuilder(URI("$url/api")).timeout(timeout)
+            .header("Content-Type", "application/json").header("Authorization", "Bearer $token")
             .POST(HttpRequest.BodyPublishers.ofString(body.toString())).build()
         val response = try {
             http.sendAsync(request, HttpResponse.BodyHandlers.ofString()).await()

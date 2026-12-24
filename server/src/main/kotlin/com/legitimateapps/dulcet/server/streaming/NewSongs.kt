@@ -38,7 +38,7 @@ class TasteArtist(val name: String, val weight: Double)
  *
  * It works ahead of listening, once a day for somebody who uses Radio, and remembers its picks.
  */
-internal class NewSongs(private val ctx: ServerContext, private val songs: ServiceSongs, private val assistant: MusicAssistant, private val scope: CoroutineScope) {
+internal class NewSongs(private val ctx: ServerContext, private val songs: ServiceSongs, private val services: StreamingServices, private val scope: CoroutineScope) {
     private val log = LoggerFactory.getLogger("dulcet-streaming")
     private val running = ConcurrentHashMap.newKeySet<String>()
 
@@ -56,6 +56,19 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
     /** When each search last ended, also one that found nothing. */
     private val searched = ConcurrentHashMap<String, Long>()
     fun searching(userId: String, station: String) = userId + station in running
+
+    /** Has the next station look anew, as after a service was connected, given up or put first. Picks from a connection that is gone are over. */
+    fun again(userId: String) {
+        val now = System.currentTimeMillis()
+        val there = services.of(userId).mapTo(HashSet()) { it.instance }
+        ctx.db.write {
+            val gone = query("SELECT DISTINCT s.id,s.uri FROM service_pick p JOIN service_song s ON s.id=p.song_id WHERE p.user_id=? AND p.retired IS NULL", userId) { it.string("id") to it.string("uri") }
+                .filter { (_, uri) -> uri.substringBefore("://") !in there }
+            batch("UPDATE service_pick SET retired=? WHERE user_id=? AND song_id=?", gone.map { (id, _) -> listOf(now, userId, id) })
+            execute("UPDATE service_pick SET seen=MIN(seen,?) WHERE user_id=?", now - STATION_AGAIN_MILLIS, userId)
+        }
+        searched.keys.removeIf { it.startsWith(userId) }
+    }
 
     /** Looks for songs again when the last time is a day ago. Returns at once. */
     fun refresh(userId: String, station: String = "", now: Long = System.currentTimeMillis(), artists: () -> List<TasteArtist> = { taste(userId) }) {
@@ -91,7 +104,9 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         val own = station.isEmpty()
         // Somebody who plays most of their music elsewhere has it in the service's own list of what was played lately.
         // That list is the connection's, so it speaks for a person only when nobody else uses it.
-        val elsewhere = (if (own && songs.onlyOne) playedAtServices() else emptyList()).filter { name -> here.none { SongTitles.artist(it.name) == SongTitles.artist(name) } }
+        // What Radio played there itself is in that list too, and Radio is not to learn from its own picks.
+        val brought = ctx.db.read { query("SELECT DISTINCT artist FROM service_song WHERE user_id=? AND played IS NOT NULL", userId) { it.string("artist") } }.flatMapTo(HashSet()) { SongTitles.artists(it) + SongTitles.artist(it) }
+        val elsewhere = (if (own) playedAtServices(userId, services.of(userId).filter { it.own || songs.onlyOne }.mapTo(HashSet()) { it.instance }) else emptyList()).filter { name -> here.none { SongTitles.artist(it.name) == SongTitles.artist(name) } && SongTitles.artist(name) !in brought }
         val taste = here + elsewhere.map { TasteArtist(it, (here.firstOrNull()?.weight ?: 1.0) * ELSEWHERE) }
         if (taste.isEmpty()) return
         val strongest = taste.maxOf { it.weight }
@@ -103,7 +118,10 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         val theirs = HashSet<String>()
         for (seed in taste) {
             val weight = sqrt(seed.weight / strongest)
-            val artist = quietly { ctx.deezer.artists(seed.name).value.filter { SongTitles.artist(it.name) == SongTitles.artist(seed.name) }.maxByOrNull { it.fans } } ?: continue
+            // "A, B" is one act or two: the whole name first, then the first of them.
+            val artist = listOf(seed.name, seed.name.split(", ", " & ").first()).distinct().firstNotNullOfOrNull { name ->
+                quietly { ctx.deezer.artists(name).value.filter { SongTitles.artist(it.name) == SongTitles.artist(name) }.maxByOrNull { it.fans } }
+            } ?: continue
             near.getOrPut(artist.id) { ArrayList() }.add(weight * OWN)
             home[artist.id] = artist.id to 1.0
             theirs.add(artist.id)
@@ -130,7 +148,9 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         for (candidate in candidates) candidate.weight *= sqrt(share / shares.getValue(candidate.home).coerceAtLeast(share / 4))
         val now = System.currentTimeMillis()
         val kept = ArrayList<Pair<String, Double>>()
-        val known = ctx.db.read { query("SELECT source,id FROM service_song WHERE user_id=? AND source IS NOT NULL", userId) { it.string("source") to it.string("id") } }.toMap()
+        // Found before, and still where the person wants it from: at the service they put first, or found since they last changed them.
+        val first = services.of(userId).firstOrNull { it.working }?.instance
+        val known = ctx.db.read { query("SELECT source,id,uri FROM service_song WHERE user_id=? AND source IS NOT NULL AND (created>? OR uri LIKE ?)", userId, services.changedAt(userId), "$first://%") { it.string("source") to it.string("id") } }.toMap()
         candidates.sortedByDescending { it.weight }.take(if (own) CANDIDATES else STATION_CANDIDATES).forEach { candidate ->
             songs.letPlay()
             val id = known[candidate.row.id] ?: quietly { resolve(userId, quietly { ctx.deezer.song(candidate.row.id) } ?: candidate.row) }?.let(songs::keep) ?: return@forEach
@@ -150,9 +170,9 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
     /** Less for an artist the more people follow it: whoever likes this music knows a big act already. */
     private fun unknown(fans: Long) = 1 - 0.85 * ((log10(fans.coerceAtLeast(1).toDouble()) - log10(SMALL)) / (log10(BIG) - log10(SMALL))).coerceIn(0.0, 1.0)
 
-    private suspend fun playedAtServices(): List<String> = quietly { assistant.call("music/recommendations") }.objects()
-        .filter { it.text("item_id") == "recently_played" && it.text("provider") != "recommendations" }
-        .flatMap { row -> quietly { assistant.call("music/recommendations/items") { put("provider", row.text("provider")); put("item_id", "recently_played") } }.objects() }
+    private suspend fun playedAtServices(userId: String, instances: Set<String>): List<String> = if (instances.isEmpty()) emptyList() else quietly { services.ask(userId, "music/recommendations") }.objects()
+        .filter { it.text("item_id") == "recently_played" && it.text("provider") in instances }
+        .flatMap { row -> quietly { services.ask(userId, "music/recommendations/items") { put("provider", row.text("provider")); put("item_id", "recently_played") } }.objects() }
         .mapNotNull { it["artists"].objects().firstOrNull()?.text("name") }.distinctBy(SongTitles::artist).filter { SongTitles.artist(it) != "various artists" }
 
     private fun store(userId: String, station: String, kept: List<Pair<String, Double>>, now: Long) = ctx.db.write {
@@ -171,11 +191,17 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
     private fun fresh(row: OpenSongRow, held: Set<Pair<String, String>>) =
         row.seconds in 90..600 && row.rank < FAMOUS && !OTHER_TAKE.containsMatchIn(row.title) && !SeasonalAlbums.isChristmasSong(row.title) && !CHRISTMAS.containsMatchIn(row.title) && SongTitles.artists(row.artist).none { (it to SongTitles.work(row.title)) in held }
 
-    /** The same recording at a service connected for [userId]. */
-    private suspend fun resolve(userId: String, row: OpenSongRow): ServiceSong? {
-        val found = (assistant.call("music/search") {
-            put("search_query", "${row.artist} ${row.title}"); putJsonArray("media_types") { add("track") }; put("limit", 8)
-        } as? JsonObject)?.get("tracks").objects().filter { it.text("provider") != "library" }
+    /** The same recording at one of the services of [userId], asked in the order they are in. */
+    private suspend fun resolve(userId: String, row: OpenSongRow): ServiceSong? = services.of(userId).filter { it.working }.firstNotNullOfOrNull { quietly { resolve(userId, row, it) } }
+
+    /** The track's id at that connection. Its own address names only the service, and would play from any account there. */
+    private fun at(track: JsonObject, source: StreamingServices.Source) =
+        track["provider_mappings"].objects().firstOrNull { it.text("provider_instance") == source.instance && it.text("available") != "false" }?.text("item_id")
+
+    private suspend fun resolve(userId: String, row: OpenSongRow, source: StreamingServices.Source): ServiceSong? {
+        val found = (services.ask(userId, "music/search") {
+            put("search_query", "${row.artist} ${row.title}"); putJsonArray("media_types") { add("track") }; put("limit", 8); putJsonArray("providers") { add(source.instance) }
+        } as? JsonObject)?.get("tracks").objects().filter { at(it, source) != null }
         fun name(track: JsonObject) = track.text("name").orEmpty()
         fun isrc(track: JsonObject) = (track["external_ids"] as? kotlinx.serialization.json.JsonArray).orEmpty()
             .mapNotNull { it as? kotlinx.serialization.json.JsonArray }.firstOrNull { (it.firstOrNull() as? JsonPrimitive)?.content == "isrc" }?.let { (it[1] as JsonPrimitive).content }
@@ -191,7 +217,7 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         if (SCORE.containsMatchIn(album?.text("name").orEmpty()) && album?.get("artists").objects().any { SongTitles.sameArtist(it.text("name").orEmpty(), row.artist) }) return null
         val images = ((track["metadata"] as? JsonObject)?.get("images").objects() + listOfNotNull(track["image"] as? JsonObject, album?.get("image") as? JsonObject)).mapNotNull { it.text("path") }
         return ServiceSong(
-            "", userId, track.text("provider")!!.substringBefore("--"), track.text("uri")!!, name(track), track["artists"].objects().mapNotNull { it.text("name") }.joinToString(", "),
+            "", userId, source.service, "${source.instance}://track/${at(track, source)}", name(track), track["artists"].objects().mapNotNull { it.text("name") }.joinToString(", "),
             album?.text("name").orEmpty(), seconds(track), isrc(track), images.firstOrNull { it.startsWith("https://") }, (album?.get("year") as? JsonPrimitive)?.intOrNull,
             row.explicit, row.preview?.let { quietly { loudness(it) } }?.let(::replayGain), row.id,
         )
