@@ -11,7 +11,7 @@ import io.ktor.server.routing.*
 import kotlinx.serialization.json.*
 import java.time.Instant
 
-fun wishJson(w:Wish):JsonObject = JsonObject(j("id" to w.id,"userId" to w.userId,"kind" to w.kind.wire,"externalIds" to w.externalIds,"snapshot" to JsonObject(j("title" to w.snapshot.title,"artist" to w.snapshot.artist,"year" to w.snapshot.year,"artworkId" to w.snapshot.artworkId).filterValues { it!=JsonNull }),"source" to JsonObject(j("type" to w.source.type,"id" to w.source.id).filterValues { it!=JsonNull }),"addedAt" to iso(w.addedAt),"state" to w.state,"updatedAt" to iso(w.updatedAt),"note" to w.note,"noteAt" to w.noteAt?.let(::iso),"fulfilledAt" to w.fulfilledAt?.let(::iso),"libraryItem" to w.libraryItem?.let { j("id" to it.id,"type" to it.type) },"availability" to availabilityJson(w.availability),"revision" to w.revision)+(w.waitingForApproval?.let { j("waitingForApproval" to it) } ?: j()))
+fun wishJson(w:Wish):JsonObject = JsonObject(j("id" to w.id,"userId" to w.userId,"kind" to w.kind.wire,"externalIds" to w.externalIds,"snapshot" to JsonObject(j("title" to w.snapshot.title,"artist" to w.snapshot.artist,"year" to w.snapshot.year,"artworkId" to w.snapshot.artworkId).filterValues { it!=JsonNull }),"source" to JsonObject(j("type" to w.source.type,"id" to w.source.id).filterValues { it!=JsonNull }),"addedAt" to iso(w.addedAt),"state" to w.state,"updatedAt" to iso(w.updatedAt),"note" to w.note,"noteAt" to w.noteAt?.let(::iso),"fulfilledAt" to w.fulfilledAt?.let(::iso),"libraryItem" to w.libraryItem?.let { j("id" to it.id,"type" to it.type) },"availability" to availabilityJson(w.availability),"revision" to w.revision)+(w.waitingForApproval?.let { j("waitingForApproval" to it) } ?: j())+(w.match?.let { j("match" to it) } ?: j()))
 fun mutationJson(m:WishMutation)=j("applied" to m.applied,"wish" to m.wish?.let(::wishJson),"removed" to m.removed)
 internal fun JsonObject.wishString(name:String,required:Boolean=false):String? {
     val value=get(name)
@@ -42,15 +42,16 @@ class ApiWishlist(private val ctx:ServerContext) {
         val history=params["includeFulfilledHistory"]?.let { it.toBooleanStrictOrNull() ?: throw ApiProblem(400,"invalid-request") }==true || state=="fulfilled"
         val limit=params["limit"]?.let { it.toIntOrNull() ?: throw ApiProblem(400,"invalid-request") } ?: 20
         if(limit !in 1..100)throw ApiProblem(400,"invalid-request")
+        val match=params["match"].takeIf { allUsers }
         val owner=if(allUsers)params["userId"] else actor.user.id
-        val binding=j("allUsers" to allUsers,"userId" to owner,"kind" to kind?.wire,"state" to state,"history" to history).toString()
+        val binding=j("allUsers" to allUsers,"userId" to owner,"kind" to kind?.wire,"state" to state,"history" to history,"match" to match).toString()
         val generation=ctx.db.read {long("SELECT coalesce(max(seq),0) FROM api_revision WHERE type='wish' AND (? OR user_id=?)",allUsers,actor.user.id)}
         val cursor=params["cursor"]?.let(cursors::decode)
         if(cursor!=null && (cursor["kind"]?.jsonPrimitive?.content!="wishes" || cursor["user"]?.jsonPrimitive?.content!=actor.user.id || cursor["binding"]?.jsonPrimitive?.content!=binding))throw ApiProblem(400,"invalid-request","Cursor filter mismatch")
         if(cursor!=null && cursor["generation"]?.jsonPrimitive?.longOrNull!=generation)throw ApiProblem(410,"cursor-expired")
         val wishes=if(!allUsers)ctx.wishlist.list(actor.user.id,WishFilter(kind,state,history)) else ctx.db.read {
             query("SELECT * FROM wishlist_wish ORDER BY added DESC,id",map=ctx.wishlist.store::row)
-        }.filter { (owner==null || it.userId==owner) && (kind==null || it.kind==kind) && (state==null || it.state==state) && (history || it.state!="fulfilled" || (it.fulfilledAt ?: 0)>System.currentTimeMillis()-30*DiscoverCache.DAY) }.map(ctx.wishlist::present)
+        }.filter { (owner==null || it.userId==owner) && (kind==null || it.kind==kind) && (state==null || it.state==state) && (history || it.state!="fulfilled" || (it.fulfilledAt ?: 0)>System.currentTimeMillis()-30*DiscoverCache.DAY) }.map(ctx.wishlist::present).filter { match==null || it.match==match }
         val after=cursor?.get("added")?.jsonPrimitive?.longOrNull
         val afterId=cursor?.get("id")?.jsonPrimitive?.content
         val ordered=wishes.filter { after==null || it.addedAt<after || (it.addedAt==after && it.id>afterId!!) }
@@ -85,6 +86,7 @@ class ApiWishlist(private val ctx:ServerContext) {
         post("/me/wishes/{wishId}/reject-match") {val p=call.principal(ctx,"user:write");requireEnabled("/me/wishes");val result=reject(p.user.id,call.body(),call.parameters["wishId"]!!);call.stamp(ctx,p);call.send(projectMutation(result),cacheable=false)}
         post("/discover/rejected-matches") {val p=call.principal(ctx,"user:write");requireEnabled("/discover/rejected-matches");val result=reject(p.user.id,call.body());call.stamp(ctx,p);call.send(projectMutation(result),cacheable=false)}
         get("/admin/wishes") {val p=call.principal(ctx,"admin");requireEnabled("/admin/wishes");call.stamp(ctx,p);call.send(page(p,true,call.request.queryParameters.entries().associate {it.key to it.value.first()}))}
-        patch("/admin/wishes/{wishId}") {val p=call.principal(ctx,"admin");requireEnabled("/admin/wishes");val body=call.body();val wish=ctx.wishlist.setState(p,call.parameters["wishId"]!!,body.wishString("state",true)!!,body.wishString("note"),call.request.headers[HttpHeaders.IfMatch]?.removeSurrounding("\""),noteProvided="note" in body);call.stamp(ctx,p);call.send(wishJson(ctx.wishlist.present(wish)),etag=wish.revision,cacheable=false)}
+        patch("/admin/wishes/{wishId}") {val p=call.principal(ctx,"admin");requireEnabled("/admin/wishes");val body=call.body();val album=if("externalIds" in body)ctx.wishlist.setAlbum(p,call.parameters["wishId"]!!,wishIds(body.wishObject("externalIds")),call.request.headers[HttpHeaders.IfMatch]?.removeSurrounding("\"")) else null
+            val wish=if(album!=null && "state" !in body)album else ctx.wishlist.setState(p,call.parameters["wishId"]!!,body.wishString("state",true)!!,body.wishString("note"),if(album!=null)null else call.request.headers[HttpHeaders.IfMatch]?.removeSurrounding("\""),noteProvided="note" in body);call.stamp(ctx,p);call.send(wishJson(ctx.wishlist.present(wish)),etag=wish.revision,cacheable=false)}
     }
 }

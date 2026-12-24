@@ -26,7 +26,7 @@ class WishJobsTest {
     private inner class F(musicBrainz: FixtureDiscoverUpstream? = null, settings: (Config) -> Config = { it }) : AutoCloseable {
         val root = Files.createTempDirectory("wish-jobs")
         val config = settings(Config(musicFolder = root.resolve("music").also(Files::createDirectories), dataFolder = root.resolve("data").also(Files::createDirectories), port = 0, bind = "127.0.0.1", ffmpeg = Fixtures.ffmpeg, ffprobe = Fixtures.ffprobe,
-            lrclibUrl = null, scanOnStart = false, discover = if (musicBrainz == null) DiscoverSettings(enabled = false) else DiscoverSettings(musicBrainzUrl = musicBrainz.baseUrl, listenBrainzUrl = musicBrainz.baseUrl, listenBrainzLabsUrl = musicBrainz.baseUrl, coverArtArchiveUrl = musicBrainz.baseUrl, musicBrainzMinGapMillis = 0)))
+            lrclibUrl = null, scanOnStart = false, discover = if (musicBrainz == null) DiscoverSettings(enabled = false) else DiscoverSettings(musicBrainzUrl = musicBrainz.baseUrl, deezerUrl = musicBrainz.baseUrl, deezerImagesUrl = musicBrainz.baseUrl, deezerMinGapMillis = 0, listenBrainzUrl = musicBrainz.baseUrl, listenBrainzLabsUrl = musicBrainz.baseUrl, coverArtArchiveUrl = musicBrainz.baseUrl, musicBrainzMinGapMillis = 0)))
         val ctx = ServerContext(config, Db.temporary())
         var time = System.currentTimeMillis()
         val jobs = ctx.wishJobs
@@ -215,15 +215,55 @@ class WishJobsTest {
         lidarr.refuse = 500; assertFalse("secret words" in test().toString()); assertEquals(0, lidarr.writes().size)
     } } }
 
-    @Test fun lidarrAnswersWhenMusicBrainzIsBusyAndIsLeftAloneAfterARefusal() = runBlocking<Unit> { FixtureDiscoverUpstream().use { mb -> FakeLidarr().use { lidarr -> F(mb).use { f ->
-        fun lookups() = lidarr.requests.count { it.path == "album/lookup" }
-        suspend fun search(query: String) = f.ctx.discover.search(f.ann.id, DiscoverKind.Album, query, PageRequest(20)).items.map { it.title }
-        lidarr.knows(album, "Kid A Mnesia", "Radiohead"); mb.json("/ws/2/release-group", "{}", 503, mapOf("Retry-After" to "120"))
-        assertFailsWith<UpstreamUnavailable> { search("kid a") }; assertEquals(0, lookups(), "not before requests go to Lidarr")
-        f.connect(lidarr); assertEquals(listOf("Kid A Mnesia"), search("kid a")); assertEquals(listOf("Kid A Mnesia"), search("Kid A")); assertEquals(1, lookups())
-        lidarr.refuse = 429; assertFailsWith<UpstreamUnavailable> { search("amnesiac") }; assertFailsWith<UpstreamUnavailable> { search("hail") }; assertEquals(2, lookups())
-        assertTrue(lidarr.requests.none { r -> listOf("ann", f.ann.id).any { it in r.query.toString() } })
-    } } } }
+    @Test fun anArtistLidarrDoesNotMonitorStaysSoAndTheAlbumIsLookedForAgainEachDay() = runBlocking<Unit> { FakeLidarr().use { lidarr -> F().use { f ->
+        f.connect(lidarr); lidarr.artists[9] = false; lidarr.albums += j("id" to 5, "foreignAlbumId" to otherAlbum, "artistId" to 9, "monitored" to true)
+        lidarr.knows(album, "Kid A Mnesia", "Radiohead", artistId = 9); val wish = f.wish(f.ann); f.ctx.lidarrWishes.work()
+        assertEquals(listOf("album"), lidarr.writes().map { it.path }, "nothing the household set there is touched"); assertEquals("taken", f.stateOfJob())
+        f.ctx.lidarrWishes.work(); assertEquals(emptyList(), lidarr.searched.toList())
+        fun aDay() = f.ctx.db.write { execute("UPDATE api_wish_job SET next_attempt=next_attempt-?", 25 * 3_600_000L) }
+        aDay(); f.ctx.lidarrWishes.work(); f.ctx.lidarrWishes.work(); assertEquals(listOf(101), lidarr.searched.toList())
+        lidarr.artists[9] = true; aDay(); f.ctx.lidarrWishes.work(); assertEquals(1, lidarr.searched.size, "Lidarr takes what turns up by itself now")
+        lidarr.artists[9] = false; aDay(); f.unwish(wish); f.ctx.lidarrWishes.work(); assertEquals(1, lidarr.searched.size)
+    } } }
+
+    private fun deezerRow(id: Int, title: String, by: String = "Radiohead", type: String = "album", tracks: Int = 10) = j("id" to id, "title" to title, "md5_image" to "5bbfab8ae2def08b9d58932b5e6121a4", "nb_tracks" to tracks, "record_type" to type, "artist" to j("name" to by))
+    private suspend fun F.search(query: String) = ctx.discover.search(ann.id, DiscoverKind.Album, query, PageRequest(20)).items
+
+    @Test fun theOpenListLeavesOutNothingItKnowsAndNeverSaysWho() = runBlocking<Unit> { FixtureDiscoverUpstream().use { net -> F(net).use { f ->
+        f.jobs.setDelivery("worker", false, false); f.wish(f.ann)
+        f.ctx.db.write { execute("""INSERT INTO track(id,path,folder_id,parent_dir,mtime,size,title,album,album_id,artist,artist_id,album_artist,album_artist_id,duration,bitrate,suffix,content_type,created,updated,search)
+            VALUES('t1','a.flac',1,'',0,100,'15 Step','In Rainbows','al1','Radiohead','ar1','Radiohead','ar1',300,100000,'flac','audio/flac',1,1,'x')""") }
+        net.json("/search/album", j("data" to listOf(deezerRow(1, "Kid A Mnesia (Deluxe Edition)"), deezerRow(2, "Kid A Mnesia"), deezerRow(3, "Amnesiac", type = "single"), deezerRow(4, "Hail to the Thief"), deezerRow(6, "In Rainbows (Expanded Edition)", tracks = 1), deezerRow(9, "In Rainbows", tracks = 1))).toString())
+        net.json("/search/track", j("data" to listOf(j("title" to "There There", "artist" to j("name" to "Radiohead"), "album" to j("id" to 5, "title" to "The Best Of")))).toString())
+        val items = f.search("there there")
+        assertEquals(listOf("The Best Of", "Kid A Mnesia", "Hail to the Thief", "In Rainbows", "Amnesiac"), items.map { it.title }); assertEquals(listOf("In Rainbows"), items.filter { it.availability.status == "held" }.map { it.title })
+        assertEquals(album, items[1].externalIds.target(DiscoverKind.Album), "the earlier wish"); assertEquals("deezer:4", items[2].externalIds.target(DiscoverKind.Album))
+        assertTrue(items.all { it.wishable && it.id.isNotEmpty() } && items[1].artworkId != null)
+        assertTrue(net.requests.none { r -> listOf("ann", f.ann.id).any { it in r.query.toString() + r.headers } }); assertTrue(net.requests.none { it.path.startsWith("/ws/2") })
+        // A refusal comes as a 200. It is left alone then, and MusicBrainz answers.
+        net.json("/search/album", """{"error":{"type":"Exception","message":"Quota limit exceeded","code":4}}"""); net.json("/ws/2/release-group", """{"release-group-count":0,"release-groups":[]}""")
+        fun asked() = net.requests.count { it.path == "/search/album" }
+        val before = asked(); f.search("one"); f.search("two"); assertEquals(before + 1, asked()); assertEquals(2, net.requests.count { it.path == "/ws/2/release-group" })
+    } } }
+
+    @Test fun anAlbumFromTheOpenListGoesOutOnceItsIdIsCertain() = runBlocking<Unit> { FixtureDiscoverUpstream().use { net -> F(net).use { f ->
+        f.jobs.setDelivery("worker", false, false); val me = f.worker()
+        fun ask(user: User, id: String) = f.ctx.wishlist.add(user.id, AddWish(DiscoverKind.Album, mapOf(DEEZER_ALBUM to id), WishSnapshot("Kid A Mnesia", "Radiohead"), WishSource("search"), UUID.randomUUID().toString())).wish!!
+        fun now(wish: Wish) = f.ctx.wishlist.get(wish.userId, wish.id)!!
+        val earlier = f.wish(f.ann); val wish = ask(f.ann, "7"); assertEquals("pending", now(wish).match); assertEquals(wish.id, ask(f.ann, "7").id)
+        net.json("/album/7", JsonObject(deezerRow(7, "Kid A Mnesia") + j("upc" to "634904078164")).toString())
+        val group = """{"id":"$album","title":"Kid A Mnesia","primary-type":"Album"}"""; val by = """"artist-credit":[{"name":"Radiohead"}]"""
+        net.json("/ws/2/release", """{"releases":[{"id":"$otherAlbum",$by,"release-group":$group}]}"""); f.jobs.drain()
+        assertEquals("found", now(wish).match); assertEquals(mapOf(DEEZER_ALBUM to "7", "musicbrainzReleaseGroupId" to album), now(wish).externalIds)
+        assertNull(f.ctx.wishlist.get(f.ann.id, earlier.id), "one album, one wish"); assertEquals(album, f.jobs.claim(me, "w", "W")!!["album"]!!.jsonObject.str("musicbrainzReleaseGroupId")); assertNull(f.jobs.claim(me, "w", "W"))
+        // Two albums of that name: nobody can tell which, so nothing goes out until an administrator says.
+        net.json("/album/8", JsonObject(deezerRow(8, "Live")).toString()); net.json("/ws/2/url", "{}", 404)
+        net.json("/ws/2/release-group", """{"release-groups":[{"id":"$album","title":"Live","primary-type":"Album",$by},{"id":"$otherAlbum","title":"Live","primary-type":"Album",$by}]}""")
+        val unsure = ask(f.ben, "8"); f.jobs.drain(); assertEquals("none", now(unsure).match); assertEquals("wanted", now(unsure).state); assertNull(f.jobs.claim(me, "w", "W"))
+        val admin = f.ctx.apiAuth.authenticate("Bearer " + f.token(f.admin, "admin"))!!
+        f.ctx.wishlist.setAlbum(admin, unsure.id, mapOf("musicbrainzReleaseGroupId" to otherAlbum), null); assertEquals("found", now(unsure).match)
+        assertEquals(otherAlbum, f.jobs.claim(me, "w", "W")!!["album"]!!.jsonObject.str("musicbrainzReleaseGroupId")); f.unwish(now(unsure)); assertNull(f.ctx.wishlist.get(f.ben.id, unsure.id))
+    } } }
 
     @Test fun theRoutesAskForTheirOwnPermission() = testApplication { F().use { f ->
         application { dulcetModule(f.ctx) }

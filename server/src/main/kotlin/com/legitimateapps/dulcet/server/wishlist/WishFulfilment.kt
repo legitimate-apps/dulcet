@@ -66,7 +66,7 @@ class WishFulfilment(private val ctx:ServerContext,private val clock:()->Long=Sy
     }
     private suspend fun evaluate(wish:Wish,delta:ScanDelta):Availability? {
         val item=DiscoverItem(kind=wish.kind,title=wish.snapshot.title,artist=wish.snapshot.artist,year=wish.snapshot.year,externalIds=wish.externalIds)
-        val target=wish.externalIds.getValue(wish.kind.registryKey)
+        val target=wish.externalIds[wish.kind.registryKey]
         if(wish.kind!=DiscoverKind.Album) {
             val result=ctx.discoverMatcher.match(wish.userId,item)
             val candidates=if(wish.kind==DiscoverKind.Artist)delta.artistIds else delta.trackIds
@@ -88,6 +88,10 @@ class WishFulfilment(private val ctx:ServerContext,private val clock:()->Long=Sy
         val candidate=local.filter { row ->
             if(!row.group.isNullOrBlank())mbidOrNull(row.group)==target
             else same(row.artist,wish.snapshot.artist) && (same(row.name,wish.snapshot.title) || !row.release.isNullOrBlank())
+        }
+        if(target==null) {
+            val here=local.filter { SongTitles.album(it.name)==SongTitles.album(wish.snapshot.title) && SongTitles.sameArtist(it.artist,wish.snapshot.artist.orEmpty()) }.map { LibraryRef(it.albumId,"album") }.distinct()
+            return if(here.isEmpty())null else Availability("held",here,"name")
         }
         if(candidate.isEmpty())return null
         val associated=candidate.filter { row ->

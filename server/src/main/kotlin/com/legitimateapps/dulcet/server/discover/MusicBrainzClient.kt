@@ -55,6 +55,31 @@ class MusicBrainzClient(private val http:PoliteHttp,private val cache:DiscoverCa
             if(group["artist-credit"]!=null)album else item(JsonObject(group+("artist-credit" to (root["artist-credit"] ?: JsonArray(emptyList())))),DiscoverKind.Album)
         }
     }
+    /** The albums whose editions carry this barcode, however many leading zeros it was written with. */
+    suspend fun albumsWithBarcode(barcode:String):List<DiscoverItem> {
+        val digits=barcode.trimStart('0');require(digits.isNotEmpty() && digits.all(Char::isDigit))
+        val forms=(listOf(digits)+listOf(12,13,14).map { digits.padStart(it,'0') }).distinct()
+        return load("/ws/2/release",mapOf("query" to forms.joinToString(" OR ") { "barcode:$it" },"limit" to "25")) { root -> root.rows("releases").mapNotNull { albumOfRelease(it.obj()) } }.value.distinctBy { it.externalIds[DiscoverKind.Album.registryKey] }
+    }
+    /** The albums whose editions MusicBrainz links to this page. */
+    suspend fun albumsLinkedFrom(page:String):List<DiscoverItem> {
+        val releases=try { load("/ws/2/url",mapOf("resource" to page,"inc" to "release-rels")) { root ->
+            (root["relations"] as? JsonArray).orEmpty().mapNotNull { mbidOrNull(((it as? JsonObject)?.get("release") as? JsonObject)?.text("id")) }
+        }.value } catch(_:UpstreamNotFound) { return emptyList() }
+        return releases.distinct().take(3).mapNotNull { release -> load("/ws/2/release/$release",mapOf("inc" to "artist-credits+release-groups")) { listOfNotNull(albumOfRelease(it)) }.value.firstOrNull() }.distinctBy { it.externalIds[DiscoverKind.Album.registryKey] }
+    }
+    /** Albums of exactly this name by this artist, of this type where it is known; live recordings, compilations and the like only when nothing else is called that. */
+    suspend fun albumsNamed(title:String,artist:String,type:String?):List<DiscoverItem> {
+        fun quoted(text:String)="\""+text.replace("\\","\\\\").replace("\"","\\\"")+"\""
+        val found=load("/ws/2/release-group",mapOf("query" to "releasegroup:${quoted(SongTitles.albumWords(title))} AND artist:${quoted(artist)}","limit" to "100")) { root ->
+            root.rows("release-groups").map { it.obj() }.map { item(it,DiscoverKind.Album).copy(primaryType=it.text("primary-type")) to (it["secondary-types"] as? JsonArray).isNullOrEmpty() }
+        }.value.filter { (album,_) -> SongTitles.album(album.title)==SongTitles.album(title) && SongTitles.sameArtist(album.artist.orEmpty(),artist) && (type==null || album.primaryType==type) }
+        return found.filter { it.second }.ifEmpty { found }.map { it.first }
+    }
+    private fun albumOfRelease(release:JsonObject):DiscoverItem? {
+        val group=release["release-group"] as? JsonObject ?: return null
+        return item(if(group["artist-credit"]!=null)group else JsonObject(group+("artist-credit" to (release["artist-credit"] ?: JsonArray(emptyList())))),DiscoverKind.Album)
+    }
     suspend fun discography(artistMbid:String):Cached<List<DiscoverItem>> {
         val parts=mutableListOf<Cached<UpstreamPage<DiscoverItem>>>()
         var offset=0

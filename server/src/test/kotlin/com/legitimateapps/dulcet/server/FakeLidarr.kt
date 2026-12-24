@@ -14,6 +14,8 @@ class FakeLidarr(val key: String = "canary-lidarr-key-7731") : AutoCloseable {
     val requests = CopyOnWriteArrayList<Request>()
     val albums = CopyOnWriteArrayList<JsonObject>()
     val searched = CopyOnWriteArrayList<Int>()
+    /** Whether it monitors an artist; one that isn't here is monitored. */
+    val artists = mutableMapOf<Int, Boolean>()
     /** What its own catalogue knows, by release group. */
     val catalogue = mutableMapOf<String, JsonObject>()
     @Volatile var appName = "Lidarr"
@@ -45,7 +47,7 @@ class FakeLidarr(val key: String = "canary-lidarr-key-7731") : AutoCloseable {
     val url = "http://127.0.0.1:${server.address.port}"
     fun knows(mbid: String, title: String, artist: String, artistId: Int = 0) {
         catalogue[mbid] = j("title" to title, "foreignAlbumId" to mbid, "releaseDate" to "2021-11-05T00:00:00Z", "monitored" to false,
-            "artist" to j("id" to artistId, "artistName" to artist, "foreignArtistId" to "22222222-2222-4222-8222-222222222222", "monitored" to (artistId > 0)))
+            "artist" to j("id" to artistId, "artistName" to artist, "foreignArtistId" to "22222222-2222-4222-8222-222222222222", "monitored" to (artists[artistId] ?: (artistId > 0))))
     }
     fun writes() = requests.filter { it.method != "GET" }
     private fun answer(method: String, path: String, query: Map<String, String>, body: JsonObject?): Pair<Int, JsonElement> = when ("$method $path") {
@@ -63,7 +65,7 @@ class FakeLidarr(val key: String = "canary-lidarr-key-7731") : AutoCloseable {
             albums.replaceAll { if (it["id"]!!.jsonPrimitive.int in ids) JsonObject(it + ("monitored" to body["monitored"]!!)) else it }; 202 to JsonArray(emptyList())
         }
         "POST command" -> { searched += body!!["albumIds"]!!.jsonArray.map { it.jsonPrimitive.int }; 201 to j("id" to 1) }
-        else -> 404 to j()
+        else -> if (method == "GET" && path.startsWith("artist/")) path.removePrefix("artist/").toInt().let { 200 to j("id" to it, "monitored" to (artists[it] ?: true)) } else 404 to j()
     }
     override fun close() { server.stop(0); executor.shutdownNow() }
 }

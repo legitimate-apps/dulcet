@@ -4734,8 +4734,7 @@ paths:
         required: true
         schema:
           type: string
-          format: uuid
-        description: MusicBrainz artist, release-group or playlist UUID as specified by this path.
+        description: MusicBrainz release-group UUID, or `deezer:` and an album's deezerAlbumId.
       - name: releaseId
         in: query
         required: false
@@ -5520,6 +5519,11 @@ paths:
         schema:
           type: boolean
           default: false
+      - name: match
+        in: query
+        description: Only wishes with this match. `none` lists what an administrator has to give an album.
+        schema:
+          type: string
       - name: userId
         in: query
         schema:
@@ -5568,7 +5572,7 @@ paths:
         '412':
           description: If-Match revision changed.
         '409':
-          description: Fulfilled wish cannot leave fulfilled through admin.
+          description: Fulfilled wish cannot leave fulfilled through admin, and an album that is known stays (`wish-matched`).
       parameters:
       - name: wishId
         in: path
@@ -8507,7 +8511,7 @@ components:
           type: object
           additionalProperties:
             type: string
-          description: 'Canonical MusicBrainz UUID for the kind: musicbrainzArtistId, musicbrainzReleaseGroupId or musicbrainzRecordingId.'
+          description: 'Canonical MusicBrainz UUID for the kind: musicbrainzArtistId, musicbrainzReleaseGroupId or musicbrainzRecordingId. An album may have deezerAlbumId instead, or as well.'
         snapshot:
           $ref: '#/components/schemas/WishSnapshot'
         source:
@@ -8551,6 +8555,9 @@ components:
         waitingForApproval:
           type: boolean
           description: An administrator has to let it go out first (`dulcet.wishJobs`). Absent when that isn't asked for.
+        match:
+          type: string
+          description: 'For a wish made with deezerAlbumId: `pending`, `found`, or `none` when an administrator has to say which album it is. Open output set.'
         availability:
           $ref: '#/components/schemas/DiscoverAvailability'
         revision:
@@ -8595,7 +8602,7 @@ components:
           type: object
           additionalProperties:
             type: string
-          description: 'Canonical MusicBrainz UUID for the kind: musicbrainzArtistId, musicbrainzReleaseGroupId or musicbrainzRecordingId.'
+          description: 'Canonical MusicBrainz UUID for the kind: musicbrainzArtistId, musicbrainzReleaseGroupId or musicbrainzRecordingId. An album may have deezerAlbumId instead, or as well.'
         snapshot:
           $ref: '#/components/schemas/WishSnapshot'
         source:
@@ -8770,8 +8777,16 @@ components:
           - 'null'
           maxLength: 1000
           description: Omit to preserve note and noteAt. Explicit null clears both. A string sets note and refreshes noteAt, even when unchanged.
-      required:
-      - state
+        externalIds:
+          type: object
+          additionalProperties: false
+          required: [musicbrainzReleaseGroupId]
+          properties:
+            musicbrainzReleaseGroupId: {type: string, format: uuid}
+          description: Which album a wish means that has no MusicBrainz id yet.
+      anyOf:
+      - required: [state]
+      - required: [externalIds]
     WishRejectMatch:
       type: object
       properties:

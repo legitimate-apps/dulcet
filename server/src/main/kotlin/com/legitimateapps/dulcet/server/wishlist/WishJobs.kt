@@ -52,7 +52,7 @@ class WishJobs(private val ctx: ServerContext, private val clock: () -> Long = S
         db.write {
             execute("""CREATE TABLE IF NOT EXISTS api_wish_job(id TEXT PRIMARY KEY,mbid TEXT NOT NULL UNIQUE,title TEXT NOT NULL,artist TEXT,artist_mbid TEXT,year INTEGER,state TEXT NOT NULL,reported TEXT,worker_id TEXT,worker_name TEXT,token TEXT,taken INTEGER NOT NULL DEFAULT 0,reference TEXT,note TEXT,failures INTEGER NOT NULL DEFAULT 0,next_attempt INTEGER NOT NULL DEFAULT 0,announced INTEGER NOT NULL DEFAULT 0,alive INTEGER,created INTEGER NOT NULL,updated INTEGER NOT NULL)""")
             execute("CREATE INDEX IF NOT EXISTS api_wish_job_state ON api_wish_job(state,created)")
-            execute("""CREATE TABLE IF NOT EXISTS api_wish_order(wish_id TEXT PRIMARY KEY REFERENCES wishlist_wish(id) ON DELETE CASCADE,job_id TEXT REFERENCES api_wish_job(id),approved INTEGER NOT NULL,next_attempt INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID""")
+            execute("""CREATE TABLE IF NOT EXISTS api_wish_order(wish_id TEXT PRIMARY KEY REFERENCES wishlist_wish(id) ON DELETE CASCADE,job_id TEXT REFERENCES api_wish_job(id),approved INTEGER NOT NULL,next_attempt INTEGER NOT NULL DEFAULT 0,unmatched INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID""")
             execute("CREATE INDEX IF NOT EXISTS api_wish_order_job ON api_wish_order(job_id)")
             execute("""CREATE TABLE IF NOT EXISTS api_wish_delivery(id INTEGER PRIMARY KEY CHECK(id=1),target TEXT NOT NULL DEFAULT 'off',approval INTEGER NOT NULL DEFAULT 0,lidarr_url TEXT,lidarr_key BLOB,root_folder TEXT,quality_profile INTEGER,metadata_profile INTEGER)""")
             execute("INSERT OR IGNORE INTO api_wish_delivery(id) VALUES(1)")
@@ -77,7 +77,7 @@ class WishJobs(private val ctx: ServerContext, private val clock: () -> Long = S
     suspend fun drain() {
         if (closed || !ctx.config.discover.wishlistEnabled) return
         tidy()
-        if (delivery().to != OFF) findAlbumsOfSongs()
+        if (delivery().to != OFF) findAlbums()
     }
 
     private fun tidy() {
@@ -92,10 +92,11 @@ class WishJobs(private val ctx: ServerContext, private val clock: () -> Long = S
         onWaiting()
     }
 
-    private suspend fun findAlbumsOfSongs() {
-        val songs = db.read { query("SELECT w.* FROM api_wish_order o JOIN wishlist_wish w ON w.id=o.wish_id WHERE o.approved=1 AND o.job_id IS NULL AND o.next_attempt<=? AND w.state<>'fulfilled' ORDER BY w.added LIMIT 20", clock(), map = ctx.wishlist.store::row) }
-        for (wish in songs) {
-            val album = try { ctx.musicBrainz.albumOfSong(wish.externalIds.getValue(DiscoverKind.Song.registryKey)).value }
+    /** The MusicBrainz album of a song, or of an album from another catalogue. Without a certain one an album stays with the administrators and is looked for again later. */
+    private suspend fun findAlbums() {
+        val waiting = db.read { query("SELECT w.* FROM api_wish_order o JOIN wishlist_wish w ON w.id=o.wish_id WHERE o.approved=1 AND o.job_id IS NULL AND o.next_attempt<=? AND w.state<>'fulfilled' ORDER BY w.added LIMIT 20", clock(), map = ctx.wishlist.store::row) }
+        for (wish in waiting) {
+            val album = try { if (wish.kind == DiscoverKind.Album) ctx.albumIdentity.find(wish.externalIds.getValue(DEEZER_ALBUM), wish.snapshot.title, wish.snapshot.artist) else ctx.musicBrainz.albumOfSong(wish.externalIds.getValue(DiscoverKind.Song.registryKey)).value }
                 catch (_: UpstreamNotFound) { null }
                 catch (e: UpstreamUnavailable) {
                     db.write { execute("UPDATE api_wish_order SET next_attempt=? WHERE wish_id=?", clock() + (e.retryAfterMillis ?: 60_000).coerceIn(5_000, 3_600_000), wish.id) }
@@ -103,14 +104,35 @@ class WishJobs(private val ctx: ServerContext, private val clock: () -> Long = S
                 }
             db.write {
                 val now = single("SELECT w.* FROM api_wish_order o JOIN wishlist_wish w ON w.id=o.wish_id WHERE w.id=? AND o.approved=1 AND o.job_id IS NULL AND w.state<>'fulfilled'", wish.id, map = ctx.wishlist.store::row) ?: return@write
-                if (album == null) { execute("DELETE FROM api_wish_order WHERE wish_id=?", now.id); ctx.wishlist.report(this, now, "unavailable", null) }
+                if (now.kind == DiscoverKind.Album) {
+                    if (now.externalIds[DiscoverKind.Album.registryKey] != null) return@write
+                    if (album != null) found(this, now, album)
+                    else { execute("UPDATE api_wish_order SET unmatched=1,next_attempt=? WHERE wish_id=?", clock() + LOOK_AGAIN, now.id); ctx.wishlist.touch(this, now) }
+                }
+                else if (album == null) { execute("DELETE FROM api_wish_order WHERE wish_id=?", now.id); ctx.wishlist.report(this, now, "unavailable", null) }
                 else {
                     val state = join(this, now, album)
                     if (state != null) ctx.wishlist.report(this, now, state.first, state.second)
                 }
             }
         }
-        if (songs.isNotEmpty()) onWaiting()
+        if (waiting.isNotEmpty()) onWaiting()
+    }
+    /** An album from another catalogue is known at MusicBrainz now, so it can go out if it may. */
+    internal fun found(s: Db.Session, wish: Wish, album: DiscoverItem) {
+        val earlier = ctx.wishlist.store.target(s, wish.userId, DiscoverKind.Album, album.externalIds.getValue(DiscoverKind.Album.registryKey))
+        val agreed = earlier != null && s.long("SELECT COUNT(*) FROM api_wish_order WHERE wish_id=? AND approved=1", earlier.id) > 0
+        val known = ctx.wishlist.identify(s, wish, album)
+        s.execute("UPDATE api_wish_order SET unmatched=0,next_attempt=0,approved=MAX(approved,?) WHERE wish_id=?", agreed, wish.id)
+        if (delivery(s).to != OFF && s.long("SELECT COUNT(*) FROM api_wish_order WHERE wish_id=? AND approved=1", wish.id) > 0)
+            join(s, known, album)?.let { (state, note) -> ctx.wishlist.report(s, known, state, note) }
+        settle(s)
+    }
+    internal fun match(wish: Wish): String? = when {
+        wish.externalIds[DEEZER_ALBUM] == null -> null
+        wish.externalIds[DiscoverKind.Album.registryKey] != null -> "found"
+        db.read { long("SELECT COUNT(*) FROM api_wish_order WHERE wish_id=? AND unmatched=1", wish.id) } > 0 -> "none"
+        else -> "pending"
     }
 
     // ---- what the wishes say ---------------------------------------------------------------------------------------
@@ -143,9 +165,8 @@ class WishJobs(private val ctx: ServerContext, private val clock: () -> Long = S
     }
 
     private fun send(s: Db.Session, wish: Wish): Pair<String, String?>? {
-        // Which album a song is on, only a catalogue knows.
-        if (wish.kind == DiscoverKind.Song) { news.set(true); return null }
-        val album = wish.externalIds.getValue(DiscoverKind.Album.registryKey)
+        // Which album a song is on, or which one another catalogue means, is looked up first.
+        val album = wish.externalIds[DiscoverKind.Album.registryKey].takeIf { wish.kind == DiscoverKind.Album } ?: run { news.set(true); return null }
         return join(s, wish, DiscoverItem(kind = DiscoverKind.Album, title = wish.snapshot.title, artist = wish.snapshot.artist, year = wish.snapshot.year,
             externalIds = listOfNotNull(DiscoverKind.Album.registryKey to album, mbidOrNull(wish.externalIds[DiscoverKind.Artist.registryKey])?.let { DiscoverKind.Artist.registryKey to it }).toMap()))
     }
@@ -223,11 +244,21 @@ class WishJobs(private val ctx: ServerContext, private val clock: () -> Long = S
             val again = if (outcome == "failed") RETRY_AFTER.getOrNull(failures - 1) else null
             val state = when { outcome == "taken" -> "taken"; again != null -> "waiting"; else -> "unavailable" }
             val reported = when (state) { "taken" -> "requested"; "unavailable" -> "unavailable"; else -> null }
-            execute("UPDATE api_wish_job SET state=?,reported=?,taken=?,reference=COALESCE(?,reference),note=?,failures=?,next_attempt=?,announced=0,updated=? WHERE id=?", state, reported, state == "taken", reference, note, failures, now + (again ?: 0), now, id)
+            execute("UPDATE api_wish_job SET state=?,reported=?,taken=?,reference=COALESCE(?,reference),note=?,failures=?,next_attempt=?,announced=0,updated=? WHERE id=?", state, reported, state == "taken", reference, note, failures, now + (again ?: 0), now, id) // of a taken job: when its worker last looked
             if (reported != null) wishes(this, id).forEach { ctx.wishlist.report(this, it, reported, note) }
             state
         }
         return state
+    }
+
+    /** Whether an album this worker handed on is still not here a day after it last looked. */
+    internal fun lookAgain(worker: Worker): Boolean = db.read { long("SELECT COUNT(*) FROM api_wish_job WHERE state='taken' AND token=? AND next_attempt<=?", worker.token, clock() - DiscoverCache.DAY) } > 0
+    /** Those albums, marked as looked for now. */
+    internal fun takeLookAgain(worker: Worker): List<String> = db.write {
+        val before = clock() - DiscoverCache.DAY
+        val albums = query("SELECT mbid FROM api_wish_job WHERE state='taken' AND token=? AND next_attempt<=? ORDER BY next_attempt LIMIT 20", worker.token, before) { it.string("mbid") }
+        albums.forEach { execute("UPDATE api_wish_job SET next_attempt=? WHERE mbid=?", clock(), it) }
+        albums
     }
 
     /** What became of an album this token handed on. [noteGiven] tells an omitted note from a cleared one. */
@@ -375,6 +406,7 @@ class WishJobs(private val ctx: ServerContext, private val clock: () -> Long = S
         const val ALIVE_EVERY = 60
         const val SILENT_AFTER = 180_000L
         private const val TIDY_EVERY = 30_000L
+        private const val LOOK_AGAIN = 7 * DiscoverCache.DAY
         private val RETRY_AFTER = listOf(1L, 5L, 30L, 120L).map { it * 60_000 }
         private val STATES = setOf("waiting", "working", "taken", "unavailable", "cancelled", "done")
         private val OVER = setOf("cancelled", "done")

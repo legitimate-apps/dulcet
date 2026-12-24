@@ -8769,6 +8769,14 @@ the `t` and `s` of `/rest` stand in URLs. The limits are the sign-in page's; `ad
 administrators; the grant can be seen and revoked under `/me/tokens` and ends with the password.
 Announced as `dulcet.session` v1; without it the app shows no administrator's page.
 
+**2026-12-23 — Albums to ask for come from an open catalogue (§30.7).** Where requests are connected, the album
+search outside the server answers from Deezer's open catalogue instead of MusicBrainz, which stays the answer
+when Deezer fails. OBSERVED from a server's network: 13 of 13 searches answered in 0.27 to 0.58 s, against 5 of 20
+within 2 s before. The MusicBrainz id is looked up after someone asked: by barcode, by MusicBrainz's own link to
+the album's page, or by exact title and artist when only one album fits (OBSERVED: 10 and 3 of 13 by barcode and
+name). Without a certain album nothing is fetched, and an administrator can name it. Additive: `deezerAlbumId` in
+`externalIds`, `match` on `Wish`, `externalIds` on the admin's PATCH.
+
 **2026-12-23 — Dulcet API v1 gains wish jobs (§30.7).** An optional capability, `dulcet.wishJobs` v1: a
 requested album becomes a job that a program outside the server takes, and the people who asked see what
 became of it. New are the scope `wish:fulfil`, the event `wishJob`, the webhook `wishJob.waiting`, four MCP
@@ -18082,6 +18090,8 @@ and updates jobs through the same calls as a worker outside, and the wish code d
 **An album is asked for once.** The worker looks before it adds, and after a lost answer it looks again and never
 repeats blindly. Lidarr turns down everything it finds later for an artist it doesn't monitor, so an artist new to
 it is added monitored, with the requested album named as the only one to monitor and none that come out later.
+What it already has is somebody's own choice and stays: for an artist it knows and doesn't monitor, only the one
+album is monitored, and searched for again once a day until it is there.
 
 **Arrival is seen, not reported.** Only a scan that finds the complete album ends a job as `done` and fulfils its
 wishes. A worker that says it is finished has only passed the album on.

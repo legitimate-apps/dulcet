@@ -154,6 +154,8 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     val discoverHttp = com.legitimateapps.dulcet.server.discover.PoliteHttp()
     val discoverCache = com.legitimateapps.dulcet.server.discover.DiscoverCache(db)
     val musicBrainz = com.legitimateapps.dulcet.server.discover.MusicBrainzClient(discoverHttp,discoverCache,config.discover)
+    val deezer = com.legitimateapps.dulcet.server.discover.DeezerClient(discoverHttp,discoverCache,config.discover)
+    val albumIdentity = com.legitimateapps.dulcet.server.discover.AlbumIdentity(deezer,musicBrainz)
     val listenBrainz = com.legitimateapps.dulcet.server.discover.ListenBrainzClient(discoverHttp,discoverCache,config.discover)
     /** Tools beside Dulcet (Lidarr, Jellyfin, Emby); empty unless configured. */
     val integrations = com.legitimateapps.dulcet.server.integrations.Integrations.from(config.integrations,discoverHttp,discoverCache,testingOverride={config.testMode && testing.discoverArtworkAllowLoopback}).also { chain ->
@@ -172,14 +174,13 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     val wishFulfilment = com.legitimateapps.dulcet.server.wishlist.WishFulfilment(this)
     val wishJobs = com.legitimateapps.dulcet.server.wishlist.WishJobs(this)
     /** The first user of [wishJobs]; the wishes know nothing of it. */
-    val lidarrCatalogue = com.legitimateapps.dulcet.server.integrations.LidarrCatalogue(this)
     val lidarrWishes = com.legitimateapps.dulcet.server.integrations.LidarrWishes(this)
     val discover = com.legitimateapps.dulcet.server.discover.DiscoverService(this)
     val apiWishlist = com.legitimateapps.dulcet.server.v1.ApiWishlist(this)
     val apiWishJobs = com.legitimateapps.dulcet.server.v1.ApiWishJobs(this)
     val apiDiscover = com.legitimateapps.dulcet.server.v1.ApiDiscover(this)
     val scanner = Scanner(db, config.musicFolder, Probe(config.ffprobe), atmosFolder = config.atmosFolder, afterLyricsScan = { lyricsSearch.request() }, afterCatalogCommit={ delta -> loudness?.request(); wishFulfilment.enqueue(delta); artistPopularity.refreshLibrary(); firstReleases.refresh(); home.prepare(); radio.prepare() })
-    override fun close() { mp3Cache.close(); lyricsSearch.close(); loudness?.close(); integrations.close();wishFulfilment.close();wishJobs.close();lidarrWishes.close();lidarrCatalogue.close();artistPopularity.close();similarArtists.close();firstReleases.close();discoverHttp.close() }
+    override fun close() { mp3Cache.close(); lyricsSearch.close(); loudness?.close(); integrations.close();wishFulfilment.close();wishJobs.close();lidarrWishes.close();artistPopularity.close();similarArtists.close();firstReleases.close();discoverHttp.close() }
     val artwork = Artwork(db, config.musicFolder, config.dataFolder.resolve("cache"), config.ffmpeg, access, integrations.takeIf { it.configured })
     val transcoder = Transcoder(config.ffmpeg)
     internal val mp3Cache = com.legitimateapps.dulcet.server.media.Mp3Cache(transcoder)
