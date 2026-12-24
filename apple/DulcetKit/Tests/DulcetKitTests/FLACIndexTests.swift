@@ -153,10 +153,10 @@ struct FLACOpeningTests {
     @Test(arguments: [Source.Answers.exact, .short, .slow])
     func theNextSongsBeginningIsReadOnceAndAheadOfThePlayer(answers: Source.Answers) async throws {
         let file = Self.file([Self.comments, Self.cover], frames: 120), source = Source(file, answers), view = PaddedFLAC(source)
-        await view.readOn()
+        await Self.readOn(view)
         #expect(source.ranges.isEmpty, "a song nobody opened is left alone")
         _ = await Self.read(view, 0, 2)
-        async let ahead: Void = view.readOn()
+        async let ahead: Void = Self.readOn(view)
         let music = try await Self.everything(view)
         await ahead
         #expect(music == (try await Self.everything(PaddedFLAC(Source(Self.file([], frames: 120), .exact)))))
@@ -170,10 +170,22 @@ struct FLACOpeningTests {
     func aSongReadAheadStartsWithoutTheNetwork() async throws {
         let source = Source(Self.file([Self.comments, Self.cover], frames: 120), .exact), view = PaddedFLAC(source)
         _ = await Self.read(view, 0, 2)
-        await view.readOn()
+        await Self.readOn(view)
         let trips = source.ranges.count
         for start in stride(from: 0, to: 900_000, by: 262_144) { _ = await Self.read(view, start, 262_144) }
         #expect(source.ranges.count == trips)
+    }
+
+    /// A server that is busy says so before the song's turn comes, not in its middle.
+    @Test
+    func aRefusedPieceOfTheNextSongIsReported() async throws {
+        let source = Source(Self.file([], frames: 120), .refusedLater), view = PaddedFLAC(source)
+        _ = await Self.read(view, 0, 2)
+        guard case .failed(.serverBusy, _) = await view.readOn() else { Issue.record("not reported"); return }
+    }
+
+    private static func readOn(_ view: PaddedFLAC) async {
+        while true { if await view.readOn() != nil { return } }
     }
 
     private static func read(_ view: PaddedFLAC, _ start: Int, _ count: Int) async -> DulcetPlaybackResourceLoadOutcome {
@@ -215,7 +227,7 @@ struct FLACOpeningTests {
     }
 
     final class Source: DulcetPlaybackResourceLoading, @unchecked Sendable {
-        enum Answers: Sendable { case exact, short, slow, wholeAfterTheFirst }
+        enum Answers: Sendable { case exact, short, slow, refusedLater, wholeAfterTheFirst }
         private final class Nothing: DulcetPlaybackResourceLoadOperation { func cancel() {} }
         let description = "FLAC file"
         private let file: Data
@@ -231,9 +243,13 @@ struct FLACOpeningTests {
             let first = lock.withLock { asked.append(request.range); return asked.count == 1 }
             var body = Data(file.dropFirst(Int(request.range.start)).prefix(Int(request.range.length)))
             switch answers {
-            case .exact, .slow: break
+            case .exact, .slow, .refusedLater: break
             case .short: body = body.prefix(50_000)
             case .wholeAfterTheFirst: if !first { body = file }
+            }
+            if answers == .refusedLater, request.range.start > 131_072 {
+                completion(.failed(error: .serverBusy(retryAfter: 1), refreshReason: nil))
+                return Nothing()
             }
             let reply = DulcetPlaybackResourceLoadOutcome.loaded(
                 data: body, contentInformation: .init(contentLength: Int64(file.count), supportsByteRanges: true))

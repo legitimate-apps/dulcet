@@ -216,7 +216,6 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
     private var trailerStarted = false
     /// The piece ``readOn()`` is getting. Who needs it waits for it instead of asking for it again.
     private var ahead: (range: Range<Int>, piece: Task<Void, Never>)?
-    private var hasReadOn = false
     /// The player starts a song with about half of this in hand. The rest is for a gap in the network, when the
     /// song's turn comes in the middle of one.
     private static let secondsAhead = 30, mostAhead = 5 * 1024 * 1024
@@ -265,36 +264,39 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
     /// goes on where the last read ended grows, up to four seconds of the song; the first read at a new
     /// place stays small, so that a jump on a slow link isn't kept waiting.
     private func piece(_ start: Int, _ count: Int, _ idx: FLACIndex) -> Int {
-        guard let last = blocks.last, last.start + last.bytes.count == start else { return count }
+        guard let last = blocks.last(where: { $0.start + $0.bytes.count == start }) else { return count }
         let four = 4 * (idx.length - idx.audio) / max(1, idx.samples / max(1, idx.rate))
         return min(idx.length - start, max(count, min(2 * last.bytes.count, four, Int(DulcetPlaybackPieces.largest))))
     }
 
     /// Reads the song's beginning before anyone asks for it. AVFoundation opens the song behind the one that
-    /// plays, looks at its first moments and then asks for nothing more until its turn has come.
-    func readOn() async {
-        guard !hasReadOn, let idx = try? await opening?.value, !hasReadOn else { return }
-        hasReadOn = true
+    /// plays, looks at its first moments and then asks for nothing more until its turn has come. One piece for
+    /// each call, so that the link is judged anew for the next: nil when more is to come, else how it ended.
+    func readOn() async -> DulcetPlaybackResourceLoadOutcome? {
+        guard let idx = try? await opening?.value else { return .cancelled }
         let rate = (idx.length - idx.audio) / max(1, idx.samples / max(1, idx.rate))
         let goal = min(idx.length, idx.audio + min(Self.mostAhead, Self.secondsAhead * rate))
-        var at = idx.audio
-        while at < goal {
-            if let hit = blocks.last(where: { $0.start <= at && at < $0.start + $0.bytes.count }) {
-                at = hit.start + hit.bytes.count
-                continue
-            }
-            let start = at, count = piece(start, min(131072, idx.length - start), idx)
-            let piece = Task {
-                if let (data, info) = try? await fetch(start, count), info.contentLength == idx.length, data.count <= count {
-                    keep(start, data)
-                }
-                ahead = nil
-            }
-            ahead = (start..<(start + count), piece)
-            await piece.value
-            // Nothing came: the song was given up, or its own read finds out what is wrong.
-            guard blocks.contains(where: { $0.start == start }) else { return }
+        var start = idx.audio
+        while let hit = blocks.last(where: { $0.start <= start && start < $0.start + $0.bytes.count }) {
+            start = hit.start + hit.bytes.count
         }
+        let done = DulcetPlaybackResourceLoadOutcome.loaded(data: Data(), contentInformation: .init(
+            contentLength: Int64(idx.length), supportsByteRanges: true))
+        guard start < goal else { return done }
+        guard ahead == nil else { return nil }
+        let count = piece(start, min(131072, idx.length - start), idx)
+        var ended: DulcetPlaybackResourceLoadOutcome?
+        let piece = Task {
+            defer { ahead = nil }
+            do {
+                let (data, info) = try await fetch(start, count)
+                // A file that changed meanwhile is found out by the song's own read.
+                if info.contentLength == idx.length, data.count <= count { keep(start, data) } else { ended = .cancelled }
+            } catch let failure as Failure { ended = failure.outcome } catch { ended = .cancelled }
+        }
+        ahead = (start..<(start + count), piece)
+        await piece.value
+        return ended
     }
 
     private func keep(_ start: Int, _ data: Data) {

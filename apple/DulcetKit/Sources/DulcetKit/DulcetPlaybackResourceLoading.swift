@@ -2136,7 +2136,8 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     /// False for a file on this device: there every piece is quick.
     private var readsNetwork = false
     private var listening = DulcetPlaybackListening()
-    private var hasReadOn = false
+    /// A piece of ``readOn()`` is on its way, or there is nothing more for it to do.
+    private var readsOn = false
 
     public var latestContentInformation: DulcetPlaybackContentInformation? {
         lock.lock()
@@ -2231,11 +2232,17 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     /// as it plays: half a megabyte is over four seconds of an ordinary FLAC.
     var leavesRoom: Bool { !hasPendingRequests || pace.link.map { $0.seconds(for: DulcetPlaybackPieces.largest / 2) < 2 } == true }
 
-    /// The song prepared here gets its beginning, once. A FLAC only: others have it in their opening range.
+    /// The song prepared here gets the next piece of its beginning. A FLAC only: others have it in their opening
+    /// range. A refusal ends the resource, so it is reported like one the player ran into.
     func readOn() {
         guard latestContentInformation != nil, let song = resource as? PaddedFLAC,
-              lock.withLock({ defer { hasReadOn = true }; return !hasReadOn }) else { return }
-        Task { await song.readOn() }
+              lock.withLock({ defer { readsOn = true }; return !readsOn }) else { return }
+        Task { [weak self] in
+            let ended = await song.readOn()
+            guard let self else { return }
+            guard let ended else { return lock.withLock { readsOn = false } }
+            if case let .failed(error, reason) = ended { failureHandler(attemptID, error, reason) }
+        }
     }
 
     // Only after detach. Old replies no longer own a context. Answers whether a read was refused

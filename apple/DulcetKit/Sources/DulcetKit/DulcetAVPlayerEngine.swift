@@ -1839,6 +1839,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         current = incoming
         preloaded = nil
         incoming.loader.setHeld(false)
+        // The listener is waiting now: a read lost while the song was prepared goes out again at once.
+        (incoming.plan.resource as? any DulcetPlaybackResourceLoading)?.wakeTransportRetries(topologyChanged: false)
         noteAudible(incoming)
         artworkBySession = artworkBySession.filter { $0.key == incoming.plan.playbackSessionID }
         activeAudioSessionID = incoming.plan.playbackSessionID
