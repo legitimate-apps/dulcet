@@ -586,6 +586,8 @@ internal data class MyLibrarySnapshot(
     val takenOutSongs: Set<String> = emptySet(),
     /** What the server last said it holds; null from a server that does not say, and before the first answer. */
     val serverTotals: ServerLibraryTotals? = null,
+    /** Albums that were not added themselves and have every song in the library, as [CacheAlbumRecord.songCount] counts them. */
+    val wholeAlbums: Set<String> = emptySet(),
 ) {
     /**
      * The albums to say an artist has. The server's count is of its whole discography; offline
@@ -604,6 +606,7 @@ internal data class MyLibrarySnapshot(
             rawId in tracksOfMemberAlbums ||
                 (albumRawId != null && albumRawId in memberIds[CacheItemKind.Album].orEmpty())
             ) -> MyLibraryMembership.Added
+        kind == CacheItemKind.Album && rawId in wholeAlbums -> MyLibraryMembership.Added
         kind == CacheItemKind.Album && rawId in albumsWithMemberSongs -> MyLibraryMembership.Partial
         complete -> MyLibraryMembership.NotAdded
         else -> MyLibraryMembership.Unknown
@@ -1305,6 +1308,9 @@ internal class MyLibrary(
             },
             memberIds = members,
             albumsWithMemberSongs = memberTrackAlbums,
+            wholeAlbums = albums.mapNotNullTo(mutableSetOf()) { album ->
+                album.record.rawId.takeIf { !album.explicitlyAdded && album.memberSongCount > 0 && album.record.songCount?.let { album.memberSongCount >= it } == true }
+            },
             tracksOfMemberAlbums = tracksOfMemberAlbums,
             memberSongCounts = songsByAlbum.mapValues { it.value.size },
             complete = state?.complete == true,

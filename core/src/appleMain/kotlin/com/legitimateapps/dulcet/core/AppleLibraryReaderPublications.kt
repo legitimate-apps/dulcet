@@ -107,6 +107,10 @@ public class AppleLibraryReaderItem internal constructor(
     public val mayDelete: Boolean = false,
     /** A playlist only: how many people are in it, from two up; 0 for one nobody shares. */
     public val people: Int = 0,
+    /** A playlist only: the first of them, the maker first, as account id, name and `me` or nothing in turn. */
+    public val peopleNames: List<String> = emptyList(),
+    /** A playlist only: somebody shared it with the person, who hasn't opened it yet. */
+    public val isNew: Boolean = false,
     /** A song of a playlist several people share: who put it in, by name and account id. Empty where unknown. */
     public val addedByName: String = "",
     public val addedById: String = "",
@@ -449,6 +453,7 @@ internal fun LibraryItem.toApple(providerInstanceId: String): AppleLibraryReader
         editable = editable, pendingChanges = pendingChanges, local = local, comment = comment, isPublic = isPublic,
         ownerName = ownerName, own = own, inMyLibrary = inMyLibrary, inServerLibrary = inServerLibrary, keepable = keepable,
         mayRename = mayRename, mayPublish = mayPublish, mayDelete = mayDelete, people = people ?: 0,
+        peopleNames = peopleNames.flatMap { listOf(it.id, it.name, if (it.me) "me" else "") }, isNew = isNew,
         covers = covers.flatMap { listOf(it.trackRawId, it.albumRawId.orEmpty(), it.artworkKey.orEmpty()) },
     )
     is LibraryItem.Genre -> AppleLibraryReaderItem(
