@@ -114,8 +114,9 @@ through its album stays in.
   (§29.9). Dulcet API writes advance the same clock. An offline API addition keeps its original
   action time, but also has a persistent receipt time used by this endpoint's `since` filter;
   an equal-count replacement cannot disappear from the incremental read, even after journal pruning.
-- Library writes never move the server's scan clock (`getScanStatus.lastScan`), and scans never
-  move `changed`.
+- Library writes never move the server's scan clock (`getScanStatus.lastScan`). A scan moves `changed`
+  only for a person whose library rows it had to rewrite: an album or artist they added was merged, divided
+  or lost a song to another album. Songs that a scan brings to an added album don't move it.
 
 ### `albumSongs=true` (version 3)
 

@@ -1,6 +1,7 @@
 package com.legitimateapps.dulcet.server
 
 import com.legitimateapps.dulcet.server.db.Db
+import com.legitimateapps.dulcet.server.scan.FormerAlbums
 import com.legitimateapps.dulcet.server.scan.Probe
 import com.legitimateapps.dulcet.server.scan.Scanner
 import java.nio.file.Files
@@ -157,6 +158,120 @@ class ScanWriteTest {
         for (part in results[0].keys) assertEquals(results[0][part], results[1][part], part)
         assertEquals(6, results[1].getValue("tracks").size)
         assertTrue(results[1].getValue("favourites").isNotEmpty())
+    }
+
+    /** Everything that belongs to each album and each artist, read for the whole catalog at once. */
+    private fun relationships(db: Db, type: String): Map<String, Set<String>> = db.read {
+        val columns = query("PRAGMA table_info($type)") { it.string("name") }
+        val parts = if (type == "album") listOf(
+            "SELECT id AS owner,'row|'||${columns.joinToString("||'|'||") { "quote($it)" }} AS detail FROM album",
+            "SELECT album_id,'track|'||id||'|'||COALESCE(disc_no,1)||'|'||quote(track_no) FROM track",
+            "SELECT t.album_id,'genre|'||g.genre FROM track_genre g JOIN track t ON t.id=g.track_id",
+            "SELECT album_id,'credit|'||artist_id||'|'||name||'|'||position FROM album_artist",
+            "SELECT album_id,'embedded|'||id||'|'||path||'|'||mtime||'|'||size||'|'||updated FROM track WHERE has_embedded_art=1",
+        ) else listOf(
+            "SELECT id AS owner,'row|'||${columns.joinToString("||'|'||") { "quote($it)" }} AS detail FROM artist",
+            "SELECT ta.artist_id,ta.track_id||'|'||ta.role||'|'||ta.name||'|'||ta.position||'|'||t.album_id||'|'||t.parent_dir FROM track_artist ta JOIN track t ON t.id=ta.track_id WHERE ta.role IN ('artist','albumartist')",
+            "SELECT aa.artist_id,'embedded|'||t.album_id||'|'||t.id||'|'||t.path||'|'||t.mtime||'|'||t.size||'|'||t.updated FROM album_artist aa JOIN track t ON t.album_id=aa.album_id WHERE t.has_embedded_art=1",
+        )
+        query(parts.joinToString(" UNION ALL ")) { it.string("owner") to it.string("detail") }.groupBy({ it.first }, { it.second }).mapValues { it.value.toSet() }
+    }
+
+    /**
+     * A scan reads only what belongs to the albums and artists it changes. Here the whole catalog is
+     * compared before and after it, so one that it overlooked, or a count left behind, shows.
+     */
+    @Test fun aScanAnnouncesEveryAlbumAndArtistThatChangedAndNoOther() {
+        class Song(val title: String, val album: String, val artist: String, val genre: String, val track: Int, val release: String?, val seconds: Double, val picture: Boolean) {
+            fun but(album: String = this.album, artist: String = this.artist, genre: String = this.genre, track: Int = this.track, release: String? = this.release) = Song(title, album, artist, genre, track, release, seconds, picture)
+        }
+        val seen = java.util.TreeSet<String>()
+        for (seed in 1..2) for (limit in listOf(0, 1_000)) {
+            val random = kotlin.random.Random(seed)
+            val root = createTempDirectory("scan-relations")
+            val music = root.resolve("music")
+            val picture = root.resolve("picture.jpg").also { Fixtures.jpeg(it, 32) }
+            val songs = sortedMapOf<String, Song>()
+            var made = 0
+            var now = 1_700_000_000_000
+            fun put(path: String, song: Song) {
+                songs[path] = song
+                Files.deleteIfExists(music.resolve(path))
+                Fixtures.track(music.resolve(path), song.seconds, tags(song.title, song.album, song.artist, mapOf("genre" to song.genre, "track" to "${song.track}") + (song.release?.let { mapOf("MUSICBRAINZ_ALBUMID" to it) } ?: emptyMap())), picture.takeIf { song.picture })
+            }
+            fun add() { made++; val n = random.nextInt(5); put("$n/$made.flac", Song("Song $made", "Album $n", listOf("Ann", "Bob", "Ann;Cy")[n % 3], "Genre ${made % 3}", made, if (n < 2) "r$n" else null, 0.2 + made / 50.0, made % 2 == 0)) }
+            Db.open(root.resolve("data.db")).use { db ->
+                val scanner = Scanner(db, music, Probe(Fixtures.ffprobe), clock = { now }, rehearsedChanges = limit)
+                repeat(12) { add() }
+                scanner.scan(); scanner.scan()
+                val steps = listOf<Pair<String, () -> Unit>>(
+                    "add" to { add(); add() },
+                    "remove" to { songs.keys.random(random).let { Files.delete(music.resolve(it)); songs.remove(it) } },
+                    "genre and number" to { songs.keys.random(random).let { put(it, songs.getValue(it).but(genre = "Other $made", track = 90)) } },
+                    "move" to { songs.keys.random(random).let { from -> val to = "moved/${from.replace('/', '-')}"; Files.createDirectories(music.resolve("moved")); Files.move(music.resolve(from), music.resolve(to)); songs[to] = songs.remove(from)!! } },
+                    "another artist" to { songs.keys.random(random).let { put(it, songs.getValue(it).but(artist = "Dee")) } },
+                    "an album renamed" to { songs.values.random(random).album.let { old -> songs.filterValues { it.album == old }.forEach { (path, song) -> put(path, song.but(album = "$old again")) } } },
+                    "an artist renamed" to { songs.values.random(random).artist.let { old -> songs.filterValues { it.artist == old }.forEach { (path, song) -> put(path, song.but(artist = "New $made")) } } },
+                    "two releases made one" to { songs.filterValues { it.release != null }.toList().forEach { (path, song) -> put(path, song.but(album = "Whole", release = "r9")) } },
+                    // As an older server may have left it: a song nobody touches is in a second album of its release.
+                    "a release in two albums" to {
+                        add()
+                        val columns = db.read { query("PRAGMA table_info(album)") { it.string("name") } }
+                        db.write {
+                            val (song, album) = query("SELECT id,album_id FROM track WHERE mbz_album_id<>'' ORDER BY id LIMIT 1") { it.string("id") to it.string("album_id") }.first()
+                            execute("INSERT INTO album(${columns.joinToString()}) SELECT ${columns.joinToString { if (it == "id") "'second'" else it }} FROM album WHERE id=?", album)
+                            execute("INSERT INTO album_artist(album_id,artist_id,name,position) SELECT 'second',artist_id,name,position FROM album_artist WHERE album_id=?", album)
+                            execute("UPDATE track SET album_id='second' WHERE id=?", song)
+                        }
+                    },
+                )
+                for ((what, step) in steps.shuffled(random)) {
+                    step()
+                    now += 60_000
+                    val before = listOf("album", "artist").associateWith { relationships(db, it) }
+                    val head = db.read { long("SELECT MAX(seq) FROM api_journal") }
+                    val merged = db.read { long("SELECT COUNT(*) FROM api_identity WHERE type='album' AND reason='merged'") }
+                    assertEquals(0, scanner.scan()!!.failed)
+                    if (db.read { long("SELECT COUNT(*) FROM api_identity WHERE type='album' AND reason='merged'") } > merged) seen += "merged"
+                    for ((type, old) in before) {
+                        val new = relationships(db, type)
+                        val expected = new.keys.filter { old[it] != new[it] }.toSet()
+                        val told = db.read { query("SELECT DISTINCT id FROM api_journal WHERE seq>? AND type=? AND op='upsert'", head, type) { it.string("id") } }.filter { it in new }.toSet()
+                        assertEquals(expected, told, "$type after '$what', seed $seed, limit $limit")
+                        if (expected.isNotEmpty() && expected.size < new.size) seen += type
+                    }
+                    assertEquals(songs.size.toLong(), db.read { long("SELECT COUNT(*) FROM track") }, what)
+                    for (wrong in listOf(
+                        "SELECT COUNT(*) FROM album a WHERE song_count<>(SELECT COUNT(*) FROM track WHERE album_id=a.id) OR song_count=0",
+                        "SELECT COUNT(*) FROM artist a WHERE song_count<>(SELECT COUNT(*) FROM track_artist WHERE artist_id=a.id AND role='artist') OR album_count<>(SELECT COUNT(DISTINCT t.album_id) FROM track_artist c JOIN track t ON t.id=c.track_id WHERE c.artist_id=a.id AND c.role='albumartist')",
+                        "SELECT COUNT(*) FROM track WHERE album_id NOT IN (SELECT id FROM album)",
+                    )) assertEquals(0L, db.read { long(wrong) }, "$what: $wrong")
+                }
+            }
+        }
+        assertEquals(setOf("album", "artist", "merged"), seen, "Each kind of change happened, and some albums and artists stayed as they were")
+    }
+
+    @Test fun formerAlbumsAreFoundAsByComparingEachWithEach() {
+        val random = kotlin.random.Random(7)
+        var found = 0
+        repeat(400) {
+            val ids = (1..8).map { "a$it" }
+            val songs = (1..random.nextInt(1, 25)).map { "s$it" }
+            // Some songs are gone, and some went to an album that has the id of a former one.
+            val former = songs.groupBy { ids.random(random) }
+            val now = songs.filter { random.nextInt(8) > 0 }.associateWith { if (random.nextInt(3) == 0) former.keys.random(random) else "n${random.nextInt(4)}" }.toMutableMap()
+            val albums = FormerAlbums(former, now)
+            for (candidate in (now.values + ids).distinct().shuffled(random)) {
+                val expected = former.filterValues { members -> members.mapNotNull { now[it] }.distinct() == listOf(candidate) }.keys
+                assertEquals(expected, albums.wholeIn(candidate).toSet())
+                found += expected.size
+                val to = (expected + ids + candidate).random(random)
+                now.replaceAll { _, album -> if (album == candidate) to else album }
+                albums.move(candidate, to)
+            }
+        }
+        assertTrue(found > 100)
     }
 
     @Test fun everythingInTheCatalogHasItsMusicFolderRecorded() {
