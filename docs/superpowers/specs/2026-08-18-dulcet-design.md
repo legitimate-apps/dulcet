@@ -8798,6 +8798,14 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-24 — Home's Top Songs goes by what most people know, across genres (§18.1, §29.4.1).** It compared artists by
+ListenBrainz's listeners, who prefer rock: Radiohead, Muse and Red Hot Chili Peppers filled its first ten. Deezer gives
+every song a rank that compares songs of different artists, and Dulcet Server now keeps it with the list it already asks
+for, also for artists with one song here. Christmas songs are left out; a song less than a year old stands at most ten
+places above its place by listeners; a song held under two artists' names comes once; at most two songs per artist stay.
+An artist Deezer doesn't know keeps the place its listeners give it. The shelf changes over as a whole, once ranks are in
+for 95 of 100 artists. Search, Radio, albums and the playlist maker still go by listeners.
+
 **2026-12-24 — A slow source is answered for, not waited for (§29.10).** MusicBrainz took 8 to 11 s for an answer
 (**OBSERVED** 2026-12-24) and the server gave up on a connection after 5, so no album from Discover could be opened,
 however often one tried, and nothing was kept for the next time. Now the source gets its time in the background and a

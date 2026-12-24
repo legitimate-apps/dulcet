@@ -79,7 +79,7 @@ internal class ArtistLookupQueue(private val scope: CoroutineScope, private val 
  */
 class ArtistPopularity(
     private val listenBrainz: ListenBrainzClient,
-    private val known: KnownSongs,
+    internal val known: KnownSongs,
     private val songs: SongPopularity,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     between: Long = 4_000,
@@ -91,6 +91,7 @@ class ArtistPopularity(
     private val lists = ArtistLookupQueue(scope, tries = 3, between = between) { artist ->
         if (known.due(listOf(artist)).isEmpty()) return@ArtistLookupQueue
         known.ask(artist)
+        rank(artist)
         val mbid = songs.mbid(artist)
         val counted = mbid?.let(::cached)
         if (mbid != null && counted == null) counts.add(listOf(mbid))
@@ -102,7 +103,8 @@ class ArtistPopularity(
     internal var afterKnown: ((String) -> Unit)? by lists::after
 
     // Both queues may bring news of one artist at the same time; the later must see what the earlier one stored.
-    @Synchronized private fun store(artist: String, recordings: List<PopularRecording>) = songs.store(artist, recordings, known.of(artist))
+    @Synchronized private fun store(artist: String, recordings: List<PopularRecording>) { songs.store(artist, recordings, known.of(artist)); rank(artist) }
+    @Synchronized private fun rank(artist: String) = songs.rank(artist, known.ranked(artist))
 
     private fun cached(mbid: String): List<PopularRecording>? = listenBrainz.cachedTopRecordingsForArtist(mbid)?.value
 
@@ -115,6 +117,10 @@ class ArtistPopularity(
         if (id != null && (counted == null || counted.age.stale)) counts.add(listOf(id), first = true)
         return SongOrder.of(held, counted?.value.orEmpty(), artists.firstNotNullOfOrNull { known.of(it).ifEmpty { null } }.orEmpty())
     }
+
+    /** Whether Deezer's ranks, which [SongPopularity.rank] keeps per song, are in for nearly the whole library. */
+    fun rankedThroughout(): Boolean = known.rankedThroughout()
+    fun isListed(artist: String): Boolean = known.isListed(artist)
 
     /** Queues every artist held here; called after a scan commits and when the server starts. */
     fun refreshLibrary() {
