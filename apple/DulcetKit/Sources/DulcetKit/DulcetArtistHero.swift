@@ -279,9 +279,10 @@ struct DulcetArtistHero<Actions: View>: View {
                         .transition(.opacity)
                 }
             }
-            // Behind the status bar and the back button.
+            // Behind the status bar, in full, and thinning out past the back button.
+            let shade = Color.black.opacity(DulcetArtistHeroLayout.scrimOpacity(luminance: picture.topLuminance) * 0.8)
             LinearGradient(
-                colors: [.black.opacity(DulcetArtistHeroLayout.scrimOpacity(luminance: picture.topLuminance) * 0.8), .clear],
+                stops: [.init(color: shade, location: 0), .init(color: shade, location: 0.4), .init(color: .clear, location: 1)],
                 startPoint: .top, endPoint: .bottom
             )
             .frame(height: barBottom + DulcetSpacing.lg)
