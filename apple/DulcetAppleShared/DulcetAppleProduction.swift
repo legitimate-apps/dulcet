@@ -25,8 +25,23 @@ enum DulcetAppleProduction {
         #endif
     }
 
+    /// Builds up to 2026-12 let the system keep the server's answers, with the sign-in in their addresses. The files go
+    /// once, before anything connects: emptying the cache instead would leave its rows readable in the file.
+    private static func removeStoredAnswers() {
+        let done = "dulcet.storedAnswersRemoved"
+        guard !UserDefaults.standard.bool(forKey: done), let bundle = Bundle.main.bundleIdentifier,
+              let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return }
+        let folder = caches.appendingPathComponent(bundle, isDirectory: true)
+        let left = ["Cache.db", "Cache.db-wal", "Cache.db-shm", "fsCachedData"].map(folder.appendingPathComponent).filter {
+            try? FileManager.default.removeItem(at: $0)
+            return FileManager.default.fileExists(atPath: $0.path)
+        }
+        if left.isEmpty { UserDefaults.standard.set(true, forKey: done) }
+    }
+
     #if os(macOS)
     static func makeMacComposition() -> DulcetMacProductionComposition {
+        removeStoredAnswers()
         let credentialStore: any DulcetProviderInstanceCredentialStoring
         #if DEBUG
         // The handoff proof runs this app ad hoc signed, without the entitlement the
@@ -45,6 +60,7 @@ enum DulcetAppleProduction {
 
     #if os(iOS)
     static func makeIOSComposition() -> DulcetiOSProductionComposition {
+        removeStoredAnswers()
         let credentialStore: any DulcetProviderInstanceCredentialStoring
         #if DEBUG
         credentialStore = DulcetDebugHandoffCredentialStore.whenProbing() ?? DulcetKeychainCredentialStore()
@@ -73,6 +89,7 @@ enum DulcetAppleProduction {
 
     #if os(tvOS)
     static func makeTVComposition() -> DulcetTVProductionComposition {
+        removeStoredAnswers()
         let credentialStore: any DulcetProviderInstanceCredentialStoring
         #if DEBUG
         credentialStore = DulcetDebugHandoffCredentialStore.whenProbing() ?? DulcetKeychainCredentialStore()
