@@ -1650,8 +1650,14 @@ struct DulcetSidebarServerStatus: View {
     }
 
     private var showsServerStatus: Bool {
-        if case .unavailable = store.snapshot.connectivity { return false }
-        return true
+        switch store.snapshot.connectivity {
+        case .unavailable: return false
+#if os(macOS)
+        // Signed in once, it says Online even after the server went away, beside a page that can't reach it.
+        case .online: return false
+#endif
+        default: return true
+        }
     }
 
     @ViewBuilder
