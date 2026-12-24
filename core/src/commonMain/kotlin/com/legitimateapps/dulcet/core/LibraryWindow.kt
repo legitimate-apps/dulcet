@@ -1941,7 +1941,7 @@ internal class ListWindow(
     }
 
     /**
-     * A list never read: offline, the local view of the cached entities of its kind, sorted
+     * A list never read: offline, the local view of the cached entities that belong in it, sorted
      * locally and labelled as such (§16.14); otherwise nothing, loading or unavailable.
      */
     private fun localViewOrEmpty(forceSeen: Boolean = false): LibraryPublication {
@@ -1953,7 +1953,7 @@ internal class ListWindow(
             ((query is LibraryQuery.Songs || query is LibraryQuery.SongsFound || query is LibraryQuery.AlbumsFound) && failure != null)
         ) {
             when (val current = query) {
-                is LibraryQuery.AlbumList -> cache.localAlbums().let { albums ->
+                is LibraryQuery.AlbumList -> current.among(cache.localAlbums()).let { albums ->
                     val members = albums.map { CacheListMember(CacheItemKind.Album, it.record.rawId) }
                     val pending = reader.overlay.pending(cache.serverId, members.toSet())
                     val items = albums.zip(members) { album, member -> album.toItem(pending[member]) }
@@ -2065,6 +2065,27 @@ private fun stampOfEpochKey(key: String): String? = try {
     (array?.firstOrNull() as? kotlinx.serialization.json.JsonPrimitive)?.content
 } catch (_: IllegalArgumentException) {
     null
+}
+
+/**
+ * The albums known here that a list asks for, in the order its name promises. [known] is by title.
+ * When an album was added is not known here, so of the newest there are none to show.
+ */
+private fun LibraryQuery.AlbumList.among(known: List<CachedAlbum>): List<CachedAlbum> {
+    fun state(album: CachedAlbum) = album.record.userState
+    return when (type) {
+        AlbumListType.AlphabeticalByName, AlbumListType.AlphabeticalByArtist, AlbumListType.Random -> known
+        AlbumListType.ByGenre -> known.filter { it.record.genre.equals(genre, ignoreCase = true) }
+        // The server takes the years in either order.
+        AlbumListType.ByYear -> known.filter { album ->
+            album.record.year?.let { it in minOf(fromYear!!, toYear!!)..maxOf(fromYear, toYear) } == true
+        }
+        AlbumListType.Recent -> known.filter { state(it).played != null }.sortedByDescending { state(it).played }
+        AlbumListType.Frequent -> known.filter { (state(it).playCount ?: 0) > 0 }.sortedByDescending { state(it).playCount }
+        AlbumListType.Highest -> known.filter { (state(it).userRating ?: 0) > 0 }.sortedByDescending { state(it).userRating }
+        AlbumListType.Starred -> known.filter { state(it).starred == true }
+        AlbumListType.Newest -> emptyList()
+    }
 }
 
 private val FAVOURITE_FILTERS = setOf("favorites", "favourites", "starred")

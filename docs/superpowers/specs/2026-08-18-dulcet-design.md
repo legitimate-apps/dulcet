@@ -5058,7 +5058,7 @@ or "sync".
 | surface | offline |
 |---|---|
 | a list window that was read | its cached pages, `cached(offline)`, with coverage |
-| a list never read (a sort order never chosen, a genre never opened) | the **local view** of the cached entities of that kind, sorted locally and labelled "Available offline"; `unavailable` only when there are none |
+| a list never read (a sort order never chosen, a genre never opened) | the **local view** of the cached entities known to belong in that list, sorted locally and labelled "Available offline"; `unavailable` when there are none. A genre shows its own albums, years theirs, Recently and Most Played those with a known play; when an album was added is not cached, so Newest has no local view |
 | an album that was opened or looked ahead | its tracks, each with playability |
 | an album seen only in a grid | its cached summary (title, artist, year, artwork if cached), and `unavailable` for the track list — distinguished from an album with no tracks by `detail_complete`, never by `songCount` (§16.11) |
 | downloads | always complete: pinned metadata and artwork |
@@ -8800,6 +8800,12 @@ long download for its first half minute. What was read is remembered by the file
 goes on where it stopped, and a file without a picture is asked once until it changes. A page that meets
 an unread cover reads it as before. The address of a picture is given out before it is written down, so
 asking for addresses no longer waits for a scan to finish writing.
+**2026-12-23 — Offline, a list never read shows only what belongs under its name (§16.14).** Every album list
+never read fell back to all cached albums by title. A genre opened for the first time without the server
+showed the albums of other genres under its own name (OBSERVED in the Mac app), and Recently Played and Newest
+an alphabetical list. The local view now keeps the albums known to belong: by genre, by year, by a known
+rating, favourite or play, the played ones in the order the list promises. Where none is known the page says it
+is unavailable. The alphabetical lists and Random still show every cached album.
 
 **2026-12-23 — On Apple, Next plays the song that is prepared already (§12.8).** Every Next used to throw the
 preloaded item away and open the same song again, so on a slow link the listener waited for bytes that had just

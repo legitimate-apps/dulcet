@@ -336,6 +336,8 @@
 "reader.section.home" = "Home";
 "reader.section.albums" = "Albums";
 "reader.section.artists" = "Artists";
+"genres.chooseOne" = "Select a Genre";
+"find.genres" = "Find in Genres";
 "artists.chooseOne" = "Select an Artist";
 "miniPlayer.window" = "Mini Player";
 "miniPlayer.nothing" = "Not Playing";
