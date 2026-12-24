@@ -67,7 +67,7 @@ the server's administrator and serve every user, because their answers are share
 | `integration-lidarr-url`, `integration-lidarr-api-key` | absent | A Lidarr instance (v1 API), including any URL base, e.g. `http://lidarr.lan:8686`. |
 | `integration-jellyfin-url`, `integration-jellyfin-api-key` | absent | A Jellyfin server. |
 | `integration-emby-url`, `integration-emby-api-key` | absent | An Emby server (the same API shape as Jellyfin). |
-| `integration-artist-images` | `lidarr,jellyfin,emby,lidarr-feed` | The artist-image sources in the order they are asked; `off` asks none. A configured connection left out of the list is not asked for images. Naming a source no configured connection offers stops the server at startup. |
+| `integration-artist-images` | `lidarr,jellyfin,emby,lidarr-feed,deezer` | The artist-image sources in the order they are asked; `deezer` needs no connection, only `discover` and a ListenBrainz token (see below); `off` asks none. A configured connection left out of the list is not asked for images. Naming a source that isn't available stops the server at startup. |
 | `integration-lidarr-image-hosts` | `images.lidarr.audio` | Comma-separated exact host names from which a poster that Lidarr's lookup names may be fetched directly. |
 
 ### Songs from streaming services
@@ -136,7 +136,7 @@ MusicBrainz only; with `discover=off` they go nowhere.
 
 **Which songs an artist is known for.** With a ListenBrainz token set up (`listenbrainz-token`) and `discover` on, the
 server sends the names of the artists in the library to Deezer (`api.deezer.com`), each about once a month, to lead with
-the songs most people know, on an artist's page and in Top Songs on Home. Nothing about any account goes with it, and no words anybody typed.
+the songs most people know, on an artist's page and in Top Songs on Home. Where no other source has a photo of an artist, it takes the one Deezer has. Nothing about any account goes with it, and no words anybody typed.
 
 An artist's image is chosen in this order: `artist.jpg`, `artist.jpeg` or `artist.png` in the
 artist's folder (the parent of its album folders), in any letter case, which needs no setting (at
@@ -144,7 +144,10 @@ the library root itself only `artist.jpg` and `artist.png`, as before); then the
 the order above; then, on library pages, the artist's first album cover. Other names (`folder`,
 `poster`, `thumb`) are not used: in a multi-disc layout (`Artist/Album/CD1/`) the folder above the
 tracks is the album, and those are its pictures. Discover artists that no source can picture keep the
-client's monogram. Remote sources are matched by MusicBrainz artist id only, never by name. A library
+client's monogram. Lidarr, Jellyfin and Emby are matched by MusicBrainz artist id only, never by name. Deezer has no
+such ids: there an artist of the same name counts only if songs held here are among theirs, and where
+one song is all there is to go by, it must also be as long as the copy held. So library artists without a
+MusicBrainz id can have a photo too. A library
 artist has an id only when the file's MusicBrainz artist tag gives one id per credited artist, in
 credit order, so a featured or collaborating artist never takes another artist's id or photo.
 
@@ -158,6 +161,8 @@ What each source receives:
   host and a public address, carrying no key. Library pages never ask the lookup.
 - **Jellyfin / Emby**: one request an hour for the album-artist list with provider ids
   (`/Artists/AlbumArtists`), then `/Items/{id}/Images/Primary` for an artist being shown.
+- **Deezer** (`deezer`, library artists only): the artist's name, asked in the background for the songs
+  they are known for, then the picture itself from Deezer's image host. Showing an artist never sends the name.
 
 API keys travel only in a request header (`X-Api-Key` for Lidarr, `X-Emby-Token` for Jellyfin and
 Emby), only to the configured origin, and never appear in a URL, log line, error or diagnostic. An
