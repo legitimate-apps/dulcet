@@ -21,6 +21,16 @@ class PlaylistAccess(private val db: Db, private val mayPublish: (String) -> Boo
         return "($alias.public=1 OR $alias.owner_id=$user OR EXISTS(SELECT 1 FROM playlist_member reader WHERE reader.playlist_id=$alias.id AND reader.user_id=$user))"
     }
 
+    /** SQL for the playlists that belong to [userId]'s own collection: made by them, shared with them by name, or kept from the Server Library. */
+    fun collected(userId: String, alias: String): String {
+        val user = "'${userId.replace("'", "''")}'"
+        return "($alias.owner_id=$user OR EXISTS(SELECT 1 FROM playlist_member mine WHERE mine.playlist_id=$alias.id AND mine.user_id=$user) OR " +
+            "EXISTS(SELECT 1 FROM library_item kept WHERE kept.user_id=$user AND kept.item_type='playlist' AND kept.item_id=$alias.id))"
+    }
+
+    /** Whether it is theirs without having to be kept: their own, or shared with them by name. */
+    fun belongs(userId: String, playlistId: String): Boolean = allowed(userId, playlistId).let { PlaylistAction.ChangePeople in it || PlaylistAction.Leave in it }
+
     fun may(userId: String, playlistId: String, action: PlaylistAction): Boolean = answer(userId, playlistId, action) == PlaylistAnswer.Yes
 
     fun answer(userId: String, playlistId: String, action: PlaylistAction): PlaylistAnswer =

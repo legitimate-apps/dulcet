@@ -300,6 +300,25 @@ object Schema {
             execute("DROP TRIGGER IF EXISTS api_${table}_$action")
     }
 
+    /**
+     * A playlist kept in somebody's library leaves it when they can no longer read it, whichever way that happens, and the
+     * library clock moves for everyone whose own playlists became others. Naming somebody never takes a kept row away.
+     */
+    private fun installPlaylistsInLibraries(s: Db.Session) = with(s) {
+        val now = "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)"
+        fun moved(people: String) = "INSERT INTO meta(key,value) SELECT 'library_changed:'||u.id,CAST($now AS TEXT) FROM user u WHERE u.id IN ($people) " +
+            "ON CONFLICT(key) DO UPDATE SET value=CAST(MAX(CAST(value AS INTEGER)+1,CAST(excluded.value AS INTEGER)) AS TEXT);"
+        execute("CREATE TRIGGER IF NOT EXISTS library_playlist_withdrawn AFTER UPDATE OF public ON playlist WHEN OLD.public=1 AND NEW.public=0 BEGIN " +
+            "DELETE FROM library_item WHERE item_type='playlist' AND item_id=NEW.id AND user_id<>NEW.owner_id AND user_id NOT IN (SELECT user_id FROM playlist_member WHERE playlist_id=NEW.id); END")
+        execute("CREATE TRIGGER IF NOT EXISTS library_playlist_deleted AFTER DELETE ON playlist BEGIN DELETE FROM library_item WHERE item_type='playlist' AND item_id=OLD.id; ${moved("OLD.owner_id")} END")
+        execute("CREATE TRIGGER IF NOT EXISTS library_playlist_made AFTER INSERT ON playlist BEGIN ${moved("NEW.owner_id")} END")
+        execute("CREATE TRIGGER IF NOT EXISTS library_playlist_named AFTER INSERT ON playlist_member BEGIN ${moved("NEW.user_id")} END")
+        execute("CREATE TRIGGER IF NOT EXISTS library_playlist_unnamed AFTER DELETE ON playlist_member BEGIN " +
+            "DELETE FROM library_item WHERE item_type='playlist' AND item_id=OLD.playlist_id AND user_id=OLD.user_id AND NOT EXISTS(SELECT 1 FROM playlist WHERE id=OLD.playlist_id AND public=1); ${moved("OLD.user_id")} END")
+        execute("CREATE TRIGGER IF NOT EXISTS library_playlist_kept AFTER INSERT ON library_item WHEN NEW.item_type='playlist' BEGIN ${moved("NEW.user_id")} END")
+        execute("CREATE TRIGGER IF NOT EXISTS library_playlist_left AFTER DELETE ON library_item WHEN OLD.item_type='playlist' BEGIN ${moved("OLD.user_id")} END")
+    }
+
     private fun installJournal(s: Db.Session) = with(s) {
         execute("CREATE TABLE IF NOT EXISTS api_journal (seq INTEGER PRIMARY KEY AUTOINCREMENT,type TEXT NOT NULL,id TEXT NOT NULL,user_id TEXT,op TEXT NOT NULL,at INTEGER NOT NULL,reason TEXT,replaced_by TEXT,stamp TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))))")
         execute("CREATE INDEX IF NOT EXISTS api_journal_entity ON api_journal(type,id,user_id,seq)")
@@ -344,6 +363,7 @@ object Schema {
             }
         }
         execute("CREATE TRIGGER IF NOT EXISTS api_playlist_visibility AFTER UPDATE OF public ON playlist WHEN OLD.public=1 AND NEW.public=0 BEGIN INSERT INTO meta(key,value) VALUES('api_visibility_epoch','1') ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(value AS INTEGER)+1 AS TEXT); END")
+        installPlaylistsInLibraries(this)
         execute("INSERT OR IGNORE INTO api_group_identity(type,key,id) SELECT 'source',CAST(id AS TEXT),CAST(id AS TEXT) FROM music_folder")
         execute("INSERT OR IGNORE INTO api_group_identity(type,key,id) SELECT 'genre',genre,lower(hex(randomblob(16))) FROM track_genre GROUP BY genre")
         for ((action,ref) in listOf("INSERT" to "NEW","DELETE" to "OLD")) {

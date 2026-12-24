@@ -8790,7 +8790,8 @@ and change a playlist (§29.4).** The rule used to be written out at each place 
 an admin as a reader of everything, as Navidrome does. The rule now lives in one function, a playlist can have
 members beside its maker, and existing databases get new change triggers with schema 16. Naming members has no
 route yet. An admin can now change a public playlist of somebody else. Publishing takes the new account permission
-`publishPlaylists`, off by default and set by an admin, where `share` used to be enough.
+`publishPlaylists`, off by default and set by an admin, where `share` used to be enough. A readable playlist can be kept in My Library
+(`dulcetLibrary` version 4).
 
 **2026-12-23 — An added album brings its songs into My Library, and one song can leave alone (§29.9;
 `dulcetLibrary` version 3).** An added album stood under Albums only: its songs were missing under Songs, in
@@ -17553,6 +17554,9 @@ Work already admitted can overlap a new scan or transcode.
     off gets a `delete` with reason `hidden`. Making one private expires the sync cursors, as before.
   - An empty `name` on update is ignored, and an empty `comment` clears the comment.
   - A replace with no `songId` changes nothing.
+  - Playlists in My Library are one's own, those shared by name, and those kept from the Server Library, which
+    are rows of `library_item`. Triggers remove such a row as soon as its user can no longer read the
+    playlist, and move the library clock.
 - My Library is per user: the `dulcetLibrary` extension
   (`docs/dulcet-server/dulcet-library-extension.md`). The apps' split per account is My Library
   plus Browse. Browse is the whole catalog, which every server already offers. My Library is

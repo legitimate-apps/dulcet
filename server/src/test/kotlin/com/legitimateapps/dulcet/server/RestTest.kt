@@ -422,7 +422,7 @@ class RestTest {
                 application { dulcetModule(firstCtx) }
                 val ext = client.rest("getOpenSubsonicExtensions", "alice", "alice-pw")["openSubsonicExtensions"]!!
                     .jsonArray.single { it.jsonObject["name"]!!.jsonPrimitive.content == "dulcetLibrary" }
-                assertEquals("[1,2,3]", ext.jsonObject["versions"].toString())
+                assertEquals("[1,2,3,4]", ext.jsonObject["versions"].toString())
 
                 // Default is "added" for both users.
                 assertEquals("added", client.rest("getDulcetLibrary", "alice", "alice-pw")["dulcetLibrary"]!!.jsonObject["shows"]?.jsonPrimitive?.content)

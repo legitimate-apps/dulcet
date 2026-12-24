@@ -255,7 +255,9 @@ class ApiUserData(private val ctx: ServerContext) {
         val time=at?.let(::parseTime) ?: System.currentTimeMillis()
         return db.write {
             val type=itemType(id,p) ?: if(op in setOf("libraryRemove","unfavorite","unrate")) string("SELECT item_type FROM annotation WHERE user_id=? AND item_id=? UNION SELECT item_type FROM library_item WHERE user_id=? AND item_id=?",p.user.id,id,p.user.id,id)?.let(::apiType) ?: "track" else throw ApiProblem(404,"not-found")
-            if(field=="library" && type !in setOf("artist","album","track")) throw ApiProblem(400,"invalid-request")
+            if(field=="library" && type !in setOf("artist","album","track","playlist")) throw ApiProblem(400,"invalid-request")
+            // Their own playlists and those shared with them are there already, for as long as they are.
+            if(field=="library" && type=="playlist" && ctx.access.playlists.belongs(p.user.id,id)) return@write JsonObject(itemState(id,p)+j("applied" to true))
             val last=single("SELECT at FROM api_state_clock WHERE user_id=? AND item_id=? AND field=?",p.user.id,id,field) { it.long("at") }
             if(last!=null && time<last) return@write JsonObject(itemState(id,p)+j("applied" to false))
             val legacy=legacyType(type)
@@ -320,7 +322,7 @@ class ApiUserData(private val ctx: ServerContext) {
     }
     private fun members(p:Principal,library:Boolean,params:Map<String,String>):JsonObject = db.read {
         val types=params["types"]?.split(',')?.toSet()
-        val allowed=if(library) setOf("artist","album","track") else setOf("artist","album","track","playlist")
+        val allowed=setOf("artist","album","track","playlist")
         if(types!=null && !allowed.containsAll(types)) throw ApiProblem(400,"invalid-request")
         val rows=db.read {
             if(library) query("SELECT item_type,item_id,added AS at FROM library_item WHERE user_id=? ORDER BY added DESC,item_id",p.user.id) { Triple(apiType(it.string("item_type")),it.string("item_id"),it.long("at")) }
@@ -337,7 +339,7 @@ class ApiUserData(private val ctx: ServerContext) {
             name?.let { j("item" to j("id" to id,"type" to type,"name" to it),(if(library) "libraryAddedAt" else "favoritedAt") to stamp(at)) }
         }
         val result=page(p,if(library) "library" else "favorites",items,params=params)
-        if(library) JsonObject(result+mapOf("counts" to j("artist" to rows.count { it.first=="artist" },"album" to rows.count { it.first=="album" },"track" to rows.count { it.first=="track" }))) else result
+        if(library) JsonObject(result+mapOf("counts" to j("artist" to rows.count { it.first=="artist" },"album" to rows.count { it.first=="album" },"track" to rows.count { it.first=="track" },"playlist" to rows.count { it.first=="playlist" }))) else result
     }
 
     /** Sharing takes the owner's wish and their permission to, both as they are now. */

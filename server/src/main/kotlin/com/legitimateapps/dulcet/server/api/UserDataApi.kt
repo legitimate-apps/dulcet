@@ -205,7 +205,7 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
             }
             ok()
         },
-        // ---- dulcetLibrary v1 to v3 (docs/dulcet-server/dulcet-library-extension.md) ----
+        // ---- dulcetLibrary v1 to v4 (docs/dulcet-server/dulcet-library-extension.md) ----
         "getDulcetLibrary" to { call ->
             val type = call.param("type")
             if (type != null && type !in setOf("artist", "album", "song")) throw SubsonicError(0, "Invalid type: $type")
@@ -282,6 +282,8 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
         "addToDulcetLibrary" to { call ->
             val now = System.currentTimeMillis()
             db.write {
+                keepPlaylists(ctx, call, now)
+                if (onlyPlaylists(call)) return@write
                 targets(call).forEach { (type, id) -> execute("INSERT OR IGNORE INTO library_item(user_id, item_type, item_id, added) VALUES (?,?,?,?)", call.user.id, type, id, now) }
                 markLibraryChanged(call.user.id, now)
             }
@@ -291,10 +293,12 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
             // Removal accepts ids the catalog no longer has, so a member whose file vanished can still go.
             val items = call.params("id").map { (catalog.kindOf(it) ?: "") to it } +
                 call.params("albumId").map { "album" to it } + call.params("artistId").map { "artist" to it }
-            if (items.isEmpty()) throw SubsonicError.missing("id")
+            if (items.isEmpty() && !onlyPlaylists(call)) throw SubsonicError.missing("id")
             // Version 3: a song leaves alone, also out of an added album; an album leaves with its songs.
             val albumSongs = call.bool("albumSongs", false)
             db.write {
+                letPlaylistsGo(ctx, call)
+                if (onlyPlaylists(call)) return@write
                 items.forEach { (type, id) ->
                     if (albumSongs && type == "song") removeLibrarySong(ctx.access, call.user.id, id)
                     else if (albumSongs && type == "album") removeLibraryAlbum(call.user.id, id)
@@ -381,6 +385,7 @@ internal fun playlistNode(row: PlaylistRow, viewerId: String, ctx: ServerContext
     val may = ctx.access.playlists.allowed(viewerId, row.id)
     this["readonly"] = PlaylistAction.ChangeSongs !in may
     ctx.db.read { string("SELECT display_name FROM api_profile WHERE user_id = ?", row.ownerId) }?.let { this["dulcetOwnerName"] = it }
+    if (ctx.db.read { long("SELECT COUNT(*) FROM playlist p WHERE p.id = ? AND ${ctx.access.playlists.collected(viewerId, "p")}", row.id) } > 0) this["dulcetInLibrary"] = true
     if (PlaylistAction.Leave in may) this["dulcetShared"] = true
     if (PlaylistAction.ChangeDetails in may) this["dulcetMayRename"] = true
     if ((if (row.public) PlaylistAction.Withdraw else PlaylistAction.Publish) in may) this["dulcetMayPublish"] = true
@@ -393,6 +398,20 @@ private fun requirePlaylist(ctx: ServerContext, call: Call, id: String, action: 
     PlaylistAnswer.Unknown -> throw SubsonicError.notFound("Playlist")
     PlaylistAnswer.No, PlaylistAnswer.NeedsRight -> throw SubsonicError.notAuthorized()
 }
+
+/** Puts each `playlistId` into the caller's library. One's own and a shared one are there already, for as long as they are. */
+private fun Db.Session.keepPlaylists(ctx: ServerContext, call: Call, now: Long) = call.params("playlistId").forEach { id ->
+    requirePlaylist(ctx, call, id, PlaylistAction.Read)
+    if (!ctx.access.playlists.belongs(call.user.id, id)) execute("INSERT OR IGNORE INTO library_item(user_id, item_type, item_id, added) VALUES (?,'playlist',?,?)", call.user.id, id, now)
+}
+
+/** Takes no reading right, and says nothing about whether there is such a playlist. */
+private fun Db.Session.letPlaylistsGo(ctx: ServerContext, call: Call) = call.params("playlistId").forEach { id ->
+    if (!ctx.access.playlists.belongs(call.user.id, id)) execute("DELETE FROM library_item WHERE user_id = ? AND item_type = 'playlist' AND item_id = ?", call.user.id, id)
+}
+
+/** The triggers on `library_item` move the library clock for playlists, and only when something changed. */
+private fun onlyPlaylists(call: Call) = call.params("playlistId").isNotEmpty() && listOf("id", "albumId", "artistId").all { call.params(it).isEmpty() }
 
 /** One stored `playlist_track` row and whether `getPlaylist` shows it to the caller. */
 internal data class PlaylistTrackRow(val trackId: String, val visible: Boolean)

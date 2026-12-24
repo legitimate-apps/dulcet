@@ -211,6 +211,7 @@ class ApiCatalog(private val ctx: ServerContext) {
         val dbType=if(type=="track") "song" else type
         long("SELECT COUNT(*) FROM library_item WHERE user_id=? AND item_type=? AND item_id=?",p.user.id,dbType,id)>0 || when(type) {
             "album" -> long("SELECT COUNT(*) FROM library_item li JOIN track t ON t.id=li.item_id WHERE li.user_id=? AND li.item_type='song' AND t.album_id=?",p.user.id,id)>0
+            "playlist" -> long("SELECT COUNT(*) FROM playlist p WHERE p.id=? AND ${ctx.access.playlists.collected(p.user.id,"p")}",id)>0
             "artist" -> long("SELECT COUNT(*) FROM library_item li JOIN album_artist aa ON aa.album_id=li.item_id WHERE li.user_id=? AND li.item_type='album' AND aa.artist_id=?",p.user.id,id)>0 || long("SELECT COUNT(*) FROM library_item li JOIN track_artist ta ON ta.track_id=li.item_id WHERE li.user_id=? AND li.item_type='song' AND ta.artist_id=?",p.user.id,id)>0
             else -> false
         }

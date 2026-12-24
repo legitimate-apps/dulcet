@@ -1787,7 +1787,7 @@ paths:
         - $ref: '#/components/parameters/Limit'
         - name: types
           in: query
-          description: 'Comma-separated. Known values: `artist`, `album`, `track`. Default: all.'
+          description: 'Comma-separated. Known values: `artist`, `album`, `track`, `playlist`. Default: all.'
           schema: {type: string}
       responses:
         '200':
@@ -1803,7 +1803,7 @@ paths:
                 items:
                   - {item: {id: alb_7d, type: album, name: Night Lines}, libraryAddedAt: '2026-09-01T12:00:00.000Z'}
                 nextCursor: null
-                counts: {artist: 1, album: 2, track: 14}
+                counts: {artist: 1, album: 2, track: 14, playlist: 1}
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1815,10 +1815,13 @@ paths:
     put:
       tags: [My Library]
       operationId: addToMyLibrary
-      summary: Add an artist, album or track to My Library
+      summary: Add an artist, album, track or playlist to My Library
       description: |
         Idempotent. Adding a member keeps its original `libraryAddedAt`. Membership is per item:
         adding an album does not add its tracks, and adding a track does not add its album.
+        A playlist takes being able to read it. The user's own playlists and those shared with them by name
+        belong to their library already: adding or removing one succeeds and changes nothing. A kept
+        playlist leaves the library by itself when the user can no longer read it.
       security:
         - oauth2: [user:write]
         - personalToken: [user:write]
@@ -6241,7 +6244,7 @@ components:
       name: itemId
       in: path
       required: true
-      description: Any artist, album, track or (for favourites) playlist id. Ids are unique across types, so the type is implied.
+      description: Any artist, album, track or playlist id. Ids are unique across types, so the type is implied.
       schema: {type: string}
     PlaylistId:
       name: playlistId
@@ -7673,6 +7676,7 @@ components:
                 artist: {type: integer}
                 album: {type: integer}
                 track: {type: integer}
+                playlist: {type: integer}
 
     FavoritePage:
       allOf:
