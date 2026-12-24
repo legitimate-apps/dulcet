@@ -377,6 +377,8 @@ internal class AuthenticatedEndpointClient(
             if (limit != null && total > limit) throw AuthenticatedEndpointFailure(refusal)
             chunks += scratch.copyOf(count)
         }
+        // readAvailable ends the same way for a body that is complete and one that broke off.
+        channel.closedCause?.let { throw it }
         // An encoded body's declared length isn't the one read here.
         if (declared != null && declared > 0 && headers[HttpHeaders.ContentEncoding] == null)
             check(total == declared) { "The body ended after $total of $declared bytes" }
