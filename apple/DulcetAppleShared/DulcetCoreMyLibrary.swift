@@ -96,7 +96,7 @@ extension DulcetCoreLibraryReader: DulcetMyLibraryReading {
                 trackGainDb: trackGainDb,
                 trackPeak: trackPeak)!
         }
-        return DulcetMyLibrarySnapshot(
+        var library = DulcetMyLibrarySnapshot(
             availability: DulcetMyLibraryAvailability(rawValue: publication.availability) ?? .unknown,
             syncState: publication.syncState,
             error: publication.errorKind.map { DulcetReaderErrorKind(coreName: $0) },
@@ -126,6 +126,10 @@ extension DulcetCoreLibraryReader: DulcetMyLibraryReading {
                 artists: Int(publication.serverArtistCount), albums: Int(publication.serverAlbumCount),
                 songs: Int(publication.serverSongCount), genres: Int(publication.serverGenreCount),
                 playlists: Int(publication.serverPlaylistCount)))
+        for album in publication.albums {
+            library.albumsAddedAt[album.rawId] = album.addedAtEpochMillis.map { Date(timeIntervalSince1970: $0.doubleValue / 1000) }
+        }
+        return library
     }
 }
 

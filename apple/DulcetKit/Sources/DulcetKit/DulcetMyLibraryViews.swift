@@ -362,7 +362,7 @@ struct DulcetMyLibrarySectionPage: View {
         switch section {
         case .songs where !library.songs.isEmpty: return AnyView(DulcetMacMyLibrarySongsPage(songs: library.songs, title: title))
         case .albums where !library.albums.isEmpty: return AnyView(DulcetMacMyLibraryAlbumsPage(albums: library.albums))
-        case .recent where !library.albums.isEmpty: return AnyView(DulcetMacMyLibraryAlbumsPage(albums: library.albums, find: DulcetStrings.findInRecentlyAdded))
+        case .recent where !library.albums.isEmpty: return AnyView(DulcetMacMyLibraryAlbumsPage(albums: library.albums, added: library.albumsAddedAt, find: DulcetStrings.findInRecentlyAdded))
         default: return nil
         }
 #else
