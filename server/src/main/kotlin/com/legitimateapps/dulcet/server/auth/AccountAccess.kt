@@ -64,7 +64,9 @@ class AccountAccess(private val db: Db) {
         val numeric = ids.isNotEmpty() && ids.all { it.toLongOrNull() != null }
         val sources = if (numeric) ids.joinToString(",") { it.toLong().toString() }
         else ids.joinToString(",") { "'${it.replace("'", "''")}'" }.ifEmpty { "NULL" }
-        fun folderCheck(col: String) = if (numeric) "$col IN ($sources)" else "CAST($col AS TEXT) IN ($sources)"
+        // The + keeps SQLite from starting at the folder. It can't know that a folder holds most of the library, and went
+        // through every song of it once per artist, album or playlist.
+        fun folderCheck(col: String) = if (numeric) "+$col IN ($sources)" else "CAST($col AS TEXT) IN ($sources)"
         return when (type) {
             "song", "track" -> folderCheck("$alias.folder_id")
             "album" -> "EXISTS(SELECT 1 FROM track visible_track WHERE visible_track.album_id=$alias.id AND ${folderCheck("visible_track.folder_id")})"

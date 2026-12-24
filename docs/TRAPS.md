@@ -1124,3 +1124,8 @@ subsystem you are about to touch. Numbers are stable references, not an order of
     another server stays outside, and asks `ApiAuth.live` again in the transaction that acts. Take a
     reader before any other lock: a thread holding a lock while it waits for a reader can wait for
     the eight that want its lock.
+92. **An account limited to some folders runs other SQL than an administrator.** `AccountAccess.catalogPredicate`
+    is `1=1` for whoever may see everything and `+t.folder_id IN (…)` for anybody else. SQLite can't know that a
+    folder holds most of the library; without the `+` it started at the folder, and the artist list of 44,000 songs
+    by 1,100 artists took over a minute (OBSERVED 2026-12-24). Keep the `+`, and time a new query for a limited
+    account on a large library too: `CatalogBrowseScaleTest` has one, `guest`.

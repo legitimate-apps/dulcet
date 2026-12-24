@@ -10,8 +10,7 @@ internal class PlaylistPictures(private val db: Db, private val access: AccountA
      * The covers of its first four albums that have one, as cover art ids in the order of its songs: the same ones the
      * apps show on the playlist's own page. A song that [userId] may not hear lends it none.
      *
-     * Asked for every playlist of a list, so it reads the songs in their order and only as far as the fourth album; the
-     * CROSS JOINs keep SQLite from starting at all songs of the folders somebody may see instead.
+     * Asked for every playlist of a list, so it reads the songs in their order and only as far as the fourth album.
      */
     fun covers(playlistId: String, userId: String): List<String> {
         val own = own.albums()
@@ -22,7 +21,7 @@ internal class PlaylistPictures(private val db: Db, private val access: AccountA
             var place = -1
             do {
                 val songs = query("""SELECT pt.position, t.id, t.album_id, t.has_embedded_art, al.folder_art IS NOT NULL AS in_folder, al.art_track_id
-                    FROM playlist_track pt CROSS JOIN track t ON t.id = pt.track_id CROSS JOIN album al ON al.id = t.album_id
+                    FROM playlist_track pt JOIN track t ON t.id = pt.track_id JOIN album al ON al.id = t.album_id
                     WHERE pt.playlist_id = ? AND pt.position > ? AND (al.folder_art IS NOT NULL OR al.art_track_id IS NOT NULL) AND $mayHear
                     ORDER BY pt.position LIMIT $AT_ONCE""", playlistId, place) {
                     val song = it.string("id")

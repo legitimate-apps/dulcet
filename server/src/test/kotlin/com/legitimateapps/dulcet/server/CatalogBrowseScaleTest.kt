@@ -67,7 +67,7 @@ class CatalogBrowseScaleTest {
             val artistsVm = measure("getArtists", "/rest/getArtists?")
             val albumsVm = measure("getAlbumList2_alpha", "/rest/getAlbumList2?type=alphabeticalByName&size=100&offset=0", expectedTotalHeader = "500")
             val scanStatusVm = measure("getScanStatus", "/rest/getScanStatus?")
-            // A long playlist of somebody who may only see some folders: nothing may start at all the songs of those.
+            // Somebody who may only see some folders, with a long playlist: nothing may start at all the songs of those.
             val guest = ctx.users.create("guest", "reader-password", false)
             ctx.db.write {
                 execute("INSERT OR REPLACE INTO api_user_access(user_id,source_ids) VALUES(?,'[\"1\"]')", guest.id)
@@ -76,6 +76,7 @@ class CatalogBrowseScaleTest {
                 execute("UPDATE album SET folder_art='cover.jpg'")
             }
             val playlistsVm = measure("getPlaylists", "/rest/getPlaylists?", who = "guest")
+            val guestArtistsVm = measure("getArtists_guest", "/rest/getArtists?", who = "guest")
 
             // Bounds are well above indexed execution and far below full-table-scan regressions
             // (baseline before indexes: search3=256k, genres=132k, artists=244k, albums=137k, scanStatus=57k).
@@ -87,6 +88,7 @@ class CatalogBrowseScaleTest {
             assertTrue(albumsVm < 70_000, "getAlbumList2_alpha used $albumsVm VM instructions")
             assertTrue(scanStatusVm < 40_000, "getScanStatus used $scanStatusVm VM instructions")
             assertTrue(playlistsVm < 100_000, "getPlaylists used $playlistsVm VM instructions")
+            assertTrue(guestArtistsVm < 1_000_000, "getArtists used $guestArtistsVm VM instructions for an account limited to some folders")
         } finally {
             ctx.close()
             ctx.db.close()
