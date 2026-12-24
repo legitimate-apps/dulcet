@@ -76,8 +76,8 @@ until its address and the server's own are set.
 
 Each person connects their own services in the app, and puts the one to ask first on top. Dulcet Server makes a user
 for them at Music Assistant, so nobody plays from somebody else's account. Apple Music has been tried. Spotify (needs
-Premium), TIDAL, YouTube Music (needs Music Assistant's token generator), Deezer, Qobuz and SoundCloud can be
-connected too, but nobody here has listened through them yet: please say how it went.
+Premium), TIDAL, Deezer, Qobuz and SoundCloud can be connected too, but nobody here has listened through them yet:
+please say how it went. YouTube Music needs a token generator beside Music Assistant; connect it there and share it.
 
 | Setting | Default | Meaning |
 |---|---|---|

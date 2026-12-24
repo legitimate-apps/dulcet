@@ -221,7 +221,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
 
     /** Begins to connect [service] and answers with its first step. [origin] is this server as the person's device reaches it. */
     suspend fun connect(userId: String, service: String, origin: String): JsonObject {
-        if (service !in SERVICES) throw SubsonicError.notFound("Service")
+        if (service !in OFFERED) throw SubsonicError.notFound("Service")
         flows.values.removeIf { System.currentTimeMillis() - it.began > FLOW_MILLIS }
         val step = ask(userId, "config/providers/setup", Duration.ofSeconds(60)) { put("provider_domain", service) } as? JsonObject ?: throw MusicAssistantFailure(0, "config/providers/setup: no step")
         val flow = Flow(step.text("flow_id").orEmpty(), userId, service)
@@ -241,7 +241,16 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
             hand(flow, mapOf(APPLE_TOKEN to token, "$APPLE_TOKEN-timestamp" to Instant.now().epochSecond.toString()))
             return step(userId, id, origin)
         }
-        return present(flow, submit(flow, values), origin)
+        // SoundCloud's web player says it to everybody; nobody should have to look for it.
+        val whole = if (flow.service != SOUNDCLOUD || values.text(CLIENT_ID) != null) values else JsonObject(values + (CLIENT_ID to JsonPrimitive(soundCloudClient())))
+        return present(flow, submit(flow, whole), origin)
+    }
+
+    private suspend fun soundCloudClient(): String {
+        val page = try {
+            http.sendAsync(HttpRequest.newBuilder(URI("https://soundcloud.com/")).timeout(Duration.ofSeconds(20)).header("User-Agent", "Mozilla/5.0").build(), HttpResponse.BodyHandlers.ofString()).await().body()
+        } catch (error: java.io.IOException) { throw MusicAssistantFailure(0, "soundcloud.com: ${error.javaClass.simpleName}") }
+        return SOUNDCLOUD_CLIENT.find(page)?.groupValues?.get(1) ?: throw MusicAssistantFailure(0, "soundcloud.com names no client")
     }
 
     suspend fun cancel(userId: String, id: String) {
@@ -259,16 +268,18 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         val until = (step["expires_at"] as? JsonPrimitive)?.doubleOrNull?.let { Instant.ofEpochMilli((it * 1000).toLong()).toString() }
         return when (step.text("type")) {
             "form" -> {
-                val fields = step["entries"].objects()
+                val browser = BROWSER[flow.service]
+                val fields = step["entries"].objects().filter { flow.service != SOUNDCLOUD || it.text("key") != CLIENT_ID }
                 val errors = step["errors"] as? JsonObject ?: JsonObject(emptyMap())
                 // Nothing to decide on it: Apple Music's first page only leads to the next one.
                 val asks = fields.any { it.text("type") !in NOTES && it.text("advanced") != "true" && (it.text("required") == "true" || it["options"].objects().isNotEmpty()) }
                 if (!asks && errors.isEmpty() && flow.skipped++ < 3) return present(flow, submit(flow, JsonObject(emptyMap())), origin)
-                answer("form", "error" to errors.text("base"), "fields" to fields.map { field ->
+                val url = browser?.page?.takeIf { fields.any { it.text("key") in browser.cookies } }
+                answer("form", "error" to errors.text("base"), "url" to url, "fields" to fields.map { field ->
                     val type = field.text("type")
                     JsonObject(j(
                         "key" to field.text("key"), "type" to if (field["options"].objects().isNotEmpty()) "choice" else when (type) { "secure_string" -> "secret"; "boolean" -> "switch"; in NOTES -> "note"; else -> "text" },
-                        "label" to field.text("label"), "help" to field.text("description"), "link" to field.text("help_link"), "required" to (field.text("required") == "true"), "advanced" to (field.text("advanced") == "true"),
+                        "cookie" to browser?.cookies?.get(field.text("key")), "label" to field.text("label"), "help" to field.text("description"), "link" to field.text("help_link"), "required" to (field.text("required") == "true"), "advanced" to (field.text("advanced") == "true"),
                         "value" to (field.text("value") ?: field.text("default_value")).takeIf { type != "secure_string" }, "error" to field.text("key")?.let(errors::text),
                         "options" to field["options"].objects().map { j("value" to it.text("value"), "title" to (it.text("title") ?: it.text("value"))) },
                     ).filterValues { it != JsonNull })
@@ -340,11 +351,23 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
     companion object {
         private const val APPLE = "apple_music"
         private const val APPLE_TOKEN = "music-user-token"
-        /** The services somebody can connect, by their names at Music Assistant. */
-        val SERVICES = listOf(APPLE, "spotify", "tidal", "ytmusic", "deezer", "qobuz", "soundcloud")
+        /** The services songs can come from, by their names at Music Assistant. */
+        private val SERVICES = listOf(APPLE, "spotify", "tidal", "deezer", "qobuz", "soundcloud", "ytmusic")
+        /** Those somebody can connect from an app. YouTube Music needs a helper of its own beside Music Assistant, so it is connected and shared there. */
+        val OFFERED = SERVICES - "ytmusic"
         private val NOTES = setOf("alert", "label", "divider", "icon", "image", "url", "action", "unknown")
         private const val PATH = "/streaming"
         private const val TOKEN = "music_assistant_token"
+
+        /** A service whose sign-in Music Assistant takes as cookies: where to sign in, and the cookie for each field. */
+        private class Browser(val page: String, val cookies: Map<String, String>)
+        private const val SOUNDCLOUD = "soundcloud"
+        private const val CLIENT_ID = "client_id"
+        private val SOUNDCLOUD_CLIENT = Regex(""""hydratable":"apiClient","data":\{"id":"(\w+)"""")
+        private val BROWSER = mapOf(
+            SOUNDCLOUD to Browser("https://soundcloud.com/signin", mapOf("authorization" to "oauth_token", "refresh_token" to "oauth_refresh_token")),
+            "deezer" to Browser("https://account.deezer.com/en/login/", mapOf("arl_token" to "arl")),
+        )
         private const val FLOW_MILLIS = 30 * 60_000L
         private const val MAX_BODY = 64 * 1024
         private val STATE = Regex("([?&]state=)([A-Za-z0-9_-]+)")

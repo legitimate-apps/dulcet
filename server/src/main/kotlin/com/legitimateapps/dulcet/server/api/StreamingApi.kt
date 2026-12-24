@@ -21,7 +21,7 @@ fun streamingHandlers(ctx: ServerContext): Map<String, Handler> {
     fun handler(block: suspend (Call) -> Reply): Handler = { call -> extensionCall { try { block(call) } catch (_: MusicAssistantFailure) { throw SubsonicError(0, "Music Assistant did not answer", "upstream-unavailable") } } }
     fun answer(call: Call) = extensionReply("dulcetStreaming", j(
         "service" to services.of(call.user.id).map { source -> JsonObject(j("id" to source.instance, "service" to source.service, "account" to source.account, "own" to source.own, "working" to source.working).filterValues { it != JsonNull }) },
-        "available" to StreamingServices.SERVICES,
+        "available" to StreamingServices.OFFERED,
     ))
     fun step(value: JsonObject) = extensionReply("dulcetStreamingStep", value)
     return mapOf(
