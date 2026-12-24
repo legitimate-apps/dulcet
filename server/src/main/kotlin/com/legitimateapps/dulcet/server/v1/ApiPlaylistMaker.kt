@@ -59,8 +59,8 @@ class ApiPlaylistMaker(private val ctx: ServerContext) {
         route.get("/me/playlist-recipes/{recipeId}/ingredients") { val p = call.principal(ctx, "user:read"); call.send(withContext(Dispatchers.IO) { maker.ingredients(p.user, call.recipe(), change(j())) }) }
         route.post("/playlist-jobs/claim") {
             val p = call.principal(ctx, PlaylistMaker.MAKE)
-            val offered = call.body().list("makers", 8)?.map { it as? JsonObject ?: refuse("makers holds objects") }?.map { PlaylistMaker.MakerName(id(it.text("id", 40)) ?: refuse("A maker needs an id"), it.text("name", 80) ?: refuse("A maker needs a name")) }?.ifEmpty { null } ?: refuse("makers is required")
-            val job = withContext(Dispatchers.IO) { maker.claim(p.user, offered) { ctx.apiAuth.currentPrincipal(p)?.scopes.orEmpty().contains(PlaylistMaker.MAKE) } }
+            val offered = call.body().list("makers", 8)?.map { it as? JsonObject ?: refuse("makers holds objects") }?.map { PlaylistMaker.MakerName(id(it.text("id", 40)) ?: refuse("A maker needs an id"), it.text("name", 80) ?: refuse("A maker needs a name")) }?.distinctBy { it.id }?.ifEmpty { null } ?: refuse("makers is required")
+            val job = withContext(Dispatchers.IO) { maker.claim(p.user, p.tokenId, offered) { ctx.apiAuth.currentPrincipal(p)?.scopes.orEmpty().contains(PlaylistMaker.MAKE) } }
             if (job == null) return@post call.send(JsonNull, 204)
             val tools = job["tools"] as? JsonObject
             call.response.headers.append(HttpHeaders.CacheControl, "no-store")

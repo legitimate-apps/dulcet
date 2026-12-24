@@ -8656,7 +8656,7 @@ components:
       properties:
         makers:
           type: array
-          description: What workers offer, with when they last asked for work. `here` is false after 15 minutes of silence; a request then waits until one is back.
+          description: What workers offer, with when they last asked for work. The first is the one to suggest; those that are away come last. `here` is false after 15 minutes of silence; a request then waits until one is back.
           items:
             type: object
             required: [id, name, seenAt, here]
@@ -8822,6 +8822,7 @@ components:
       properties:
         makers:
           type: array
+          description: Every maker this worker can start, the usual one first; it takes the place of what the same token offered before. A job without `maker` is for the usual one.
           minItems: 1
           maxItems: 8
           items:

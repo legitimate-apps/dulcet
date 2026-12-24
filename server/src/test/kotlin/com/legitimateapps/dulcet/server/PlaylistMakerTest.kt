@@ -221,7 +221,7 @@ class PlaylistMakerTest {
         val alice = ctx.users.create("alice", "password", false); music(); val token = token(alice); val worker = worker(alice)
         var now = System.currentTimeMillis(); val maker = PlaylistMaker(ctx) { now }
         try {
-            fun offer() = maker.claim(alice, listOf(PlaylistMaker.MakerName("test", "Test maker")))
+            fun offer() = maker.claim(alice, "worker", listOf(PlaylistMaker.MakerName("test", "Test maker")))
             fun state(id: String) = maker.get(alice, id).said("state")
             fun ask(words: String) = maker.create(alice, PlaylistMaker.Change(null, words, null, null)).said("id").also { maker.make(alice, it, PlaylistMaker.Change(null, null, null, null)) }
             val one = ask("One"); val job = offer()!!; assertEquals("working", state(one))
@@ -255,15 +255,15 @@ class PlaylistMakerTest {
         fun ideas(vararg titles: String) = "Here:\n" + j("ideas" to titles.map { j("title" to it, "request" to "Songs to cook to", "because" to "R1 song 1 keeps returning", "songs" to listOf("R1 song 1 – A1", "R2 song 1 - A2", "Nowhere To Be Found – A1")) })
         fun titles() = maker.list(alice).map { it.said("title") }
         try {
-            val job = maker.claim(alice, makers)!!; assertEquals("ideas", job.said("kind")); assertEquals(JsonNull, job["tools"]); assertContains(job.said("prompt"), "Artists here with the most songs")
+            val job = maker.claim(alice, "worker", makers)!!; assertEquals("ideas", job.said("kind")); assertEquals(JsonNull, job["tools"]); assertContains(job.said("prompt"), "Artists here with the most songs")
             assertEquals("done", maker.finish(alice, job.said("id"), true, ideas("Kitchen Soul", "Night Drive"))); assertEquals(listOf("Kitchen Soul", "Night Drive"), titles()); assertEquals(listOf("R1/1", "R2/1"), maker.list(alice)[0].each("seeds").map { it.said("id") }, "the songs it names that are here")
-            assertNull(maker.claim(alice, makers), "nothing is due"); now += 21 * 3_600_000L; assertNull(maker.claim(alice, makers), "they haven't listened since")
+            assertNull(maker.claim(alice, "worker", makers), "nothing is due"); now += 21 * 3_600_000L; assertNull(maker.claim(alice, "worker", makers), "they haven't listened since")
             ctx.db.write { execute("INSERT INTO annotation(user_id,item_type,item_id,play_count,played) VALUES(?,'song','R1/1',1,?)", alice.id, now - 1000) }
             maker.pass(alice, maker.list(alice)[0].said("id")); assertEquals(listOf("Night Drive"), titles())
-            val next = maker.claim(alice, makers)!!; assertContains(next.said("prompt"), "Kitchen Soul"); maker.finish(alice, next.said("id"), true, ideas("kitchen soul", "Night Drive", "Something New"))
+            val next = maker.claim(alice, "worker", makers)!!; assertContains(next.said("prompt"), "Kitchen Soul"); maker.finish(alice, next.said("id"), true, ideas("kitchen soul", "Night Drive", "Something New"))
             assertEquals(listOf("Something New", "Night Drive"), titles()); now += 5 * 24 * 3_600_000L; assertEquals(emptyList(), titles(), "an outline that has had its time is gone")
             // An answer that isn't one changes nothing and isn't asked for again at once.
-            ctx.db.write { execute("UPDATE annotation SET played=?", now - 1000) }; val last = maker.claim(alice, makers)!!; assertEquals("failed", maker.finish(alice, last.said("id"), true, "I'd rather not.")); assertNull(maker.claim(alice, makers))
+            ctx.db.write { execute("UPDATE annotation SET played=?", now - 1000) }; val last = maker.claim(alice, "worker", makers)!!; assertEquals("failed", maker.finish(alice, last.said("id"), true, "I'd rather not.")); assertNull(maker.claim(alice, "worker", makers))
         } finally { maker.close() }
     }
 

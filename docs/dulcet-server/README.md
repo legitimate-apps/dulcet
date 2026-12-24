@@ -251,7 +251,7 @@ that agent's maker. The agent has to read an MCP server over HTTP and take its r
 1. Mint a token that fetches playlist jobs, each with what its model needs, and opens nothing else:
    `dulcet-server user token USER --data=DIR --scopes=playlist:make`
 2. Write `CONFIG.json` as the program's own help describes: the server's address, the token and one command for
-   each maker. Listeners choose between the makers by name.
+   each maker. Listeners choose between the makers by name; the first is the one they get if they don't choose.
 3. Start `python3 playlist_maker.py CONFIG.json` and keep it running the way you keep other services running.
 
 The apps offer playlists once a maker has been seen, and say so when it is away. What a model is told with a request

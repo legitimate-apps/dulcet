@@ -29,7 +29,7 @@ A request has `covers[]`, up to eight ids for `getCoverArt`: of the albums on it
 of the songs the maker looked at last, the latest first; and before that, of what the request starts from.
 
 An artist with enough songs has an outline of their own at the id `artist:` and the artist's id; for others the
-answer is `70`. Offer playlists only while `makers` is not empty. Read a request again every two seconds while a
+answer is `70`. Offer playlists only while `makers` is not empty; the first of them is the one to suggest. Read a request again every two seconds while a
 person watches it being made; `progress` says what the maker is doing. The finished playlist is `playlistId` and
 is in `getPlaylists` like any other.
 

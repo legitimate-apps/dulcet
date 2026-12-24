@@ -33,7 +33,7 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
         db.write {
             execute("CREATE TABLE IF NOT EXISTS api_playlist_taste(user_id TEXT PRIMARY KEY REFERENCES user(id) ON DELETE CASCADE,about TEXT NOT NULL DEFAULT '',never TEXT NOT NULL DEFAULT '[]',zone TEXT)")
             execute("CREATE TABLE IF NOT EXISTS api_playlist_elsewhere(user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,source TEXT NOT NULL,artist TEXT NOT NULL,title TEXT NOT NULL,plays INTEGER NOT NULL,last INTEGER,added INTEGER,favorite INTEGER NOT NULL,PRIMARY KEY(user_id,source,artist,title)) WITHOUT ROWID")
-            execute("CREATE TABLE IF NOT EXISTS api_playlist_maker(user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,id TEXT NOT NULL,name TEXT NOT NULL,seen INTEGER NOT NULL,PRIMARY KEY(user_id,id)) WITHOUT ROWID")
+            execute("CREATE TABLE IF NOT EXISTS api_playlist_maker(user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,worker TEXT NOT NULL,id TEXT NOT NULL,name TEXT NOT NULL,place INTEGER NOT NULL,seen INTEGER NOT NULL,PRIMARY KEY(user_id,worker,id)) WITHOUT ROWID")
             execute("""CREATE TABLE IF NOT EXISTS api_playlist_recipe(user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,id TEXT NOT NULL,origin TEXT NOT NULL,title TEXT,request TEXT NOT NULL,seeds TEXT NOT NULL,because TEXT,maker TEXT,questions TEXT,
                 playlist_id TEXT UNIQUE REFERENCES playlist(id) ON DELETE CASCADE,made TEXT,previous TEXT,removed TEXT NOT NULL DEFAULT '[]',new_songs INTEGER NOT NULL DEFAULT 0,created INTEGER NOT NULL,expires INTEGER,passed INTEGER,PRIMARY KEY(user_id,id))""")
             execute("""CREATE TABLE IF NOT EXISTS api_playlist_job(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,recipe_id TEXT,kind TEXT NOT NULL,state TEXT NOT NULL,problem TEXT,maker TEXT,attempts INTEGER NOT NULL DEFAULT 0,created INTEGER NOT NULL,started INTEGER,finished INTEGER,
@@ -191,7 +191,8 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
 
     fun taste(user: User): JsonObject = db.read {
         val taste = single("SELECT * FROM api_playlist_taste WHERE user_id=?", user.id) { Triple(it.string("about"), Json.parseToJsonElement(it.string("never")), it.stringOrNull("zone")) }
-        val makers = query("SELECT * FROM api_playlist_maker WHERE user_id=? AND seen>? ORDER BY id", user.id, clock() - GONE_AFTER) { j("id" to it.string("id"), "name" to it.string("name"), "seenAt" to iso(it.long("seen")), "here" to (it.long("seen") > clock() - AWAY_AFTER)) }
+        // The first is the one to suggest, so whoever is away comes last.
+        val makers = query("SELECT id,name,MAX(seen) AS seen FROM api_playlist_maker WHERE user_id=? AND seen>? GROUP BY id ORDER BY MAX(seen)>? DESC,MIN(place),id", user.id, clock() - GONE_AFTER, clock() - AWAY_AFTER) { j("id" to it.string("id"), "name" to it.string("name"), "seenAt" to iso(it.long("seen")), "here" to (it.long("seen") > clock() - AWAY_AFTER)) }
         j("makers" to makers, "about" to taste?.first.orEmpty(), "never" to (taste?.second ?: JsonArray(emptyList())), "timeZone" to taste?.third,
             "listening" to query("SELECT source,COUNT(*) AS songs,SUM(plays) AS plays FROM api_playlist_elsewhere WHERE user_id=? GROUP BY source ORDER BY source", user.id) { j("source" to it.string("source"), "songs" to it.long("songs"), "plays" to it.long("plays")) })
     }
@@ -241,7 +242,7 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
 
     // ---- the worker --------------------------------------------------------------------------------------------
 
-    class MakerName(val id: String, val name: String)
+    data class MakerName(val id: String, val name: String)
     /** A job somebody is working on. Its token opens the tools of this one job and nothing else, and is gone with it. */
     class Session internal constructor(val job: String, val user: String, val recipe: String?, internal val secret: ByteArray, internal val tools: PlaylistTools?, internal val allowed: () -> Boolean, internal val began: Long) { @Volatile internal var alive = began; @Volatile internal var told = 0L; @Volatile internal var untold = false }
     private val sessions = ConcurrentHashMap<String, Session>()
@@ -251,10 +252,17 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
     fun session(job: String, token: String): Session? = sessions[job]?.takeIf { MessageDigest.isEqual(it.secret, secret(token)) && clock() - it.began <= LONGEST && it.allowed() }
     private fun secret(token: String) = MessageDigest.getInstance("SHA-256").digest(token.toByteArray())
 
-    /** The next job for one of [offered], with everything its model needs, or null when there is none. Asking in vain writes nothing. Its tools ask [allowed] at every call. */
-    fun claim(user: User, offered: List<MakerName>, allowed: () -> Boolean = { true }): JsonObject? {
-        val known = db.read { query("SELECT id,name FROM api_playlist_maker WHERE user_id=? AND seen>?", user.id, clock() - SAY_EVERY) { it.string("id") to it.string("name") }.toMap() }
-        if (offered.any { known[it.id] != it.name }) db.write { offered.forEach { execute("INSERT INTO api_playlist_maker(user_id,id,name,seen) VALUES(?,?,?,?) ON CONFLICT(user_id,id) DO UPDATE SET name=excluded.name,seen=excluded.seen", user.id, it.id, it.name, clock()) } }
+    /**
+     * The next job for one of [offered], with everything its model needs, or null when there is none. [offered] is everything
+     * [worker] can start, the usual maker first; it takes the place of what that worker offered before. Asking in vain writes
+     * nothing. A job's tools ask [allowed] at every call.
+     */
+    fun claim(user: User, worker: String, offered: List<MakerName>, allowed: () -> Boolean = { true }): JsonObject? {
+        val known = db.read { query("SELECT id,name FROM api_playlist_maker WHERE user_id=? AND worker=? AND seen>? ORDER BY place", user.id, worker, clock() - SAY_EVERY) { MakerName(it.string("id"), it.string("name")) } }
+        if (known != offered) db.write {
+            execute("DELETE FROM api_playlist_maker WHERE user_id=? AND (worker=? OR seen<=?)", user.id, worker, clock() - GONE_AFTER)
+            offered.forEachIndexed { place, it -> execute("INSERT INTO api_playlist_maker(user_id,worker,id,name,place,seen) VALUES(?,?,?,?,?,?)", user.id, worker, it.id, it.name, place, clock()) }
+        }
         if (!db.read { next(user.id, offered) != null || ideasDue(user.id) }) return null
         val job = db.write {
             val next = next(user.id, offered) ?: if (!ideasDue(user.id)) return@write null else UUID.randomUUID().toString().also { execute("INSERT INTO api_playlist_job(id,user_id,kind,state,created) VALUES(?,?,'ideas','waiting',?)", it, user.id, clock()) }
