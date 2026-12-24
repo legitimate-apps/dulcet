@@ -52,6 +52,7 @@ class FakeDiscoverWishlistSource:DiscoverWishlistSource {
     override fun artistAlbums(mbid:String,cursor:String?,completion:(DiscoverResult<DiscoverPage>)->Unit)=operation.also{completion(DiscoverResult.Value(page(emptyList())))}
     override fun album(mbid:String,releaseId:String?,completion:(DiscoverResult<DiscoverAlbum>)->Unit)=operation.also {selected+=releaseId;completion(DiscoverResult.Value(albums[releaseId]?:DiscoverAlbum(item("album"),emptyList(),null,page(emptyList()))))}
     override fun albumTracks(mbid:String,releaseId:String,cursor:String?,completion:(DiscoverResult<DiscoverPage>)->Unit)=operation.also{completion(DiscoverResult.Value(page(emptyList())))}
+    override fun completeAlbum(id:String,completion:(DiscoverResult<DiscoverPage>)->Unit)=operation.also{completion(DiscoverResult.Value(page(emptyList())))}
     override fun refreshHome() { homeRefreshes++ }
     override fun shelf(id:String,cursor:String?,completion:(DiscoverResult<DiscoverShelfPage>)->Unit)=operation.also {shelfReads+=id to cursor;completion(shelfAnswer(id,cursor))}
     override fun playlists(query:String,cursor:String?,completion:(DiscoverResult<DiscoverPlaylistList>)->Unit)=operation.also {playlistQueries+=query to cursor;completion(playlistsAnswer(query,cursor))}

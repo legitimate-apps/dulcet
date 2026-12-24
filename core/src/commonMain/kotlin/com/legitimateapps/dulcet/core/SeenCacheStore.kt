@@ -308,6 +308,9 @@ internal data class CacheTrackRecord(
     val trackGainDb: Double? = null,
     val trackPeak: Double? = null,
     val genre: String? = null,
+    /** Set only while a song from a streaming service is looked up; such a song is never cached. */
+    val service: String? = null,
+    val isrc: String? = null,
 )
 
 internal data class CachePlaylistRecord(
@@ -351,6 +354,8 @@ internal data class CacheEntities(
     val albums: List<CacheAlbumRecord> = emptyList(),
     val tracks: List<CacheTrackRecord> = emptyList(),
     val playlists: List<CachePlaylistRecord> = emptyList(),
+    /** Only with an answer that lists all playlists. */
+    val playlistFolders: PlaylistFoldersRead? = null,
 )
 
 internal data class CacheListMember(val kind: CacheItemKind, val rawId: String)
@@ -691,6 +696,7 @@ internal class BoundSeenCache internal constructor(
             val unsaid = if (keepsTwoPlaylistLists()) false else null
             entities.playlists.forEach { if (upsertPlaylist(stamp, it.copy(inLibrary = it.inLibrary ?: unsaid))) written += it.rawId }
         }
+        entities.playlistFolders?.let { keepPlaylistFolders(it, stamp.issueSeq) }
         return written
     }
 
@@ -1167,6 +1173,13 @@ internal class BoundSeenCache internal constructor(
         members.forEachIndexed { index, member ->
             queries.insertListMember(serverId, state.listKey, index.toLong(), member.kind.wireName, member.rawId)
         }
+    }
+
+    /** Makes the list [state] names hold the rows of the list [from], and nothing else. */
+    fun copyList(from: String, state: CachedListState) = database.transaction {
+        saveListInTransaction(state)
+        queries.deleteListMembers(serverId, state.listKey)
+        queries.copyListMembers(to_list = state.listKey, server_id = serverId, from_list = from)
     }
 
     fun saveListState(state: CachedListState) = saveListInTransaction(state)

@@ -3757,6 +3757,9 @@ When the queue is about to run out, it keeps playing similar music **from the pe
 never from anywhere else**. A device setting, on by default; Up Next shows an AutoPlay section with
 the switch.
 
+- **A song from Search plays alone**, and AutoPlay goes on from it, so similar music stands in Up Next
+  from the start. The search's other hits share its words, not its music, and are never queued. With
+  AutoPlay off, playback ends after the song.
 - **The core decides when to ask.** With AutoPlay on and Shuffle and Repeat off, once one entry or
   none follows the current one, `takeAutoplayRequest()` hands out one request: a key, the seed (the
   queue's last entry), every track id already queued, and a count of ten. Each operation key is handed out
@@ -3797,7 +3800,11 @@ the switch.
   changed or the account was disconnected changes nothing. Apple fills these rows this way because
   its queue store keeps no titles; Android reads the same window on restore.
 - AutoPlay entries are ordinary plays: scrobbles, resume positions and failures (§12.12) apply to
-  them unchanged. Offline, nothing is asked; the request waits for a connection.
+  them unchanged.
+- Where the server can't be asked (no network, or the request itself goes unanswered), songs on the device carry on:
+  the same artist's first, then the same genre's, then any, none that is in the queue already, and an
+  artist at most twice in a row while there is anyone else. With nothing on the device the request
+  waits for a connection. What was added stays when the server is back; the next request asks it again.
 
 ---
 
@@ -7932,8 +7939,8 @@ compact shell opening Now Playing), `apple-release-compile` in parallel (unsigne
 builds of all five app schemes `release.yml` archives), and `apple-core-native-test` in parallel when
 core or Gradle build inputs change (`:core:macosArm64Test` against the native SQLite driver).
 `apple-platform`'s iPadOS steps and its two support-page steps (§18.13, on iPhone and iPad against a
-local `.storekit` file), the conformance, connections and Apple Discover/Wishlist jobs,
-`apple-design-tour`, and `core-ci`'s `discover-wishlist-android` run on `workflow_dispatch` only —
+local `.storekit` file), the conformance and connections jobs and
+`apple-design-tour` run on `workflow_dispatch` only —
 neither `apple-ci` nor `apple-design-tour` carries a `schedule` trigger. The concurrency group includes
 the event name, so a merge cannot cancel a release's full dispatch.
 
@@ -7981,11 +7988,9 @@ the event name, so a merge cannot cancel a release's full dispatch.
    (GitHub Docs, *Troubleshooting required status checks*, fetched 2026-09-29): a workflow skipped by
    path filtering leaves its checks "Pending" and blocks merging, while "a job is skipped by a
    conditional" reports "Success". So the workflow always runs, each leg checks
-   `needs.apple-plan.outputs.<leg> == 'true'` (the sequenced Discover jobs also use `!cancelled()`),
+   `needs.apple-plan.outputs.<leg> == 'true'`,
    and the required job named `apple-ci`
    always runs (`if: always()`) and decides.
-   `discover` follows `conformance`, so a merge-gate run skips all three Discover/Wishlist jobs and
-   a full dispatch runs them; diagnostic Discover-only dispatch remains dispatch-only.
 3. **`apple-ci` checks each leg against the plan:** the plan job must succeed, a planned leg must
    report `success`, and an unplanned leg must report `skipped`. Anything else fails, including an
    empty plan output. It downloads and resolves `FEATURES.yml` evidence only on a run that planned
@@ -8019,13 +8024,11 @@ the event name, so a merge cannot cancel a release's full dispatch.
 5. **`core-ci` runs its merge-gate core and playback legs on every pull request**, including `core-build`,
    `conformance-env-linux` (about 3.5 minutes) and the `android-emulator` phone and TV playback legs,
    and on every push to `main` that does not rest on its pull request (item 1), so Linux and Android live-server conformance and playback
-   still gate every merge. `discover-wishlist-android` runs on `workflow_dispatch` only via
-   `core-plan` (`discover == 'true'`), matching the Apple Discover/Wishlist legs; `core-ci` downloads
-   and resolves Android `FEATURES.yml` parity evidence on that dispatch.
+   still gate every merge. Whenever those legs ran, `core-ci` downloads and resolves Android's
+   `FEATURES.yml` parity evidence.
 
 **What this gives up, stated so it is not rediscovered as a defect.** A pull request can merge with
-a change that breaks Darwin conformance, an iPad layout, a conformance-only
-step, `discover-wishlist-android`, or a
+a change that breaks Darwin conformance, an iPad layout, a conformance-only step, or a
 `FEATURES.yml` citation. The main push does not catch it either: it runs the same merge gate or rests on it, and
 there is no scheduled run to surface it between dispatches. No PROD release can ship without
 a full dispatch and full evidence resolution on its commit; a DEV build needs only the merge gate.
@@ -8798,6 +8801,62 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-24 — A song from Search plays alone, and AutoPlay goes on without a server (§14.8).** The search's other
+hits were queued after the song tapped, though they share its words and not its music. Now similar music follows it.
+So that the same tap doesn't end after one song without a connection, AutoPlay chooses from the songs on the device
+where the server can't be asked.
+
+**2026-12-24 — What still changed on Home after its first frame comes with the stored page (§14.5, §16.14).**
+OBSERVED on an iPhone 11 Pro Max, optimized build, 136 downloads, medians of five starts after closing the app,
+seconds after the process began: with 2026-12-23's change Home's first frame was the whole page at 0.70, where the
+release before it had empty places at 0.82, and in the first 3 seconds the main thread was blocked for 0.59 instead of
+1.53. Three details still came late. The page now keeps how many songs of a Hear the Rest album are in the Library, and
+an unread Library no longer counts as an empty one. A mix's card takes its color from the first cover it shows, not from
+one the server has no picture for. The mini player's cover is in a small file of its own, written with every song.
+On Apple four threads can read the database at the same time instead of one: for about 0.13 s of that start the main
+thread had waited for another reader. What these last changes do on an iPhone is not measured yet.
+
+**2026-12-24 — Playlists go into folders (`dulcetPlaylistFolders` v1, §29.9).** A person sorts the playlists of their
+My Library into folders, and folders into folders. Each person's are their own, so a playlist several people have is
+where each of them put it. Two tables of the server's own hold them, and the tables that were there are as they were: a
+server one version back runs on the same database and shows one flat list, as other OpenSubsonic apps do.
+
+**2026-12-24 — The Discover and Wishlist app tests and their four jobs are gone (§21.6).** `discover-wishlist-macos`,
+`-iphone`, `-ipad` and `-android` ran only by dispatch, took the longest of all, and tested pages that change with every
+round. The server's and the core's side stay in `core-ci` (`run-discover-wishlist-proofs components` and `sessions`). The
+`FEATURES.yml` cells those tests proved say `partial`. `core-ci` now resolves Android's evidence on every run with all its
+legs, since nothing it cites is dispatch-only any more.
+
+**2026-12-24 — Home's Top Songs goes by what most people know, across genres (§18.1, §29.4.1).** It compared artists by
+ListenBrainz's listeners, who prefer rock: Radiohead, Muse and Red Hot Chili Peppers filled its first ten. Deezer gives
+every song a rank that compares songs of different artists, and Dulcet Server now keeps it with the list it already asks
+for, also for artists with one song here. Christmas songs are left out; a song less than a year old stands at most ten
+places above its place by listeners; a song held under two artists' names comes once; at most two songs per artist stay.
+An artist Deezer doesn't know keeps the place its listeners give it. The shelf changes over as a whole, once ranks are in
+for 95 of 100 artists. Search, Radio, albums and the playlist maker still go by listeners.
+
+**2026-12-24 — A slow source is answered for, not waited for (§29.10).** MusicBrainz took 8 to 11 s for an answer
+(**OBSERVED** 2026-12-24) and the server gave up on a connection after 5, so no album from Discover could be opened,
+however often one tried, and nothing was kept for the next time. Now the source gets its time in the background and a
+person gets an answer after 4 s. The server also reads the albums of a shelf that are not here ahead of the first tap,
+one after another.
+
+**2026-12-24 — An artist's songs lead with the ones most people know (§18.1, §29.4.1).** The order came from ListenBrainz
+alone, whose listeners prefer other songs than most people do. OBSERVED on a library of 44,434 songs (2026-12-24): of the
+first five Top Songs of 12 well-known artists, 41 of 60 were among the first ten held songs of Deezer's list for the
+artist, and for Tyler, The Creator none. Deezer's list now counts two and a half times ListenBrainz's place (`SongOrder`).
+It doesn't decide alone: OBSERVED the same day, it lacked "drivers license" for Olivia Rodrigo and "Supalonely" for BENEE
+and led with Christmas songs for Glen Campbell. With both, the same comparison gives 60 of 60. A Christmas song, or any
+song on a Christmas record, goes by ListenBrainz's place, and a song less than a year old stands at most ten places above
+it: Deezer's list had a four-month-old record of Phoebe Bridgers before "Kyoto" and "Motion Sickness". A limit for every
+song, whatever its age, brought the 60 down to 53 to 57. An artist of the same name at
+Deezer counts only when enough of the songs and albums held here are theirs (`KnownSongs`); otherwise ListenBrainz's order
+stays. Copies such as "(Album Version)" are one song, and another version such as "(Extended Version)" comes after the
+ordinary one where that is held. The number of listeners behind Home and Radio stays ListenBrainz's: an artist's songs
+exchange their figures. Top Songs, search, Home, Radio and the playlist maker follow the one order. `dulcetListens` is
+now the number of listeners times 100, so that a figure an app remembers from an earlier answer, which counted plays,
+doesn't stand above a new one; only comparing two of them means anything.
+
 **2026-12-24 — An update keeps the server's `instanceId`, and nobody waits for a picture from outside (§29.10, §30).**
 Schema 16 writes to the journal while it migrates, before the server compares the journal with its marker. So the
 update looked like a break in the history, the server took a new `instanceId`, and apps that knew it asked to remove
@@ -8807,6 +8866,45 @@ to 88 s). The server held the request until it was there, and an app has four to
 all, so a page opened after New stood empty for 25 s. At most two of a person's requests now wait for such a picture,
 a second at most; the others are told to come back at once, and the fetching goes on. The server fetches a shelf's
 pictures when it hands out the shelf. The app sends at most two such requests at a time.
+
+**2026-12-24 — An account whose Keychain entry is missing is signed in again under its own id.** A Keychain entry
+stays on its device (`AfterFirstUnlockThisDeviceOnly`), so an iPhone, iPad or Mac set up from a backup has the
+account list and the database without the password, and signing in used to end in "The Account Could Not Be Saved".
+A missing entry (`errSecItemNotFound` only) now counts as no saved password: the form opens with the server and
+username the database holds, and the same person on the same server keeps the account id and all it owns. Anyone
+else, or another server, follows the rules for replacing an account. A locked or failing Keychain is never taken
+for a missing entry, and nothing is saved over it. With several accounts each is judged alone. On Android nothing
+is copied: `allowBackup="false"` did not stop every device-to-device transfer from Android 12 on, so
+`dataExtractionRules` now excludes all app data, and a new device starts at an empty sign-in form.
+
+**2026-12-24 — A server that still holds the same library continues without a question.** A Dulcet Server that is
+restored or whose database is replaced answers with another `instanceId`. The app used to treat that as another
+library and offered to delete its downloads and unsent changes. Now `ServerIdentityGate` first asks `getSong` about
+up to 24 songs the device knows, downloads first, and compares title, artist, album and length (within 3 seconds).
+Three of the four make a match. The library is the same when at least half match, or all but one of fewer than
+four, and at most one id names another song. The new identity is then accepted, every download, queue, position and unsent
+change stays, and the library is read again in full, before any outbox is sent. Going back to the earlier instance
+works the same way. A song the server no longer has goes the way of any deleted song: a chosen download stays on the
+device, an automatic one leaves after the next complete My Library read. Another library asks the person as before,
+and is asked about its songs once until they answer or the identity changes. A server that fails to answer
+decides nothing. A device with nothing to lose accepts without asking. Another server type always asks.
+For an account with several addresses, an address set aside for its new instance answers only the identity and
+song lookups, over the HTTPS verified at enrollment, until the identity is accepted; such an account used to look
+unreachable with no question. The limits: songs added after the backup count as missing, so a device whose
+songs are mostly newer still asks.
+**2026-12-24 — A damaged song that plays gets a loudness, and the log says why one has none (§29.2).** One bad
+frame used to leave a song without a level for good, and the log named only the track. The strict decode still
+comes first, because a share that falters must not leave a wrong value. After three refusals and six hours the
+damaged frames are left out, and the level of the rest counts when it is at least 90% of the song. A file or
+share that could not be read is never taken for damage. Two kinds of undamaged files were refused as well and
+now pass the strict decode: a FLAC with a little more audio than its header declares, and an MP3 without a
+length of its own, whose length in the catalog is a guess from the bitrate. The log gives ffmpeg's first
+error, or the check that refused, once for each song and reason while the server runs. **OBSERVED** in
+`LoudnessPassTest`, `LoudnessDecoderTest` and `LoudnessRecoveryTest`.
+
+**2026-12-24 — Dulcet Server draws a playlist's picture from four covers (§29.9).** It answered with the cover of the
+first song that had one, so a playlist looked one way on its tile and another on its own page until the app had read it.
+The Dulcet API's `Playlist` now carries the `artwork` its schema always had.
 
 **2026-12-24 — A merge does not run its pull request's checks a second time (§21.6).** `main` takes only
 up-to-date branches, so a squash merge commits the tree the pull request's checks already ran on, and the push
@@ -8823,6 +8921,29 @@ gate, a CI helper, a resolver, a capture tool or a UI-test helper are gone, with
 the controls that guard credentials, release signing and the PROD channel, self-hosted runner access and the
 migration fixtures, and the ones that run the apps' own download and account-removal code. Older entries name
 scripts that no longer exist.
+
+**2026-12-24 — Radio on Android phones (§29.11).** Radio is a fifth tab, between Browse and Search, with the page, the
+stations and the songs of a connected service as on iPhone, and Streaming services is in the account page. A service's
+song is never put in the streaming cache and has the request in the heart's place. A sign-in that a site's cookies end
+opens inside the app and leaves nothing there; every other page opens in a tab of the person's browser. Taste from the
+phone's own library stays Apple's. Listen Now is called Home there, as on iPhone, so five words fit a 360 dp phone and
+still grow with the font scale. Android TV keeps its sections.
+
+**2026-12-24 — Radio on Apple TV (§29.11).** The page, its stations and the songs of a connected service are there as on
+the other Apple platforms, with the request in the heart's place; a service is connected on another device. Its sections
+are now seven, so the bar names them in words, with a glass for Search, as Apple's own apps do. Discover and the Wishlist
+page stay away from it.
+
+**2026-12-23 — Radio plays songs the server doesn't have, from the streaming services each person connects (§29.4.2).** A
+Music Assistant beside the server plays them; Dulcet Server signs on to it as eight UPnP players and passes a song on
+from memory while it plays. Such a song has an id and a table of its own, belongs to one person and is never in
+search, counts, sync or a download; the app writes none of it into its library cache, its list of downloads or its
+streaming cache. Its node carries `dulcetService` and `isrc`, and where a library song has its heart it has the
+request of §30.7. `dulcetStreaming` (docs/dulcet-server/dulcet-streaming-extension.md) lets each person connect their
+own services and put the one to ask first on top; the server makes a user for them at Music Assistant, because a source
+that belongs to nobody there is open to every user (OBSERVED, 2.11.1). An iPhone signs in to Apple Music with the
+system's own question, so the iOS app declares `NSAppleMusicUsageDescription` (§22.3's allowlist; OBSERVED on an
+iPhone 11 Pro Max, iOS 27, 2026-12-24: one Allow, no password). Without the setting, or on another server, nothing of this shows.
 
 **2026-12-23 — The people of a playlist, in the app (`dulcetLibrary` v4, §29.9).** Whoever made a playlist and
 may share adds and removes people who have an account on the server, and each of them can leave. The playlist's
@@ -8906,7 +9027,7 @@ Radiohead ISRC Deezer names a collection by several artists, MusicBrainz the stu
 again; on Apple on the main thread, once at launch and once more after signing in. OBSERVED in the iOS simulator
 with 58 songs, optimized build, five starts on a heavily loaded computer: the main thread did not rest between
 Home's first and second frame (0.46 to 0.73 s), and 0.10 to 0.33 s of that was this work. The effect on an
-iPhone is not measured yet. A finished file at its recorded length now stands without being read, and the same
+iPhone is in the entry of 2026-12-24. A finished file at its recorded length now stands without being read, and the same
 account is reconciled once. The stored page now also holds covers the app made itself and covers it had in
 another size, remembers which cards have none, and is written a second after a change and when the app leaves
 the foreground.
@@ -11429,7 +11550,8 @@ detection. The observed acceptance tests and each platform's remaining evidence 
 The account's accepted lineage is durable independently of the disposable seen-cache. Connection
 and reconnection validate it before any epoch read or queued mutation delivery; background scrobble
 drains validate before attempting old IDs. A mismatch keeps the old account offline and requests
-account review. Detection never deletes, adopts a new identity, or silently sends old IDs. After
+account review, unless its songs show the same library (entry of 2026-12-24). Detection never deletes
+or silently sends old IDs. After
 confirmation, playback and preloads are retired, the old reader is closed, local media and the old
 namespace are removed, and a fresh provider ID owns the replacement. Seen-cache, queue, resume,
 mutation/scrobble outboxes, artwork and media therefore cannot cross the replacement boundary.
@@ -17576,8 +17698,9 @@ for the loudness filter, ashowinfo must report a first timestamp of zero, even o
 shorter than half a second. The worker sums the sample counts, including queued clean
 frames reported after a decoder diagnostic. Trailing junk therefore cannot remove an already decoded final frame.
 
-With a declared sample count, the decoded count must reach the final 0.5 seconds and must
-not exceed the total, even on a successful exit. A timestamp discontinuity before that
+With a declared sample count, the decoded count must reach the final 0.5 seconds. Without any
+error it may also exceed the total by up to 0.5 seconds, because some encoders declare less than
+they wrote. After an error it must not exceed the total. A timestamp discontinuity before that
 boundary withholds the song. Within the tail the worker counts decoded samples in order,
 ignoring timestamp jumps. A FLAC decoder error (including a CRC failure) is tolerated only
 after that much clean audio. Without a declared total, any decoder error withholds the song.
@@ -17598,9 +17721,22 @@ immediately. Completed measurements and tags are unchanged.
 Undefined momentary levels during silence count toward duration but contribute no energy. A finite
 integrated loudness and peak are still required.
 Unrecovered ffmpeg errors, changes to the file and decoded output short by more than the greater of 250 ms
-and 2% of catalog duration leave the song pending. After the pass drains, the worker wakes for
-retries due after 10 seconds and one minute, plus up to 20% jitter. After three failures a later
-startup or catalog pass can retry after a six-hour cooldown with the same jitter. A blocked kernel
+and 2% of catalog duration leave the song pending. The duration does not count where ffmpeg says that it is
+only estimated from the bitrate: a decode without any error has then read all there is. After the pass drains, the worker wakes for
+retries due after 10 seconds, one minute and then six hours, plus up to 20% jitter.
+
+From the fourth try on, a file the strict decode refuses is decoded once more in the same attempt, without
+`-xerror`. `-err_detect` stays, so the FLAC decoder drops a damaged frame and does not hand on the noise it
+may have made of it. It has no such effect on an MP3, where a few frames beside a gap can decode wrongly:
+too short to move the level, but they can peak far above full scale. The peak of a song measured this way is
+therefore stored as at most 2 (6 dB over full scale). The level counts when the decoded audio is at least 90%
+of the catalog duration. If that duration is estimated, the total is that of the file's packets instead.
+An error of the file system in either decode, such as an I/O error or a file that is gone, ends the attempt
+without a value. A file with too little left is tried again after seven days, everything else after six
+hours. Replacing the file starts over with the strict decode. Schema and stored fields are unchanged.
+
+The log names the track, its path below the music folder and the reason: ffmpeg's first error, the check that
+refused, or both. The same reason for the same song is logged once while the server runs. A blocked kernel
 call can outlive cancellation. At most eight isolated I/O tasks can remain occupied, and saturation
 defers submissions without counting unattempted songs as failures. The coordinator checks
 for recovery after five seconds and resumes without needing another scan.
@@ -17675,7 +17811,8 @@ Work already admitted can overlap a new scan or transcode.
   - Sources, in order: the folder image, then embedded art (extracted with ffmpeg). An artist
     (`ar-`) takes an image file in its artist folder first, then the configured Connections
     (§28, 2026-11-26), then its first album's cover.
-  - Resized with ImageIO and cached as JPEG.
+  - Resized with ImageIO, halving until the size is near, and cached as JPEG. Sizes up to 256 are made from the
+    512 copy.
   - A known item with no art gets a generated placeholder. An unknown id is error 70.
 
 ### 29.4 Users and per-user data
@@ -17834,8 +17971,8 @@ The core's public shelf ids are available to shells and future system surfaces.
 | `hearTheRest` | album | some but not all songs in the caller's library and the album itself not added; most recently played or added first |
 | `because1` `because2` `because3` | album | from each artist similar to one the caller plays most, their most popular album the caller does not know; most similar first |
 
-Popularity is the number of ListenBrainz listeners of a song, from the stored answers `getTopSongs` uses, matched by
-the same rule; an album's is the median over its songs, with an unmatched song as zero. The figures live in
+Popularity is a number of ListenBrainz listeners. Which of an artist's songs carries which of the artist's figures
+follows the order `getTopSongs` uses, for which Deezer is told the artist's name (§28, 2026-12-24); an album's is the median over its songs, with an unmatched song as zero. The figures live in
 `track_popularity` and `album_popularity`, updated in the background when an artist's answer arrives, after a scan and at
 startup. The first release date behind `newReleases` is the MusicBrainz release group's, found from the album's release id through
 the shared polite queue after a scan and at startup, albums in the window first and one at a time, then every other album
@@ -18051,6 +18188,15 @@ the favourites outbox with every other add and remove, under a key of its own, b
 whenever the right or the library clock moves, the list is read again; until then one's own playlists are
 taken to be in My Library.
 
+**A playlist's picture** is the covers of its first four albums that have one, in the order of its songs: two side by
+side, a third under them, four in a square. The apps put it together themselves once they have read the playlist, and
+Dulcet Server draws the same one for `getCoverArt`, for whoever has not read it yet and for other clients
+(`PlaylistPictures.kt`, `Artwork.kt`). It leaves out songs the person asking may not hear. It opens no song file for the
+four: until their covers have been read ahead (§29) it answers with the first one alone, to be kept for five minutes.
+`coverArt` is `pl-<id>_<version>` and changes with those covers; `pl-<id>`, or an earlier version, still answers, for
+five minutes too.
+Another server's own picture of a playlist is shown as it comes.
+
 A playlist shared with people by name says so to those in it: `dulcetPeople` is how many they are, its maker
 included, and `getPlaylist` names who added each song (`dulcetAddedBy`, `dulcetAddedById`, `dulcetAddedByMe`).
 Its rows then end in a small disc with that person's initial, "Y" on one's own. A song whose adder the server
@@ -18063,6 +18209,16 @@ removes, or leaves, and its answer goes into the cached playlist, so no list has
 leaving, the list is read anew. `seenDulcetPlaylist` follows when the person opens the page; opened without a
 connection, the mark goes at once and the call is sent with the outboxes at the next one, and a list read before
 that doesn't bring it back. People are told apart by id, because two can have one name.
+
+**Folders of playlists** are a person's own and stand in My Library only; the Server Library's list stays flat. The
+server says them with `getPlaylists` ([`dulcetPlaylistFolders`](../../dulcet-server/dulcet-playlist-folders-extension.md)),
+and every published list of the person's playlists carries the whole tree (`PlaylistFolders.kt`), the apps' own changes
+in it from the moment they are made. Those wait in the outbox like any other change, by folder and by playlist, the last
+word winning, so a folder can be made and filled without a connection; a folder gets its id on the device. The server
+refuses to put a folder into itself, which two devices can ask of it with a move each while they are apart. The second
+one takes its move back and says so. A page of playlists shows folders first, by name, each with the pictures of four
+playlists in it, and typing there looks through all of them. Deleting a folder leaves its playlists, one level up.
+iPhone, iPad and Mac make and fill folders; Apple TV, CarPlay and Android open them.
 
 **One seam for the wire.** Detection, paging and add/remove go through `MyLibraryTransport`.
 `OpenSubsonicMyLibraryTransport` is the only implementation; another protocol can replace it
@@ -18164,7 +18320,10 @@ Dulcet Server implements design step 1 in
 The independent `discover=on|off` and `wishlist=on|off` switches default on. All four upstream
 bases are settings. MusicBrainz, ListenBrainz and its labs, and Cover Art Archive requests stay
 server-side, use the Dulcet Server/repository User-Agent and obey Retry-After/rate headers.
-Requests serialize per origin, except pictures, of which six come from one origin at a time. No token, user credentials or account identity reaches an upstream.
+Requests to one origin start at least its gap apart. Four may be under way at MusicBrainz and at
+ListenBrainz, six for pictures, one everywhere else. An answer a person waits for goes out after 4 s
+in all: with the expired version of what is still on its way, or as `upstream-unavailable` with
+`retryAfterSeconds` 3. The source then has up to 30 s, and the next request finds what it said. No token, user credentials or account identity reaches an upstream.
 
 Metadata raw caches are shared across users; visibility, matches and rejected pairs are projected
 locally afterward. Valid stale data survives source failure for at most 90 days, with age/stale
@@ -18202,7 +18361,7 @@ later core/app/conformance controls and pre-PROD conditions.
 
 ### 29.11 Radio in the apps
 
-The Radio tab (iPhone, iPad, Mac; not Apple TV) draws `dulcetRadio`'s sections where the server advertises version 1, and
+The Radio tab (iPhone, iPad, Mac, Apple TV, Android phones) draws `dulcetRadio`'s sections where the server advertises version 1, and
 otherwise the same page from plain OpenSubsonic: Artist Stations from the artists of `getAlbumList2` `frequent` then
 `random`, Stations by Genre from `getGenres` (at least 25 songs, the twenty largest; the rest with at least 50 are More
 Genres, A to Z),

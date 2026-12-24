@@ -68,8 +68,8 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
     }
 
     private func list(_ title: String, query: DulcetLibraryQuery,
-                      local: KeyPath<DulcetMyLibrarySnapshot, [DulcetReaderItem]>? = nil) -> CPListTemplate {
-        let list = DulcetCarPlayList(title: title, query: query, local: local, owner: self)
+                      local: KeyPath<DulcetMyLibrarySnapshot, [DulcetReaderItem]>? = nil, inFolder folder: String? = nil) -> CPListTemplate {
+        let list = DulcetCarPlayList(title: title, query: query, local: local, folder: folder, owner: self)
         lists[ObjectIdentifier(list.template)] = list
         return list.template
     }
@@ -98,11 +98,12 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
 
     /// From Downloaded, an album opens with only its songs on this phone, as it does there.
     fileprivate func open(_ item: DulcetReaderItem, downloaded: Bool) {
+        if item.kind == .playlistFolder { return push(list(item.displayTitle, query: .playlists, inFolder: item.id.rawID)) }
         let query: DulcetLibraryQuery? = switch item.kind {
         case .album: downloaded ? .downloadedAlbum(rawID: item.id.rawID) : .album(rawID: item.id.rawID)
         case .artist: .artist(rawID: item.id.rawID)
         case .playlist: .playlist(rawID: item.id.rawID)
-        case .track, .genre: nil
+        case .track, .genre, .playlistFolder: nil
         }
         if let query { push(list(item.displayTitle, query: query)) }
     }
@@ -248,6 +249,8 @@ private final class DulcetCarPlayList {
     let template: CPListTemplate
     private let title: String
     private let local: KeyPath<DulcetMyLibrarySnapshot, [DulcetReaderItem]>?
+    /// Of the playlists, those in this folder.
+    private let folder: String?
     private let model: DulcetLibraryWindowModel
     private weak var owner: DulcetCarPlaySceneDelegate?
     private let covers = DulcetCarPlayCovers()
@@ -267,9 +270,11 @@ private final class DulcetCarPlayList {
 
     private struct Shown: Equatable { var items: [DulcetReaderItem], header: DulcetReaderItem?, first: Int, more: Bool }
 
-    init(title: String, query: DulcetLibraryQuery, local: KeyPath<DulcetMyLibrarySnapshot, [DulcetReaderItem]>?, owner: DulcetCarPlaySceneDelegate) {
+    init(title: String, query: DulcetLibraryQuery, local: KeyPath<DulcetMyLibrarySnapshot, [DulcetReaderItem]>?, folder: String?,
+         owner: DulcetCarPlaySceneDelegate) {
         self.title = title
         self.local = local
+        self.folder = folder
         self.owner = owner
         model = DulcetLibraryWindowModel(query: query)
         template = CPListTemplate(title: title, sections: [])
@@ -329,7 +334,7 @@ private final class DulcetCarPlayList {
         }
         let own = localItems(session)
         let window = own == nil ? model.window : nil
-        guard let items = own ?? window?.items, own != nil || window?.freshness != .loading,
+        guard let items = own ?? window?.playlists(in: folder, on: session.account?.providerInstanceID), own != nil || window?.freshness != .loading,
               !(window?.items.isEmpty == true && window?.itemsState == .loading) else { return wait() }
         guard !items.isEmpty else {
             if case .unavailable = window?.freshness { return say("Can't reach your server", "This opens when it answers.") }
@@ -358,8 +363,10 @@ private final class DulcetCarPlayList {
         let rows = page.items.map { row -> CPListItem in
             // An album's songs share its cover, and its artist unless they name another.
             let detail = inAlbum && row.artistName == page.header?.artistName ? nil : row.artistName
-            let item = CPListItem(text: row.displayTitle, detailText: detail, image: inAlbum ? nil : DulcetCarPlayCovers.placeholder)
-            if !inAlbum { pictures.append((item, row.artwork, row.kind == .artist)) }
+            let isFolder = row.kind == .playlistFolder
+            let item = CPListItem(text: row.displayTitle, detailText: detail,
+                                  image: isFolder ? UIImage(systemName: "folder") : inAlbum ? nil : DulcetCarPlayCovers.placeholder)
+            if !inAlbum, !isFolder { pictures.append((item, row.artwork, row.kind == .artist)) }
             item.isEnabled = !row.isUnavailableOffline
             if row.kind == .track {
                 item.playingIndicatorLocation = .trailing

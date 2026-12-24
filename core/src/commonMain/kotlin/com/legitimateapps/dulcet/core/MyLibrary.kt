@@ -45,6 +45,14 @@ private const val SONGS_IN_CLOCK = " songs="
 internal fun libraryClockCoversAlbumSongs(clock: String?): Boolean = clock?.contains(SONGS_IN_CLOCK) == true
 
 /**
+ * [clock] once the server started a new history: equal to no clock it can send and no moment to ask
+ * additions from, so the next refresh reads the whole library. The songs it covers stay named, so
+ * downloads are judged by the last complete read until that one ends.
+ */
+internal fun libraryClockOfAnEarlierServer(clock: String?): String? =
+    clock?.let { if (SONGS_IN_CLOCK in it) SONGS_IN_CLOCK + it.substringAfter(SONGS_IN_CLOCK) else "" }
+
+/**
  * Whether [songs] are the songs the complete read behind [clock] named; true for a read before version 3,
  * which names none. What the device holds can drift from that read in between: a list or an album page
  * says otherwise, or a change made here was saved.
@@ -672,6 +680,7 @@ internal class MyLibrary(
                 if (outcome is MutationOutcome.Saved) readAfterWrite(outcome)
             }
         }
+        reader.myLibraryFailedAgain = { if (lastError?.automaticRetryFloorMillis() != null) refresh() }
         reader.addVisibleSurface {
             // Revalidate an offered library, or retry detection a shell requested but which never
             // obtained an answer (offline or failed). An account not asked for, or known to lack
@@ -826,6 +835,7 @@ internal class MyLibrary(
             lastError = (outcome as? MyLibraryRefreshOutcome.Failed)?.error
             refreshedThisSession = refreshedThisSession || outcome !is MyLibraryRefreshOutcome.Failed
             changed()
+            lastError?.automaticRetryFloorMillis()?.let(reader::readFailedForNow)
             if (outcome !is MyLibraryRefreshOutcome.Failed) reader.scope.launch { guardedSuspend { readArtistPictures() } }
             outcome
         }
@@ -1084,6 +1094,7 @@ internal class MyLibrary(
 
     private fun writePage(page: MyLibraryPage) {
         serverTotals = page.serverTotals
+        reader.serverTotals = page.serverTotals
         writingLibraryPage = true
         try {
             reader.cache.writeEntities(CacheWriteStamp(page.issueSeq, reader.cache.now(), null), CacheEntitySource.ListPage, page.entities)

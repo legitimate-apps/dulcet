@@ -135,6 +135,14 @@ public protocol DulcetArtworkLoading: AnyObject {
         completion: @escaping @MainActor (DulcetArtworkFetchOutcome) -> Void
     ) -> (any DulcetArtworkFetchOperation)?
 
+    /// An artist's photo, or `unavailable` where the server only has another picture standing in for one.
+    @discardableResult
+    func loadPhoto(
+        _ reference: DulcetArtworkReference,
+        sizeBucket: DulcetArtworkSizeBucket,
+        completion: @escaping @MainActor (DulcetArtworkFetchOutcome) -> Void
+    ) -> (any DulcetArtworkFetchOperation)?
+
     /// Brings pictures this device has into memory before it returns, as many as `limit` allows, for
     /// a page whose first frame is being made. The server is not asked.
     func bringStoredArtwork(_ pictures: [(reference: DulcetArtworkReference, bucket: DulcetArtworkSizeBucket)], within limit: Duration)
@@ -160,6 +168,14 @@ public extension DulcetArtworkLoading {
     func artworkData(_ reference: DulcetArtworkReference, sizeBucket: DulcetArtworkSizeBucket) -> (key: DulcetArtworkCacheKey, data: Data)? { nil }
     func bringArtwork(_ pictures: [DulcetReadPicture]) {}
     func bringStoredArtwork(_ pictures: [(reference: DulcetArtworkReference, bucket: DulcetArtworkSizeBucket)], within limit: Duration) {}
+    @discardableResult
+    func loadPhoto(
+        _ reference: DulcetArtworkReference,
+        sizeBucket: DulcetArtworkSizeBucket,
+        completion: @escaping @MainActor (DulcetArtworkFetchOutcome) -> Void
+    ) -> (any DulcetArtworkFetchOperation)? {
+        loadArtwork(reference, sizeBucket: sizeBucket, completion: completion)
+    }
     func isMadeCover(_ reference: DulcetArtworkReference) -> Bool { false }
     func setArtworkReplacedHandler(_ handler: @escaping @MainActor () -> Void) {}
     func cachedArtwork(

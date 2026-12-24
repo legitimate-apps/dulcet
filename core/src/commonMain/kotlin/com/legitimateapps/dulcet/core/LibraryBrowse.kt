@@ -67,6 +67,10 @@ internal data class LibraryTrack(
     val atmos: Boolean = false,
     val trackGainDb: Double? = null,
     val trackPeak: Double? = null,
+    /** The streaming service that plays it, for a song the server does not have (`dulcetService`). */
+    val service: String? = null,
+    /** Its recording code; what a request for the song names. */
+    val isrc: String? = null,
 )
 
 /**
@@ -698,6 +702,10 @@ internal fun JsonObject.songPeak(): Double? =
 // booleanOrNull also accepts quoted booleans. Only a JSON literal advertises a mix.
 internal fun JsonObject.hasAtmosMix(): Boolean = this["atmos"] == JsonPrimitive(true)
 
+/** The recording code of a song from a streaming service, the first where a server names several. */
+internal fun JsonObject.streamedIsrc(): String? = if (string("dulcetService") == null) null else
+    (this["isrc"] as? JsonArray)?.firstNotNullOfOrNull { (it as? JsonPrimitive)?.takeIf { code -> code.isString }?.content?.takeIf(String::isNotBlank) }
+
 /** One OpenSubsonic `song` object as a track; a song without an id or title is malformed. */
 internal fun JsonObject.libraryTrack(providerInstanceId: String): LibraryTrack = LibraryTrack(
     id = ProviderItemId(providerInstanceId, requiredOpaqueId("id")),
@@ -714,6 +722,8 @@ internal fun JsonObject.libraryTrack(providerInstanceId: String): LibraryTrack =
     mediaSourceId = null,
     artworkKey = optionalOpaqueId("coverArt"),
     albumRawId = optionalOpaqueId("albumId"),
+    service = string("dulcetService")?.takeIf(String::isNotBlank),
+    isrc = streamedIsrc(),
 )
 
 private fun JsonObject.libraryAudioContainer(containerKey: String = "suffix"): AudioContainer? {
@@ -846,6 +856,9 @@ internal fun parseReaderPlaylists(body: String): List<CachePlaylistRecord> {
     return container.arrayOrEmpty("playlist").map { (it as? JsonObject ?: malformed()).readerPlaylist() }
 }
 
+internal fun parseReaderPlaylistFolders(body: String): PlaylistFoldersRead =
+    ((parseLibraryEnvelope(body)?.payload ?: malformed())["playlists"] as? JsonObject ?: malformed()).readerPlaylistFolders()
+
 internal fun parseReaderPlaylist(body: String, expectedRawId: String): Pair<CachePlaylistRecord, List<CacheTrackRecord>> {
     val payload = parseLibraryEnvelope(body)?.payload ?: malformed()
     val playlist = payload["playlist"] as? JsonObject ?: malformed()
@@ -927,7 +940,11 @@ internal data class DulcetLibraryPageBody(
 )
 
 /** How much music is on the server that this account may see. */
-internal data class ServerLibraryTotals(val artists: Int, val albums: Int, val songs: Int, val genres: Int, val playlists: Int)
+internal data class ServerLibraryTotals(
+    val artists: Int, val albums: Int, val songs: Int, val genres: Int, val playlists: Int,
+    /** A figure over the albums as their list shows them; null from a server that has none. */
+    val albumSet: String? = null,
+)
 
 /** Null unless the server states all of them: Dulcet Server does since it counts them once for each scan. */
 private fun JsonObject.serverLibraryTotals(): ServerLibraryTotals? {
@@ -939,6 +956,7 @@ private fun JsonObject.serverLibraryTotals(): ServerLibraryTotals? {
         songs = count("songCount") ?: return null,
         genres = count("genreCount") ?: return null,
         playlists = count("playlistCount") ?: return null,
+        albumSet = server.string("albumSet")?.takeIf(String::isNotBlank),
     )
 }
 
@@ -1077,6 +1095,7 @@ internal fun parseLookupSong(body: String, rawId: String): CacheTrackRecord? {
         trackGainDb = song.songGainDb(),
         trackPeak = song.songPeak(),
         genre = song.string("genre")?.takeIf(String::isNotBlank),
+        service = song.string("dulcetService")?.takeIf(String::isNotBlank), isrc = song.streamedIsrc(),
         sourceSizeBytes = song.long("size")?.takeIf { it >= 0 },
         artworkKey = lenientId("coverArt"),
         userState = tolerant { song.readerUserState(withPlays = true) } ?: CacheUserState(),

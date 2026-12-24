@@ -219,11 +219,22 @@ class WishJobsTest {
         f.connect(lidarr); lidarr.artists[9] = false; lidarr.albums += j("id" to 5, "foreignAlbumId" to otherAlbum, "artistId" to 9, "monitored" to true)
         lidarr.knows(album, "Kid A Mnesia", "Radiohead", artistId = 9); val wish = f.wish(f.ann); f.ctx.lidarrWishes.work()
         assertEquals(listOf("album"), lidarr.writes().map { it.path }, "nothing the household set there is touched"); assertEquals("taken", f.stateOfJob())
-        f.ctx.lidarrWishes.work(); assertEquals(emptyList(), lidarr.searched.toList())
+        f.ctx.lidarrWishes.lookAfter(); assertEquals(emptyList(), lidarr.searched.toList())
         fun aDay() = f.ctx.db.write { execute("UPDATE api_wish_job SET next_attempt=next_attempt-?", 25 * 3_600_000L) }
-        aDay(); f.ctx.lidarrWishes.work(); f.ctx.lidarrWishes.work(); assertEquals(listOf(101), lidarr.searched.toList())
-        lidarr.artists[9] = true; aDay(); f.ctx.lidarrWishes.work(); assertEquals(1, lidarr.searched.size, "Lidarr takes what turns up by itself now")
-        lidarr.artists[9] = false; aDay(); f.unwish(wish); f.ctx.lidarrWishes.work(); assertEquals(1, lidarr.searched.size)
+        aDay(); f.ctx.lidarrWishes.lookAfter(); f.ctx.lidarrWishes.lookAfter(); assertEquals(listOf(101), lidarr.searched.toList())
+        lidarr.artists[9] = true; aDay(); f.ctx.lidarrWishes.lookAfter(); assertEquals(1, lidarr.searched.size, "Lidarr takes what turns up by itself now")
+        lidarr.artists[9] = false; aDay(); f.unwish(wish); f.ctx.lidarrWishes.lookAfter(); assertEquals(1, lidarr.searched.size)
+    } } }
+
+    @Test fun whoAskedSeesWhenNothingIsFoundAndWhenItTurnsUpAfterAll() = runBlocking<Unit> { FakeLidarr().use { lidarr -> F().use { f ->
+        f.connect(lidarr); lidarr.artists[9] = false; lidarr.albums += j("id" to 5, "foreignAlbumId" to album, "artistId" to 9, "monitored" to true)
+        val wish = f.wish(f.ann); f.ctx.lidarrWishes.work(); f.ctx.lidarrWishes.lookAfter(); assertEquals("searching", f.state(wish))
+        fun hours(n: Int) = f.ctx.db.write { execute("UPDATE api_wish_job SET updated=updated-?", n * 3_600_000L) }
+        lidarr.queue[5] = "ok"; hours(30); f.ctx.lidarrWishes.lookAfter(); assertEquals("searching", f.state(wish), "it is downloading")
+        lidarr.queue[5] = "warning"; f.ctx.lidarrWishes.lookAfter(); assertEquals("unavailable", f.state(wish), "it got stuck there")
+        lidarr.queue[5] = "ok"; f.ctx.lidarrWishes.lookAfter(); assertEquals("searching", f.state(wish)); lidarr.queue.clear()
+        lidarr.artists[9] = true; hours(2); f.ctx.lidarrWishes.lookAfter(); assertEquals("searching", f.state(wish), "it may still turn up by itself")
+        hours(23); f.ctx.lidarrWishes.lookAfter(); assertEquals("unavailable", f.state(wish))
     } } }
 
     private fun deezerRow(id: Int, title: String, by: String = "Radiohead", type: String = "album", tracks: Int = 10) = j("id" to id, "title" to title, "md5_image" to "5bbfab8ae2def08b9d58932b5e6121a4", "nb_tracks" to tracks, "record_type" to type, "artist" to j("name" to by))
@@ -234,7 +245,7 @@ class WishJobsTest {
         f.ctx.db.write { execute("""INSERT INTO track(id,path,folder_id,parent_dir,mtime,size,title,album,album_id,artist,artist_id,album_artist,album_artist_id,duration,bitrate,suffix,content_type,created,updated,search)
             VALUES('t1','a.flac',1,'',0,100,'15 Step','In Rainbows','al1','Radiohead','ar1','Radiohead','ar1',300,100000,'flac','audio/flac',1,1,'x')""") }
         net.json("/search/album", j("data" to listOf(deezerRow(1, "Kid A Mnesia (Deluxe Edition)"), deezerRow(2, "Kid A Mnesia"), deezerRow(3, "Amnesiac", type = "single"), deezerRow(4, "Hail to the Thief"), deezerRow(6, "In Rainbows (Expanded Edition)", tracks = 1), deezerRow(9, "In Rainbows", tracks = 1))).toString())
-        net.json("/search/track", j("data" to listOf(j("title" to "There There", "artist" to j("name" to "Radiohead"), "album" to j("id" to 5, "title" to "The Best Of")))).toString())
+        net.json("/search/track", j("data" to listOf(j("id" to 77, "title" to "There There", "artist" to j("name" to "Radiohead"), "album" to j("id" to 5, "title" to "The Best Of")))).toString())
         val items = f.search("there there")
         assertEquals(listOf("The Best Of", "Kid A Mnesia", "Hail to the Thief", "In Rainbows", "Amnesiac"), items.map { it.title }); assertEquals(listOf("In Rainbows"), items.filter { it.availability.status == "held" }.map { it.title })
         assertEquals(album, items[1].externalIds.target(DiscoverKind.Album), "the earlier wish"); assertEquals("deezer:4", items[2].externalIds.target(DiscoverKind.Album))
@@ -286,8 +297,28 @@ class WishJobsTest {
         val page = f.ctx.discover.album(f.ben.id, "deezer:9"); val shown = page.tracks.items.single(); assertEquals("isrc:GBAYE0000999", shown.externalIds.target(DiscoverKind.Song)); assertEquals("held", shown.availability.status)
         val cat = f.ctx.users.create("cat", "password", false)
         f.ctx.wishlist.add(cat.id, AddWish(DiscoverKind.Song, shown.externalIds, WishSnapshot("Idioteque", "Radiohead"), WishSource("album", page.item.id), UUID.randomUUID().toString())); f.jobs.drain()
-        assertEquals(otherAlbum, f.jobs.claim(me, "w", "W")!!["album"]!!.jsonObject.str("musicbrainzReleaseGroupId"))
+        assertEquals(otherAlbum, f.ctx.songIdentity.find("GBAYE0000999", "Radiohead", "deezer:9")!!.album.externalIds[DiscoverKind.Album.registryKey])
+        assertNull(f.jobs.claim(me, "w", "W"), "the song is here on Kid A")
     } } }
+
+    /** What happened on 2026-12-24: The Fame Monster was here inside a deluxe edition of The Fame, and its download took that one's place. */
+    @Test fun nothingGoesOutForMusicThatIsHereUnderAnotherAlbumsName() = runBlocking<Unit> { FakeLidarr().use { lidarr -> FixtureDiscoverUpstream().use { net -> F(net).use { f ->
+        fun here(id: String, title: String, album: String, seconds: Int) = f.ctx.db.write { execute("""INSERT INTO track(id,path,folder_id,parent_dir,mtime,size,title,album,album_id,artist,artist_id,album_artist,album_artist_id,duration,bitrate,suffix,content_type,created,updated,search)
+            VALUES(?,?,1,'',0,100,?,?,?,'Radiohead','ar1','Radiohead','ar1',?,100000,'flac','audio/flac',1,1,'x')""", id, "$id.flac", title, album, "al-$album", seconds); execute("INSERT INTO track_artist VALUES(?,'artist','ar1','Radiohead',0)", id) }
+        f.ctx.db.write { execute("INSERT OR IGNORE INTO music_folder(id,name,path) VALUES(1,'Music','music')"); execute("INSERT INTO artist(id,name,sort_name,album_count,song_count,search) VALUES('ar1','Radiohead','radiohead',1,3,'radiohead')"); execute("INSERT OR REPLACE INTO meta(key,value) VALUES('discover_scan_stamp','1')") }
+        f.ctx.db.write { for (name in listOf("The Deluxe", "Live in Paris")) execute("INSERT INTO album(id,name,sort_name,album_artist,artist_id,compilation,song_count,duration,size,created,search) VALUES(?,?,'x','Radiohead','ar1',0,1,1,1,1,'x')", "al-$name", name) }
+        here("t1", "Alejandro", "The Deluxe", 274); here("t2", "Monster", "The Deluxe", 249); here("t3", "Speechless", "The Deluxe", 270); here("t4", "Teeth", "Live in Paris", 221)
+        f.connect(lidarr); lidarr.knows(album, "Eight Songs", "Radiohead"); lidarr.knows(otherAlbum, "Four Songs", "Radiohead")
+        fun edition(group: String, vararg songs: Pair<String, Int>) = net.json("/ws/2/release", """{"release-count":1,"releases":[{"id":"$group","artist-credit":[{"name":"Radiohead"}],"release-group":{"id":"$group"},"media":[{"position":1,"track-count":${songs.size},"tracks":[${
+            songs.withIndex().joinToString(",") { (i, s) -> """{"position":${i + 1},"title":"${s.first}","length":${s.second * 1000},"artist-credit":[{"name":"Radiohead"}],"recording":{"id":"5555555$i-5555-4555-8555-555555555555","title":"${s.first}"}}""" }}]}]}]}""")
+        edition(album, "Alejandro" to 275, "Monster" to 250, "Speechless" to 271); val whole = f.wish(f.ann, title = "Eight Songs"); f.ctx.lidarrWishes.work()
+        assertEquals("fulfilled", f.state(whole)); assertEquals(0, lidarr.writes().size)
+        // One of them is here only live, so it is asked for.
+        edition(otherAlbum, "Alejandro" to 275, "Teeth" to 221); f.wish(f.ann, id = otherAlbum, title = "Four Songs"); f.ctx.lidarrWishes.work(); assertEquals(listOf("album"), lidarr.writes().map { it.path })
+        // Without a recycle bin what an import replaces is gone, so nothing goes out at all.
+        lidarr.recycleBin = ""; f.wish(f.ann, id = artist, title = "Another"); f.ctx.lidarrWishes.work(); assertEquals(1, lidarr.writes().size)
+        assertEquals("no-recycle-bin", LidarrWishes.test(f.ctx.discoverHttp, f.jobs.connection()).str("problem"))
+    } } } }
 
     @Test fun theRoutesAskForTheirOwnPermission() = testApplication { F().use { f ->
         application { dulcetModule(f.ctx) }

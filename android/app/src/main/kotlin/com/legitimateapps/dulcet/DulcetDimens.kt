@@ -67,6 +67,13 @@ internal object DulcetSizes {
     val emptyIcon = 48.dp
     /** A detail page's hero art never grows past this. */
     val heroMax = 280.dp
+    /** A glyph on a line of small text. */
+    val inlineIcon = 14.dp
+    /** The capsule that asks for a song, in a row and in the player. */
+    val requestWidth = 48.dp
+    val requestHeight = 32.dp
+    /** The round mark on the tile of the station that starts or plays. */
+    val stationBadge = 28.dp
     val dialogMinWidth = 280.dp
     val dialogMaxWidth = 560.dp
     /** An empty state's block never grows past this, so its lines stay readable on a tablet. */

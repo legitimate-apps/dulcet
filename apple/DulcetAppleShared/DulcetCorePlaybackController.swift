@@ -964,10 +964,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
         if !sameBinding {
             sentCrossfade = nil
-            let localTracks = queueClient.cachedQueueTracks(account: coreAccount)
-                .compactMap { DulcetReaderItem(core: $0)?.playableTrack }
-            catalog.merge(Dictionary(localTracks.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest }),
-                          uniquingKeysWith: { _, fresh in fresh })
+            nameQueueFromDevice(coreAccount)
         }
         refreshQueueAvailability()
         applyListeningPreference()
@@ -1024,11 +1021,14 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     func setNetworkAvailable(_ available: Bool) {
         Self.log.notice("network available=\(available, privacy: .public)")
         let returned = available && !networkAvailable
+        let lost = networkAvailable && !available
         networkAvailable = available
         refreshQueueAvailability()
         if available {
             serviceAutoplay()
             engine.wakeTransportRetries(topologyChanged: returned)
+        } else if lost {
+            askDeviceForAutoplay()
         }
         if returned {
             discoverAutomaticQuality()
@@ -1065,12 +1065,14 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         guard hasIdentityAuthority else { return }
         Self.log.notice("server available=\(available, privacy: .public)")
         let returned = available && !serverAvailable
+        let lost = serverAvailable && !available
         serverAvailable = available
         refreshQueueAvailability()
         guard available else {
             // A lookup out on a connection that ended can name nothing this queue can use, and
             // its row was never answered: the next connection asks again.
             cancelQueueMetadataFill()
+            if lost { askDeviceForAutoplay() }
             return
         }
         serviceAutoplay()
@@ -1182,7 +1184,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // their metadata, as AutoPlay's, so a relaunch names every row.
         let transition = intent.station == nil
             ? queueClient.replaceAndStart(request: request, allowUnavailable: permitsRemoteProbe)
-            : queueClient.replaceAndStart(request: request, account: account, tracks: intent.tracks.map(Self.autoplayTrack),
+            : queueClient.replaceAndStart(request: request, account: account, tracks: Self.remembered(intent.tracks),
                                           allowUnavailable: permitsRemoteProbe)
         guard transition.errorKind == nil else {
             publishFailure()
@@ -1283,12 +1285,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
     }
 
-    /// Upcoming AutoPlay entries a previous process queued as identities alone: the core
-    /// persisted them, but their titles were only ever in that process's memory, so Up Next
-    /// showed nothing for them (§14.8). Read each missing one and merge it into the catalog, then
-    /// refresh Up Next's rows, so the row appears where the queue says it is.
-    /// The person's own upcoming entries are left to the start and preload lookups that already
-    /// name them when playback reaches each one.
+    /// Upcoming entries a previous process queued as identities alone: the core persisted them,
+    /// but their titles were only ever in that process's memory (AutoPlay's, and a station's songs
+    /// from a streaming service, which are never cached), so Up Next showed nothing for them
+    /// (§14.8). Read each missing one and merge it into the catalog, then refresh Up Next's rows,
+    /// so the row appears where the queue says it is.
     /// This starts nothing: no play, and the restored selection, position and paused state are
     /// untouched. A lookup that returns nil leaves its row hidden, as before.
     ///
@@ -1313,8 +1314,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             return
         }
         var missing: [DulcetProviderItemID] = []
-        for entry in snapshot.entries[(currentIndex + 1)...].prefix(Self.queueMetadataFillLimit)
-        where entry.isAutoplay {
+        for entry in snapshot.entries[(currentIndex + 1)...].prefix(Self.queueMetadataFillLimit) {
             let trackID = DulcetProviderItemID(providerInstanceID: entry.providerInstanceId,
                 rawID: entry.rawId)
             // A start, preload or restored-selection lookup already asking for this row is left
@@ -2618,8 +2618,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     /// Answers the queue's AutoPlay request, if it has one: similar music from the person's own
-    /// server, never anywhere else. Offline there is nothing to ask, and the request waits.
+    /// server, never anywhere else. Where the server can't be asked, songs on this device carry on;
+    /// with none here, the request waits.
     private func serviceAutoplay() {
+        if answerAutoplayFromDevice() { return }
         guard !autoplayAccessRefused, autoplayToken == nil, networkAvailable, wireClient != nil, let account,
               autoplaySuppressedUntil.map({ clock.now >= $0 }) != false,
               let request = queueClient.takeAutoplayRequest() else { return }
@@ -2674,6 +2676,34 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         if autoplayToken == token { autoplayOperation = operation }
     }
 
+    /// The server just stopped answering: a request still out to it would only run into its timeout.
+    private func askDeviceForAutoplay() {
+        cancelAutoplay(clearRetry: false)
+        serviceAutoplay()
+    }
+
+    /// The core answers only while the queue plays from this device alone. A song that is playing
+    /// is the one time it matters: a queue restored paused, or a sign-in under way, waits.
+    private func answerAutoplayFromDevice() -> Bool {
+        let signingIn = networkAvailable && connectionPending && waitsForAnotherSignIn == nil
+        guard routePlaybackWanted, !signingIn else { return false }
+        return addAutoplayFromDevice(serverDidNotAnswer: false)
+    }
+
+    private func addAutoplayFromDevice(serverDidNotAnswer: Bool) -> Bool {
+        guard hasIdentityAuthority, autoplayToken == nil, let account,
+              let transition = queueClient.answerAutoplayFromDevice(serverDidNotAnswer: serverDidNotAnswer) else { return false }
+        nameQueueFromDevice(account)
+        return applyEdit(transition)
+    }
+
+    private func nameQueueFromDevice(_ account: PlaybackEndpointAccount) {
+        let tracks = queueClient.cachedQueueTracks(account: account)
+            .compactMap { DulcetReaderItem(core: $0)?.playableTrack }
+        catalog.merge(Dictionary(tracks.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest }),
+                      uniquingKeysWith: { _, fresh in fresh })
+    }
+
     private func cancelAutoplay(clearRetry: Bool) {
         let operation = autoplayOperation
         let key = autoplayKey
@@ -2709,6 +2739,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 authenticationFailureHandler?()
                 return
             }
+            // The player learns that a server is away only from what fails, and this did.
+            if ["timeout", "unreachable", "server"].contains(errorKind), outcome.retryAfterMilliseconds == nil,
+               addAutoplayFromDevice(serverDidNotAnswer: true) { return }
             // A transient failure leaves the request unanswered. Wait on the monotonic clock;
             // regular playback publications and credential refresh cannot bypass this deadline.
             let wait = max(5_000, outcome.retryAfterMilliseconds ?? 5_000)
@@ -2736,11 +2769,17 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         if let station = outcome.station {
             applyEdit(queueClient.appendStationPage(key: key, items: tracks.map(Self.queueItem),
                                                     returned: Int32(clamping: station.returned), session: station.session,
-                                                    account: account, tracks: tracks.map(Self.autoplayTrack)))
+                                                    account: account, tracks: Self.remembered(tracks)))
             return
         }
         applyEdit(queueClient.appendAutoplay(key: key, items: tracks.map(Self.queueItem), account: account,
-                                             tracks: tracks.map(Self.autoplayTrack)))
+                                             tracks: Self.remembered(tracks)))
+    }
+
+    /// What this device remembers of a station's songs. One from a streaming service is not part of
+    /// the library, so a relaunch asks the server for it again.
+    private static func remembered(_ tracks: [DulcetTrack]) -> [ApplePlaybackAutoplayTrackDto] {
+        tracks.filter { $0.streamed == nil }.map(autoplayTrack)
     }
 
     private static func autoplayTrack(_ track: DulcetTrack) -> ApplePlaybackAutoplayTrackDto {
@@ -4858,6 +4897,7 @@ extension DulcetReaderItem {
             trackGainDb: item.trackGainDb?.doubleValue,
             trackPeak: item.trackPeak?.doubleValue,
             lastPlayed: item.playedAtMilliseconds.map { Date(timeIntervalSince1970: $0.doubleValue / 1_000) },
+            streamed: DulcetStreamedSong(service: item.service, isrc: item.isrc),
             standing: item.kind == "playlist" ? DulcetPlaylistStanding(
                 ownerName: item.ownerName, isOwn: item.own, inMyLibrary: item.inMyLibrary, inServerLibrary: item.inServerLibrary,
                 isKeepable: item.keepable, mayRename: item.mayRename, mayPublish: item.mayPublish, mayDelete: item.mayDelete,

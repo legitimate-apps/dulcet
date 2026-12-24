@@ -189,7 +189,8 @@ class DulcetApi(private val ctx: ServerContext) {
                 call.request.headers["Dulcet-Device-Id"]?.let { device -> ctx.apiAuth.authenticate(call.request.headers[HttpHeaders.Authorization])?.let { p -> ctx.apiQueue.seen(p.user.id,device) } }
                 val key = call.request.headers["Idempotency-Key"].takeIf { call.request.httpMethod==HttpMethod.Post }
                 val webhookTest=path.startsWith("/dulcet/v1/webhooks/") && path.endsWith("/test")
-                if(key == null || isTest || path=="/dulcet/v1/mcp" || webhookTest) {
+                // Whoever signs in with a password has no token yet to keep a retry by.
+                if(key == null || isTest || path=="/dulcet/v1/mcp" || path=="/dulcet/v1/session" || webhookTest) {
                     // Ping owns its durable retry result; serialize the shared key namespace
                     // without holding SQLite during outbound delivery.
                     if(key!=null && webhookTest) {
@@ -269,7 +270,7 @@ class DulcetApi(private val ctx: ServerContext) {
             whole(ctx).get("/capabilities") {
                 val header=call.request.headers[HttpHeaders.Authorization]
                 val p=header?.let { call.principal(ctx) }
-                val fields=j("apiVersion" to "1.0","server" to serverInfo(),"capabilities" to j("dulcet.sync" to j("versions" to listOf(1)),"dulcet.session" to j("versions" to listOf(1)),"dulcet.home" to j("versions" to listOf(1)),"dulcet.playlistMaker" to j("versions" to listOf(1))).let { kotlinx.serialization.json.JsonObject(it + (if(ctx.config.routes.isNotEmpty()) j("dulcet.routes" to j("versions" to listOf(1))) else j()) + (if(ctx.config.discover.enabled) j("dulcet.discover" to j("versions" to listOf(1))) else j()) + (if(ctx.config.discover.wishlistEnabled) j("dulcet.wishlist" to j("versions" to listOf(1)),"dulcet.wishJobs" to j("versions" to listOf(1))) else j())) },"limits" to j("maxPageSize" to 500,"maxBatchSize" to 500,"maxAlbumTracks" to 500,"syncRetentionDays" to 90,"maxTokenLifetimeDays" to 365,"mediaUrlTtlSeconds" to 21600,"artworkUrlTtlSeconds" to 604800),"auth" to j("flows" to listOf("authorization_code","device_code","refresh_token","personal_token"),"scopes" to API_SCOPES.toList()))
+                val fields=j("apiVersion" to "1.0","server" to serverInfo(),"capabilities" to j("dulcet.sync" to j("versions" to listOf(1)),"dulcet.session" to j("versions" to listOf(1)),"dulcet.home" to j("versions" to listOf(1)),"dulcet.playlistMaker" to j("versions" to listOf(1)),"dulcet.playlistFolders" to j("versions" to listOf(1))).let { kotlinx.serialization.json.JsonObject(it + (if(ctx.config.routes.isNotEmpty()) j("dulcet.routes" to j("versions" to listOf(1))) else j()) + (if(ctx.config.discover.enabled) j("dulcet.discover" to j("versions" to listOf(1))) else j()) + (if(ctx.config.discover.wishlistEnabled) j("dulcet.wishlist" to j("versions" to listOf(1)),"dulcet.wishJobs" to j("versions" to listOf(1))) else j())) },"limits" to j("maxPageSize" to 500,"maxBatchSize" to 500,"maxAlbumTracks" to 500,"syncRetentionDays" to 90,"maxTokenLifetimeDays" to 365,"mediaUrlTtlSeconds" to 21600,"artworkUrlTtlSeconds" to 604800),"auth" to j("flows" to listOf("authorization_code","device_code","refresh_token","personal_token"),"scopes" to API_SCOPES.toList()))
                 call.send(if(p==null) fields else JsonObject(fields+j("permissions" to j("scopes" to p.scopes.toList(),"download" to ("media:read" in p.scopes && ctx.apiUsers.download(p.user.id)),"admin" to ("admin" in p.scopes),"publishPlaylists" to ("user:write" in p.scopes && ctx.access.publishPlaylists(p.user.id))))))
             }
             get("/openapi.yaml") { call.respondText(DulcetApi::class.java.classLoader.getResourceAsStream("dulcet-api/openapi.yaml")!!.bufferedReader().use { it.readText() },ContentType.parse("application/yaml")) }
@@ -292,6 +293,7 @@ class DulcetApi(private val ctx: ServerContext) {
             ctx.apiCatalog.install(this)
             ctx.apiUserData.install(this)
             ctx.apiPlaylistMaker.install(this)
+            ctx.apiPlaylistFolders.install(this)
             ctx.apiMedia.install(this)
             ctx.apiSync.install(this)
             ctx.apiQueue.install(this)

@@ -150,6 +150,11 @@ Fulfilled comes only from a complete scan match plus My Library; partial/unknown
 Discover returns age/stale; uncached outage503, generation expiry410. Images only from the server.
 Core, native readers/outboxes and app UI are later work; optional conformance profiles remain planned.
 
+Optional playlist folders v1: check capability dulcet.playlistFolders. The user's own, seen by nobody else.
+GET /me/playlist-folders (items: id, name, parentId, playlistIds), POST {name, parentId?}, PATCH|DELETE
+/me/playlist-folders/{id}, PUT|DELETE /me/playlist-folders/{id}/playlists/{playlistId}. A playlist is in one folder at
+most. Deleting a folder deletes no playlist; what was in it moves up.
+
 Optional playlist maker v1: check capability dulcet.playlistMaker. A listener's request becomes a playlist
 made by a language model that runs outside the server. Client: GET /me/playlist-maker (makers seen, about,
 never, timeZone), GET|POST /me/playlist-recipes, GET|PATCH|DELETE /me/playlist-recipes/{id}, GET .../ingredients

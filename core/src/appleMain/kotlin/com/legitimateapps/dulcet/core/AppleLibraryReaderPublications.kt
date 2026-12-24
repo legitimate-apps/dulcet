@@ -128,6 +128,9 @@ public class AppleLibraryReaderItem internal constructor(
     public val trackPeak: Double? = null,
     /** A track only: when this account last played it, in milliseconds since 1970. */
     public val playedAtMilliseconds: Long? = null,
+    /** A track only: the streaming service that plays it, and its recording code, for a song the server does not have. */
+    public val service: String? = null,
+    public val isrc: String? = null,
 )
 
 /**
@@ -151,6 +154,7 @@ public class AppleLibraryReaderItem internal constructor(
  *   and no letter means a place in it (§16.9). [songsSortable]: whether another sort can be chosen.
  *   [songsSortedByServer]: the orders to choose from are the server's, which has none by release date.
  *   [songsWhole]: every song is here, so the list neither grows nor waits for a letter.
+ * - [playlistFolders]: lists of the person's playlists only: their folders, null where the server keeps none.
  */
 public class AppleLibraryWindowPublication internal constructor(
     public val sequence: Int,
@@ -169,6 +173,7 @@ public class AppleLibraryWindowPublication internal constructor(
     public val songsSortable: Boolean = true,
     public val songsWhole: Boolean = false,
     public val songsSortedByServer: Boolean = false,
+    public val playlistFolders: PlaylistFolderTree? = null,
 )
 
 /**
@@ -436,6 +441,7 @@ internal fun LibraryItem.toApple(providerInstanceId: String): AppleLibraryReader
         artistName = artistName, artistRawId = artistRawId, albumTitle = albumTitle, albumRawId = albumRawId,
         year = null, genre = genre, durationMilliseconds = durationMilliseconds, songCount = null,
         playedAtMilliseconds = played?.let(::parseIsoInstantMillis),
+        service = service, isrc = isrc,
         albumCount = null, discNumber = discNumber, trackNumber = trackNumber,
         atmos = atmos,
         trackGainDb = trackGainDb, trackPeak = trackPeak, sourceContainer = sourceContainer?.appleKind(), artworkKey = artworkKey, owner = null,
@@ -505,6 +511,7 @@ internal fun LibraryPublication.toApple(
         songsSortable = songsOrder?.choosable != false,
         songsWhole = songsOrder?.whole == true,
         songsSortedByServer = songsOrder?.byServer == true,
+        playlistFolders = playlistFolders,
     )
 
 internal fun LibrarySearchPublication.toApple(): AppleLibrarySearchPublication {
@@ -602,6 +609,7 @@ internal fun readerFailurePublication(
             songsSortable = previous.songsSortable,
             songsWhole = previous.songsWhole,
             songsSortedByServer = previous.songsSortedByServer,
+            playlistFolders = previous.playlistFolders,
         )
     }
     return AppleLibraryWindowPublication(

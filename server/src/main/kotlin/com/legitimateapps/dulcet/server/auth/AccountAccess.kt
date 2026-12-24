@@ -64,7 +64,9 @@ class AccountAccess(private val db: Db) {
         val numeric = ids.isNotEmpty() && ids.all { it.toLongOrNull() != null }
         val sources = if (numeric) ids.joinToString(",") { it.toLong().toString() }
         else ids.joinToString(",") { "'${it.replace("'", "''")}'" }.ifEmpty { "NULL" }
-        fun folderCheck(col: String) = if (numeric) "$col IN ($sources)" else "CAST($col AS TEXT) IN ($sources)"
+        // The + keeps SQLite from starting at the folder. It can't know that a folder holds most of the library, and went
+        // through every song of it once per artist, album or playlist.
+        fun folderCheck(col: String) = if (numeric) "+$col IN ($sources)" else "CAST($col AS TEXT) IN ($sources)"
         return when (type) {
             "song", "track" -> folderCheck("$alias.folder_id")
             "album" -> "EXISTS(SELECT 1 FROM track visible_track WHERE visible_track.album_id=$alias.id AND ${folderCheck("visible_track.folder_id")})"
@@ -82,7 +84,7 @@ class AccountAccess(private val db: Db) {
 
     fun canReadArtwork(user: User, id: String): Boolean = db.read {
         val typed = listOf("al-" to "album", "mf-" to "track", "ar-" to "artist", "pl-" to "playlist").firstOrNull { id.startsWith(it.first) }
-        val bare = typed?.let { id.removePrefix(it.first) }?.let { if (typed.second == "artist") com.legitimateapps.dulcet.server.media.artistArtworkTarget(it) { a -> long("SELECT COUNT(*) FROM artist WHERE id=?", a) > 0 } else it } ?: id
+        val bare = typed?.let { id.removePrefix(it.first) }?.let { if (typed.second == "artist" || typed.second == "playlist") com.legitimateapps.dulcet.server.media.artworkTarget(it) { a -> long("SELECT COUNT(*) FROM ${typed.second} WHERE id=?", a) > 0 } else it } ?: id
         val type = typed?.second ?: listOf("album", "track", "artist", "playlist").firstOrNull { long("SELECT COUNT(*) FROM $it WHERE id=?", bare)>0 } ?: return@read false
         if(type=="playlist") playlists.may(user.id,bare,PlaylistAction.Read)
         else canReadCatalog(user.id,type,bare)

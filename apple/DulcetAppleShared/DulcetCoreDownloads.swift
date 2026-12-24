@@ -81,6 +81,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         let container: DulcetAudioContainer
     }
     var reconcileArtworkCache: (@MainActor (String, DulcetArtworkCacheIntent) async -> Void)?
+    var fetchDownloadedCover: (@MainActor (DulcetPlaybackAccount, String) async -> Void)?
     var syncDownloadedAssets: (@MainActor (DulcetPlaybackAccount, [DulcetDownloadedAssetTarget]) async -> Void)?
     private let databaseName: String
     private let downloadRootURL: URL
@@ -1485,7 +1486,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                                      qualityWireName: String,
                                      request: DulcetPlaybackResourceLoadRequest, data: Data,
                                      information: DulcetPlaybackContentInformation) async {
-        guard reconciled, protectedPlayback[token] == track.id.rawID,
+        guard reconciled, track.streamed == nil, protectedPlayback[token] == track.id.rawID,
               track.id.providerInstanceID == account?.providerInstanceID, let client else { return }
         let container = information.container ?? expectedContainer
         let generation = reconciliationGeneration
@@ -1611,6 +1612,17 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private func refreshArtworkBudget() {
         guard let serverID = account?.providerInstanceID else { return }
         Task { @MainActor [weak self] in await self?.reconcileArtworkCache?(serverID, .reconcile(reservationBytes: 0, budgetBytesOverride: nil)) }
+    }
+
+    /// The cover of a song that just arrived, ahead of the covers and lyrics other downloads still wait for:
+    /// whoever goes offline in the middle of a long queue has the covers of the songs that are there.
+    private func fetchCover(of rawID: String) {
+        guard reconciled, remoteEligible, !identityRejected, let account, let fetch = fetchDownloadedCover,
+              let asset = client?.downloadedAsset(rawId: rawID) else { return }
+        let keys = [asset.artworkKey, asset.trackArtworkKey].compactMap(\.self).filter { !$0.isEmpty }
+        Task { @MainActor in
+            for key in keys { await fetch(account, key) }
+        }
     }
 
     private func scheduleDownloadedAssetsSync() {
@@ -2410,6 +2422,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             stoppedNoticeRawIDs.remove(rawID)
             fillMixes()
             refreshArtworkBudget()
+            fetchCover(of: rawID)
             scheduleDownloadedAssetsSync()
         }
         scheduleNextDownload()

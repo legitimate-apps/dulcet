@@ -4461,6 +4461,14 @@ paths:
           minLength: 1
           maxLength: 500
         description: Public metadata query. Never include credentials or private account details.
+      - name: withSongs
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+        description: With kind=album, also name the songs that were most likely meant, among the albums. Only
+          where Deezer's catalogue answers.
       - $ref: '#/components/parameters/DiscoverLimit'
       - $ref: '#/components/parameters/Cursor'
       - $ref: '#/components/parameters/IfNoneMatch'
@@ -5099,6 +5107,167 @@ paths:
         default:
           $ref: '#/components/responses/Default'
 
+  /me/playlist-folders:
+    get:
+      tags: [Playlists]
+      operationId: listPlaylistFolders
+      summary: The user's playlist folders
+      description: |
+        Optional `dulcet.playlistFolders` version 1. All of them, sorted by name, with the playlists directly in each.
+      security:
+        - oauth2: [user:read]
+        - personalToken: [user:read]
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaylistFolderList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Default'
+    post:
+      tags: [Playlists]
+      operationId: createPlaylistFolder
+      summary: Make a folder
+      security:
+        - oauth2: [user:write]
+        - personalToken: [user:write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PlaylistFolderCreate'
+      responses:
+        '201':
+          description: The folder.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaylistFolder'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Default'
+  /me/playlist-folders/{folderId}:
+    parameters:
+      - name: folderId
+        in: path
+        required: true
+        schema: {type: string}
+    patch:
+      tags: [Playlists]
+      operationId: updatePlaylistFolder
+      summary: Rename or move a folder
+      description: |
+        Omitted fields are unchanged. Moving it into itself or into one below it is a conflict.
+      security:
+        - oauth2: [user:write]
+        - personalToken: [user:write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PlaylistFolderUpdate'
+      responses:
+        '200':
+          description: The folder.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaylistFolder'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Default'
+    delete:
+      tags: [Playlists]
+      operationId: deletePlaylistFolder
+      summary: Delete a folder, not what is in it
+      description: |
+        Its playlists and folders move up to where it was.
+      security:
+        - oauth2: [user:delete]
+        - personalToken: [user:delete]
+      responses:
+        '204':
+          description: Done.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Default'
+  /me/playlist-folders/{folderId}/playlists/{playlistId}:
+    parameters:
+      - name: folderId
+        in: path
+        required: true
+        schema: {type: string}
+      - name: playlistId
+        in: path
+        required: true
+        schema: {type: string}
+    put:
+      tags: [Playlists]
+      operationId: putPlaylistInFolder
+      summary: Put a playlist into a folder
+      description: |
+        Takes it out of the folder it was in. The playlist has to be in the user's My Library.
+      security:
+        - oauth2: [user:write]
+        - personalToken: [user:write]
+      responses:
+        '204':
+          description: Done.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Default'
+    delete:
+      tags: [Playlists]
+      operationId: takePlaylistOutOfFolder
+      summary: Take a playlist out of a folder
+      description: |
+        It stays in the library, at the top.
+      security:
+        - oauth2: [user:write]
+        - personalToken: [user:write]
+      responses:
+        '204':
+          description: Done.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Default'
   /me/playlist-maker:
     get:
       tags: [Playlist maker]
@@ -8354,6 +8523,7 @@ components:
         itemCount: {type: integer}
         durationMs: {type: integer}
         artwork:
+          description: Put together from the covers of its first four albums that have one, as far as the requesting user may hear its songs. Absent when none has.
           $ref: '#/components/schemas/Artwork'
         createdAt: {type: string, format: date-time}
         updatedAt: {type: string, format: date-time}
@@ -8765,7 +8935,7 @@ components:
           type: object
           description: |
             `play.recorded`: a `Play`. `nowPlaying.changed`: a `NowPlayingEvent`. `itemState.changed`:
-            an `ItemState`. `playlist.changed`: a `Playlist`. `queue.changed`: a `QueueEvent`.
+            an `ItemState`. `playlist.changed`: a `Playlist` without its `artwork`. `queue.changed`: a `QueueEvent`.
             `catalog.changed`: a `ChangesEvent`. `scan.completed`: a `Scan`. `ping`: empty.
             `wishlist.changed`: a `WishlistChangedEvent` (user:read, owner only).
             `wishlist.requested`: a `WishlistRequestedEvent` (admin, all owners).
@@ -9320,6 +9490,30 @@ components:
             properties:
               artist: {type: string}
               title: {type: string}
+    PlaylistFolder:
+      type: object
+      required: [id, name]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        parentId: {type: string, description: The folder it is in. Absent at the top.}
+        playlistIds: {type: array, items: {type: string}, description: 'The playlists directly in it. Only in the list of all folders.'}
+    PlaylistFolderList:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/PlaylistFolder'}}
+    PlaylistFolderCreate:
+      type: object
+      required: [name]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 200}
+        parentId: {type: [string, 'null']}
+    PlaylistFolderUpdate:
+      type: object
+      properties:
+        name: {type: string, minLength: 1, maxLength: 200}
+        parentId: {type: [string, 'null'], description: Null is the top.}
     PlaylistRecipeList:
       type: object
       required: [items]
@@ -9634,7 +9828,7 @@ components:
       required: [ok, problem, version, rootFolders, qualityProfiles, metadataProfiles]
       properties:
         ok: {type: boolean}
-        problem: {type: [string, 'null'], description: 'Open set: `unreachable`, `refused-key`, `not-lidarr`, `too-old`.'}
+        problem: {type: [string, 'null'], description: 'Open set: `unreachable`, `refused-key`, `not-lidarr`, `too-old`, `no-recycle-bin`.'}
         version: {type: [string, 'null']}
         rootFolders: {type: array, items: {type: string}}
         qualityProfiles: {type: array, items: {$ref: '#/components/schemas/LidarrProfile'}}

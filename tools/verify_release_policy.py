@@ -157,6 +157,7 @@ PROD_TARGETS = {
         "dev": "DulcetiOS",
         "plist": Path("apple/DulcetiOSRelease/Info.plist"),
         "keys": BUNDLE_KEYS | {
+            "NSAppleMusicUsageDescription",
             "LSRequiresIPhoneOS", "UIBackgroundModes", "UILaunchScreen",
             "UISupportedInterfaceOrientations~iphone", "UISupportedInterfaceOrientations~ipad",
             "UTExportedTypeDeclarations", "UIApplicationSceneManifest",

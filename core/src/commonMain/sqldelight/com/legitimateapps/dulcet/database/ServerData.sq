@@ -185,3 +185,40 @@ deleteSeenCacheForServer {
   DELETE FROM cache_epoch WHERE server_id = :server_id;
   DELETE FROM cache_binding WHERE server_id = :server_id;
 }
+
+-- The same library behind a new server identity (ServerIdentityGate) ------------------------------
+
+-- Songs a server can be asked about: known by name and length, and not already gone.
+selectComparableDownloadedSongIds:
+SELECT raw_id FROM cache_track AS t
+WHERE t.server_id = :server_id AND t.metadata_missing = 0 AND t.gone = 0 AND t.duration_milliseconds IS NOT NULL
+  AND EXISTS (SELECT 1 FROM download AS d WHERE d.server_id = t.server_id AND d.raw_id = t.raw_id)
+ORDER BY t.raw_id;
+
+selectComparableOtherSongIds:
+SELECT raw_id FROM cache_track AS t
+WHERE t.server_id = :server_id AND t.metadata_missing = 0 AND t.gone = 0 AND t.duration_milliseconds IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM download AS d WHERE d.server_id = t.server_id AND d.raw_id = t.raw_id)
+ORDER BY t.raw_id;
+
+countRowsDependingOnIds:
+SELECT sum(row_count) FROM (
+  SELECT count(*) AS row_count FROM mutation_outbox WHERE server_id = :server_id
+  UNION ALL SELECT count(*) FROM scrobble_outbox WHERE server_id = :server_id
+  UNION ALL SELECT count(*) FROM wish_intent WHERE server_id = :server_id
+  UNION ALL SELECT count(*) FROM download WHERE server_id = :server_id
+  UNION ALL SELECT count(*) FROM queue_entry WHERE server_id = :server_id
+  UNION ALL SELECT count(*) FROM resume_position WHERE server_id = :server_id
+  UNION ALL SELECT count(*) FROM cache_track WHERE server_id = :server_id
+  UNION ALL SELECT count(*) FROM library_depth_entry WHERE server_id = :server_id AND category = 'download.playlist'
+);
+
+-- The rows stay; nothing read before this counts as current.
+forgetReadEpochs {
+  UPDATE cache_list SET window_epoch = NULL WHERE server_id = :server_id;
+  UPDATE cache_artist SET fetched_epoch = NULL WHERE server_id = :server_id;
+  UPDATE cache_album SET fetched_epoch = NULL, detail_fetched_epoch = NULL WHERE server_id = :server_id;
+  UPDATE cache_track SET fetched_epoch = NULL WHERE server_id = :server_id;
+  UPDATE cache_playlist SET fetched_epoch = NULL WHERE server_id = :server_id;
+  DELETE FROM cache_epoch WHERE server_id = :server_id;
+}

@@ -90,6 +90,10 @@ struct DulcetNowPlayingView: View {
     var onDismiss: (() -> Void)?
 
     var body: some View {
+        page.dulcetSongRequests(for: [player.current] + player.queue)
+    }
+
+    private var page: some View {
         // The reader consumes the proposal before any ScrollView, so the layout decision below
         // depends only on the width the surface was given.
         GeometryReader { geometry in
@@ -628,8 +632,11 @@ struct DulcetNowPlayingView: View {
     private var favouriteButton: some View {
 #if os(tvOS)
         // The shared heart keeps Apple TV's one action treatment under focus.
-        DulcetNowPlayingFavouriteButton(track: player.current, size: .title3, minimumSide: Self.footerControlSide)
-            .focused($focusedFooterControl, equals: .favourite)
+        Group {
+            if player.current.streamed != nil { DulcetStreamedSongRequest(track: player.current) }
+            else { DulcetNowPlayingFavouriteButton(track: player.current, size: .title3, minimumSide: Self.footerControlSide) }
+        }
+        .focused($focusedFooterControl, equals: .favourite)
 #else
         DulcetPlayerNowPlayingFavouriteButton(track: player.current, size: .title3, minimumSide: Self.footerControlSide)
 #endif
@@ -1209,6 +1216,10 @@ struct DulcetNowPlayingView: View {
                 // Between the times, as Apple Music shows it. The buffering cue takes the same
                 // place and wins while it shows.
                 if !(player.phase == .buffering && cueShown) {
+                    if let streamed = player.current.streamed {
+                        DulcetStreamedSongMark(song: streamed)
+                        Spacer()
+                    }
 #if os(tvOS)
                     if player.audioFormat.isDolbyAtmos {
                         DulcetDolbyAtmosMark(pair: .primaryTextOnWindow)

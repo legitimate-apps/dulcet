@@ -97,6 +97,8 @@ internal object ConnectionRouteRegistry {
         val coordinator: ServerRouteCoordinator? = null,
         val scope: CoroutineScope? = null,
         val checks: Map<String, ConnectionCheck> = emptyMap(),
+        /** Enrolled routes that answered as another instance, set aside from every ordinary request. */
+        val setAside: Set<RouteLease> = emptySet(),
     )
     internal val changes = MutableStateFlow(0L)
     private fun changed() { changes.update { it + 1 } }
@@ -114,6 +116,21 @@ internal object ConnectionRouteRegistry {
     }
     fun isEnrolled(anchorBaseUrl: String, username: String): Boolean = selectionFor(anchorBaseUrl, username).enrolled
     fun leaseFor(anchorBaseUrl: String, username: String): RouteLease? = selectionFor(anchorBaseUrl, username).lease
+    /**
+     * The route on which to ask who the server is now, when every route left is set aside. Only
+     * account negotiation uses it, and only an address that enrollment verified over HTTPS.
+     */
+    fun identityRoute(anchorBaseUrl: String, username: String): RouteLease? {
+        val entry = entries.load()[key(anchorBaseUrl, username)] ?: return null
+        return entry.configuration?.candidates.orEmpty()
+            .filter { it.lease in entry.setAside && it.route.verifiedAtEnrollment && !it.route.removed &&
+                it.route.baseUrl.startsWith("https://") }
+            .minWithOrNull(compareBy({ it.route.priority }, { it.route.id }))?.lease
+    }
+    fun publishedGeneration(anchor: OwnershipAnchor): Long? =
+        entries.load()[key(anchor.normalizedBaseUrl, anchor.username)]?.takeIf { it.accountId == anchor.accountId }?.generation
+    fun isIdentityRoute(anchorBaseUrl: String, username: String, lease: RouteLease): Boolean =
+        entries.load()[key(anchorBaseUrl, username)]?.setAside?.contains(lease) == true
     fun publish(anchor: OwnershipAnchor, lease: RouteLease?, generation: Long? = lease?.generation): Boolean {
         val key = key(anchor.normalizedBaseUrl, anchor.username)
         while (true) {
@@ -204,7 +221,8 @@ internal object ConnectionRouteRegistry {
             val after = before + (key to current.copy(
                 lease = current.lease?.takeUnless { it.routeId == lease.routeId },
                 authorized = current.authorized.filterTo(mutableSetOf()) { it.routeId != lease.routeId },
-                authority = current.authority.filterTo(mutableSetOf()) { it.routeId != lease.routeId }))
+                authority = current.authority.filterTo(mutableSetOf()) { it.routeId != lease.routeId },
+                setAside = current.setAside + lease))
             if (entries.compareAndSet(before, after)) { changed(); return }
         }
     }

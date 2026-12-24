@@ -963,6 +963,7 @@ internal class LibraryReaderSession(
     private lateinit var favouritesRef: LibraryFavourites
     private lateinit var playlistsRef: PlaylistEditor
     private lateinit var peopleRef: PlaylistPeople
+    private lateinit var foldersRef: PlaylistFolders
 
     /**
      * Pending changes the bind that produced this session discarded because the account's USERNAME
@@ -985,6 +986,7 @@ internal class LibraryReaderSession(
         outboxes = ReconnectOutboxes {
             flushRecordingFailure { favouritesRef.flush() }
             flushRecordingFailure { playlistsRef.flush() }
+            flushRecordingFailure { foldersRef.flush() }
             flushRecordingFailure { peopleRef.sendOpened() }
             flushRecordingFailure { if(discoverAccountRef!=null || discoverStore.pendingCount()!=0L)discoverAccount().flush() }
             flushRecordingFailure { otherOutboxes.flush() }
@@ -995,6 +997,7 @@ internal class LibraryReaderSession(
             override fun resolve(rawId: String) = playlistsRef.resolve(rawId)
             override fun isLocal(rawId: String) = playlistsRef.isLocal(rawId)
             override fun overlayList(items: List<LibraryItem>) = playlistsRef.overlayList(items)
+            override fun folders() = foldersRef.tree()
             override fun overlayDetail(rawId: String, header: LibraryItem.Playlist?, entries: List<LibraryItem>?) =
                 playlistsRef.overlayDetail(rawId, header, entries)
         },
@@ -1010,6 +1013,12 @@ internal class LibraryReaderSession(
     /** Who is in a playlist, and which shared ones were opened (§29.9). */
     val playlistPeople = PlaylistPeople(reader, discoverStore, formPost).also { peopleRef = it }
 
+    /** What the person sorts their playlists into (§29.9). One made here is put into its folder once the server has it. */
+    val playlistFolders = PlaylistFolders(database, reader, formPost).also { folders ->
+        foldersRef = folders
+        playlists.addOutcomeListener { if (it is PlaylistEditOutcome.Created) folders.launchFlush() }
+    }
+
     /**
      * My Library (§29.9): offered only while the account's server advertises `dulcetLibrary`; on
      * any other server it reports [MyLibraryAvailability.Unavailable] and changes nothing.
@@ -1023,6 +1032,7 @@ internal class LibraryReaderSession(
 
     /** Playlists made on request (§30.6): nothing of it is there without a maker on the server. */
     val playlistMaker = PlaylistMakerReader(reader, discoverStore, formPost)
+    val streamingServices = StreamingServicesReader(reader)
 
     private val searches = mutableListOf<LibrarySearchSession>()
 

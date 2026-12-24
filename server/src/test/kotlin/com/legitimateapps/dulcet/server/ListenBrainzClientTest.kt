@@ -103,7 +103,7 @@ class ListenBrainzClientTest {
                 row(null,"183b9a00-3169-402a-835a-dca1918906de",50,"Indigo")).joinToString(",")}]}}""")
             assertEquals(5,c.trending(DiscoverKind.Album).value.size,"the source really lists the group twice")
             val shelf=com.legitimateapps.dulcet.server.discover.DiscoverShelves(db,com.legitimateapps.dulcet.server.auth.AccountAccess(db),c).shelf("nobody","trendingAlbums").value
-            assertEquals(listOf("ARIRANG" to 90L,"WINGS" to 70L,"Indigo" to 60L,"Indigo" to 50L),shelf.map { it.title to it.listenCount })
+            assertEquals(listOf("ARIRANG" to 90L,"WINGS" to 70L,"Indigo" to 60L),shelf.map { it.title to it.listenCount })
             assertEquals("909d000d-56e9-4b38-aa3f-008d38436ea2",shelf.first().externalIds[ListenBrainzClient.COVER_ART_RELEASE])
         } } }
     }

@@ -27,6 +27,7 @@ struct DulcetMacPlayerBar: View {
         .dulcetBufferingCue(for: store.snapshot.nowPlaying, shown: $bufferingCueShown)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(DulcetNowPlayingBar.identifier)
+        .dulcetSongRequests(for: store.snapshot.nowPlaying.map { [$0.current] } ?? [])
     }
 
     private func row(_ fit: Fit) -> some View {
@@ -259,7 +260,10 @@ private struct DulcetMacPlayerBarSong: View {
                 }
             }
             if showsMenu, let player {
-                DulcetNowPlayingMoreMenu(player: player, onNavigate: {}).equatable()
+                let menu = DulcetNowPlayingMoreMenu(player: player, onNavigate: {}).equatable()
+                if player.current.streamed == nil { menu } else {
+                    DulcetStreamedSongRequest(track: player.current, identifier: "\(DulcetNowPlayingBar.identifier).request") { menu }
+                }
             }
         }
         .onHover { isHovering = $0 }
@@ -270,9 +274,10 @@ private struct DulcetMacPlayerBarSong: View {
         showsLine ? [words.title, line(words)].joined(separator: "\n") : words.title
     }
 
-    /// Music names the artist and the album on one line.
+    /// Music names the artist and the album on one line. A song from a streaming service has the service there.
     private func line(_ words: DulcetNowPlayingBarWords) -> String {
-        [words.subtitle, player?.current.albumTitle].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " — ")
+        if let streamed = player?.current.streamed { return [words.subtitle, streamed.serviceName].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ") }
+        return [words.subtitle, player?.current.albumTitle].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " — ")
     }
 
     @ViewBuilder private var cover: some View {

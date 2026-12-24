@@ -106,6 +106,10 @@ internal class LibraryReader(
     private val permits = Semaphore(config.serverConcurrency)
     private val handles = mutableListOf<ReaderHandle>()
     internal val lookAhead = DetailLookAhead(this)
+    internal val wholeAlbums = WholeAlbumList(this)
+
+    /** What the server last said it has altogether; null from one that doesn't say. */
+    internal var serverTotals: ServerLibraryTotals? = null
 
     /** One writer per list: two handles on the same list serialize their live operations. */
     private val listLocks = mutableMapOf<String, Mutex>()
@@ -253,6 +257,7 @@ internal class LibraryReader(
         val changed = serverUnreachable != value
         serverUnreachable = value
         if (!online) return
+        if (changed && !value) failedReadRetryDelayMillis = config.reconnectRetryInitialMillis
         if (changed && republish) {
             visibleHandles().forEach(ReaderHandle::republish)
             localPlayabilityChanged?.invoke()
@@ -636,11 +641,33 @@ internal class LibraryReader(
         return run
     }
 
+    /** The accepted server identity this session's in-memory readings were made under. */
+    private var readUnderIdentity: String? = null
+
+    /**
+     * The same library under a new server identity (restored, or its database replaced) is read again
+     * in full: nothing read before says "current", even where the server names the same last scan.
+     */
+    private fun noteServerIdentity() {
+        val accepted = cache.depthValue(SERVER_IDENTITY_CATEGORY, SERVER_IDENTITY_KEY).orEmpty()
+        val previous = readUnderIdentity
+        readUnderIdentity = accepted
+        if (previous == null || !ServerIdentityPolicy.isReplacement(previous, accepted)) return
+        sessionEpoch = null
+        firstEpoch = null
+        completedSequence = CompletedSequence(null)
+        liveDetailReads.clear()
+        liveListReads.clear()
+        detailsReadWhileScanning.clear()
+    }
+
     private suspend fun performReconnect(): ReaderConnectionOutcome {
         invalidateExtensions()
         var transitioned = false
         return try {
+            noteServerIdentity()
             val identityFailure = validateIdentity()
+            noteServerIdentity()
             // The real probe answers a cancellation with `Transport.Cancelled` rather than throwing. A run
             // an unreachable report cancelled found out nothing about the server, and a fresh run owns the answer.
             currentCoroutineContext().ensureActive()
@@ -778,6 +805,38 @@ internal class LibraryReader(
         }
     }
 
+    /** The one [readFailedAgain] coming; null when none is. */
+    private var failedReadRetry: Job? = null
+    private var failedReadRetryDelayMillis: Long = config.reconnectRetryInitialMillis
+
+    /** Set by [MyLibrary]: reads it again if its last refresh failed in a way that passes. */
+    internal var myLibraryFailedAgain: (suspend () -> Unit)? = null
+
+    /**
+     * Something open says its last read failed in a way that passes ([automaticRetryFloorMillis]) while the reader stays
+     * online: typically a proxy's 502 while the server restarts. No reconnect follows and the epoch may never change, so
+     * it is read again by itself, after the wait a reconnect starts with and then ever longer, until there is an answer.
+     * Never in the background. While [serverUnreachable], the probe's answer republishes every screen, which asks again.
+     */
+    internal fun readFailedForNow(floorMillis: Long) {
+        if (!online || !foreground || serverUnreachable || failedReadRetry != null) return
+        val base = failedReadRetryDelayMillis
+        failedReadRetryDelayMillis = minOf(base * 2, config.reconnectRetryMaxMillis)
+        failedReadRetry = scope.launch {
+            delay(maxOf(base, floorMillis))
+            failedReadRetry = null
+            readFailedAgain()
+        }
+    }
+
+    private suspend fun readFailedAgain() {
+        if (!online || !foreground || serverUnreachable) return
+        visibleHandles().forEach { it.readFailedAgain() }
+        myLibraryFailedAgain?.invoke()
+        // Whatever failed again has asked for the next one.
+        if (failedReadRetry == null) failedReadRetryDelayMillis = config.reconnectRetryInitialMillis
+    }
+
     /**
      * The in-foreground epoch cadence (§16.11 policy 1): every [LibraryReaderConfig.epochIntervalMillis]
      * while the app is in the foreground and a library screen is open. Nothing reads the epoch in
@@ -800,11 +859,19 @@ internal class LibraryReader(
             reconnectRetry = null
             serverProbe?.cancel()
             serverProbe = null
+            failedReadRetry?.cancel()
+            failedReadRetry = null
             return
         }
+        failedReadRetryDelayMillis = config.reconnectRetryInitialMillis
         if ((!online || serverUnreachable) && reachable) {
             reconnectRetryDelayMillis = config.reconnectRetryInitialMillis
             startReconnect()
+        } else if (failedReadRetry == null) {
+            failedReadRetry = scope.launch {
+                failedReadRetry = null
+                readFailedAgain()
+            }
         }
         periodicEpoch = scope.launch {
             while (true) {
@@ -832,6 +899,7 @@ internal class LibraryReader(
      */
     suspend fun refreshEpoch() {
         checkConfined()
+        noteServerIdentity()
         val previous = sessionEpoch
         val baseline = completedSequence ?: CompletedSequence(previous?.key)
         completedSequence = baseline
@@ -898,6 +966,7 @@ internal class LibraryReader(
         if (!online) return
         changeOnline(false)
         lookAhead.cancelAll()
+        wholeAlbums.stop()
         visibleHandles().forEach { it.republish() }
         revalidateSurfaces()
     }
@@ -930,7 +999,12 @@ internal class LibraryReader(
     fun setNetworkConstrained(constrained: Boolean) {
         checkConfined()
         networkConstrained = constrained
-        if (constrained) lookAhead.cancelAll()
+        if (constrained) {
+            lookAhead.cancelAll()
+            wholeAlbums.stop()
+        } else {
+            wholeAlbums.goOn()
+        }
     }
 
     internal var localCollectionsChanged: (() -> Unit)? = null
@@ -1452,11 +1526,13 @@ internal class LibraryReader(
      */
     internal suspend fun readAlbumDetail(albumRawId: String): DetailReadResult {
         var seq = 0L
+        var replacement: String? = null
         return try {
             val parameters = mapOf("id" to albumRawId)
             val sent = send("getAlbum", parameters)
             // The sequence is known before the envelope is judged: a not-found is recorded with it.
             seq = sent.issueSeq
+            replacement = sent.replacement()?.takeIf { it != albumRawId }
             sent.requireOk("getAlbum", parameters)
             val scanning = sent.before?.scanning ?: true
             val epochKey = sessionEpoch?.key
@@ -1478,11 +1554,18 @@ internal class LibraryReader(
         } catch (failure: Throwable) {
             val error = failure.asReaderError()
             if (error.isNotFound() && seq > 0) {
+                // Read first: the songs that are in the new album are not gone with this one.
+                val followed = replacement?.let { readAlbumDetail(it) }
+                if (followed is DetailReadResult.Failed || followed == DetailReadResult.Refused) return followed
                 cache.markAlbumNotFound(seq, albumRawId)
                 // A gone album holds no scan-time read to re-read once the scan ends.
                 detailsReadWhileScanning -= albumRawId
                 liveDetailReads[albumRawId] = cache.now()
-                DetailReadResult.Gone
+                when (followed) {
+                    DetailReadResult.Read -> DetailReadResult.Replaced(checkNotNull(replacement))
+                    is DetailReadResult.Replaced -> followed
+                    else -> DetailReadResult.Gone
+                }
             } else {
                 DetailReadResult.Failed(error)
             }
@@ -1514,6 +1597,10 @@ internal class SentResponse(
     val response: LibraryEndpointResponse,
 ) {
     /** Returns this response when its envelope is `ok`; a failure envelope throws its [DomainError]. */
+    /** The album that Dulcet Server says took the place of the one asked for: another release's files came in for it. */
+    fun replacement(): String? = ((parseLibraryEnvelope(response.body)?.payload?.get("error") as? JsonObject)
+        ?.get("dulcetReplacedBy") as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
+
     suspend fun requireOk(endpoint: String, parameters: Map<String, String>): SentResponse {
         LibraryEndpointTransport { _, _ -> response }.checkedRequest(endpoint, parameters)
         return this
@@ -1533,6 +1620,9 @@ internal expect fun currentThreadIdentity(): Long
 internal sealed interface DetailReadResult {
     data object Read : DetailReadResult
     data object Gone : DetailReadResult
+
+    /** Gone, and the album in its place, [rawId], was read. */
+    data class Replaced(val rawId: String) : DetailReadResult
     data class Failed(val error: DomainError) : DetailReadResult
 
     /** Not sent: the reader went offline while the read waited ([ReaderSendRefused]). Owed, not failed. */
@@ -1622,6 +1712,10 @@ internal data class LibraryReaderConfig(
     val lookAheadSettleMillis: Long = 300,
     val lookAheadMaxPerViewport: Int = 24,
     val lookAheadInFlight: Int = 2,
+    /** Whether Albums is kept from its first row to its last ([WholeAlbumList]), and when its page counts as still. */
+    val keepsWholeAlbumList: Boolean = false,
+    val wholeAlbumListSettleMillis: Long = 2_000,
+    val wholeAlbumListPageSize: Int = 500,
     /** How often a torn page is re-read before the window is labelled unverified instead. */
     val maxTearRetries: Int = 3,
     /** The in-foreground epoch cadence while a library screen is visible (ASSUMED, §16.11). */
@@ -1649,6 +1743,7 @@ internal data class LibraryReaderConfig(
         require(wholeSongsLimit > 0 && wholeSongsPageSize in 1..500 && wholeSongsInFlight >= 1)
         require(serverConcurrency > 0 && lookAheadInFlight in 1..serverConcurrency)
         require(lookAheadMaxPerViewport >= 0 && lookAheadSettleMillis >= 0 && maxTearRetries > 0)
+        require(wholeAlbumListSettleMillis >= 0 && wholeAlbumListPageSize in 1..500)
         require(epochIntervalMillis > 0)
         require(reconnectRetryInitialMillis > 0 && reconnectRetryMaxMillis >= reconnectRetryInitialMillis)
     }
@@ -1790,6 +1885,8 @@ internal data class LibraryPublication(
     val itemsUnavailableReason: LibraryUnavailableReason? = null,
     /** The Songs list only: the order its rows are truly in. Null for every other screen. */
     val songsOrder: LibrarySongsOrder? = null,
+    /** Lists of the person's playlists only: their folders, null where the server keeps none. */
+    val playlistFolders: PlaylistFolderTree? = null,
 )
 
 private const val SONG_SORT_CATEGORY = "server.songSort"
@@ -1958,6 +2055,9 @@ internal sealed interface LibraryItem {
         val genre: String? = null,
         /** When this account last played it, in ISO 8601, as the server last said. */
         val played: String? = null,
+        /** The streaming service that plays it, and its recording code, for a song the server does not have. */
+        val service: String? = null,
+        val isrc: String? = null,
         /** Only on the page of a playlist that several people share: who put it in. */
         val addedBy: PlaylistAdder? = null,
     ) : LibraryItem
@@ -2138,6 +2238,8 @@ internal interface LibraryPlaylistOverlay {
 
     /** The playlist list with pending creates, deletes and header changes applied. */
     fun overlayList(items: List<LibraryItem>): List<LibraryItem> = items
+
+    fun folders(): PlaylistFolderTree? = null
 
     /**
      * One playlist: its header and entries with pending changes applied. [entries] is null when the

@@ -224,7 +224,7 @@ public class AppleLibraryReaderClient internal constructor(
             when (kind) {
                 "album" -> {
                     when (library.readAlbumDetail(rawId)) {
-                        DetailReadResult.Read, DetailReadResult.Gone -> Unit
+                        DetailReadResult.Read, DetailReadResult.Gone, is DetailReadResult.Replaced -> Unit
                         // Refused: the reader went offline while this read waited for its turn.
                         is DetailReadResult.Failed, DetailReadResult.Refused -> return@operation unasked
                     }
@@ -804,6 +804,7 @@ private fun productionComposer(
             // batched within the parameter budget (§18.6), never refused for want of it.
             session = LibraryReaderSession(
                 opened.database, cache, live, scope,
+                LibraryReaderConfig(keepsWholeAlbumList = true),
                 downloads = if (readsDownloads) {
                     DownloadedTrackSource.fromDownloads(opened.database, downloadRootPath, okio.FileSystem.SYSTEM)
                 } else {

@@ -13,7 +13,7 @@ public interface AppleAccountConnectOperation {
     public fun cancel()
 }
 
-/** Flat completion payload; exactly one of [account] and [error] is non-null. */
+/** Flat completion payload: an [account] or an [error], and neither when an identity check found the same library. */
 public class AppleAccountConnectOutcome internal constructor(
     public val account: ConnectedAccount?,
     public val error: DomainError?,
@@ -73,33 +73,65 @@ public class AppleAccountConnectionClient internal constructor(
         request: AccountConnectionRequest,
         completion: (AppleAccountConnectOutcome) -> Unit,
     ): AppleAccountConnectOperation {
-        val operation = AppleAccountConnectOperationImpl(
-            scope = scope,
-            connector = connector,
-            request = request,
-            completion = completion,
-        )
+        val operation = AppleAccountConnectOperationImpl(scope, { connector.connect(request).toAppleOutcome() }, completion)
         operation.start()
         return operation
     }
+
+    /**
+     * Before asking to replace a saved account whose server answers with another identity: whether
+     * that server still holds the library this device knows (`ServerIdentityGate`). No error means it
+     * does and the new identity is accepted; `ProtocolServerIdentityChanged` means another library;
+     * any other error means the server did not say, and nothing changed.
+     */
+    public fun startLibraryCheck(
+        databaseName: String,
+        providerInstanceId: String,
+        savedIdentity: String,
+        connectedIdentity: String,
+        request: AccountConnectionRequest,
+        completion: (AppleAccountConnectOutcome) -> Unit,
+    ): AppleAccountConnectOperation {
+        val operation = AppleAccountConnectOperationImpl(scope, {
+            if (!SavedServerPolicy.mayHoldTheSameLibrary(savedIdentity, connectedIdentity)) {
+                return@AppleAccountConnectOperationImpl AccountConnectionResult.Failed(DomainError.Protocol.ServerIdentityChanged).toAppleOutcome()
+            }
+            val opened = DulcetDriverFactory(databaseName = databaseName).openDulcetDatabase()
+            try {
+                val identities = ServerIdentityStore(opened.database)
+                // An account saved before identities were stored here is judged by its saved one.
+                opened.database.transaction {
+                    if (savedIdentity.isNotEmpty() && identities.read(providerInstanceId).isEmpty())
+                        identities.accept(providerInstanceId, savedIdentity)
+                }
+                ServerIdentityGate(opened.database, providerInstanceId, request).validate()
+                    ?.let { AccountConnectionResult.Failed(it).toAppleOutcome() }
+                    ?: AppleAccountConnectOutcome(null, null, null, null)
+            } finally { opened.close() }
+        }, completion)
+        operation.start()
+        return operation
+    }
+
+    /** The person kept the local data of an account whose server holds another library: look afresh next time. */
+    public fun libraryQuestionAnswered(providerInstanceId: String) { OtherLibraries.forget(providerInstanceId) }
 }
 
 private class AppleAccountConnectOperationImpl(
     private val scope: CoroutineScope,
-    private val connector: AccountConnector,
-    private val request: AccountConnectionRequest,
+    private val negotiate: suspend () -> AppleAccountConnectOutcome,
     private val completion: (AppleAccountConnectOutcome) -> Unit,
 ) : AppleAccountConnectOperation {
     private var delivered = false
     private val job: Job = scope.launch(start = CoroutineStart.LAZY) {
         val result = try {
-            connector.connect(request)
+            negotiate()
         } catch (_: CancellationException) {
-            AccountConnectionResult.Failed(DomainError.Transport.Cancelled)
+            AccountConnectionResult.Failed(DomainError.Transport.Cancelled).toAppleOutcome()
         } catch (failure: Throwable) {
-            AccountConnectionResult.Failed(mapAccountConnectionFailure(failure))
+            AccountConnectionResult.Failed(mapAccountConnectionFailure(failure)).toAppleOutcome()
         }
-        deliver(result.toAppleOutcome())
+        deliver(result)
     }.also { operationJob ->
         operationJob.invokeOnCompletion { failure ->
             if (failure is CancellationException) {

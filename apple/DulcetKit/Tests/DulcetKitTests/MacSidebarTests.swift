@@ -228,6 +228,11 @@ private let allPlaylists = DulcetReaderRoute.myLibrarySection(.playlists)
         store.restoreSidebarRow()
         #expect(store.sidebarRow == .destination(.browse), "once")
     }
+    let early = windowStore(connected: false)
+    early.sidebarMemory = DulcetMacSidebarMemory(defaults: defaults)
+    early.chooseSidebarRow(.page(albums))
+    connect(early)
+    #expect(early.sidebarRow == .page(albums), "a click before the library is there is not taken back")
     let memory = DulcetMacSidebarMemory(defaults: defaults)
     memory.remember(playlist)
     #expect(memory.row(account: "another") == nil, "another account has no such playlist")
@@ -346,7 +351,8 @@ private final class Drag: NSObject, @preconcurrency NSDraggingInfo {
     defer { window.close() }
     window.contentView = NSHostingView(rootView: DulcetMacSidebarOutline(
         sections: content.sections, selection: nil, collapsed: [], rowHeight: 24, headingHeight: 24, onChoose: { _, _ in },
-        onCollapse: { _, _ in }, onDrop: { addition, playlist in dropped.append("\(addition.id) \(playlist.id.rawID)") }
+        onCollapse: { _, _ in }, onDrop: { addition, playlist in dropped.append("\(addition.id) \(playlist.id.rawID)") },
+        folders: nil, onMove: { _, _ in }
     ) { _, entry, _ in Text(entry?.title ?? "") })
     window.contentView?.layoutSubtreeIfNeeded()
     func outline(in view: NSView?) -> NSOutlineView? { (view as? NSOutlineView) ?? view?.subviews.lazy.compactMap(outline(in:)).first }
@@ -385,7 +391,7 @@ private final class Drag: NSObject, @preconcurrency NSDraggingInfo {
     defer { window.close() }
     func root() -> some View {
         DulcetMacSidebarOutline(sections: content.sections, selection: nil, collapsed: [], rowHeight: 24, headingHeight: 24,
-                                onChoose: { row, _ in chosen.append(row) }, onCollapse: { _, _ in }, onDrop: { _, _ in }
+                                onChoose: { row, _ in chosen.append(row) }, onCollapse: { _, _ in }, onDrop: { _, _ in }, folders: nil, onMove: { _, _ in }
         ) { _, entry, _ in Text(entry?.title ?? "") }
     }
     let host = NSHostingView(rootView: root())

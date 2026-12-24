@@ -490,20 +490,41 @@ public class AccountConnector private constructor(
     internal suspend fun identify(request: AccountConnectionRequest, expectedIdentity: String = ""): AccountConnectionResult =
         connectThroughSavedRoute(request, true, expectedIdentity)
 
+    /** Asks about [rawIds] on the address that answers for the account, together with who it is. */
+    internal suspend fun heldSongs(request: AccountConnectionRequest, expectedIdentity: String,
+        rawIds: List<String>): HeldSongResult {
+        val songs = HeldSongLookup(rawIds)
+        return when (val result = connectThroughSavedRoute(request, true, expectedIdentity, songs)) {
+            is AccountConnectionResult.Failed -> HeldSongResult.Failed(result.error)
+            is AccountConnectionResult.Connected ->
+                HeldSongResult.Answered(HeldSongAnswers(result.account.serverIdentity, songs.answers))
+        }
+    }
+
+    private class HeldSongLookup(val rawIds: List<String>) {
+        val answers = mutableMapOf<String, CacheTrackRecord?>()
+    }
+
     /** An explicitly entered enrollment origin is authenticated there, never at an old selection. */
     internal suspend fun connectBootstrap(request: AccountConnectionRequest): AccountConnectionResult =
         connectObserved(request)
 
     private suspend fun connectThroughSavedRoute(request: AccountConnectionRequest,
-        identityOnly: Boolean, expectedIdentity: String): AccountConnectionResult {
+        identityOnly: Boolean, expectedIdentity: String, songs: HeldSongLookup? = null): AccountConnectionResult {
         val (enrolled, savedLease) = ConnectionRouteRegistry.acquireSelection(request.serverUrl, request.username)
         if (!enrolled) return connectObserved(request, identityOnly, expectedIdentity,
-            SavedRouteScope(request.serverUrl, request.username, null))
-        val lease = savedLease
+            SavedRouteScope(request.serverUrl, request.username, null), songs)
+        // Every address answers as another instance: ask one of them who it is, or the account would
+        // look unreachable for good. Its reply decides nothing by itself (ServerIdentityGate).
+        val identityRoute = if (savedLease != null) null
+            else ConnectionRouteRegistry.identityRoute(request.serverUrl, request.username)
+        val lease = savedLease ?: identityRoute
             ?: return AccountConnectionResult.Failed(DomainError.Transport.Unreachable)
         val result = connectObserved(request.copy(serverUrl = lease.baseUrl, allowLocalHttp = false),
-            identityOnly, expectedIdentity, SavedRouteScope(request.serverUrl, request.username, lease))
-        if (!ConnectionRequestAuthorization.isCurrent(request.serverUrl, request.username, lease.baseUrl, lease.generation)) {
+            identityOnly, expectedIdentity, SavedRouteScope(request.serverUrl, request.username, lease,
+                asksIdentity = identityRoute != null), songs)
+        if (if (identityRoute != null) !ConnectionRouteRegistry.isIdentityRoute(request.serverUrl, request.username, lease)
+            else !ConnectionRequestAuthorization.isCurrent(request.serverUrl, request.username, lease.baseUrl, lease.generation)) {
             return AccountConnectionResult.Failed(DomainError.Transport.Cancelled)
         }
         return when (result) {
@@ -517,7 +538,8 @@ public class AccountConnector private constructor(
         }
     }
 
-    private data class SavedRouteScope(val anchorBase: String, val username: String, val lease: RouteLease?) {
+    private data class SavedRouteScope(val anchorBase: String, val username: String, val lease: RouteLease?,
+        val asksIdentity: Boolean = false) {
         fun checkCurrent() {
             if (lease == null) {
                 // Fresh input may be scheme-less or carry a legacy spelling. Its parser owns
@@ -526,6 +548,9 @@ public class AccountConnector private constructor(
                 val candidates = (normalizeServerUrl(anchorBase, allowLocalHttp = true) as? NormalizedServerUrl.Valid)
                     ?.candidates.orEmpty()
                 if (candidates.any { ConnectionRouteRegistry.isEnrolled(it, username) })
+                    throw RedirectPolicyFailure(DomainError.Transport.Cancelled)
+            } else if (asksIdentity) {
+                if (!ConnectionRouteRegistry.isIdentityRoute(anchorBase, username, lease))
                     throw RedirectPolicyFailure(DomainError.Transport.Cancelled)
             } else if (!ConnectionRequestAuthorization.isCurrent(anchorBase, username, lease.baseUrl, lease.generation)) {
                 throw RedirectPolicyFailure(DomainError.Transport.Cancelled)
@@ -541,7 +566,7 @@ public class AccountConnector private constructor(
 
     private suspend fun connectObserved(request: AccountConnectionRequest,
         identityOnly: Boolean = false, expectedIdentity: String = "",
-        routeScope: SavedRouteScope? = null): AccountConnectionResult {
+        routeScope: SavedRouteScope? = null, songs: HeldSongLookup? = null): AccountConnectionResult {
         val normalized = normalizeServerUrl(request.serverUrl, request.allowLocalHttp)
         if (normalized is NormalizedServerUrl.Invalid) {
             return AccountConnectionResult.Failed(normalized.error)
@@ -573,7 +598,7 @@ public class AccountConnector private constructor(
             normalized.candidates.forEachIndexed { index, baseUrl ->
                 traceRecorder.clear()
                 val result = try {
-                    connectNormalized(client, baseUrl, request, traceRecorder, identityOnly, expectedIdentity, routeScope)
+                    connectNormalized(client, baseUrl, request, traceRecorder, identityOnly, expectedIdentity, routeScope, songs)
                 } catch (_: UnsupportedAuthenticationChallengeFailure) {
                     AccountConnectionResult.Failed(
                         DomainError.Auth.UnsupportedAuthenticationChallenge,
@@ -617,6 +642,7 @@ public class AccountConnector private constructor(
         identityOnly: Boolean = false,
         expectedIdentity: String = "",
         routeScope: SavedRouteScope? = null,
+        songs: HeldSongLookup? = null,
     ): AccountConnectionResult {
         val extensionResponse = if (identityOnly) WireResponse(404, "", "") else request(
             client = client,
@@ -702,6 +728,19 @@ public class AccountConnector private constructor(
         val instanceId = if (serverType.trim().lowercase() in DULCET_SERVER_TYPES ||
             1 in extensions["dulcetDiscovery"].orEmpty() || ServerIdentityPolicy.requiresDiscovery(expectedIdentity, serverType)
         ) discoverInstanceId(client, baseUrl, request.allowLocalHttp, routeScope) else ""
+        songs?.rawIds?.forEach { rawId ->
+            val song = authenticatedRequest(client, baseUrl, "getSong", mapOf("id" to rawId), request, formPost,
+                traceRecorder, routeScope)
+            songs.answers[rawId] = try {
+                LibraryEndpointResponse(song.statusCode, song.body, song.logicalRequestUrl, retryAfter = song.retryAfter).okPayload()
+                parseLookupSong(song.body, rawId)
+                    ?: return AccountConnectionResult.Failed(DomainError.Protocol.MalformedEnvelope)
+            } catch (failure: LibraryRequestFailure) {
+                // "No such song" is an answer; anything else says nothing about the library.
+                if (!failure.error.isNotFound()) return AccountConnectionResult.Failed(failure.error)
+                null
+            }
+        }
         if (identityOnly) return AccountConnectionResult.Connected(ConnectedAccount(
             normalizedBaseUrl = baseUrl, allowsLocalHttp = request.allowLocalHttp,
             protocolVersion = serverProtocolVersion, openSubsonic = pingEnvelope.boolean("openSubsonic") ?: false,

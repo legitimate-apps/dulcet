@@ -178,12 +178,6 @@ final class DulcetMacAccountConnectAppTest: XCTestCase {
             "The canary is not rendered: \(observedLabels)")
         XCTAssertNotEqual(canaryRank, 0,
             "The canary must not render at rank zero, or this proof cannot tell rank from arity: \(observedLabels)")
-        // Only tracks are playable, so the activated queue is the rendered list without its album
-        // row. The canary's position in that queue and its rendered rank are separate facts.
-        let queueTitles = observedLabels
-            .filter { $0.hasSuffix(", Song") }
-            .map { String($0.prefix { $0 != "," }) }
-        let canaryQueueIndex = try XCTUnwrap(queueTitles.firstIndex(of: canaryTitle))
         let canaryID = try XCTUnwrap(
             readerSearch.current?.rows.first { $0.result.title == canaryTitle }?.id,
             "The reader's own answer must hold the canary"
@@ -213,14 +207,12 @@ final class DulcetMacAccountConnectAppTest: XCTestCase {
         XCTAssertEqual(intent.sourceKind, .search, "Activated queue source kind")
         XCTAssertNil(intent.sourceID, "Search queue must not carry a container source ID")
         XCTAssertEqual(intent.sourceDisplayName, "Search", "Activated queue source display name")
-        XCTAssertEqual(intent.tracks.map(\.title), queueTitles,
-            "Activated queue must be every playable result in rendered rank order")
-        // A start index of zero here would mean activation played the first result rather than
-        // the row that was pressed. That is the whole point of pressing a non-zero rank.
+        // The row that was pressed, not the first result: that is the point of pressing a non-zero rank.
+        XCTAssertEqual(intent.tracks.map(\.title), [canaryTitle],
+            "A song from Search plays alone, without the other hits")
         let startIndex = try XCTUnwrap(intent.startIndex,
             "Activated queue carries no start index; titles=\(intent.tracks.map(\.title))")
-        XCTAssertEqual(startIndex, canaryQueueIndex,
-            "Activated queue must start at the pressed row, not at rank zero")
+        XCTAssertEqual(startIndex, 0, "Activated queue starts at its only song")
         let startedTrack = try XCTUnwrap(
             intent.tracks.indices.contains(startIndex) ? intent.tracks[startIndex] : nil,
             "Activated queue startIndex=\(startIndex) titles=\(intent.tracks.map(\.title))"

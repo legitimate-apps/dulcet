@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -82,6 +84,7 @@ import com.legitimateapps.dulcet.library.PlaylistQuestion
 import com.legitimateapps.dulcet.library.PlaylistQuestions
 import com.legitimateapps.dulcet.library.LibrarySession
 import com.legitimateapps.dulcet.library.LibrarySubject
+import com.legitimateapps.dulcet.library.PlaylistFolderRows
 import com.legitimateapps.dulcet.library.coverageLine
 import com.legitimateapps.dulcet.library.libraryResources
 import com.legitimateapps.dulcet.library.offersRetry
@@ -90,6 +93,7 @@ import com.legitimateapps.dulcet.library.playlistOutcomeLine
 import com.legitimateapps.dulcet.library.playlistOwnerLine
 import com.legitimateapps.dulcet.library.playlistPendingLine
 import com.legitimateapps.dulcet.library.playlistQuestionLine
+import com.legitimateapps.dulcet.library.playlistRows
 import com.legitimateapps.dulcet.library.playlistView
 import com.legitimateapps.dulcet.library.rememberLibraryCategory
 import com.legitimateapps.dulcet.library.rememberSurface
@@ -215,9 +219,7 @@ internal fun PlaylistsList(
                         }
                     }
                 }
-                itemsIndexed(playlists, key = { _, playlist -> playlist.rawId }) { position, playlist ->
-                    PlaylistRow(account, playlist, Modifier.testTag("library.playlists.item.$position")) { actions.openPlaylist(playlist.rawId) }
-                }
+                playlistRows(account, current.playlistRows(typed = controls.filter.isNotBlank() && controls.filter != "all"), actions)
             }
             item { Spacer(Modifier.height(24.dp)) }
         }
@@ -232,6 +234,40 @@ internal fun PlaylistsList(
                 if (result.record == AndroidPlaylistEditRecord.Pending) result.localId?.let(actions.openPlaylist)
             }
         }
+    }
+}
+
+/** One of the person's folders: it opens and plays here, and is changed on an Apple device. */
+@Composable
+internal fun PlaylistFolderPage(account: SearchAccount, session: LibrarySession, id: String, actions: PhoneActions) {
+    val surface = rememberSurface(session, "playlistFolder:$id") { openPlaylists() }
+    val publication by surface.state.collectAsState()
+    val rows = publication.playlistRows(id)
+    LaunchedEffect(rows.isGone) { if (rows.isGone) actions.back() }
+    LibraryPage(session, rows.title.orEmpty(), "library.playlistFolder.back", actions.back, refreshing = false, onRefresh = session::refresh) {
+        LazyColumn(Modifier.fillMaxSize().testTag("library.playlistFolder")) {
+            item { ConnectionNotices(session, accountNotices = false) }
+            if (rows.title != null && rows.folders.isEmpty() && rows.playlists.isEmpty()) item {
+                EmptyState(icon = DulcetIcons.Folder, title = stringResource(SharedR.string.playlist_folder_empty), fillsPage = true)
+            }
+            playlistRows(account, rows, actions)
+        }
+    }
+}
+
+private fun LazyListScope.playlistRows(account: SearchAccount, rows: PlaylistFolderRows, actions: PhoneActions) {
+    items(rows.folders, key = { "folder" to it.id }) { folder ->
+        ListItem(
+            headlineContent = { Text(folder.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            supportingContent = {
+                MetadataText(pluralStringResource(SharedR.plurals.library_count_playlists, folder.playlistCount, folder.playlistCount.toString()))
+            },
+            leadingContent = { ArtworkFrame(null, null, DulcetSizes.rowArt, entity = ArtworkEntity.PlaylistFolder) },
+            modifier = Modifier.testTag("library.playlists.folder.${folder.id}").clickable { actions.openPlaylistFolder(folder.id) },
+        )
+    }
+    itemsIndexed(rows.playlists, key = { _, playlist -> playlist.rawId }) { position, playlist ->
+        PlaylistRow(account, playlist, Modifier.testTag("library.playlists.item.$position")) { actions.openPlaylist(playlist.rawId) }
     }
 }
 

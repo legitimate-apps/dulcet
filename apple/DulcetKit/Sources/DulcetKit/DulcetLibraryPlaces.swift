@@ -98,6 +98,11 @@ struct DulcetLibraryLine: ViewModifier {
     }
 }
 
+extension EnvironmentValues {
+    /// The song's number on the album being looked at, where the copy here stands on another.
+    @Entry var dulcetNumberOnPage: Int?
+}
+
 #if os(iOS)
 extension EnvironmentValues {
     /// What the page's list says first, under its title.
@@ -164,11 +169,17 @@ enum DulcetFoldedLists {
     static var isChosen: Bool { UserDefaults.standard.object(forKey: key) != nil }
 
     static func read(from defaults: UserDefaults) -> Set<DulcetMacSidebarSection.ID> {
-        Set((defaults.stringArray(forKey: key) ?? []).compactMap(DulcetMacSidebarSection.ID.init))
+        Set((defaults.stringArray(forKey: key) ?? []).compactMap(DulcetMacSidebarSection.ID.init(name:)))
     }
 
     static func write(_ folded: Set<DulcetMacSidebarSection.ID>, to defaults: UserDefaults) {
-        defaults.set(folded.map(\.rawValue).sorted(), forKey: key)
+        defaults.set(folded.map(\.name).sorted(), forKey: key)
+    }
+
+    /// The folders of playlists that were opened in the sidebar, by id. Until then one is closed.
+    static var openFolders: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: "dulcet.sidebar.openFolders") ?? []) }
+        set { UserDefaults.standard.set(newValue.sorted(), forKey: "dulcet.sidebar.openFolders") }
     }
 }
 
@@ -177,8 +188,17 @@ extension DulcetPresentationStore {
         if case let .page(route) = row { libraryCount(of: route) } else { nil }
     }
 
+    func isFolded(_ list: DulcetMacSidebarSection.ID) -> Bool {
+        if case let .folder(id) = list { !openFolders.contains(id) } else { foldedLists.contains(list) }
+    }
+
     func fold(_ list: DulcetMacSidebarSection.ID, _ isFolded: Bool) {
-        guard foldedLists.contains(list) != isFolded else { return }
+        guard self.isFolded(list) != isFolded else { return }
+        if case let .folder(id) = list {
+            if isFolded { openFolders.remove(id) } else { openFolders.insert(id) }
+            DulcetFoldedLists.openFolders = openFolders
+            return
+        }
         if isFolded { foldedLists.insert(list) } else { foldedLists.remove(list) }
         DulcetFoldedLists.saved = foldedLists
     }

@@ -16,7 +16,7 @@ struct DulcetTouchLibraryRoot: View {
     private var isEmpty: Bool { library.albums.isEmpty && library.artists.isEmpty && library.songs.isEmpty }
 
     /// Its first read has answered, so an empty library is known to be one.
-    private var isKnownEmpty: Bool { isEmpty && library.syncState != "syncing" && library.syncState != "never" }
+    private var isKnownEmpty: Bool { isEmpty && !library.isFillingFirst && library.syncState != "never" }
 
     var body: some View {
         // Opened outside the List, whose lazy rows may never appear to start a read.
@@ -122,7 +122,7 @@ struct DulcetTouchLibraryRoot: View {
     private static let newestLimit = 40
 
     private func heading(_ place: DulcetLibraryPlace, folds list: DulcetMacSidebarSection.ID) -> some View {
-        DulcetFoldingHeading(title: place.title, isFolded: store.foldedLists.contains(list), identifier: "dulcet.library.heading.\(list.rawValue)") {
+        DulcetFoldingHeading(title: place.title, isFolded: store.foldedLists.contains(list), identifier: "dulcet.library.heading.\(list.name)") {
             withAnimation(.snappy) { store.fold(list, !store.foldedLists.contains(list)) }
         }
         .listRowSeparator(.hidden)

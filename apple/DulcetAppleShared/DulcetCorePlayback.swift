@@ -735,7 +735,8 @@ enum DulcetCoreLibraryTrackCopy {
             },
             hasAtmosMix: track.atmos,
             trackGainDb: track.trackGainDb?.doubleValue,
-            trackPeak: track.trackPeak?.doubleValue
+            trackPeak: track.trackPeak?.doubleValue,
+            streamed: DulcetStreamedSong(service: track.service, isrc: track.isrc)
         )
     }
 

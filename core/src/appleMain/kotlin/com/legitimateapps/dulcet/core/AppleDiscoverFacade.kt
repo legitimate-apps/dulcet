@@ -69,6 +69,8 @@ public class AppleDiscoverClient(private val reader:AppleLibraryReaderClient) {
         operation(completion,{it.appleDiscoverAlbumResult()}) {target,done ->target.album(mbid,releaseId,done)}
     public fun albumTracks(mbid:String,releaseId:String,cursor:String?,completion:(AppleDiscoverPageResult)->Unit):AppleLibraryReaderOperation =
         operation(completion,{it.appleDiscoverPageResult()}) {target,done ->target.albumTracks(mbid,releaseId,cursor,done)}
+    public fun completeAlbum(id:String,completion:(AppleDiscoverPageResult)->Unit):AppleLibraryReaderOperation =
+        operation(completion,{it.appleDiscoverPageResult()}) {target,done ->target.completeAlbum(id,done)}
     public fun openHome()=command {it.openHome()}
     public fun refreshHome()=command {it.refreshHome()}
     public fun shelf(id:String,cursor:String?,completion:(AppleDiscoverShelfPageResult)->Unit):AppleLibraryReaderOperation =
@@ -79,6 +81,11 @@ public class AppleDiscoverClient(private val reader:AppleLibraryReaderClient) {
         operation(completion,{it.appleDiscoverPlaylistResult()}) {target,done -> target.playlist(mbid,cursor,done)}
     public fun artwork(artworkId:String,completion:(AppleDiscoverArtworkResult)->Unit):AppleLibraryReaderOperation =
         operation(completion,{it.appleDiscoverArtworkResult()}) {target,done ->target.artwork(artworkId,done)}
+    /** A song known only by its recording code, as Radio plays one from a streaming service. */
+    public fun song(isrc:String,title:String,artist:String?):AppleDiscoverItem = "isrc:$isrc".let {id ->
+        AppleDiscoverItem(id,"song",AppleDiscoverTarget("song",id),title,artist,null,null,null,null,null,null,null,emptyList(),true,
+            AppleDiscoverAvailability("notHeld","unknown",null,null,null,null,emptyList()),false,null,null,null)
+    }
     public fun add(item:AppleDiscoverItem,source:AppleWishSource,completion:(AppleWishEnqueueResult)->Unit):AppleLibraryReaderOperation =
         operation(completion,{it.appleWishEnqueueResult()}) {target,done ->target.add(item.common(),source.common(),done)}
     public fun remove(rowKey:String,completion:(AppleWishEnqueueResult)->Unit):AppleLibraryReaderOperation =

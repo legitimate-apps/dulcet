@@ -25,15 +25,19 @@ struct DulcetReaderItemArtwork: View {
     let size: CGFloat
 
     var body: some View {
-#if os(tvOS)
-        DulcetArtworkView(artwork: item.artwork, size: size, role: item.kind == .artist ? .artist : .cover)
-#else
-        if item.kind == .playlist, !item.covers.isEmpty {
-            DulcetCollectionArtwork(covers: item.covers, fallback: item.artwork, size: size)
+        if item.kind == .playlistFolder {
+            DulcetPlaylistFolderArtwork(covers: item.covers, size: size)
         } else {
+#if os(tvOS)
             DulcetArtworkView(artwork: item.artwork, size: size, role: item.kind == .artist ? .artist : .cover)
-        }
+#else
+            if item.kind == .playlist, !item.covers.isEmpty {
+                DulcetCollectionArtwork(covers: item.covers, fallback: item.artwork, size: size)
+            } else {
+                DulcetArtworkView(artwork: item.artwork, size: size, role: item.kind == .artist ? .artist : .cover)
+            }
 #endif
+        }
     }
 }
 
@@ -73,14 +77,15 @@ struct DulcetTrackCollectionActions: View {
 
 // MARK: - The Playlists section
 
-/// The playlists in one library. Where the server has one list, My Library's page holds all of it.
+/// The playlists in one library, or in one of the person's folders. Where the server has one list, My Library's page holds all of it.
 struct DulcetPlaylistsView: View {
     var library: DulcetLibraryPlace = .myLibrary
+    var folder: DulcetProviderItemID? = nil
     var body: some View {
 #if os(macOS)
-        DulcetMacPlaylistsPage(library: library)
+        DulcetMacPlaylistsPage(library: library, folder: folder)
 #else
-        DulcetPlaylistsListPage(library: library)
+        DulcetPlaylistsListPage(library: library, folder: folder)
 #endif
     }
 }
@@ -103,6 +108,8 @@ extension DulcetPresentationStore {
 private struct DulcetPlaylistsListPage: View {
     @Environment(DulcetPresentationStore.self) private var store
     let library: DulcetLibraryPlace
+    /// Whose page this is; nil for the page of all of them.
+    let folder: DulcetProviderItemID?
     @State private var naming = false
 #if os(iOS)
     @State private var typed = ""
@@ -112,27 +119,39 @@ private struct DulcetPlaylistsListPage: View {
 #if os(tvOS)
         .playlistsPage
 #else
-        .playlistsIn(library, isPage: true)
+        // What is typed on the page of all of them filters that page alone.
+        .playlistsIn(library, isPage: folder == nil)
+#endif
+    }
+
+    /// Something is typed, and the page lists what matches out of every folder.
+    private var isSearching: Bool {
+#if os(iOS)
+        !typed.isEmpty
+#else
+        store.librarySession?.libraryDepth.filters["playlists"].map { $0 != "all" } ?? false
 #endif
     }
 
     var body: some View {
         DulcetReaderScreen(query: query, showsDestinationStatus: true) { model in
             // Its filter is what is typed, which must not take the field away.
-            DulcetReaderPage(title: DulcetStrings.readerPlaylists,
+            DulcetReaderPage(title: folder.map { model.window?.playlistFolders?.folder($0.rawID)?.name ?? "" } ?? DulcetStrings.readerPlaylists,
                              order: store.librarySession?.libraryDepth.sorts[library.playlistsCategory] ?? "title") { width in
 #if os(tvOS)
-                if !isEmptyAndUnfiltered(model.window) {
+                if folder == nil, !isEmptyAndUnfiltered(model.window) {
                     DulcetLibraryCategoryControls(category: "playlists", offersArtist: false)
                 }
 #elseif os(iOS)
-                if library == .myLibrary, typed.isEmpty { DulcetPlaylistIdeasShelf(width: width) }
+                if folder == nil, library == .myLibrary, typed.isEmpty { DulcetPlaylistIdeasShelf(width: width) }
 #endif
                 DulcetReaderListBody(model: model, emptyState: playlistsEmptyState) { window in
+                    let rows = DulcetPlaylistsPageItem.all(in: window, folder: folder, found: folder == nil && isSearching ? window.items : nil, store: store)
+                    if rows.isEmpty, folder != nil { DulcetEmptyPlaylistFolder(newPlaylist: store.offersNewPlaylist(in: library) ? { naming = true } : nil) }
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(window.items.enumerated()), id: \.element.id) { index, item in
-                            DulcetReaderListRow(item: item, library: library, isSeparated: true, takesFocusOnArrival: index == 0)
-                                .dulcetReaderRow(index, in: model)
+                        ForEach(rows) { row in
+                            DulcetReaderListRow(item: row.item, library: library, isSeparated: true, takesFocusOnArrival: row.id == rows.first?.id)
+                                .dulcetReaderRow(row.place, in: model)
 #if !os(iOS)
                             DulcetTrackListSeparator()
 #endif
@@ -140,29 +159,29 @@ private struct DulcetPlaylistsListPage: View {
                     }
                 }
             }
+            .dulcetLeavesDeletedFolder(folder, in: model.window, store: store)
+#if os(iOS)
+            .dulcetPageBarItem(.more, isShown: folder != nil) { if let folder { DulcetPlaylistFolderMenu(folder: folder, window: model.window) } }
+#endif
         }
 #if os(iOS)
         .dulcetPageBarItem(.action, isShown: store.offersNewPlaylist(in: library)) {
-            Button(DulcetStrings.playlistNew, systemImage: "plus") { naming = true }
+            DulcetNewPlaylistControl(library: library, folder: folder) { naming = true }
                 .dulcetToolbarMenuTint()
                 .accessibilityIdentifier("dulcet.playlists.new")
         }
-        .dulcetPageBarItem(.sort) {
+        .dulcetPageBarItem(.sort, isShown: folder == nil) {
             Menu {
                 DulcetLibraryCategoryControls(category: library.playlistsCategory, offersArtist: false, menuPresentation: true, offersFilter: false)
             } label: { Label(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") }
             .dulcetToolbarMenuTint()
             .accessibilityIdentifier("dulcet.library.\(library.playlistsCategory).sort")
         }
-        .searchable(text: $typed, placement: .navigationBarDrawer(displayMode: .automatic), prompt: Text(DulcetStrings.findInPlaylists))
-        .onChange(of: typed, initial: true) { _, typed in
-            // Marked as text, so that a name typed here -- "all", "favorites" -- is never a choice.
-            store.librarySession?.setLibraryCategory(library.playlistsCategory, filter: typed.isEmpty ? "all" : "text:" + typed)
-        }
+        .modifier(DulcetFindInPlaylists(typed: $typed, library: library, isShown: folder == nil))
         .dulcetReadsPlaylistIdeas(store, in: library)
 #endif
         .dulcetPlaylistNamePrompt(isPresented: $naming, title: DulcetStrings.playlistNew, initial: "", confirm: DulcetStrings.playlistCreate) { name in
-            store.playlistEditor?.createPlaylist(named: name, with: nil, inServerLibrary: library == .server)
+            store.playlistEditor?.createPlaylist(named: name, with: nil, inServerLibrary: library == .server, folder: folder?.rawID)
         }
     }
 
@@ -189,6 +208,33 @@ private struct DulcetPlaylistsListPage: View {
 #endif
     }
 }
+
+#if os(iOS)
+/// The field above a library's playlists.
+private struct DulcetFindInPlaylists: ViewModifier {
+    @Environment(DulcetPresentationStore.self) private var store
+    @Binding var typed: String
+    let library: DulcetLibraryPlace
+    let isShown: Bool
+
+    func body(content: Content) -> some View {
+        if isShown {
+            content
+                .searchable(text: $typed, placement: .navigationBarDrawer(displayMode: .automatic), prompt: Text(DulcetStrings.findInPlaylists))
+                .onChange(of: typed, initial: true) { _, typed in
+                    // Marked as text, so that a name typed here -- "all", "favorites" -- is never a choice.
+                    store.librarySession?.setLibraryCategory(library.playlistsCategory, filter: typed.isEmpty ? "all" : "text:" + typed)
+                }
+        } else {
+            // The iPad's sidebar opens a folder over the page of all of them, with what was typed there still set.
+            content.onAppear {
+                guard let session = store.librarySession, session.libraryDepth.filters[library.playlistsCategory] ?? "all" != "all" else { return }
+                session.setLibraryCategory(library.playlistsCategory, filter: "all")
+            }
+        }
+    }
+}
+#endif
 #endif
 
 // MARK: - A playlist's page
@@ -911,6 +957,7 @@ struct DulcetPlaylistMenuItems: View {
             }
         }
         DulcetPlaylistMadeMenuItems(item: item, hasSongs: hasSongs)
+        DulcetMoveToFolderMenu(item: item)
         DulcetReaderItemMenuItems(item: item, offersPlaylistChanges: false)
         if edits, item.standing.mayDelete {
             Section {
@@ -946,6 +993,7 @@ struct DulcetPlaylistItemMenuItems: View {
                     }
                     .accessibilityIdentifier("dulcet.playlist.rename")
                 }
+                DulcetMoveToFolderMenu(item: item)
 #endif
                 if item.standing.mayDelete {
                     Button(DulcetStrings.playlistDelete, systemImage: "trash", role: .destructive) {
@@ -1114,17 +1162,19 @@ extension View {
     func dulcetPlaylistNamePrompt(
         isPresented: Binding<Bool>,
         title: String,
+        field: String = DulcetStrings.playlistName,
         initial: String,
         confirm: String,
         onSubmit: @escaping (String) -> Void
     ) -> some View {
-        modifier(DulcetPlaylistNamePrompt(isPresented: isPresented, title: title, initial: initial, confirm: confirm, onSubmit: onSubmit))
+        modifier(DulcetPlaylistNamePrompt(isPresented: isPresented, title: title, field: field, initial: initial, confirm: confirm, onSubmit: onSubmit))
     }
 }
 
 private struct DulcetPlaylistNamePrompt: ViewModifier {
     @Binding var isPresented: Bool
     let title: String
+    let field: String
     let initial: String
     let confirm: String
     let onSubmit: (String) -> Void
@@ -1133,7 +1183,7 @@ private struct DulcetPlaylistNamePrompt: ViewModifier {
     func body(content: Content) -> some View {
         content
             .alert(title, isPresented: $isPresented) {
-                TextField(DulcetStrings.playlistName, text: $name)
+                TextField(field, text: $name)
                     .accessibilityIdentifier("dulcet.playlist.name")
                 Button(confirm) {
                     let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
