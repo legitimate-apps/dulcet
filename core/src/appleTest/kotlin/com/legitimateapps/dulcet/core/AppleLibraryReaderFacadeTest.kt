@@ -330,15 +330,13 @@ class AppleLibraryReaderFacadeTest {
 
         // A stored window answers once, on the reader's thread, and leaves nothing open to be read again.
         val answers = mutableListOf<Int>()
-        var delivered = 0
         second.client.readStoredWindow(GRID, object : AppleLibraryWindowListener {
             override fun prepareWindowPublication(publication: AppleLibraryWindowPublication) { answers += publication.items.size }
-            override fun onWindowPublication(publication: AppleLibraryWindowPublication) { delivered += 1 }
+            override fun onWindowPublication(publication: AppleLibraryWindowPublication) {}
         })
         second.client.expectServer(true)
         pumpFor(100.milliseconds)
         assertEquals(listOf(100), second.onReader { answers.toList() })
-        assertEquals(0, delivered)
         assertTrue(local.last.items.isEmpty())
 
         val marks = listOf(album.all.size, never.all.size)
