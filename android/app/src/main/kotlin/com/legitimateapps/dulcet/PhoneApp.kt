@@ -94,7 +94,7 @@ internal class PhonePlaybackRequests {
 
 internal const val PLAYBACK_ENTRY_ALIAS = "com.legitimateapps.dulcet.PlaybackEntry"
 
-private enum class PhoneTab { ListenNow, Discover, Search, Library, Browse }
+private enum class PhoneTab { ListenNow, Discover, Search, Library, Browse, Radio }
 
 private val routeSaver = listSaver<SnapshotStateList<String>, String>({ it.toList() }, { it.toMutableStateList() })
 private fun List<String>.toMutableStateList() = mutableStateListOf<String>().also { it.addAll(this) }
@@ -292,6 +292,14 @@ internal fun PhoneApp(
                 modifier = Modifier.testTag("browse.open"),
             )
             NavigationBarItem(
+                selected = tab == PhoneTab.Radio,
+                onClick = { tab = PhoneTab.Radio; routes.clear(); saveTab(preferences, PhoneTab.Radio) },
+                icon = { Icon(DulcetIcons.Radio, null) },
+                label = { PhoneNavigationLabel(stringResource(R.string.tab_radio)) },
+                colors = phoneNavigationColors(),
+                modifier = Modifier.testTag("radio.open"),
+            )
+            NavigationBarItem(
                 selected = tab == PhoneTab.Search,
                 onClick = { tab = PhoneTab.Search; routes.clear(); saveTab(preferences, PhoneTab.Search) },
                 icon = { Icon(DulcetIcons.Search, null) },
@@ -372,6 +380,7 @@ internal fun PhoneApp(
                 LibraryHome(account, library, actions, playingRawId,
                     title = SharedR.string.library_browse, myLibrary = myLibrarySession)
             }
+            tab == PhoneTab.Radio -> saved.SaveableStateProvider("radio") { PhoneRadio(account, library, playbackState, plays, playback) }
             else -> saved.SaveableStateProvider("search") { PhoneSearchScopes(discoverSession, server = {
                 MobileSearchScreen(searchPresenter, searchActivation::activate, account, { result ->
                 plays.play { it.playSong(result.id.providerInstanceId, result.id.rawId, result.title) }

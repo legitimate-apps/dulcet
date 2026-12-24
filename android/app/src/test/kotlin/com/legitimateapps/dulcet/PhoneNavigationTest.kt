@@ -35,9 +35,9 @@ class PhoneNavigationTest {
     fun narrowPhoneKeepsAllSixControlsReadableAtLargestFont() = verifyNavigation()
 
     private fun verifyNavigation() {
-        // The shipped bar: the four content tabs. Account lives in the root top app bar, and
+        // The shipped bar: the five content tabs. Account lives in the root top app bar, and
         // Discover is Browse content — neither takes a tab.
-        val labels = listOf("Listen Now", "Library", "Browse", "Search")
+        val labels = listOf("Listen Now", "Library", "Browse", "Radio", "Search")
         val layouts = mutableMapOf<String, TextLayoutResult>()
         val labelBounds = mutableMapOf<String, Rect>()
         val iconBounds = mutableMapOf<String, Rect>()

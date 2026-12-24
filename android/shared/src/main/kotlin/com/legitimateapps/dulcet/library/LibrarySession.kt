@@ -282,6 +282,11 @@ public class LibrarySession internal constructor(
             it.refresh()
         }
 
+    private var radioSession: RadioSession? = null
+
+    /** The Radio page (spec §29.4), read through this session's reader. Closed with this session. */
+    public val radio: RadioSession get() = radioSession ?: RadioSession(reader).also { radioSession = it }
+
     internal val isClosed: Boolean get() = closed
 
     private val surfaces = mutableListOf<LibrarySurface>()
@@ -671,6 +676,7 @@ public class LibrarySession internal constructor(
         reconnectRegistration.close()
         myLibrarySession?.close()
         discoverWishlistSession?.close()
+        radioSession?.close()
         outcomeRegistration.close()
         playlistRegistration.close()
         playlistQuestions.close()

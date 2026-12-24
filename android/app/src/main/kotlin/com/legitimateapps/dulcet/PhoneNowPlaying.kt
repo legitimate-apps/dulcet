@@ -1112,7 +1112,7 @@ private fun QueueDragHandle(id: String, position: Int, drag: UpNextDragState, ac
 
 /** The playing entry's equaliser: animated while playing, at rest while paused. */
 @Composable
-internal fun NowPlayingIndicator(playing: Boolean) {
+internal fun NowPlayingIndicator(playing: Boolean, color: Color = MaterialTheme.colorScheme.primary) {
     val playingLabel = stringResource(R.string.up_next_playing)
     val levels = if (playing) {
         val transition = rememberInfiniteTransition(label = "eq")
@@ -1130,7 +1130,7 @@ internal fun NowPlayingIndicator(playing: Boolean) {
         for (i in 0..2) {
             val level = levels?.get(i)?.value ?: (0.3f + i * 0.15f)
             Box(Modifier.width(com.legitimateapps.dulcet.ui.textScaledIconSize(3.dp)).fillMaxHeight(level)
-                .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(1.dp)))
+                .background(color, RoundedCornerShape(1.dp)))
         }
     }
 }
