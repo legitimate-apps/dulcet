@@ -509,6 +509,7 @@ internal fun LibraryPublication.toApple(
         songsSortable = songsOrder?.choosable != false,
         songsWhole = songsOrder?.whole == true,
         songsSortedByServer = songsOrder?.byServer == true,
+        playlistFolders = playlistFolders,
     )
 
 internal fun LibrarySearchPublication.toApple(): AppleLibrarySearchPublication {
@@ -606,6 +607,7 @@ internal fun readerFailurePublication(
             songsSortable = previous.songsSortable,
             songsWhole = previous.songsWhole,
             songsSortedByServer = previous.songsSortedByServer,
+            playlistFolders = previous.playlistFolders,
         )
     }
     return AppleLibraryWindowPublication(

@@ -1790,6 +1790,8 @@ internal data class LibraryPublication(
     val itemsUnavailableReason: LibraryUnavailableReason? = null,
     /** The Songs list only: the order its rows are truly in. Null for every other screen. */
     val songsOrder: LibrarySongsOrder? = null,
+    /** Lists of the person's playlists only: their folders, null where the server keeps none. */
+    val playlistFolders: PlaylistFolderTree? = null,
 )
 
 private const val SONG_SORT_CATEGORY = "server.songSort"
@@ -2141,6 +2143,8 @@ internal interface LibraryPlaylistOverlay {
 
     /** The playlist list with pending creates, deletes and header changes applied. */
     fun overlayList(items: List<LibraryItem>): List<LibraryItem> = items
+
+    fun folders(): PlaylistFolderTree? = null
 
     /**
      * One playlist: its header and entries with pending changes applied. [entries] is null when the
