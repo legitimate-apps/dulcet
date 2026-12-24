@@ -144,7 +144,7 @@ Catalog name matching is exact, case/diacritic insensitive, and rejects duplicat
 choosing an arbitrary edition. Names shorter than two characters can match only the device cache,
 matching the reader's server-search minimum. Recent replay uses the stored identity even for such
 titles. Shortcut discovery provides Spotlight entry points; catalog-wide
-Spotlight indexing is deferred. CarPlay has Library, Playlists, Recently Played and Queue tabs;
+Spotlight indexing is deferred. CarPlay has Library, Playlists, Radio and Recently Played tabs;
 search by voice uses App Intents. Widgets provide play/pause and recent songs; no separate player is
 created. ControlWidget requires iOS18+. Catalog shuffle asks OpenSubsonic for a fresh sample of up to
 500 songs; Dulcet Server My Library shuffles the owned-song projection. Large browse lists use
