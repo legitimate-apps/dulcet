@@ -57,8 +57,7 @@ tasks.test {
     useJUnitPlatform()
     // Whole test classes run side by side, each process with its own database and ports. Half of
     // Gradle's workers (--max-workers, else the processors), so a small runner is not asked for five servers at once.
-    maxParallelForks = (providers.environmentVariable("DULCET_TEST_PROCESSES").orNull?.toIntOrNull()
-        ?: (gradle.startParameter.maxWorkerCount / 2)).coerceIn(1, 5)
+    maxParallelForks = (gradle.startParameter.maxWorkerCount / 2).coerceIn(1, 5)
     // Tests make their own folders with createTempDirectory. They live here so a run leaves nothing
     // behind, and the next run clears what a failed one kept.
     val scratch = layout.buildDirectory.dir("tmp/test-scratch").get().asFile

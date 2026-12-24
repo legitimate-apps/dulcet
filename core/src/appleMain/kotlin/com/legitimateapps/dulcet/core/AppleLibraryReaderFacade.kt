@@ -1022,6 +1022,11 @@ public class AppleLibraryWindowSubscription internal constructor(
         call(publishFailure = false) { it.jumpToLetter(letter) }
     }
 
+    /** Reads a long list at the server positions [first]..[last], where none of their rows is loaded. */
+    public fun jumpToPositions(first: Int, last: Int) {
+        call(publishFailure = false) { it.jumpToPositions(first, last) }
+    }
+
     /**
      * Re-reads the visible pages whatever their age, then makes any [loadMore] or [loadBefore]
      * still owed — so a "Try again" for a screen saying `failed` retries a failed "load more" too.

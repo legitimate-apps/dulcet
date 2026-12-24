@@ -17,6 +17,8 @@ public protocol DulcetLibraryWindowSubscribing: AnyObject {
     func loadMore()
     func loadBefore()
     func jumpToLetter(_ letter: String)
+    /// Server positions, none of which is in the latest publication.
+    func jumpToPositions(first: Int, last: Int)
     /// Indexes into the latest publication this subscription delivered.
     func setViewport(first: Int, last: Int)
     func close()
@@ -24,6 +26,7 @@ public protocol DulcetLibraryWindowSubscribing: AnyObject {
 
 public extension DulcetLibraryWindowSubscribing {
     func jumpToLetter(_ letter: String) {}
+    func jumpToPositions(first: Int, last: Int) {}
 }
 
 @MainActor
@@ -1648,6 +1651,12 @@ public final class DulcetLibraryWindowModel {
     }
 
 #if os(macOS)
+    /// Has the reader load the rows a table came to rest on.
+    func jumpToPositions(_ rows: Range<Int>) {
+        guard let first = rows.first, let last = rows.last else { return }
+        subscription?.jumpToPositions(first: first, last: last)
+    }
+
     /// Asks the page to scroll to a row it has.
     func scroll(to id: DulcetProviderItemID) {
         scrollsAsked += 1

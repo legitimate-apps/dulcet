@@ -1649,6 +1649,46 @@ internal class ListWindow(
         }
     }
 
+    override fun jumpToPositions(first: Int, last: Int) {
+        reader.checkConfined()
+        if (closed || !spec.paged || !reader.online || shownMeanwhile != null || publishedSongsOrder?.whole == true) return
+        val total = cache.listState(spec.listKey)?.total?.takeIf { it > 0 } ?: return
+        val start = first.coerceIn(0, total - 1)
+        // No more than a screen's worth, whatever was asked, and the page after it: a song played
+        // from there goes on into the ones that follow.
+        val end = minOf(last.coerceIn(start, start + pageSize) + pageSize, total - 1)
+        activeJumpJob?.cancel()
+        if (isLoaded(start)) {
+            // Back among the loaded rows before an older jump landed: the window stays with them.
+            viewport = start..last.coerceIn(start, total - 1)
+            viewportFirstRawId = null
+            viewportSerial += 1
+            return
+        }
+        activeJumpJob = launchRead {
+            // The read this one waited for may have brought the rows.
+            if (isLoaded(start)) return@launchRead
+            live {
+                val epoch = reader.ensureEpoch() ?: return@live
+                moveWindow(start..end, epoch)
+            }
+            emitSnapshot()
+        }
+    }
+
+    private fun isLoaded(position: Int): Boolean =
+        cache.listState(spec.listKey)?.let { position in it.firstLoadedOffset until it.endLoadedOffset } == true
+
+    /** Reads the window anew around [positions], wherever it stood. Returns whether there is still a screen to go on for. */
+    private suspend fun moveWindow(positions: IntRange, epoch: CatalogEpoch): Boolean {
+        if (closed || !reader.online) return false
+        viewport = positions
+        viewportFirstRawId = null
+        viewportSerial += 1
+        rebase(epoch, attempt = 0, anchorBefore = null)
+        return !closed && reader.online
+    }
+
     private fun knownPlacement(
         items: List<LibraryItem>,
         firstOffset: Int,
@@ -1699,12 +1739,7 @@ internal class ListWindow(
             }
             val totalKnown = cache.listState(spec.listKey)?.total
             val targetOffset = if (totalKnown != null && totalKnown > 0) rawOffset.coerceIn(0, totalKnown - 1) else rawOffset
-            if (closed || !reader.online) return@live
-            viewport = targetOffset..targetOffset
-            viewportFirstRawId = null
-            viewportSerial += 1
-            rebase(epoch, attempt = 0, anchorBefore = null)
-            if (closed || !reader.online) return@live
+            if (!moveWindow(targetOffset..targetOffset, epoch)) return@live
             // If the binary search stopped slightly before the target letter's first item and that
             // item landed on the next page, step forward one page so the target letter is in view.
             val rowsAfter = itemsOf(cache.listRows(spec.listKey), dedupe = true).first
@@ -1714,10 +1749,7 @@ internal class ListWindow(
                 stateAfter != null && stateAfter.coverage != CacheCoverage.Complete &&
                 (stateAfter.total == null || stateAfter.endLoadedOffset < stateAfter.total)
             ) {
-                viewport = stateAfter.endLoadedOffset..stateAfter.endLoadedOffset
-                viewportFirstRawId = null
-                viewportSerial += 1
-                rebase(reader.sessionEpoch ?: epoch, attempt = 0, anchorBefore = null)
+                moveWindow(stateAfter.endLoadedOffset..stateAfter.endLoadedOffset, reader.sessionEpoch ?: epoch)
             }
             val finalRows = itemsOf(cache.listRows(spec.listKey), dedupe = true).first
             val anchorIdx = findLocalIndexForLetter(finalRows, target, mode, placement)
@@ -1846,7 +1878,12 @@ internal class ListWindow(
     private var publishedSongsOrder: LibrarySongsOrder? = null
 
     override fun snapshot(): LibraryPublication {
-        shownMeanwhile?.let { if (reader.online && failure == null && cache.listState(spec.listKey) == null) return it }
+        shownMeanwhile?.let {
+            // A list left deeper down has no first rows to show either, until it is read again.
+            val state = cache.listState(spec.listKey)
+            val lacksTop = state == null || (readAnew && state.firstLoadedOffset > 0)
+            if (reader.online && failure == null && lacksTop) return it
+        }
         shownMeanwhile = null
         return listSnapshot().also {
             publishedSongsOrder = it.songsOrder

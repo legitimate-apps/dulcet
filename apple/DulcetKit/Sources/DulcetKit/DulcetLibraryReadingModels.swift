@@ -563,6 +563,14 @@ public struct DulcetLibraryWindow: Sendable, Hashable {
         }
     }
 
+    /// How many rows the whole list has, where its rows stand at their server positions and more of
+    /// them can be read. Nil where only the rows here can be shown: offline, a filtered or sorted view
+    /// of this device's own, or a server that gives no total.
+    var rowsInWholeList: Int? {
+        guard let total, order == .server, songsOrder?.whole != true, !freshness.isOffline else { return nil }
+        return max(total, leadingOffset + items.count)
+    }
+
     /// Whether the screen has anything of its own to draw.
     public var hasContent: Bool { header != nil || !items.isEmpty }
 
