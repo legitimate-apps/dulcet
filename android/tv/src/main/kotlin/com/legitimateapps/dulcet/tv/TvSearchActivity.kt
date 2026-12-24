@@ -73,9 +73,13 @@ import com.legitimateapps.dulcet.library.searchScopeLabel
 import com.legitimateapps.dulcet.shared.R as SharedR
 import com.legitimateapps.dulcet.search.SearchAccount
 import com.legitimateapps.dulcet.search.SearchActivation
+import com.legitimateapps.dulcet.core.AndroidLibraryEntity
+import com.legitimateapps.dulcet.core.AndroidLibraryEntityKind
 import com.legitimateapps.dulcet.search.SearchEmptyState
+import com.legitimateapps.dulcet.search.SearchPlace
 import com.legitimateapps.dulcet.search.SearchObservation
 import com.legitimateapps.dulcet.search.emptyState
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import com.legitimateapps.dulcet.search.SearchPresenter
 import com.legitimateapps.dulcet.search.ProductionSearchHostDependencies
@@ -185,6 +189,9 @@ internal fun TvSearchScreen(
     var expanded by remember(state.query) { mutableStateOf(setOf<SearchResultType>()) }
     val resources = libraryResources()
     val queryFocus = remember { FocusRequester() }
+    // The two libraries, between the field and the results where the server keeps one for each person.
+    val myLibrary = LocalTvMyLibrary.current
+    val placeFocus = remember { FocusRequester() }
     val retryFocus = remember { FocusRequester() }
     val empty = state.emptyState
     val navFocus = LocalTvNavFocus.current
@@ -199,7 +206,7 @@ internal fun TvSearchScreen(
     val rowIds = rows.map { it.item.id }
     val currentRowIds by rememberUpdatedState(rowIds)
     val currentExpanded by rememberUpdatedState(expanded)
-    val headerPrefix = (if (recentError != null) 1 else 0) +
+    val headerPrefix = (if (recentError != null) 1 else 0) + (if (state.serverInstead) 1 else 0) +
         (if (state.query.isBlank() && recents.isNotEmpty()) recents.size + 1 else 0)
     val currentHeaderPrefix by rememberUpdatedState(headerPrefix)
     val firstResult = rows.indexOfFirst { it.item.type == SearchResultType.Artist }.takeIf { it >= 0 }
@@ -281,6 +288,7 @@ internal fun TvSearchScreen(
                                     if (editing) keyboard?.show() else editing = true
                                     true
                                 }
+                                event.key == Key.DirectionDown && myLibrary != null -> runCatching { placeFocus.requestFocus() }.isSuccess
                                 event.key == Key.DirectionDown && resultFocus.isNotEmpty() -> {
                                     val first = resultFocus[firstResult]
                                     if (!runCatching { first.requestFocus() }.getOrDefault(false)) {
@@ -311,6 +319,17 @@ internal fun TvSearchScreen(
                         }
                         .tvFocus("search.query"),
                 )
+            }
+            if (myLibrary != null) Row(horizontalArrangement = Arrangement.spacedBy(TvSpacing.m)) {
+                for ((place, label, tag) in listOf(
+                    Triple(SearchPlace.MyLibrary, SharedR.string.search_my_library, "search.place.mine"),
+                    Triple(SearchPlace.ServerLibrary, SharedR.string.search_server_library, "search.place.server"),
+                )) {
+                    TvAction(stringResource(label), tag, primary = state.place == place,
+                        icon = if (state.place == place) DulcetIcons.Check else null,
+                        modifier = Modifier.semantics { selected = state.place == place }
+                            .then(if (state.place == place) Modifier.focusRequester(placeFocus) else Modifier)) { presenter.show(place) }
+                }
             }
             // Where these results come from (§16.15), in the words the phone uses for the same scope.
             // With nothing to show, a failure says it all below; the line would only repeat it.
@@ -361,6 +380,10 @@ internal fun TvSearchScreen(
                 contentPadding = PaddingValues(top = TvSpacing.l, bottom = TV_PAGE_BOTTOM),
                 verticalArrangement = Arrangement.spacedBy(TvSpacing.m),
             ) {
+                if (state.serverInstead) item("server-instead") {
+                    Text(stringResource(SharedR.string.search_server_library), style = MaterialTheme.typography.headlineSmall,
+                        modifier = Modifier.tvInkColumn().testTag("search.server.instead"))
+                }
                 if (recentError != null) item {
                     Text(stringResource(SharedR.string.library_depth_save_failed),
                         Modifier.tvInkColumn().testTag("search.recents.error"))
@@ -415,7 +438,7 @@ internal fun TvSearchScreen(
                                     if (event.type != KeyEventType.KeyDown) false
                                     else when (event.key) {
                                         Key.DirectionUp -> if (all.first().index == firstResult) {
-                                            queryFocus.requestFocus(); true
+                                            (if (myLibrary != null) placeFocus else queryFocus).requestFocus(); true
                                         } else false
                                         else -> false
                                     }
@@ -443,7 +466,8 @@ internal fun TvSearchScreen(
                             account = account,
                             addition = addition,
                             focusRequester = resultFocus[index],
-                            queryFocusRequester = queryFocus.takeIf { index == firstResult },
+                            library = result.libraryEntity()?.let { TvMembershipAction(myLibrary, it) },
+                            queryFocusRequester = (if (myLibrary != null) placeFocus else queryFocus).takeIf { index == firstResult },
                             onMoveUp = if (collapsed && index == all.first().index) ({
                                 val requestedQuery = state.query
                                 val requestedRows = rowIds
@@ -477,20 +501,25 @@ internal fun TvSearchResult(
     account: SearchAccount?,
     addition: TvQueueAddition?,
     focusRequester: FocusRequester,
-    /** The query field, above the first result only: UP from there goes to it. */
+    /** Whether it is in My Library; null where that can't be said. */
+    library: TvLibraryToggle? = null,
+    /** What is above the first result only: UP from there goes to it. */
     queryFocusRequester: FocusRequester?,
     /** A collapsed group's first row exposes its See all control above it. */
     onMoveUp: (() -> Unit)? = null,
     onActivate: () -> Unit,
 ) {
     var adding by remember { mutableStateOf(false) }
-    if (addition != null) TvAddToUpNext(if (adding) addition else null) { adding = false }
+    if (addition != null) TvAddToUpNext(if (adding) addition else null, library = library) { adding = false }
+    else if (library != null && adding) TvQueueMenu("search.library", result.title,
+        listOf(library.choice(LocalContext.current.resources, "search.library.toggle")), stringResource(SharedR.string.queue_cancel)) { adding = false }
     TvTrackRow(
         title = libraryResources().trackDisplayTitle(result.title),
         titleMaxLines = 2,
         supporting = listOfNotNull(stringResource(result.type.label()), note).joinToString(" · "),
         onClick = onActivate,
-        onLongClick = if (addition != null) ({ adding = true }) else null,
+        onLongClick = if (addition != null || library != null) ({ adding = true }) else null,
+        trailing = if (library?.added == true) ({ Icon(DulcetIcons.Check, stringResource(SharedR.string.search_my_library)) }) else null,
         modifier = Modifier
             .focusRequester(focusRequester)
             .onPreviewKeyEvent { event ->
@@ -518,6 +547,12 @@ internal fun TvSearchResult(
         },
     )
 }
+
+private fun SearchResultItem.libraryEntity(): AndroidLibraryEntity? = when (type) {
+    SearchResultType.Artist -> null
+    SearchResultType.Album -> AndroidLibraryEntityKind.Album
+    SearchResultType.Track -> AndroidLibraryEntityKind.Track
+}?.let { AndroidLibraryEntity(it, id.rawId) }
 
 /** A result's kind, in the TV's words. */
 private fun SearchResultType.label(): Int = when (this) {

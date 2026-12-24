@@ -269,6 +269,9 @@ internal fun TvMySongsList(
     }
 }
 
+/** The account's My Library for Search, or null where the server keeps none. */
+internal val LocalTvMyLibrary = androidx.compose.runtime.staticCompositionLocalOf<MyLibrarySession?> { null }
+
 /** A row or header's Add/Remove: the check is in the library, the + adds. */
 internal class TvLibraryToggle(val added: Boolean, val toggle: () -> Unit)
 
