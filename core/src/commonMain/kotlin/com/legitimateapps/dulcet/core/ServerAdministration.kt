@@ -78,11 +78,15 @@ internal data class ServerLidarrChange(
 /** [publishesPlaylists] is null from a server that doesn't have the permission yet. */
 internal data class ServerPerson(val id: String, val name: String, val isAdmin: Boolean, val publishesPlaylists: Boolean?)
 
+/** A requested album the server found no certain match for, so somebody has to say which one it is. */
+internal data class ServerUnmatchedAlbum(val wishId: String, val title: String, val artist: String?)
+
 /** [delivery] is null where the server takes no wishes. */
 internal data class ServerAdminState(
     val delivery: ServerWishDelivery?,
     val lidarr: ServerLidarrConnection?,
     val people: List<ServerPerson>,
+    val unmatched: List<ServerUnmatchedAlbum> = emptyList(),
 )
 
 /** One request to Dulcet API or its token endpoint. Holds credentials, so it is never rendered. */
@@ -140,7 +144,7 @@ internal class ServerAdministration(
     suspend fun load(): ServerAdminState {
         val delivery = optional(HttpMethod.Get, "/admin/wish-delivery")?.let(::delivery)
         val lidarr = if (delivery == null) null else optional(HttpMethod.Get, "/admin/connections/lidarr")?.let(::connection)
-        return ServerAdminState(delivery, lidarr, people())
+        return ServerAdminState(delivery, lidarr, people(), if (delivery == null) emptyList() else unmatched())
     }
 
     suspend fun setDelivery(to: String, approval: Boolean): ServerWishDelivery =
@@ -163,6 +167,13 @@ internal class ServerAdministration(
     suspend fun connectLidarr(change: ServerLidarrChange): ServerLidarrConnection =
         connection(call(HttpMethod.Put, "/admin/connections/lidarr", change.json()))
 
+    /** [releaseGroupId] is MusicBrainz's id for the album. */
+    suspend fun setAlbum(wishId: String, releaseGroupId: String) {
+        call(HttpMethod.Patch, "/admin/wishes/${wishId.pathSegment()}", buildJsonObject {
+            putJsonObject("externalIds") { put("musicbrainzReleaseGroupId", releaseGroupId) }
+        })
+    }
+
     suspend fun setPublishesPlaylists(userId: String, on: Boolean): ServerPerson =
         person(call(HttpMethod.Patch, "/users/${userId.pathSegment()}", buildJsonObject {
             putJsonObject("permissions") { put("publishPlaylists", on) }
@@ -181,9 +192,21 @@ internal class ServerAdministration(
         return found
     }
 
+    /** Several people can wait for one album; giving it one answer settles them all. */
+    private suspend fun unmatched(): List<ServerUnmatchedAlbum> {
+        val page = optional(HttpMethod.Get, "/admin/wishes", mapOf("match" to "none", "limit" to "100")) ?: return emptyList()
+        // A server from before `match` ignores it and answers with every wish.
+        return (page["items"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.filter { it.text("match") == "none" }
+            .distinctBy { (it["externalIds"] as? JsonObject)?.text("deezerAlbumId") ?: it.text("id") }
+            .mapNotNull { wish ->
+                val snapshot = wish["snapshot"] as? JsonObject
+                ServerUnmatchedAlbum(wish.text("id") ?: return@mapNotNull null, snapshot?.text("title") ?: return@mapNotNull null, snapshot.text("artist"))
+            }
+    }
+
     /** Null where the server doesn't have the feature. */
-    private suspend fun optional(method: HttpMethod, path: String): JsonObject? {
-        val answer = authorized(method, path, null, emptyMap())
+    private suspend fun optional(method: HttpMethod, path: String, query: Map<String, String> = emptyMap()): JsonObject? {
+        val answer = authorized(method, path, null, query)
         return if (answer.status == 404) null else answer.checked()
     }
 

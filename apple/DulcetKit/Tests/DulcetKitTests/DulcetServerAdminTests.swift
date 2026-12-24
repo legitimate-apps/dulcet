@@ -40,6 +40,10 @@ struct DulcetServerAdminTests {
             if let problem { throw problem }
             return DulcetServerPerson(id: userID, name: "Kim", isAdmin: false, publishesPlaylists: on)
         }
+        func setAlbum(_ releaseGroup: String, wishID: String) async throws -> DulcetServerAdminState {
+            calls.append("album \(wishID) \(releaseGroup)"); state.unmatched = []
+            return try answer()
+        }
         func close() { calls.append("close") }
     }
 
@@ -86,6 +90,16 @@ struct DulcetServerAdminTests {
         server.problem = nil
         await model.setPublishes(true, person: kim)
         #expect(model.state?.people.last?.publishesPlaylists == true)
+    }
+
+    @Test func `Only a link to an album is taken`() {
+        let id = "f5093c06-23e3-404f-aeaa-40f72885ee3a"
+        for good in [id, "https://musicbrainz.org/release-group/\(id)", " https://beta.musicbrainz.org/release-group/\(id.uppercased())?tab=x "] {
+            #expect(DulcetServerUnmatchedAlbum.releaseGroup(in: good) == id)
+        }
+        for bad in ["", "abc", "https://musicbrainz.org/release/\(id)", "https://musicbrainz.org/artist/\(id)"] {
+            #expect(DulcetServerUnmatchedAlbum.releaseGroup(in: bad) == nil)
+        }
     }
 
     @Test func `A refused password is asked for, then the page loads`() async {

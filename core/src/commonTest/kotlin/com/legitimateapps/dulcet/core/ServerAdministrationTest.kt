@@ -70,6 +70,17 @@ class ServerAdministrationTest {
         assertFalse("right" in server.sent.joinToString())
     }
 
+    @Test fun albumsWithoutAMatchAreListedOnceEach() = runTest {
+        val server = Server()
+        fun wish(id: String, match: String, deezer: String) =
+            """{"id":"$id","match":"$match","externalIds":{"deezerAlbumId":"$deezer"},"snapshot":{"title":"Title $deezer","artist":"Artist"}}"""
+        server.overrides = mapOf("GET /dulcet/v1/admin/wishes" to
+            (200 to """{"items":[${wish("w1", "none", "1")},${wish("w2", "none", "1")},${wish("w3", "found", "2")},{"id":"w4","snapshot":{"title":"Older"}}]}"""))
+        assertEquals(listOf(ServerUnmatchedAlbum("w1", "Title 1", "Artist")), client(server).load().unmatched)
+        server.overrides = mapOf("GET /dulcet/v1/admin/wishes" to (404 to "{}"))
+        assertEquals(emptyList(), client(server).load().unmatched)
+    }
+
     @Test fun aSavedSessionIsRefreshedInsteadOfSigningInAgain() = runTest {
         val server = Server(); client(server).load()
         server.expireAccess(); server.sent.clear()

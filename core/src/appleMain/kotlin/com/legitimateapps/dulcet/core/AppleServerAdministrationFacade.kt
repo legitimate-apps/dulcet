@@ -36,6 +36,9 @@ public class AppleServerLidarrDto internal constructor(
     public val setAtStart: Boolean,
 )
 
+/** A requested album somebody has to say which one it is. */
+public class AppleServerUnmatchedAlbumDto internal constructor(public val wishId: String, public val title: String, public val artist: String?)
+
 /** [deliversTo] is null where the server takes no wishes; otherwise `off`, `worker`, `lidarr`, or one a later server adds. */
 public class AppleServerAdminStateDto internal constructor(
     public val deliversTo: String?,
@@ -43,6 +46,7 @@ public class AppleServerAdminStateDto internal constructor(
     public val deliverySetAtStart: Boolean,
     public val lidarr: AppleServerLidarrDto?,
     public val people: List<AppleServerPersonDto>,
+    public val unmatched: List<AppleServerUnmatchedAlbumDto>,
 )
 
 public class AppleServerProfileDto internal constructor(public val id: Int, public val name: String)
@@ -115,6 +119,9 @@ public class AppleServerAdminClient internal constructor(private val administrat
     public fun setPublishesPlaylists(userId: String, on: Boolean, completion: (AppleServerAdminOutcome<AppleServerPersonDto>) -> Unit): Unit =
         run(completion) { administration.setPublishesPlaylists(userId, on).toApple() }
 
+    public fun setAlbum(wishId: String, releaseGroupId: String, completion: (AppleServerAdminOutcome<AppleServerAdminStateDto>) -> Unit): Unit =
+        run(completion) { administration.setAlbum(wishId, releaseGroupId); administration.load().toApple() }
+
     public fun close(): Unit = administration.close()
 
     private fun <T : Any> run(completion: (AppleServerAdminOutcome<T>) -> Unit, work: suspend () -> T) {
@@ -141,6 +148,7 @@ public class AppleServerAdminClient internal constructor(private val administrat
         delivery?.to, delivery?.approval == true, delivery?.setAtStart == true,
         lidarr?.let { AppleServerLidarrDto(it.url, it.hasKey, it.rootFolder, it.qualityProfile, it.metadataProfile, it.setAtStart) },
         people.map { it.toApple() },
+        unmatched.map { AppleServerUnmatchedAlbumDto(it.wishId, it.title, it.artist) },
     )
 }
 

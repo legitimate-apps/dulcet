@@ -41,6 +41,28 @@ public struct DulcetServerLidarr: Hashable, Sendable {
     }
 }
 
+/// A requested album the server can't tell for certain.
+public struct DulcetServerUnmatchedAlbum: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let title: String
+    public let artist: String?
+    public init(id: String, title: String, artist: String?) { self.id = id; self.title = title; self.artist = artist }
+
+    /// MusicBrainz's search for it, by title and artist.
+    var search: URL? {
+        var parts = URLComponents(string: "https://musicbrainz.org/search")
+        parts?.queryItems = [.init(name: "query", value: [title, artist].compactMap { $0 }.joined(separator: " ")), .init(name: "type", value: "release_group")]
+        return parts?.url
+    }
+
+    /// The album's id in a pasted MusicBrainz link, or on its own. A link to something else has none.
+    static func releaseGroup(in typed: String) -> String? {
+        let typed = typed.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let id = typed.contains("/") ? typed.components(separatedBy: "/release-group/").dropFirst().first.map { String($0.prefix(36)) } : typed
+        return id.flatMap { UUID(uuidString: $0) == nil ? nil : $0 }
+    }
+}
+
 public struct DulcetServerAdminState: Hashable, Sendable {
     /// `off`, `lidarr`, `worker`, or one a later server adds; nil where the server takes no requests.
     public var deliversTo: String?
@@ -49,10 +71,12 @@ public struct DulcetServerAdminState: Hashable, Sendable {
     public var deliverySetAtStart: Bool
     public var lidarr: DulcetServerLidarr?
     public var people: [DulcetServerPerson]
+    public var unmatched: [DulcetServerUnmatchedAlbum]
 
-    public init(deliversTo: String?, approval: Bool, deliverySetAtStart: Bool, lidarr: DulcetServerLidarr?, people: [DulcetServerPerson]) {
+    public init(deliversTo: String?, approval: Bool, deliverySetAtStart: Bool, lidarr: DulcetServerLidarr?, people: [DulcetServerPerson],
+                unmatched: [DulcetServerUnmatchedAlbum] = []) {
         self.deliversTo = deliversTo; self.approval = approval; self.deliverySetAtStart = deliverySetAtStart
-        self.lidarr = lidarr; self.people = people
+        self.lidarr = lidarr; self.people = people; self.unmatched = unmatched
     }
 }
 
@@ -95,6 +119,7 @@ public protocol DulcetServerAdministering: AnyObject {
     func testLidarr(_ change: DulcetServerLidarrChange) async throws -> DulcetServerLidarrTest
     func connectLidarr(_ change: DulcetServerLidarrChange, approval: Bool) async throws -> DulcetServerAdminState
     func setPublishesPlaylists(_ on: Bool, userID: String) async throws -> DulcetServerPerson
+    func setAlbum(_ releaseGroup: String, wishID: String) async throws -> DulcetServerAdminState
     func close()
 }
 
@@ -208,6 +233,10 @@ public final class DulcetServerAdminModel {
         }
     }
 
+    func setAlbum(_ releaseGroup: String, for album: DulcetServerUnmatchedAlbum) async {
+        await run { try await $0.setAlbum(releaseGroup, wishID: album.id) }
+    }
+
     private func replace(_ person: DulcetServerPerson, in server: any DulcetServerAdministering) {
         guard self.server === server, let index = state?.people.firstIndex(where: { $0.id == person.id }) else { return }
         state?.people[index] = person
@@ -288,11 +317,17 @@ struct DulcetServerAdminLook: ViewModifier {
 struct DulcetServerAdminPage: View {
     @Bindable var model: DulcetServerAdminModel
     @State private var password = ""
+    @State private var unmatched: DulcetServerUnmatchedAlbum?
+    @State private var link = ""
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         Form {
             if let state = model.state {
                 if state.deliversTo != nil { requests(state) }
+                if !state.unmatched.isEmpty {
+                    Section(DulcetStrings.serverUnmatched) { ForEach(state.unmatched) { needsAlbum($0) } }
+                }
                 if model.picked == "lidarr" { lidarr(state) }
                 let people = state.people.filter { $0.publishesPlaylists != nil }
                 if !people.isEmpty {
@@ -325,6 +360,31 @@ struct DulcetServerAdminPage: View {
             Button(DulcetStrings.signIn) { let typed = password; password = ""; Task { await model.signIn(typed) } }
             Button(DulcetStrings.cancel, role: .cancel) { password = "" }
         }
+        .alert(unmatched?.title ?? "", isPresented: Binding(get: { unmatched != nil }, set: { if !$0 { unmatched = nil } }), presenting: unmatched) { album in
+            TextField(DulcetStrings.serverAlbumLink, text: $link).autocorrectionDisabled()
+            Button(DulcetStrings.serverAlbumUse) {
+                if let id = DulcetServerUnmatchedAlbum.releaseGroup(in: link) { Task { await model.setAlbum(id, for: album) } }
+            }
+            .disabled(DulcetServerUnmatchedAlbum.releaseGroup(in: link) == nil)
+            if let search = album.search { Button(DulcetStrings.serverAlbumSearch) { openURL(search) } }
+            Button(DulcetStrings.cancel, role: .cancel) {}
+        } message: { album in
+            if let artist = album.artist { Text(artist) }
+        }
+    }
+
+    private func needsAlbum(_ album: DulcetServerUnmatchedAlbum) -> some View {
+        Button { link = ""; unmatched = album } label: {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(album.title).dulcetForeground(.primaryTextOnWindow)
+                if let artist = album.artist { Text(artist).font(.subheadline).dulcetForeground(.secondaryTextOnWindow) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .disabled(model.isWorking)
+        .accessibilityIdentifier("dulcet.server.unmatched.\(album.id)")
     }
 
     private func requests(_ state: DulcetServerAdminState) -> some View {

@@ -76,6 +76,10 @@ final class DulcetCoreServerAdministration: DulcetServerAdministering {
         }
     }
 
+    func setAlbum(_ releaseGroup: String, wishID: String) async throws -> DulcetServerAdminState {
+        try await state { client.setAlbum(wishId: wishID, releaseGroupId: releaseGroup, completion: $0) }
+    }
+
     func close() { client.close() }
 
     private func state(_ ask: (@escaping (AppleServerAdminOutcome<AppleServerAdminStateDto>) -> Void) -> Void) async throws -> DulcetServerAdminState {
@@ -86,7 +90,8 @@ final class DulcetCoreServerAdministration: DulcetServerAdministering {
                         lidarr: state.lidarr.map {
                             DulcetServerLidarr(url: $0.url, hasKey: $0.hasKey, rootFolder: $0.rootFolder,
                                 qualityProfile: $0.qualityProfile?.intValue, metadataProfile: $0.metadataProfile?.intValue, setAtStart: $0.setAtStart)
-                        }, people: state.people.map(Self.person))
+                        }, people: state.people.map(Self.person),
+                        unmatched: state.unmatched.map { DulcetServerUnmatchedAlbum(id: $0.wishId, title: $0.title, artist: $0.artist) })
                 })
             }
         }
