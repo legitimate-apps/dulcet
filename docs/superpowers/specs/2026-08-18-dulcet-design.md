@@ -8823,7 +8823,8 @@ argue against the recorded rationale — not as filling in a blank.
 
 **2026-12-24 — Listening together (§12.16).** iPhone, iPad and Mac share one queue and one clock in a SharePlay session.
 The clock is Apple's playback coordinator, the queue a whole state with a revision that every device can change. Used
-with an iPhone and a Mac: OBSERVED within one second of each other at the end of a song.
+with an iPhone and a Mac: OBSERVED playing two seconds after joining in the middle of a song, and at the same second
+in pictures taken together.
 
 **2026-12-24 — A station passes songs that are gone (§12.12).** On Apple a "not found" that was a song's very first
 answer lost its code on the way to the core and stopped the queue; it keeps it now and the song is skipped, a library

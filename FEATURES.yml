@@ -6659,7 +6659,7 @@
       "platforms": {
         "macos": {
           "status": "partial",
-          "reason": "DulcetKit: ListenTogetherTests (songs added at the same moment all stay and every device agrees, two people skipping the same song skip one, a late listener gets the whole queue from one message, a song is matched to the same recording on another server and never to another) and twoListenersPauseSeekSkipAndEndTogether in AVPlayerEngineTests (two engines under one coordinator). Used by hand on 2026-12-24 with an iPhone: the Mac, invited through Messages, followed the next song, pause, play, a skip and a jump. Changing the queue from the Mac was not tried.",
+          "reason": "DulcetKit: ListenTogetherTests (songs added at the same moment all stay and every device agrees, two people skipping the same song skip one, a late listener gets the whole queue from one message, a song is matched to the same recording on another server and never to another) and twoListenersPauseSeekSkipAndEndTogether in AVPlayerEngineTests (two engines under one coordinator). Used by hand on 2026-12-24 with an iPhone: invited through Messages, the Mac joined in the middle of a song and played it two seconds later; next song, pause, play, a skip and a jump reached it, and pause, play, a skip and clearing the queue on the Mac reached the iPhone. A song only one of the two has was not tried.",
           "promotion_condition": {
             "status": "blocked",
             "blocked_on": "listen-together-two-device-proof",
@@ -6668,7 +6668,7 @@
         },
         "ios": {
           "status": "partial",
-          "reason": "DulcetKit: ListenTogetherTests (songs added at the same moment all stay and every device agrees, two people skipping the same song skip one, a late listener gets the whole queue from one message, a song is matched to the same recording on another server and never to another) and twoListenersPauseSeekSkipAndEndTogether in AVPlayerEngineTests (two engines under one coordinator). Used by hand on 2026-12-24 on an iPhone with a Mac: inviting through Messages while a song goes on, next song, pause, play, a skip, a jump, ten seconds without a connection, leaving, joining again and the end.",
+          "reason": "DulcetKit: ListenTogetherTests (songs added at the same moment all stay and every device agrees, two people skipping the same song skip one, a late listener gets the whole queue from one message, a song is matched to the same recording on another server and never to another) and twoListenersPauseSeekSkipAndEndTogether in AVPlayerEngineTests (two engines under one coordinator). Used by hand on 2026-12-24 on an iPhone with a Mac: inviting through Messages while a song goes on, next song, pause, play, a skip, a jump, another album, ten seconds without a connection, a locked screen, leaving, playing something else and joining again, and the end.",
           "promotion_condition": {
             "status": "blocked",
             "blocked_on": "listen-together-two-device-proof",
