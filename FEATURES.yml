@@ -6808,7 +6808,7 @@
         },
         "androidtv": {
           "status": "planned",
-          "reason": "Android TV lists and plays a smart playlist like any other and changes nothing about it; not yet run there."
+          "reason": "Android TV lists and plays a smart playlist like any other, says Smart Playlist on its page and changes nothing about it. The list, such a playlist's page and its menu were opened on an Android TV emulator on 24 December 2026 against a disposable server, and it was played from there; no UI test yet."
         }
       }
     },
