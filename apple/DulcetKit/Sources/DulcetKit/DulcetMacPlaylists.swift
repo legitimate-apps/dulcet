@@ -16,9 +16,13 @@ struct DulcetMacPlaylistsPage: View {
                     if found.isEmpty, !window.items.isEmpty {
                         DulcetMacNothingFound()
                     } else {
-                        DulcetArtworkGrid(items: found, width: width) { item, _, size in
+                        // Among what a typed word leaves, a tile's place in the list is another one.
+                        let places = found.count == window.items.count ? [:]
+                            : Dictionary(window.items.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+                        DulcetArtworkGrid(items: found, width: width) { item, index, size in
                             DulcetReaderTile(item: item, width: size, subtitle: DulcetPlaylistPresentation.line(for: item, in: library),
                                              titleLineLimit: 2, showsLibraryButtonOnCover: library == .server)
+                                .dulcetReaderRow(places[item.id] ?? index, in: model)
                         }
                     }
                 }
