@@ -184,6 +184,8 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
                     track["artists"].objects().any { SongTitles.sameArtist(it.text("name").orEmpty(), row.artist) }
             } ?: return null
         val album = track["album"] as? JsonObject
+        // Film and game music by one composer is no song to find; a film's album of songs by many artists is.
+        if (SCORE.containsMatchIn(album?.text("name").orEmpty()) && album?.get("artists").objects().any { SongTitles.sameArtist(it.text("name").orEmpty(), row.artist) }) return null
         val images = ((track["metadata"] as? JsonObject)?.get("images").objects() + listOfNotNull(track["image"] as? JsonObject, album?.get("image") as? JsonObject)).mapNotNull { it.text("path") }
         return ServiceSong(
             "", userId, track.text("provider")!!.substringBefore("--"), track.text("uri")!!, name(track), track["artists"].objects().mapNotNull { it.text("name") }.joinToString(", "),
@@ -223,6 +225,7 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         private const val ELSEWHERE = 0.2
         private const val AGAIN_MILLIS = 20 * 3_600_000L
         private const val REST_MILLIS = 45.0 * 86_400_000
+        private val SCORE = Regex("\\b(soundtrack|score|motion picture)\\b", RegexOption.IGNORE_CASE)
         private val INTEGRATED = Regex("I:\\s+(-?[0-9.]+) LUFS")
         private val OTHER_TAKE = Regex("\\b(live|remix\\w*|mix|demos?|acoustic|instrumental|karaoke|a ?cappella|unplugged|sessions?|sped up|slowed|nightcore|intro|outro|interlude|skit|commentary|version|edit|reprise|tribute)\\b", RegexOption.IGNORE_CASE)
 

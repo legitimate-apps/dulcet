@@ -56,7 +56,7 @@ class ServiceSong(
 class ServiceSongs(private val ctx: ServerContext, settings: MusicAssistantSettings?) : AutoCloseable {
     private val log = LoggerFactory.getLogger("dulcet-streaming")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val http: HttpClient = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).connectTimeout(Duration.ofSeconds(5)).build()
+    private val http: HttpClient = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).followRedirects(HttpClient.Redirect.NEVER).connectTimeout(Duration.ofSeconds(5)).build()
     internal val assistant = settings?.let { MusicAssistant(it.endpoint) }
     private val finder = assistant?.let { NewSongs(ctx, this, it, scope) }
     internal val players = settings?.let { Players(assistant!!, it, ctx.streamingSecret, PLAYERS) }
@@ -86,7 +86,20 @@ class ServiceSongs(private val ctx: ServerContext, settings: MusicAssistantSetti
         }
     }
 
+    /** Forgets songs nobody played or was offered for [KEEP_MILLIS]; until then a saved queue still finds them. */
+    internal fun forget(now: Long = System.currentTimeMillis()) = ctx.db.write {
+        val before = now - KEEP_MILLIS
+        execute("DELETE FROM service_pick WHERE retired<?", before)
+        execute("DELETE FROM service_song WHERE MAX(created,COALESCE(played,0))<? AND id NOT IN (SELECT song_id FROM service_pick)", before)
+    }
+
     init {
+        if (settings != null) scope.launch(Dispatchers.IO) {
+            while (isActive) {
+                runCatching { forget() }.onFailure { log.warn("old songs were not forgotten: {}", it.message) }
+                delay(86_400_000)
+            }
+        }
         if (settings != null) scope.launch {
             while (isActive) {
                 delay(15_000)
@@ -247,7 +260,7 @@ class ServiceSongs(private val ctx: ServerContext, settings: MusicAssistantSetti
         log.info("{} ready after {} ms", song.service, (System.nanoTime() - asked) / 1_000_000)
         return OpenSong(size, http, scope) { broken ->
             // An address stops working when Music Assistant restarts or has let go of the song.
-            if (broken == null) URI(player.uri) else players.play(player, song.uri).address
+            player.address?.takeIf { broken == null } ?: players.play(player, song.uri).address
         }
     }
 
@@ -338,6 +351,7 @@ class ServiceSongs(private val ctx: ServerContext, settings: MusicAssistantSetti
         /** A song nobody reads any more is gone after this long; a paused one is fetched again from where it stopped. */
         private const val IDLE_NANOS = 600_000_000_000L
         private const val AHEAD = 2
+        private const val KEEP_MILLIS = 90L * 86_400_000
         private const val NEAR = 5
         private const val SPARE = 3
         private const val QUIET_NANOS = 600_000_000_000L

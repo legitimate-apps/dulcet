@@ -45,6 +45,8 @@ internal class Handed(val address: URI)
 internal class Players(private val assistant: MusicAssistant, private val settings: MusicAssistantSettings, private val secret: String, count: Int) {
     inner class Player(val number: Int) {
         val udn = "uuid:" + UUID.nameUUIDFromBytes("$secret $number".toByteArray())
+        /** The song it was handed last, from Music Assistant's own stream address. */
+        @Volatile var address: URI? = null
         val lock = Mutex()
         /** Its name for Music Assistant's queue commands, known once it has signed on. */
         @Volatile var queue: String? = null
@@ -110,6 +112,7 @@ internal class Players(private val assistant: MusicAssistant, private val settin
      * takes in those that have come since and leaves out those it has lost.
      */
     suspend fun signOn() = signing.withLock {
+        learnStreams()
         val provider = assistant.call("config/providers").objects().firstOrNull { it.text("domain") == "dlna" }?.text("instance_id")
             ?: throw MusicAssistantFailure(0, "Music Assistant has no DLNA player provider")
         val held = (assistant.call("config/providers/get_value") { put("instance_id", provider); put("key", ADDRESSES) } as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
@@ -180,6 +183,19 @@ internal class Players(private val assistant: MusicAssistant, private val settin
         return ok
     }
 
+    /** Where Music Assistant serves songs, by its own account when this server signed on. A song is fetched from nowhere else, whoever hands over the address. */
+    @Volatile private var streams: Set<Pair<String, Int>> = emptySet()
+
+    private fun fromStreams(address: URI) = address.scheme == "http" && address.userInfo == null && address.host != null && (address.host to address.port) in streams
+
+    private suspend fun learnStreams() {
+        suspend fun setting(key: String) = (assistant.call("config/core/get_value") { put("domain", "streams"); put("key", key) } as? JsonPrimitive)?.contentOrNull
+        val port = setting("bind_port")?.toIntOrNull() ?: throw MusicAssistantFailure(0, "Music Assistant did not say where it serves songs")
+        val named = setting("publish_ip")?.takeUnless { it == "auto" }
+        val own = (assistant.call("info") as? JsonObject)?.text("base_url")
+        streams = listOfNotNull(named, URI(settings.endpoint.url).host, own?.let { runCatching { URI(it).host }.getOrNull() }).map { it to port }.toSet()
+    }
+
     private suspend fun xml(call: RoutingCall, text: String) = call.respondText("<?xml version=\"1.0\"?>$text", ContentType.Text.Xml)
 
     private suspend fun control(call: RoutingCall, player: Player) {
@@ -192,7 +208,7 @@ internal class Players(private val assistant: MusicAssistant, private val settin
             "SetAVTransportURI" -> {
                 val address = given["CurrentURI"].orEmpty()
                 player.uri = address; player.metadata = given["CurrentURIMetaData"].orEmpty(); player.playing = false; player.since = System.nanoTime()
-                runCatching { URI(address) }.getOrNull()?.takeIf { it.scheme == "http" && it.host != null }?.let { player.handed?.complete(Handed(it)) }
+                runCatching { URI(address) }.getOrNull()?.takeIf(::fromStreams)?.let { player.address = it; player.handed?.complete(Handed(it)) }
                 emptyList()
             }
             "Play" -> { player.since = System.nanoTime(); player.playing = true; emptyList() }
