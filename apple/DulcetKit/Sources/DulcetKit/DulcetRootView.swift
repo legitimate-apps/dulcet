@@ -777,6 +777,7 @@ private struct DulcetTabSidebarLibrary: ViewModifier {
     let store: DulcetPresentationStore
     let isRegular: Bool
     let playlists: DulcetLibraryWindowModel
+    let serverPlaylists: DulcetLibraryWindowModel
     let pinned: DulcetLibraryWindowModel
 
     private struct Source: Hashable {
@@ -785,15 +786,15 @@ private struct DulcetTabSidebarLibrary: ViewModifier {
         var pins: Int?
     }
 
-    private var playlistRows: [DulcetReaderRoute] {
-        (playlists.window?.items ?? []).filter { !$0.local }.map { .playlist($0.id) }
+    private var savedPlaylists: [DulcetReaderRoute: DulcetReaderRoute] {
+        DulcetMacSidebarContent(playlists: playlists.window?.items ?? [], serverPlaylists: serverPlaylists.window?.items ?? []).savedPlaylists
     }
 
     func body(content: Content) -> some View {
         content
             .onChange(of: Source(isRegular: isRegular, generation: store.librarySession?.readerGeneration,
                                  pins: store.librarySession?.libraryDepthRevision), initial: true) { _, _ in read() }
-            .onChange(of: playlistRows) { before, now in
+            .onChange(of: savedPlaylists) { before, now in
                 if store.sidebarListsLibrary { store.leaveDeletedPlaylist(before: before, now: now) }
             }
             .onChange(of: isRegular) { _, isRegular in
@@ -806,9 +807,11 @@ private struct DulcetTabSidebarLibrary: ViewModifier {
         pinned.close()
         guard isRegular, let session = store.librarySession else {
             playlists.close()
+            serverPlaylists.close()
             return
         }
         playlists.open(in: session)
+        serverPlaylists.open(in: session)
         if !session.libraryDepth.pins.isEmpty { pinned.open(in: session) }
     }
 }
@@ -827,7 +830,8 @@ private struct DulcetCompactShell: View {
     /// Set when a regular-width submission ends presentation, until the field is presented again.
     @State private var retainsSubmittedSearch = false
     @FocusState private var searchFieldFocused: Bool
-    @State private var sidebarPlaylists = DulcetLibraryWindowModel(query: .playlists)
+    @State private var sidebarPlaylists = DulcetLibraryWindowModel(query: .playlistsIn(.myLibrary))
+    @State private var sidebarServerPlaylists = DulcetLibraryWindowModel(query: .playlistsIn(.server))
     @State private var sidebarPinned = DulcetLibraryWindowModel(query: .pinned)
     @State private var chosenEntry: DulcetMacSidebarEntry.ID?
     private var places: [DulcetSidebarDestination] { store.destinations(DulcetIOSShell.places) }
@@ -845,7 +849,8 @@ private struct DulcetCompactShell: View {
             modernTabs
                 .tabViewStyle(.sidebarAdaptable)
                 .modifier(DulcetTabSidebarLibrary(store: store, isRegular: horizontalSizeClass == .regular,
-                                                  playlists: sidebarPlaylists, pinned: sidebarPinned))
+                                                  playlists: sidebarPlaylists, serverPlaylists: sidebarServerPlaylists,
+                                                  pinned: sidebarPinned))
                 .tabViewSearchActivation(horizontalSizeClass == .compact && !usesInlineSearch ? .searchTabSelection : .automatic)
                 .tabViewBottomAccessory(isEnabled: store.showsNowPlayingBar) {
                     DulcetNowPlayingBar(store: store, onOpen: onOpenPlayer)
@@ -861,7 +866,8 @@ private struct DulcetCompactShell: View {
             modernTabs
                 .tabViewStyle(.sidebarAdaptable)
                 .modifier(DulcetTabSidebarLibrary(store: store, isRegular: horizontalSizeClass == .regular,
-                                                  playlists: sidebarPlaylists, pinned: sidebarPinned))
+                                                  playlists: sidebarPlaylists, serverPlaylists: sidebarServerPlaylists,
+                                                  pinned: sidebarPinned))
         } else {
             TabView(selection: tabSelection) {
                 ForEach(places) { destination in
@@ -870,6 +876,7 @@ private struct DulcetCompactShell: View {
                         .tag(destination)
                 }
             }
+            .modifier(DulcetMacPlaylistDialogs(store: store))
         }
     }
 
@@ -892,9 +899,10 @@ private struct DulcetCompactShell: View {
                 libraryTab
             }
             if listsLibrary {
+                let lit = store.sidebarRow.flatMap { sidebar.entry(for: $0, chosen: chosenEntry) }
                 ForEach(sidebar.sections.filter { $0.id != .places }) { section in
                     TabSection {
-                        ForEach(section.listedEntries(folded: store.foldedLists, keeping: store.sidebarRow)) { sidebarTab($0) }
+                        ForEach(section.listedEntries(folded: store.foldedLists, keeping: lit)) { sidebarTab($0) }
                     } header: {
                         if let title = section.title { Text(title) }
                     }
@@ -902,9 +910,9 @@ private struct DulcetCompactShell: View {
                     // With only its rows hidden, the folded bar shows the section as a tab beside Library (OBSERVED on iPadOS 27).
                     .hidden(!store.sidebarListsLibrary)
                     .sectionActions {
-                        if section.id == .library, store.librarySession?.playlists != nil {
-                            Button(DulcetStrings.playlistNew, systemImage: "plus") { store.playlistDialogs.namesNew = true }
-                                .accessibilityIdentifier("dulcet.sidebar.newPlaylist")
+                        if store.offersNewPlaylist(in: section.id.library) {
+                            Button(DulcetStrings.playlistNew, systemImage: "plus") { store.playlistDialogs.namesNewIn = section.id.library }
+                                .accessibilityIdentifier(section.id.library.newPlaylistIdentifier)
                         }
                         // A tab's label takes no button, so the arrow of its Playlists row is an action here.
                         if let row = section.entries.first(where: { $0.list?.entries.isEmpty == false }), let list = row.list {
@@ -1054,6 +1062,7 @@ private struct DulcetCompactShell: View {
     private var sidebarContent: DulcetMacSidebarContent {
         listsLibrary
             ? DulcetMacSidebarContent(store: store, playlists: sidebarPlaylists.window?.items ?? [],
+                                      serverPlaylists: sidebarServerPlaylists.window?.items ?? [],
                                       pinned: sidebarPinned.window?.items ?? [])
             : DulcetMacSidebarContent(hasLibrary: false)
     }
@@ -1228,6 +1237,15 @@ struct DulcetDestinationStack: View {
         return libraryPath.wrappedValue.isEmpty
     }
 
+    /// The Library page puts its own button before the account's, which only the page that draws both can do.
+    private var rootDrawsAccount: Bool {
+#if os(iOS)
+        usesReader && sidebarRow == nil && destination == .library && store.myLibraryAvailable
+#else
+        false
+#endif
+    }
+
     var body: some View {
         // One concrete root and one destination registration survive reader/snapshot changes.
         // Group distributes a registration into its changing children; a split column or a
@@ -1254,7 +1272,7 @@ struct DulcetDestinationStack: View {
                     Color.dulcetWindow.ignoresSafeArea()
                 }
             }
-            .modifier(DulcetAccountToolbar(isEnabled: showsRoot))
+            .modifier(DulcetAccountToolbar(isEnabled: showsRoot && !rootDrawsAccount))
 #if os(macOS)
             .modifier(DulcetMacShowsPageBar())
             .modifier(DulcetMacPlayerBackButton(store: store))

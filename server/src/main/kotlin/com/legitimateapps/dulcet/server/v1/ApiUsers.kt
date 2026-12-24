@@ -164,6 +164,8 @@ class ApiUsers(private val ctx: ServerContext) {
         val user = ctx.users.byId(id) ?: return@write
         if (user.isAdmin) protectLastAdmin(id)
         execute("DELETE FROM now_playing WHERE user_id=?", id)
+        // While they are still there: what leaves a library is noted with its time, for somebody who exists.
+        execute("DELETE FROM library_item WHERE user_id=?", id)
         // The songs they added to other people's playlists stay, and nobody is named for them any more.
         playlistsChanged("p.owner_id<>${quoted(id)} AND ${addedTo(id)}")
         execute("DELETE FROM user WHERE id=?", id)

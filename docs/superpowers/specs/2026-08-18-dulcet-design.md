@@ -3419,7 +3419,10 @@ and reconciliation against a changed server item. The platform owns the **execut
   says it resumes, and it asks only about a row whose transfer ended and was recorded (`queued` or
   `interrupted`); a row still `downloading` with no task died mid-write, and its file is always
   deleted (§28, 2026-10-05). Apple resumes none; Android resumes a row of its own account that holds
-  `Range` resume data.
+  `Range` resume data. A row recorded `complete` or `stale` whose file has its recorded length stands:
+  the file is not opened and the row is not written. A missing file, or one of another length, is
+  handled as before. Playback validates the file it opens. On Apple, signing in to the account this
+  launch has already reconciled does not reconcile it again (§28, 2026-12-23).
 - **Apple: a process that dies with a download outstanding (§28, 2026-10-07).** The background
   session finishes the transfer without the app, and the next process to launch reconciles it into the
   downloaded row with the same `downloadId`. That launch may be the system's or the person's, and a
@@ -4944,7 +4947,8 @@ offline on Android; on Apple only over an empty list); `unverified(changing)` (t
 1. every list page a screen requested and received, plus at most **one page of look-ahead** past the
    viewport;
 2. every album, artist and playlist the person **opened** (the detail read, with tracks or entries);
-3. **detail look-ahead** (below): the `getAlbum` of albums in or next to the viewport;
+3. **detail look-ahead** (below): the `getAlbum` of albums in or next to the viewport, and once the
+   `getPlaylist` of playlists there;
 4. every entity returned by a search the person ran (the entities, not the result list);
 5. the metadata of every track that was queued or played — already cached by (1)–(4), because a
    track can only be queued from a screen that read it — **pinned** while it is in the queue;
@@ -4967,6 +4971,9 @@ the next viewport-height beyond it, most-central first, subject to all of:
 - online only, and not on a network the platform reports as constrained or expensive (Low Data Mode,
   a metered connection);
 - cancelled as soon as its album leaves the look-ahead region.
+
+A list of playlists reads ahead the same way, each playlist only while its songs were never read on this
+device: its row or tile shows the covers of its first songs, the same picture as its page (§18.6).
 
 At the sizes measured in §16.9 (~3 KB and ~5 ms per `getAlbum` on a LAN — a two-track album; real
 albums are larger, ASSUMED under 20 KB), a settled viewport costs under 0.5 MB and is bounded by
@@ -6338,6 +6345,7 @@ with the artist's own songs. Album and playlist headers use the same own-collect
   `getPlaylist`, one response each, cached as seen with the entries in the server's order. A
   playlist's header carries its owner, song count, duration, cover art, comment, visibility, and
   whether this account may edit it.
+  A server with a list in each library (§29.9) also says whose library a playlist is in and who may do what.
 
 **Adding songs in one pass.** Add Songs holds an ordered pending selection while the person searches and switches
 between Search and Library. Activating a song toggles it: a picked row shows a check and speaks Added, and activating
@@ -8808,6 +8816,15 @@ administrators; the grant can be seen and revoked under `/me/tokens` and ends wi
 Announced as `dulcet.session` v1; without it the app shows no administrator's page.
 The stored password goes only over HTTPS by itself; over plain HTTP the person types it. The session is
 kept in the Keychain on that device and revoked on the server when the account is removed.
+**2026-12-23 — Playlists stand in My Library and in the Server Library (`dulcetLibrary` v4, §18.6, §29.9).**
+A Dulcet Server that advertises version 4 says of every playlist whose library it is in. My Library lists the
+person's own, those shared with them by name and those they kept with +; the Server Library lists what somebody
+put there for everyone (`public`), with the maker's name. It is one playlist in either: keeping one, letting it
+go, putting it on the server and taking it out never makes a copy. Who may change the songs, the name, the
+visibility and who may delete is the server's answer per playlist and person, and the app does not work it out.
+Servers without version 4 keep the one list. In the core (SQLDelight schema v23) these facts stand on
+`cache_playlist`, and `my_library_state` holds whether the server keeps two lists and whether the account may
+publish. **OBSERVED** in `PlaylistLibrariesTest`, against an in-process server that answers by the wire contract.
 **2026-12-23 — Dulcet API v1 gains playlists made on request (§30.6).** An optional capability,
 `dulcet.playlistMaker` v1: a listener writes or picks a request, a language model outside the server makes
 the playlist from the music on it, and the result is an ordinary playlist that can be updated in place,
@@ -8837,6 +8854,16 @@ edition, and for an album that joins one that was there already, unless the pers
 copies of one release still become one, and an album that only gets another name stays added. The favourite, the
 rating and the play count of a divided album go to the part with most of its songs, of equal parts the one with
 the lowest id. The library clock `changed` moves for each person whose rows a scan rewrites.
+
+**2026-12-23 — A start no longer opens every downloaded file, and Home's stored page keeps its covers (§14.5,
+§16.14).** Reconciliation read the first 64 KiB of each finished download, checked them, and wrote the row
+again; on Apple on the main thread, once at launch and once more after signing in. OBSERVED in the iOS simulator
+with 58 songs, optimized build, five starts on a heavily loaded computer: the main thread did not rest between
+Home's first and second frame (0.46 to 0.73 s), and 0.10 to 0.33 s of that was this work. The effect on an
+iPhone is not measured yet. A finished file at its recorded length now stands without being read, and the same
+account is reconciled once. The stored page now also holds covers the app made itself and covers it had in
+another size, remembers which cards have none, and is written a second after a change and when the app leaves
+the foreground.
 
 **2026-12-23 — An added album brings its songs into My Library, and one song can leave alone (§29.9;
 `dulcetLibrary` version 3).** An added album stood under Albums only: its songs were missing under Songs, in
@@ -17937,7 +17964,7 @@ difference are recorded in `docs/dulcet-server/README.md`.
 
 ### 29.9 My Library in the apps
 
-The client side of `dulcetLibrary` v1 to v3. Code: `core/.../MyLibrary.kt` (detection, refresh, read
+The client side of `dulcetLibrary` v1 to v4. Code: `core/.../MyLibrary.kt` (detection, refresh, read
 model, presentation), the favourites outbox (`MutationField.InLibrary`), `AppleMyLibraryClient` and
 `AndroidMyLibrary`. Tests: `MyLibraryTest`, against an in-process server that follows the wire
 contract.
@@ -17963,6 +17990,25 @@ defines 70 as requested data not found and 0 as generic; 0 does not establish en
 A server advertising only a later version is treated as not advertising one this client
 implements. `CapabilitySet.dulcetLibraryVersion()`
 gives the same answer from a negotiated capability set.
+
+**Playlists in both libraries (version 4).** The app reads `getPlaylists` once and shows views of it:
+`playlists.mine`, `playlists.server`, and all of it where a person picks a playlist to add to. `.page` after a
+name is the list's own page, the only one that follows the text typed there. On each playlist the server states,
+for the person asking: `dulcetInLibrary` (own, shared with them by name, or kept), `dulcetShared`,
+`dulcetOwnerName`, `readonly` (the songs), `dulcetMayRename`, `dulcetMayDelete`, and `dulcetMayPublish`, which
+is whether they may flip `public` from what it is now. A field left out is false. `getDulcetLibrary` answers
+`publishesPlaylists` for an account that may put playlists in the Server Library. Somebody else's playlist is
+kept and let go with `addToDulcetLibrary` and `removeFromDulcetLibrary` and `playlistId`; its change waits in
+the favourites outbox with every other add and remove, under a key of its own, because keys that begin with
+`playlist.` are playlist edits. `public` is an ordinary detail of a playlist edit. A playlist is never listed by
+`getDulcetLibrary`, never a favourite and never rated. The first time a server says it keeps both lists, and
+whenever the right or the library clock moves, the list is read again; until then one's own playlists are
+taken to be in My Library.
+
+A playlist shared with people by name says so to those in it: `dulcetPeople` is how many they are, its maker
+included, and `getPlaylist` names who added each song (`dulcetAddedBy`, `dulcetAddedById`, `dulcetAddedByMe`).
+Its rows then end in a small disc with that person's initial, "Y" on one's own. A song whose adder the server
+doesn't know has none, and nobody outside the playlist is told any of this.
 
 **One seam for the wire.** Detection, paging and add/remove go through `MyLibraryTransport`.
 `OpenSubsonicMyLibraryTransport` is the only implementation; another protocol can replace it

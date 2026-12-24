@@ -217,6 +217,16 @@ know; a client reads them from `getPlaylists` by `dulcetInLibrary`. The library 
 everyone whose playlists in My Library change: kept or let go, made or deleted, shared with them or no longer,
 or taken back from everyone.
 
+`getDulcetLibrary` carries `playlistSet`, a figure over the playlists the caller can see as they are now. It is
+another one after a playlist came, went, was changed or changed library, after the people in one or their names
+changed, and after the caller's own rights did. A client reads `getPlaylists` again then, and not for every album
+added. The figure says nothing else; compare it only with the last one.
+
+Its `server` object carries `albumSet`, made the same way over every album the caller can see: which albums there
+are, and for each its name, artist, year, genre, dates, number of songs and length. It is counted once for each
+finished scan and says nothing of the caller's own plays, stars or library, so a client that holds the whole list
+reads it again only when the figure is another one.
+
 `getDulcetLibrary` carries `publishesPlaylists: true` when the calling account has the right to publish.
 Administrators always have it. For everyone else it is off until an administrator turns it on, over Dulcet
 API only (`permissions.publishPlaylists` on `PATCH /dulcet/v1/users/{userId}`). An account that already had a

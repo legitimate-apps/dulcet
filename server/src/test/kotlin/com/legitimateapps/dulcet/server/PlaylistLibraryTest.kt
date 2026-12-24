@@ -38,6 +38,8 @@ class PlaylistLibraryTest {
             val now = rest("getDulcetLibrary")["dulcetLibrary"]!!.jsonObject["changed"]?.jsonPrimitive?.content
             return (now != clock).also { clock = now }
         }
+        /** The figure over the playlists this person can see. */
+        suspend fun figure() = rest("getDulcetLibrary")["dulcetLibrary"]!!.jsonObject["playlistSet"]!!.jsonPrimitive.content
         suspend fun follow() { moved(); cursor = get("/sync/changes?start=now&types=itemState")["nextCursor"]!!.jsonPrimitive.content }
         /** The kept state the feed brought for [id], or "-" when it brought nothing. */
         suspend fun news(id: String): String {
@@ -75,8 +77,10 @@ class PlaylistLibraryTest {
         assertEquals(setOf(id), maker.library()); assertEquals(emptyList(), maker.kept())
         assertEquals(listOf(false, false, false), moved())
 
+        val unseen = everyone.map { it.figure() }
         public(id, true)
         assertEquals(listOf(false, false, false), moved(), "In the Server Library, in nobody's own yet")
+        assertTrue(everyone.zip(unseen).all { (person, before) -> person.figure() != before }, "And everyone's list has news")
         assertEquals(listOf(setOf(id), emptySet(), emptySet()), everyone.map { it.library() })
         assertNull(friend.code("addToDulcetLibrary", "playlistId" to id))
         assertEquals(200, stranger.api(HttpMethod.Put, "/me/library/$id").status.value)
@@ -89,7 +93,7 @@ class PlaylistLibraryTest {
         assertEquals(listOf(id), friend.get("/search?q=one&types=playlist&scope=library")["playlists"]!!.jsonObject["items"]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content })
         // Apps that know only artists, albums and songs meet nothing else.
         val shown = friend.rest("getDulcetLibrary")["dulcetLibrary"]!!.jsonObject
-        assertEquals(setOf("artistCount", "albumCount", "songCount", "shows", "changed", "server"), shown.keys)
+        assertEquals(setOf("artistCount", "albumCount", "songCount", "shows", "changed", "server", "playlistSet"), shown.keys)
         assertEquals(0, friend.code("getDulcetLibrary", "type" to "playlist"))
 
         // Being named and let go while everyone sees it leaves a kept one kept.

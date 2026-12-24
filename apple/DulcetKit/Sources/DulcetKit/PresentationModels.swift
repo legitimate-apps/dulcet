@@ -261,7 +261,7 @@ public enum DulcetMediaAvailability: String, Sendable, Hashable {
     case metadataOnly
 }
 
-public enum DulcetArtworkPalette: String, Sendable, Hashable, CaseIterable {
+public enum DulcetArtworkPalette: String, Sendable, Hashable, CaseIterable, Codable {
     case indigoCoral
     case mossGold
     case plumIce
@@ -272,7 +272,7 @@ public enum DulcetArtworkPalette: String, Sendable, Hashable, CaseIterable {
     case tealSun
 }
 
-public struct DulcetArtwork: Sendable, Hashable {
+public struct DulcetArtwork: Sendable, Hashable, Codable {
     public let seed: String
     public let palette: DulcetArtworkPalette
     public let remoteReference: DulcetArtworkReference?
@@ -288,7 +288,7 @@ public struct DulcetArtwork: Sendable, Hashable {
     }
 }
 
-public struct DulcetArtworkReference: Sendable, Hashable {
+public struct DulcetArtworkReference: Sendable, Hashable, Codable {
     public let serverID: String
     /// Only a key the server supplied to getCoverArt. Album and artist IDs are metadata lookups.
     public let artworkKey: String?
@@ -323,7 +323,7 @@ public enum DulcetArtworkSizeBucket: Int, Sendable, Hashable, CaseIterable {
     }
 }
 
-public struct DulcetProviderItemID: Sendable, Hashable {
+public struct DulcetProviderItemID: Sendable, Hashable, Codable {
     public let providerInstanceID: String
     public let rawID: String
 
@@ -902,6 +902,11 @@ public struct DulcetAudioFormat: Sendable, Hashable {
     /// The song's Dolby Atmos mix is what plays (spec §29.4): the plan the server accepted asked
     /// for the mix, after any fallback to stereo. Never just the song having one.
     public let isDolbyAtmos: Bool
+
+    /// What plays has lost nothing: a file of one of these kinds, not a smaller copy made from it.
+    var isLossless: Bool {
+        !isDolbyAtmos && ["FLAC", "ALAC", "WAV", "AIFF"].contains(codec.prefix { $0 != " " }.uppercased())
+    }
 
     public init(codec: String, sampleRateKilohertz: Double, isDolbyAtmos: Bool = false) {
         self.codec = codec

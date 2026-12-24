@@ -14,6 +14,7 @@ extension DulcetPresentationStore {
         case .serverSection(.albums): library.server?.albums
         case .serverSection(.songs): library.server?.songs
         case .section(.genres): library.server?.genres
+        case .serverSection(.playlists): library.server?.playlists
         case .myLibrarySection(.artists): library.artists.count
         case .myLibrarySection(.albums): library.albums.count
         case .myLibrarySection(.songs): library.songs.count
@@ -50,6 +51,12 @@ extension DulcetPresentationStore {
         }
         guard let kind, let count = libraryCount(of: route) else { return place.title }
         return DulcetStrings.libraryLine(place.title, DulcetStrings.readerCount(kind, count))
+    }
+
+    /// What Up Next says music from one of the server's lists plays from: the library, or the list itself
+    /// where the server keeps no library of the person's own.
+    func serverSourceName(orList title: String) -> String {
+        myLibraryAvailable ? DulcetLibraryPlace.server.title : title
     }
 
 #if !os(tvOS)
