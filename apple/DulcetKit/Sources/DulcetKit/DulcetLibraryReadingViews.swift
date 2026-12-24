@@ -1502,6 +1502,9 @@ struct DulcetReaderTrackRow: View {
         if let track = item.playableTrack {
             if item.isUnavailableOffline {
                 row(track).onUnavailableTap {
+#if os(iOS)
+                    if store.downloadState(for: track) != .missingFile, store.connectionNotice.say() { return }
+#endif
                     let message = store.downloadState(for: track) == .missingFile
                         ? DulcetStrings.downloadMissingOfflineHint
                         : DulcetStrings.readerPlaysOnReconnect

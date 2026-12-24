@@ -133,8 +133,9 @@ final class DulcetConnectionNotice {
     }
 
     /// Someone asked for something only the server has: a song that is not here, or a fresh page.
-    func say() {
-        guard let current else { return }
+    /// False when nothing is wrong.
+    @discardableResult func say() -> Bool {
+        guard let current else { return false }
         if !isShown, emptyPages == 0 { AccessibilityNotification.Announcement(current.title).post() }
         isShown = true
         leaving?.cancel()
@@ -143,6 +144,7 @@ final class DulcetConnectionNotice {
             guard (try? await Task.sleep(for: .seconds(UIAccessibility.isVoiceOverRunning ? 20 : 5))) != nil else { return }
             self?.isShown = false
         }
+        return true
     }
 }
 #endif
