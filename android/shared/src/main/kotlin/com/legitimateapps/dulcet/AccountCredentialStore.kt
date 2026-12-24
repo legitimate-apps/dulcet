@@ -45,6 +45,9 @@ public interface AccountCredentialStore {
     fun savedAccounts(): List<StoredAccount> = listOfNotNull(load())
     /** Strongest accepted lineage, including identity learned after a legacy credential was saved. */
     fun acceptedServerIdentity(account: StoredAccount): String = account.serverIdentity
+    /** Whether a server with another identity still holds [account]'s library: null when it does and is accepted. */
+    suspend fun checkLibrary(account: StoredAccount, request: com.legitimateapps.dulcet.core.AccountConnectionRequest):
+        com.legitimateapps.dulcet.core.DomainError? = com.legitimateapps.dulcet.core.DomainError.Protocol.ServerIdentityChanged
     /** Route enrollment is additive; unsupported stores retain single-address behavior. */
     suspend fun enrollConnections(account: StoredAccount, request: com.legitimateapps.dulcet.core.AccountConnectionRequest) {}
     fun savedAccountIds(): Set<String> = setOfNotNull(activeAccountId())
@@ -133,6 +136,16 @@ public class AndroidAccountCredentialStore public constructor(
 
     override fun acceptedServerIdentity(account: StoredAccount): String = try {
         com.legitimateapps.dulcet.core.AndroidServerIdentity.acceptedIdentity(applicationContext, account.id, account.serverIdentity)
+    } catch (failure: Exception) {
+        throw CredentialStoreException(CredentialStoreException.Reason.PersistenceFailed, failure)
+    }
+
+    override suspend fun checkLibrary(account: StoredAccount, request: com.legitimateapps.dulcet.core.AccountConnectionRequest):
+        com.legitimateapps.dulcet.core.DomainError? = try {
+        com.legitimateapps.dulcet.core.AndroidServerIdentity.checkLibrary(applicationContext, account.id,
+            acceptedServerIdentity(account), request)
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
     } catch (failure: Exception) {
         throw CredentialStoreException(CredentialStoreException.Reason.PersistenceFailed, failure)
     }

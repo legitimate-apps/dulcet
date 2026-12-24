@@ -83,6 +83,23 @@ internal class ConnectionEnrollmentStore(
         return if (published) result else snapshot(anchor)
     }
 
+    /**
+     * After the gate accepted [identity]: publishes the routes under it, and readmits the ones set
+     * aside while the server answered as another instance, also when it has gone back since.
+     */
+    fun followAcceptedIdentity(accountId: String, identity: String) {
+        val row = database.connectionsQueries.selectEnrollment(accountId).executeAsOneOrNull() ?: return
+        val anchor = OwnershipAnchor(accountId, row.ownership_anchor, row.username, identity)
+        val published = ConnectionRouteRegistry.publishedGeneration(anchor)
+        if (row.server_identity != identity || published == null) return
+        if (published == row.generation) {
+            if (ConnectionRouteRegistry.leaseFor(anchor.normalizedBaseUrl, anchor.username) != null ||
+                ConnectionRouteRegistry.identityRoute(anchor.normalizedBaseUrl, anchor.username) == null) return
+            database.connectionsQueries.advanceGeneration(accountId)
+        }
+        try { restore(anchor) } catch (_: ConnectionEnrollmentFailure) { }
+    }
+
     /** Reject received continuity violations before any later source-availability check. */
     fun validateDirectory(anchor: OwnershipAnchor, directory: ConnectionDirectory) {
         val stored = database.connectionsQueries.selectEnrollment(anchor.accountId).executeAsOneOrNull()

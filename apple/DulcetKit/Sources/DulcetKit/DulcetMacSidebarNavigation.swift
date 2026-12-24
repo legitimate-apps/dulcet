@@ -90,6 +90,7 @@ public final class DulcetMacSidebarMemory {
             case .downloaded: ["downloaded"]
             case .wishlist: ["wishlist"]
             case let .playlist(id): ["playlist", id.rawID, id.providerInstanceID]
+            case let .playlistFolder(id): ["playlistFolder", id.rawID, id.providerInstanceID]
             case let .album(id): ["album", id.rawID, id.providerInstanceID]
             case let .artist(id): ["artist", id.rawID, id.providerInstanceID]
             default: nil
@@ -112,6 +113,7 @@ public final class DulcetMacSidebarMemory {
         case "downloaded": return .page(.downloaded)
         case "wishlist": return .page(.wishlist)
         case "playlist": return id.map { .page(.playlist($0)) }
+        case "playlistFolder": return id.map { .page(.playlistFolder($0)) }
         case "album": return id.map { .page(.album($0)) }
         case "artist": return id.map { .page(.artist($0)) }
         default: return nil

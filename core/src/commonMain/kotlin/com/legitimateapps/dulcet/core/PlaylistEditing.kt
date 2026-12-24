@@ -899,11 +899,16 @@ internal class PlaylistEditor(
     suspend fun appendAlbum(playlistId: String, albumRawId: String): PlaylistEditRecord {
         reader.checkConfined()
         val cached = cache.album(albumRawId)
+        var album = albumRawId
         if (cached == null || !cached.detailComplete) {
             if (!reader.online) return PlaylistEditRecord.NotCached
-            if (reader.readAlbumDetail(albumRawId) != DetailReadResult.Read) return PlaylistEditRecord.NotCached
+            when (val read = reader.readAlbumDetail(albumRawId)) {
+                DetailReadResult.Read -> Unit
+                is DetailReadResult.Replaced -> album = read.rawId
+                else -> return PlaylistEditRecord.NotCached
+            }
         }
-        val tracks = cache.albumTracks(albumRawId).map { it.rawId }
+        val tracks = cache.albumTracks(album).map { it.rawId }
         if (tracks.isEmpty()) return PlaylistEditRecord.NotCached
         return append(playlistId, tracks)
     }
@@ -1220,9 +1225,9 @@ internal class PlaylistEditor(
         val create = rows.filterIsInstance<PendingPlaylistRow.Create>().firstOrNull()
         // A local id with no create row: created in an earlier session, or its create was undone.
         if (create == null && rawId.startsWith(LOCAL_PLAYLIST_PREFIX)) return PlaylistOverlayView(null, null, deletedLocally = true)
-        if (create != null) return PlaylistOverlayView(localHeader(create), create.songs.map(::trackItem), deletedLocally = false)
+        if (create != null) return PlaylistOverlayView(localHeader(create), trackItems(create.songs), deletedLocally = false)
         val pendingEntries = entriesAfter(rawId, rows)
-        val shownEntries = pendingEntries?.map(::trackItem) ?: entries
+        val shownEntries = pendingEntries?.let(::trackItems) ?: entries
         return PlaylistOverlayView(header?.let { overlayHeader(it, rows, pendingEntries) }, withAdders(rawId, header, shownEntries), deletedLocally = false)
     }
 
@@ -1288,10 +1293,17 @@ internal class PlaylistEditor(
         return total
     }
 
-    private fun trackItem(rawId: String): LibraryItem {
-        val member = CacheListMember(CacheItemKind.Track, rawId)
-        val pending = guarded(emptyMap()) { reader.overlay.pending(cache.serverId, setOf(member)) }[member]
-        val downloaded = guarded(emptySet()) { reader.downloads.localTrackRawIds(cache.serverId) }
+    /** The songs of a list, from one look at the pending changes and at the downloaded files, however long it is. */
+    private fun trackItems(rawIds: List<String>): List<LibraryItem> {
+        val songs = rawIds.toSet()
+        val pending = guarded(emptyMap()) {
+            reader.overlay.pending(cache.serverId, songs.mapTo(mutableSetOf()) { CacheListMember(CacheItemKind.Track, it) })
+        }
+        val downloaded = guarded(emptySet()) { reader.downloads.localTracks(cache.serverId, among = songs) }
+        return rawIds.map { trackItem(it, pending[CacheListMember(CacheItemKind.Track, it)], downloaded) }
+    }
+
+    private fun trackItem(rawId: String, pending: PendingUserState?, downloaded: Set<String>): LibraryItem {
         val playability = reader.trackPlayability(rawId, downloaded)
         return guarded(null) { cache.track(rawId) }?.toItem(pending, playability) ?: LibraryItem.Track(
             rawId = rawId, title = null, albumRawId = null, albumTitle = null, artistName = null, artistRawId = null,
@@ -1884,6 +1896,7 @@ internal class PlaylistEditor(
             outbox.remove(sent.playlistId, PlaylistRowKind.Create)
             // A download chosen while the create was pending follows the playlist to its server id.
             carryPlaylistDownloadIntent(database, cache.serverId, sent.playlistId, id, kept = !latest.cancelled)
+            carryPlaylistPlace(database, cache.serverId, sent.playlistId, id, kept = !latest.cancelled)
             if (latest.cancelled && inferred) return@transactionWithResult false
             outbox.all().filterIsInstance<PendingPlaylistRow.Create>().forEach { other ->
                 val seen = other.seenBeforeSend

@@ -856,6 +856,9 @@ internal fun parseReaderPlaylists(body: String): List<CachePlaylistRecord> {
     return container.arrayOrEmpty("playlist").map { (it as? JsonObject ?: malformed()).readerPlaylist() }
 }
 
+internal fun parseReaderPlaylistFolders(body: String): PlaylistFoldersRead =
+    ((parseLibraryEnvelope(body)?.payload ?: malformed())["playlists"] as? JsonObject ?: malformed()).readerPlaylistFolders()
+
 internal fun parseReaderPlaylist(body: String, expectedRawId: String): Pair<CachePlaylistRecord, List<CacheTrackRecord>> {
     val payload = parseLibraryEnvelope(body)?.payload ?: malformed()
     val playlist = payload["playlist"] as? JsonObject ?: malformed()

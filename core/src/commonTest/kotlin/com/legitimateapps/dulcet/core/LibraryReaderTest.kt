@@ -267,6 +267,29 @@ class LibraryReaderTest {
     }
 
     @Test
+    fun anAlbumThatAnotherReleaseReplacedOpensAsThatOneAndItsSongsAreNotGone() = readerTest { env ->
+        val reader = env.reader()
+        reader.connect()
+        val old = albumId(9)
+        val new = albumId(10)
+        reader.readAlbumDetail(old)
+        val cache = env.store.bind(ReaderEnv.BINDING)
+        val songs = env.server.albums.first { it.id == old }.songs
+        env.server.albums.first { it.id == new }.songs.apply { clear(); addAll(songs) }
+        env.server.replacedAlbums[old] = new
+        env.clock.now += 120_000
+        val pubs = Publications(env.server)
+        reader.open(LibraryQuery.Album(old), pubs)
+        advanceUntilIdle()
+
+        assertEquals(new, pubs.last.header?.rawId)
+        assertEquals(LibraryFreshness.Live, pubs.last.freshness)
+        assertEquals(listOf("$old-track-0", "$old-track-1"), pubs.ids())
+        assertEquals(true, cache.album(old)?.row?.gone)
+        assertEquals(listOf(false, false), pubs.ids().map { cache.track(it)?.row?.gone })
+    }
+
+    @Test
     fun conf83UnderTheDefaultSettingAZeroSongAlbumIsGoneNotEmpty() = readerTest { env ->
         env.server.purgeMissingAlways = false
         val reader = env.reader()

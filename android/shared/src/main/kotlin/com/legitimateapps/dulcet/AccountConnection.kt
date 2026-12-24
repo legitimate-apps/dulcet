@@ -26,6 +26,7 @@ public suspend fun connectAndSaveAccount(
     store: AccountCredentialStore,
     stillWanted: () -> Boolean = { true },
     replacement: AccountReplacement? = null,
+    checkLibrary: suspend (StoredAccount, AccountConnectionRequest) -> DomainError? = store::checkLibrary,
 ): AccountConnectOutcome {
     // Preserve the selection snapshot across authentication. The confirmed canonical principal,
     // origin and server identity decide continuity; typed case and password refresh do not.
@@ -53,7 +54,13 @@ public suspend fun connectAndSaveAccount(
                         (it.username == username || (it == previousActive && it.username == request.username && it.password == request.password))
                 }
                 if (store.load() != previousActive) return AccountConnectOutcome.Superseded
-                val previousIdentity = previous?.let(store::acceptedServerIdentity).orEmpty()
+                var previousIdentity = previous?.let(store::acceptedServerIdentity).orEmpty()
+                if (previous != null && policy.mayHoldTheSameLibrary(previousIdentity, result.account.serverIdentity)) {
+                    val error = checkLibrary(previous, request.copy(serverUrl = previous.serverUrl))
+                    if (!stillWanted()) return AccountConnectOutcome.Superseded
+                    if (error == null) previousIdentity = result.account.serverIdentity
+                    else if (error != DomainError.Protocol.ServerIdentityChanged) return AccountConnectOutcome.Failed(error)
+                }
                 val confirmsSaved = previous != null && policy.canContinue(previous.serverUrl, previous.username,
                     previousIdentity, result.account.normalizedBaseUrl, username, result.account.serverIdentity)
                 // Exact saved credentials can also learn a canonical spelling from getUser. An
@@ -64,8 +71,10 @@ public suspend fun connectAndSaveAccount(
                 val confirmed = StoredAccount(previous?.id.orEmpty(), serverName, result.account.normalizedBaseUrl,
                     username, request.password, request.allowLocalHttp, result.account.serverIdentity)
                 if (previous != null && !continuesSaved) {
-                    if (replacement == null || !replacement.confirmAndRemove(previous, stillWanted))
+                    if (replacement == null || !replacement.confirmAndRemove(previous, stillWanted)) {
+                        com.legitimateapps.dulcet.core.AndroidServerIdentity.libraryQuestionAnswered(previous.id)
                         return AccountConnectOutcome.Superseded
+                    }
                 }
                 if (!stillWanted()) return AccountConnectOutcome.Superseded
                 val changesSelection = previous?.id != previousActive?.id || !continuesSaved

@@ -22,6 +22,7 @@ public enum class ArtworkEntity(public val placeholder: androidx.compose.ui.grap
     Album(DulcetIcons.Album),
     Artist(DulcetIcons.Person),
     Playlist(DulcetIcons.PlaylistPlay),
+    PlaylistFolder(DulcetIcons.Folder),
     Song(DulcetIcons.MusicNote),
 }
 

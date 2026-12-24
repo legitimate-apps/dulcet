@@ -976,7 +976,7 @@ extension DulcetReaderItem {
         switch kind {
         case .album: .album(rawID: id.rawID)
         case .playlist: .playlist(rawID: id.rawID)
-        case .artist, .track, .genre: nil
+        case .artist, .track, .genre, .playlistFolder: nil
         }
     }
 
@@ -986,6 +986,7 @@ extension DulcetReaderItem {
         case .album: .album(id)
         case .artist: .artist(id)
         case .playlist: .playlist(id)
+        case .playlistFolder: .playlistFolder(id)
         case .genre: .genre(displayTitle)
         case .track: nil
         }
@@ -1335,6 +1336,7 @@ struct DulcetReaderTile: View {
 #endif
         case .artist: item.albumCount.map(DulcetStrings.artistReleaseCount) ?? ""
         case .playlist: item.songCount.map { DulcetStrings.readerCount(.tracks, $0) } ?? ""
+        case .playlistFolder: item.playlistCount.map { DulcetStrings.readerCount(.playlists, $0) } ?? ""
         case .genre: DulcetStrings.readerGenreSummary(albums: item.albumCount, songs: item.songCount)
         case .track: DulcetStrings.artistNames(item.artistName.map { [$0] } ?? [])
         }
@@ -1379,7 +1381,7 @@ struct DulcetReaderListRow: View {
 
 #if os(iOS)
     private var unscaledArtworkSize: CGFloat {
-        item.kind == .playlist ? DulcetMetrics.playlistRowArtworkSize : DulcetMetrics.rowArtworkSize
+        item.kind == .playlist || item.kind == .playlistFolder ? DulcetMetrics.playlistRowArtworkSize : DulcetMetrics.rowArtworkSize
     }
 #elseif os(macOS)
     private let unscaledArtworkSize = DulcetMetrics.macArtistRowArtworkSize
@@ -1506,6 +1508,7 @@ struct DulcetReaderListRow: View {
             [showsCounts ? item.songCount.map { DulcetStrings.readerCount(.tracks, $0) } : nil, DulcetPeopleLine.inList(item.standing)?.text,
              DulcetPlaylistPresentation.status(of: item)]
                 .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " \u{00B7} ")
+        case .playlistFolder: item.playlistCount.map { DulcetStrings.readerCount(.playlists, $0) } ?? ""
         case .genre: DulcetStrings.readerGenreSummary(albums: item.albumCount, songs: item.songCount)
         case .album: item.albumSubtitle
         case .track: ""
@@ -1759,6 +1762,8 @@ private struct DulcetReaderQueueDragSource: ViewModifier {
         if item.kind == .album {
             content.dulcetMacPlaylistDragSource(store: store, id: item.id, artwork: item.artwork,
                                                 addition: .album(item.id.rawID, title: item.displayTitle))
+        } else if item.kind == .playlist || item.kind == .playlistFolder {
+            content.dulcetMacPlaylistMoveSource(store: store, item: item)
         } else {
             content
         }
@@ -1789,7 +1794,7 @@ private struct DulcetReaderItemContextMenu: ViewModifier {
 #if os(tvOS)
         content.contextMenu { menuItems }
 #elseif os(iOS)
-        if item.isQueueDraggable {
+        if item.isQueueDraggable || item.kind == .playlistFolder {
             // The system preview: an album or a playlist is also a drag source onto the queue,
             // which a custom preview stops from lifting out of the open menu (TRAPS 48). The shape
             // keeps that preview the row itself, lifted in place on a rounded platter: without it
@@ -1866,6 +1871,16 @@ struct DulcetReaderItemMenuItems: View {
 
     @ViewBuilder
     var body: some View {
+        if item.kind == .playlistFolder {
+#if !os(tvOS)
+            DulcetPlaylistFolderMenuItems(item: item)
+#endif
+        } else {
+            musicItems
+        }
+    }
+
+    @ViewBuilder private var musicItems: some View {
 #if os(iOS)
         if collapsesPlayActions && item.trackListQuery != nil {
             if let target = item.favouriteTarget { DulcetMyLibraryButton(target: target, menu: true) }
@@ -2113,9 +2128,9 @@ struct DulcetReaderListBody<Rows: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
             if let window = model.window {
-                if case let .unavailable(reason) = window.freshness, window.items.isEmpty {
+                if case let .unavailable(reason) = window.freshness, window.listsNothing {
                     DulcetReaderUnavailableView(reason: reason, subject: subject)
-                } else if window.items.isEmpty, window.freshness != .loading, window.itemsState != .loading {
+                } else if window.listsNothing, window.freshness != .loading, window.itemsState != .loading {
                     Group {
                         if let emptyState {
                             DulcetStateMessage(symbol: emptyState.systemImage, title: emptyState.title,
@@ -3097,6 +3112,7 @@ struct DulcetReaderRouteView: View {
         case let .album(id): DulcetReaderTrackListPage(query: .album(rawID: id.rawID), kind: .album, id: id)
         case let .downloadedAlbum(id): DulcetDownloadedAlbumPage(id: id)
         case let .playlist(id): DulcetPlaylistPage(id: id)
+        case let .playlistFolder(id): DulcetPlaylistsView(folder: id)
         case let .artist(id): DulcetReaderArtistPage(id: id)
         case let .artistTopSongs(id): DulcetArtistTopSongsPage(id: id)
 #if os(macOS)

@@ -168,6 +168,7 @@ struct DulcetNowPlayingBar: View {
         let size: CGFloat = 36
         if !store.snapshot.playbackFailed, let player = store.snapshot.nowPlaying {
             DulcetPlayerTrackArtwork(artwork: player.current.artwork, size: size)
+                .id(store.playerCoverArrivals)
                 .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
                 .overlay {
                     if isBuffering {

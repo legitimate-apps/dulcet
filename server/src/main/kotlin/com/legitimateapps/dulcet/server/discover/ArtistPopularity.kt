@@ -8,15 +8,16 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** One of an artist's recordings as an outside popularity source ranks it, most popular first: how often it was played, and by how many people. */
 data class PopularRecording(val recordingMbid: String?, val title: String, val listens: Long, val listeners: Long = 0)
 
 /**
  * Looks up queued artists in the background, one at a time; one already waiting is not queued twice. What somebody is
- * looking at goes [first][add]. An outside service that doesn't answer is left alone for a while and asked again.
+ * looking at goes [first][add]; before each of the others passes [between]. An outside service that doesn't answer is left alone for a while and asked again.
  */
-internal class ArtistLookupQueue(private val scope: CoroutineScope, private val tries: Int = 1, private val lookup: suspend (String) -> Unit) : AutoCloseable {
+internal class ArtistLookupQueue(private val scope: CoroutineScope, private val tries: Int = 1, private val between: Long = 0, private val lookup: suspend (String) -> Unit) : AutoCloseable {
     private val waiting = LinkedHashSet<String>()
     private val urgent = LinkedHashSet<String>()
     private var running: String? = null
@@ -27,6 +28,7 @@ internal class ArtistLookupQueue(private val scope: CoroutineScope, private val 
     init {
         scope.launch {
             for (more in work) while (true) {
+                if (between > 0) withTimeoutOrNull(between) { while (nobodyLooks()) work.receive() }
                 val id = next() ?: break
                 try { for (left in tries - 1 downTo 0) if (done(id, left)) break }
                 catch (e: CancellationException) { throw e }
@@ -41,6 +43,8 @@ internal class ArtistLookupQueue(private val scope: CoroutineScope, private val 
         catch (e: UpstreamUnavailable) { if (left == 0) return true; delay((e.retryAfterMillis ?: 0).coerceIn(PAUSE, 60 * PAUSE)) }
         return false
     }
+
+    private fun nobodyLooks() = synchronized(waiting) { urgent.isEmpty() && waiting.isNotEmpty() }
 
     private fun next(): String? = synchronized(waiting) {
         val from = if (urgent.isNotEmpty()) urgent else waiting
@@ -58,7 +62,7 @@ internal class ArtistLookupQueue(private val scope: CoroutineScope, private val 
         }
         work.trySend(Unit)
     }
-    override fun close() { work.close(); scope.cancel() }
+    override fun close() { scope.cancel(); work.close() }
 
     private companion object { const val PAUSE = 60_000L }
 }
@@ -78,11 +82,13 @@ class ArtistPopularity(
     private val known: KnownSongs,
     private val songs: SongPopularity,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    between: Long = 4_000,
 ) : AutoCloseable {
     private val counts = ArtistLookupQueue(scope) { mbid ->
         listenBrainz.topRecordingsForArtist(mbid)?.let { answer -> songs.artists(mbid).forEach { store(it, answer.value) } }
     }
-    private val lists = ArtistLookupQueue(scope, tries = 3) { artist ->
+    // A library's worth of artists takes an hour or so the first time: nobody waits for it, and Deezer isn't ours to hurry.
+    private val lists = ArtistLookupQueue(scope, tries = 3, between = between) { artist ->
         if (known.due(listOf(artist)).isEmpty()) return@ArtistLookupQueue
         known.ask(artist)
         val mbid = songs.mbid(artist)

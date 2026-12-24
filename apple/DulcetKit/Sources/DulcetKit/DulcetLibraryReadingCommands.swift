@@ -29,6 +29,8 @@ private struct DulcetNewPlaylistMenuItem: View {
         Button(DulcetStrings.playlistNewEllipsis) { store.playlistDialogs.namesNewIn = .myLibrary }
             .keyboardShortcut("n", modifiers: .command)
             .disabled(store.librarySession?.playlists == nil)
+        Button(DulcetStrings.folderNewPlaylistFolder) { store.playlistDialogs.namesNewFolder = .init() }
+            .disabled(store.librarySession?.playlistFolders?.tree == nil)
     }
 }
 

@@ -6616,6 +6616,62 @@
       }
     },
     {
+      "id": "playlists.folders",
+      "title": "Folders of playlists: a person's own, in one another if they like, made, filled, renamed and deleted with or without a connection; deleting one keeps its playlists",
+      "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#299-my-library-in-the-apps",
+      "gates": [
+        "account:authenticated",
+        "extension:dulcetPlaylistFolders:1"
+      ],
+      "conformance": [],
+      "platforms": {
+        "macos": {
+          "status": "partial",
+          "reason": "Server: PlaylistFoldersTest in :server:test. Core: PlaylistFoldersTest in :core:jvmTest (a folder made, filled, renamed, put into another and deleted without a connection is there at once and on the server after the next one, and a move the server refuses is taken back and said). Making one from the File menu and from a folder's page, dragging playlists into it and out of it in the sidebar and onto its tile, a folder in a folder, renaming, deleting a full one, and dropping a song on a playlist inside one were used in the Mac app against a disposable Dulcet Server; not yet a UI test.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "playlist-folders-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server, make a folder on this platform, put a playlist into it, delete the folder and read each step back from the server."
+          }
+        },
+        "ios": {
+          "status": "partial",
+          "reason": "Server: PlaylistFoldersTest in :server:test. Core: PlaylistFoldersTest in :core:jvmTest (a folder made, filled, renamed, put into another and deleted without a connection is there at once and on the server after the next one, and a move the server refuses is taken back and said). Making one, moving playlists and folders by holding them, a new playlist inside one, a shared playlist marked New through its folder and left from inside it, all of it without a connection, across a restart and with another device moving the same folders, were used on an iPhone 18 Pro simulator against a disposable Dulcet Server, in light and dark and with the largest text; not yet a UI test.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "playlist-folders-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server, make a folder on this platform, put a playlist into it, delete the folder and read each step back from the server."
+          }
+        },
+        "ipados": {
+          "status": "partial",
+          "reason": "Server: PlaylistFoldersTest in :server:test. Core: PlaylistFoldersTest in :core:jvmTest (a folder made, filled, renamed, put into another and deleted without a connection is there at once and on the server after the next one, and a move the server refuses is taken back and said). Folders in the sidebar and on the page, a folder's own page and moving a playlist by holding it were used on an iPad simulator against a disposable Dulcet Server; not yet a UI test.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "playlist-folders-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server, make a folder on this platform, put a playlist into it, delete the folder and read each step back from the server."
+          }
+        },
+        "tvos": {
+          "status": "partial",
+          "reason": "Apple TV opens folders and plays what is in them, and changes nothing about them. The list with folders first, a folder with another in it and a playlist inside were opened on an Apple TV simulator against a disposable Dulcet Server; not yet a UI test.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "playlist-folders-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server, open a folder on Apple TV and play a playlist in it."
+          }
+        },
+        "android": {
+          "status": "planned",
+          "reason": "Android opens folders and plays what is in them, and changes nothing about them; not yet run there."
+        },
+        "androidtv": {
+          "status": "planned",
+          "reason": "Android TV opens folders and plays what is in them, and changes nothing about them; not yet run there."
+        }
+      }
+    },
+    {
       "id": "playlists.made",
       "title": "Playlists made on request by a model outside the server: from an idea, an artist's Essentials or one's own words; updated in place, undone once, copied to a playlist that stays",
       "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#306-optional-playlists-made-on-request",

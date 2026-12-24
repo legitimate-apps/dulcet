@@ -1123,6 +1123,23 @@ No admin Wishlist tool exists. Client `/rest` contracts are
 [dulcetDiscover](../dulcet-server/dulcet-discover-extension.md) and
 [dulcetWishlist](../dulcet-server/dulcet-wishlist-extension.md).
 
+## Optional playlist folders, version 1
+
+`dulcet.playlistFolders` is how a user sorts the playlists of their My Library. Folders are the user's own: nobody
+else sees them, and a shared playlist can be in another folder for each of its people.
+
+| Resource | Scope |
+|---|---|
+| GET, POST `/me/playlist-folders` | user:read, user:write |
+| PATCH, DELETE `/me/playlist-folders/{folderId}` | user:write, user:delete |
+| PUT, DELETE `/me/playlist-folders/{folderId}/playlists/{playlistId}` | user:write |
+
+`parentId` puts a folder into another one; null is the top. Deleting a folder deletes no playlist: what was in it moves
+up to where it was. Moving a folder into itself, or into one below it, is `409 conflict`. A playlist is in one folder at
+most, so putting it into another takes it out of the first. The change feed doesn't carry folders; read them again when
+your view opens. An app that uses `/rest` finds the same in
+[dulcetPlaylistFolders](../dulcet-server/dulcet-playlist-folders-extension.md).
+
 ## Optional playlist maker, version 1
 
 `dulcet.playlistMaker` lets a listener ask for a playlist in their own words and have a language
