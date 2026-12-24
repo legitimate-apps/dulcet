@@ -6,7 +6,8 @@ import SwiftUI
 @MainActor
 @Observable
 final class DulcetMacPlaylistDialogState {
-    var namesNew = false
+    /// The library the new playlist is made for, while its name is asked for.
+    var namesNewIn: DulcetLibraryPlace?
     var renames: DulcetReaderItem?
     var addsSongsTo: DulcetProviderItemID?
 }
@@ -17,10 +18,12 @@ struct DulcetMacPlaylistDialogs: ViewModifier {
     let store: DulcetPresentationStore
 
     func body(content: Content) -> some View {
-        @Bindable var dialogs = store.playlistDialogs
+        let dialogs = store.playlistDialogs
         content
-            .dulcetPlaylistNamePrompt(isPresented: $dialogs.namesNew, title: DulcetStrings.playlistNew, initial: "",
-                                      confirm: DulcetStrings.playlistCreate, onSubmit: create)
+            .dulcetPlaylistNamePrompt(
+                isPresented: Binding(get: { dialogs.namesNewIn != nil }, set: { if !$0 { dialogs.namesNewIn = nil } }),
+                title: DulcetStrings.playlistNew, initial: "", confirm: DulcetStrings.playlistCreate
+            ) { [library = dialogs.namesNewIn] name in create(named: name, in: library ?? .myLibrary) }
             .dulcetPlaylistNamePrompt(
                 isPresented: Binding(get: { dialogs.renames != nil }, set: { if !$0 { dialogs.renames = nil } }),
                 title: DulcetStrings.playlistRename, initial: dialogs.renames?.displayTitle ?? "",
@@ -37,9 +40,9 @@ struct DulcetMacPlaylistDialogs: ViewModifier {
     }
 
     /// Makes the playlist and opens it, as Music does, ready for its first songs.
-    private func create(named name: String) {
+    private func create(named name: String, in library: DulcetLibraryPlace) {
         guard let session = store.librarySession, let account = session.account?.providerInstanceID else { return }
-        session.playlists?.perform(.create(name: name, songs: []), showsResult: true) { result in
+        session.playlists?.perform(.create(name: name, songs: [], inServerLibrary: library == .server), showsResult: true) { result in
             guard result.record == .pending, let playlist = result.localID else { return }
             store.openLibraryRow(.playlist(DulcetProviderItemID(providerInstanceID: account, rawID: playlist)))
         }

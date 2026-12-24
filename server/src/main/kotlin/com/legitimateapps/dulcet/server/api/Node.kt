@@ -18,6 +18,9 @@ class Node(val name: String) {
     private val order = ArrayList<String>()
     var value: String? = null
 
+    /** Another of the same, to say more on: a song that stands in a list twice is one node read once. */
+    fun copy(): Node = Node(name).also { it.attributes += attributes; it.singles += singles; lists.forEach { (key, nodes) -> it.lists[key] = nodes.toMutableList() }; it.stringLists += stringLists; it.order += order; it.value = value }
+
     operator fun set(key: String, value: Any?) {
         when (value) {
             null -> attributes.remove(key)

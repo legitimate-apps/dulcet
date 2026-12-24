@@ -18,6 +18,7 @@ struct DulcetMacLibraryArtistPage: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: DulcetSpacing.xl) {
                         header(albums)
+                        DulcetArtistPlaylistRow(id: artist.id)
                         ForEach(albums) { album in
                             DulcetMacLibraryArtistAlbumView(album: album, width: geometry.size.width - 2 * inset)
                         }
@@ -28,6 +29,7 @@ struct DulcetMacLibraryArtistPage: View {
                 .modifier(DulcetSystemScrollChrome())
             }
             .accessibilityIdentifier("dulcet.myLibrary.artist")
+            .dulcetReadsPlaylist(store, ofArtist: artist.id)
         }
     }
 

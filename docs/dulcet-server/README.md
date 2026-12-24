@@ -23,6 +23,11 @@ docker run -p 4533:4533 -v /path/to/music:/music:ro -v dulcet-data:/data \
   -e DULCET_ADMIN_USER=admin -e DULCET_ADMIN_PASSWORD=change-me dulcet-server
 ```
 
+### Upgrading
+
+A private playlist is private from administrators too since database schema 16 (December 2026). If you go back to
+a version from before that, administrators see other people's private playlists again while it runs.
+
 ### Settings
 
 Each setting can be given as `--name=value` or in the environment as `DULCET_NAME`.
@@ -39,6 +44,7 @@ Each setting can be given as `--name=value` or in the environment as `DULCET_NAM
 | `rescan-interval` | `0` (off) | Seconds between quiet change checks. |
 | `scan-on-start` | `true` | Scan once at start. |
 | `covers-ahead` | `on` | Read covers before a page asks for them; `off` turns it off. |
+| `playlists-per-day` | `30` | How many playlists one account may have a model make in a day; `0` allows none. |
 | `public-url` | request origin | Legacy single-route server origin for metadata behind a proxy; configured routes take precedence. |
 | `routes` | empty | JSON array of exact client-facing HTTPS bases and publication policy; see [connections](connections.md). |
 | `legacy-ownership-anchors` | empty | JSON array attesting exact historical ownership URLs for preserving HTTPS upgrades; never routable alternatives. |
@@ -256,9 +262,38 @@ Fixed during bring-up, each found by a suite:
 - `getTranscodeStream` error shapes were wrong.
 - songLyrics v2 was missing.
 - `X-Total-Count` was missing.
-- Playlist `readonly`, the admin view and empty-edit semantics were wrong.
+- Playlist `readonly`, the admin view and empty-edit semantics were wrong. The admin view was made to match
+  Navidrome then and differs on purpose since 2026-12-23: an admin does not see another user's private playlist
+  (not listed, error 70), so CONF-91's record of the admin override is Navidrome's alone. While a playlist is
+  public, an admin can change it (spec §29.4).
 - Scrobbles of unknown ids were rejected.
 - A 2400-entry playlist replace was cut to 999 entries by Ktor's 1000-parameter limit.
+
+## Playlists made on request
+
+A listener can ask for a playlist in their own words and have a language model make it from the music on this
+server ([the contract](../dulcet-api/README.md#optional-playlist-maker-version-1)). The model runs outside the
+server, in a small program that needs nothing but Python: `server/playlist-maker/playlist_maker.py`. It can run on
+any machine that reaches the server, and starts whatever command line agent you give it, on your own account with
+that agent's maker. The agent has to read an MCP server over HTTP and take its request from standard input.
+
+1. Mint a token that fetches playlist jobs, each with what its model needs, and opens nothing else:
+   `dulcet-server user token USER --data=DIR --scopes=playlist:make`
+2. Write `CONFIG.json` as the program's own help describes: the server's address, the token and one command for
+   each maker. Listeners choose between the makers by name; the first is the one they get if they don't choose.
+3. Start `python3 playlist_maker.py CONFIG.json` and keep it running the way you keep other services running.
+
+The apps offer playlists once a maker has been seen, and say so when it is away. What a model is told with a request
+can be read in the app first: the artists on the server, what the listener plays and what they wrote about themselves.
+Two things are told without that. The ideas it suggests once a day are made from the same, with the names of the
+listener's playlists and of the ideas they passed on. And while it makes a playlist it looks up songs, and reads when
+and how often the listener played them, their ratings and favorites, and the lyrics. Choose an agent you would tell
+all that.
+
+Titles, names and lyrics come from files and from other people, so a model may read words in them that are meant to
+steer it. Give the agent the tools of the job and nothing else: no shell, no files, no web. The example in the
+program's help does that for Claude Code. An app that uses `/rest` finds the same requests in
+[dulcetPlaylistMaker](dulcet-playlist-maker-extension.md).
 
 ## Discover and Wishlist
 

@@ -20,7 +20,7 @@ struct DulcetTouchLibraryRoot: View {
 
     var body: some View {
         // Opened outside the List, whose lazy rows may never appear to start a read.
-        DulcetReaderScreen(query: .playlists) { playlists in
+        DulcetReaderScreen(query: .playlistsIn(.myLibrary)) { playlists in
             DulcetReaderScreen(query: .homeRow(.recentlyAdded)) { newest in
                 GeometryReader { geometry in
                     if isChoosingRows {
@@ -108,6 +108,7 @@ struct DulcetTouchLibraryRoot: View {
             switch entry.row {
             case .downloaded: store.downloadsEnabled
             case .requests: store.hasRequests
+            case .playlists: place == .myLibrary || store.hasServerPlaylists
             default: true
             }
         }

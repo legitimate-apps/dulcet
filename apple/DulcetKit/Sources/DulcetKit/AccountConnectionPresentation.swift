@@ -1548,6 +1548,9 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                 }
                 self.forgetArtworkOwners()
                 self.artworkMemoryCache.remove(serverID: retiringID)
+#if !os(tvOS)
+                DulcetCollage.shown.remove(serverID: retiringID)
+#endif
                 if let remover = self.artworkFetcher as? any DulcetArtworkCacheRemoving {
                     await remover.removeCachedArtwork(serverID: retiringID)
                 }
@@ -2874,6 +2877,9 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                 }
                 if let removedServerID {
                     self?.artworkMemoryCache.remove(serverID: removedServerID)
+#if !os(tvOS)
+                    DulcetCollage.shown.remove(serverID: removedServerID)
+#endif
                     if let cacheRemover { await cacheRemover.removeCachedArtwork(serverID: removedServerID) }
                 }
                 guard !Task.isCancelled else {

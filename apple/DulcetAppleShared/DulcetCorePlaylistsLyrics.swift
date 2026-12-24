@@ -20,8 +20,10 @@ extension DulcetCoreLibraryReader: DulcetPlaylistEditing {
             MainActor.assumeIsolated { completion(copy) }
         }
         switch edit {
-        case let .create(name, songs):
-            _ = playlists.create(name: name, songRawIds: songs, completion: done)
+        case let .create(name, songs, inServerLibrary):
+            _ = playlists.create(name: name, songRawIds: songs, inServerLibrary: inServerLibrary, completion: done)
+        case let .publish(playlistID, inServerLibrary):
+            _ = playlists.setInServerLibrary(playlistId: playlistID, inServerLibrary: inServerLibrary, completion: done)
         case let .rename(playlistID, name):
             _ = playlists.rename(playlistId: playlistID, name: name, completion: done)
         case let .append(playlistID, songs):

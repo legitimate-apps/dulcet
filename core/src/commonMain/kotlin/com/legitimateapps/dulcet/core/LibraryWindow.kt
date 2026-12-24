@@ -414,7 +414,7 @@ internal abstract class ReaderHandle(
             val item: LibraryItem = row.album?.toItem(overlay)
                 ?: row.artist?.toItem(overlay)
                 ?: row.track?.toItem(overlay, reader.trackPlayability(row.rawId, downloaded))
-                ?: row.playlist?.toItem()
+                ?: row.playlist?.let { reader.playlistOverlay.item(it, overlay) }
                 ?: LibraryItem.Genre(row.rawId)
             items += item
             positions += row.position
@@ -456,7 +456,7 @@ internal data class ListRequestSpec(
                 val artists = parseReaderArtists(it)
                 ParsedList(artists.map { a -> CacheListMember(CacheItemKind.Artist, a.rawId) }, CacheEntities(artists = artists))
             }
-            LibraryQuery.Playlists, LibraryQuery.PlaylistsPage -> whole("getPlaylists", emptyMap()) {
+            is LibraryQuery.PlaylistList -> whole("getPlaylists", emptyMap()) {
                 val playlists = parseReaderPlaylists(it)
                 ParsedList(playlists.map { p -> CacheListMember(CacheItemKind.Playlist, p.rawId) }, CacheEntities(playlists = playlists))
             }
@@ -996,7 +996,26 @@ internal class ListWindow(
     /** A whole (unpaged) list is re-read by every revalidation; a paged one keeps the 60-second rule. */
     override fun readsOnReconnect(): Boolean = !spec.paged || needsRevalidation()
 
-    override fun mentionsAny(rawIds: Set<String>): Boolean = published.any { it.rawId in rawIds }
+    override fun mentionsAny(rawIds: Set<String>): Boolean =
+        published.any { it.rawId in rawIds } || playlistsListed.any { it in rawIds }
+
+    /** Every playlist the server's list has, shown here or not: one kept or put in the Server Library comes into view by that. */
+    private var playlistsListed: Set<String> = emptySet()
+
+    /** What a list of playlists shows of [read], with pending changes: all of it, or one library's (§29.9), sorted and filtered. */
+    private fun playlistsShown(read: List<LibraryItem>): List<LibraryItem> {
+        playlistsListed = read.mapTo(mutableSetOf()) { it.rawId }
+        val all = reader.playlistOverlay.overlayList(read)
+        val shown = when (query) {
+            is LibraryQuery.MyPlaylists -> all.filter { it is LibraryItem.Playlist && it.inMyLibrary }
+            is LibraryQuery.ServerPlaylists -> all.filter { it is LibraryItem.Playlist && it.inServerLibrary }
+            else -> all
+        }
+        return reader.applyCategory(
+            shown, if (query is LibraryQuery.ServerPlaylists) "server.playlists" else "playlists", fallbackSort = "title",
+            hidesNothing = (query as? LibraryQuery.PlaylistList)?.isPage != true,
+        )
+    }
 
     override fun awaitsQuietEpoch(): Boolean = when (cache.listState(spec.listKey)?.coverage) {
         CacheCoverage.UnverifiedChanging -> true
@@ -1603,7 +1622,7 @@ internal class ListWindow(
         viewport = visiblePositions.min()..visiblePositions.max()
         viewportFirstRawId = published.getOrNull(from)?.rawId
         viewportSerial += 1
-        if (query is LibraryQuery.AlbumList && published.isNotEmpty()) {
+        if ((query is LibraryQuery.AlbumList || query is LibraryQuery.PlaylistList) && published.isNotEmpty()) {
             val itemsFrom = firstIndex.coerceIn(0, published.lastIndex)
             val itemsTo = lastIndex.coerceIn(itemsFrom, published.lastIndex)
             reader.lookAhead.viewportChanged(this, published, itemsFrom, itemsTo)
@@ -1908,10 +1927,7 @@ internal class ListWindow(
         // Pending playlist creates, deletes and renames are overlaid like a pending star (§18.6).
         val items = when (val current = query) {
             // Sorted here from the start: `getPlaylists` promises no order, and the list is all here.
-            LibraryQuery.Playlists, LibraryQuery.PlaylistsPage -> reader.applyCategory(
-                reader.playlistOverlay.overlayList(read), "playlists", fallbackSort = "title",
-                hidesNothing = query == LibraryQuery.Playlists,
-            )
+            is LibraryQuery.PlaylistList -> playlistsShown(read)
             is LibraryQuery.Artists -> reader.applyCategory(read, "artists", preserveServerTitleOrder = true)
             is LibraryQuery.AlbumList -> arrangeAlbums(read)
             is LibraryQuery.Songs -> arrangeSongs(read, keepsOrder = songsOrder?.whole != true)
@@ -2034,7 +2050,7 @@ internal class ListWindow(
                     if (current is LibraryQuery.SongsFound) songs.filter { it.hasEveryWordOf(current.text) } else songs
                 }
                 // Never read, offline: only playlists created on this device can be shown.
-                LibraryQuery.Playlists, LibraryQuery.PlaylistsPage -> reader.playlistOverlay.overlayList(emptyList())
+                is LibraryQuery.PlaylistList -> playlistsShown(emptyList())
                 else -> emptyList()
             }
         } else {
@@ -2044,9 +2060,6 @@ internal class ListWindow(
             is LibraryQuery.Songs -> songsChoice?.let { (sort, filter) -> reader.arrangeCategory(rawLocal, "songs", sort, filter) } ?: rawLocal
             is LibraryQuery.AlbumList -> arrangeAlbums(rawLocal)
             is LibraryQuery.Artists -> reader.applyCategory(rawLocal, "artists")
-            LibraryQuery.Playlists, LibraryQuery.PlaylistsPage -> reader.applyCategory(
-                rawLocal, "playlists", fallbackSort = "title", hidesNothing = current == LibraryQuery.Playlists,
-            )
             else -> rawLocal
         }
         publishedPositions = local.indices.toList()
@@ -2663,7 +2676,10 @@ internal class CollectionDetailWindow(
             is LibraryQuery.Artist -> cache.artist(rawId)?.takeUnless { it.row.gone }?.toItem(
                 CacheListMember(CacheItemKind.Artist, rawId).let { reader.overlay.pending(cache.serverId, setOf(it))[it] },
             )
-            else -> cache.playlist(rawId)?.takeUnless { it.row.gone }?.toItem()
+            else -> cache.playlist(rawId)?.takeUnless { it.row.gone }?.let { cached ->
+                val member = CacheListMember(CacheItemKind.Playlist, rawId)
+                reader.playlistOverlay.item(cached, reader.overlay.pending(cache.serverId, setOf(member))[member])
+            }
         }
         val state = cache.listState(listKey)
         if (query is LibraryQuery.Playlist) return playlistSnapshot(header as LibraryItem.Playlist?, state)
@@ -2759,6 +2775,7 @@ internal suspend fun LibraryReader.readPlaylistDetail(
     sent.requireOk("getPlaylist", parameters)
     val now = cache.now()
     val listKey = playlistDetailListKey(rawId)
+    val covers = cache.playlistCovers(rawId)
     // Entries keep their duplicates (§18.6): positions are distinct, ids may repeat.
     val (playlist, entries) = parseReaderPlaylist(sent.response.body, rawId)
     cache.writeWholeList(
@@ -2769,7 +2786,18 @@ internal suspend fun LibraryReader.readPlaylistDetail(
     )
     cache.markPlaylistDetail(sent.issueSeq, rawId)
     liveListReads[listKey] = cache.now()
+    if (cache.playlistCovers(rawId) != covers) playlistCoversChanged(rawId)
     return PlaylistDetailRead(playlist, entries, sent.issueSeq)
+}
+
+/** [DetailLookAhead]'s read. What fails here is read when the playlist is opened. */
+internal suspend fun LibraryReader.readPlaylistAhead(rawId: String) {
+    try {
+        listLock(playlistDetailListKey(rawId)).withLock { readPlaylistDetail(rawId, sessionEpoch) }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Throwable) {
+    }
 }
 
 /** A playlist as one `getPlaylist` read it: its header, entries in the server's order, and issue sequence. */
@@ -2848,4 +2876,6 @@ internal fun CachedPlaylist.toItem() = LibraryItem.Playlist(
     // Only the server's own `readonly: false`; a server that does not say is decided by the
     // playlist overlay, which knows the account (§18.6).
     editable = record.readonly == false,
+    ownerName = record.ownerName,
+    people = record.people,
 )

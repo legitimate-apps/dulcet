@@ -190,6 +190,37 @@ public enum DulcetReaderItemKind: String, Sendable, Hashable, CaseIterable {
     case genre
 }
 
+/// What a playlist is to the person looking at it, as their server says it: whose library it is in, and
+/// what they may do with it (spec §29.9). Where the server has one list, every playlist is in My Library.
+public struct DulcetPlaylistStanding: Sendable, Hashable {
+    /// The maker's name as people know them; the item's `owner` is the account's.
+    public var ownerName: String?
+    public var isOwn: Bool
+    public var inMyLibrary: Bool
+    public var inServerLibrary: Bool
+    /// Somebody else's, which the person can keep in My Library and let go again.
+    public var isKeepable: Bool
+    public var mayRename: Bool
+    /// May put it in the Server Library, or take it out if it is there.
+    public var mayPublish: Bool
+    public var mayDelete: Bool
+    /// How many people are in it, the maker included; 0 for a playlist nobody shares.
+    public var people: Int
+
+    public init(ownerName: String? = nil, isOwn: Bool = false, inMyLibrary: Bool = true, inServerLibrary: Bool = false,
+                isKeepable: Bool = false, mayRename: Bool = false, mayPublish: Bool = false, mayDelete: Bool = false, people: Int = 0) {
+        self.ownerName = ownerName
+        self.isOwn = isOwn
+        self.inMyLibrary = inMyLibrary
+        self.inServerLibrary = inServerLibrary
+        self.isKeepable = isKeepable
+        self.mayRename = mayRename
+        self.mayPublish = mayPublish
+        self.mayDelete = mayDelete
+        self.people = people
+    }
+}
+
 /// One entity in a publication, as the core published it -- the pending-change overlay included.
 public struct DulcetReaderItem: Identifiable, Sendable, Hashable {
     public let kind: DulcetReaderItemKind
@@ -233,6 +264,10 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable {
     public let local: Bool
     public let comment: String?
     public let isPublic: Bool?
+    /// Playlists only: whose library it is in, and what the person may do with it.
+    public let standing: DulcetPlaylistStanding
+    /// Playlists only: what the picture is made of, once its songs have been read here.
+    public let covers: [DulcetArtwork]
     /// Tracks only: whether the server has a Dolby Atmos mix of this song (spec §29.4). It says
     /// nothing about what is playing.
     public let hasAtmosMix: Bool
@@ -240,6 +275,8 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable {
     public let trackPeak: Double?
     /// Tracks only: when this account last played it, as the server last said.
     public let lastPlayed: Date?
+    /// Only for a song of a playlist several people share: who put it in, where the server knows.
+    public let addedBy: DulcetPerson?
 
     /// Returns nil for a kind outside the vocabulary: the core never publishes one, and an item
     /// that cannot be named is not drawn as some other kind.
@@ -280,7 +317,10 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable {
         hasAtmosMix: Bool = false,
         trackGainDb: Double? = nil,
         trackPeak: Double? = nil,
-        lastPlayed: Date? = nil
+        lastPlayed: Date? = nil,
+        standing: DulcetPlaylistStanding? = nil,
+        covers: [DulcetArtwork] = [],
+        addedBy: DulcetPerson? = nil
     ) {
         guard let itemKind = DulcetReaderItemKind(rawValue: kind) else { return nil }
         self.kind = itemKind
@@ -319,6 +359,19 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable {
         self.local = itemKind == .playlist && local
         self.comment = comment
         self.isPublic = isPublic
+        self.standing = standing ?? .init(isOwn: self.editable, mayRename: self.editable, mayDelete: self.editable)
+        self.covers = covers
+        self.addedBy = addedBy
+    }
+
+    /// The covers of songs named as the core names them: track, album and picture in turn, empty where unknown.
+    public static func covers(ofSongs names: [String], on server: String) -> [DulcetArtwork] {
+        stride(from: 0, to: names.count - names.count % 3, by: 3).map { at in
+            let album = names[at + 1], key = names[at + 2]
+            return DulcetArtwork.derived(seed: names[at], serverID: server, artworkKey: key.isEmpty ? nil : key)
+                .forTrack(.init(providerInstanceID: server, rawID: names[at]),
+                          album: album.isEmpty ? nil : .init(providerInstanceID: server, rawID: album), artist: nil)
+        }
     }
 
     /// The name to draw. A genre's name is its id; an item whose name the server never gave says
@@ -351,6 +404,11 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable {
 
     /// Offline, a track that cannot play is dimmed, badged and labelled (§16.14).
     public var isUnavailableOffline: Bool { playability == .unavailableOffline }
+
+    /// What + and ✓ act on: somebody else's playlist in the Server Library.
+    public var keepTarget: DulcetFavouriteTarget? {
+        kind == .playlist && standing.isKeepable ? DulcetFavouriteTarget(kind: .playlist, id: id) : nil
+    }
 
     /// The credits a track or album row can link from.
     public var credits: [DulcetCredit] {
@@ -597,8 +655,10 @@ public enum DulcetLibraryQuery: Sendable, Hashable {
     case downloadedAlbum(rawID: String)
     /// Every playlist; the filter typed on All Playlists hides nothing here.
     case playlists
-    /// All Playlists itself, with its filter.
+    /// Apple TV's page of all of them, with its filter.
     case playlistsPage
+    /// The playlists in one library. `isPage` is the list's own page, which alone follows what is typed there.
+    case playlistsIn(DulcetLibraryPlace, isPage: Bool = false)
     case playlist(rawID: String)
     case favourites
     case genres
@@ -638,6 +698,8 @@ public enum DulcetLibraryQuery: Sendable, Hashable {
         case let .downloadedAlbum(rawID): ("album", rawID, "downloaded", nil)
         case .playlists: ("playlists", nil, nil, nil)
         case .playlistsPage: ("playlists.page", nil, nil, nil)
+        case let .playlistsIn(library, isPage):
+            ((library == .server ? "playlists.server" : "playlists.mine") + (isPage ? ".page" : ""), nil, nil, nil)
         case let .playlist(rawID): ("playlist", rawID, nil, nil)
         case .favourites: ("starred", nil, nil, nil)
         case .genres: ("genres", nil, nil, nil)
@@ -823,6 +885,8 @@ public enum DulcetFavouriteTargetKind: String, Sendable, Hashable {
     case artist
     case album
     case track
+    /// Kept in My Library; never a favourite.
+    case playlist
 }
 
 public struct DulcetFavouriteTarget: Sendable, Hashable {

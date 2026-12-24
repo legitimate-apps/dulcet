@@ -378,7 +378,7 @@ internal fun LibraryReader.arrangeCategory(
     keepsOrder: Boolean = false,
 ): List<LibraryItem> {
     // Playlists are filtered by typed text alone: "favorites" there is part of a name.
-    val filter = if (category.lowercase() == "playlists" && chosen.lowercase() !in setOf("", "all")) {
+    val filter = if (category.lowercase().endsWith("playlists") && chosen.lowercase() !in setOf("", "all")) {
         "text:" + chosen.removePrefix("text:")
     } else chosen
     // A server-ordered window already carries the server's title order; re-sorting one page

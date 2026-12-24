@@ -8,6 +8,7 @@ import java.net.URLDecoder
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -135,7 +136,8 @@ class LoopbackLibraryServer : AutoCloseable {
         connections.submit {
             while (!socket.isClosed) {
                 val client = try { socket.accept() } catch (_: Exception) { break }
-                connections.submit { answer(client) }
+                // Closing meanwhile refuses the task. The caller then hears it at once, not after its own 30 seconds.
+                try { connections.submit { answer(client) } } catch (_: RejectedExecutionException) { client.close() }
             }
         }
     }

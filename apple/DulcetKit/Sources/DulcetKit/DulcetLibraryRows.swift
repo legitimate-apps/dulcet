@@ -52,7 +52,7 @@ struct DulcetLibraryRows: Equatable {
     private static func all(in place: DulcetLibraryPlace) -> [Row] {
         switch place {
         case .myLibrary: [.playlists, .artists, .albums, .songs, .downloaded, .favorites, .requests]
-        case .server: [.artists, .albums, .songs, .genres]
+        case .server: [.playlists, .artists, .albums, .songs, .genres]
         }
     }
 

@@ -858,6 +858,7 @@ public class AppleLibraryReaderAccount(
  *   `alphabeticalByArtist`, `newest`, `byYear` (needs [fromYear] and [toYear]), `byGenre` (needs
  *   [genre]), `recent`, `frequent`, `highest`, `starred` or `random`; [musicFolderId] optional.
  * - `artists` ([musicFolderId] optional), `playlists`, `starred`, `genres`.
+ * - `playlists.mine`, `playlists.server` — the playlists of My Library and of the Server Library (§29.9).
  * - `artist`, `album`, `playlist` — [rawId] is the opaque id.
  * - `songsByGenre` — [genre]; [musicFolderId] optional.
  * - `homeRow` — one row of a home screen: [listType] is `favourites` or a single-page album list
@@ -912,6 +913,10 @@ internal fun AppleLibraryWindowRequest.toTarget(): AppleLibraryWindowTarget {
         "album" -> AppleLibraryWindowTarget.Screen(LibraryQuery.Album(id(), downloadedOnly = listType == "downloaded"))
         "playlists" -> AppleLibraryWindowTarget.Screen(LibraryQuery.Playlists)
         "playlists.page" -> AppleLibraryWindowTarget.Screen(LibraryQuery.PlaylistsPage)
+        "playlists.mine" -> AppleLibraryWindowTarget.Screen(LibraryQuery.MyPlaylists())
+        "playlists.mine.page" -> AppleLibraryWindowTarget.Screen(LibraryQuery.MyPlaylists(isPage = true))
+        "playlists.server" -> AppleLibraryWindowTarget.Screen(LibraryQuery.ServerPlaylists())
+        "playlists.server.page" -> AppleLibraryWindowTarget.Screen(LibraryQuery.ServerPlaylists(isPage = true))
         "playlist" -> AppleLibraryWindowTarget.Screen(LibraryQuery.Playlist(id()))
         "shuffleSongs" -> AppleLibraryWindowTarget.Screen(LibraryQuery.ShuffleSongs)
         "starred" -> AppleLibraryWindowTarget.Screen(LibraryQuery.Starred)
