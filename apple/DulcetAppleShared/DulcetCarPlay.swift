@@ -335,7 +335,7 @@ private extension CPListTemplate {
     }
 
     func askToConnect() { say("Connect your music server", "Open Dulcet on iPhone to sign in.") }
-    func sayUnreachable() { say("Can't reach your server", "This opens when it answers.") }
+    func sayUnreachable() { say("Can't reach your server") }
 }
 
 /// A page's wait for its rows. A driver isn't left with a spinner: after five seconds the page says the

@@ -1812,8 +1812,10 @@ accepts as the resource only from byte 0 and only at the length the validator me
 2026-10-02). An original file read through the progressive loader has its opening range loaded once for a song
 (§28, 2026-12-23).
 
-On Apple a range of an original reaches AVFoundation only when all of it has arrived, and each one is a
-connection of its own. What follows is how large a range is for an original that AVFoundation reads in ranges
+On Apple a range of an original reaches AVFoundation only when all of it has arrived. The next range goes over
+the same connection when the answer before was exactly the range asked for and ended by its own length; one that
+nobody uses for 15 s is closed. On such a connection anything but the range asked for, a refusal and four silent
+seconds included, is asked for once more on a new one. What follows is how large a range is for an original that AVFoundation reads in ranges
 itself; FLAC (§12.7) and a converted MP3 have sizes of their own.
 - **At a new place** the first range is small: 128 KiB, and up to 256 KiB for a song of more than 262 kbit/s,
   counted at the speed it is played with, which plays through 128 KiB in under four seconds. The opening asks for
