@@ -319,6 +319,7 @@ struct DulcetServerAdminPage: View {
     @State private var password = ""
     @State private var unmatched: DulcetServerUnmatchedAlbum?
     @State private var link = ""
+    @FocusState private var isTyping: Bool
     @Environment(\.openURL) private var openURL
 
     var body: some View {
@@ -354,7 +355,7 @@ struct DulcetServerAdminPage: View {
         .dulcetNavigationTitle(DulcetStrings.serverSettings)
         .accessibilityIdentifier("dulcet.settings.server")
         .modifier(DulcetAccountSheetClose(pushed: true))
-        .task { if model.state == nil { await model.load() } }
+        .task { await model.load() }
         .alert(DulcetStrings.serverPasswordTitle, isPresented: $model.asksPassword) {
             SecureField(DulcetStrings.password, text: $password)
             Button(DulcetStrings.signIn) { let typed = password; password = ""; Task { await model.signIn(typed) } }
@@ -415,9 +416,11 @@ struct DulcetServerAdminPage: View {
                 .textInputAutocapitalization(.never)
 #endif
                 .disabled(fixed)
+                .focused($isTyping)
                 .accessibilityIdentifier("dulcet.server.lidarr.address")
             SecureField(DulcetStrings.lidarrKey, text: $model.key, prompt: Text(state.lidarr?.hasKey == true ? "••••••••" : DulcetStrings.lidarrKey))
                 .disabled(fixed)
+                .focused($isTyping)
                 .accessibilityIdentifier("dulcet.server.lidarr.key")
             if let test = model.lidarrTest, test.problem == nil {
                 if test.folders.count > 1 {
@@ -429,7 +432,7 @@ struct DulcetServerAdminPage: View {
                 if test.metadata.count > 1 { profiles(DulcetStrings.lidarrMetadata, test.metadata, choice(\.metadata)) }
             }
             HStack {
-                Button(state.lidarr?.isComplete == true ? DulcetStrings.lidarrTest : DulcetStrings.lidarrConnect) { Task { await model.connect() } }
+                Button(state.lidarr?.isComplete == true ? DulcetStrings.lidarrTest : DulcetStrings.lidarrConnect) { isTyping = false; Task { await model.connect() } }
                     .disabled(model.isWorking || model.address.trimmingCharacters(in: .whitespaces).isEmpty)
                     .accessibilityIdentifier("dulcet.server.lidarr.connect")
                 Spacer()
