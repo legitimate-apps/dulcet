@@ -267,7 +267,8 @@ class ReaderSessionReviewTest {
         assertIs<SearchScope.DeviceOffline>(broad.scope)
         assertEquals(FIRST_ROWS, broad.rows.size)
         val reads = env.driver.countSince(mark)
-        assertTrue(reads <= 20, "first character ran $reads SQL statements for ${tracks.size} matches")
+        // Five ranges of opening characters for each kind and for names in credits, then the rows themselves; never one per match.
+        assertTrue(reads <= 40, "first character ran $reads SQL statements for ${tracks.size} matches")
 
         search.updateQuery("Harbor Light")
         val song = pubs.last.rows.single()
