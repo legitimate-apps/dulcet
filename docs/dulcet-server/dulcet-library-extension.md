@@ -213,7 +213,8 @@ or taken back from everyone.
 
 `getDulcetLibrary` carries `publishesPlaylists: true` when the calling account has the right to publish.
 Administrators always have it. For everyone else it is off until an administrator turns it on, over Dulcet
-API only (`permissions.publishPlaylists` on `PATCH /dulcet/v1/users/{userId}`).
+API only (`permissions.publishPlaylists` on `PATCH /dulcet/v1/users/{userId}`). An account that already had a
+public playlist, and may share, got it when the server was upgraded to this.
 
 ## Why an extension, not stars or a playlist
 

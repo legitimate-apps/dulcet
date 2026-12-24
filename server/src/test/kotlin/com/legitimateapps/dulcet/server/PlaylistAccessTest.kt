@@ -39,10 +39,10 @@ class PlaylistAccessTest {
                 execute("INSERT INTO playlist VALUES(?,?,?,?,?,?,?)", id, maker, name, "Canary comment", state == State.Public, now, now)
                 listOf("track", "track2").forEachIndexed { at, track ->
                     execute("INSERT INTO playlist_track VALUES(?,?,?)", id, at, track)
-                    execute("INSERT INTO api_playlist_entry VALUES(?,?,?,?,?,?)", id, at, track, "$id-$at", now, maker)
+                    execute("INSERT INTO api_playlist_entry VALUES(?,?,?,?,?)", id, at, track, "$id-$at", now)
                 }
                 if (state != State.Private) for (member in listOf(Role.MemberWithRight, Role.MemberWithout))
-                    execute("INSERT INTO playlist_member VALUES(?,?,?,?)", id, people.getValue(member).id, now, maker)
+                    execute("INSERT INTO playlist_member(playlist_id,user_id,added,added_by) VALUES(?,?,?,?)", id, people.getValue(member).id, now, maker)
             }
             return id to name
         }

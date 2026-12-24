@@ -34,7 +34,7 @@ class PlaylistAddedByTest {
         fun mcpAdd(who: User, id: String, song: String) = ctx.apiUserData.mcp(Principal(who, "", null, API_SCOPES), "add_to_playlist", j("playlistId" to id, "itemIds" to JsonArray(listOf(JsonPrimitive(song)))))
 
         val id = rest(maker, "createPlaylist", "name" to "Ours", "songId" to "one", "songId" to "two")["playlist"]!!.jsonObject["id"]!!.jsonPrimitive.content
-        ctx.db.write { execute("INSERT INTO playlist_member VALUES(?,?,1,?)", id, member.id, maker.id) }
+        ctx.db.write { execute("INSERT INTO playlist_member(playlist_id,user_id,added,added_by) VALUES(?,?,1,?)", id, member.id, maker.id) }
         suspend fun items(who: User) = Json.parseToJsonElement(api(who, HttpMethod.Get, "$id/items").bodyAsText()).jsonObject["items"]!!.jsonArray.map { it.jsonObject }
         /** `song person` of every entry as [who] sees it, the same over both protocols. */
         suspend fun seen(who: User): List<String> {
@@ -69,13 +69,27 @@ class PlaylistAddedByTest {
         api(maker, HttpMethod.Delete, "$id/items/${items(maker)[3]["entryId"]!!.jsonPrimitive.content}")
         assertEquals(listOf("three member", "two maker", "four maker", "one maker"), seen(member))
 
+        // The version before this one, gone back to for a while: its /rest writes songs alone, its Dulcet API entries of five columns.
+        ctx.db.write { execute("DELETE FROM playlist_track WHERE playlist_id=? AND position=0", id); execute("UPDATE playlist_track SET position=position-1 WHERE playlist_id=?", id); execute("INSERT INTO playlist_track VALUES(?,3,'three')", id) }
+        assertEquals(listOf("two maker", "four maker", "one maker", "three member"), seen(member))
+        val left = items(maker).map { it["entryId"]!!.jsonPrimitive.content }
+        ctx.db.write {
+            for (table in listOf("playlist_track", "api_playlist_entry")) execute("DELETE FROM $table WHERE playlist_id=?", id)
+            for ((at, song) in listOf("one" to left[2], "two" to left[0], "four" to left[1], "three" to left[3]).withIndex()) {
+                execute("INSERT INTO playlist_track VALUES (?,?,?)", id, at, song.first)
+                execute("INSERT INTO api_playlist_entry VALUES (?,?,?,?,?)", id, at, song.first, song.second, 1)
+            }
+        }
+        assertEquals(listOf("one maker", "two maker", "four maker", "three member"), seen(member))
+        mcpAdd(member, id, "three")
+
         // Everyone may read it now, and still only its people learn who added what.
         ctx.db.write { execute("UPDATE playlist SET public=1 WHERE id=?", id) }
-        val unnamed = listOf("three null", "two null", "four null", "one null")
+        val unnamed = listOf("one null", "two null", "four null", "three null", "three null")
         assertEquals(listOf(unnamed, unnamed), listOf(seen(stranger), seen(admin)))
         // An account that goes leaves its songs.
         ctx.apiUsers.remove(member.id)
-        assertEquals(listOf("three null", "two maker", "four maker", "one maker"), seen(maker))
+        assertEquals(listOf("one maker", "two maker", "four maker", "three null", "three null"), seen(maker))
         ctx.db.close()
     }
 }

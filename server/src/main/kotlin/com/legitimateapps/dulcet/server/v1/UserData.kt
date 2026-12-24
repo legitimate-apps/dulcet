@@ -46,9 +46,10 @@ class ApiUserData(private val ctx: ServerContext) {
             execute("CREATE TABLE IF NOT EXISTS api_play_id(id TEXT PRIMARY KEY)")
             execute("INSERT OR IGNORE INTO api_play_id SELECT id FROM api_play")
             execute("CREATE TABLE IF NOT EXISTS api_now_playing(user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,device_id TEXT NOT NULL,payload TEXT NOT NULL,expires_at INTEGER NOT NULL,PRIMARY KEY(user_id,device_id))")
-            execute("CREATE TABLE IF NOT EXISTS api_playlist_entry(playlist_id TEXT NOT NULL REFERENCES playlist(id) ON DELETE CASCADE,position INTEGER NOT NULL,track_id TEXT NOT NULL,entry_id TEXT NOT NULL,added INTEGER NOT NULL,added_by TEXT REFERENCES user(id) ON DELETE SET NULL,PRIMARY KEY(playlist_id,position),UNIQUE(playlist_id,entry_id))")
-            // Schema 16: who added a song. A table from before has it empty.
-            if(query("PRAGMA table_info(api_playlist_entry)") { it.string("name") }.none { it=="added_by" }) execute("ALTER TABLE api_playlist_entry ADD COLUMN added_by TEXT REFERENCES user(id) ON DELETE SET NULL")
+            execute("CREATE TABLE IF NOT EXISTS api_playlist_entry(playlist_id TEXT NOT NULL REFERENCES playlist(id) ON DELETE CASCADE,position INTEGER NOT NULL,track_id TEXT NOT NULL,entry_id TEXT NOT NULL,added INTEGER NOT NULL,PRIMARY KEY(playlist_id,position),UNIQUE(playlist_id,entry_id))")
+            // A table of its own: an earlier version, gone back to, writes the entries without naming their columns. It keeps their ids, and so who added them.
+            execute("CREATE TABLE IF NOT EXISTS api_playlist_adder(playlist_id TEXT NOT NULL REFERENCES playlist(id) ON DELETE CASCADE,entry_id TEXT NOT NULL,user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,PRIMARY KEY(playlist_id,entry_id))")
+            execute("CREATE INDEX IF NOT EXISTS api_playlist_adder_user ON api_playlist_adder(user_id)")
             for((table,device) in listOf("api_now_playing" to "device_id","now_playing" to "client")) {
                 for((action,ref) in listOf("INSERT" to "NEW","UPDATE" to "NEW","DELETE" to "OLD")) {
                     val op=if(action=="DELETE") "delete" else "upsert"
@@ -171,7 +172,7 @@ class ApiUserData(private val ctx: ServerContext) {
                 val playlist=resource("playlist",id,p) ?: throw ApiProblem(404,"not-found")
                 val revision=playlist["revision"]!!.jsonPrimitive.content
                 // Who added what is between the people of the playlist, not for everyone who may read it.
-                val people=if(ctx.access.playlists.belongs(p.user.id,id)) query("SELECT u.id,u.name,a.display_name FROM user u LEFT JOIN api_profile a ON a.user_id=u.id WHERE u.id IN (SELECT added_by FROM api_playlist_entry WHERE playlist_id=?)",id) {
+                val people=if(ctx.access.playlists.belongs(p.user.id,id)) query("SELECT u.id,u.name,a.display_name FROM user u LEFT JOIN api_profile a ON a.user_id=u.id WHERE u.id IN (SELECT user_id FROM api_playlist_adder WHERE playlist_id=?)",id) {
                     it.string("id") to JsonObject(j("id" to it.string("id"),"name" to it.string("name"))+(it.stringOrNull("display_name")?.let { name -> j("displayName" to name) } ?: j()))
                 }.toMap() else emptyMap()
                 val items=playlistEntries(id).mapIndexed { i,e ->
@@ -277,7 +278,7 @@ class ApiUserData(private val ctx: ServerContext) {
                     execute("INSERT INTO api_rating VALUES (?,?,?,?) ON CONFLICT(user_id,item_id) DO UPDATE SET value=excluded.value,legacy_value=excluded.legacy_value",p.user.id,id,rating,stars)
                 }
                 "unrate" -> { execute("UPDATE annotation SET rating=0 WHERE user_id=? AND item_type=? AND item_id=?",p.user.id,legacy,id); execute("DELETE FROM api_rating WHERE user_id=? AND item_id=?",p.user.id,id) }
-                "libraryAdd" -> execute("INSERT OR IGNORE INTO library_item VALUES (?,?,?,?)",p.user.id,legacy,id,time)
+                "libraryAdd" -> execute("INSERT OR IGNORE INTO library_item(user_id,item_type,item_id,added) VALUES (?,?,?,?)",p.user.id,legacy,id,time)
                 "libraryRemove" -> execute("DELETE FROM library_item WHERE user_id=? AND item_type=? AND item_id=?",p.user.id,legacy,id)
             }
             execute("DELETE FROM api_state_mutation WHERE user_id=? AND item_id=?",p.user.id,id)

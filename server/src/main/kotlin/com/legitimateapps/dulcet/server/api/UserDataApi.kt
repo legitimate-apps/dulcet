@@ -6,6 +6,7 @@ import com.legitimateapps.dulcet.server.auth.PlaylistAction
 import com.legitimateapps.dulcet.server.auth.PlaylistAnswer
 import com.legitimateapps.dulcet.server.db.Db
 import com.legitimateapps.dulcet.server.v1.PlaylistEntry
+import com.legitimateapps.dulcet.server.v1.currentEntries
 import com.legitimateapps.dulcet.server.v1.matchEntries
 import com.legitimateapps.dulcet.server.v1.playlistEntries
 import com.legitimateapps.dulcet.server.v1.savePlaylistEntries
@@ -449,18 +450,15 @@ internal fun replaceVisibleRows(rows: List<PlaylistTrackRow>, visibleTrackIds: L
 }
 
 private fun playlistWithEntries(ctx: ServerContext, call: Call, row: PlaylistRow): Node = ctx.db.read {
-    // Every write keeps both tables in step; an entry of another song would be from before that, and nobody is known for it.
-    val entries = query("""SELECT pt.track_id, u.id AS user_id, COALESCE(a.display_name, u.name) AS user_name FROM playlist_track pt
-        LEFT JOIN api_playlist_entry e ON e.playlist_id = pt.playlist_id AND e.position = pt.position AND e.track_id = pt.track_id
-        LEFT JOIN user u ON u.id = e.added_by LEFT JOIN api_profile a ON a.user_id = u.id WHERE pt.playlist_id = ? ORDER BY pt.position""", row.id) {
-        Triple(it.string("track_id"), it.stringOrNull("user_id"), it.stringOrNull("user_name"))
-    }
-    val songs = ctx.catalog.songsById(call.user.id, entries.map { it.first }.distinct(), "entry").associateBy { it["id"] }
+    val entries = currentEntries(row.id)
     // Who added what is between the people of the playlist, not for everyone who may read it.
-    val named = ctx.access.playlists.belongs(call.user.id, row.id)
+    val names = if (!ctx.access.playlists.belongs(call.user.id, row.id)) emptyMap() else query(
+        "SELECT u.id, COALESCE(p.display_name, u.name) AS name FROM user u LEFT JOIN api_profile p ON p.user_id = u.id WHERE u.id IN (SELECT user_id FROM api_playlist_adder WHERE playlist_id = ?)", row.id,
+    ) { it.string("id") to it.string("name") }.toMap()
+    val songs = ctx.catalog.songsById(call.user.id, entries.map { it.track }.distinct(), "entry").associateBy { it["id"] }
     playlistNode(row, call.user.id, ctx).apply {
-        for ((track, userId, userName) in entries) add((songs[track] ?: continue).copy().apply {
-            if (named) { this["dulcetAddedBy"] = userName; this["dulcetAddedById"] = userId; if (userId == call.user.id) this["dulcetAddedByMe"] = true }
+        for (entry in entries) add((songs[entry.track] ?: continue).copy().apply {
+            names[entry.addedBy]?.let { this["dulcetAddedBy"] = it; this["dulcetAddedById"] = entry.addedBy; if (entry.addedBy == call.user.id) this["dulcetAddedByMe"] = true }
         })
     }
 }

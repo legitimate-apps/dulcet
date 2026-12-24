@@ -23,6 +23,11 @@ docker run -p 4533:4533 -v /path/to/music:/music:ro -v dulcet-data:/data \
   -e DULCET_ADMIN_USER=admin -e DULCET_ADMIN_PASSWORD=change-me dulcet-server
 ```
 
+### Upgrading
+
+A private playlist is private from administrators too since database schema 16 (December 2026). If you go back to
+a version from before that, administrators see other people's private playlists again while it runs.
+
 ### Settings
 
 Each setting can be given as `--name=value` or in the environment as `DULCET_NAME`.
