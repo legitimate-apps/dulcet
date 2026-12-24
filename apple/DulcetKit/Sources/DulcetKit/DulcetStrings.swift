@@ -1134,7 +1134,7 @@ enum DulcetStrings {
 
 extension DulcetStrings {
     static let listenTogether = String(localized: "listen.together", defaultValue: "Listen Together", bundle: .module)
-    static let stopListening = String(localized: "listen.together.leave", defaultValue: "Stop Listening Together", bundle: .module)
+    static let stopListening = String(localized: "listen.together.leave", defaultValue: "Leave SharePlay", bundle: .module)
     static let listenAlone = String(localized: "listen.together.waiting", defaultValue: "Waiting for others", bundle: .module)
     static let listenRejoins = String(
         localized: "listen.together.missing.next", defaultValue: "You\u{2019}ll be back with the next song", bundle: .module)

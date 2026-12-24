@@ -32,6 +32,9 @@ public struct DulcetListenActivity: GroupActivity, Transferable {
     }
 }
 
+/// "What are you playing?", from someone who has just come and heard nothing yet.
+struct DulcetListenQuestion: Codable, Sendable {}
+
 /// Listening to the same queue at the same moment with people in a Messages conversation or a call.
 @MainActor @Observable public final class DulcetListening {
     /// A session is on. Alone in it until someone accepts.
@@ -48,6 +51,8 @@ public struct DulcetListenActivity: GroupActivity, Transferable {
     @ObservationIgnored private var watches: Set<AnyCancellable> = []
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     @ObservationIgnored private var arrivals: Task<Void, Never>?
+    /// Sessions this app has started with its queue. Back in one of them, the others' queue counts.
+    @ObservationIgnored private var hosted: Set<UUID> = []
 
 #if os(macOS)
     /// Knows whether a call or a shared conversation is already on.
@@ -55,8 +60,8 @@ public struct DulcetListenActivity: GroupActivity, Transferable {
 #endif
 
     private static let host = UUID()
-    /// How long someone who joins waits for the others' queue before offering their own.
-    private static let patience: Duration = .seconds(4)
+    /// How often someone who joins asks for the others' queue, a second apart, before offering their own.
+    private static let questions = 8
     private nonisolated static let log = Logger(subsystem: "com.legitimateapps.dulcet", category: "Listening")
 
     public init(player: any DulcetListenPlaying,
@@ -126,13 +131,16 @@ public struct DulcetListenActivity: GroupActivity, Transferable {
         self.messenger = messenger
         self.link = link
         isOn = true
-        link.onSend = { [weak self] in self?.send($0, to: .all) }
+        link.onSend = { [weak self] in
+            self?.send($0, to: .all)
+            self?.nameCurrentSong()
+        }
         link.onMissing = { [weak self] in self?.missingTitle = $0?.title }
         link.onOwnChange = { [weak session] in
             guard let session else { return }
             session.showNotice(GroupSessionEvent(originator: session.localParticipant, action: $0.action, url: nil))
         }
-        let hosts = session.activity.host == Self.host
+        let hosts = session.activity.host == Self.host && hosted.insert(session.id).inserted
         Self.log.notice("session began hosts=\(hosts, privacy: .public)")
 
         // The session reports on queues of its own; everything here belongs to the main one.
@@ -149,16 +157,33 @@ public struct DulcetListenActivity: GroupActivity, Transferable {
             }.store(in: &watches)
         tasks = [
             Task { [weak link] in
-                for await (state, _) in messenger.messages(of: DulcetListenState.self) { link?.receive(state) }
+                for await (state, _) in messenger.messages(of: DulcetListenState.self) {
+                    if link?.queue.state.turn == 0 { Self.log.notice("the others' queue arrived") }
+                    link?.receive(state)
+                }
             },
             Task { [weak self, weak link] in
-                // The one who invited brings the queue, however long joining takes them. Only people left
-                // without them, and not somebody alone, start with one of their own.
+                for await (_, context) in messenger.messages(of: DulcetListenQuestion.self) {
+                    guard let self, let link, link.queue.state.turn > 0 else { continue }
+                    self.send(link.stateForNewcomers, to: .only(context.source))
+                }
+            },
+            Task { [weak self, weak link] in
+                // What the others send when someone appears can come before this device listens, and is
+                // lost then. So it asks. Only people left without the one who invited, and not somebody
+                // alone, start with a queue of their own.
+                var asked = 0
                 while !Task.isCancelled {
-                    try? await Task.sleep(for: Self.patience)
+                    try? await Task.sleep(for: asked == 0 ? .milliseconds(300) : .seconds(1))
                     guard !Task.isCancelled, let self, let link, link.queue.state.turn == 0 else { return }
                     let here = self.session?.activeParticipants.map(\.id) ?? []
-                    if here.count > 1, DulcetListenQueue.speaker(among: here) == me { link.startWithOwnQueue(reopens: true) }
+                    guard here.count > 1 else { asked = 0; continue }
+                    if asked < Self.questions {
+                        asked += 1
+                        messenger.send(DulcetListenQuestion(), to: .all) { @Sendable _ in }
+                    } else if DulcetListenQueue.speaker(among: here) == me {
+                        link.startWithOwnQueue(reopens: true)
+                    }
                 }
             },
         ]
@@ -194,6 +219,15 @@ public struct DulcetListenActivity: GroupActivity, Transferable {
                 self.send(state, to: people, again: false)
             }
         }
+    }
+
+    /// The system's panel and an invitation still open show the song of this moment. Whoever changed it says so.
+    private func nameCurrentSong() {
+        guard let session, let state = link?.queue.state,
+              let song = state.entries.first(where: { $0.id == state.current }) else { return }
+        let artist = song.artists.joined(separator: ", "), shown = session.activity
+        guard shown.title != song.title || shown.artist != artist else { return }
+        session.activity = DulcetListenActivity(title: song.title, artist: artist, host: shown.host)
     }
 
     private func end() {
