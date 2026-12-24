@@ -21,7 +21,7 @@ final class DulcetSongLinkModel {
     private var found: DulcetReaderSearchRow?
     /// Search doesn't say a song's year; its album does.
     private(set) var year: Int?
-    /// The song where the server gets its requests from, when it isn't here.
+    /// Where the server gets its requests from, looked in when the song isn't here.
     private(set) var catalogue: DulcetSongLinkCatalogue?
 
     init(link: DulcetSongLink) { self.link = link }
@@ -196,7 +196,7 @@ struct DulcetSongLinkSheet: View {
         .presentationDragIndicator(.visible)
         // Glass would let the page's covers colour the words and the buttons.
         .presentationBackground(Color.dulcetWindow)
-        .modifier(DulcetSongLinkFittedSheet())
+        .modifier(DulcetSongLinkFittedSheet(height: height))
 #endif
     }
 
@@ -252,8 +252,8 @@ struct DulcetSongLinkSheet: View {
             case .looking, .found: actions(row: row, track: track)
             case .missing:
                 message(DulcetStrings.songLinkMissing, detail: nil) {
-                    if let catalogue = model.catalogue, let item = catalogue.item {
-                        DulcetRequestButton(item: item, model: catalogue.discover)
+                    if let catalogue = model.catalogue, let item = catalogue.album {
+                        request(item, model: catalogue.discover)
                     }
                 }
             case .unreachable:
@@ -307,6 +307,30 @@ struct DulcetSongLinkSheet: View {
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
             action()
+        }
+        .padding(.bottom, DulcetSpacing.sm)
+    }
+
+    /// What is asked for is the album, so its name stands beside the button, as in Search.
+    private func request(_ album: DulcetDiscoverItem, model: DulcetDiscoverModel) -> some View {
+        let isLarge = dynamicTypeSize.isAccessibilitySize
+        let layout = isLarge
+            ? AnyLayout(VStackLayout(spacing: DulcetSpacing.xs)) : AnyLayout(HStackLayout(spacing: DulcetSpacing.md))
+        return layout {
+            VStack(alignment: isLarge ? .center : .leading, spacing: 0) {
+                Text(verbatim: album.title)
+                    .font(DulcetSongRowMetrics.coverRowTitleFont)
+                    .dulcetForeground(.primaryTextOnWindow)
+                Text(DulcetStrings.album)
+                    .font(DulcetSongRowMetrics.coverRowDetailFont)
+                    .dulcetForeground(.secondaryTextOnWindow)
+            }
+            .multilineTextAlignment(isLarge ? .center : .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .combine)
+            DulcetRequestButton(item: album, model: model)
+                // A single is called like its song, and the button is often met on its own.
+                .accessibilityValue(DulcetStrings.album)
         }
     }
 
@@ -373,13 +397,15 @@ struct DulcetSongLinkSheet: View {
 }
 
 #if os(iOS)
-/// On iPad the sheet stands in the middle of the window, as high as its content.
+/// On iPad the sheet stands in the middle of the window, as high as its content. Without a size of its own UIKit gives
+/// it the usual form and stands the detent at the bottom of that. The size class doesn't tell the two apart: inside a
+/// sheet it is compact on iPad too.
 private struct DulcetSongLinkFittedSheet: ViewModifier {
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    let height: CGFloat
 
     func body(content: Content) -> some View {
-        if #available(iOS 18.0, *), horizontalSizeClass == .regular {
-            content.frame(idealWidth: DulcetSongLinkMetrics.padWidth).presentationSizing(.fitted)
+        if #available(iOS 18.0, *), UIDevice.current.userInterfaceIdiom == .pad {
+            content.frame(idealWidth: DulcetSongLinkMetrics.padWidth, idealHeight: height).presentationSizing(.fitted)
         } else {
             content
         }
@@ -387,15 +413,15 @@ private struct DulcetSongLinkFittedSheet: ViewModifier {
 }
 #endif
 
-/// The song in the catalogue the server gets its requests from. The answers come from the reader Search shares, so what
-/// was looked for there is put back.
+/// The song's album in the catalogue the server gets its requests from: what is asked for comes as albums, so the server
+/// is asked for nothing else. The answers come from the reader Search shares, so what was looked for there is put back.
 @MainActor
 @Observable
 final class DulcetSongLinkCatalogue {
     let link: DulcetSongLink
     let discover: DulcetDiscoverModel
     /// Nil until it is found, and for good where the catalogue doesn't know it or is busy.
-    private(set) var item: DulcetDiscoverItem?
+    private(set) var album: DulcetDiscoverItem?
     @ObservationIgnored private var earlierQuery: String?
     @ObservationIgnored private var asking: Task<Void, Never>?
 
@@ -411,9 +437,9 @@ final class DulcetSongLinkCatalogue {
             if self?.discover.publication == nil { try? await Task.sleep(for: .milliseconds(200)) }
             guard !Task.isCancelled else { return }
             self?.earlierQuery = self?.discover.publication?.query
-            for query in Self.queries(link) {
-                guard let self, self.item == nil, !Task.isCancelled else { return }
-                await self.ask(query)
+            for title in [link.album, link.title].compactMap({ $0 }) {
+                guard let self, self.album == nil, !Task.isCancelled else { return }
+                await self.ask(([DulcetListenMatch.withoutNotes(title)] + link.artists.prefix(1)).joined(separator: " "))
             }
         }
     }
@@ -424,47 +450,33 @@ final class DulcetSongLinkCatalogue {
         discover.close()
     }
 
-    /// The catalogue is MusicBrainz and takes its own search language. Words without fields bring every song with the
-    /// title and artist in its name, which are covers. The album comes first, because the server gets the album a
-    /// recording is on; without it, live recordings are left out.
-    static func queries(_ link: DulcetSongLink) -> [String] {
-        func field(_ name: String, _ text: String) -> String {
-            let escaped = text.replacingOccurrences(of: #"\"#, with: #"\\"#).replacingOccurrences(of: "\"", with: #"\""#)
-            return "\(name):\"\(escaped)\""
-        }
-        let song = ([field("recording", DulcetListenMatch.withoutNotes(link.title))]
-            + link.artists.prefix(1).map { field("artist", $0) }).joined(separator: " AND ")
-        return [
-            link.recordingID.map { "rid:\($0)" },
-            link.album.map { "\(song) AND \(field("release", $0))" },
-            "\(song) AND status:official AND NOT secondarytype:live",
-        ].compactMap { $0 }
-    }
-
     private func ask(_ query: String) async {
         // Often it is busy only for a moment, so it is asked once more.
         for attempt in 0..<2 {
             if attempt > 0 { try? await Task.sleep(for: Self.retryPause) }
             guard !Task.isCancelled else { return }
             discover.reader.setQuery(query)
-            var songs: DulcetDiscoverGroup?
             let end = ContinuousClock.now + Self.longestWait
             repeat {
                 guard (try? await Task.sleep(for: .milliseconds(250))) != nil else { return }
-                songs = discover.publication.flatMap { publication in
-                    publication.query == query ? publication.groups.first { $0.kind == "song" } : nil
-                }
-                if let songs, !songs.loading, songs.page != nil || songs.error != nil { break }
-            } while ContinuousClock.now < end
-            item = songs?.page?.items.first(where: isTheSong)
-            guard item == nil, songs?.error?.retryable == true else { return }
+            } while !DulcetSearchMissingItems.isSettled(discover.publication, query: query) && ContinuousClock.now < end
+            album = Self.album(of: link, in: DulcetSearchMissingItems.items(discover.publication, query: query))
+            guard album == nil, DulcetSearchMissingItems.isBusy(discover.publication, query: query) else { return }
         }
     }
 
-    private func isTheSong(_ item: DulcetDiscoverItem) -> Bool {
-        item.kind == "song" && DulcetListenMatch.confirms(DulcetTrack(
-            id: item.id, title: item.title, artistNames: [item.artist].compactMap { $0 }, albumTitle: nil, duration: nil,
-            artwork: .derived(seed: item.id, serverID: "", artworkKey: nil)), link.entry)
+    /// The album the link names, or else the single named like the song. One of another name may not have the song.
+    static func album(of link: DulcetSongLink, in items: [DulcetDiscoverItem]) -> DulcetDiscoverItem? {
+        let albums = items.filter { $0.kind == "album" }
+        for title in [link.album, link.title].compactMap({ $0 }) {
+            let named = DulcetListenEntry(title: title, artists: link.artists, album: nil, seconds: nil, songID: "", serverToken: "")
+            if let album = albums.first(where: { item in
+                DulcetListenMatch.confirms(DulcetTrack(
+                    id: item.id, title: item.title, artistNames: [item.artist].compactMap { $0 }, albumTitle: nil, duration: nil,
+                    artwork: .derived(seed: item.id, serverID: "", artworkKey: nil)), named)
+            }) { return album }
+        }
+        return nil
     }
 }
 
