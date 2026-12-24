@@ -197,6 +197,31 @@ class PlaylistDownloadTest {
         assertEquals(setOf("mix", "other"), source.downloadedPlaylistRawIds("a").toSet())
     }
 
+    /** What one person puts in the Server Library must not fill every phone (spec §29.9). */
+    @Test fun somebodyElsesServerPlaylistDownloadsOnlyOnceItIsAdded() = fixture { f ->
+        f.index("mine", "theirs")
+        f.detail("mine", "m1")
+        f.detail("theirs", "t1")
+        f.libraryRead()
+        f.policy.reconcileFromSeenCache("a", 1, 1)
+        assertEquals(setOf("m1", "t1"), f.ids(), "a server with one list")
+
+        MyLibraryStore(f.database.database, f.cache).setAdvertised(true, playlistLibraries = true)
+        f.policy.reconcileFromSeenCache("a", 1, 2)
+        assertEquals(setOf("m1", "t1"), f.ids(), "nothing goes before the server has said whose they are")
+
+        f.index("mine", "theirs", notAdded = setOf("theirs"))
+        f.policy.reconcileFromSeenCache("a", 1, 3)
+        assertEquals(setOf("m1"), f.ids())
+        assertFalse(f.policy.playlistDownloadSummary("a", "theirs").wanted)
+
+        MutationOutbox(f.database.database, f.cache)
+            .record(LibraryEntityRef(LibraryEntityKind.Playlist, "theirs"), MutationField.InLibrary, 1, 0)
+        f.policy.reconcileFromSeenCache("a", 1, 4)
+        assertEquals(setOf("m1", "t1"), f.ids(), "at the tap, before the server has answered")
+        assertTrue(f.policy.playlistDownloadSummary("a", "theirs").automatic)
+    }
+
     @Test fun aCacheResetKeepsEveryPlaylistDownloadChoice() = fixture { f ->
         f.policy.setPlaylistDownload("a", "mix", true, 10)
         f.policy.setPlaylistDownload("a", "other", false, 11)
@@ -233,9 +258,9 @@ class PlaylistDownloadTest {
             cache.writeWholeList(write, CacheEntitySource.ListPage,
                 CachedListState(key, null, null, 0, members.size, members.size, CacheCoverage.Complete, 1, 1, write.issueSeq), members, entities)
         }
-        fun index(vararg playlists: String) = list(canonicalListKey("getPlaylists", emptyMap()),
+        fun index(vararg playlists: String, notAdded: Set<String> = emptySet()) = list(canonicalListKey("getPlaylists", emptyMap()),
             playlists.map { CacheListMember(CacheItemKind.Playlist, it) },
-            CacheEntities(playlists = playlists.map { CachePlaylistRecord(it, it) }))
+            CacheEntities(playlists = playlists.map { CachePlaylistRecord(it, it, inLibrary = if (it in notAdded) false else null) }))
         fun detail(playlist: String, vararg songs: String) {
             list(playlistDetailListKey(playlist), songs.map { CacheListMember(CacheItemKind.Track, it) },
                 CacheEntities(tracks = songs.map { CacheTrackRecord(it, null, it, sourceContainer = AudioContainer.Mp3) }))

@@ -172,6 +172,7 @@ internal class OfflineLibraryPolicy(
         val intent = playlistDownloadIntents(serverId)[playlistId]
         val projection = playlistTracks(serverId) { it == playlistId }
         val listed = playlistId in playlistIds(serverId)
+        val followed = automatic && listed && this.projection.automaticPlaylists(serverId)(playlistId)
         val songs = projection.tracks.keys
         var downloaded = 0
         var pending = 0
@@ -195,8 +196,8 @@ internal class OfflineLibraryPolicy(
             }
         }
         return PlaylistDownloadSummary(
-            wanted = intent ?: (automatic && listed),
-            automatic = intent == null && automatic && listed,
+            wanted = intent ?: followed,
+            automatic = intent == null && followed,
             songCount = songs.size,
             downloadedCount = downloaded,
             pendingCount = pending,

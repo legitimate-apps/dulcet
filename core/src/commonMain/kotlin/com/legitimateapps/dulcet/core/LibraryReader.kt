@@ -2209,13 +2209,14 @@ internal fun interface DownloadedTrackSource {
             override fun downloadedPlaylistRawIds(serverId: String): List<String> {
                 val automatic = (database.offlineLibraryQueries.selectSettings(serverId).executeAsOneOrNull()
                     ?.automatic_downloads ?: 1L) == 1L
-                val intents = database.libraryDepthQueries.selectEntries(serverId).executeAsList()
-                    .filter { it.category == PLAYLIST_DOWNLOAD_CATEGORY }.associate { it.raw_id to (it.value_ == "1") }
+                val projection = OfflineLibraryProjection(database)
+                val intents = projection.playlistDownloadIntents(serverId)
+                val followed = projection.automaticPlaylists(serverId)
                 val listed = database.seenCacheQueries.selectListMembers(serverId, canonicalListKey("getPlaylists", emptyMap()))
                     .executeAsList().filter { it.item_kind == "playlist" }.map { it.raw_id }
                 val downloaded = downloadedTrackRawIds(serverId)
                 if (downloaded.isEmpty()) return emptyList()
-                return (intents.filterValues { it }.keys + listed).distinct().filter { intents[it] ?: automatic }.filter { id ->
+                return (intents.filterValues { it }.keys + listed).distinct().filter { intents[it] ?: (automatic && followed(it)) }.filter { id ->
                     database.seenCacheQueries.selectListMembers(serverId, playlistDetailListKey(id)).executeAsList()
                         .any { it.raw_id in downloaded }
                 }
