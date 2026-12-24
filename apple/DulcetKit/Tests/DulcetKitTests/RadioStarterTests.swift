@@ -120,7 +120,8 @@ private let rock = DulcetRadioStation(id: "x:1", title: "Rock", kind: "genre", s
 
     // A window reopens on Radio: its read was turned down before the connection, whose answer is here first.
     let answers = app.session.answeredReconnects
-    try #require(app.reader.connections.last)(answer)
+    let answered = try #require(app.reader.connections.last)
+    answered(answer)
     #expect(app.session.answeredReconnects > answers, "control: the server has answered")
     app.reader.pages[0](.failed(.unreachable))
     #expect(app.reader.pages.count == 2, "nothing else would bring the page back")
