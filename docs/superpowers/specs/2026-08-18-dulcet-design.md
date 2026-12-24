@@ -8795,14 +8795,6 @@ that belongs to nobody there is open to every user (OBSERVED, 2.11.1). An iPhone
 system's own question, so the iOS app declares `NSAppleMusicUsageDescription` (§22.3's allowlist); ASSUMED until it has
 been done on a device. Without the setting, or on another server, nothing of this shows.
 
-**2026-12-23 — One song can be asked for by its ISRC, and an open album's page says what is here (§30.7).** A wish
-for a song takes `isrc` in `externalIds` (`isrc:` over `/rest`), so a song from the open catalogue or a streaming
-service needs no MusicBrainz id. Its album is the one the person was looking at if that has the song, otherwise the
-original before a collection; only the song goes into the library. The page of an album from the open catalogue says for
-each song whether the server has it, and leads to its artist, `deezer:` in `/discover/artists/{mbid}`. OBSERVED: for one
-Radiohead ISRC Deezer names a collection by several artists, MusicBrainz the studio album. Additive: `isrc` and
-`deezerArtistId` in `externalIds`, `artistItem` on an album page's item.
-
 **2026-12-23 — The people of a playlist, in the app (`dulcetLibrary` v4, §29.9).** Whoever made a playlist and
 may share adds and removes people who have an account on the server, and each of them can leave. The playlist's
 page and its row in My Library name them, and one that somebody shared is new until the person opens it. A change
