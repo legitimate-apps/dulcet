@@ -332,11 +332,15 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
 
     // MARK: Choosing
 
-    func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool { !isHeading(item) }
-
-    /// A click below the last row leaves the page where it is.
+    /// A click on a heading or below the last row leaves the page where it is; the arrow keys pass over
+    /// headings. With this method the outline asks for no row on its own.
     func outlineView(_ outlineView: NSOutlineView, selectionIndexesForProposedSelection proposed: IndexSet) -> IndexSet {
-        proposed.isEmpty ? outlineView.selectedRowIndexes : proposed
+        let lit = outlineView.selectedRowIndexes
+        guard var row = proposed.first, node(atRow: row)?.entryID == nil else { return proposed.isEmpty ? lit : proposed }
+        guard !isClicking, let from = lit.first else { return lit }
+        let step = row > from ? 1 : -1
+        while (0..<outlineView.numberOfRows).contains(row), node(atRow: row)?.entryID == nil { row += step }
+        return node(atRow: row)?.entryID == nil ? lit : [row]
     }
 
     /// Typing a name goes to its row.
