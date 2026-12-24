@@ -80,7 +80,6 @@ struct DulcetMacSidebar: View {
         // The pins are read once for each window that opens on them.
         pinned.close()
         if !session.libraryDepth.pins.isEmpty { pinned.open(in: session) }
-        store.serverCounts.read(from: session)
     }
 }
 

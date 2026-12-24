@@ -392,8 +392,6 @@ public final class DulcetPresentationStore {
     /// What is folded in the sidebar and on the Library page, kept on this device.
     var foldedLists = DulcetFoldedLists.saved { didSet { DulcetFoldedLists.saved = foldedLists } }
 #endif
-    /// How much music is on the server.
-    let serverCounts = DulcetServerLibraryCounts()
     /// Whether Search asks the person's server or Everywhere. Kept here with the query, because a
     /// window that changes width can rebuild Search's views.
     var searchScope = DulcetDiscoverSearchScope.server
