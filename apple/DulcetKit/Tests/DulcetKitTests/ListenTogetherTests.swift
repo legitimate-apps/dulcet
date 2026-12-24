@@ -1,0 +1,113 @@
+import Foundation
+import Testing
+@testable import DulcetKit
+
+@Suite struct ListenTogetherTests {
+    private static let a = UUID(uuidString: "00000000-0000-0000-0000-00000000000A")!
+    private static let b = UUID(uuidString: "00000000-0000-0000-0000-00000000000B")!
+    private static let c = UUID(uuidString: "00000000-0000-0000-0000-00000000000C")!
+
+    private func song(_ title: String, _ artist: String = "Ada", album: String? = "One", seconds: Double? = 200) -> DulcetListenEntry {
+        DulcetListenEntry(id: UUID().uuidString, title: title, artists: [artist], album: album, seconds: seconds, songID: title, serverToken: "t")
+    }
+
+    private func track(_ title: String, _ artist: String = "Ada", album: String? = "One", seconds: Int? = 200) -> DulcetTrack {
+        DulcetTrack(id: "\(title)-\(album ?? "")-\(seconds ?? 0)", title: title, artistNames: [artist], albumTitle: album,
+                    duration: seconds.map { .seconds($0) }, artwork: DulcetArtwork(seed: title, palette: .indigoCoral))
+    }
+
+    /// Delivers every message to everyone else, in an order the seed decides, until nobody has more to say.
+    private func settle(_ queues: inout [DulcetListenQueue], _ outbox: [(from: UUID, state: DulcetListenState)], seed: UInt64) {
+        var random = seed, waiting = outbox.flatMap { m in queues.filter { $0.me != m.from }.map { (to: $0.me, state: m.state) } }, steps = 0
+        while !waiting.isEmpty {
+            steps += 1
+            #expect(steps < 500, "the devices never agree")
+            guard steps < 500 else { return }
+            random = random &* 6364136223846793005 &+ 1442695040888963407
+            let next = waiting.remove(at: Int((random >> 33) % UInt64(waiting.count)))
+            let index = queues.firstIndex { $0.me == next.to }!
+            if let reply = queues[index].receive(next.state) {
+                waiting += queues.filter { $0.me != next.to }.map { (to: $0.me, state: reply) }
+            }
+        }
+    }
+
+    private func started(_ songs: [DulcetListenEntry], _ people: [UUID]) -> [DulcetListenQueue] {
+        var queues = people.map { DulcetListenQueue(me: $0) }
+        let first = queues[0].perform(.replace(songs, current: nil))!
+        settle(&queues, [(people[0], first)], seed: 1)
+        return queues
+    }
+
+    @Test(arguments: 1...40) func songsAddedAtTheSameMomentAllStayAndEveryoneAgrees(seed: Int) {
+        var queues = started([song("1"), song("2")], [Self.a, Self.b, Self.c])
+        let sent = queues.indices.map { i in (queues[i].me, queues[i].perform(.add([song("new \(i)")], after: queues[i].state.current))!) }
+        settle(&queues, sent, seed: UInt64(seed))
+        #expect(queues.allSatisfy { $0.state == queues[0].state })
+        #expect(Set(queues[0].state.entries.map(\.title)) == ["1", "2", "new 0", "new 1", "new 2"])
+    }
+
+    @Test(arguments: 1...20) func twoPeopleSkippingTheSameSongSkipOne(seed: Int) {
+        let songs = [song("1"), song("2"), song("3")]
+        var queues = started(songs, [Self.a, Self.b])
+        let sent = queues.indices.map { i in (queues[i].me, queues[i].perform(.go(leaving: 1, to: songs[1].id, playing: true, ended: false))!) }
+        settle(&queues, sent, seed: UInt64(seed))
+        #expect(queues.allSatisfy { $0.state.current == songs[1].id })
+        let again = queues[0].perform(.go(leaving: 1, to: songs[1].id, playing: true, ended: false))
+        #expect(again == nil)
+    }
+
+    @Test func aLateListenerGetsTheWholeQueueFromOneMessage() {
+        let songs = [song("1"), song("2")]
+        let queues = started(songs, [Self.a, Self.b])
+        var late = DulcetListenQueue(me: Self.c)
+        let reply = late.receive(queues[1].state)
+        #expect(reply == nil)
+        #expect(late.state.entries == songs && late.state.current == songs[0].id)
+        #expect(DulcetListenQueue.speaker(among: [Self.c, Self.a, Self.b]) == Self.a)
+    }
+
+    @Test func theSongThatIsPlayingCannotBeRemovedAndAnOldStateIsIgnored() {
+        let songs = [song("1"), song("2")]
+        var queue = started(songs, [Self.a])[0]
+        let old = queue.state
+        let playing = queue.perform(.remove([songs[0].id]))
+        #expect(playing == nil)
+        let removed = queue.perform(.remove([songs[1].id]))
+        #expect(removed?.entries == [songs[0]])
+        let reply = queue.receive(old)
+        #expect(reply == nil && queue.state.entries == [songs[0]])
+    }
+
+    @Test func aWholeLibraryStillFitsInOneMessage() throws {
+        let long = String(repeating: "Ä long title ", count: 6)
+        let token = DulcetListenEntry.serverToken(serverIdentity: "server", session: Self.a)
+        let songs = (0..<40_000).map { DulcetListenEntry(id: UUID().uuidString, title: "\(long)\($0)", artists: [long], album: long, seconds: 200, songID: UUID().uuidString, serverToken: token) }
+        var queue = DulcetListenQueue(me: Self.a)
+        let sent = queue.perform(.replace(songs, current: songs[500].id))
+        let state = try #require(sent)
+        #expect(state.entries.count == DulcetListenState.maximumUpcoming + DulcetListenState.maximumPlayed + 1)
+        let data = try JSONEncoder().encode(state)
+        #expect(data.count < 200_000)
+        #expect(try JSONDecoder().decode(DulcetListenState.self, from: data) == state)
+    }
+
+    @Test func aServerIsKnownWithinASessionAndNeverAcrossTwo() {
+        let one = DulcetListenEntry.serverToken(serverIdentity: "server", session: Self.a)
+        #expect(one == DulcetListenEntry.serverToken(serverIdentity: "server", session: Self.a))
+        #expect(one != DulcetListenEntry.serverToken(serverIdentity: "server", session: Self.b))
+        #expect(one != DulcetListenEntry.serverToken(serverIdentity: "other", session: Self.a))
+        #expect(!one.contains("server") && DulcetListenEntry.serverToken(serverIdentity: "", session: Self.a).isEmpty)
+    }
+
+    @Test func matchesTheSameRecordingAndRefusesAnother() {
+        let entry = song("Señorita (feat. Bo)", "Ada & Co")
+        #expect(DulcetListenMatch.best(entry, in: [track("Senorita", "Ada and Co", album: "Hits", seconds: 203)]) != nil)
+        #expect(DulcetListenMatch.best(song("Home"), in: [track("Home - 2011 Remaster", seconds: 201)]) != nil)
+        #expect(DulcetListenMatch.best(song("Home"), in: [track("Home (Live)"), track("Home", "Bea"), track("Home", seconds: 260)]) == nil)
+        #expect(DulcetListenMatch.best(song("Home", seconds: nil), in: [track("Home", album: "Two")]) == nil)
+        #expect(DulcetListenMatch.best(song("Home"), in: [track("Home", album: "Two", seconds: 200), track("Home", seconds: 202)])?.albumTitle == "One")
+        #expect(DulcetListenMatch.best(song("!!!"), in: [track("???")]) == nil)
+        #expect(DulcetListenMatch.searchText(entry) == "Señorita Ada & Co")
+    }
+}

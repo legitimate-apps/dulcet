@@ -2911,6 +2911,25 @@ share and the single deepest cut. Individual excerpts can exceed 1% activity.
 The smallest passing trims at 0.01 dB resolution included the two extra reductions
 above. With 0.01 dB less, R&B reached 1.025% and Dance reached 1.034%.
 
+### 12.16 Listening together
+
+On iPhone, iPad and Mac a SharePlay session shares one queue and one clock. Every device streams from its own account;
+no audio passes between them.
+
+- **Clock.** `AVPlayerPlaybackCoordinator` keeps the players at the same place. Each device reads a song from its own
+  address, so an item is named by its shared queue entry and the turn it is played in, never by its URL.
+- **Queue.** `GroupSessionMessenger` carries the whole shared queue with a revision, not single edits, so a message that
+  is late or lost is made good by the next. Who joins asks for the queue once a second until it arrives: a state sent
+  the moment somebody appears can come before their device listens, and is then lost without an error.
+- **Songs.** On the same server a song is its id; the server is named only by a token made new for each session. On
+  another server it is looked for by title, artist, album and length. A device without the song steps out until the next
+  one, and the others don't wait for it.
+- **Anyone may change it.** Pause, play, jump, skip, add, remove and reorder reach everyone. Skipping the same song at
+  the same moment skips one.
+- **Afterwards.** Whoever was invited gets their own queue back, paused. Whoever invited keeps what plays. AutoPlay and
+  crossfade rest during a session.
+- **Not in it.** Apple TV and Android.
+
 ---
 
 ## 13. Security
@@ -8154,6 +8173,7 @@ channels is a bug, because DEV would then stop predicting PROD's behaviour:
 | logging verbosity | debug enabled by default (§18.11) | debug off by default, opt-in per session |
 | diagnostics surfaces | direct-play probe, sync diagnostics and the transcode-reason view always visible | reachable, but behind the diagnostics screen |
 | preconfigured server URL | **may** ship one, for convenience | **must ship NONE** |
+| song link scheme | `dulcet-dev` | `dulcet` |
 
 🚨 **PROD ships with no preconfigured server, and this is not a preference.** A hardcoded internal
 address in a published binary is **both a disclosure and a defect**: it leaks a private network address
@@ -8846,6 +8866,11 @@ FLAC's first 30 s (at most 5 MB) itself, a piece at a time, while the song that 
 no request open or a link that brings half a megabyte in under two seconds. A piece that is refused fails the prepared
 song before its turn, as a refused read of the player's does.
 
+**2026-12-24 — Listening together (§12.16).** iPhone, iPad and Mac share one queue and one clock in a SharePlay session.
+The clock is Apple's playback coordinator, the queue a whole state with a revision that every device can change. Used
+with an iPhone and a Mac: OBSERVED playing two seconds after joining in the middle of a song, and at the same second
+in pictures taken together.
+
 **2026-12-24 — A dead line is noticed in about twelve seconds, and a slow one isn't taken for one (§16.14).**
 OBSERVED on an iPhone simulator with a connection that opens and carries nothing: an album never opened kept its
 spinner for 30 s and then said "Nothing Here Yet" under "6 songs", New stayed empty without a word, and 30 to 60 s
@@ -9067,6 +9092,17 @@ only one that waits for a connection; everything else about people needs the ser
 so the app asks for nothing else. The core keeps the names and the "new" on `cache_playlist` (SQLDelight schema
 v24) and a playlist's page of people as it was last read. **OBSERVED** in `PlaylistPeopleTest`, against an
 in-process server that answers by the wire contract.
+
+**2026-12-23 — One person can send another a song (Apple; §22.3).** Share Song in a song's menu gives the
+system's share sheet a link, `https://getdulcet.com/song/#...`, with title, artists, album, length and the song's
+id on the sender's server in the fragment, which browsers don't send to a website. The preview comes from the
+app. The app that opens the link looks for the song in its own library and shows it on a sheet; it plays, adds
+and requests nothing without a tap. Where the server takes requests, the album of a song that isn't there can be
+asked for on the same sheet. The id counts only when title and artist agree, because it is only valid on
+one server. The website's button opens the app by a scheme that each channel has for itself, so §22.3's list
+gains a row; links from the development app carry `x=dev` for that button, and the apps ignore it. The iPhone,
+iPad and Mac apps of both channels declare `applinks:getdulcet.com`; the widgets have an entitlements file of
+their own without it.
 
 **2026-12-23 — The Mac's Songs are as long as the server's list, and the reader can go to a place in it (§16.9, §16.12).**
 Where the server gives a total, the table has a row for every song and one that is not read yet is empty: it

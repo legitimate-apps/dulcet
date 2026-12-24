@@ -95,6 +95,9 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
         // The Mac's list opens the menu, for every row chosen in it.
         .contextMenu { actions }
 #endif
+#if !os(tvOS)
+        .dulcetSongShareHost()
+#endif
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(activationIdentifier + ".container")
     }

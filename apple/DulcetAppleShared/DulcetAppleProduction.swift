@@ -382,6 +382,9 @@ enum DulcetAppleProduction {
         DulcetSurfacePublisher.shared.attach(store)
         store.likeCommandDriver = DulcetLikeCommandDriver(store: store)
         store.connectionsManager = connections
+        #if os(iOS) || os(macOS)
+        store.listenTogether = DulcetListening(player: playbackController) { [weak connections] in connections?.activeServer }
+        #endif
         store.streamingQualitySetting = streamingQuality
         #if os(macOS)
         store.playerVolume.apply = { [weak playbackController] in playbackController?.setOutputGain($0) }
@@ -1751,6 +1754,9 @@ final class DulcetCoreConnectionsManager: DulcetAccountConnectionsManaging {
             ?? (credentialStore as? any DulcetSavedServerCredentialStoring)?.serverIdentity ?? ""
         return (id, request, identity)
     }
+    /// The active account's server as it names itself; empty for a server that has no name of its own.
+    var activeServer: (providerInstanceID: String, serverIdentity: String)? { saved().map { ($0.0, $0.2) } }
+
     private func ownership(_ saved: (String, DulcetAccountConnectRequest, String)) -> DulcetConnectionOwnership {
         DulcetConnectionOwnership(accountID: saved.0, anchorURL: saved.1.serverURL,
             username: saved.1.username, serverIdentity: saved.2)
