@@ -217,8 +217,9 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
     /// The piece ``readOn()`` is getting. Who needs it waits for it instead of asking for it again.
     private var ahead: (range: Range<Int>, piece: Task<Void, Never>)?
     private var hasReadOn = false
-    /// The player starts a song with about this much of it, and never needs more than this many bytes for that.
-    private static let secondsToStart = 16, mostToStart = 3 * 1024 * 1024
+    /// The player starts a song with about half of this in hand. The rest is for a gap in the network, when the
+    /// song's turn comes in the middle of one.
+    private static let secondsAhead = 30, mostAhead = 5 * 1024 * 1024
 
     init(_ source: any DulcetPlaybackResourceLoading) { self.source = source }
 
@@ -275,7 +276,7 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
         guard !hasReadOn, let idx = try? await opening?.value, !hasReadOn else { return }
         hasReadOn = true
         let rate = (idx.length - idx.audio) / max(1, idx.samples / max(1, idx.rate))
-        let goal = min(idx.length, idx.audio + min(Self.mostToStart, Self.secondsToStart * rate))
+        let goal = min(idx.length, idx.audio + min(Self.mostAhead, Self.secondsAhead * rate))
         var at = idx.audio
         while at < goal {
             if let hit = blocks.last(where: { $0.start <= at && at < $0.start + $0.bytes.count }) {

@@ -2227,8 +2227,9 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     /// starts no further transfer. The one under way is left to finish, and nothing is thrown away.
     func setHeld(_ held: Bool) { resource.holdTransfers(held) }
 
-    /// The song has all it needs from the link for now, or the link is quick enough for two.
-    var leavesRoom: Bool { !hasPendingRequests || pace.link.map { $0.seconds(for: DulcetPlaybackPieces.largest / 2) < 1 } == true }
+    /// The song has all it needs from the link for now, or the link brings one like it at least twice as fast
+    /// as it plays: half a megabyte is over four seconds of an ordinary FLAC.
+    var leavesRoom: Bool { !hasPendingRequests || pace.link.map { $0.seconds(for: DulcetPlaybackPieces.largest / 2) < 2 } == true }
 
     /// The song prepared here gets its beginning, once. A FLAC only: others have it in their opening range.
     func readOn() {
