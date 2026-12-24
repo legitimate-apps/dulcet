@@ -22,12 +22,17 @@ import kotlin.math.abs
  *
  * It is bounded by COUNT, not by scrolling speed: a fling that never settles fetches nothing,
  * because every viewport change cancels the pending settle before it fires.
+ *
+ * A list of playlists is read ahead the same way, each playlist once: its picture is made of the
+ * covers of its songs (§18.6).
  */
 internal class DetailLookAhead(private val reader: LibraryReader) {
+    private data class Ahead(val rawId: String, val playlist: Boolean)
+
     private val permits = Semaphore(reader.config.lookAheadInFlight)
     private var settle: Job? = null
     private var owner: ReaderHandle? = null
-    private val running = mutableMapOf<String, Job>()
+    private val running = mutableMapOf<Ahead, Job>()
 
     fun viewportChanged(window: ReaderHandle, items: List<LibraryItem>, firstIndex: Int, lastIndex: Int) {
         settle?.cancel()
@@ -41,9 +46,8 @@ internal class DetailLookAhead(private val reader: LibraryReader) {
         val end = minOf(items.lastIndex, lastIndex + height)
         val center = (firstIndex + lastIndex) / 2.0
         val ordered = (firstIndex..end)
-            .filter { items[it] is LibraryItem.Album }
             .sortedWith(compareBy({ abs(it - center) }, { it }))
-            .map { items[it].rawId }
+            .mapNotNull { ahead(items[it]) }
         leaveRegion(ordered.toSet())
         if (!reader.online || reader.networkConstrained) return
         settle = reader.scope.launch {
@@ -61,32 +65,41 @@ internal class DetailLookAhead(private val reader: LibraryReader) {
         }
     }
 
-    private fun needsDetail(albumRawId: String, epochKey: String?): Boolean {
-        val album = reader.cache.album(albumRawId) ?: return true
+    private fun ahead(item: LibraryItem): Ahead? = when {
+        item is LibraryItem.Album -> Ahead(item.rawId, playlist = false)
+        item is LibraryItem.Playlist && !item.local && item.songCount != 0 -> Ahead(item.rawId, playlist = true)
+        else -> null
+    }
+
+    private fun needsDetail(ahead: Ahead, epochKey: String?): Boolean {
+        if (ahead.playlist) return reader.cache.listState(playlistDetailListKey(ahead.rawId)) == null
+        val album = reader.cache.album(ahead.rawId) ?: return true
         if (album.row.gone) return false
         // Judged by the epoch the track list was read under, not the summary row (review S1); a
         // list read while the server scanned is never current.
         return !(album.detailComplete && epochKey != null && album.detailFetchedEpoch == epochKey)
     }
 
-    private fun fetch(albumRawId: String) {
+    private fun fetch(ahead: Ahead) {
         val job = reader.scope.launch {
             // No region re-check is needed once the permit is held: leaving the region cancels this
             // job, and a cancelled job cannot acquire the permit (review M4 — the check was dead).
-            permits.withPermit { reader.readAlbumDetail(albumRawId) }
+            permits.withPermit {
+                if (ahead.playlist) reader.readPlaylistAhead(ahead.rawId) else reader.readAlbumDetail(ahead.rawId)
+            }
         }
-        running[albumRawId] = job
-        job.invokeOnCompletion { if (running[albumRawId] === job) running.remove(albumRawId) }
+        running[ahead] = job
+        job.invokeOnCompletion { if (running[ahead] === job) running.remove(ahead) }
     }
 
-    /** Cancels every look-ahead read whose album is no longer in [next]. */
-    private fun leaveRegion(next: Set<String>) {
+    /** Cancels every look-ahead read of what is no longer in [next]. */
+    private fun leaveRegion(next: Set<Ahead>) {
         running.filterKeys { it !in next }.values.toList().forEach(Job::cancel)
     }
 
-    /** An album screen is about to read this album itself. */
-    fun cancel(albumRawId: String) {
-        running.remove(albumRawId)?.cancel()
+    /** Its own screen is about to read it. */
+    fun cancel(rawId: String, playlist: Boolean = false) {
+        running.remove(Ahead(rawId, playlist))?.cancel()
     }
 
     fun cancelAll() {

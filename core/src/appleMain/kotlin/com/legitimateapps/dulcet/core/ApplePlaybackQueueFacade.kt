@@ -617,6 +617,15 @@ public class ApplePlaybackQueueClient private constructor(
             )
         }
 
+    /** Goes on with the list this queue was started from; of the songs already heard the last [keptHeard] stay. */
+    public fun goOn(insertion: ApplePlaybackQueueInsertionDto, keptHeard: Int): ApplePlaybackQueueTransitionDto = runClosed {
+        controllerOrThrow().goOn(
+            insertion.items.map(ApplePlaybackQueueItemDto::toQueueItem),
+            QueueSourceContext(insertion.sourceKind.toQueueSourceKind(), null, insertion.sourceDisplayName),
+            keptHeard,
+        )
+    }
+
     public fun setAutoplay(enabled: Boolean): ApplePlaybackQueueTransitionDto = runClosed {
         controllerOrThrow().setAutoplay(enabled)
     }

@@ -1217,6 +1217,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         case let .editQueue(intent):
             guard let editor = playbackController as? any DulcetQueueEditing else { return }
             // Adding to an empty player plays the tracks instead: that is its own feedback.
+            if case .goOn = intent { editor.edit(intent); return }
             let addsToAQueue = playbackController?.currentPresentation.nowPlaying != nil
             if !editor.edit(intent) {
                 // Said out loud on the next publication: a swipe or a drag that changed nothing
@@ -1547,6 +1548,9 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                 }
                 self.forgetArtworkOwners()
                 self.artworkMemoryCache.remove(serverID: retiringID)
+#if !os(tvOS)
+                DulcetCollage.shown.remove(serverID: retiringID)
+#endif
                 if let remover = self.artworkFetcher as? any DulcetArtworkCacheRemoving {
                     await remover.removeCachedArtwork(serverID: retiringID)
                 }
@@ -2873,6 +2877,9 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                 }
                 if let removedServerID {
                     self?.artworkMemoryCache.remove(serverID: removedServerID)
+#if !os(tvOS)
+                    DulcetCollage.shown.remove(serverID: removedServerID)
+#endif
                     if let cacheRemover { await cacheRemover.removeCachedArtwork(serverID: removedServerID) }
                 }
                 guard !Task.isCancelled else {

@@ -284,7 +284,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         launchInInteractionScope(app)
         guard let width = settledWindowWidth(app.windows.firstMatch) else { return }
         let compact = width < 700
-        let status = app.descendants(matching: .any)["dulcet.playlist.downloadStatus"].firstMatch
+        let status = app.descendants(matching: .any)["dulcet.playlist.downloadAction"].firstMatch
         if phase == "online" {
             XCTAssertTrue(awaitConnection(in: app, compact: compact), app.debugDescription)
             // Automatic Downloads off, so only the playlist the person downloads comes down.
@@ -322,7 +322,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
                 _ = self.settle(app, seconds: 1)
                 guard self.openPlaylistMore(in: app), self.menuAction("Remove Download", in: app).waitForExistence(timeout: 8) else { return false }
                 _ = self.tapNativeMenuAction("Remove Download", in: app)
-                return status.waitForNonExistence(timeout: 20) && self.settle(app)
+                return self.waitFor(timeout: 20) { status.label == "Download" } && self.settle(app)
             }
         } else {
             step("pd-offline-library", app) {

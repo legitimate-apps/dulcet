@@ -298,6 +298,26 @@ public class AppleLibraryReaderClient internal constructor(
     }
 
     /**
+     * The next rows of [request]'s list for a queue started from it ([ListWindow.readOn]); [sort] and [filter]
+     * are Songs' when it was started. A page showing the list is not touched. Null: ask again later.
+     */
+    public fun readOn(
+        request: AppleLibraryWindowRequest,
+        after: List<String>,
+        offset: Int,
+        count: Int,
+        sort: String?,
+        filter: String?,
+        completion: (AppleLibraryListRun?) -> Unit,
+    ): AppleLibraryReaderOperation = operation(completion, failed = { null }) { session ->
+        val query = (request.toTarget() as AppleLibraryWindowTarget.Screen).query
+        val choice = if (sort != null && filter != null) sort to filter else null
+        session.reader.readOn(query, after, offset, count, choice)?.let { run ->
+            AppleLibraryListRun(run.items.map { it.toApple(session.reader.cache.serverId) }, run.passed, run.nextOffset, run.ends)
+        }
+    }
+
+    /**
      * What the device has for one screen now: a single [AppleLibraryWindowListener.prepareWindowPublication]
      * on the reader's thread. No window stays open, so nothing is read again when the server is
      * expected or answers, and whatever is asked next waits for this one read only.
@@ -838,6 +858,7 @@ public class AppleLibraryReaderAccount(
  *   `alphabeticalByArtist`, `newest`, `byYear` (needs [fromYear] and [toYear]), `byGenre` (needs
  *   [genre]), `recent`, `frequent`, `highest`, `starred` or `random`; [musicFolderId] optional.
  * - `artists` ([musicFolderId] optional), `playlists`, `starred`, `genres`.
+ * - `playlists.mine`, `playlists.server` — the playlists of My Library and of the Server Library (§29.9).
  * - `artist`, `album`, `playlist` — [rawId] is the opaque id.
  * - `songsByGenre` — [genre]; [musicFolderId] optional.
  * - `homeRow` — one row of a home screen: [listType] is `favourites` or a single-page album list
@@ -856,6 +877,15 @@ public class AppleLibraryWindowRequest(
     /** `byYear` only; zero or negative means none. */
     public val toYear: Int,
     public val musicFolderId: String?,
+)
+
+/** What [AppleLibraryReaderClient.readOn] found: the rows that can play, all rows passed, and the place after them. */
+public class AppleLibraryListRun internal constructor(
+    public val items: List<AppleLibraryReaderItem>,
+    public val passed: List<String>,
+    public val nextOffset: Int,
+    /** The list has nothing after these. */
+    public val ends: Boolean,
 )
 
 /** What a request opens: one screen, or one home-screen row. */
@@ -883,6 +913,10 @@ internal fun AppleLibraryWindowRequest.toTarget(): AppleLibraryWindowTarget {
         "album" -> AppleLibraryWindowTarget.Screen(LibraryQuery.Album(id(), downloadedOnly = listType == "downloaded"))
         "playlists" -> AppleLibraryWindowTarget.Screen(LibraryQuery.Playlists)
         "playlists.page" -> AppleLibraryWindowTarget.Screen(LibraryQuery.PlaylistsPage)
+        "playlists.mine" -> AppleLibraryWindowTarget.Screen(LibraryQuery.MyPlaylists())
+        "playlists.mine.page" -> AppleLibraryWindowTarget.Screen(LibraryQuery.MyPlaylists(isPage = true))
+        "playlists.server" -> AppleLibraryWindowTarget.Screen(LibraryQuery.ServerPlaylists())
+        "playlists.server.page" -> AppleLibraryWindowTarget.Screen(LibraryQuery.ServerPlaylists(isPage = true))
         "playlist" -> AppleLibraryWindowTarget.Screen(LibraryQuery.Playlist(id()))
         "shuffleSongs" -> AppleLibraryWindowTarget.Screen(LibraryQuery.ShuffleSongs)
         "starred" -> AppleLibraryWindowTarget.Screen(LibraryQuery.Starred)

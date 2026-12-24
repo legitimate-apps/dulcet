@@ -32,6 +32,9 @@
 "action.download" = "Download";
 "action.download.remove" = "Remove Download";
 "download.playlist.progress" = "Downloading %1$@ of %2$@";
+"person.you" = "You";
+"playlist.addedBy.you" = "added by you";
+"playlist.addedBy" = "added by %@";
 "download.playlist.waiting" = "Waiting to Download";
 "download.unavailableOffline" = "Connect to your server to load the album’s songs.";
 "download.state.waitingForWiFi" = "Downloads on Wi-Fi";
@@ -80,7 +83,7 @@
 "player.playingOnOutput" = "Playing on %@";
 "player.playingFrom" = "Playing from %@";
 "player.progress" = "%1$@ of %2$@";
-"player.audioFormat" = "%1$@ · %2$@ kHz";
+"player.lossless" = "Lossless";
 "player.audioFormatBitrate" = "%1$@ %2$@ kbps";
 "empty.title" = "Your Music, Wherever You Listen";
 "empty.body" = "Connect your music server to browse your library and start listening.";
@@ -359,7 +362,7 @@
 "added.thisYear" = "This Year";
 "find.artists" = "Find in Artists";
 "find.playlist" = "Find in Playlist";
-"find.playlists" = "Find in All Playlists";
+"find.playlists" = "Find in Playlists";
 "reader.section.genres" = "Genres";
 "reader.section.playlists" = "Playlists";
 "reader.section.favorites" = "Favorites";
@@ -608,7 +611,6 @@
 "libraryDepth.libraryNoReleaseTypes" = "With no server release types, one to six songs appear under Singles & EPs; larger releases appear under Albums.";
 "libraryDepth.libraryServerCatalog" = "Server Catalog";
 "libraryDepth.libraryBrowseHint" = "Browse all music on your server. Use Add to My Library to keep favorites in your personal collection.";
-"libraryDepth.libraryPersonalTitle" = "My Library";
 "libraryDepth.libraryPersonalHint" = "Your personal collection from the server catalog.";
 "libraryDepth.libraryPersonalEmpty" = "My Library is your personal collection. Browse the server catalog, open an album, artist or song, then choose Add to My Library. Adding an album also adds its songs. Downloads and pins are separate and stay on this device.";
 "libraryDepth.libraryShufflePersonal" = "Shuffle My Library";

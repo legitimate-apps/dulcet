@@ -35,7 +35,7 @@ class PlaylistSecurityTest {
         val original = Json.parseToJsonElement(created.bodyAsText()).jsonObject
         val id = original["id"]!!.jsonPrimitive.content
         // Restrict an existing credential and playlist: authorization must read live policy.
-        ctx.apiUsers.update(p.user.id, j("permissions" to j("share" to false)))
+        ctx.apiUsers.update(p.user.id, j("permissions" to j("publishPlaylists" to false)))
         val head = ctx.journal.head()
         val refused = client.patch("/dulcet/v1/playlists/$id") {
             auth(); header(HttpHeaders.IfMatch, created.headers[HttpHeaders.ETag]!!)
@@ -49,7 +49,7 @@ class PlaylistSecurityTest {
         assertEquals(HttpStatusCode.Forbidden, client.post("/dulcet/v1/playlists") {
             auth(); setBody(j("name" to "Direct publication", "visibility" to "public").toString())
         }.status)
-        ctx.apiUsers.update(p.user.id, j("permissions" to j("share" to true)))
+        ctx.apiUsers.update(p.user.id, j("permissions" to j("publishPlaylists" to true)))
         assertEquals(HttpStatusCode.OK, client.patch("/dulcet/v1/playlists/$id") {
             auth(); setBody(j("visibility" to "public").toString())
         }.status)

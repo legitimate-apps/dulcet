@@ -30,7 +30,6 @@ extension DulcetStrings {
     static let libraryNoReleaseTypes = dynamicText("libraryDepth.libraryNoReleaseTypes", fallback: "With no server release types, one to six songs appear under Singles & EPs; larger releases appear under Albums.")
     static let libraryServerCatalog = dynamicText("libraryDepth.libraryServerCatalog", fallback: "Server Catalog")
     static let libraryBrowseHint = dynamicText("libraryDepth.libraryBrowseHint", fallback: "Browse all music on your server. Use Add to My Library to keep favorites in your personal collection.")
-    static let libraryPersonalTitle = dynamicText("libraryDepth.libraryPersonalTitle", fallback: "My Library")
     static let libraryPersonalHint = dynamicText("libraryDepth.libraryPersonalHint", fallback: "Your personal collection from the server catalog.")
     static let libraryPersonalEmpty = dynamicText("libraryDepth.libraryPersonalEmpty", fallback: "My Library is your personal collection. Browse the server catalog, open an album, artist or song, then choose Add to My Library. Adding an album also adds its songs. Downloads and pins are separate and stay on this device.")
     static let libraryShufflePersonal = dynamicText("libraryDepth.libraryShufflePersonal", fallback: "Shuffle My Library")

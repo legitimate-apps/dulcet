@@ -936,6 +936,11 @@ public struct DulcetAudioFormat: Sendable, Hashable {
     /// for the mix, after any fallback to stereo. Never just the song having one.
     public let isDolbyAtmos: Bool
 
+    /// What plays has lost nothing: a file of one of these kinds, not a smaller copy made from it.
+    var isLossless: Bool {
+        !isDolbyAtmos && ["FLAC", "ALAC", "WAV", "AIFF"].contains(codec.prefix { $0 != " " }.uppercased())
+    }
+
     public init(codec: String, sampleRateKilohertz: Double, isDolbyAtmos: Bool = false) {
         self.codec = codec
         self.sampleRateKilohertz = sampleRateKilohertz

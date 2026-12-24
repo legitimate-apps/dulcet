@@ -388,6 +388,10 @@ public final class DulcetPresentationStore {
     public var myLibraryAvailable: Bool { librarySession?.myLibrary.availability == .available }
     /// There are two libraries, the person's own and the server's, so the server's music is named and added apart.
     public var libraryIsPicked: Bool { myLibraryAvailable }
+    /// Server Library has a list of playlists beside My Library's.
+    public var hasServerPlaylists: Bool { myLibraryAvailable && librarySession?.myLibrary.hasServerPlaylists == true }
+    /// The person may put playlists in the Server Library.
+    public var publishesPlaylists: Bool { hasServerPlaylists && librarySession?.myLibrary.publishesPlaylists == true }
 #if os(macOS) || os(iOS)
     /// What is folded in the sidebar and on the Library page, kept on this device.
     var foldedLists = DulcetFoldedLists.saved
@@ -861,18 +865,24 @@ public final class DulcetPresentationStore {
 
     public func removeAccount() {
         guard let session = librarySession, session.reader != nil else {
-            source.send(.removeAccount)
+            removeAccountNow()
             return
         }
         // Changes that have not reached the server are offered first: signing out discards them.
         session.pendingChangeCount { [weak self] pending in
             guard let self else { return }
             if pending.count == 0 {
-                self.source.send(.removeAccount)
+                self.removeAccountNow()
             } else {
                 self.offerSignOut(pending: pending.count, phase: .asking(online: session.isOnline))
             }
         }
+    }
+
+    private func removeAccountNow() {
+        // The names and ids of what it was playing go with it.
+        queueFeeder.stop()
+        source.send(.removeAccount)
     }
 
     /// Keeps the account: the offer's default.
@@ -883,7 +893,7 @@ public final class DulcetPresentationStore {
     /// Signs out, discarding the unsent changes the offer counted.
     public func signOutDiscardingChanges() {
         signOutOffer = nil
-        source.send(.removeAccount)
+        removeAccountNow()
     }
 
     /// Sends the unsent changes, then signs out once none are left. If the server cannot be
@@ -897,7 +907,7 @@ public final class DulcetPresentationStore {
                 guard let self, self.signOutOffer?.phase == .sending else { return }
                 if reached, pending.count == 0 {
                     self.signOutOffer = nil
-                    self.source.send(.removeAccount)
+                    self.removeAccountNow()
                 } else {
                     self.offerSignOut(pending: pending.count, phase: reached ? .asking(online: true) : .sendFailed)
                 }
@@ -932,6 +942,8 @@ public final class DulcetPresentationStore {
     /// control, a jump or a clear. A request that started earlier (a station's first page) plays
     /// only if no choice came after it.
     public private(set) var playbackChoice = 0
+    /// Adds songs to a queue started from a whole list before it runs out.
+    @ObservationIgnored let queueFeeder = DulcetQueueFeeder()
 
     /// A playback choice that sends nothing yet: a station tapped, whose songs are still loading.
     public func notePlaybackChoice() {
@@ -939,18 +951,21 @@ public final class DulcetPresentationStore {
     }
 
     public func playLibrary(shuffle: Bool) {
+        queueFeeder.stop()
         playbackChoice += 1
         dismissedPlaybackFailure = nil
         source.send(.playLibrary(shuffle: shuffle))
     }
 
     public func playAlbum(_ id: DulcetProviderItemID, shuffle: Bool) {
+        queueFeeder.stop()
         playbackChoice += 1
         dismissedPlaybackFailure = nil
         source.send(.playAlbum(id, shuffle: shuffle))
     }
 
     public func activateTrack(albumID: DulcetProviderItemID, trackID: DulcetProviderItemID) {
+        queueFeeder.stop()
         playbackChoice += 1
         dismissedPlaybackFailure = nil
         source.send(.activateTrack(albumID: albumID, trackID: trackID))
@@ -1265,6 +1280,7 @@ public final class DulcetPresentationStore {
 
     /// Plays tracks a reader screen resolved.
     public func playTracks(_ intent: DulcetPlaybackQueueIntent) {
+        queueFeeder.stop()
         playbackChoice += 1
         dismissedPlaybackFailure = nil
         source.send(.playTracks(intent))
@@ -1317,10 +1333,11 @@ public final class DulcetPresentationStore {
     /// Play Next, Play Later, reorder, remove, clear upcoming, and jump to a queue row.
     public func editQueue(_ intent: DulcetQueueEditIntent) {
         switch intent {
-        case .move, .remove: break
+        case .move, .remove, .goOn: break
         // Play Next and Later start playback on an empty player; a jump or clear is a choice too.
         case .playNext, .playLater, .clearUpcoming, .jump: playbackChoice += 1
         }
+        if intent == .clearUpcoming { queueFeeder.stop() }
         source.send(.editQueue(intent))
     }
 
@@ -1339,6 +1356,7 @@ public final class DulcetPresentationStore {
     }
 
     public func activateSearchResult(_ id: DulcetProviderItemID) {
+        queueFeeder.stop()
         dismissedPlaybackFailure = nil
         source.send(.activateSearchResult(id))
     }
@@ -1422,6 +1440,31 @@ public final class DulcetPresentationStore {
         accountPassword = snapshot.accountForm.password
         accountAllowLocalHTTP = snapshot.accountForm.allowLocalHTTP
         isApplyingSourceSnapshot = false
+        feedQueue()
+    }
+
+    /// Goes on with the list a queue came from, also after a restart; `defaults` keeps where it is.
+    public func keepQueueGoing(in defaults: UserDefaults) {
+        queueFeeder.remember(in: defaults)
+        feedQueue()
+    }
+
+    private func feedQueue() {
+        guard queueFeeder.isFed, let session = librarySession else { return }
+        let playing = storedSnapshot.nowPlaying
+        let entries = playing?.queueEntries ?? []
+        let index = playing?.currentEntryIndex.flatMap { entries.indices.contains($0) ? $0 : nil }
+        queueFeeder.queueChanged(DulcetQueueFeeder.Queue(
+            songs: index == nil ? [] : entries.filter { !$0.isAutoplay }.map(\.track.id),
+            playing: index.map { entries[...$0].filter { !$0.isAutoplay }.count - 1 } ?? 0,
+            repeatsAll: playing?.repeatMode == .all,
+            stopsAtEnd: playing?.sleepTimer?.choice == .endOfQueue
+        ), in: session) { [weak self] tracks, name in
+            self?.source.send(.editQueue(.goOn(
+                DulcetQueueAddition(tracks: tracks, sourceKind: .library, sourceID: nil, sourceDisplayName: name),
+                keepingHeard: DulcetQueueFeeder.keptHeard
+            )))
+        }
     }
 
     /// Whether `next` differs from `previous` only in the playing track's elapsed time. An

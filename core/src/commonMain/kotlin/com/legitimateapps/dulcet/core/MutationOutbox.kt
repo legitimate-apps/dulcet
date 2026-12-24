@@ -53,13 +53,27 @@ import kotlinx.serialization.json.jsonObject
  *    boundary, where a Kotlin exception terminates the process (CORPUS §4 line 8): a change the
  *    device could not record is [MutationRecord.NotRecorded], told as [MutationOutcome.NotRecorded].
  */
-internal enum class LibraryEntityKind(val wireName: String, val cacheKind: CacheItemKind) {
+internal enum class LibraryEntityKind(
+    val wireName: String,
+    val cacheKind: CacheItemKind,
+    /** Names the kind in a queued change's key. */
+    val outboxName: String = wireName,
+) {
     Artist("artist", CacheItemKind.Artist),
     Album("album", CacheItemKind.Album),
-    Track("track", CacheItemKind.Track);
+    Track("track", CacheItemKind.Track),
+
+    /**
+     * Only kept in My Library or let go again ([MutationField.InLibrary]): never a favourite, never
+     * rated. Keys that begin with [PLAYLIST_FIELD_PREFIX] are playlist editing's own.
+     */
+    Playlist("playlist", CacheItemKind.Playlist, outboxName = "keptPlaylist");
+
+    fun takes(field: MutationField): Boolean = this != Playlist || field == MutationField.InLibrary
 
     companion object {
         fun fromWireName(value: String): LibraryEntityKind? = entries.firstOrNull { it.wireName == value }
+        fun fromOutboxName(value: String): LibraryEntityKind? = entries.firstOrNull { it.outboxName == value }
         fun of(kind: CacheItemKind): LibraryEntityKind? = entries.firstOrNull { it.cacheKind == kind }
     }
 }
@@ -115,7 +129,7 @@ internal data class PendingMutation(
     val key: String get() = mutationKey(target.kind, this.field)
 }
 
-internal fun mutationKey(kind: LibraryEntityKind, field: MutationField): String = "${kind.wireName}.${field.wireName}"
+internal fun mutationKey(kind: LibraryEntityKind, field: MutationField): String = "${kind.outboxName}.${field.wireName}"
 
 /** What a local change did to the outbox. */
 internal enum class MutationRecord {
@@ -381,11 +395,13 @@ internal class MutationOutbox(
                 LibraryEntityKind.Artist -> queries.adoptArtistStarred(value, acknowledgedSeq, serverId, rawId)
                 LibraryEntityKind.Album -> queries.adoptAlbumStarred(value, acknowledgedSeq, serverId, rawId)
                 LibraryEntityKind.Track -> queries.adoptTrackStarred(value, acknowledgedSeq, serverId, rawId)
+                LibraryEntityKind.Playlist -> Unit
             }
             MutationField.Rating -> when (change.target.kind) {
                 LibraryEntityKind.Artist -> queries.adoptArtistRating(value, acknowledgedSeq, serverId, rawId)
                 LibraryEntityKind.Album -> queries.adoptAlbumRating(value, acknowledgedSeq, serverId, rawId)
                 LibraryEntityKind.Track -> queries.adoptTrackRating(value, acknowledgedSeq, serverId, rawId)
+                LibraryEntityKind.Playlist -> Unit
             }
             MutationField.InLibrary -> membership.adopt(change.target, change.value == 1, acknowledgedSeq, change.wallClock)
         }
@@ -399,6 +415,7 @@ internal class MutationOutbox(
             LibraryEntityKind.Artist -> cache.artist(target.rawId)?.let { it.record.userState to it.row.issueSeq }
             LibraryEntityKind.Album -> cache.album(target.rawId)?.let { it.record.userState to it.row.issueSeq }
             LibraryEntityKind.Track -> cache.track(target.rawId)?.let { it.userState to it.row.issueSeq }
+            LibraryEntityKind.Playlist -> null
         } ?: return null
         val value = when (field) {
             MutationField.Starred -> state.starred?.let { if (it) 1 else 0 }
@@ -419,8 +436,8 @@ internal class MutationOutbox(
     }
 
     private fun decode(targetId: String, key: String, value: String, localSequence: Long, wallClock: Long): PendingMutation? {
-        val kind = LibraryEntityKind.fromWireName(key.substringBefore('.', "")) ?: return null
-        val field = MutationField.fromWireName(key.substringAfter('.', "")) ?: return null
+        val kind = LibraryEntityKind.fromOutboxName(key.substringBefore('.', "")) ?: return null
+        val field = MutationField.fromWireName(key.substringAfter('.', ""))?.takeIf(kind::takes) ?: return null
         if (targetId.isBlank()) return null
         val json = try {
             LIBRARY_JSON.parseToJsonElement(value).jsonObject
@@ -632,7 +649,7 @@ internal class LibraryFavourites(
     /** [serverHolds]: the server's value when the caller knows it better than the item's own row says. */
     private fun change(target: LibraryEntityRef, field: MutationField, value: Int, serverHolds: Int? = null): MutationRecord {
         reader.checkConfined()
-        if (!field.isValid(value)) return MutationRecord.Invalid
+        if (!field.isValid(value) || !target.kind.takes(field)) return MutationRecord.Invalid
         val record = try {
             outbox.record(target, field, value, serverHolds ?: outbox.serverState(target, field)?.first)
         } catch (failure: Throwable) {
@@ -888,6 +905,7 @@ private fun PendingMutation.parameters(): Map<String, String> = when (field) {
             LibraryEntityKind.Track -> "id"
             LibraryEntityKind.Album -> "albumId"
             LibraryEntityKind.Artist -> "artistId"
+            LibraryEntityKind.Playlist -> error("a playlist is never a favourite")
         } to target.rawId,
     )
     MutationField.Rating -> mapOf("id" to target.rawId, "rating" to value.toString())
@@ -970,6 +988,7 @@ internal class LibraryReaderSession(
             flushRecordingFailure { otherOutboxes.flush() }
         },
         playlistOverlay = object : LibraryPlaylistOverlay {
+            override fun item(cached: CachedPlaylist, pending: PendingUserState?) = playlistsRef.item(cached, pending)
             override fun resolve(rawId: String) = playlistsRef.resolve(rawId)
             override fun isLocal(rawId: String) = playlistsRef.isLocal(rawId)
             override fun overlayList(items: List<LibraryItem>) = playlistsRef.overlayList(items)
@@ -995,6 +1014,9 @@ internal class LibraryReaderSession(
 
     /** The Radio page and a station's first songs (§29.4). */
     val radio = RadioReader(reader, discoverStore)
+
+    /** Playlists made on request (§30.6): nothing of it is there without a maker on the server. */
+    val playlistMaker = PlaylistMakerReader(reader, discoverStore, formPost)
 
     private val searches = mutableListOf<LibrarySearchSession>()
 
