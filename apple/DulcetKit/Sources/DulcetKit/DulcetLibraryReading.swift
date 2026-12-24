@@ -2045,3 +2045,24 @@ public extension DulcetLibraryReading {
         onPublication: @escaping @MainActor (DulcetReaderSearchPublication) -> Void
     ) -> any DulcetLibrarySearchSubscribing { subscribeSearch(onPublication: onPublication) }
 }
+
+#if !os(tvOS)
+extension DulcetReaderItem {
+    /// An artist or album that was found, as the library's own tiles draw it, with their menu and drag.
+    init?(found result: DulcetSearchResult, row: DulcetReaderSearchRow?) {
+        guard result.kind != .track else { return nil }
+        let artist = result.credits.first { $0.role == .albumArtist } ?? result.credits.first
+        self.init(
+            kind: result.kind == .artist ? "artist" : "album",
+            providerInstanceID: result.id.providerInstanceID, rawID: result.id.rawID, title: result.title,
+            artistName: result.kind == .album ? artist?.name : nil,
+            artistRawID: result.kind == .album ? artist?.id?.rawID : nil,
+            albumTitle: nil, albumRawID: nil, year: result.year, genre: nil, durationMilliseconds: nil,
+            songCount: nil, albumCount: nil, discNumber: nil, trackNumber: nil, sourceContainer: nil,
+            artworkKey: result.artwork.remoteReference?.artworkKey, owner: nil,
+            favourite: row?.isFavourite, rating: row?.rating, playCount: nil, playability: nil,
+            detailComplete: false, metadataMissing: false
+        )
+    }
+}
+#endif
