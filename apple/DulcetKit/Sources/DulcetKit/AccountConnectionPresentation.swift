@@ -781,6 +781,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     private let identityPolicy: DulcetAccountIdentityPolicy
     private let countAccountDownloads: (@MainActor (String) -> Int?)?
     private let removeSavedAccountData: (@MainActor (String) async -> Bool)?
+    private let prepareSavedServerRoutes: (@MainActor (String) -> Void)?
     private var addingServer = false
     private var switchingToServerID: String?
     private var pendingConnection: (@MainActor () -> Void)?
@@ -942,7 +943,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         libraryQuestionAnswered: @escaping @MainActor (String) -> Void = { _ in },
         identityPolicy: DulcetAccountIdentityPolicy = .exact,
         countAccountDownloads: (@MainActor (String) -> Int?)? = nil,
-        removeSavedAccountData: (@MainActor (String) async -> Bool)? = nil
+        removeSavedAccountData: (@MainActor (String) async -> Bool)? = nil,
+        prepareSavedServerRoutes: (@MainActor (String) -> Void)? = nil
     ) {
         self.acceptServerIdentity = acceptServerIdentity
         self.readServerIdentity = readServerIdentity
@@ -953,6 +955,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         self.identityPolicy = identityPolicy
         self.countAccountDownloads = countAccountDownloads
         self.removeSavedAccountData = removeSavedAccountData
+        self.prepareSavedServerRoutes = prepareSavedServerRoutes
         self.reconnectDelays = reconnectDelays
         self.connector = connector
         self.librarySession = librarySession
@@ -1633,12 +1636,14 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             leaveSavedAccountForm()
             addingServer = false
             switchingToServerID = id
+            prepareSavedServerRoutes?(id)
             publish(state: .accountConnectIdle, form: request, status: .idle)
             return
         }
         if id == providerInstanceID, currentSnapshot.accountConnection.isConnected { return }
         addingServer = false
         switchingToServerID = id
+        prepareSavedServerRoutes?(id)
         submit(request)
     }
 
@@ -1648,6 +1653,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
               let saved = try? multi.load(providerInstanceID: id) else { return false }
         do {
             try multi.activate(providerInstanceID: id)
+            prepareSavedServerRoutes?(id)
             playbackController?.disconnect()
             providerInstanceID = id
             switchingToServerID = nil
