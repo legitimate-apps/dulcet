@@ -82,6 +82,8 @@ import com.legitimateapps.dulcet.library.libraryResources
 import com.legitimateapps.dulcet.ui.StationLook
 import com.legitimateapps.dulcet.ui.rememberArtwork
 import com.legitimateapps.dulcet.ui.stationNameStyle
+import kotlin.math.PI
+import kotlin.math.roundToInt
 
 /** The section drawn as rows below the shelves. */
 private const val MORE_GENRES = "moreGenres"
@@ -246,8 +248,11 @@ private fun DiscoveryPlace(station: AndroidRadioStation, waiting: Boolean, modif
         .drawBehind {
             val dot = DulcetSizes.outlineDot.toPx()
             val corner = shape.topStart.toPx(size, this) - dot / 2
+            // So that the last dot is as far from the first as from the one before it.
+            val around = 4 * (size.width - dot - 2 * corner) + 2 * PI.toFloat() * corner
+            val spacing = around / (around / DulcetSizes.outlineDotSpacing.toPx()).roundToInt() - .01f
             drawRoundRect(outline, Offset(dot / 2, dot / 2), Size(size.width - dot, size.height - dot), CornerRadius(corner, corner),
-                Stroke(dot, cap = StrokeCap.Round, pathEffect = PathEffect.dashPathEffect(floatArrayOf(.01f, DulcetSizes.outlineDotSpacing.toPx()))))
+                Stroke(dot, cap = StrokeCap.Round, pathEffect = PathEffect.dashPathEffect(floatArrayOf(.01f, spacing))))
         }.semantics(mergeDescendants = true) {}) {
         if (waiting) CircularProgressIndicator(Modifier.align(Alignment.TopEnd).padding(DulcetSpacing.m).size(DulcetSizes.progressIndicator), strokeWidth = DulcetPlayerSizes.miniProgressThickness)
         else Icon(StationLook.glyph(station.kind), null, Modifier.align(Alignment.TopEnd).padding(DulcetSpacing.m), tint = outline)
