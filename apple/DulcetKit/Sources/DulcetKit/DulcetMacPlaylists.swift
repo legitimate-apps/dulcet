@@ -23,12 +23,11 @@ struct DulcetMacPlaylistsPage: View {
                     } else if tiles.isEmpty, folder != nil {
                         DulcetEmptyPlaylistFolder(newPlaylist: store.offersNewPlaylist(in: library) ? { naming = true } : nil)
                     } else {
-                        let places = Dictionary(tiles.map { ($0.id, $0.place) }, uniquingKeysWith: { first, _ in first })
-                        DulcetArtworkGrid(items: tiles.map(\.item), width: width) { item, _, size in
-                            DulcetReaderTile(item: item, width: size, subtitle: subtitle(item),
+                        DulcetArtworkGrid(items: tiles, width: width) { tile, _, size in
+                            DulcetReaderTile(item: tile.item, width: size, subtitle: tile.coverLine(in: library),
                                              titleLineLimit: 2, showsLibraryButtonOnCover: library == .server)
-                                .dulcetReaderRow(places[item.id] ?? nil, in: model)
-                                .dulcetTakesPlaylists(into: item, store: store)
+                                .dulcetReaderRow(tile.place, in: model)
+                                .dulcetTakesPlaylists(into: tile.item, store: store)
                         }
                     }
                 }
@@ -48,13 +47,6 @@ struct DulcetMacPlaylistsPage: View {
                                   confirm: DulcetStrings.playlistCreate) { name in
             store.playlistEditor?.createPlaylist(named: name, with: nil, inServerLibrary: library == .server, folder: folder?.rawID)
         }
-    }
-
-    /// A tile has no end of a row to stand New at.
-    private func subtitle(_ item: DulcetReaderItem) -> String {
-        let line = item.kind == .playlistFolder ? item.playlistCount.map { DulcetStrings.readerCount(.playlists, $0) }
-            : DulcetPlaylistPresentation.line(for: item, in: library)
-        return [item.standing.isNew ? DulcetStrings.playlistIsNew : nil, line].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " \u{00B7} ")
     }
 
     private var sortMenu: some View {

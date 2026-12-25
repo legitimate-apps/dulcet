@@ -173,7 +173,7 @@ class DownloadPolicyTest {
     }
 
     @Test
-    fun relaunchSchedulesPreviouslyCompletedAndStaleDownloadsAfterCredentialGenerationChanges() {
+    fun aNewPasswordKeepsTheSongsThatAreHere() {
         for (stale in listOf(false, true)) withFixture { fixture ->
             fixture.engine.reconcile(emptyList(), mapOf(SERVER_ID to 1L))
             val row = fixture.engine.enqueue(request())
@@ -188,17 +188,10 @@ class DownloadPolicyTest {
                 NOW + 1,
             )
 
-            // An unchanged generation keeps the existing file and schedules nothing. Changing
-            // it requeues even a downloaded row; Apple's launch scheduler then starts a read.
-            val unchanged = DownloadPolicyEngine(fixture.database.database, fixture.files)
-            unchanged.reconcile(emptyList(), mapOf(SERVER_ID to 1L))
-            assertEquals(DownloadScheduleResult.NothingQueued, unchanged.schedule(scheduleContext()))
             val changed = DownloadPolicyEngine(fixture.database.database, fixture.files)
             changed.reconcile(emptyList(), mapOf(SERVER_ID to 2L))
-            val scheduled = assertIs<DownloadScheduleResult.Start>(changed.schedule(scheduleContext()))
-            assertEquals(row.downloadId, scheduled.record.downloadId)
-            assertEquals(row.identity, scheduled.record.identity)
-            assertEquals(2L, scheduled.record.credentialGeneration)
+            assertEquals(if (stale) DownloadState.Stale else DownloadState.Complete, changed.record(row.downloadId)?.state)
+            assertEquals(2L, changed.record(row.downloadId)?.credentialGeneration)
             assertEquals(DownloadScheduleResult.NothingQueued, changed.schedule(scheduleContext()))
         }
     }

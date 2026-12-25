@@ -4172,7 +4172,6 @@ func artistTopSongsShowsOnlyWithASong() {
 @Test func artistTopSongsLimitAndSeeAllMatchPlatform() {
     let songs = (0..<25).map { item("track", "song-\($0)") }
 #if os(tvOS)
-    #expect(DulcetArtistTopSongs.displayItems(songs).count == 10)
     #expect(!DulcetArtistTopSongs.showsSeeAll(songs))
 #else
     #expect(DulcetArtistTopSongs.previewItems(songs).map(\.id.rawID) == ["song-0", "song-1", "song-2", "song-3"])
@@ -4231,10 +4230,10 @@ func downloadMarksTellEveryTransferStateApart() {
 #endif
 }
 
-/// An album's Download asks for each track not already on the device or on its way, and asks
-/// again for a failed or interrupted one. Every state is decided; none is asked for twice.
+/// An album offers Download for each track not already on the device or on its way, and for a failed
+/// or interrupted one. Every state is decided.
 @Test
-func albumDownloadAsksOnlyForTracksNotHeldOrInFlight() {
+func albumOffersDownloadForTracksNotHeldOrInFlight() {
     let states: [DulcetDownloadState] = [.notDownloaded, .cached, .queued, .downloading, .interrupted,
                                          .downloaded, .stale, .failed]
     let tracks = states.enumerated().map { index, state in

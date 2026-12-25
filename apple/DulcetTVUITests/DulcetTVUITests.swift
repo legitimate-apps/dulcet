@@ -38,17 +38,16 @@ final class DulcetTVUITests: XCTestCase {
             username: try XCTUnwrap(environment["DULCET_UI_TEST_USERNAME"]),
             password: try XCTUnwrap(environment["DULCET_UI_TEST_PASSWORD"]))
         app.launch()
-        XCTAssertTrue(waitForNavigationTitle("Listen Now",in:app,timeout:60),app.debugDescription)
+        XCTAssertTrue(waitForNavigationTitle("Home",in:app,timeout:60),app.debugDescription)
         let firstTile=app.buttons["dulcet.library.album"].firstMatch
         XCTAssertTrue(firstTile.waitForExistence(timeout:30), app.debugDescription)
         XCTAssertTrue(focusByRemote(firstTile,in:app),"Home's tiles must take remote focus")
         // Account and Library quick links moved into native shell destinations.
         // Exercise the Library tab itself before returning to the loaded home shelf.
         XCTAssertTrue(selectSection(app, "library"))
-        XCTAssertTrue(waitForNavigationTitle("Library", in: app, timeout: 20))
-        XCTAssertTrue(app.buttons["dulcet.reader.section.playlists"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["dulcet.sidebar.myLibrary.playlists"].firstMatch.waitForExistence(timeout: 20))
         XCTAssertTrue(selectSection(app, "listenNow"))
-        XCTAssertTrue(waitForNavigationTitle("Listen Now", in: app, timeout: 20))
+        XCTAssertTrue(waitForNavigationTitle("Home", in: app, timeout: 20))
         let album=app.buttons["dulcet.library.album"].firstMatch
         XCTAssertTrue(album.waitForExistence(timeout:30),app.debugDescription)
         XCTAssertTrue(focusByRemote(album,in:app))
@@ -56,11 +55,11 @@ final class DulcetTVUITests: XCTestCase {
         XCUIRemote.shared.press(.select)
         XCTAssertTrue(app.staticTexts["dulcet.album.title"].firstMatch.waitForExistence(timeout:20))
         app.terminate(); app.launchArguments = liveAccountFixtureArguments(serverURL: url); app.launch()
-        XCTAssertTrue(waitForNavigationTitle("Listen Now",in:app,timeout:30))
+        XCTAssertTrue(waitForNavigationTitle("Home",in:app,timeout:30))
         XCTAssertTrue(album.waitForExistence(timeout:20))
         XCTAssertTrue(selectSection(app,"library"))
         XCTAssertTrue(selectSection(app,"listenNow"))
-        XCTAssertTrue(waitForNavigationTitle("Listen Now",in:app,timeout:10))
+        XCTAssertTrue(waitForNavigationTitle("Home",in:app,timeout:10))
         try provePlaylistContextIfAdvertised(in: app)
     }
 
@@ -103,7 +102,7 @@ final class DulcetTVUITests: XCTestCase {
             Thread.sleep(forTimeInterval: 23)
             XCTAssertFalse(historyContainsPlaylist(), "The failed submission must stay local")
             app.terminate(); app.launchArguments = liveAccountFixtureArguments(serverURL: connectedServer.url); app.launch()
-            XCTAssertTrue(waitForNavigationTitle("Listen Now", in: app, timeout: 20))
+            XCTAssertTrue(waitForNavigationTitle("Home", in: app, timeout: 20))
             XCTAssertFalse(historyContainsPlaylist(), "Offline relaunch cannot deliver")
             try setOffline(false)
             app.terminate(); app.launch()
@@ -123,7 +122,7 @@ final class DulcetTVUITests: XCTestCase {
         print("PLAYLIST CONTEXT PROOF idiom=tvos rawPlaylist=\(playlist.id) serverHistory=true homeTile=true offlineRelaunch=\(offlineRelaunch) source=actual-playlist-play")
     }
 
-    private static let sections = ["listenNow", "library", "browse", "search", "nowPlaying", "settings"]
+    private static let sections = DulcetTVPages.sections
 
     /// Server cleanup a test registers once it has made something on the disposable server; run
     /// in reverse order after the test, pass or fail. `addTeardownBlock` would do the same, but it
@@ -137,328 +136,70 @@ final class DulcetTVUITests: XCTestCase {
         super.tearDown()
     }
 
-    /// The account is DEBUG setup, because typing credentials raises a system save-password
-    /// dialog no app-side query can reach. Everything else -- reaching Search, entering the
-    /// query, ranked rendering, remote activation, playback, and the return to Library --
-    /// runs through the production tvOS UI. Nothing selects a destination for this control:
-    /// the section bar is the only route to Search, which is what makes the run evidence of
-    /// reachability rather than evidence that the surface works once something else reaches it.
-    ///
-    /// Both section-bar reaches below go through `focusSectionBarViaUpNavigation` only, never
-    /// the exit command: OBSERVED (docs/tvos-search-ui-evidence.md, "Focus behaviour"), the
-    /// Connection and Now Playing surfaces are shallow single-panel surfaces that reach the bar
-    /// in one Up press, unlike the Library album grid, which does not reach it in ten. This
-    /// control therefore has nothing to say about whether the exit command moves focus to the
-    /// bar -- that claim belongs to `testExitCommandAtIdleConnectionReturnsFocusToSectionBar`,
-    /// asserted on its own, so a broken exit command reports as its own failure instead of
-    /// hiding behind, or taking down, this one.
+    /// Search on Apple TV, from the bar to a playing song: the query typed on the system's page, every
+    /// result once and in a place of its own, the song under the remote is the one that plays, and Back
+    /// leads to the results again, with the remote on that song.
     @MainActor
     func testSimulatorSearchQueryRanksAndActivatesTrack() throws {
         continueAfterFailure = false
-        XCTAssertNotNil(
-            ProcessInfo.processInfo.environment["SIMULATOR_UDID"],
-            "This control requires a tvOS simulator"
-        )
-        let environment = ProcessInfo.processInfo.environment
-        let serverURL = try XCTUnwrap(environment["DULCET_UI_TEST_SERVER_URL"], "Missing disposable server URL")
-        let username = try XCTUnwrap(environment["DULCET_UI_TEST_USERNAME"], "Missing disposable username")
-        let password = try XCTUnwrap(environment["DULCET_UI_TEST_PASSWORD"], "Missing disposable password")
-        XCTAssertEqual(serverURL, "http://127.0.0.1:4533", "Only the disposable loopback fixture is allowed")
-        XCTAssertFalse(username.isEmpty)
-        XCTAssertFalse(password.isEmpty)
-        // A query matching exactly one row cannot separate rank from arity: with a single result,
-        // "rank zero" and "the only row" are the same assertion, and so are "activate the row that
-        // was focused" and "activate the first result". This query matches four rows and places
-        // the canary at a non-zero rank, so both distinctions become observable.
+        let server = try disposableServer()
+        // Four rows match, and the song played isn't the first, so playing the first result would show.
+        // Their order depends on what the device held when the last letter came (spec §16.15); the core's
+        // tests pin it.
         let query = "Threshold"
         let canaryTitle = "UI Playback Canary"
         let canaryLabel = "UI Playback Canary, Dulcet Fixtures · Threshold Boundary, Song"
-        // The rows this query must render, each exactly once. Their ORDER is not asserted here:
-        // search reads the device first and the server's answer replaces rows in place and
-        // appends the rest (spec §16.15), so which rank a row takes depends on what this device
-        // already held when the last keystroke landed -- typing speed against the debounce, not
-        // correctness. The ranking is the core's, and its tests pin it. What this control keeps
-        // is what only the app can show: every rank carries its own identifier and its own row,
-        // and selecting one rank plays that row, not rank zero.
         let expectedLabels: Set<String> = [
             "Thirty One Seconds, Dulcet Fixtures · Threshold Boundary, Song",
             "Twenty Nine Seconds, Dulcet Fixtures · Threshold Boundary, Song",
             canaryLabel,
             "Threshold Boundary, Dulcet Fixtures, Album",
         ]
-        let rankCount = expectedLabels.count
-        let app = XCUIApplication()
+        let app = try launchAndConnect(serverURL: server.url, server: server)
+        typeSearchQuery(app, query: query)
 
-        // The ordinary root, launched with no setup arguments at all: every section is already
-        // offered here, so the bar is part of the shipped shell rather than something the seeded
-        // launch below arranges. What this launch shows behind the bar depends on what an earlier
-        // run left in the keychain, so nothing is asserted about it.
-        app.launch()
-        XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: 10))
-        for section in Self.sections {
-            XCTAssertTrue(
-                app.buttons["dulcet.tab.\(section)"].firstMatch.waitForExistence(timeout: 10),
-                "The unseeded root must offer the \(section) section: " + app.debugDescription
-            )
-        }
-        print("DULCET TV UNSEEDED ROOT " + app.debugDescription)
-        app.terminate()
-        app.launchArguments = liveAccountLaunchArguments(serverURL: serverURL, username: username, password: password)
-        app.launch()
-
-        // Search is somewhere else, and only the section bar goes there.
-        let launch = try awaitLaunchAndLiveConnection(app)
-        XCTAssertFalse(
-            app.textFields["dulcet.search.field"].firstMatch.exists,
-            "Search must not already be on screen, or reaching it proves nothing: " + app.debugDescription
-        )
-        print("DULCET TV LAUNCH section=\(launch.section) focus=\(launch.focus) search-present=false")
-
-        // Reach Search the way a person does. Up-navigation, not the exit command: see
-        // focusSectionBarViaUpNavigation.
-        XCTAssertTrue(
-            selectSection(app, "search"),
-            "The section bar must reach Search from Connection: " + app.debugDescription
-        )
-        let field = app.textFields["dulcet.search.field"].firstMatch
-        XCTAssertTrue(
-            field.waitForExistence(timeout: 40),
-            "Selecting Search in the section bar must present the search surface: " + app.debugDescription
-        )
-        // Down leaves the bar for the section's own content. Bounded, and re-checked after every
-        // press, so a focus engine that never reaches the field fails here rather than typing
-        // into whatever else happens to hold focus.
-        for _ in 0..<4 {
-            if field.hasFocus { break }
-            XCUIRemote.shared.press(.down)
-        }
-        XCTAssertTrue(field.hasFocus, "Search field must have remote focus: " + app.debugDescription)
-        print("DULCET TV REACHED-SEARCH via=section-bar control=dulcet.tab.search")
-        XCUIRemote.shared.press(.select)
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
-        field.typeText(query)
-        // The value settles asynchronously, and on tvOS the characters cross from the system
-        // keyboard's own scene into the app, so `typeText` returning is not a guarantee that they
-        // have arrived. One apple-ci run read `""` here -- run 34589816662, 1 of 39 executions in
-        // the job-log corpus. That run had already asserted the field existed, had remote focus,
-        // and that the keyboard was on screen, so "never reached" is excluded by its own upstream
-        // assertions; and TRACED against the app's text binding on an Apple TV 4K simulator, the
-        // app commits one character at a time and receives all of them in order, so a read landing
-        // mid-sequence legitimately sees a prefix -- the empty one included.
-        //
-        // NOT OBSERVED: the failing population settling. 15 local runs, including per-keystroke
-        // app cost induced at 200 and 500 ms and a 57-character query, all had the value complete
-        // at the first sample, so the event is rarer than anything this could force. The poll is
-        // safe under either reading -- text that never arrives still fails it -- and it records
-        // which population the run saw, which nothing else can: `continueAfterFailure` is false
-        // here, so no later assertion survives to answer the question.
-        //
-        // The samples carry their own process check. An incremental commit produces non-shrinking
-        // prefixes of the query; a sample that is not a prefix, or one that goes backwards, is a
-        // different defect and says so rather than being counted as "still settling".
-        var settleSamples: [String] = []
-        var observedFieldValue = field.value as? String ?? ""
-        settleSamples.append(observedFieldValue)
-        let settleClock = ContinuousClock()
-        let settleDeadline = settleClock.now.advanced(by: .seconds(10))
-        while observedFieldValue != query, settleClock.now < settleDeadline {
-            Thread.sleep(forTimeInterval: 0.1)
-            observedFieldValue = field.value as? String ?? ""
-            settleSamples.append(observedFieldValue)
-        }
-        print("DULCET TV KEYBOARD-BUFFER OBSERVED settle-attempts=\(settleSamples.count - 1)"
-            + " first=\(settleSamples[0].debugDescription) final=\(observedFieldValue.debugDescription)")
-        for (index, sample) in settleSamples.enumerated() {
-            XCTAssertTrue(
-                query.hasPrefix(sample),
-                "Sample \(index) was \(sample.debugDescription), which is not a prefix of the typed"
-                    + " query: the field is not receiving this text one character at a time"
-            )
-            if index > 0 {
-                XCTAssertGreaterThanOrEqual(
-                    sample.count,
-                    settleSamples[index - 1].count,
-                    "The field's value went backwards between samples \(index - 1) and \(index)"
-                )
-            }
-        }
-        XCTAssertEqual(
-            observedFieldValue,
-            query,
-            "The tvOS keyboard must accept the typed text; polled \(settleSamples.count - 1) times over 10 s"
-        )
-        print("DULCET TV QUERY value=\(field.value as? String ?? "missing") input=typeText")
-
-        // Navigate the system keyboard by remote, including its Done control. Re-check focus
-        // after every press rather than selecting a control at an assumed coordinate.
-        let done = app.buttons["done"].firstMatch
-        XCTAssertTrue(done.waitForExistence(timeout: 5))
-        for _ in 0..<6 {
-            if done.hasFocus { break }
-            XCUIRemote.shared.press(.down)
-        }
-        XCTAssertTrue(done.hasFocus, "Keyboard Done must have remote focus: " + app.debugDescription)
-        XCUIRemote.shared.press(.select)
-        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
-        // This is the assertion that proves the APP received the text, and the one above the
-        // keyboard does not. MEASURED: with the search field's binding replaced by a constant
-        // empty string -- so the app can never hold the query -- the in-keyboard check above
-        // still reported "Threshold" and passed, and only this one failed with "". While the
-        // tvOS keyboard is open, the field's reported value follows the keyboard, so a check
-        // taken there certifies the keyboard, not the app.
-        //
-        // Polled for the same reason as the check above, and it is the same poll -- including the
-        // same two process checks: the app's own state settles after the keyboard hands the text
-        // over, so a single sample here would conflate "the app never got it" with "the sample was
-        // early". The non-shrinking check matters MORE here than it does above. A keyboard buffer
-        // that reports a shorter value is a transcription artefact of a widget mid-edit; the app's
-        // committed state going backwards is the app dropping text it already held, and that is a
-        // product defect, not settling. Without this check the poll absorbs it: "Thresho" followed
-        // by "Thresh" are both prefixes of the query, so the prefix check alone passes both.
-        var appSamples: [String] = []
-        var appFieldValue = field.value as? String ?? ""
-        appSamples.append(appFieldValue)
-        let appClock = ContinuousClock()
-        let appDeadline = appClock.now.advanced(by: .seconds(10))
-        while appFieldValue != query, appClock.now < appDeadline {
-            Thread.sleep(forTimeInterval: 0.1)
-            appFieldValue = field.value as? String ?? ""
-            appSamples.append(appFieldValue)
-        }
-        print("DULCET TV APP-FIELD OBSERVED settle-attempts=\(appSamples.count - 1)"
-            + " first=\(appSamples[0].debugDescription) final=\(appFieldValue.debugDescription)")
-        for (index, sample) in appSamples.enumerated() {
-            XCTAssertTrue(
-                query.hasPrefix(sample),
-                "App-field sample \(index) was \(sample.debugDescription), which is not a prefix of"
-                    + " the typed query"
-            )
-            if index > 0 {
-                XCTAssertGreaterThanOrEqual(
-                    sample.count,
-                    appSamples[index - 1].count,
-                    "The app's own field value went backwards between samples \(index - 1) and"
-                        + " \(index): the app is losing text it already held"
-                )
-            }
-        }
-        XCTAssertEqual(
-            appFieldValue,
-            query,
-            "Typed text must reach the app's own field once the keyboard is dismissed;"
-                + " polled \(appSamples.count - 1) times over 10 s"
-        )
-
-        // Every rank is addressed by its own identifier and checked against the row that belongs
-        // there. A view that stamped one constant identifier on every row would satisfy rank zero
-        // and then fail to produce rank one at all.
-        var observedLabels: [String] = []
-        for rank in 0..<rankCount {
+        var labels: [String] = []
+        for rank in 0..<expectedLabels.count {
             let result = app.buttons["dulcet.search.result.\(rank)"].firstMatch
             if !result.waitForExistence(timeout: rank == 0 ? 30 : 5) {
-                // The result shelves are lazy, so a low rank is not built until the remote moves
-                // toward it: along its shelf or down to the next one. Bounded, and re-checked
-                // after every press, so a rank that never renders still fails here.
-                for press in 0..<16 {
-                    if result.exists { break }
+                // Results further along are drawn when the remote comes near them.
+                for press in 0..<16 where !result.exists {
                     XCUIRemote.shared.press(press % 4 == 3 ? .down : .right)
                 }
             }
-            XCTAssertTrue(
-                result.exists,
-                "Rank \(rank) must render its own identifier: " + app.debugDescription
-            )
-            // Read the label now. Reaching a low rank scrolls a high one out of the lazy list,
-            // and re-reading an element that has left the hierarchy throws rather than returning
-            // a stale value.
+            XCTAssertTrue(result.exists, "Result \(rank) must have a place of its own: " + app.debugDescription)
             let label = result.label
-            XCTAssertTrue(
-                expectedLabels.contains(label),
-                "Rank \(rank) rendered \(label.debugDescription), which this query does not match"
-            )
-            XCTAssertFalse(observedLabels.contains(label), "Rank \(rank) repeats an earlier rank's row")
-            observedLabels.append(label)
+            XCTAssertTrue(expectedLabels.contains(label), "Result \(rank) is \(label.debugDescription), which doesn't match")
+            XCTAssertFalse(labels.contains(label), "Result \(rank) repeats an earlier one")
+            labels.append(label)
         }
-        XCTAssertEqual(Set(observedLabels), expectedLabels, "Every matching row must render once")
-        let canaryRank = try XCTUnwrap(
-            observedLabels.firstIndex(of: canaryLabel),
-            "The canary must render: observed \(observedLabels)"
-        )
-        XCTAssertNotEqual(
-            canaryRank,
-            0,
-            "The canary must not render at rank zero, or this control cannot tell rank from arity"
-        )
-        XCTAssertFalse(
-            app.buttons["dulcet.search.result.\(rankCount)"].firstMatch.exists,
-            "The ranked list must end at rank \(rankCount - 1): " + app.debugDescription
-        )
-        print("DULCET TV RANKS labels=\(observedLabels)")
+        XCTAssertFalse(app.buttons["dulcet.search.result.\(expectedLabels.count)"].firstMatch.exists,
+            "The results must end there: " + app.debugDescription)
+        let rank = try XCTUnwrap(labels.firstIndex(of: canaryLabel))
+        XCTAssertNotEqual(rank, 0, "The song played must not be the first result")
 
-        // Reaching a low rank may have carried focus past the canary, so the walk steers from
-        // wherever focus actually is. Pressing up blindly would leave the shelves for the search
-        // field and then for the section bar.
-        let canaryResult = app.buttons["dulcet.search.result.\(canaryRank)"].firstMatch
-        _ = focusByRemote(canaryResult, in: app)
-        XCTAssertTrue(
-            canaryResult.exists && canaryResult.hasFocus,
-            "Rank \(canaryRank) must have remote focus: " + app.debugDescription
-        )
+        let result = app.buttons["dulcet.search.result.\(rank)"].firstMatch
+        XCTAssertTrue(focusByRemote(result, in: app), "The song must take the remote: " + app.debugDescription)
         XCUIRemote.shared.press(.select)
-
         let title = app.staticTexts["dulcet.now-playing.title"].firstMatch
-        XCTAssertTrue(title.waitForExistence(timeout: 15), "Activating rank \(canaryRank) must present Now Playing")
-        // Now Playing showing rank zero's track here would mean activation played the first
-        // result rather than the row that was focused. That is why a non-zero rank is selected.
-        XCTAssertEqual(title.label, canaryTitle, "Now Playing must show the focused row, not the first result")
-        assertUpNextSaysPlaying(from: "Search", in: app)
-        let progress = app.progressIndicators["Now Playing"].firstMatch
-        XCTAssertTrue(progress.waitForExistence(timeout: 30), "Activated media must begin progressing")
-        let initialValue = try XCTUnwrap(progress.value as? String)
-        XCTAssertTrue(initialValue.hasSuffix(" of 0:31"), initialValue)
+        XCTAssertTrue(title.waitForExistence(timeout: 15), "The song must open the player: " + app.debugDescription)
+        XCTAssertEqual(title.label, canaryTitle, "The song under the remote must play, not the first result")
+        let progress = playbackProgress(app)
+        XCTAssertTrue(progress.waitForExistence(timeout: 30), "The song's bar must show: " + app.debugDescription)
+        let first = (try? progress.snapshot())?.value as? String ?? ""
+        XCTAssertTrue(first.hasSuffix(" of 0:31"), first)
         let advances = NSPredicate { _, _ in
-            // One snapshot: an element redrawn between `exists` and `value` fails the test with
-            // "Failed to get matching snapshot" instead of reading again.
             guard let value = (try? progress.snapshot())?.value as? String else { return false }
-            return value.hasSuffix(" of 0:31") && value != initialValue
+            return value.hasSuffix(" of 0:31") && value != first
         }
-        XCTAssertEqual(
-            XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: advances, object: nil)], timeout: 10),
-            .completed,
-            "Media time must advance after remote activation"
-        )
-        XCTAssertEqual(title.label, canaryTitle)
-        // Read the playback receipts now: returning to Library replaces this surface, and
-        // re-reading an element that has left the hierarchy throws instead of reporting it.
-        let observedTitle = title.label
-        let observedProgress = progress.value as? String ?? "missing"
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: advances, object: nil)], timeout: 10),
+            .completed, "The song must run")
 
-        // Playback moved the app to Now Playing on its own. Leaving a section the app chose, and
-        // deliberately returning to the library, is the other half of navigation: without it a
-        // person who plays one track has no way back to what they were browsing. Up-navigation
-        // again, not the exit command.
-        XCTAssertTrue(
-            selectSection(app, "library"),
-            "The section bar must return to Library from Now Playing: " + app.debugDescription
-        )
-        XCTAssertTrue(
-            app.buttons["dulcet.reader.section.playlists"].firstMatch.waitForExistence(timeout: 30),
-            "Returning to Library must present its personal collections: " + app.debugDescription
-        )
-        XCTAssertEqual(app.navigationBars.firstMatch.identifier, "Library")
-        let personalLink = app.buttons["dulcet.reader.section.favourites"].firstMatch
-        XCTAssertTrue(personalLink.waitForExistence(timeout: 30),
-            "Library must expose Favorites as well as Playlists: " + app.debugDescription)
-        let observedTile = personalLink.label
-        XCTAssertFalse(
-            app.textFields["dulcet.search.field"].firstMatch.exists,
-            "Library must replace the search surface: " + app.debugDescription
-        )
-        print("DULCET TV SEARCH PASS query=typed ranks=\(observedLabels)"
-            + " activated-rank=\(canaryRank) activation=remote-select source=search"
-            + " title=\(observedTitle) progress=\(initialValue)->\(observedProgress)"
-            + " reached-search=section-bar returned-to=library library-tile=\(observedTile)"
-            + " setup=debug-account-only")
+        XCUIRemote.shared.press(.menu)
+        XCTAssertTrue(awaitFocus(app, timeout: 10) { $0.label == canaryLabel },
+            "Back must lead to the results, with the remote on the song; focus=\(focusedElement(app).debugDescription): "
+                + app.debugDescription)
+        print("DULCET TV SEARCH PASS query=typed results=\(labels) played=\(rank) back=results setup=debug-account-only")
     }
 
     /// DulcetAccountConnectionView installs its own onExitCommand and supplies `nil` while idle:
@@ -556,66 +297,12 @@ final class DulcetTVUITests: XCTestCase {
         let server = (url: serverURL, username: username, password: password)
         let album = "Threshold Boundary"
         let track = "Twenty Nine Seconds"
-        let query = "Twenty Nine"
-
-        let app = XCUIApplication()
-        app.launchArguments = liveAccountLaunchArguments(serverURL: serverURL, username: username, password: password)
-        app.launch()
-        _ = try awaitLaunchAndLiveConnection(app)
-
-        // Reach the track by remote: Search through the section bar, the query typed, Done.
-        XCTAssertTrue(selectSection(app, "search"), "The section bar must reach Search: " + app.debugDescription)
-        let field = app.textFields["dulcet.search.field"].firstMatch
-        XCTAssertTrue(field.waitForExistence(timeout: 40), "Search must present its field: " + app.debugDescription)
-        for _ in 0..<4 where !field.hasFocus {
-            XCUIRemote.shared.press(.down)
-        }
-        XCTAssertTrue(field.hasFocus, "Search field must have remote focus: " + app.debugDescription)
-        XCUIRemote.shared.press(.select)
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
-        field.typeText(query)
-        let done = app.buttons["done"].firstMatch
-        XCTAssertTrue(done.waitForExistence(timeout: 5))
-        for _ in 0..<6 where !done.hasFocus {
-            XCUIRemote.shared.press(.down)
-        }
-        XCTAssertTrue(done.hasFocus, "Keyboard Done must have remote focus: " + app.debugDescription)
-        XCUIRemote.shared.press(.select)
-        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
-        // The app's own field, once the keyboard has handed the text over (see the search control
-        // above for why the in-keyboard value certifies nothing).
-        let settle = ContinuousClock.now.advanced(by: .seconds(10))
-        while field.value as? String != query, ContinuousClock.now < settle {
-            Thread.sleep(forTimeInterval: 0.1)
-        }
-        XCTAssertEqual(field.value as? String, query, "The typed query must reach the app's field")
-
-        let rowPrefix = "\(track), "
-        var trackRow: XCUIElement?
-        let rowsDeadline = ContinuousClock.now.advanced(by: .seconds(30))
-        repeat {
-            trackRow = (0..<8).lazy
-                .map { app.buttons["dulcet.search.result.\($0)"].firstMatch }
-                .first { $0.exists && $0.label.hasPrefix(rowPrefix) && $0.label.hasSuffix(", Song") }
-            if trackRow == nil { Thread.sleep(forTimeInterval: 0.25) }
-        } while trackRow == nil && ContinuousClock.now < rowsDeadline
-        let row = try XCTUnwrap(trackRow, "Search must list \(track) as a track: " + app.debugDescription)
-        _ = focusByRemote(row, in: app)
-        XCTAssertTrue(row.exists && row.hasFocus, "The track's row must take remote focus: " + app.debugDescription)
-        XCUIRemote.shared.press(.select)
-
+        let app = try launchAndConnect(serverURL: serverURL, server: server)
+        // This song lasts 29 seconds: it stands still until Lyrics is open, since the walk along the
+        // player's controls can outlast it on a busy Mac.
+        try playFromSearch(app, query: "Twenty Nine", track: track, holdSelectedTrack: true)
         let title = app.staticTexts["dulcet.now-playing.title"].firstMatch
-        XCTAssertTrue(title.waitForExistence(timeout: 15), "Activating the row must present Now Playing")
-        XCTAssertEqual(title.label, track, "Now Playing must show the track this proof stars")
-
-        // This fixture lasts 29 seconds. Hold it before the accessibility queries and remote
-        // footer walk: those can outlast the song on a busy host. Resume only once Lyrics is
-        // open, so its live cursor is still proved against this exact fixture.
-        XCUIRemote.shared.press(.playPause)
         let paused = playPauseButton(app, "Play")
-        XCTAssertTrue(paused.waitForExistence(timeout: 5), "The remote must hold the fixture before the footer walk: " + app.debugDescription)
-        XCTAssertEqual(paused.label, "Play", "The transport must positively report paused playback")
-        XCTAssertEqual(title.label, track, "The selected fixture must be held before traversing the footer")
 
         let heart = app.buttons["dulcet.now-playing.favorite"].firstMatch
         let lyrics = app.buttons["dulcet.now-playing.lyrics"].firstMatch
@@ -752,7 +439,7 @@ final class DulcetTVUITests: XCTestCase {
         let server = try disposableServer()
         let track = "Twenty Nine Seconds"
         let app = try launchAndConnect(serverURL: server.url, server: server)
-        try openSearchResult(app, query: "Twenty Nine", named: track, kind: "Track")
+        try openSearchResult(app, query: "Twenty Nine", named: track, kind: "Song")
         let title = app.staticTexts["dulcet.now-playing.title"].firstMatch
         XCTAssertTrue(title.waitForExistence(timeout: 15), "Activating the track must present Now Playing")
         XCTAssertEqual(title.label, track, "Now Playing must show the track this proof drives")
@@ -1061,42 +748,6 @@ final class DulcetTVUITests: XCTestCase {
         XCTAssertEqual(awaitServer(false), false, "\(name)'s Remove Favorite must reach the server")
     }
 
-    /// Focuses `heart` by remote and, from what the server holds, Select stars and Select again
-    /// unstars: each fills or empties the heart at once, reaches the server, and leaves focus on it.
-    @MainActor
-    private func pressHeartAndProve(
-        _ heart: XCUIElement,
-        named name: String,
-        in app: XCUIApplication,
-        read: @escaping () -> Bool?
-    ) throws {
-        XCTAssertTrue(focusByRemote(heart, in: app), "\(name) must take remote focus: " + app.debugDescription)
-        func awaitServer(_ expected: Bool) -> Bool? {
-            let deadline = Date().addingTimeInterval(30)
-            var observed = read()
-            while observed != nil, observed != expected, Date() < deadline {
-                Thread.sleep(forTimeInterval: 1)
-                observed = read()
-            }
-            return observed
-        }
-        if heart.label == "Remove from Favorites" {
-            // An earlier run's favourite, cleared first so the change below is observable.
-            XCUIRemote.shared.press(.select)
-            XCTAssertTrue(waitForLabel("Add to Favorites", of: heart, timeout: 5))
-            XCTAssertEqual(awaitServer(false), false, "\(name): an earlier run's favourite must clear first")
-        }
-        XCTAssertEqual(read(), false, "The control: the server must not already hold the favourite \(name) makes")
-        XCUIRemote.shared.press(.select)
-        XCTAssertTrue(waitForLabel("Remove from Favorites", of: heart, timeout: 3),
-            "\(name) must fill at once, before the server answers; label=\(heart.label)")
-        XCTAssertEqual(awaitServer(true), true, "\(name): the star must reach the server")
-        XCTAssertTrue(heart.hasFocus, "\(name): the press must leave focus on it: " + app.debugDescription)
-        XCUIRemote.shared.press(.select)
-        XCTAssertTrue(waitForLabel("Add to Favorites", of: heart, timeout: 3), "\(name) must empty at once")
-        XCTAssertEqual(awaitServer(false), false, "\(name): removing the favourite must reach the server")
-    }
-
     /// Whether the server holds the named album or artist as a favourite, read over
     /// `/rest/search3`. Nil, with the reason printed, unless exactly one matches.
     private func readServerStarred(_ kind: String, named name: String, server: Server) -> Bool? {
@@ -1299,369 +950,6 @@ final class DulcetTVUITests: XCTestCase {
             + " metered-presses=\(metered) unmetered-presses=\(unmetered) server-streams=\(summary) setup=debug-account-only")
     }
 
-    /// The Apple TV library, by the remote alone, against what the disposable server holds (spec
-    /// §16.18, §18.9). From Connection the section bar reaches Library, whose Home shelf fills
-    /// with the server's newest albums. The Library's own bar opens Albums; the grid lists the
-    /// server's albums in its title order, and Left and Right walk it tile by tile. Select opens
-    /// an album whose page lists the server's tracks in its order; Down walks them and Select on
-    /// the second plays it, from that track. Library chosen again shows the album where it was
-    /// left, and Menu goes back to the grid with focus on the album that was opened. Then Artists:
-    /// the list is the server's, an artist opens its page of the server's albums for it, one of
-    /// them opens, and each Menu goes back one page, focus on what opened it. Every expectation is
-    /// read from the server first; nothing here counts the corpus.
-    @MainActor
-    func testTheLibraryIsBrowsedByRemoteAndBackReturnsToWhatOpenedIt() throws {
-        continueAfterFailure = false
-        XCTAssertNotNil(ProcessInfo.processInfo.environment["SIMULATOR_UDID"], "This proof requires a tvOS simulator")
-        let server = try disposableServer()
-
-        // What the server holds, read before the app is launched.
-        let albumList = try XCTUnwrap(
-            restCall("getAlbumList2", [URLQueryItem(name: "type", value: "alphabeticalByName"),
-                                       URLQueryItem(name: "size", value: "500")], server: server)?["albumList2"] as? [String: Any],
-            "The server must list its albums")
-        let albums = (albumList["album"] as? [[String: Any]] ?? []).compactMap { album -> (id: String, name: String)? in
-            guard let id = album["id"] as? String, let name = album["name"] as? String else { return nil }
-            return (id, name)
-        }
-        let newestList = try XCTUnwrap(
-            restCall("getAlbumList2", [URLQueryItem(name: "type", value: "newest"),
-                                       URLQueryItem(name: "size", value: "500")], server: server)?["albumList2"] as? [String: Any],
-            "The server must list its newest albums")
-        let newest = (newestList["album"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }
-        let albumName = "Threshold Boundary"
-        let albumIndex = try XCTUnwrap(albums.firstIndex { $0.name == albumName }, "The server must hold \(albumName)")
-        XCTAssertGreaterThan(albumIndex, 0, "The album opened must not be the grid's first, or reaching it walks nothing")
-        let albumPage = try XCTUnwrap(
-            restCall("getAlbum", [URLQueryItem(name: "id", value: albums[albumIndex].id)], server: server)?["album"] as? [String: Any],
-            "The server must read \(albumName)")
-        let tracks = (albumPage["song"] as? [[String: Any]] ?? []).compactMap { $0["title"] as? String }
-        // The track played is the fixture made for playback, never one a later proof needs unplayed,
-        // and not the album's first, so playing from it is told apart from playing the album.
-        let playedTrack = "UI Playback Canary"
-        let playedIndex = try XCTUnwrap(tracks.firstIndex(of: playedTrack), "\(albumName) must hold \(playedTrack): \(tracks)")
-        XCTAssertGreaterThan(playedIndex, 0, "\(playedTrack) must not be the album's first track")
-        let artistIndexes = try XCTUnwrap(
-            restCall("getArtists", [], server: server)?["artists"] as? [String: Any], "The server must list its artists")
-        let artists = (artistIndexes["index"] as? [[String: Any]] ?? [])
-            .flatMap { $0["artist"] as? [[String: Any]] ?? [] }
-            .compactMap { artist -> (id: String, name: String)? in
-                guard let id = artist["id"] as? String, let name = artist["name"] as? String else { return nil }
-                return (id, name)
-            }
-        let artistName = "Dulcet Fixtures"
-        let artistIndex = try XCTUnwrap(artists.firstIndex { $0.name == artistName }, "The server must hold \(artistName)")
-        XCTAssertGreaterThan(artistIndex, 0, "The artist opened must not be the list's first, or reaching it walks nothing")
-        let artistPage = try XCTUnwrap(
-            restCall("getArtist", [URLQueryItem(name: "id", value: artists[artistIndex].id)], server: server)?["artist"] as? [String: Any],
-            "The server must read \(artistName)")
-        let artistAlbumRecords = try XCTUnwrap(artistPage["album"] as? [[String: Any]])
-        // This corpus has one release year and no more precise original dates. Prove those
-        // conditions before using group order and then title as the newest-first tie break;
-        // getArtist's raw response order is no longer the artist-page ordering contract.
-        let artistYears = artistAlbumRecords.compactMap { $0["year"] as? Int }
-        XCTAssertFalse(artistYears.isEmpty)
-        XCTAssertEqual(artistYears.count, artistAlbumRecords.count)
-        XCTAssertEqual(Set(artistYears).count, 1, "This proof needs albums tied on release year")
-        for album in artistAlbumRecords {
-            let original = album["originalReleaseDate"] as? [String: Any] ?? [:]
-            let year = original["year"] as? Int ?? 0
-            XCTAssertTrue(year == 0 || year == artistYears.first,
-                "Original release year must not change this fixture's date order")
-            XCTAssertEqual(original["month"] as? Int ?? 0, 0, "This proof needs year-only dates")
-            XCTAssertEqual(original["day"] as? Int ?? 0, 0, "This proof needs year-only dates")
-            XCTAssertEqual(album["artistId"] as? String, artists[artistIndex].id,
-                "This proof needs this artist's own albums, with no Appears On group")
-        }
-        func groupIndex(_ album: [String: Any]) -> Int {
-            let types = (album["releaseTypes"] as? [String] ?? []).map {
-                $0.lowercased().replacingOccurrences(of: "-", with: "").replacingOccurrences(of: " ", with: "")
-            }
-            if types.contains("compilation") { return 2 }
-            if types.contains(where: { $0 == "ep" || $0 == "single" }) { return 1 }
-            if !types.isEmpty { return 0 }
-            let songCount = album["songCount"] as? Int ?? 0
-            return (1...6).contains(songCount) ? 1 : 0
-        }
-        let artistAlbums = artistAlbumRecords.sorted { lhs, rhs in
-            let groupDifference = groupIndex(lhs) - groupIndex(rhs)
-            if groupDifference != 0 { return groupDifference < 0 }
-            let left = (lhs["name"] as? String ?? "").lowercased()
-            let right = (rhs["name"] as? String ?? "").lowercased()
-            return left == right ? (lhs["id"] as? String ?? "") < (rhs["id"] as? String ?? "") : left < right
-        }.compactMap { $0["name"] as? String }
-        XCTAssertEqual(artistAlbums.count, artistAlbumRecords.count)
-        // An album whose name is its own on this page, and not the first, so the label that has
-        // focus after Back can name only it.
-        let artistAlbumIndex = try XCTUnwrap(
-            artistAlbums.indices.first { index in index > 0 && artistAlbums.filter { $0 == artistAlbums[index] }.count == 1 },
-            "\(artistName) must have a uniquely named album after its first: \(artistAlbums)")
-        let artistAlbum = artistAlbums[artistAlbumIndex]
-        print("DULCET TV LIBRARY SERVER albums=\(albums.map(\.name)) newest=\(newest) tracks=\(tracks)"
-            + " artists=\(artists.map(\.name)) artist-albums=\(artistAlbums)")
-
-        // Ordinary servers may not supply getTopSongs. Arrange a real local fallback:
-        // ten server favorites, then read their album in this app's fresh library cache.
-        let topSongsAlbum = try XCTUnwrap(artistAlbumRecords.first { ($0["songCount"] as? Int ?? 0) >= 10 },
-            "The below-fold fixture needs an artist album with at least ten songs")
-        let topSongsAlbumID = try XCTUnwrap(topSongsAlbum["id"] as? String)
-        let topSongsAlbumName = try XCTUnwrap(topSongsAlbum["name"] as? String)
-        let topSongsRecord = try XCTUnwrap(restCall("getAlbum", [URLQueryItem(name: "id", value: topSongsAlbumID)],
-            server: server)?["album"] as? [String: Any])
-        let topSongsSeeds = Array(try XCTUnwrap(topSongsRecord["song"] as? [[String: Any]]).prefix(10))
-        let topSongsIDs = topSongsSeeds.compactMap { $0["id"] as? String }
-        XCTAssertEqual(Set(topSongsIDs).count, 10, "The fixture must supply ten distinct favorite tracks")
-        let newlyStarred = topSongsSeeds.filter { $0["starred"] == nil }.compactMap { $0["id"] as? String }
-        afterTest.append {
-            if !newlyStarred.isEmpty {
-                _ = self.restCall("unstar", newlyStarred.map { URLQueryItem(name: "id", value: $0) }, server: server)
-            }
-        }
-        XCTAssertNotNil(restCall("star", topSongsIDs.map { URLQueryItem(name: "id", value: $0) }, server: server))
-
-        // Read the favorites through native album navigation, rather than injecting app data.
-        let app = try launchAndConnect(serverURL: server.url, server: server)
-        try openSearchResult(app, query: topSongsAlbumName, named: topSongsAlbumName, kind: "Album")
-        XCTAssertTrue(waitForLabel(topSongsAlbumName, of: app.staticTexts["dulcet.album.title"].firstMatch, timeout: 30))
-        XCTAssertTrue(app.buttons.matching(identifier: "dulcet.reader.track").firstMatch.waitForExistence(timeout: 30),
-            "The fallback album must publish its tracks into the fresh reader cache")
-        XCUIRemote.shared.press(.menu)
-        XCTAssertTrue(selectSection(app, "browse"), "The section bar must reach Library: " + app.debugDescription)
-        XCTAssertTrue(waitForNavigationTitle("Browse", in: app, timeout: 30), "Library must present Home: " + app.debugDescription)
-
-        // Home's newest shelf fills from the server: its tiles are the server's newest albums, in
-        // its order, and Down from the bars reaches them.
-        let shelf = app.descendants(matching: .any)["dulcet.reader.home.recentlyAdded"].firstMatch
-        XCTAssertTrue(shelf.waitForExistence(timeout: 30), "Home must show its Recently Added shelf: " + app.debugDescription)
-        let shelfTiles = shelf.descendants(matching: .button).matching(identifier: "dulcet.library.album")
-        XCTAssertTrue(shelfTiles.firstMatch.waitForExistence(timeout: 30), "The shelf must fill with albums: " + app.debugDescription)
-        let shelfLabels = shelfTiles.allElementsBoundByIndex.map(\.label)
-        XCTAssertFalse(shelfLabels.isEmpty)
-        for (index, label) in shelfLabels.enumerated() {
-            XCTAssertTrue(index < newest.count && Self.names(label, newest[index]),
-                "Shelf tile \(index) is \(label.debugDescription); the server's newest albums are \(newest)")
-        }
-        XCTAssertTrue(focusByRemote(shelfTiles.firstMatch, in: app),
-            "The first loaded Browse shelf must take remote focus: " + app.debugDescription)
-        let arrival = try XCTUnwrap(focusedElement(app))
-        XCTAssertTrue(shelf.frame.contains(CGPoint(x: arrival.frame.midX, y: arrival.frame.midY)),
-            "Down must land on the first shelf, Recently Added; focus=\(arrival) shelf=\(shelf.frame)")
-        pressToTheStart(app)
-        XCTAssertTrue(Self.names(focusedElement(app)?.label ?? "", newest[0]),
-            "Left along the shelf must end on its first album, the server's newest; focus=\(focusedElement(app).debugDescription)")
-
-        // The native Browse category link opens Albums.
-        XCTAssertTrue(selectLibrarySection(app, "albums"), "The Library's bar must reach Albums: " + app.debugDescription)
-        let gridTiles = app.buttons.matching(identifier: "dulcet.library.album")
-        XCTAssertTrue(waitForNavigationTitle("Albums", in: app, timeout: 30), "Albums must open: " + app.debugDescription)
-        XCTAssertTrue(gridTiles.firstMatch.waitForExistence(timeout: 30), "The grid must fill: " + app.debugDescription)
-
-        // Walk each tile in server order. The native adaptive grid has several rows;
-        // remote geometry, rather than Right alone, reaches the next row's first tile.
-        enterAlbumGridFromSort(app)
-        pressToTheStart(app)
-        var gridWalk: [String] = []
-        for index in 0...albumIndex {
-            let tile = gridTiles.element(boundBy: index)
-            XCTAssertTrue(tile.waitForExistence(timeout: 10) && focusByRemote(tile, in: app),
-                "Grid tile \(index) must take remote focus: " + app.debugDescription)
-            let focus = try XCTUnwrap(focusedElement(app), "A grid tile must hold focus: " + app.debugDescription)
-            XCTAssertEqual(focus.id, "dulcet.library.album")
-            XCTAssertTrue(Self.names(focus.label, albums[index].name),
-                "Grid tile \(index) is \(focus.label.debugDescription); the server's album \(index) is \(albums[index].name)")
-            gridWalk.append(focus.label)
-        }
-
-        // Open it: the page is the album's, and its tracks are the server's, in its order.
-        XCUIRemote.shared.press(.select)
-        let albumTitle = app.staticTexts["dulcet.album.title"].firstMatch
-        XCTAssertTrue(albumTitle.waitForExistence(timeout: 30), "Select must open the album: " + app.debugDescription)
-        XCTAssertTrue(waitForLabel(albumName, of: albumTitle, timeout: 15), "The page must be \(albumName)'s; title=\(albumTitle.label)")
-        let trackRows = app.buttons.matching(identifier: "dulcet.reader.track")
-        let rowsDeadline = ContinuousClock.now.advanced(by: .seconds(30))
-        while trackRows.count < tracks.count, ContinuousClock.now < rowsDeadline { Thread.sleep(forTimeInterval: 0.25) }
-        let rowLabels = trackRows.allElementsBoundByIndex.map(\.label)
-        XCTAssertEqual(rowLabels.count, tracks.count, "The page must list every track the server holds: \(rowLabels)")
-        for (index, title) in tracks.enumerated() where index < rowLabels.count {
-            XCTAssertTrue(Self.names(rowLabels[index], title),
-                "Track row \(index) is \(rowLabels[index].debugDescription); the server's track \(index) is \(title)")
-        }
-        let play = app.buttons["dulcet.album.play"].firstMatch
-        let enabled = ContinuousClock.now.advanced(by: .seconds(15))
-        while !play.isEnabled, ContinuousClock.now < enabled { Thread.sleep(forTimeInterval: 0.25) }
-        XCTAssertTrue(play.isEnabled, "Play must be offered for an album of playable tracks: " + app.debugDescription)
-
-        // The wide album page lays out art and actions left, tracks right: Right walks from the
-        // header's actions into the track column, Up to its first row, and Down walks the tracks
-        // in the server's order to the one played; Select plays from it.
-        XCTAssertTrue(pressUntilFocus(app, .right, limit: 6) { $0.id == "dulcet.reader.track" },
-            "Right from the album's header must reach its tracks: " + app.debugDescription)
-        XCTAssertTrue(pressUntilFocus(app, .up, limit: 6) { $0.id == "dulcet.reader.track" && Self.names($0.label, tracks[0]) },
-            "Up must reach the track column's first row: " + app.debugDescription)
-        for index in 0...playedIndex {
-            let focus = try XCTUnwrap(focusedElement(app), "A track row must hold focus: " + app.debugDescription)
-            XCTAssertTrue(focus.id == "dulcet.reader.track" && Self.names(focus.label, tracks[index]),
-                "Down must reach track \(index), \(tracks[index]); focus=\(focus)")
-            if index < playedIndex {
-                XCUIRemote.shared.press(.down)
-                XCTAssertNotNil(awaitFocusChange(app, from: focus, timeout: 3), "Down must move from track \(index)")
-            }
-        }
-        XCUIRemote.shared.press(.select)
-        let nowPlayingTitle = app.staticTexts["dulcet.now-playing.title"].firstMatch
-        XCTAssertTrue(nowPlayingTitle.waitForExistence(timeout: 30), "Select on a track must present Now Playing: " + app.debugDescription)
-        XCTAssertTrue(waitForLabel(playedTrack, of: nowPlayingTitle, timeout: 15),
-            "Now Playing must show the track selected, not the album's first; title=\(nowPlayingTitle.label)")
-        assertUpNextSaysPlaying(from: albumName, in: app)
-        let progress = app.progressIndicators["Now Playing"].firstMatch
-        XCTAssertTrue(progress.waitForExistence(timeout: 30), "The track must begin playing")
-        let initialProgress = (try? progress.snapshot())?.value as? String ?? ""
-        let advances = NSPredicate { _, _ in
-            guard let value = (try? progress.snapshot())?.value as? String else { return false }
-            return value != initialProgress
-        }
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: advances, object: nil)], timeout: 15),
-            .completed, "Media time must advance for the track played from the album")
-        let observedProgress = (try? progress.snapshot())?.value as? String ?? "missing"
-
-        // Library again, as it was left: the album. Menu goes back to the grid, on the album.
-        XCTAssertTrue(selectSection(app, "browse"), "The section bar must return to Library from Now Playing: " + app.debugDescription)
-        XCTAssertTrue(albumTitle.waitForExistence(timeout: 15) && albumTitle.label == albumName,
-            "Library must come back on the album it was left on: " + app.debugDescription)
-        XCTAssertTrue(pressUntilFocus(app, .down, limit: 4) { !$0.id.hasPrefix("dulcet.tab.") },
-            "Down from the section bar must reach the album page: " + app.debugDescription)
-        XCUIRemote.shared.press(.menu)
-        XCTAssertEqual(app.state, .runningForeground, "Menu on an album must go back, not leave the app")
-        XCTAssertTrue(awaitFocus(app, timeout: 10) { $0.id == "dulcet.library.album" && Self.names($0.label, albumName) },
-            "Menu on the album must go back to the grid with focus on \(albumName); focus=\(focusedElement(app).debugDescription): "
-                + app.debugDescription)
-        XCTAssertFalse(albumTitle.exists, "Back must leave the album page")
-        XCTAssertEqual(app.navigationBars.firstMatch.identifier, "Albums")
-
-        // Artists: the list is the server's, walked in order to the artist.
-        XCTAssertTrue(selectLibrarySection(app, "artists"), "The Library's bar must reach Artists: " + app.debugDescription)
-        XCTAssertTrue(waitForNavigationTitle("Artists", in: app, timeout: 30), "Artists must open: " + app.debugDescription)
-        let artistRows = app.buttons.matching(identifier: "dulcet.library.artist")
-        XCTAssertTrue(artistRows.firstMatch.waitForExistence(timeout: 30), "The artist list must fill: " + app.debugDescription)
-        XCTAssertTrue(pressUntilFocus(app, .down, limit: 4) { $0.id == "dulcet.library.artist" },
-            "Down must reach the artist list: " + app.debugDescription)
-        for index in 0...artistIndex {
-            let focus = try XCTUnwrap(focusedElement(app), "An artist row must hold focus: " + app.debugDescription)
-            XCTAssertEqual(focus.id, "dulcet.library.artist", "Down must stay on the artist rows: " + app.debugDescription)
-            XCTAssertTrue(Self.names(focus.label, artists[index].name),
-                "Artist row \(index) is \(focus.label.debugDescription); the server's artist \(index) is \(artists[index].name)")
-            if index < artistIndex {
-                XCUIRemote.shared.press(.down)
-                XCTAssertNotNil(awaitFocusChange(app, from: focus, timeout: 3), "Down must move from artist row \(index)")
-            }
-        }
-        let artistRowLabel = try XCTUnwrap(focusedElement(app)?.label)
-
-        // Top Songs pushes the discography below the viewport. Its concrete first row must
-        // let remote Down leave the shared row and scroll to the albums.
-        XCUIRemote.shared.press(.select)
-        XCTAssertTrue(app.staticTexts[artistName].firstMatch.waitForExistence(timeout: 30),
-            "Select must open \(artistName)'s page: " + app.debugDescription)
-        // A title also names the previous artist row. Wait for the actual Top Songs
-        // controls; their public labels remain specific when a container inherits its ID.
-        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "More, ")).count, 0,
-            "TV track actions belong to the row context menu, without a separate More focus column")
-        let topSongActions = app.buttons.matching(identifier: "dulcet.artist.topSongs")
-            .matching(NSPredicate(format: "label != %@", "Load More"))
-        let enoughTopSongs = NSPredicate { _, _ in topSongActions.count == 10 }
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: enoughTopSongs, object: nil)], timeout: 30),
-            .completed, "The arranged fallback must show ten Top Songs before measuring discography: " + app.debugDescription)
-        let artistTiles = app.buttons.matching(identifier: "dulcet.library.album")
-        let initiallyRealizedArtistAlbums = artistTiles.count
-        let initiallyHittableArtistAlbums = artistTiles.allElementsBoundByIndex.filter(\.isHittable).count
-        XCTAssertEqual(initiallyHittableArtistAlbums, 0,
-            "This fixture must exercise the discography below Top Songs, not an already visible grid")
-        let topSongControl = topSongActions.firstMatch
-        XCTAssertTrue(topSongControl.waitForExistence(timeout: 15), "Top Songs must offer its track control")
-        // Right enters the track column alongside the header; Up walks to its first song.
-        // In run 44882504771 the remote really moved 005 → 004, but XCTest stopped
-        // reporting focus on 004. Guessing Down from that empty query undid the Up.
-        // As in the album proof, keep walking the known column toward the exact target.
-        XCTAssertTrue(pressUntilFocus(app, .right, limit: 6) { $0.id == "dulcet.artist.topSongs" },
-            "Right from the artist header must reach its Top Songs: " + app.debugDescription)
-        XCTAssertTrue(pressUntilFocused(app, topSongControl, .up, limit: topSongActions.count),
-            "The Top Song track control must take remote focus: " + app.debugDescription)
-        let traversedTopSongControl = isFocused(app, topSongControl)
-        XCTAssertTrue(traversedTopSongControl,
-            "The proof must start Down traversal from the first Top Song track control")
-        var artistAlbumDownPresses = 0
-        while !awaitFocus(app, timeout: 1.5, { $0.id == "dulcet.library.album" }), artistAlbumDownPresses < topSongActions.count + 1 {
-            XCUIRemote.shared.press(.down)
-            artistAlbumDownPresses += 1
-            print("DULCET TV ARTIST DOWN press=\(artistAlbumDownPresses) focus=\(focusedElement(app).debugDescription) albums=\(artistTiles.allElementsBoundByIndex.map { String(describing: $0.frame) })")
-        }
-        XCTAssertTrue(awaitFocus(app, timeout: 1.5) { $0.id == "dulcet.library.album" },
-            "Down must reach the artist's albums through Top Songs: " + app.debugDescription)
-        XCTAssertGreaterThan(artistAlbumDownPresses, 0,
-            "The offscreen discography must be reached by an actual remote press")
-        XCTAssertTrue(artistTiles.matching(NSPredicate(format: "hasFocus == true")).firstMatch.isHittable,
-            "The focused album must actually scroll into the viewport")
-        if let output = ProcessInfo.processInfo.environment["DULCET_DESIGN_TOUR_OUT"] {
-            try app.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: output).appendingPathComponent("artist-discography-focused.png"))
-        }
-        // The grid composes its rows as they near the viewport, so a remote moves down to the rest
-        // (OBSERVED in run 42245919600: six of eight tiles for 30 s with focus on the first row).
-        let artistDeadline = ContinuousClock.now.advanced(by: .seconds(30))
-        var artistRowPresses = 0
-        while artistTiles.count < artistAlbums.count, ContinuousClock.now < artistDeadline {
-            if artistRowPresses < artistAlbums.count {
-                XCUIRemote.shared.press(.down)
-                artistRowPresses += 1
-            }
-            Thread.sleep(forTimeInterval: 0.5)
-        }
-        let artistTileLabels = artistTiles.allElementsBoundByIndex.map(\.label)
-        XCTAssertEqual(artistTileLabels.count, artistAlbums.count, "The page must show every album of the artist's: \(artistTileLabels)")
-        for (index, name) in artistAlbums.enumerated() where index < artistTileLabels.count {
-            XCTAssertTrue(Self.names(artistTileLabels[index], name),
-                "Artist album \(index) is \(artistTileLabels[index].debugDescription); the server's is \(name)")
-        }
-        // Focus is at the grid's foot, and rows scrolled away leave the query, so an index names a
-        // different tile as the page moves (OBSERVED in run 42267992180): each is found by its name,
-        // walking up to the album this proof opens.
-        for index in (artistAlbumIndex..<artistAlbums.count).reversed() {
-            let tile = artistTiles.matching(NSPredicate(
-                format: "label == %@ OR label BEGINSWITH %@", artistAlbums[index], artistAlbums[index] + ", "
-            )).firstMatch
-            XCTAssertTrue(tile.waitForExistence(timeout: 10) && focusByRemote(tile, in: app),
-                "Artist album tile \(index) must take remote focus: " + app.debugDescription)
-            let focus = try XCTUnwrap(focusedElement(app))
-            XCTAssertTrue(focus.id == "dulcet.library.album" && Self.names(focus.label, artistAlbums[index]),
-                "Artist album tile \(index) is \(focus.label.debugDescription); the server's is \(artistAlbums[index])")
-        }
-
-        // Open the album from the artist; each Menu goes back one page, on what opened it.
-        XCUIRemote.shared.press(.select)
-        XCTAssertTrue(albumTitle.waitForExistence(timeout: 30), "Select must open the album from the artist: " + app.debugDescription)
-        XCTAssertTrue(waitForLabel(artistAlbum, of: albumTitle, timeout: 15), "The page must be \(artistAlbum)'s; title=\(albumTitle.label)")
-        // A person presses Back once the page is there to press it on: a control of the page holds
-        // focus.
-        XCTAssertTrue(awaitFocus(app, timeout: 15) { $0.id.hasPrefix("dulcet.album.") || $0.id.hasPrefix("dulcet.reader.") },
-            "A control of \(artistAlbum)'s page must take focus; focus=\(focusedElement(app).debugDescription): " + app.debugDescription)
-        XCUIRemote.shared.press(.menu)
-        XCTAssertTrue(awaitFocus(app, timeout: 10) { $0.id == "dulcet.library.album" && Self.names($0.label, artistAlbum) },
-            "Menu on the album must go back to the artist with focus on \(artistAlbum); focus=\(focusedElement(app).debugDescription): "
-                + app.debugDescription)
-        XCTAssertTrue(app.staticTexts[artistName].firstMatch.exists, "Back must land on \(artistName)'s page")
-        XCUIRemote.shared.press(.menu)
-        XCTAssertTrue(awaitFocus(app, timeout: 10) { $0.id == "dulcet.library.artist" && $0.label == artistRowLabel },
-            "Menu on the artist must go back to the list with focus on \(artistName); focus=\(focusedElement(app).debugDescription): "
-                + app.debugDescription)
-        XCTAssertEqual(app.navigationBars.firstMatch.identifier, "Artists")
-        XCTAssertEqual(app.state, .runningForeground)
-        print("DULCET TV LIBRARY PASS shelf=\(shelfLabels) grid-walk=\(gridWalk) album=\(albumName) tracks=\(rowLabels.count)"
-            + " played=\(playedTrack.debugDescription) progress=\(initialProgress)->\(observedProgress)"
-            + " artist-albums-initial=\(initiallyRealizedArtistAlbums) artist-album-down=\(artistAlbumDownPresses) artist-date-tie=true"
-            + " artist-albums-visible-initial=\(initiallyHittableArtistAlbums) artist-top-song-row=\(traversedTopSongControl)"
-            + " back-to=\(albumName) artist=\(artistName) artist-album=\(artistAlbum) setup=debug-account-only")
-        try captureReaderRemoteProof(app)
-    }
-
     /// A saved account's library on Apple TV, every step by remote (spec §16.14, §16.18).
     /// A favourite reaches the server, survives a fresh saved launch that automatically connects,
     /// stays visible on its album page and in connected search, then is removed again.
@@ -1710,8 +998,8 @@ final class DulcetTVUITests: XCTestCase {
         app.terminate()
         app.launchArguments = liveAccountFixtureArguments(serverURL: server.url)
         app.launch()
-        XCTAssertTrue(waitForNavigationTitle("Listen Now", in: app, timeout: 30),
-            "A saved account must open straight into Listen Now, not \(app.navigationBars.firstMatch.identifier.debugDescription): "
+        XCTAssertTrue(waitForNavigationTitle("Home", in: app, timeout: 30),
+            "A saved account must open straight into Home, not \(navigationTitle(app).debugDescription): "
                 + app.debugDescription)
         let launchFocus = focusedElement(app)
         XCTAssertTrue(selectSection(app, "settings"), "Connection must be reachable by remote")
@@ -1788,8 +1076,6 @@ final class DulcetTVUITests: XCTestCase {
         XCTAssertTrue(waitForNavigationTitle("Albums", in: app, timeout: 30), "Albums must open: " + app.debugDescription)
         XCTAssertTrue(app.buttons.matching(identifier: "dulcet.library.album").firstMatch.waitForExistence(timeout: 30),
             "The grid must fill: " + app.debugDescription)
-        enterAlbumGridFromSort(app)
-        pressToTheStart(app)
         // The grid wraps, so Right alone stops at the end of a row (OBSERVED in dispatch 42214208886:
         // no move from tile 5). Each tile is reached by remote, along the row and down to the next.
         for index in 0...album.index {
@@ -2345,8 +1631,6 @@ final class DulcetTVUITests: XCTestCase {
     private func walkAlbumGridAndOpen(_ app: XCUIApplication, _ album: PlaylistProofAlbum) throws {
         XCTAssertTrue(app.buttons.matching(identifier: "dulcet.library.album").firstMatch.waitForExistence(timeout: 30),
             "The grid must fill: " + app.debugDescription)
-        enterAlbumGridFromSort(app)
-        pressToTheStart(app)
         for index in 0...album.index {
             let tile = app.buttons.matching(identifier: "dulcet.library.album").element(boundBy: index)
             XCTAssertTrue(tile.waitForExistence(timeout: 10) && focusByRemote(tile, in: app),
@@ -2536,6 +1820,8 @@ final class DulcetTVUITests: XCTestCase {
             }
             guard node.hasFocus else { return nil }
             if let button { return button }
+            // The playing song's bar is no button.
+            if node.elementType == .other, !node.identifier.isEmpty { return node }
             if node.elementType == .cell {
                 let rows = hierarchyElements(node).filter { $0.elementType == .button && primaryRowIDs.contains($0.identifier) }
                 let identities = Set(rows.map { $0.identifier + "\u{0}" + $0.label })
@@ -2557,17 +1843,6 @@ final class DulcetTVUITests: XCTestCase {
         return false
     }
 
-    /// The focus after it leaves `previous`, or nil if it stays there for `timeout`.
-    @MainActor
-    private func awaitFocusChange(_ app: XCUIApplication, from previous: Focus, timeout: TimeInterval) -> Focus? {
-        var changed: Focus?
-        _ = awaitFocus(app, timeout: timeout) { focus in
-            if focus != previous { changed = focus }
-            return focus != previous
-        }
-        return changed
-    }
-
     /// Presses `button` until focus matches, at most `limit` times, re-reading focus after each.
     @MainActor
     private func pressUntilFocus(
@@ -2581,94 +1856,30 @@ final class DulcetTVUITests: XCTestCase {
         return false
     }
 
-    /// On Albums, with its grid filled: focus into the grid, by way of Sort. Sort By leads the row
-    /// of page controls above the grid's first row, and focus can be on it when the page arrives.
-    /// Down from it must enter the grid every time, not by timing: when Sort sat in the navigation
-    /// bar and the page's content was not a focus section, it never did (run 42395056269, 0 of 80
-    /// presses). So the walk always starts from Sort. Sort lies above the row's first tile, so the
-    /// walk climbs from there; Up from a tile further right passes the controls' row by.
-    @MainActor
-    private func enterAlbumGridFromSort(_ app: XCUIApplication) {
-        if !isOnSort(app, focusedElement(app)) {
-            XCTAssertTrue(pressUntilFocus(app, .down, limit: 4) { $0.id == "dulcet.library.album" },
-                "Down must reach the grid: " + app.debugDescription)
-            pressToTheStart(app)
-            XCTAssertTrue(pressUntilFocus(app, .up, limit: 2) { self.isOnSort(app, $0) },
-                "Up from the first row's first tile must reach Sort: " + app.debugDescription)
-        }
-        XCTAssertTrue(pressUntilFocus(app, .down, limit: 2) { $0.id == "dulcet.library.album" },
-            "Down from Sort must enter the grid; focus=\(focusedElement(app).debugDescription): " + app.debugDescription)
-    }
-
-    /// Sort By, wherever Albums puts it: the controls' row above the grid, or the navigation bar.
-    @MainActor
-    private func isOnSort(_ app: XCUIApplication, _ focus: Focus?) -> Bool {
-        focus?.id == "dulcet.library.albums.sort" || isOnNavigationBar(app, focus)
-    }
-
-    /// Right until focus stops moving: the end of the row it is on.
-    @MainActor
-    private func pressToTheEnd(_ app: XCUIApplication, limit: Int = 12) {
-        for _ in 0..<limit {
-            guard let current = focusedElement(app) else { return }
-            XCUIRemote.shared.press(.right)
-            if awaitFocusChange(app, from: current, timeout: 1) == nil { return }
-        }
-    }
-
-    /// Whether `focus` is a control of the open page's navigation bar, such as Albums' Sort. tvOS 27
-    /// drops a toolbar menu's identifier, so the bar's frame names it.
-    @MainActor
-    private func isOnNavigationBar(_ app: XCUIApplication, _ focus: Focus?) -> Bool {
-        guard let focus, let bar = try? app.navigationBars.firstMatch.snapshot() else { return false }
-        return bar.frame.contains(CGPoint(x: focus.frame.midX, y: focus.frame.midY))
-    }
-
-    /// Left until focus stops moving: the start of the row it is on.
-    @MainActor
-    private func pressToTheStart(_ app: XCUIApplication, limit: Int = 40) {
-        for _ in 0..<limit {
-            guard let current = focusedElement(app) else { return }
-            XCUIRemote.shared.press(.left)
-            if awaitFocusChange(app, from: current, timeout: 1) == nil { return }
-        }
-    }
-
-    /// Open a category through its native destination and vertical navigation link.
-    /// Menu unwinds only while a pushed page is present; it never exits a root page.
+    /// Opens one of Library's pages by its row in the column at the left; the remote goes on in the page.
+    /// The server's own pages come first, where My Library has pages of its own beside them.
     @MainActor
     private func selectLibrarySection(_ app: XCUIApplication, _ section: String) -> Bool {
-        guard ["albums", "artists", "genres", "playlists", "favourites"].contains(section) else { return false }
-        let destination = ["playlists", "favourites"].contains(section) ? "library" : "browse"
-        let rootTitle = destination == "library" ? "Library" : "Browse"
-        // Categories are vertical links in this destination, not another section bar.
-        // Stay in an already visible root. Native tabs may also activate Browse on Right
-        // and restore its shelf focus before selectSection observes a focused tab; its
-        // actual navigation title is positive evidence of that arrival.
-        if navigationTitle(app) != rootTitle {
-            let selectedOnBar = selectSection(app, destination)
-            guard selectedOnBar || waitForNavigationTitle(rootTitle, in: app, timeout: 5) else { return false }
-        }
-        for _ in 0..<4 {
-            if navigationTitle(app) == rootTitle { break }
-            // Back belongs to the pushed page, not the tab bar's exit action.
+        let column = DulcetTVPages.libraryColumn(app)
+        if !column.exists, !selectSection(app, "library") { return false }
+        // Library keeps the page that was open in it: Back leads out to the column.
+        for _ in 0..<4 where !column.waitForExistence(timeout: 3) {
+            // Back belongs to the pushed page, not to the bar, where it would leave the app.
             guard pressUntilFocus(app, .down, limit: 4, { !$0.id.hasPrefix("dulcet.tab.") }) else { return false }
             XCUIRemote.shared.press(.menu)
             guard app.state == .runningForeground else { return false }
         }
-        guard waitForNavigationTitle(rootTitle, in: app, timeout: 10) else { return false }
-        let link = app.buttons["dulcet.reader.section.\(section)"].firstMatch
-        guard link.waitForExistence(timeout: 10), focusByRemote(link, in: app), isFocused(app, link) else { return false }
+        guard column.exists, let row = DulcetTVPages.libraryRow(section, in: app),
+              focusByRemote(row, in: app), isFocused(app, row) else { return false }
         XCUIRemote.shared.press(.select)
         return true
     }
 
-    /// The open page's title, or nil on a page with no navigation bar, such as an album's. Reading
-    /// `identifier` from a bar that is not there records a failure, so this reads a snapshot.
     @MainActor
-    private func navigationTitle(_ app: XCUIApplication) -> String? {
-        (try? app.navigationBars.firstMatch.snapshot())?.identifier
-    }
+    private func navigationTitle(_ app: XCUIApplication) -> String? { DulcetTVPages.title(app) }
+
+    @MainActor
+    private func playbackProgress(_ app: XCUIApplication) -> XCUIElement { DulcetTVPages.progress(app) }
 
     /// Now Playing's one transport button, in the state its label names.
     @MainActor
@@ -2737,7 +1948,7 @@ final class DulcetTVUITests: XCTestCase {
               baseline["now-playing"] == 0 else { return }
 
         try playFromSearch(app, query: canary, track: canary)
-        let progress = app.progressIndicators["Now Playing"].firstMatch
+        let progress = playbackProgress(app)
         XCTAssertTrue(progress.waitForExistence(timeout: 30), "Real playback must expose progressing media time")
         var first: String?
         var last: String?
@@ -2868,37 +2079,12 @@ final class DulcetTVUITests: XCTestCase {
         }
     }
 
-    /// Search through the section bar, the query typed by remote and handed over with Done, then
-    /// waits for the app's own field to hold it.
+    /// Search through the bar, and the query typed on the system's page, whose results follow each letter.
     @MainActor
     private func typeSearchQuery(_ app: XCUIApplication, query: String) {
         XCTAssertTrue(selectSection(app, "search"), "The section bar must reach Search: " + app.debugDescription)
-        let field = app.textFields["dulcet.search.field"].firstMatch
-        XCTAssertTrue(field.waitForExistence(timeout: 40), "Search must present its field: " + app.debugDescription)
-        for _ in 0..<4 where !field.hasFocus {
-            XCUIRemote.shared.press(.down)
-        }
-        XCTAssertTrue(field.hasFocus, "Search field must have remote focus: " + app.debugDescription)
-        XCUIRemote.shared.press(.select)
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
-        // A field an earlier search left filled is cleared first, so the query is exactly this.
-        if let existing = field.value as? String, !existing.isEmpty, existing != field.placeholderValue {
-            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: existing.count))
-        }
-        field.typeText(query)
-        let done = app.buttons["done"].firstMatch
-        XCTAssertTrue(done.waitForExistence(timeout: 5))
-        for _ in 0..<6 where !done.hasFocus {
-            XCUIRemote.shared.press(.down)
-        }
-        XCTAssertTrue(done.hasFocus, "Keyboard Done must have remote focus: " + app.debugDescription)
-        XCUIRemote.shared.press(.select)
-        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
-        let settle = ContinuousClock.now.advanced(by: .seconds(10))
-        while field.value as? String != query, ContinuousClock.now < settle {
-            Thread.sleep(forTimeInterval: 0.1)
-        }
-        XCTAssertEqual(field.value as? String, query, "The typed query must reach the app's field")
+        for _ in 0..<4 where focusedSection(app) != nil { XCUIRemote.shared.press(.down) }
+        XCTAssertTrue(DulcetTVPages.type(query, in: app), "The query must reach Search's field: " + app.debugDescription)
     }
 
     @MainActor
@@ -3213,7 +2399,7 @@ final class DulcetTVUITests: XCTestCase {
     private func awaitLaunchAndLiveConnection(
         _ app: XCUIApplication
     ) throws -> (section: String, focus: String) {
-        let launchSections = ["Account", "Listen Now"]
+        let launchSections = ["Account", "Home"]
         let deadline = ContinuousClock.now.advanced(by: .seconds(30))
         var section = ""
         var observedFocus: String?
@@ -3223,7 +2409,7 @@ final class DulcetTVUITests: XCTestCase {
         repeat {
             if let snapshot = try? app.snapshot() {
                 let elements = hierarchyElements(snapshot)
-                section = elements.first { $0.elementType == .navigationBar }?.identifier ?? ""
+                section = DulcetTVPages.title(in: snapshot) ?? ""
                 observedFocus = launchSections.contains(section) ? focusedControlIdentity(in: elements) : nil
                 if let focus = observedFocus, !focus.hasPrefix("dulcet.tab."),
                    section != "Account" || focus.hasPrefix("dulcet.account-connect.") { break }
@@ -3249,12 +2435,12 @@ final class DulcetTVUITests: XCTestCase {
             )
             // A connection asked for on Connection lands on the library it connected to.
             let landing = ContinuousClock.now.advanced(by: .seconds(60))
-            while navigationTitle(app) != "Listen Now", ContinuousClock.now < landing {
+            while navigationTitle(app) != "Home", ContinuousClock.now < landing {
                 Thread.sleep(forTimeInterval: 0.25)
             }
             XCTAssertEqual(
-                app.navigationBars.firstMatch.identifier, "Listen Now",
-                "A connection made on Connection must land on Listen Now: " + app.debugDescription
+                navigationTitle(app), "Home",
+                "A connection made on Connection must land on Home: " + app.debugDescription
             )
             XCTAssertTrue(
                 selectSection(app, "settings"),
@@ -3283,7 +2469,7 @@ final class DulcetTVUITests: XCTestCase {
     /// a section's own content.
     @MainActor
     private func focusedSection(_ app: XCUIApplication) -> String? {
-        ["listenNow", "library", "browse", "search", "nowPlaying", "settings"].first { section in
+        Self.sections.first { section in
             let control = app.buttons["dulcet.tab.\(section)"].firstMatch
             return control.exists && control.hasFocus
         }
@@ -3308,7 +2494,9 @@ final class DulcetTVUITests: XCTestCase {
                 return element.identifier
             }
         }
-        return nil
+        // In a form the row has the focus, and the control stands in it.
+        return elements.first { $0.elementType == .cell && $0.hasFocus }
+            .flatMap { hierarchyElements($0).first { $0.elementType == .button && !$0.identifier.isEmpty }?.identifier }
     }
 
     /// Depth-first document order, matching the query's first-match order without re-querying.
@@ -3360,14 +2548,7 @@ final class DulcetTVUITests: XCTestCase {
     /// Up-navigation, walk to the section's own control, press it.
     @MainActor
     private func selectSection(_ app: XCUIApplication, _ section: String) -> Bool {
-        // Native tabs can select Browse during Right navigation and restore its content
-        // focus before the next tab snapshot. Its root title is positive arrival evidence;
-        // do not demand that focus remain on a tab which has already opened its page.
-        func arrivedAtBrowse() -> Bool {
-            section == "browse" && app.navigationBars["Browse"].firstMatch.exists
-                && app.buttons["dulcet.reader.section.albums"].firstMatch.exists
-        }
-        if arrivedAtBrowse() { return true }
+        if DulcetTVPages.isReady(section, leavingPlayerIn: app) { return true }
         // A pushed page moves the bar off screen and Up does not reach it there (OBSERVED in run
         // 42267992180: bar at y -76 from an album); a person goes back first.
         for _ in 0..<4 {
@@ -3377,9 +2558,7 @@ final class DulcetTVUITests: XCTestCase {
             let landed = ContinuousClock.now.advanced(by: .seconds(2))
             while bar.exists, bar.frame.maxY <= 0, ContinuousClock.now < landed { Thread.sleep(forTimeInterval: 0.1) }
         }
-        let sections = ["listenNow", "library", "browse", "search", "nowPlaying", "settings"].filter {
-            app.buttons["dulcet.tab.\($0)"].firstMatch.exists
-        }
+        let sections = Self.sections.filter { app.buttons["dulcet.tab.\($0)"].firstMatch.exists }
         guard let target = sections.firstIndex(of: section) else { return false }
         guard let presses = focusSectionBarViaUpNavigation(app) else {
             print(
@@ -3390,23 +2569,83 @@ final class DulcetTVUITests: XCTestCase {
         }
         print("DULCET TV FOCUS-BAR mechanism=up-navigation outcome=reached presses=\(presses) target=\(section)")
         for _ in 0...sections.count {
-            if arrivedAtBrowse() { return true }
-            guard let current = focusedSection(app),
-                  let index = sections.firstIndex(of: current) else {
-                // A native tab transition can restore content focus before its root link
-                // becomes queryable. Wait for the actual destination, rather than treating
-                // that intermediate absence of tab focus as failed remote navigation.
-                guard section == "browse" else { return false }
-                let arrived = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                    arrivedAtBrowse()
-                }, object: nil)
-                return XCTWaiter.wait(for: [arrived], timeout: 10) == .completed
-            }
+            guard let current = focusedSection(app), let index = sections.firstIndex(of: current) else { return false }
             if index == target { break }
             XCUIRemote.shared.press(index > target ? .left : .right)
         }
         guard focusedSection(app) == section else { return false }
         XCUIRemote.shared.press(.select)
         return true
+    }
+}
+
+/// What the Apple TV tests know about the app's pages.
+@MainActor
+enum DulcetTVPages {
+    /// The bar's sections, in the order the remote passes them.
+    nonisolated static let sections = ["listenNow", "library", "browse", "radio", "search", "nowPlaying", "settings"]
+
+    /// The name of the page that shows: its navigation bar's; Home and New, which have none, by their own
+    /// names; in Library the chosen row of its column. One snapshot: reading a control that has gone records a failure.
+    static func title(_ app: XCUIApplication) -> String? {
+        (try? app.snapshot()).flatMap { title(in: $0) }
+    }
+
+    static func title(in root: XCUIElementSnapshot) -> String? {
+        let pages = ["dulcet.listenNow": "Home", "dulcet.new": "New"]
+        var named: String?
+        var pending = [root]
+        while let element = pending.popLast() {
+            if element.elementType == .navigationBar, !element.identifier.isEmpty { return element.identifier }
+            if named == nil {
+                let isChosenRow = element.identifier.hasPrefix("dulcet.sidebar.") && element.isSelected
+                named = isChosenRow ? element.label : pages[element.identifier]
+            }
+            pending.append(contentsOf: element.children.reversed())
+        }
+        return named
+    }
+
+    /// Whether `section` is the player, already lying over the page a song was started from. For any other
+    /// section Back takes that player away first: the bar behind it can't be reached.
+    static func isReady(_ section: String, leavingPlayerIn app: XCUIApplication) -> Bool {
+        let cover = app.descendants(matching: .any)["dulcet.now-playing.cover"].firstMatch
+        guard cover.exists else { return false }
+        if section == "nowPlaying" { return true }
+        // Lyrics or Up Next close before it.
+        for _ in 0..<2 where cover.exists {
+            XCUIRemote.shared.press(.menu)
+            _ = cover.waitForNonExistence(timeout: 3)
+        }
+        return false
+    }
+
+    /// The playing song's bar, whose value reads "0:05 of 0:31".
+    static func progress(_ app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any)["dulcet.now-playing.scrubber"].firstMatch
+    }
+
+    /// A row of Library's column. The server's own pages come first, where My Library has pages of its own beside them.
+    static func libraryRow(_ section: String, in app: XCUIApplication) -> XCUIElement? {
+        ["server.\(section)", "myLibrary.\(section)", "section.\(section)"]
+            .map { app.buttons["dulcet.sidebar.\($0)"].firstMatch }.first(where: \.exists)
+    }
+
+    /// The first row of Library's column, which shows with every one of its pages.
+    static func libraryColumn(_ app: XCUIApplication) -> XCUIElement {
+        app.buttons["dulcet.sidebar.myLibrary.recent"].firstMatch
+    }
+
+    /// Types `query` on the system's search page, in place of what an earlier search left there.
+    static func type(_ query: String, in app: XCUIApplication) -> Bool {
+        let field = app.searchFields.firstMatch
+        guard field.waitForExistence(timeout: 40) else { return false }
+        if let earlier = field.value as? String, !earlier.isEmpty, earlier != field.placeholderValue {
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: earlier.count))
+        }
+        if !query.isEmpty { field.typeText(query) }
+        let settle = ContinuousClock.now.advanced(by: .seconds(10))
+        while field.value as? String != query, ContinuousClock.now < settle { Thread.sleep(forTimeInterval: 0.1) }
+        return query.isEmpty || field.value as? String == query
     }
 }

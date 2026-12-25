@@ -9,6 +9,7 @@ struct DulcetMacDownloadedPage: View {
     @State private var text = ""
     private static let category = "downloaded"
     private var title: String { DulcetStrings.libraryDownloaded }
+    private var lacksSpace: Bool { store.offlineLibraryStorage?.lacksSpace == true }
 
     var body: some View {
         DulcetReaderScreen(query: .downloaded) { songs in
@@ -25,6 +26,9 @@ struct DulcetMacDownloadedPage: View {
                     .fixedSize()
                     .padding(.vertical, DulcetSpacing.sm)
                     .accessibilityIdentifier("dulcet.downloaded.section")
+                }
+                if lacksSpace, !isEmpty {
+                    DulcetNotEnoughSpaceLine().padding(.vertical, DulcetSpacing.sm)
                 }
                 if section == .songs || isEmpty { songList(songs) } else {
                     DulcetMacDownloadedCollection(section: section, title: title, typed: DulcetMacTypedWords(text)).id(section)
@@ -61,7 +65,7 @@ struct DulcetMacDownloadedPage: View {
         let found = typed.find(in: songs)
         if songs.isEmpty {
             DulcetReaderPage(title: title) { _ in
-                DulcetReaderListBody(model: model, emptyState: DulcetDownloadedPage.emptyState) { _ in EmptyView() }
+                DulcetReaderListBody(model: model, emptyState: DulcetDownloadedPage.emptyState(lacksSpace: lacksSpace)) { _ in EmptyView() }
             }
         } else if found.isEmpty {
             DulcetMacNothingFound().frame(maxHeight: .infinity)

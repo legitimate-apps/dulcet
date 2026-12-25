@@ -27,16 +27,10 @@ struct DulcetReaderItemArtwork: View {
     var body: some View {
         if item.kind == .playlistFolder {
             DulcetPlaylistFolderArtwork(covers: item.covers, size: size)
+        } else if item.kind == .playlist, !item.covers.isEmpty {
+            DulcetCollectionArtwork(covers: item.covers, fallback: item.artwork, size: size)
         } else {
-#if os(tvOS)
             DulcetArtworkView(artwork: item.artwork, size: size, role: item.kind == .artist ? .artist : .cover)
-#else
-            if item.kind == .playlist, !item.covers.isEmpty {
-                DulcetCollectionArtwork(covers: item.covers, fallback: item.artwork, size: size)
-            } else {
-                DulcetArtworkView(artwork: item.artwork, size: size, role: item.kind == .artist ? .artist : .cover)
-            }
-#endif
         }
     }
 }
@@ -131,21 +125,15 @@ private struct DulcetPlaylistsListPage: View {
     @State private var typed = ""
 #endif
 
-    private var query: DulcetLibraryQuery {
-#if os(tvOS)
-        .playlistsPage
-#else
-        // What is typed on the page of all of them filters that page alone.
-        .playlistsIn(library, isPage: folder == nil)
-#endif
-    }
+    // What is typed on the page of all of them filters that page alone.
+    private var query: DulcetLibraryQuery { .playlistsIn(library, isPage: folder == nil) }
 
     /// Something is typed, and the page lists what matches out of every folder.
     private var isSearching: Bool {
 #if os(iOS)
         !typed.isEmpty
 #else
-        store.librarySession?.libraryDepth.filters["playlists"].map { $0 != "all" } ?? false
+        false
 #endif
     }
 
@@ -153,26 +141,27 @@ private struct DulcetPlaylistsListPage: View {
         DulcetReaderScreen(query: query, showsDestinationStatus: true) { model in
             // Its filter is what is typed, which must not take the field away.
             DulcetReaderPage(title: folder.map { model.window?.playlistFolders?.folder($0.rawID)?.name ?? "" } ?? DulcetStrings.readerPlaylists,
-                             order: store.librarySession?.libraryDepth.sorts[library.playlistsCategory] ?? "title") { width in
-#if os(tvOS)
-                if folder == nil, !isEmptyAndUnfiltered(model.window) {
-                    DulcetLibraryCategoryControls(category: "playlists", offersArtist: false)
-                }
-#elseif os(iOS)
+                             order: store.librarySession?.libraryDepth.sorts[library.playlistsCategory] ?? "title",
+                             tvControls: tvControls(model)) { width in
+#if os(iOS)
                 if folder == nil, library == .myLibrary, typed.isEmpty { DulcetPlaylistIdeasShelf(width: width) }
 #endif
                 DulcetReaderListBody(model: model, emptyState: playlistsEmptyState) { window in
                     let rows = DulcetPlaylistsPageItem.all(in: window, folder: folder, found: folder == nil && isSearching ? window.items : nil, store: store)
                     if rows.isEmpty, folder != nil { DulcetEmptyPlaylistFolder(newPlaylist: store.offersNewPlaylist(in: library) ? { naming = true } : nil) }
+#if os(tvOS)
+                    DulcetArtworkGrid(items: rows, width: width) { row, index, size in
+                        DulcetReaderTile(item: row.item, width: size, subtitle: row.coverLine(in: library), takesFocusOnArrival: index == 0)
+                            .dulcetReaderRow(row.place, in: model)
+                    }
+#else
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(rows) { row in
                             DulcetReaderListRow(item: row.item, library: library, isSeparated: true, takesFocusOnArrival: row.id == rows.first?.id)
                                 .dulcetReaderRow(row.place, in: model)
-#if !os(iOS)
-                            DulcetTrackListSeparator()
-#endif
                         }
                     }
+#endif
                 }
             }
             .dulcetLeavesDeletedFolder(folder, in: model.window, store: store)
@@ -195,26 +184,26 @@ private struct DulcetPlaylistsListPage: View {
         }
         .modifier(DulcetFindInPlaylists(typed: $typed, library: library, isShown: folder == nil))
         .dulcetReadsPlaylistIdeas(store, in: library)
+#else
+        // What was typed while this page still had a field would go on hiding playlists.
+        .onAppear { store.showAllPlaylists(in: library) }
 #endif
         .dulcetPlaylistNamePrompt(isPresented: $naming, title: DulcetStrings.playlistNew, initial: "", confirm: DulcetStrings.playlistCreate) { name in
             store.playlistEditor?.createPlaylist(named: name, with: nil, inServerLibrary: library == .server, folder: folder?.rawID)
         }
     }
 
-    /// With no playlists at all there is nothing to sort or filter. A filter that matched nothing
-    /// keeps its controls, or there would be no way back.
-    private func isEmptyAndUnfiltered(_ window: DulcetLibraryWindow?) -> Bool {
+    private func tvControls(_ model: DulcetLibraryWindowModel) -> AnyView? {
 #if os(tvOS)
-        guard let window, window.items.isEmpty, window.freshness != .loading, window.itemsState != .loading else { return false }
-        return (store.librarySession?.libraryDepth.filters["playlists"] ?? "all") == "all"
+        guard folder == nil, model.window?.items.isEmpty == false else { return nil }
+        return AnyView(DulcetLibraryCategoryControls(category: library.playlistsCategory, offersArtist: false, offersFilter: false))
 #else
-        false
+        nil
 #endif
     }
 
     private var playlistsEmptyState: DulcetReaderEmptyState? {
 #if os(tvOS)
-        guard (store.librarySession?.libraryDepth.filters["playlists"] ?? "all") == "all" else { return nil }
         return DulcetReaderEmptyState(title: DulcetStrings.readerNoPlaylists, hint: nil,
                                       systemImage: "music.note.list")
 #else
@@ -243,14 +232,19 @@ private struct DulcetFindInPlaylists: ViewModifier {
                 }
         } else {
             // The iPad's sidebar opens a folder over the page of all of them, with what was typed there still set.
-            content.onAppear {
-                guard let session = store.librarySession, session.libraryDepth.filters[library.playlistsCategory] ?? "all" != "all" else { return }
-                session.setLibraryCategory(library.playlistsCategory, filter: "all")
-            }
+            content.onAppear { store.showAllPlaylists(in: library) }
         }
     }
 }
 #endif
+
+private extension DulcetPresentationStore {
+    /// Takes back what a field once filtered a library's playlists by.
+    func showAllPlaylists(in library: DulcetLibraryPlace) {
+        guard let session = librarySession, session.libraryDepth.filters[library.playlistsCategory] ?? "all" != "all" else { return }
+        session.setLibraryCategory(library.playlistsCategory, filter: "all")
+    }
+}
 #endif
 
 // MARK: - A playlist's page
@@ -331,7 +325,7 @@ private struct DulcetPlaylistPageContent: View {
 #if os(tvOS)
         if !dynamicTypeSize.isAccessibilitySize, let window = model.window,
            window.header != nil || !window.items.isEmpty || !Self.isUnavailable(window) {
-            DulcetTVDetailColumns(title: window.header?.displayTitle ?? "") {
+            DulcetTVDetailColumns(title: window.header?.displayTitle ?? "", ground: window.header?.artwork) {
                 tvHeader(window)
             } content: { _ in
                 awaitingChoiceBanner
@@ -360,7 +354,7 @@ private struct DulcetPlaylistPageContent: View {
         } detail: {
             if let detail = detailLine(item, window: window) {
                 Text(detail)
-                    .font(.subheadline)
+                    .font(.caption)
                     .dulcetForeground(.secondaryTextOnWindow)
                     .lineLimit(nil)
             }
@@ -517,7 +511,7 @@ private struct DulcetPlaylistPageContent: View {
             if let item { DulcetPlaylistUpdateStatus(item: item) }
 #endif
         } actions: {
-            if !playable.isEmpty {
+            if !window.items.isEmpty {
 #if os(iOS)
                 DulcetSongListActions {
                     shuffleButton(window, playable: playable)
@@ -545,7 +539,8 @@ private struct DulcetPlaylistPageContent: View {
     }
 
     private func playButton(_ window: DulcetLibraryWindow, playable: [DulcetTrack], fillsWidth: Bool = false) -> some View {
-        DulcetHeaderPlayAction(fillsWidth: fillsWidth, isCollectionAction: true, isPlaying: store.playsTarget(playTarget(window))) {
+        DulcetHeaderPlayAction(isEnabled: !playable.isEmpty, fillsWidth: fillsWidth, isCollectionAction: true,
+                               isPlaying: store.playsTarget(playTarget(window))) {
             store.pressPlay(playTarget(window)) {
                 store.playReaderTracks(playable, sourceKind: playlistSourceKind(window), sourceID: playlistSourceID(window), sourceName: window.header?.displayTitle ?? "")
             }
@@ -554,7 +549,7 @@ private struct DulcetPlaylistPageContent: View {
     }
 
     private func shuffleButton(_ window: DulcetLibraryWindow, playable: [DulcetTrack]) -> some View {
-        DulcetHeaderShuffleAction(isEnabled: true) {
+        DulcetHeaderShuffleAction(isEnabled: !playable.isEmpty) {
             store.playReaderTracks(playable, shuffle: true, sourceKind: playlistSourceKind(window), sourceID: playlistSourceID(window), sourceName: window.header?.displayTitle ?? "")
         }
         .accessibilityIdentifier("dulcet.playlist.shuffle")
@@ -1076,6 +1071,11 @@ struct DulcetPlaylistDownloadMenuItem: View {
                         store.downloadPlaylistNow(item.id)
                     }
                     .accessibilityIdentifier("dulcet.playlist.downloadNow")
+                } else if download.isWaitingForSpace, download.automatic {
+                    Button(DulcetStrings.download, systemImage: "arrow.down.circle") {
+                        store.setPlaylistDownload(item.id, wanted: true)
+                    }
+                    .accessibilityIdentifier("dulcet.playlist.download")
                 }
                 Button(DulcetStrings.removeDownload, systemImage: "minus.circle") {
                     store.setPlaylistDownload(item.id, wanted: false)
@@ -1102,7 +1102,9 @@ struct DulcetPlaylistDownloadStatus: View {
             Group {
 #if os(iOS)
                 // The circle after Play says the rest.
-                if download.isWaitingForWiFi {
+                if download.isWaitingForSpace {
+                    Label(DulcetStrings.downloadNotEnoughSpace, systemImage: "arrow.down.circle.dotted")
+                } else if download.isWaitingForWiFi {
                     Label(DulcetStrings.downloadWaitingForWiFi, systemImage: "arrow.down.circle.dotted")
                 } else if !download.isComplete, !download.isDownloading {
                     Label(DulcetStrings.playlistDownloadWaiting, systemImage: "arrow.down.circle.dotted")
@@ -1110,6 +1112,8 @@ struct DulcetPlaylistDownloadStatus: View {
 #else
                 if download.isComplete {
                     Label(DulcetStrings.downloaded, systemImage: "arrow.down.circle.fill")
+                } else if download.isWaitingForSpace {
+                    Label(DulcetStrings.downloadNotEnoughSpace, systemImage: "arrow.down.circle.dotted")
                 } else if download.isWaitingForWiFi {
                     Label(DulcetStrings.downloadWaitingForWiFi, systemImage: "arrow.down.circle.dotted")
                 } else if download.pendingCount > 0 || !download.songsKnown {

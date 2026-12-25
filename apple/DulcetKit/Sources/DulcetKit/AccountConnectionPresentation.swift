@@ -698,6 +698,8 @@ public protocol DulcetSavedServerManaging: AnyObject {
     var offersSignOutWhileRefused: Bool { get }
     func canTrySavedSignIn(_ form: DulcetAccountConnectRequest) -> Bool
     var pendingDownloadRemovalCount: Int? { get }
+    /// How many downloads of the account in use would leave with it, as far as it can be read.
+    var downloadsOfAccount: Int { get }
     /// The saved server a timer retry is reconnecting to, while that retry runs, or nil.
     var quietReconnectServerName: String? { get }
     func addServer()
@@ -787,6 +789,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     private var questionedServerID: String?
     private var preSubmissionSnapshot: DulcetSnapshot?
     public private(set) var pendingDownloadRemovalCount: Int?
+    public var downloadsOfAccount: Int { downloadController?.downloadCountToRemove ?? 0 }
     private let providerInstanceIDFactory: @MainActor () -> String
     /// The library reader for the account, when this app reads its library through one (§16.18).
     /// While it holds an account, Library and Search are drawn from it and nothing here reads
@@ -1186,7 +1189,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
               let floor = failure.automaticRetryFloor else { return }
         cancelReconnectRetry()
         let wait = max(reconnectRetryDelay, min(floor, .seconds(300)))
-        reconnectRetryDelay = min(reconnectRetryDelay * 2, .seconds(60))
+        // Only while the app is open: whoever waits for the server sees its music soon after it is back.
+        reconnectRetryDelay = min(reconnectRetryDelay * 2, .seconds(15))
         reconnectRetry = reconnectDelays.schedule(after: wait) { [weak self] in
             self?.requestSavedReconnect(quietly: true)
         }

@@ -26,6 +26,11 @@ struct DulcetMacTypedWords: Equatable {
         }
     }
 
+    /// Whether the item is called exactly what was typed.
+    func isName(of item: DulcetReaderItem) -> Bool {
+        !isEmpty && Self.folded(item.displayTitle).split(whereSeparator: \.isWhitespace) == words
+    }
+
     func matches(_ item: DulcetReaderItem) -> Bool { matches(Self.names(of: item)) }
 
     fileprivate func matches(_ names: String) -> Bool { words.allSatisfy { names.contains($0) } }

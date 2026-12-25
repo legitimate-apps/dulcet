@@ -732,7 +732,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     private func sourceRate(_ track: DulcetTrack) -> Int32 {
-        sourceRates[track.id] ?? (track.sourceContainer == .flac ? Self.usualFLAC : 0)
+        let known = sourceRates[track.id]
+        // It comes as a FLAC, however small its own file is.
+        if track.sourceContainer == .other { return max(known ?? 0, Self.usualFLAC) }
+        return known ?? (track.sourceContainer == .flac ? Self.usualFLAC : 0)
     }
 
     /// Kilobits per second of a FLAC whose rate nobody has said yet. Half of them have more.
@@ -819,7 +822,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
               routePlaybackWanted, pendingSeek == nil, unreportedJump == nil, let wireClient,
               let container = read.track.sourceContainer?.coreContainer,
               let duration = read.track.duration?.playbackTimeInterval,
-              let rate = read.quality == .original ? sourceRates[read.track.id] : Self.kbps(read.quality),
+              let rate = read.quality == .original ? sourceRates[read.track.id].map({ _ in sourceRate(read.track) })
+                  : Self.kbps(read.quality),
               let session = queueClient.snapshot().snapshot?.currentSession, session.attemptId == read.attempt,
               session.phase == Self.progressingPhase, originalOnlySession != session.playbackSessionId else { return }
         let speed = steadySpeed, until = engine.loadedUntil
@@ -1026,7 +1030,17 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             }
             if !read.committed { return DulcetPlaybackStrings.unknownAudioFormat }
         }
-        return track.sourceContainer?.displayName ?? DulcetPlaybackStrings.unknownAudioFormat
+        return formatName(of: track)
+    }
+
+    /// The format a song comes in: of one no player knows, what the server makes of it.
+    private func formatName(of track: DulcetTrack) -> String {
+        guard track.sourceContainer == .other else {
+            return track.sourceContainer?.displayName ?? DulcetPlaybackStrings.unknownAudioFormat
+        }
+        // What a small file has lost, a FLAC made of it lacks as well.
+        if let rate = sourceRates[track.id], rate > 0, rate <= 320 { return DulcetPlaybackStrings.unknownAudioFormat }
+        return (wireClient?.supportsAutomaticQuality == true ? DulcetAudioContainer.flac : .mp3).displayName
     }
 
     /// The quality the next resolve applies; Original where no setting is installed.
@@ -2438,7 +2452,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             fetchArtwork(for: track, sessionID: directive.playbackSessionId)
         }
         guard let sourceContainer = track.sourceContainer?.coreContainer else {
-            // The server gave this item no container this client can play: nothing to resolve,
+            // The server named no format for this item: nothing to resolve,
             // and nothing about the connection -- the item's own failure.
             recordStartFailure(attemptId: directive.attemptId, errorKind: "sourceUnavailable")
             return
@@ -4685,8 +4699,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 audioFormat: DulcetAudioFormat(
                     codec: downloadController?.downloadedAudioFormat(for: current.id).map {
                         Self.formattedAudioCodec(container: $0.container, bitRateKbps: $0.bitRateKbps)
-                    } ?? current.sourceContainer?.displayName
-                        ?? DulcetPlaybackStrings.unknownAudioFormat,
+                    } ?? formatName(of: current),
                     sampleRateKilohertz: 0
                 ),
                 phase: .paused,
@@ -4802,6 +4815,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             start(directive, presentsPausedSelection: directive.shouldAutoPlay == false)
         } else {
             engine.withdrawPausedSelection(for: .init(attemptId))
+            // The song before it may still sound, and the screen and Pause are already about this one.
+            if transition.errorKind == nil { execute(.stop(commandID: commandID("start-failed"))) }
             publishFailure()
         }
     }
@@ -5330,6 +5345,7 @@ private extension DulcetAudioContainer {
         case .flac: .flac
         case .ogg: .ogg
         case .adtsAAC: .adtsaac
+        case .other: .other
         }
     }
 
@@ -5341,6 +5357,7 @@ private extension DulcetAudioContainer {
         case .flac: "FLAC"
         case .ogg: "Ogg"
         case .adtsAAC: "AAC"
+        case .other: DulcetPlaybackStrings.unknownAudioFormat
         }
     }
 }

@@ -1116,3 +1116,7 @@ subsystem you are about to touch. Numbers are stable references, not an order of
     folder holds most of the library; without the `+` it started at the folder, and the artist list of 44,000 songs
     by 1,100 artists took over a minute (OBSERVED 2026-12-24). Keep the `+`, and time a new query for a limited
     account on a large library too: `CatalogBrowseScaleTest` has one, `guest`.
+93. **Of nested `onPlayPauseCommand`s tvOS calls only the outermost.** OBSERVED on tvOS 27.0 in a one-file app: with a
+    handler on the `TabView`, no button inside it ever got the remote's Play, whatever its style; without it every one
+    did. The app has one at its root and one over the player. A control that stands for music takes `DulcetTVPlayKey`,
+    which tells the root's handler what the remote rests on.

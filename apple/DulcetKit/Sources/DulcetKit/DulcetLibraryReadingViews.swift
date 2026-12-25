@@ -457,7 +457,8 @@ struct DulcetAccountBannerFrame: ViewModifier {
             .padding(.vertical, DulcetSpacing.xs)
             .dulcetContentMarginPadding()
 #if os(tvOS)
-            .background(Color.dulcetWindow, ignoresSafeAreaEdges: [])
+            // The line goes aside on a page scrolled away; before tvOS 18 nothing tells it that.
+            .background { if #available(tvOS 18.0, *) {} else { Color.dulcetWindow } }
 #else
             .background(style == .opaque ? AnyShapeStyle(.background) : AnyShapeStyle(.clear), ignoresSafeAreaEdges: [])
 #endif
@@ -812,15 +813,16 @@ extension DulcetPresentationStore {
             return { self.removeDownload(track.id) }
         case .queued, .downloading:
             return nil
-        case .notDownloaded, .cached, .waitingForWiFi, .interrupted, .failed, .missingFile:
+        case .notDownloaded, .cached, .waitingForWiFi, .waitingForSpace, .interrupted, .failed, .missingFile:
             return { self.requestDownload(track, downloadNow: state == .waitingForWiFi) }
         }
     }
 
     /// An album's tracks, read from the reader (or already loaded on the page), each requested for
-    /// download unless it is already on this device or on its way. The same request a track row's
-    /// Download makes, once per track, so the controller's own rules (connection, storage,
-    /// duplicates) still decide.
+    /// download. Those already here or on their way too: they may have come by themselves, and from
+    /// now on they are the listener's own and stay when Automatic Downloads is turned off. The same
+    /// request a track row's Download makes, once per track, so the controller's own rules
+    /// (connection, storage, duplicates) still decide.
     func resolveAndDownload(_ item: DulcetReaderItem, knownTracks: [DulcetTrack]? = nil, downloadNow: Bool = false) {
         guard downloadsEnabled else { return }
         let enqueue: @MainActor ([DulcetTrack]) -> Void = { [weak self] tracks in
@@ -836,7 +838,7 @@ extension DulcetPresentationStore {
             }
             let candidates = downloadNow
                 ? playable.filter { self.downloadState(for: $0) == .waitingForWiFi }
-                : Self.tracksToDownload(playable, state: { self.downloadState(for: $0) })
+                : playable
             for track in candidates {
                 self.requestDownload(track, downloadNow: downloadNow)
             }
@@ -868,15 +870,15 @@ extension DulcetPresentationStore {
         }
     }
 
-    /// The tracks of a list that a Download asks for: those neither on the device nor already
-    /// queued or downloading. A failed, interrupted or missing download is asked for again.
+    /// The tracks of a list that are why Download is offered: those neither on the device nor
+    /// already queued or downloading. A failed, interrupted or missing download can be asked for again.
     nonisolated static func tracksToDownload(
         _ tracks: [DulcetTrack],
         state: (DulcetTrack) -> DulcetDownloadState
     ) -> [DulcetTrack] {
         tracks.filter { track in
             switch state(track) {
-            case .notDownloaded, .cached, .waitingForWiFi, .failed, .interrupted, .missingFile: true
+            case .notDownloaded, .cached, .waitingForWiFi, .waitingForSpace, .failed, .interrupted, .missingFile: true
             case .queued, .downloading, .downloaded, .stale: false
             }
         }
@@ -1059,12 +1061,58 @@ extension EnvironmentValues {
     }
 }
 
+#if os(tvOS)
+/// The remote's Play on this control plays its music. Of nested `onPlayPauseCommand`s tvOS calls only the
+/// outermost (OBSERVED on tvOS 27.0), so the control says what it stands for while the remote rests on it,
+/// and the app's one handler asks for that (``DulcetPresentationStore/remotePlayPressed()``).
+struct DulcetTVPlayKey: ViewModifier {
+    @Environment(DulcetPresentationStore.self) private var store
+    let target: DulcetPlayTarget?
+    let play: () -> Void
+    @State private var control = UUID()
+    @FocusState private var focused: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .focused($focused)
+            .onChange(of: focused) { _, isFocused in
+                if isFocused { store.musicUnderRemote = .init(control: control, target: target, play: play) } else { leave() }
+            }
+            .onDisappear(perform: leave)
+    }
+
+    private func leave() {
+        if store.musicUnderRemote?.control == control { store.musicUnderRemote = nil }
+    }
+}
+
+private struct DulcetTVItemPlayKey: ViewModifier {
+    @Environment(DulcetPresentationStore.self) private var store
+    let item: DulcetReaderItem
+
+    func body(content: Content) -> some View {
+        content.modifier(DulcetTVPlayKey(target: item.playbackSourceID.map { .collection(item.playbackSourceKind, $0) }) {
+            store.resolveAndPlay(item, shuffle: false)
+        })
+    }
+}
+#endif
+
 extension View {
+    /// The remote's Play on this control plays the album or playlist it stands for. Nothing elsewhere.
+    @ViewBuilder func dulcetTVPlaysOnPlayPause(_ item: DulcetReaderItem) -> some View {
+#if os(tvOS)
+        if item.trackListQuery != nil { modifier(DulcetTVItemPlayKey(item: item)) } else { self }
+#else
+        self
+#endif
+    }
+
     /// On a remote, this control takes focus when Back returns to its page from the page it
     /// opened (``DulcetPresentationStore/readerReturn``). Elsewhere it does nothing.
-    func dulcetTakesFocusOnReturn(to route: DulcetReaderRoute?) -> some View {
+    func dulcetTakesFocusOnReturn(to route: DulcetReaderRoute?, tile: UUID? = nil) -> some View {
 #if os(tvOS)
-        modifier(DulcetReturnFocus(route: route))
+        modifier(DulcetReturnFocus(route: route, tile: tile))
 #else
         self
 #endif
@@ -1093,27 +1141,24 @@ extension View {
 private struct DulcetArrivalFocusClaim: ViewModifier {
     @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.dulcetReaderPage) private var page
+    @Environment(DulcetArrivalFocus.self) private var arrivalFocus: DulcetArrivalFocus?
     let isEnabled: Bool
     @FocusState private var focused: Bool
 
     func body(content: Content) -> some View {
         content
             .focused($focused)
-            .onAppear(perform: claim)
-            .onChange(of: isEnabled) { _, _ in claim() }
-            .onChange(of: focused) { _, isFocused in
-                if isFocused, isArrivalTarget { store.readerArrivalFocused() }
+            // A page beside Library's column is there before its row is pressed.
+            .task(id: isEnabled && isArrivalTarget) {
+                guard isEnabled, isArrivalTarget else { return }
+                await dulcetHoldFocus($focused, unlessMoved: arrivalFocus) { isArrivalTarget }
+                if !Task.isCancelled, isArrivalTarget { store.readerArrivalFocused() }
             }
     }
 
     private var isArrivalTarget: Bool {
         guard let page else { return false }
         return store.readerArrival == page && store.readerPath.last == page
-    }
-
-    private func claim() {
-        guard isEnabled, isArrivalTarget else { return }
-        focused = true
     }
 }
 
@@ -1125,33 +1170,28 @@ private struct DulcetArrivalFocusClaim: ViewModifier {
 private struct DulcetReturnFocus: ViewModifier {
     @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.dulcetReaderPage) private var page
+    @Environment(DulcetArrivalFocus.self) private var arrivalFocus: DulcetArrivalFocus?
     let route: DulcetReaderRoute?
+    let tile: UUID?
     @FocusState private var focused: Bool
 
     func body(content: Content) -> some View {
         content
             .focused($focused)
-            .task(id: isReturnTarget) { await claim() }
+            .task(id: isReturnTarget) {
+                guard isReturnTarget else { return }
+                // An album in Top Picks can stand on a shelf below as well. The tile that was pressed goes first,
+                // and another only asks when that one is no longer there.
+                let pressed = store.readerReturn?.tile
+                await dulcetHoldFocus($focused, after: pressed == nil || pressed == tile ? .zero : .seconds(1.2),
+                                      unlessMoved: arrivalFocus) { isReturnTarget }
+                if !Task.isCancelled, isReturnTarget { store.readerReturnFocused() }
+            }
     }
 
     private var isReturnTarget: Bool {
         guard let route, let landed = store.readerReturn else { return false }
         return landed.opened == route && landed.page == page && store.readerPath.last == page
-    }
-
-    /// A claim made while the pop is still settling can be lost, and the engine then leaves focus on
-    /// the page's first control, Sort By (OBSERVED on a loaded simulator, once in two proofs). So it
-    /// claims until focus has held here for a moment, then gives up the return, within a bound that
-    /// leaves a remote free again if this control can never take focus.
-    private func claim() async {
-        var held = 0
-        for _ in 0..<20 where isReturnTarget && held < 3 {
-            focused = true
-            try? await Task.sleep(for: .milliseconds(150))
-            if Task.isCancelled { return }
-            held = focused ? held + 1 : 0
-        }
-        if isReturnTarget { store.readerReturnFocused() }
     }
 }
 #endif
@@ -1179,6 +1219,8 @@ struct DulcetReaderTile: View {
     var detail: String? = nil
     /// The page this tile opens when it is not the item's own (Downloaded opens its album view).
     var opens: DulcetReaderRoute? = nil
+    /// What a press does instead of opening a page.
+    var action: (() -> Void)? = nil
 #if os(tvOS)
     @State private var presentsTVActions = false
 #endif
@@ -1259,8 +1301,9 @@ struct DulcetReaderTile: View {
 
     private var styledAction: some View {
         tileButton
-            .dulcetMediaButtonStyle(hover: .lift)
-            .dulcetTakesFocusOnReturn(to: destination)
+            .dulcetMediaButtonStyle(hover: .lift, circular: item.kind == .artist)
+            .dulcetTVPlaysOnPlayPause(item)
+            .dulcetTakesFocusOnReturn(to: destination, tile: zoomID)
             .dulcetTakesFocusOnArrival(isEnabled: takesFocusOnArrival)
             .accessibilityElement(children: .combine)
             .accessibilityLabel(accessibilityLabel)
@@ -1269,7 +1312,7 @@ struct DulcetReaderTile: View {
 
     private var tileButton: some View {
         Button {
-            if let destination { store.pushReaderPage(destination, from: zoomID) }
+            if let action { action() } else if let destination { store.pushReaderPage(destination, from: zoomID) }
         } label: { tileContent }
     }
 
@@ -1940,7 +1983,8 @@ struct DulcetReaderItemMenuItems: View {
         if let albumTracks, !albumTracks.isEmpty {
             return albumTracks.contains { track in
                 let state = store.downloadState(for: track)
-                return state == .downloaded || state == .stale || state == .queued || state == .downloading || state == .waitingForWiFi
+                return state == .downloaded || state == .stale || state == .queued || state == .downloading
+                    || state == .waitingForWiFi || state == .waitingForSpace
             }
         }
         return item.playability == .downloaded
@@ -2108,11 +2152,14 @@ struct DulcetAlbumDownloadStatus: View {
         if !tracks.isEmpty {
             let states = tracks.map { store.downloadState(for: $0) }
             let waitingCount = states.filter { $0 == .waitingForWiFi }.count
+            let lacksSpace = states.contains(.waitingForSpace)
             let activeCount = states.filter { $0 == .queued || $0 == .downloading }.count
 #if os(iOS)
             // The circle after Play says the rest.
             if waitingCount > 0 && activeCount == 0 {
                 statusLabel(DulcetStrings.downloadWaitingForWiFi, systemImage: "arrow.down.circle.dotted")
+            } else if lacksSpace {
+                statusLabel(DulcetStrings.downloadNotEnoughSpace, systemImage: "arrow.down.circle.dotted")
             }
 #else
             let downloadedCount = states.filter { $0 == .downloaded || $0 == .stale }.count
@@ -2120,6 +2167,8 @@ struct DulcetAlbumDownloadStatus: View {
                 statusLabel(DulcetStrings.downloaded, systemImage: "arrow.down.circle.fill")
             } else if waitingCount > 0 && activeCount == 0 {
                 statusLabel(DulcetStrings.downloadWaitingForWiFi, systemImage: "arrow.down.circle.dotted")
+            } else if lacksSpace {
+                statusLabel(DulcetStrings.downloadNotEnoughSpace, systemImage: "arrow.down.circle.dotted")
             } else if activeCount > 0 {
                 statusLabel(
                     DulcetStrings.playlistDownloading(downloadedCount, of: tracks.count),
@@ -2403,6 +2452,8 @@ struct DulcetReaderListPage<Content: View>: View {
     var albumArtwork: DulcetArtwork? = nil
     /// The songs in order, on a page whose rows are identified by position.
     var songOrder: [DulcetProviderItemID] = []
+    /// What orders the page on Apple TV, where it stands on the first line.
+    var tvControls: AnyView? = nil
     @State private var titleAboveViewport = false
 #if os(iOS)
     @State private var titleWasRead = false
@@ -2470,6 +2521,7 @@ struct DulcetReaderListPage<Content: View>: View {
             windowModel: windowModel,
             catalogIndexModel: catalogIndexModel,
             songOrder: songOrder,
+            tvControls: tvControls,
             content: content
         )
 #endif
@@ -2480,9 +2532,8 @@ struct DulcetReaderListPage<Content: View>: View {
 struct DulcetReaderPage<Content: View>: View {
     let title: String
     /// Apple TV's navigation bar floats its copy of the title over the content, dimmed, under
-    /// the app's own section bar. A section root keeps it (tests read the launch section from
-    /// it); a pushed page -- an album, a playlist -- already names itself in its own header, and
-    /// hides it.
+    /// the app's own section bar. A pushed page -- an album, a playlist -- already names itself in
+    /// its own header, and hides it.
     var keepsTVNavigationBar = true
     var titleInHeader = false
     /// Whether the navigation bar takes this page's name.
@@ -2499,6 +2550,11 @@ struct DulcetReaderPage<Content: View>: View {
     var songOrder: [DulcetProviderItemID] = []
     /// On the Mac the title stands large in the page and leaves with it, as in Music's Home; the toolbar has none.
     var titleHeadsPage = false
+    /// What orders the page on Apple TV, where it stands on the first line.
+    var tvControls: AnyView? = nil
+#if os(tvOS)
+    @Environment(\.dulcetStandsBesideColumn) private var standsBesideColumn
+#endif
     @State private var titleAboveViewport = false
 #if os(tvOS)
     @State private var tvContentScrolled = false
@@ -2526,6 +2582,8 @@ struct DulcetReaderPage<Content: View>: View {
                         if titleHeadsPage { DulcetMacPageHeading(title: title) }
 #elseif os(iOS)
                         if !titleInHeader { DulcetLibraryLineRow(title: title).padding(.bottom, -sectionSpacing) }
+#else
+                        if standsBesideColumn || tvControls != nil { DulcetTVPageHeading(title: title) { tvControls } }
 #endif
                         content(max(0, geometry.size.width - indexReserve))
                     }
@@ -2938,13 +2996,9 @@ struct DulcetReaderAlbumGridView: View {
                 keepsTVNavigationBar: keepsTVNavigationBar,
                 windowModel: model,
                 order: category.map { store.listOrder($0) },
-                catalogIndexModel: DulcetCatalogIndex.isAvailable(for: .albums(type)) ? model : nil
+                catalogIndexModel: DulcetCatalogIndex.isAvailable(for: .albums(type)) ? model : nil,
+                tvControls: tvControls
             ) { width in
-#if os(tvOS)
-                // A menu in Apple TV's navigation bar takes focus and never opens (the tour pressed
-                // it three times on a tvOS 27 simulator); the same control in the page does.
-                if let category { DulcetLibraryCategoryControls(category: category, albumSort: true) }
-#endif
                 if let window = model.window, window.freshness == .loading,
                    window.order == .localView, window.hasContent {
                     Text(DulcetStrings.loadingAllAlbums)
@@ -2982,6 +3036,16 @@ struct DulcetReaderAlbumGridView: View {
             }
 #endif
         }
+    }
+
+    /// A menu in Apple TV's navigation bar takes focus and never opens (the tour pressed it three times on
+    /// a tvOS 27 simulator); the same control in the page does.
+    private var tvControls: AnyView? {
+#if os(tvOS)
+        category.map { AnyView(DulcetLibraryCategoryControls(category: $0, albumSort: true)) }
+#else
+        nil
+#endif
     }
 
     private func sortPicker(_ sort: Binding<String>) -> some View {
@@ -3056,34 +3120,48 @@ struct DulcetReaderSimpleListView: View {
             title: title,
             windowModel: model,
             order: query == .artists ? store.listOrder("artists") : nil,
-            catalogIndexModel: showsIndex ? model : nil
-        ) { _ in
-#if os(tvOS)
-            if query == .artists { DulcetLibraryCategoryControls(category: "artists", offersArtist: false) }
-#endif
+            catalogIndexModel: showsIndex ? model : nil,
+            tvControls: tvControls
+        ) { width in
             DulcetReaderListBody(model: model) { window in
-                LazyVStack(alignment: .leading, spacing: 0) {
-#if os(iOS)
-                    ForEach(DulcetLetteredRow.rows(window.items, lettered: showsIndex)) { row in
-                        switch row {
-                        case let .heading(letter, over: item):
-                            DulcetLetterHeading(letter: letter).id(DulcetLetteredRow.HeadingID(item: item))
-                        case let .item(index, item, _):
-                            DulcetReaderListRow(item: item, showsCounts: showsCounts, isSeparated: true)
-                                .id(item.id)
-                                .dulcetReaderRow(index, in: model)
-                        }
-                    }
+#if os(tvOS)
+                if query == .artists { DulcetReaderGrid(model: model, width: width) } else { rows(window, of: model, lettered: false) }
 #else
-                    ForEach(Array(window.items.enumerated()), id: \.element.id) { index, item in
-                        DulcetReaderListRow(item: item, showsCounts: showsCounts, isSeparated: true, takesFocusOnArrival: index == 0)
-                            .id(item.id)
-                            .dulcetReaderRow(index, in: model)
-                        DulcetTrackListSeparator()
-                    }
+                rows(window, of: model, lettered: showsIndex)
 #endif
+            }
+        }
+    }
+
+    private var tvControls: AnyView? {
+#if os(tvOS)
+        query == .artists ? AnyView(DulcetLibraryCategoryControls(category: "artists", offersArtist: false)) : nil
+#else
+        nil
+#endif
+    }
+
+    private func rows(_ window: DulcetLibraryWindow, of model: DulcetLibraryWindowModel, lettered showsIndex: Bool) -> some View {
+        LazyVStack(alignment: .leading, spacing: 0) {
+#if os(iOS)
+            ForEach(DulcetLetteredRow.rows(window.items, lettered: showsIndex)) { row in
+                switch row {
+                case let .heading(letter, over: item):
+                    DulcetLetterHeading(letter: letter).id(DulcetLetteredRow.HeadingID(item: item))
+                case let .item(index, item, _):
+                    DulcetReaderListRow(item: item, showsCounts: showsCounts, isSeparated: true)
+                        .id(item.id)
+                        .dulcetReaderRow(index, in: model)
                 }
             }
+#else
+            ForEach(Array(window.items.enumerated()), id: \.element.id) { index, item in
+                DulcetReaderListRow(item: item, showsCounts: showsCounts, isSeparated: true, takesFocusOnArrival: index == 0)
+                    .id(item.id)
+                    .dulcetReaderRow(index, in: model)
+                DulcetTrackListSeparator()
+            }
+#endif
         }
     }
 }
@@ -3156,7 +3234,7 @@ struct DulcetReaderFavouritesView: View {
         if !artists.isEmpty {
             header(DulcetStrings.readerArtists)
             ForEach(artists, id: \.element.id) { index, item in
-                DulcetReaderListRow(item: item).dulcetReaderRow(index, in: model)
+                DulcetReaderListRow(item: item, takesFocusOnArrival: item.id == artists[0].element.id).dulcetReaderRow(index, in: model)
             }
         }
         if !albums.isEmpty {
@@ -3164,7 +3242,9 @@ struct DulcetReaderFavouritesView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: favouriteTileSpacing) {
                     ForEach(albums, id: \.element.id) { index, item in
-                        DulcetReaderTile(item: item, width: favouriteTileWidth).dulcetReaderRow(index, in: model)
+                        DulcetReaderTile(item: item, width: favouriteTileWidth,
+                                         takesFocusOnArrival: artists.isEmpty && item.id == albums[0].element.id)
+                            .dulcetReaderRow(index, in: model)
                     }
                 }
 #if os(tvOS)
@@ -3186,6 +3266,7 @@ struct DulcetReaderFavouritesView: View {
                         sourceName: DulcetStrings.readerFavorites
                     )
                 }
+                .dulcetTakesFocusOnArrival(isEnabled: artists.isEmpty && albums.isEmpty && position == 0)
                 .dulcetReaderRow(entry.offset, in: model)
                 .dulcetSongRowSeparator(above: position > 0, songRowShowingIndex: false, artwork: true)
             }
@@ -3390,7 +3471,7 @@ struct DulcetReaderTrackListPage: View {
 
 #if os(tvOS)
     private func wideAlbumPage(_ model: DulcetLibraryWindowModel) -> some View {
-        DulcetTVDetailColumns(title: title(model.window), leadingColumnWidth: 520) {
+        DulcetTVDetailColumns(title: title(model.window), ground: tvCover(model.window)) {
             if let window = model.window {
                 wideAlbumHeader(window)
             } else {
@@ -3406,21 +3487,32 @@ struct DulcetReaderTrackListPage: View {
         }
     }
 
+    /// An album's cover, or the first one a genre has.
+    private func tvCover(_ window: DulcetLibraryWindow?) -> DulcetArtwork? {
+        guard let window else { return nil }
+        return kind == .genre ? DulcetPlaylistPresentation.mosaicCandidates(in: window.items).first : window.header?.artwork
+    }
+
     /// The left column: artwork, the page's name and artists, the metadata line and the actions.
     private func wideAlbumHeader(_ window: DulcetLibraryWindow) -> some View {
         let item = window.header
         let playable = window.playableTracks
         return DulcetTVDetailHeader(title: title(window), titleIdentifier: "dulcet.\(kind.rawValue).title") {
-            if let item, kind != .genre {
+            if kind == .genre {
+                if let fallback = tvCover(window) {
+                    DulcetCollectionArtwork(covers: DulcetPlaylistPresentation.mosaicCandidates(in: window.items),
+                                            fallback: fallback, size: DulcetTVDetailMetrics.artworkSize)
+                }
+            } else if let item {
                 DulcetArtworkView(artwork: item.artwork, size: DulcetTVDetailMetrics.artworkSize)
             }
         } detail: {
             if let item, !item.credits.isEmpty {
-                DulcetArtistLink(credits: item.credits, font: .title3)
+                DulcetArtistLink(credits: item.credits, font: .headline)
             }
             if let detail = detailLine(item, window: window), !detail.isEmpty {
                 Text(detail)
-                    .font(.subheadline)
+                    .font(.caption)
                     .dulcetForeground(.secondaryTextOnWindow)
                     .lineLimit(nil)
             }
@@ -3630,7 +3722,7 @@ struct DulcetReaderTrackListPage: View {
     private func albumDownload(_ item: DulcetReaderItem, window: DulcetLibraryWindow) -> some View {
         let tracks = window.items.compactMap(\.downloadableTrack)
         let isAdded = item.favouriteTarget.map { store.librarySession?.myLibraryMembership($0) == .added } ?? false
-        let comesByItself = isAdded && store.offlineLibraryStorage?.automaticDownloadsEnabled == true
+        let comesByItself = isAdded && store.offlineLibraryStorage?.bringsMore == true
         if let state = DulcetCollectionDownloadState(albumTracks: tracks, comesByItself: comesByItself, state: { store.downloadState(for: $0) }) {
             DulcetCollectionDownloadAction(state: state, identifier: "dulcet.album.downloadAction") { now in
                 store.resolveAndDownload(item, knownTracks: tracks, downloadNow: now)
@@ -3896,7 +3988,7 @@ struct DulcetReaderArtistPage: View {
                 let playable = topSongs.window?.playableTracks ?? []
                 let hasMusic = !playable.isEmpty || !albums.isEmpty
                 let isPlaying = store.playsTarget(artistTarget)
-                let releases = DulcetArtistDiscography.releaseCountLabel(albums, publishedCount: header.albumCount)
+                let releases = model.window?.releaseCountLabel
                 let play = {
                     store.pressPlay(artistTarget) {
                         store.playArtist(id: id, name: header.displayTitle, topSongs: playable, albums: albums, shuffle: false)
@@ -3954,6 +4046,7 @@ struct DulcetReaderArtistPage: View {
                         artistHeader(
                             header,
                             width: width,
+                            releases: window.releaseCountLabel,
                             playable: topSongs.window?.playableTracks ?? [],
                             albums: window.items.filter { $0.kind == .album }
                         )
@@ -3980,7 +4073,7 @@ struct DulcetReaderArtistPage: View {
     /// The shared detail header: the artist's circle, name and album count, then Play and Shuffle.
     /// Pin, Add to My Library and Favorite are in the toolbar's More, as an album's are.
     private func artistHeader(
-        _ header: DulcetReaderItem, width: CGFloat, playable: [DulcetTrack], albums: [DulcetReaderItem]
+        _ header: DulcetReaderItem, width: CGFloat, releases: String?, playable: [DulcetTrack], albums: [DulcetReaderItem]
     ) -> some View {
         let accessibilitySize = dynamicTypeSize.isAccessibilitySize
         let arrangement = DulcetDetailHeaderArrangement.forWidth(width, accessibilitySize: accessibilitySize)
@@ -3992,7 +4085,7 @@ struct DulcetReaderArtistPage: View {
         return DulcetDetailHeader(
             title: header.displayTitle,
             titleIdentifier: "dulcet.artist.title",
-            metadata: DulcetArtistDiscography.releaseCountLabel(albums, publishedCount: header.albumCount),
+            metadata: releases,
             arrangement: arrangement,
             artworkSize: artworkSize
         ) { size in
@@ -4058,8 +4151,8 @@ struct DulcetReaderArtistPage: View {
 }
 
 #if os(tvOS)
-/// An artist on Apple TV, in the same columns as an album. Play and Shuffle start the artist's Top
-/// Songs, the one list of the artist's tracks the page holds.
+/// An artist on Apple TV: the photo behind the name and Play, then the songs in columns and the albums
+/// on shelves. Play and Shuffle start the artist's Top Songs, the one list of the artist's tracks the page holds.
 private struct DulcetTVArtistDetail: View {
     @Environment(DulcetPresentationStore.self) private var store
     let id: DulcetProviderItemID
@@ -4069,26 +4162,43 @@ private struct DulcetTVArtistDetail: View {
     var body: some View {
         DulcetReaderScreen(query: .artist(rawID: id.rawID), showsDestinationStatus: true) { model in
             DulcetReaderScreen(query: .artistTopSongs(rawID: id.rawID)) { topSongs in
-                DulcetTVDetailColumns(title: model.window?.header?.displayTitle ?? "") {
-                    if let header = model.window?.header {
-                        artistHeader(
-                            header,
-                            playable: topSongs.window?.playableTracks ?? [],
-                            albums: model.window?.items.filter { $0.kind == .album } ?? [],
-                            isSettled: isSettled(model) && isSettled(topSongs)
-                        )
-                    } else {
-                        ProgressView().frame(maxWidth: .infinity, minHeight: 120)
-                    }
-                } content: { columnWidth in
-                    DulcetArtistTopSongsSection(id: id, model: topSongs)
-                        .accessibilityIdentifier("dulcet.artist.topSongs")
-                    if let window = model.window {
-                        DulcetReaderListBody(model: model, subject: window.header == nil ? .list : .albumTracks) { _ in
-                            DulcetArtistDiscography(items: window.items, width: columnWidth, contentWidth: columnWidth)
+                let header = model.window?.header
+                let albums = model.window?.items.filter { $0.kind == .album } ?? []
+                GeometryReader { geometry in
+                    let width = geometry.size.width
+                    let inset = DulcetLibraryMetrics.horizontalInset(forWidth: width)
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
+                            if let header {
+                                DulcetTVArtistHero(
+                                    title: header.displayTitle,
+                                    metadata: model.window?.releaseCountLabel,
+                                    artwork: header.artwork
+                                ) {
+                                    actions(header, playable: topSongs.window?.playableTracks ?? [], albums: albums,
+                                            isSettled: isSettled(model) && isSettled(topSongs))
+                                }
+                                .focusSection()
+                            } else {
+                                ProgressView().frame(maxWidth: .infinity, minHeight: 120)
+                            }
+                            DulcetArtistTopSongsSection(id: id, model: topSongs, pageWidth: width)
+                                .accessibilityIdentifier("dulcet.artist.topSongs")
+                            if let window = model.window {
+                                DulcetReaderListBody(model: model, subject: window.header == nil ? .list : .albumTracks) { _ in
+                                    DulcetArtistDiscography(items: window.items, width: width)
+                                }
+                            }
                         }
+                        .padding(.horizontal, inset)
+                        .padding(.bottom, DulcetSpacing.lg)
                     }
+                    .scrollClipDisabled()
                 }
+                .background { DulcetTVArtworkGround(artwork: header?.artwork) }
+                .dulcetForeground(.primaryTextOnWindow)
+                .environment(\.colorScheme, .dark)
+                .dulcetNavigationTitle(header?.displayTitle ?? "", keepsTVNavigationBar: false)
             }
         }
     }
@@ -4104,105 +4214,30 @@ private struct DulcetTVArtistDetail: View {
         return window.freshness != .loading && window.itemsState != .loading
     }
 
-    private func artistHeader(_ header: DulcetReaderItem, playable: [DulcetTrack], albums: [DulcetReaderItem], isSettled: Bool) -> some View {
+    @ViewBuilder private func actions(_ header: DulcetReaderItem, playable: [DulcetTrack], albums: [DulcetReaderItem],
+                                      isSettled: Bool) -> some View {
         let hasMusic = !playable.isEmpty || !albums.isEmpty
-        return DulcetTVDetailHeader(title: header.displayTitle, titleIdentifier: "dulcet.artist.title") {
-            DulcetArtworkView(artwork: header.artwork, size: DulcetTVDetailMetrics.artworkSize, role: .artist)
-                .clipShape(Circle())
-        } detail: {
-            if let count = DulcetArtistDiscography.releaseCountLabel(albums, publishedCount: header.albumCount) {
-                Text(count)
-                    .font(.subheadline)
-                    .dulcetForeground(.secondaryTextOnWindow)
+        Button {
+            store.pressPlay(artistTarget) {
+                play(header, playable: playable, albums: albums, shuffle: false)
             }
-        } actions: {
-            Button {
-                store.pressPlay(artistTarget) {
-                    play(header, playable: playable, albums: albums, shuffle: false)
-                }
-            } label: { DulcetPlayLabel(isPlaying: store.playsTarget(artistTarget)) }
-                .disabled(!hasMusic)
-                .dulcetTakesFocusOnArrival(isEnabled: hasMusic)
-                .accessibilityIdentifier("dulcet.artist.play")
-            Button {
-                play(header, playable: playable, albums: albums, shuffle: true)
-            } label: { Label(DulcetStrings.shuffle, systemImage: "shuffle") }
-                .disabled(!hasMusic)
-                .accessibilityIdentifier("dulcet.artist.shuffle")
-            // Favorite lives in More, as it does on an album and a playlist.
-            DulcetTVDetailMoreMenu(identifier: "dulcet.artist.more") {
-                DulcetReaderItemMenuItems(item: header)
-            }
-            // An artist with nothing to play still opens on a control that works. Only once both
-            // reads have answered: the header comes first, and claiming here then would leave focus
-            // on More when the albums arrive and Play can take it.
-            .dulcetTakesFocusOnArrival(isEnabled: !hasMusic && isSettled)
+        } label: { DulcetPlayLabel(isPlaying: store.playsTarget(artistTarget)) }
+            .disabled(!hasMusic)
+            .dulcetTakesFocusOnArrival(isEnabled: hasMusic)
+            .accessibilityIdentifier("dulcet.artist.play")
+        Button {
+            play(header, playable: playable, albums: albums, shuffle: true)
+        } label: { Label(DulcetStrings.shuffle, systemImage: "shuffle") }
+            .disabled(!hasMusic)
+            .accessibilityIdentifier("dulcet.artist.shuffle")
+        // Favorite lives in More, as it does on an album and a playlist.
+        DulcetTVDetailMoreMenu(identifier: "dulcet.artist.more") {
+            DulcetReaderItemMenuItems(item: header)
         }
-    }
-}
-#endif
-
-// MARK: - The Library root
-
-/// The Library destination while the reader draws it: the section at the stack's root.
-struct DulcetReaderLibraryRoot: View {
-    @Environment(DulcetPresentationStore.self) private var store
-#if os(iOS)
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-#endif
-
-    var body: some View {
-        DulcetReaderHomeView()
-    }
-
-}
-
-#if os(tvOS)
-/// The library's sections across the top of Library, under the app's own section bar.
-///
-/// A launch that opens into Library, or the app bringing Library forward itself, puts remote focus
-/// here, on the section showing (``DulcetArrivalFocus``): it is always drawn, whatever the reader
-/// has painted yet, and one Up press from it reaches the app's bar.
-private struct DulcetReaderTVSectionBar: View {
-    @Environment(DulcetPresentationStore.self) private var store
-    @Environment(DulcetArrivalFocus.self) private var arrivalFocus: DulcetArrivalFocus?
-    @FocusState private var focusedSection: DulcetLibrarySection?
-
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: DulcetSpacing.xs) {
-                ForEach(DulcetLibrarySection.allCases) { section in
-                    let selected = section == store.librarySection
-                    Button {
-                        store.selectLibrarySection(section)
-                    } label: {
-                        Label(section.title, systemImage: section.symbolName)
-                            .font(.callout.weight(selected ? .semibold : .regular))
-                    }
-                    .buttonStyle(.bordered)
-                    .focused($focusedSection, equals: section)
-                    .accessibilityIdentifier("dulcet.reader.section.\(section.rawValue)")
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                }
-            }
-            .padding(.horizontal, DulcetSpacing.lg)
-            .padding(.vertical, DulcetSpacing.xs)
-        }
-        .focusSection()
-        .onAppear(perform: claimArrivalFocus)
-        // The focus engine can place launch focus on the app's bar after this appeared.
-        .onChange(of: arrivalFocus?.wantsSectionFocus == true) { _, wants in
-            if wants { claimArrivalFocus() }
-        }
-        .onChange(of: focusedSection) { _, current in
-            if current != nil { arrivalFocus?.sectionControlFocused() }
-        }
-    }
-
-    private func claimArrivalFocus() {
-        // Under a pushed page this row is not on screen; the page is the arrival, not the row.
-        guard let arrivalFocus, arrivalFocus.pending, store.readerPath.isEmpty else { return }
-        focusedSection = store.librarySection
+        // An artist with nothing to play still opens on a control that works. Only once both
+        // reads have answered: the header comes first, and claiming here then would leave focus
+        // on More when the albums arrive and Play can take it.
+        .dulcetTakesFocusOnArrival(isEnabled: !hasMusic && isSettled)
     }
 }
 #endif
@@ -4286,6 +4321,9 @@ struct DulcetReaderSearchScreen: View {
             }
 #else
         results
+            // The system's own search page: its keyboard on top, what was found right below it.
+            .searchable(text: $store.searchQuery, prompt: Text(DulcetStrings.searchPrompt))
+            .onSubmit(of: .search) { store.finishTypingSearch() }
 #endif
     }
 
@@ -4388,10 +4426,11 @@ private struct DulcetLibraryNoticeOverlay: ViewModifier {
     let isActive: Bool
     @Bindable var store: DulcetPresentationStore
 
-#if os(macOS)
-    private static let edge = Alignment.bottom
-#else
+#if os(iOS)
     private static let edge = Alignment.top
+#else
+    /// On Apple TV the section bar is at the top.
+    private static let edge = Alignment.bottom
 #endif
 
     func body(content: Content) -> some View {

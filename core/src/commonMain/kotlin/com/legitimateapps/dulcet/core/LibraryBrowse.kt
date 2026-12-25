@@ -5,7 +5,9 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -487,11 +489,39 @@ internal class KtorLibraryEndpointTransport(
         )
     }
     private val client = newClient()
+    private val secondAsk = Mutex()
 
     override suspend fun request(
         endpoint: String,
         parameters: Map<String, String>,
-    ): LibraryEndpointResponse = client.request(endpoint, parameters).toLibraryResponse()
+    ): LibraryEndpointResponse = ask(endpoint, parameters, null)
+
+    /** A read is asked again on a connection of its own when it stays silent ([askAgainWhenSilent]); a write goes out once. */
+    private suspend fun ask(endpoint: String, parameters: Map<String, String>, maxBodyBytes: Int?): LibraryEndpointResponse {
+        if (!endpoint.startsWith("get") && !endpoint.startsWith("search")) {
+            return client.request(endpoint, parameters, AuthenticatedEndpointRequestOptions(maxBodyBytes = maxBodyBytes)).toLibraryResponse()
+        }
+        var own: AuthenticatedEndpointClient? = null
+        try {
+            return askAgainWhenSilent(secondAsk, ping = {
+                own?.close()
+                val fresh = newClient().also { own = it }
+                try {
+                    // Whatever it says, it has answered.
+                    withTimeoutOrNull(PING_MILLIS) { fresh.request("ping", emptyMap()) } != null
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    false
+                }
+            }) { again, answering ->
+                val options = AuthenticatedEndpointRequestOptions(maxBodyBytes = maxBodyBytes, answering = answering)
+                (own?.takeIf { again } ?: client).request(endpoint, parameters, options).toLibraryResponse()
+            }
+        } finally {
+            own?.close()
+        }
+    }
 
     override suspend fun ping(): LibraryEndpointResponse {
         val own = newClient()
@@ -511,11 +541,7 @@ internal class KtorLibraryEndpointTransport(
         endpoint: String,
         parameters: Map<String, String>,
         maxBodyBytes: Int,
-    ): LibraryEndpointResponse = client.request(
-        endpoint,
-        parameters,
-        AuthenticatedEndpointRequestOptions(maxBodyBytes = maxBodyBytes),
-    ).toLibraryResponse()
+    ): LibraryEndpointResponse = ask(endpoint, parameters, maxBodyBytes)
 
     override suspend fun requestRepeated(
         endpoint: String,
@@ -541,6 +567,10 @@ internal class KtorLibraryEndpointTransport(
 
     override fun close() {
         client.close()
+    }
+
+    private companion object {
+        const val PING_MILLIS = 6_000L
     }
 }
 
@@ -741,27 +771,8 @@ internal fun JsonObject.libraryTrack(providerInstanceId: String): LibraryTrack =
     isrc = streamedIsrc(),
 )
 
-private fun JsonObject.libraryAudioContainer(containerKey: String = "suffix"): AudioContainer? {
-    string(containerKey)?.lowercase()?.let { suffix ->
-        when (suffix) {
-            "mp3" -> return AudioContainer.Mp3
-            "mp4", "m4a" -> return AudioContainer.Mp4
-            "wav", "wave" -> return AudioContainer.Wav
-            "flac" -> return AudioContainer.Flac
-            "ogg", "oga", "opus" -> return AudioContainer.Ogg
-            "aac", "adts" -> return AudioContainer.AdtsAac
-        }
-    }
-    return when (string("contentType")?.substringBefore(';')?.trim()?.lowercase()) {
-        "audio/mpeg", "audio/mp3" -> AudioContainer.Mp3
-        "audio/mp4", "audio/x-m4a", "audio/m4a" -> AudioContainer.Mp4
-        "audio/wav", "audio/wave", "audio/x-wav" -> AudioContainer.Wav
-        "audio/flac", "audio/x-flac" -> AudioContainer.Flac
-        "audio/ogg", "application/ogg" -> AudioContainer.Ogg
-        "audio/aac", "audio/aacp" -> AudioContainer.AdtsAac
-        else -> null
-    }
-}
+private fun JsonObject.libraryAudioContainer(containerKey: String = "suffix"): AudioContainer? =
+    audioContainerOf(string(containerKey), string("contentType"))
 
 private fun JsonObject.credit(providerInstanceId: String, role: CreditRole): List<Credit> {
     val name = string("artist")?.takeIf(String::isNotBlank) ?: return emptyList()
@@ -819,14 +830,16 @@ private fun malformed(): Nothing =
 // these map absence to false/0, while rows seeded on upgrade keep them unknown (NULL).
 
 /** One `getScanStatus` reading. [lastScan] is the raw string; it is compared, never parsed. */
-internal data class ScanStatusReading(val lastScan: String?, val scanning: Boolean)
+/** [songs]: how many the server has written by now. A first import grows for hours under one [lastScan]. */
+internal data class ScanStatusReading(val lastScan: String?, val scanning: Boolean, val songs: Long? = null)
 
 internal fun parseScanStatus(body: String): ScanStatusReading {
     val payload = parseLibraryEnvelope(body)?.payload ?: malformed()
     val status = payload["scanStatus"] as? JsonObject ?: malformed()
     val scanning = (status["scanning"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
         ?: malformed()
-    return ScanStatusReading(lastScan = status.string("lastScan")?.takeIf(String::isNotBlank), scanning = scanning)
+    val songs = (status["count"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
+    return ScanStatusReading(lastScan = status.string("lastScan")?.takeIf(String::isNotBlank), scanning = scanning, songs = songs)
 }
 
 internal fun parseReaderMusicFolderIds(body: String): Set<String> =

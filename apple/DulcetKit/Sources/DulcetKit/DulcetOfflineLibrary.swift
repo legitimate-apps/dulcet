@@ -3,6 +3,13 @@ import SwiftUI
 
 public struct DulcetOfflineLibraryStorage: Sendable, Equatable {
     public var downloadAtmos = false
+    /// Downloads wait because this device is full.
+    public var lacksSpace = false
+    /// What loads by itself has reached the account's own limit, so nothing more comes by itself.
+    public var reachedLimit = false
+    /// Songs here that turning Automatic Downloads off removes, and their size.
+    public var automaticOnlyCount = 0
+    public var automaticOnlyBytes: Int64 = 0
     public var automaticDownloadsEnabled: Bool
     public var automaticDownloadsOnCellular: Bool
     public var cacheBudgetBytes: Int64
@@ -28,6 +35,9 @@ public struct DulcetOfflineLibraryStorage: Sendable, Equatable {
         self.completedAutomaticCount = completedAutomaticCount
         self.waitingForWiFiAutomaticCount = waitingForWiFiAutomaticCount
     }
+
+    /// What is added to My Library is downloaded without being asked for.
+    public var bringsMore: Bool { automaticDownloadsEnabled && !reachedLimit }
 }
 
 /// Artwork executors apply this shared-policy plan before the media cache is mutated.
@@ -64,6 +74,8 @@ public struct DulcetPlaylistDownload: Sendable, Equatable {
     public var songsKnown: Bool
     /// Pending songs currently held on cellular until Wi-Fi is available.
     public var waitingForWiFiCount: Int
+    /// This device is full.
+    public var lacksSpace = false
 
     public init(wanted: Bool, automatic: Bool = false, songCount: Int = 0, downloadedCount: Int = 0,
                 pendingCount: Int = 0, songsKnown: Bool = true, waitingForWiFiCount: Int = 0) {
@@ -78,10 +90,12 @@ public struct DulcetPlaylistDownload: Sendable, Equatable {
 
     /// Every song the device knows is here.
     public var isComplete: Bool { wanted && songsKnown && songCount > 0 && downloadedCount >= songCount }
+    /// Songs wait for room on this device.
+    public var isWaitingForSpace: Bool { wanted && !isComplete && lacksSpace && pendingCount > waitingForWiFiCount }
     /// Songs are held on cellular waiting for Wi-Fi.
     public var isWaitingForWiFi: Bool { wanted && !isComplete && waitingForWiFiCount > 0 && pendingCount == waitingForWiFiCount }
     /// Songs are still on their way.
-    public var isDownloading: Bool { wanted && !isComplete && !isWaitingForWiFi && (pendingCount > 0 || !songsKnown) }
+    public var isDownloading: Bool { wanted && !isComplete && !isWaitingForWiFi && !isWaitingForSpace && (pendingCount > 0 || !songsKnown) }
 }
 
 @MainActor
@@ -172,51 +186,42 @@ public final class DulcetCachingPlaybackResource: DulcetProgressivePlaybackResou
     }
 }
 
+/// Said where the downloads are, while one waits because the device is full.
+struct DulcetNotEnoughSpaceLine: View {
+    var body: some View {
+        Label(DulcetStrings.downloadNotEnoughSpace, systemImage: "exclamationmark.circle")
+            .accessibilityIdentifier("dulcet.downloads.notEnoughSpace")
+    }
+}
+
 struct DulcetOfflineLibrarySection: View {
     @Bindable var store: DulcetPresentationStore
-    var inForm = false
     @State private var confirmsClearCache = false
+    @State private var confirmsAutomaticOff = false
     private var storage: DulcetOfflineLibraryStorage { store.offlineLibraryStorage ?? .init() }
     var body: some View {
         if store.offlineLibraryStorage != nil {
-            if inForm {
-                // Three groups, as the system's storage pages have: what is kept offline, what it
-                // occupies, and the streaming cache with its own action. A Form gives each control
-                // its own row; one shared row would let a picker's hit area take a neighbour's tap.
-                Section {
-                    automaticDownloadsToggle
-                    automaticDownloadsOnCellularToggle
-                    downloadAtmosToggle
-                } header: {
-                    Text(DulcetStrings.offlineMusic)
-                } footer: {
-                    offlineMusicFooter
-                }
-                .accessibilityElement(children: .contain)
-                Section(DulcetStrings.offlineStorage) {
-                    storageSizes
-                }
-                Section {
-                    cacheSizePicker
-                    clearCacheAction
-                } header: {
-                    Text(DulcetStrings.offlineCacheSection)
-                } footer: {
-                    DulcetSettingNote(DulcetStrings.offlineCacheHint)
-                }
-            } else {
-                VStack(alignment: .leading, spacing: DulcetSpacing.md) {
-                    Text(DulcetStrings.offlineMusic).font(.headline)
-                    automaticDownloadsToggle
-                    automaticDownloadsOnCellularToggle
-                    downloadAtmosToggle
-                    offlineMusicFooter.font(.footnote).dulcetForeground(.secondaryTextOnWindow)
-                    storageSizes
-                    cacheSizePicker
-                    Text(DulcetStrings.offlineCacheHint).font(.footnote).dulcetForeground(.secondaryTextOnWindow)
-                    clearCacheAction
-                }
-                .accessibilityElement(children: .contain)
+            // Three groups, as the system's storage pages have: what is kept offline, what it
+            // occupies, and the streaming cache with its own action. A Form gives each control
+            // its own row; one shared row would let a picker's hit area take a neighbour's tap.
+            Section {
+                automaticDownloadsToggle
+#if !os(macOS)
+                automaticDownloadsOnCellularToggle
+#endif
+                downloadAtmosToggle
+            } header: {
+                Text(DulcetStrings.offlineMusic)
+            } footer: {
+                automaticProgress
+            }
+            .accessibilityElement(children: .contain)
+            Section(DulcetStrings.offlineStorage) {
+                storageSizes
+            }
+            Section(DulcetStrings.offlineCacheSection) {
+                cacheSizePicker
+                clearCacheAction
             }
         }
     }
@@ -226,9 +231,6 @@ struct DulcetOfflineLibrarySection: View {
         Toggle(DulcetStrings.downloadAtmos, isOn: Binding(
             get: { storage.downloadAtmos }, set: { store.setDownloadAtmos($0) }
         ))
-        #if os(macOS)
-        .toggleStyle(.checkbox)
-        #endif
         .accessibilityIdentifier("dulcet.offline.downloadAtmos")
         #endif
     }
@@ -236,38 +238,48 @@ struct DulcetOfflineLibrarySection: View {
     private var automaticDownloadsToggle: some View {
         Toggle(DulcetStrings.offlineAutomaticDownloads, isOn: Binding(
             get: { storage.automaticDownloadsEnabled },
-            set: { store.setAutomaticDownloadsEnabled($0) }
-        )).accessibilityIdentifier("dulcet.offline.automaticDownloads")
+            set: { on in
+                // Off takes what came by itself off this device, so it says how much first.
+                if on || storage.automaticOnlyCount == 0 { store.setAutomaticDownloadsEnabled(on) } else { confirmsAutomaticOff = true }
+            }
+        ))
+        .accessibilityIdentifier("dulcet.offline.automaticDownloads")
+        .alert(DulcetStrings.automaticDownloadsOffTitle, isPresented: $confirmsAutomaticOff) {
+            Button(DulcetStrings.turnOff, role: .destructive) { store.setAutomaticDownloadsEnabled(false) }
+            Button(DulcetStrings.cancel, role: .cancel) {}
+        } message: {
+            Text(DulcetStrings.automaticDownloadsOffBody(songs: storage.automaticOnlyCount, size: bytes(storage.automaticOnlyBytes)))
+        }
     }
 
+#if !os(macOS)
     private var automaticDownloadsOnCellularToggle: some View {
         Toggle(DulcetStrings.offlineAutomaticDownloadsOnCellular, isOn: Binding(
             get: { storage.automaticDownloadsOnCellular },
             set: { store.setAutomaticDownloadsOnCellular($0) }
         )).accessibilityIdentifier("dulcet.offline.automaticDownloadsOnCellular")
     }
+#endif
 
     @ViewBuilder
-    private var offlineMusicFooter: some View {
-        VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
-            DulcetSettingNote(DulcetStrings.offlineAutomaticHint)
-            if storage.automaticDownloadsEnabled {
-                Text(storage.waitingForWiFiAutomaticCount > 0
-                     ? DulcetStrings.offlineDownloadWaitingForWiFi(
-                        completed: storage.completedAutomaticCount,
-                        waiting: storage.waitingForWiFiAutomaticCount
-                     )
-                     : DulcetStrings.offlineDownloadProgress(
-                        completed: storage.completedAutomaticCount,
-                        remaining: storage.queuedAutomaticCount
-                     ))
-                    .accessibilityIdentifier("dulcet.offline.progress")
-            }
+    private var automaticProgress: some View {
+        if storage.automaticDownloadsEnabled {
+            Text(storage.waitingForWiFiAutomaticCount > 0
+                 ? DulcetStrings.offlineDownloadWaitingForWiFi(
+                    completed: storage.completedAutomaticCount,
+                    waiting: storage.waitingForWiFiAutomaticCount
+                 )
+                 : DulcetStrings.offlineDownloadProgress(
+                    completed: storage.completedAutomaticCount,
+                    remaining: storage.reachedLimit ? 0 : storage.queuedAutomaticCount
+                 ))
+                .accessibilityIdentifier("dulcet.offline.progress")
         }
     }
 
     @ViewBuilder
     private var storageSizes: some View {
+        if storage.lacksSpace { DulcetNotEnoughSpaceLine() }
         LabeledContent(DulcetStrings.offlineDownloads, value: bytes(storage.downloadBytes))
         LabeledContent(DulcetStrings.offlineStreamingCache, value: bytes(storage.cacheBytes))
         LabeledContent(DulcetStrings.offlineArtworkCache, value: bytes(storage.artworkBytes))

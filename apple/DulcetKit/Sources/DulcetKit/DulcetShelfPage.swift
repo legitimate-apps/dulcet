@@ -71,12 +71,6 @@ struct DulcetShelfPageLayout<Slot: Hashable & Sendable>: Equatable, Sendable {
         if shown.isEmpty, isComplete { held = [] }
     }
 
-    /// Every part that has something, in whatever order they come (Apple TV).
-    mutating func showWhatIsThere(_ answers: [Slot: Answer]) {
-        shown = slots.filter { answers[$0] == .content }
-        decided = Set(slots.filter { (answers[$0] ?? .waiting) != .waiting })
-    }
-
     private mutating func insert(_ slot: Slot) {
         held.remove(slot)
         shown = slots.filter { $0 == slot || shown.contains($0) }
@@ -118,7 +112,6 @@ final class DulcetShelfPageModel {
     private(set) var serverReadFailed = false
     /// Albums each shelf puts last because the page has them higher up. Settled when the shelf goes up.
     private(set) var above: [DulcetListenNowShelf: Set<DulcetProviderItemID>] = [:]
-#if !os(tvOS)
     private(set) var picks: [DulcetListenNowPick] = []
     private(set) var cards: [DulcetStorefrontCard] = []
     /// The newest choice of cards, which may still be waiting for the next visit.
@@ -132,7 +125,6 @@ final class DulcetShelfPageModel {
     private(set) var coverless: Set<DulcetArtworkReference> = []
     /// Of those, the ones it has a picture for by now. They join where nobody sees the collage change.
     @ObservationIgnored private var foundCovers: Set<DulcetArtworkReference> = []
-#endif
     /// How many songs of each album are in the Library, for the line on a Hear the Rest card.
     var savedSongs: [String: Int] = [:] {
         didSet { if savedSongs != oldValue { update() } }
@@ -160,7 +152,6 @@ final class DulcetShelfPageModel {
     @ObservationIgnored private var visits = 0
     @ObservationIgnored private var visiting = false
     @ObservationIgnored private var stored: DulcetStoredPages?
-#if !os(tvOS)
     /// How the page was last drawn, which decides the pictures its first screen has.
     private struct Drawing {
         weak var store: DulcetPresentationStore?
@@ -175,12 +166,15 @@ final class DulcetShelfPageModel {
     @ObservationIgnored private var keptPictures: [DulcetArtworkReference: DulcetPageFiles.Picture] = [:]
     /// How the page is drawn, for a stored page that comes after its first frame.
     @ObservationIgnored private var showsLate: (@MainActor () -> Void)?
-#endif
     @ObservationIgnored private let opened = ContinuousClock.now
 
     static func slots(_ kind: Kind) -> [Slot] {
 #if os(tvOS)
-        DulcetListenNowShelf.home.map(Slot.shelf)
+        // Without the shelves of music that isn't on the server: its pages are not made for a remote.
+        return switch kind {
+        case .home: [.cards] + DulcetListenNowShelf.home.map(Slot.shelf)
+        case .new: [.cards] + (DulcetListenNowShelf.storefront + [.random]).map(Slot.shelf)
+        }
 #else
         switch kind {
         case .home: [.cards] + DulcetListenNowShelf.home.map(Slot.shelf) + [.outside(.similarArtists)]
@@ -193,14 +187,10 @@ final class DulcetShelfPageModel {
     /// Every shelf the page reads, those its top is made of first.
     private static func reads(_ kind: Kind) -> [DulcetListenNowShelf] {
         let shelves = slots(kind).compactMap { if case let .shelf(shelf) = $0 { shelf } else { nil } }
-#if os(tvOS)
-        return shelves
-#else
         // The cards' own shelves come first, and Home reads New Releases for a card alone.
         let first: [DulcetListenNowShelf] = kind == .home
             ? [.hearTheRest, .recent, .dailyMix, .recentPlaylists] : [.newReleases, .essentials, .christmas]
         return first + shelves.filter { !first.contains($0) } + (kind == .home ? [.newReleases] : [])
-#endif
     }
 
     init(kind: Kind, session: DulcetLibrarySession) {
@@ -219,8 +209,9 @@ final class DulcetShelfPageModel {
 
     /// Whether there is something on the page that the account's status may not push down.
     var statusFloats: Bool {
-#if os(tvOS)
-        false
+#if os(iOS)
+        // A page with nothing to show says it in its middle.
+        true
 #else
         !layout.isComplete || !layout.shown.isEmpty || showsServerMusic
 #endif
@@ -235,9 +226,7 @@ final class DulcetShelfPageModel {
         pages.whenFinished { [weak self] in
             Task { @MainActor in
                 self?.takeStored()
-#if !os(tvOS)
                 self?.showsLate?()
-#endif
             }
         }
         // A reader that cannot open its store says nothing. The page then fills as a new one does.
@@ -255,7 +244,6 @@ final class DulcetShelfPageModel {
         // fills its place, and the others keep theirs.
         let own = drawn.keys.contains { $0 != .newReleases }
         guard own else { return storedReadEnded() }
-#if !os(tvOS)
         coverless = stored.coverless
         if savedSongs.isEmpty { savedSongs = stored.savedSongs }
         if let inLibrary = stored.inLibrary { session?.libraryAsLeft = (session?.libraryAsLeft ?? []).union(inLibrary) }
@@ -264,7 +252,6 @@ final class DulcetShelfPageModel {
         settlePlans(outcomes: known)
         layout.restore(answers(outcomes: known, trailing: outcomes))
         settleAbove()
-#endif
         storedReadEnded()
     }
 
@@ -297,18 +284,14 @@ final class DulcetShelfPageModel {
 #endif
         beginVisit()
         for shelf in Self.reads(kind) { windows[shelf]?.open(in: session) }
-#if !os(tvOS)
         openDiscover()
-#endif
     }
 
     func disappear() {
         visits = max(0, visits - 1)
         guard visits == 0 else { return }
         for window in windows.values { window.close() }
-#if !os(tvOS)
         discover?.close()
-#endif
     }
 
     /// A page scrolled down keeps what is above the screen as it is; one at its top takes everything.
@@ -316,12 +299,10 @@ final class DulcetShelfPageModel {
         visiting = false
         wasTouched = false
         if !filledPlaces.isEmpty { filledPlaces = [] }
-#if !os(tvOS)
         if !foundCovers.isEmpty {
             coverless.subtract(foundCovers)
             foundCovers = []
         }
-#endif
         update()
         visiting = !isCovered && !isInBackground
     }
@@ -337,9 +318,7 @@ final class DulcetShelfPageModel {
 
     /// The listener is leaving the app. From the app switcher it can end without another word.
     func leaving() {
-#if !os(tvOS)
         _ = keep()
-#endif
     }
 
     func showPlayed(_ played: DulcetPlayedAlbums) { windows[.recent]?.showPlayed(played) }
@@ -365,10 +344,6 @@ final class DulcetShelfPageModel {
     func update() {
         readWindows()
         guard storedPageWasRead else { return }
-#if os(tvOS)
-        layout.showWhatIsThere(answers(outcomes: outcomes, trailing: outcomes))
-        settleAbove()
-#else
         settlePlans(outcomes: outcomes)
         var next = layout
         next.take(answers(outcomes: outcomes, trailing: outcomes), inOrder: fillsInOrder,
@@ -378,10 +353,8 @@ final class DulcetShelfPageModel {
         settleAbove()
         openDiscover()
         keepSoon()
-#endif
     }
 
-#if !os(tvOS)
     private func show(_ next: DulcetShelfPageLayout<Slot>) {
         let left = layout.held.subtracting(next.held)
         let filled = left.intersection(next.shown)
@@ -399,7 +372,6 @@ final class DulcetShelfPageModel {
         guard case let .shelf(shelf) = slot, shelf.isUsuallySongs, let items = drawn[shelf]?.items else { return false }
         return items.count < DulcetStorefrontMetrics.songsPerColumn
     }
-#endif
 
     private var items: [DulcetListenNowShelf: [DulcetReaderItem]] {
         windows.compactMapValues { model in model.window.flatMap { $0.hasContent ? $0.items : nil } }
@@ -424,10 +396,10 @@ final class DulcetShelfPageModel {
         if outcomes != self.outcomes { self.outcomes = outcomes }
         let failed = windows.values.contains { $0.window?.freshness.isConnectionFailure == true }
         if failed != serverReadFailed { serverReadFailed = failed }
-#if !os(tvOS)
         for case let .outside(shelf) in layout.slots {
             if let page = outsideState(shelf)?.page, shelf.hasContent(page), page != outside[shelf] { outside[shelf] = page }
         }
+#if !os(tvOS)
         let rows = DulcetRequestsShelf.shown(session?.discoverPublication?.home?.recentWishes ?? [])
         if !rows.isEmpty, rows != requests { requests = rows }
 #endif
@@ -454,23 +426,11 @@ final class DulcetShelfPageModel {
         for slot in layout.slots {
             switch slot {
             case .cards:
-#if os(tvOS)
-                answers[slot] = .nothing
-#else
                 answers[slot] = cardsAnswer(outcomes)
-#endif
             case let .outside(shelf):
-#if os(tvOS)
-                answers[slot] = .nothing
-#else
                 answers[slot] = outsideAnswer(shelf)
-#endif
             case .requests:
-#if os(tvOS)
-                answers[slot] = .nothing
-#else
                 answers[slot] = requestsAnswer
-#endif
             case let .shelf(shelf):
                 answers[slot] = switch trailing[shelf] ?? .waiting {
                 case .waiting: .waiting
@@ -485,15 +445,10 @@ final class DulcetShelfPageModel {
     /// Whether a shelf that has something also has a place on the page of its own.
     private func stands(_ shelf: DulcetListenNowShelf) -> Bool {
         let offline = session?.isSettledOffline == true
-#if os(tvOS)
-        if offline && shelf == .newest { return false }
-#endif
         if offline && [.random, .rediscover].contains(shelf) { return false }
         let items = windows[shelf]?.window?.items ?? []
-#if !os(tvOS)
         // A mix of one song is none, on a card or here, and it left most of its place blank.
         if [.dailyMix, .artistStation, .genreStation].contains(shelf), items.count < DulcetListenNowPicks.minimumMixTracks { return false }
-#endif
         // Hear the Rest with nothing on it that the page has not already shown higher up.
         if shelf == .hearTheRest {
             let above = shownAbove(shelf)
@@ -503,12 +458,8 @@ final class DulcetShelfPageModel {
     }
 
     private func shownAbove(_ shelf: DulcetListenNowShelf) -> Set<DulcetProviderItemID> {
-#if os(tvOS)
-        DulcetListenNowPicks.shownAbove(shelf, picks: [], shelves: items)
-#else
         kind == .home ? DulcetListenNowPicks.shownAbove(shelf, picks: picks, shelves: items)
             : DulcetStorefrontCard.shownAbove(shelf, cards: cards.isEmpty ? plannedCards : cards, shelves: items)
-#endif
     }
 
     /// The order inside a shelf follows what is above it, which goes on changing after the shelf is
@@ -524,7 +475,6 @@ final class DulcetShelfPageModel {
 
     // MARK: Cards
 
-#if !os(tvOS)
     private func answered(_ outcomes: [DulcetListenNowShelf: DulcetShelfOutcome]) -> Set<DulcetListenNowShelf> {
         Set(outcomes.filter { $0.value != .waiting }.keys)
     }
@@ -598,9 +548,13 @@ final class DulcetShelfPageModel {
     }
 
     private var requestsAnswer: DulcetShelfPageLayout<Slot>.Answer {
+#if os(tvOS)
+        return .nothing
+#else
         guard let home = session?.discoverPublication?.home else { return outsideAnswer(.newReleases) == .nothing ? .nothing : .waiting }
         if !DulcetRequestsShelf.shown(home.recentWishes).isEmpty { return .content }
         return home.wishesSettled || !home.wishesLoading ? .nothing : .waiting
+#endif
     }
 
     private func outsideAnswer(_ shelf: DulcetDiscoverShelf) -> DulcetShelfPageLayout<Slot>.Answer {
@@ -616,7 +570,7 @@ final class DulcetShelfPageModel {
     }
 
     private func openDiscover() {
-        guard visits > 0, let session, session.discoverPublication?.access.discoverAvailable == true,
+        guard layout.slots.contains(where: \.isPlaceless), visits > 0, let session, session.discoverPublication?.access.discoverAvailable == true,
               let reader = session.discover else { return }
         let model = discover ?? DulcetDiscoverModel(reader: reader, initialPublication: session.discoverPublication)
         if discover == nil { discover = model }
@@ -715,7 +669,9 @@ final class DulcetShelfPageModel {
             return
         }
         fillsInOrder = accessibilityText
+#if !os(tvOS)
         if kind == .home { session?.playerCover?.bring(to: store) }
+#endif
         takeStored()
         guard storedPageWasRead, !isReady else {
             showsLate = { [weak self, weak store] in
@@ -847,7 +803,6 @@ final class DulcetShelfPageModel {
         }
         return isWhole
     }
-#endif
 }
 
 /// Counts the pictures a page is still waiting for.
@@ -923,6 +878,11 @@ private struct DulcetShelfPageLifecycle: ViewModifier {
     let page: DulcetShelfPageModel?
     let savedSongs: [String: Int]?
     @State private var opened: DulcetShelfPageModel?
+#if os(tvOS)
+    @Environment(DulcetArrivalFocus.self) private var arrivalFocus: DulcetArrivalFocus?
+    /// Someone moved the remote onto the page.
+    private var isUnderTheRemote: Bool { arrivalFocus.map { !$0.barHoldsFocus && !$0.focusIsStillTheApps } ?? false }
+#endif
 #if os(macOS)
     @Environment(\.dulcetKeptPage) private var kept
     /// Asked for in closures only: drawn from, it would hand every view of the page a new environment.
@@ -953,7 +913,10 @@ private struct DulcetShelfPageLifecycle: ViewModifier {
             .environment(\.dulcetScrollTouched) { page?.wasTouched = true }
             .onChange(of: savedSongs, initial: true) { _, songs in if let songs { page?.savedSongs = songs } }
             .onChange(of: store.librarySession?.isSettledOffline) { _, _ in page?.update() }
-            .onChange(of: scenePhase) { _, phase in 
+#if os(tvOS)
+            .onChange(of: isUnderTheRemote) { _, isUnder in if isUnder { page?.wasTouched = true } }
+#endif
+            .onChange(of: scenePhase) { _, phase in
                 switch phase {
                 case .background: page?.isInBackground = true
                 case .active: page?.isInBackground = false
@@ -967,6 +930,9 @@ private struct DulcetShelfPageLifecycle: ViewModifier {
         opened?.disappear()
         opened = next
         next?.appear()
+#if os(tvOS)
+        if isUnderTheRemote { next?.wasTouched = true }
+#endif
     }
 }
 
@@ -1005,7 +971,6 @@ struct DulcetShelfPageTop: View {
     }
 }
 
-#if !os(tvOS)
 /// Makes the other page ready once this one is up. It has no size and draws nothing.
 struct DulcetShelfPagePictures: View {
     @Environment(DulcetPresentationStore.self) private var store
@@ -1047,7 +1012,6 @@ private struct DulcetShelfPagePlaceholder: View {
         .accessibilityHidden(true)
     }
 }
-#endif
 
 /// One part of the page: what it has, its quiet place, or nothing.
 struct DulcetShelfPagePart<Content: View>: View {
@@ -1063,9 +1027,6 @@ struct DulcetShelfPagePart<Content: View>: View {
 #endif
 
     var body: some View {
-#if os(tvOS)
-        content()
-#else
         let isUp = page.layout.shown.contains(slot)
         if isUp || page.layout.held.contains(slot) {
             ZStack(alignment: .topLeading) {
@@ -1093,11 +1054,9 @@ struct DulcetShelfPagePart<Content: View>: View {
             }
             .dulcetShelfPagePlace(slot, in: page)
         }
-#endif
     }
 }
 
-#if !os(tvOS)
 private struct DulcetQuietShape: View {
     var cornerRadius: CGFloat = DulcetMetrics.artworkCornerRadius(forSize: DulcetMetrics.rowArtworkSize)
     var body: some View {
@@ -1211,5 +1170,4 @@ private struct DulcetCardsPlaceholder: View {
         .padding(.bottom, DulcetSpacing.lg)
     }
 }
-#endif
 #endif

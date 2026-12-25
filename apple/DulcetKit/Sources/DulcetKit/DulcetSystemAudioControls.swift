@@ -103,6 +103,21 @@ public struct DulcetSystemVolumeSlider: View {
 
 #if os(iOS)
 private struct DulcetVolumeViewRepresentable: UIViewRepresentable {
+#if targetEnvironment(simulator)
+    /// The simulator has no volume and draws nothing in an MPVolumeView. A slider that looks the same stands
+    /// there, so that a picture of the player shows what an iPhone shows.
+    func makeUIView(context: Context) -> UISlider {
+        let view = UISlider(frame: .zero)
+        view.setMinimumTrackImage(Self.track(alpha: 0.92), for: .normal)
+        view.setMaximumTrackImage(Self.track(alpha: 0.28), for: .normal)
+        view.setThumbImage(Self.thumb(diameter: 14), for: .normal)
+        view.value = 0.6
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ view: UISlider, context: Context) {}
+#else
     func makeUIView(context: Context) -> MPVolumeView {
         let view = MPVolumeView(frame: .zero)
         view.setMinimumVolumeSliderImage(Self.track(alpha: 0.92), for: .normal)
@@ -112,6 +127,9 @@ private struct DulcetVolumeViewRepresentable: UIViewRepresentable {
         view.setVolumeThumbImage(Self.thumb(diameter: 22), for: .highlighted)
         return view
     }
+
+    func updateUIView(_ view: MPVolumeView, context: Context) {}
+#endif
 
     /// A 4 pt capsule the slider stretches between its rounded ends.
     private static func track(alpha: CGFloat) -> UIImage {
@@ -134,7 +152,5 @@ private struct DulcetVolumeViewRepresentable: UIViewRepresentable {
             UIBezierPath(ovalIn: CGRect(x: inset, y: inset, width: diameter, height: diameter)).fill()
         }
     }
-
-    func updateUIView(_ view: MPVolumeView, context: Context) {}
 }
 #endif

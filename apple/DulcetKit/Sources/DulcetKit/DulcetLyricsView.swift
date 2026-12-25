@@ -9,13 +9,14 @@ import SwiftUI
 // lyrics scroll calmly; a track the server has no lyrics for says so; a failure says why and
 // offers Try Again when trying again can help.
 
-/// Keeps an iPhone's or iPad's screen on while lyrics follow a playing song: nobody touches it to read along.
+/// Keeps an iPhone's or iPad's screen on, and Apple TV's screen saver away, while lyrics follow a playing song: nobody touches it to
+/// read along.
 /// A pause, another page or leaving the app gives the screen back to the system's own time.
 private struct DulcetScreenStaysOn: ViewModifier {
     /// Whether lyrics keep the screen on at all.
     static let isUsed = true
     let isWanted: Bool
-#if os(iOS)
+#if os(iOS) || os(tvOS)
     /// The system goes by it only for the app in front. The player's own hosting controller knows no scene phase.
     private var staysOn: Bool { Self.isUsed && isWanted }
 
@@ -37,6 +38,10 @@ struct DulcetLyricsPanel: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var model = DulcetLyricsModel()
     @State private var anchor = DulcetLyricsClockAnchor(elapsed: .zero, at: .now)
+#if !os(tvOS)
+    @State private var translation = DulcetLyricsTranslation()
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+#endif
     let track: DulcetTrack
     let elapsed: Duration
     let isPlaying: Bool
@@ -58,7 +63,23 @@ struct DulcetLyricsPanel: View {
 
     var body: some View {
         content
+#if !os(tvOS)
+            // At the accessibility text sizes the sung line and its translation reach the foot of the page: the button
+            // gets a row of its own there.
+            .padding(.bottom, dynamicTypeSize.isAccessibilitySize && translation.offer != .none ? DulcetMetrics.minimumTouchTarget : 0)
+#endif
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+#if !os(tvOS)
+            .overlay(alignment: .bottomLeading) {
+                if translation.offer != .none {
+                    DulcetLyricsTranslationButton(translation: translation, color: lineColor).padding(.bottom, DulcetSpacing.xs)
+                }
+            }
+            .dulcetLyricsTranslator(translation)
+            .task(id: document) {
+                await translation.show(document, account: store.librarySession?.account, files: store.librarySession?.pageFiles)
+            }
+#endif
             // A container of its own, so each state keeps its identifier: without it the panel's
             // identifier replaced the one on a single-element state (OBSERVED on iOS 26.5: the
             // no-lyrics text reported `dulcet.lyrics.panel`, not `dulcet.lyrics.none`).
@@ -70,23 +91,54 @@ struct DulcetLyricsPanel: View {
             .modifier(DulcetScreenStaysOn(isWanted: isPlaying && followsSong))
             .onAppear {
                 anchor = DulcetLyricsClockAnchor(elapsed: elapsed, at: .now)
-                model.load(DulcetLyricsRequest(track: track), from: reader)
+                model.load(DulcetLyricsRequest(track: track), from: reader, opened: true)
             }
             .onChange(of: track.id) { _, _ in model.load(DulcetLyricsRequest(track: track), from: reader) }
             .onChange(of: elapsed) { _, new in anchor = DulcetLyricsClockAnchor(elapsed: new, at: .now) }
             .onChange(of: store.librarySession?.readerGeneration) { _, _ in
                 model.reload(from: reader)
             }
-            // Reconnect in place keeps the reader; what was read while offline is read again.
-            .onChange(of: store.librarySession?.isOnline == true) { wasOnline, online in
-                guard online, !wasOnline, model.publication?.freshness != .live else { return }
-                model.reload(from: reader)
+            // Reconnect in place keeps the reader.
+            .onChange(of: store.librarySession?.serverAnswers == true) { _, answers in
+                if answers { model.serverAnswersAgain(from: reader) }
             }
     }
 
     /// Lines that move with the song. Whoever scrolls plain lyrics touches the screen anyway.
     private var followsSong: Bool {
         if case .synced = presentationState ?? model.state { true } else { false }
+    }
+
+    private var showsTranslation: Bool {
+#if os(tvOS)
+        false
+#else
+        translation.isOn && translation.translated != nil
+#endif
+    }
+
+    private func translated(_ line: DulcetLyricsLine) -> String? {
+#if os(tvOS)
+        nil
+#else
+        translation.line(under: line.text)
+#endif
+    }
+
+    /// The room the translation's button takes at the foot, where the lines have faded out already.
+    private var foot: CGFloat {
+#if os(tvOS)
+        0
+#else
+        translation.offer == .none ? 0 : DulcetMetrics.minimumTouchTarget + DulcetSpacing.xs
+#endif
+    }
+
+    private var document: DulcetLyricsDocument? {
+        switch presentationState ?? model.state {
+        case let .synced(document), let .plain(document): document
+        default: nil
+        }
     }
 
     @ViewBuilder
@@ -113,7 +165,10 @@ struct DulcetLyricsPanel: View {
                     canSeek: canSeek,
                     onSeek: onSeek,
                     reduceMotion: reduceMotion,
-                    lineColor: lineColor
+                    lineColor: lineColor,
+                    translated: translated,
+                    showsTranslation: showsTranslation,
+                    foot: foot
                 )
             }
         case let .plain(document):
@@ -121,8 +176,8 @@ struct DulcetLyricsPanel: View {
                 VStack(alignment: .leading, spacing: DulcetSpacing.lg) {
                     notes(document)
                     ForEach(Array(document.lines.enumerated()), id: \.offset) { _, line in
-                        Text(line.text.isEmpty ? DulcetStrings.lyricsPlainBlankLine : line.text)
-                            .modifier(DulcetLyricsLineTypography())
+                        DulcetLyricsLineText(text: line.text.isEmpty ? DulcetStrings.lyricsPlainBlankLine : line.text,
+                                             translated: translated(line))
                             .dulcetForeground(.primaryTextOnWindow)
                             .frame(maxWidth: .infinity, alignment: .leading)
 #if os(tvOS)
@@ -137,6 +192,7 @@ struct DulcetLyricsPanel: View {
                 .padding(.vertical, DulcetSpacing.md)
             }
             .scrollIndicators(.never)
+            .padding(.bottom, foot)
         case .none:
             ContentUnavailableView {
                 Label(DulcetStrings.lyricsNone, systemImage: "quote.bubble")
@@ -185,6 +241,38 @@ private struct DulcetLyricsLineTypography: ViewModifier {
 #else
         content.font(.largeTitle.weight(.bold))
 #endif
+    }
+}
+
+/// A translation is little more than half its line's size, as the system player's is.
+private struct DulcetLyricsTranslationTypography: ViewModifier {
+#if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+#endif
+    func body(content: Content) -> some View {
+#if os(iOS)
+        content.font(horizontalSizeClass == .regular ? .title2.weight(.bold) : .headline.weight(.bold))
+#else
+        content.font(.title3.weight(.bold))
+#endif
+    }
+}
+
+/// A line with its translation under it, smaller, when there is one. VoiceOver reads both as one line.
+private struct DulcetLyricsLineText: View {
+    let text: String
+    let translated: String?
+
+    var body: some View {
+        if let translated {
+            VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
+                Text(text).modifier(DulcetLyricsLineTypography())
+                Text(translated).modifier(DulcetLyricsTranslationTypography()).transition(.opacity)
+            }
+            .accessibilityElement(children: .combine)
+        } else {
+            Text(text).modifier(DulcetLyricsLineTypography())
+        }
     }
 }
 
@@ -354,6 +442,9 @@ private struct DulcetSyncedLyrics: View {
     let onSeek: (Duration) -> Void
     let reduceMotion: Bool
     let lineColor: DulcetRegisteredContrastPair
+    let translated: (DulcetLyricsLine) -> String?
+    let showsTranslation: Bool
+    let foot: CGFloat
     @State private var follow = DulcetLyricsFollow()
     // Keep the requested type size unless the laid-out sung line cannot fit even at the top.
     @State private var needsTypeLimit = false
@@ -411,7 +502,7 @@ private struct DulcetSyncedLyrics: View {
                                     }
                                 }
                                 .modifier(DulcetLyricsEdgeFade(
-                                    isCurrent: cursor.contains(index), viewport: geometry.frame(in: .global)
+                                    isCurrent: cursor.contains(index), viewport: geometry.frame(in: .global), foot: foot
                                 ))
                                 .id(index)
                         }
@@ -458,6 +549,12 @@ private struct DulcetSyncedLyrics: View {
                 .onChange(of: geometry.size) { _, _ in
                     needsTypeLimit = false
                     guard following, cursor.index >= 0 else { return }
+                    scrollToCurrentLine(proxy: proxy)
+                }
+                // The lines grow or shrink around the sung one, which keeps its place.
+                .onChange(of: showsTranslation) { _, _ in
+                    needsTypeLimit = false
+                    guard cursor.index >= 0 else { return }
                     scrollToCurrentLine(proxy: proxy)
                 }
                 .onChange(of: needsTypeLimit) { _, _ in
@@ -512,8 +609,8 @@ private struct DulcetSyncedLyrics: View {
 #else
         let focused = false
 #endif
-        let text = Text(line.text.isEmpty ? DulcetStrings.lyricsSyncedBlankLine : line.text)
-            .modifier(DulcetLyricsLineTypography())
+        let text = DulcetLyricsLineText(text: line.text.isEmpty ? DulcetStrings.lyricsSyncedBlankLine : line.text,
+                                        translated: translated(line))
             .multilineTextAlignment(.leading)
             .dulcetForeground(lineColor)
             .opacity(Self.lineOpacity(distance: distance, following: following, focused: focused))
@@ -556,6 +653,8 @@ private struct DulcetSyncedLyrics: View {
 private struct DulcetLyricsEdgeFade: ViewModifier {
     let isCurrent: Bool
     let viewport: CGRect
+    /// What stands over the viewport's foot.
+    let foot: CGFloat
 
     func body(content: Content) -> some View {
         if isCurrent {
@@ -567,7 +666,7 @@ private struct DulcetLyricsEdgeFade: ViewModifier {
                     // Reach zero before the scroll clip, then dissolve across 40 points of
                     // viewport space. Global frames avoid the scroll content's translated origin.
                     let top = viewport.minY + 8
-                    let bottom = viewport.maxY - 8
+                    let bottom = viewport.maxY - 8 - foot
                     let positions = [frame.minY, frame.maxY, top, top + 40, bottom - 40, bottom]
                         .filter { $0 >= frame.minY && $0 <= frame.maxY }.sorted()
                     LinearGradient(stops: positions.map { y in

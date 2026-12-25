@@ -969,6 +969,8 @@ internal class LibraryReader(
         this.foreground = foreground
         periodicEpoch?.cancel()
         periodicEpoch = null
+        scanWatch?.cancel()
+        scanWatch = null
         if (!foreground) {
             reconnectRetry?.cancel()
             reconnectRetry = null
@@ -996,6 +998,7 @@ internal class LibraryReader(
             }
         }
         if (requestsOut > 0) watchSilence()
+        watchScan()
         periodicEpoch = scope.launch {
             while (true) {
                 delay(config.epochIntervalMillis)
@@ -1013,6 +1016,58 @@ internal class LibraryReader(
     }
 
     private var periodicEpoch: Job? = null
+
+    /** What the server last said about its scan, whichever read asked. */
+    private var scanStatus: ScanStatusReading? = null
+    private var scanWatch: Job? = null
+
+    private fun noteStatus(status: ScanStatusReading) {
+        scanStatus = status
+        watchScan()
+    }
+
+    /** The server is adding music, or has none yet: what is on the screen can grow while its stamp stands still. */
+    private val growing: Boolean get() = scanStatus?.let { it.scanning || it.songs == 0L } == true
+
+    /**
+     * A server's first scan can take hours, and its songs arrive in parts, all under one stamp. While it runs and
+     * the app is in front, one small request every [LibraryReaderConfig.scanWatchMillis] asks how many songs there
+     * are; what is open is read again when that number has changed, at most every
+     * [LibraryReaderConfig.revalidateWithinMillis], and once more when the scan is over.
+     */
+    private fun watchScan() {
+        if (scanWatch?.isActive == true || !foreground || !growing) return
+        var shown = scanStatus?.songs
+        scanWatch = scope.launch {
+            var sinceRead = config.revalidateWithinMillis
+            while (true) {
+                delay(config.scanWatchMillis)
+                sinceRead += config.scanWatchMillis
+                if (!online || serverUnreachable || handles.isEmpty()) continue
+                try {
+                    if (growing) epochReader.readScanStatus()
+                    val songs = scanStatus?.songs
+                    if (!growing) {
+                        // Sees the end, whether this read or a page's own was the first to show it.
+                        refreshEpoch()
+                        return@launch
+                    }
+                    if (songs != shown && sinceRead >= config.revalidateWithinMillis) {
+                        shown = songs
+                        sinceRead = 0
+                        visibleHandles().forEach { it.revalidate(RevalidateCause.Refresh) }
+                        revalidateSurfaces()
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: LibraryRequestFailure) {
+                    // The next one asks again.
+                } catch (failure: Throwable) {
+                    uncaughtFailures += failure
+                }
+            }
+        }
+    }
 
     /** [serverUnreachable] as the foreground was left. */
     private var wasUnreachable = false
@@ -1565,11 +1620,12 @@ internal class LibraryReader(
 
     private val bounded = LibraryEndpointTransport { endpoint, parameters -> send(endpoint, parameters).response }
 
-    internal val epochReader = CatalogEpochReader(bounded)
+    internal val epochReader = CatalogEpochReader(bounded, ::noteStatus)
 
     /** The reconnect's own epoch reader: the one read an offline reader sends besides the outbox's. */
     private val reconnectEpochReader = CatalogEpochReader(
         LibraryEndpointTransport { endpoint, parameters -> send(endpoint, parameters, whileOffline = true).response },
+        ::noteStatus,
     )
 
     /** Reads the full epoch, stores it, and returns it; null when it could not be read. */
@@ -1862,6 +1918,8 @@ internal data class LibraryReaderConfig(
     val maxTearRetries: Int = 3,
     /** The in-foreground epoch cadence while a library screen is visible (ASSUMED, §16.11). */
     val epochIntervalMillis: Long = 5 * 60_000,
+    /** The same while the server scans or has no music yet, by the number of its songs alone. */
+    val scanWatchMillis: Long = 10_000,
     /**
      * A list longer than [longListRows] is made again for a finished or removed download at most this
      * often: each one reads and sorts every row, and an album or a playlist finishes one by one.
@@ -1895,7 +1953,7 @@ internal data class LibraryReaderConfig(
         require(serverConcurrency > 0 && lookAheadInFlight in 1..serverConcurrency)
         require(lookAheadMaxPerViewport >= 0 && lookAheadSettleMillis >= 0 && maxTearRetries > 0)
         require(wholeAlbumListSettleMillis >= 0 && wholeAlbumListPageSize in 1..500)
-        require(epochIntervalMillis > 0)
+        require(epochIntervalMillis > 0 && scanWatchMillis > 0)
         require(reconnectRetryInitialMillis > 0 && reconnectRetryMaxMillis >= reconnectRetryInitialMillis)
         require(silentRequestMillis > 0 && serverProbeAgainMillis > 0)
         require(serverProbeTimeoutMillis > 0 && serverProbeMaxMillis > 0)
