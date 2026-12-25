@@ -56,9 +56,19 @@ struct DulcetTVActionButtonStyle: ButtonStyle {
 }
 
 enum DulcetTVDetailMetrics {
-    static let artworkSize: CGFloat = 300
-    static let leadingColumnWidth: CGFloat = 600
+    /// As large as leaves room under it for a title of three lines, its credit and the buttons.
+    static let artworkSize: CGFloat = 480
+    static let leadingColumnWidth: CGFloat = 560
     static let columnGap: CGFloat = DulcetSpacing.xl
+    /// An artist's page: down to the buttons, over the songs. Without a photo the songs come sooner.
+    static let heroHeight: CGFloat = 480
+    static let plainHeroHeight: CGFloat = 240
+    static let heroPhotoWidth: CGFloat = 1240
+    static let heroPhotoHeight: CGFloat = 820
+    static let heroPhotoCutFromTop: CGFloat = 0.25
+    /// From the page's first line up to the screen's edge, and from its margin out to the side.
+    static let heroPhotoRise: CGFloat = 160
+    static let heroPhotoOverhang: CGFloat = 116
     /// Room inside the scrolling column for a lifted row's plate and a lifted tile.
     static let liftRoom: CGFloat = 36
 }
@@ -67,7 +77,10 @@ enum DulcetTVDetailMetrics {
 /// the left, the content scrolling on the right. One scroll view on the page, so the section bar
 /// follows only it.
 struct DulcetTVDetailColumns<Header: View, Content: View>: View {
+    @Environment(\.colorScheme) private var colorScheme
     let title: String
+    /// The cover whose colours the page stands on.
+    var ground: DulcetArtwork? = nil
     var leadingColumnWidth: CGFloat = DulcetTVDetailMetrics.leadingColumnWidth
     @ViewBuilder let header: () -> Header
     /// Handed the width its content shares.
@@ -97,9 +110,27 @@ struct DulcetTVDetailColumns<Header: View, Content: View>: View {
             .padding(.leading, inset)
             .padding(.trailing, inset - DulcetTVDetailMetrics.liftRoom)
         }
-        .background(Color.dulcetWindow)
+        .background { DulcetTVArtworkGround(artwork: ground) }
         .dulcetForeground(.primaryTextOnWindow)
+        .environment(\.colorScheme, ground == nil ? colorScheme : .dark)
         .dulcetNavigationTitle(title, keepsTVNavigationBar: false)
+    }
+}
+
+/// A cover's own colours behind its page, as the player has them, and darker: these pages have lists
+/// with quiet second lines. The window's colour where there is no cover.
+struct DulcetTVArtworkGround: View {
+    let artwork: DulcetArtwork?
+
+    var body: some View {
+        Group {
+            if let artwork {
+                DulcetPlayerBackdrop(artwork: artwork).overlay(.black.opacity(0.35))
+            } else {
+                Color.dulcetWindow
+            }
+        }
+        .ignoresSafeArea()
     }
 }
 
@@ -114,9 +145,10 @@ struct DulcetTVDetailHeader<Artwork: View, Detail: View, Actions: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: DulcetSpacing.md) {
             artwork()
+                .shadow(color: .black.opacity(0.35), radius: 30, y: 14)
             VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
                 Text(title)
-                    .font(.title2.weight(.bold))
+                    .font(.title3.weight(.bold))
                     .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)

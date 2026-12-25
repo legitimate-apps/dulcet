@@ -1288,7 +1288,7 @@ struct DulcetReaderTile: View {
 
     private var styledAction: some View {
         tileButton
-            .dulcetMediaButtonStyle(hover: .lift)
+            .dulcetMediaButtonStyle(hover: .lift, circular: item.kind == .artist)
             .dulcetTVPlaysOnPlayPause(item)
             .dulcetTakesFocusOnReturn(to: destination)
             .dulcetTakesFocusOnArrival(isEnabled: takesFocusOnArrival)
@@ -3453,7 +3453,7 @@ struct DulcetReaderTrackListPage: View {
 
 #if os(tvOS)
     private func wideAlbumPage(_ model: DulcetLibraryWindowModel) -> some View {
-        DulcetTVDetailColumns(title: title(model.window), leadingColumnWidth: 520) {
+        DulcetTVDetailColumns(title: title(model.window), ground: tvCover(model.window)) {
             if let window = model.window {
                 wideAlbumHeader(window)
             } else {
@@ -3469,21 +3469,32 @@ struct DulcetReaderTrackListPage: View {
         }
     }
 
+    /// An album's cover, or the first one a genre has.
+    private func tvCover(_ window: DulcetLibraryWindow?) -> DulcetArtwork? {
+        guard let window else { return nil }
+        return kind == .genre ? DulcetPlaylistPresentation.mosaicCandidates(in: window.items).first : window.header?.artwork
+    }
+
     /// The left column: artwork, the page's name and artists, the metadata line and the actions.
     private func wideAlbumHeader(_ window: DulcetLibraryWindow) -> some View {
         let item = window.header
         let playable = window.playableTracks
         return DulcetTVDetailHeader(title: title(window), titleIdentifier: "dulcet.\(kind.rawValue).title") {
-            if let item, kind != .genre {
+            if kind == .genre {
+                if let fallback = tvCover(window) {
+                    DulcetCollectionArtwork(covers: DulcetPlaylistPresentation.mosaicCandidates(in: window.items),
+                                            fallback: fallback, size: DulcetTVDetailMetrics.artworkSize)
+                }
+            } else if let item {
                 DulcetArtworkView(artwork: item.artwork, size: DulcetTVDetailMetrics.artworkSize)
             }
         } detail: {
             if let item, !item.credits.isEmpty {
-                DulcetArtistLink(credits: item.credits, font: .title3)
+                DulcetArtistLink(credits: item.credits, font: .headline)
             }
             if let detail = detailLine(item, window: window), !detail.isEmpty {
                 Text(detail)
-                    .font(.subheadline)
+                    .font(.caption)
                     .dulcetForeground(.secondaryTextOnWindow)
                     .lineLimit(nil)
             }
@@ -4121,8 +4132,8 @@ struct DulcetReaderArtistPage: View {
 }
 
 #if os(tvOS)
-/// An artist on Apple TV, in the same columns as an album. Play and Shuffle start the artist's Top
-/// Songs, the one list of the artist's tracks the page holds.
+/// An artist on Apple TV: the photo behind the name and Play, then the songs in columns and the albums
+/// on shelves. Play and Shuffle start the artist's Top Songs, the one list of the artist's tracks the page holds.
 private struct DulcetTVArtistDetail: View {
     @Environment(DulcetPresentationStore.self) private var store
     let id: DulcetProviderItemID
@@ -4132,26 +4143,43 @@ private struct DulcetTVArtistDetail: View {
     var body: some View {
         DulcetReaderScreen(query: .artist(rawID: id.rawID), showsDestinationStatus: true) { model in
             DulcetReaderScreen(query: .artistTopSongs(rawID: id.rawID)) { topSongs in
-                DulcetTVDetailColumns(title: model.window?.header?.displayTitle ?? "") {
-                    if let header = model.window?.header {
-                        artistHeader(
-                            header,
-                            playable: topSongs.window?.playableTracks ?? [],
-                            albums: model.window?.items.filter { $0.kind == .album } ?? [],
-                            isSettled: isSettled(model) && isSettled(topSongs)
-                        )
-                    } else {
-                        ProgressView().frame(maxWidth: .infinity, minHeight: 120)
-                    }
-                } content: { columnWidth in
-                    DulcetArtistTopSongsSection(id: id, model: topSongs)
-                        .accessibilityIdentifier("dulcet.artist.topSongs")
-                    if let window = model.window {
-                        DulcetReaderListBody(model: model, subject: window.header == nil ? .list : .albumTracks) { _ in
-                            DulcetArtistDiscography(items: window.items, width: columnWidth, contentWidth: columnWidth)
+                let header = model.window?.header
+                let albums = model.window?.items.filter { $0.kind == .album } ?? []
+                GeometryReader { geometry in
+                    let width = geometry.size.width
+                    let inset = DulcetLibraryMetrics.horizontalInset(forWidth: width)
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
+                            if let header {
+                                DulcetTVArtistHero(
+                                    title: header.displayTitle,
+                                    metadata: DulcetArtistDiscography.releaseCountLabel(albums, publishedCount: header.albumCount),
+                                    artwork: header.artwork
+                                ) {
+                                    actions(header, playable: topSongs.window?.playableTracks ?? [], albums: albums,
+                                            isSettled: isSettled(model) && isSettled(topSongs))
+                                }
+                                .focusSection()
+                            } else {
+                                ProgressView().frame(maxWidth: .infinity, minHeight: 120)
+                            }
+                            DulcetArtistTopSongsSection(id: id, model: topSongs, pageWidth: width)
+                                .accessibilityIdentifier("dulcet.artist.topSongs")
+                            if let window = model.window {
+                                DulcetReaderListBody(model: model, subject: window.header == nil ? .list : .albumTracks) { _ in
+                                    DulcetArtistDiscography(items: window.items, width: width)
+                                }
+                            }
                         }
+                        .padding(.horizontal, inset)
+                        .padding(.bottom, DulcetSpacing.lg)
                     }
+                    .scrollClipDisabled()
                 }
+                .background { DulcetTVArtworkGround(artwork: header?.artwork) }
+                .dulcetForeground(.primaryTextOnWindow)
+                .environment(\.colorScheme, .dark)
+                .dulcetNavigationTitle(header?.displayTitle ?? "", keepsTVNavigationBar: false)
             }
         }
     }
@@ -4167,40 +4195,30 @@ private struct DulcetTVArtistDetail: View {
         return window.freshness != .loading && window.itemsState != .loading
     }
 
-    private func artistHeader(_ header: DulcetReaderItem, playable: [DulcetTrack], albums: [DulcetReaderItem], isSettled: Bool) -> some View {
+    @ViewBuilder private func actions(_ header: DulcetReaderItem, playable: [DulcetTrack], albums: [DulcetReaderItem],
+                                      isSettled: Bool) -> some View {
         let hasMusic = !playable.isEmpty || !albums.isEmpty
-        return DulcetTVDetailHeader(title: header.displayTitle, titleIdentifier: "dulcet.artist.title") {
-            DulcetArtworkView(artwork: header.artwork, size: DulcetTVDetailMetrics.artworkSize, role: .artist)
-                .clipShape(Circle())
-        } detail: {
-            if let count = DulcetArtistDiscography.releaseCountLabel(albums, publishedCount: header.albumCount) {
-                Text(count)
-                    .font(.subheadline)
-                    .dulcetForeground(.secondaryTextOnWindow)
+        Button {
+            store.pressPlay(artistTarget) {
+                play(header, playable: playable, albums: albums, shuffle: false)
             }
-        } actions: {
-            Button {
-                store.pressPlay(artistTarget) {
-                    play(header, playable: playable, albums: albums, shuffle: false)
-                }
-            } label: { DulcetPlayLabel(isPlaying: store.playsTarget(artistTarget)) }
-                .disabled(!hasMusic)
-                .dulcetTakesFocusOnArrival(isEnabled: hasMusic)
-                .accessibilityIdentifier("dulcet.artist.play")
-            Button {
-                play(header, playable: playable, albums: albums, shuffle: true)
-            } label: { Label(DulcetStrings.shuffle, systemImage: "shuffle") }
-                .disabled(!hasMusic)
-                .accessibilityIdentifier("dulcet.artist.shuffle")
-            // Favorite lives in More, as it does on an album and a playlist.
-            DulcetTVDetailMoreMenu(identifier: "dulcet.artist.more") {
-                DulcetReaderItemMenuItems(item: header)
-            }
-            // An artist with nothing to play still opens on a control that works. Only once both
-            // reads have answered: the header comes first, and claiming here then would leave focus
-            // on More when the albums arrive and Play can take it.
-            .dulcetTakesFocusOnArrival(isEnabled: !hasMusic && isSettled)
+        } label: { DulcetPlayLabel(isPlaying: store.playsTarget(artistTarget)) }
+            .disabled(!hasMusic)
+            .dulcetTakesFocusOnArrival(isEnabled: hasMusic)
+            .accessibilityIdentifier("dulcet.artist.play")
+        Button {
+            play(header, playable: playable, albums: albums, shuffle: true)
+        } label: { Label(DulcetStrings.shuffle, systemImage: "shuffle") }
+            .disabled(!hasMusic)
+            .accessibilityIdentifier("dulcet.artist.shuffle")
+        // Favorite lives in More, as it does on an album and a playlist.
+        DulcetTVDetailMoreMenu(identifier: "dulcet.artist.more") {
+            DulcetReaderItemMenuItems(item: header)
         }
+        // An artist with nothing to play still opens on a control that works. Only once both
+        // reads have answered: the header comes first, and claiming here then would leave focus
+        // on More when the albums arrive and Play can take it.
+        .dulcetTakesFocusOnArrival(isEnabled: !hasMusic && isSettled)
     }
 }
 #endif

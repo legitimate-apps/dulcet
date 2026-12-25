@@ -783,9 +783,9 @@ extension View {
     /// A plain media control. On iPadOS it answers the pointer as system controls do: artwork
     /// lifts, rows and text highlight.
     @ViewBuilder
-    func dulcetMediaButtonStyle(hover: DulcetHoverEffect = .highlight) -> some View {
+    func dulcetMediaButtonStyle(hover: DulcetHoverEffect = .highlight, circular: Bool = false) -> some View {
 #if os(tvOS)
-        buttonStyle(.borderless)
+        buttonStyle(.borderless).buttonBorderShape(circular ? .circle : .automatic)
 #else
         buttonStyle(.plain)
             .dulcetHoverEffect(hover)

@@ -662,9 +662,15 @@ struct DulcetDownloadedCollection: View {
 enum DulcetArtistTopSongs {
     static let previewLimit = 4
 #if os(tvOS)
-    static let displayLimit = 10
+    static let displayLimit = 12
 #else
     static let displayLimit = 20
+#endif
+
+#if os(tvOS)
+    static let headingFont = Font.title3.weight(.semibold)
+#else
+    static let headingFont = Font.title2.weight(.semibold)
 #endif
 
     /// Top Songs shows itself only once it has a song to show.
@@ -695,6 +701,8 @@ struct DulcetArtistTopSongsSection: View {
     @Environment(DulcetPresentationStore.self) private var store
     let id: DulcetProviderItemID
     let model: DulcetLibraryWindowModel
+    /// Apple TV: the page's width, for songs in columns that go on to the side.
+    var pageWidth: CGFloat? = nil
 
     var body: some View {
         // An artist page leaves out a section with nothing in it, as Music does: no heading
@@ -712,7 +720,7 @@ struct DulcetArtistTopSongsSection: View {
                         store.pushReaderPage(.artistTopSongs(id))
                     }
                 } else {
-                    Text(DulcetStrings.libraryTopSongs).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                    Text(DulcetStrings.libraryTopSongs).font(DulcetArtistTopSongs.headingFont).accessibilityAddTraits(.isHeader)
                 }
                 DulcetReaderListBody(model: model, displayLimit: limit) { window in
 #if os(tvOS)
@@ -720,19 +728,42 @@ struct DulcetArtistTopSongsSection: View {
 #else
                     let items = DulcetArtistTopSongs.previewItems(window.items)
 #endif
-                    // One row pitch with every other song list: no stack spacing between rows.
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                            DulcetReaderTrackRow(item: item, index: index + 1, showsArtist: false, showsDuration: false, showsLibraryQuickAction: true) { track in
-                                store.playReaderTracks(window.playableTracks, startingAt: track, sourceKind: .artist,
-                                                       sourceID: id, sourceName: DulcetStrings.libraryTopSongs)
+#if os(tvOS)
+                    if let pageWidth {
+                        let columnWidth = DulcetStorefrontMetrics.cardWidth(
+                            pageWidth: pageWidth, inset: DulcetLibraryMetrics.horizontalInset(forWidth: pageWidth))
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(alignment: .top, spacing: DulcetLibraryMetrics.shelfTileSpacing) {
+                                ForEach(Array(stride(from: 0, to: items.count, by: DulcetStorefrontMetrics.songsPerColumn)), id: \.self) { start in
+                                    rows(items, start..<min(start + DulcetStorefrontMetrics.songsPerColumn, items.count), of: window)
+                                        .frame(width: columnWidth)
+                                }
                             }
-                            .dulcetSongRowSeparator(above: index > 0, songRowShowingIndex: true, artwork: true)
                         }
+                        .focusSection()
+                        .modifier(DulcetEdgeToEdgeShelf(pageWidth: pageWidth))
+                    } else {
+                        rows(items, items.indices, of: window)
                     }
+#else
+                    rows(items, items.indices, of: window)
+#endif
                 }
             }
             .padding(.bottom, DulcetSpacing.md)
+        }
+    }
+
+    /// One row pitch with every other song list: no stack spacing between rows.
+    private func rows(_ items: [DulcetReaderItem], _ range: Range<Int>, of window: DulcetLibraryWindow) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(items.enumerated())[range], id: \.element.id) { index, item in
+                DulcetReaderTrackRow(item: item, index: index + 1, showsArtist: false, showsDuration: false, showsLibraryQuickAction: true) { track in
+                    store.playReaderTracks(window.playableTracks, startingAt: track, sourceKind: .artist,
+                                           sourceID: id, sourceName: DulcetStrings.libraryTopSongs)
+                }
+                .dulcetSongRowSeparator(above: index > range.lowerBound, songRowShowingIndex: true, artwork: true)
+            }
         }
     }
 }
@@ -772,8 +803,6 @@ struct DulcetArtistDiscography: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let items: [DulcetReaderItem]
     let width: CGFloat
-    /// The width the tiles share, when the page has already taken its insets off `width`.
-    var contentWidth: CGFloat? = nil
 
     private static let albumsGroup = "albums"
     static let groups = [albumsGroup, "epsSingles", "compilations", "appearsOn"]
@@ -796,36 +825,19 @@ struct DulcetArtistDiscography: View {
     }
 
     var body: some View {
-#if os(tvOS)
-        let tileWidth: CGFloat = 260
-#endif
         ForEach(Self.groups, id: \.self) { group in
             let albums = items.filter { Self.group(for: $0) == group }
             if !albums.isEmpty {
-                Text(Self.title(group)).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                Text(Self.title(group)).font(DulcetArtistTopSongs.headingFont).accessibilityAddTraits(.isHeader)
 #if os(tvOS)
-                // Keep the first row concrete so its album targets exist while offscreen.
-                // Following rows can still be realized as the grid scrolls into the viewport.
-                let available = contentWidth ?? (width - DulcetLibraryMetrics.horizontalInset(forWidth: width) * 2)
-                let columns = max(1, Int((available + DulcetSpacing.lg) / (tileWidth + DulcetSpacing.lg)))
-                VStack(alignment: .leading, spacing: DulcetSpacing.lg) {
-                    HStack(alignment: .top, spacing: DulcetSpacing.lg) {
-                        ForEach(albums.prefix(columns)) { item in
-                            albumTile(item, width: tileWidth)
-                        }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: DulcetLibraryMetrics.shelfTileSpacing) {
+                        ForEach(albums) { albumTile($0, width: DulcetListenNowShelfMetrics.tvTileWidth) }
                     }
-                    if albums.count > columns {
-                        LazyVGrid(columns: Array(repeating: GridItem(.fixed(tileWidth), spacing: DulcetSpacing.lg,
-                                                                     alignment: .topLeading), count: columns),
-                                  alignment: .leading, spacing: DulcetSpacing.lg) {
-                            ForEach(albums.dropFirst(columns)) { item in
-                                albumTile(item, width: tileWidth)
-                            }
-                        }
-                    }
+                    .padding(.vertical, DulcetSpacing.xs)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
                 .focusSection()
+                .modifier(DulcetEdgeToEdgeShelf(pageWidth: width))
 #else
                 let grid = DulcetResponsiveGridLayout.covers(
                     availableWidth: width - DulcetLibraryMetrics.horizontalInset(forWidth: width) * 2,

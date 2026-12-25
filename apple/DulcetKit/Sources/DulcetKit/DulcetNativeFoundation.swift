@@ -591,6 +591,8 @@ private struct DulcetContentMarginPadding: ViewModifier {
 struct DulcetShelfHeader: View {
     let title: String
     var identifier: String?
+    /// Everything of it stands below the heading already, and a press closes it again.
+    var isOpen = false
     let onSeeAll: () -> Void
     var body: some View {
 #if os(tvOS)
@@ -600,7 +602,7 @@ struct DulcetShelfHeader: View {
             Button(action: onSeeAll) {
                 HStack(alignment: .firstTextBaseline, spacing: DulcetSpacing.xs) {
                     Text(title).font(.title3.weight(.semibold))
-                    Image(systemName: "chevron.forward").font(.callout.weight(.semibold))
+                    Image(systemName: isOpen ? "chevron.down" : "chevron.forward").font(.callout.weight(.semibold))
                         .dulcetForeground(.secondaryTextOnWindow)
                 }
             }

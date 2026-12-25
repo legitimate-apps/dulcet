@@ -317,7 +317,7 @@ private struct DulcetPlaylistPageContent: View {
 #if os(tvOS)
         if !dynamicTypeSize.isAccessibilitySize, let window = model.window,
            window.header != nil || !window.items.isEmpty || !Self.isUnavailable(window) {
-            DulcetTVDetailColumns(title: window.header?.displayTitle ?? "") {
+            DulcetTVDetailColumns(title: window.header?.displayTitle ?? "", ground: window.header?.artwork) {
                 tvHeader(window)
             } content: { _ in
                 awaitingChoiceBanner
@@ -346,7 +346,7 @@ private struct DulcetPlaylistPageContent: View {
         } detail: {
             if let detail = detailLine(item, window: window) {
                 Text(detail)
-                    .font(.subheadline)
+                    .font(.caption)
                     .dulcetForeground(.secondaryTextOnWindow)
                     .lineLimit(nil)
             }

@@ -55,6 +55,9 @@ struct DulcetSearchView: View {
     @Environment(\.isSearching) private var isSearching
 #endif
     @State private var selectedGroup: DulcetSearchResultKind?
+#if os(tvOS)
+    @FocusState private var tvFocusedGroup: DulcetSearchResultKind?
+#endif
     var recentSearches: [String] = []
     var onRememberSearch: (String) -> Void = { _ in }
     var onClearRecentSearches: () -> Void = {}
@@ -546,27 +549,30 @@ struct DulcetSearchView: View {
                         }
                     }
                 }
-                if selectedGroup != nil {
-                    Button(DulcetStrings.searchAllResults) { selectedGroup = nil }
-                        .buttonStyle(.borderless)
-                        .accessibilityIdentifier("dulcet.search.group.all")
-                }
                 ForEach(groupKinds, id: \.rawValue) { kind in
                     let ranked = Array(results.enumerated()).filter { $0.element.kind == kind }
                     if !ranked.isEmpty {
                         VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
+                            DulcetShelfHeader(title: groupTitle(kind), identifier: "dulcet.search.group.\(kind.rawValue)",
+                                              isOpen: selectedGroup == kind) {
+                                selectedGroup = selectedGroup == nil ? kind : nil
+                            }
+                            .focused($tvFocusedGroup, equals: kind)
                             if selectedGroup == nil {
-                                DulcetShelfHeader(title: groupTitle(kind),
-                                                  identifier: "dulcet.search.group.\(kind.rawValue)") {
-                                    selectedGroup = kind
+                                tvShelf {
+                                    ForEach(ranked, id: \.element.id) { rank, result in
+                                        resultTile(result, identifier: "dulcet.search.result.\(rank)")
+                                    }
                                 }
                             } else {
-                                tvHeading(groupTitle(kind))
-                            }
-                            tvShelf {
-                                ForEach(ranked, id: \.element.id) { rank, result in
-                                    resultTile(result, identifier: "dulcet.search.result.\(rank)")
+                                LazyVGrid(columns: Array(repeating: GridItem(.fixed(Self.tvTileWidth), spacing: DulcetSpacing.lg, alignment: .topLeading),
+                                                         count: Self.tvTilesAcross), alignment: .leading, spacing: DulcetSpacing.lg) {
+                                    ForEach(ranked, id: \.element.id) { rank, result in
+                                        resultTile(result, identifier: "dulcet.search.result.\(rank)")
+                                    }
                                 }
+                                .padding(.top, DulcetSpacing.md)
+                                .focusSection()
                             }
                         }
                     }
@@ -583,10 +589,13 @@ struct DulcetSearchView: View {
             .padding(.horizontal, DulcetSpacing.lg)
             .padding(.bottom, DulcetSpacing.lg)
         }
+        // Back from every artist is all results again, on the heading that led there.
+        .onExitCommand(perform: selectedGroup.map { kind in { selectedGroup = nil; tvFocusedGroup = kind } })
     }
 
-    /// The width of an artist page's album tiles: several shelves share the screen here too.
+    /// Several shelves share the screen here.
     private static let tvTileWidth: CGFloat = 260
+    private static let tvTilesAcross = 5
 
     private func tvHeading(_ title: String) -> some View {
         Text(title).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
@@ -638,7 +647,7 @@ struct DulcetSearchView: View {
             }
             .frame(width: Self.tvTileWidth, alignment: .leading)
         }
-        .dulcetMediaButtonStyle(hover: .lift)
+        .dulcetMediaButtonStyle(hover: .lift, circular: result.kind == .artist)
         .accessibilityIdentifier(identifier)
         .accessibilityLabel(DulcetStrings.searchResultAccessibility(
             title: result.displayTitle,
