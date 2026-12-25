@@ -360,7 +360,9 @@ private struct DulcetSyncedLyrics: View {
         GeometryReader { geometry in
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: Self.lineSpacing) {
+                    // Every line stands: a lazy stack guesses the heights of those out of sight, and with lines of uneven
+                    // height under the follow's scroll it laid them out again and again without an end (OBSERVED, macOS 26).
+                    VStack(alignment: .leading, spacing: Self.lineSpacing) {
                         if let status {
                             Text(status).font(.caption).dulcetForeground(.secondaryTextOnWindow)
                         }
