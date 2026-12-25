@@ -12,11 +12,21 @@ func theJoiningExchangeGivesTheSharedValues(_ name: String) throws {
     #expect((got as? NSObject) == (vector?["expected"] as? NSObject), "\(name)")
 }
 
+private final class JoinExchangeBundleToken: NSObject {}
+
 enum JoinPorts {
     typealias Object = [String: Any]
 
     static func document() throws -> Object {
-        let file = try #require(Bundle.module.url(forResource: "join-exchange", withExtension: "json", subdirectory: "Fixtures"))
+        #if SWIFT_PACKAGE
+        let file = Bundle.module.url(forResource: "join-exchange", withExtension: "json", subdirectory: "Fixtures")
+        #else
+        // Xcode's test bundles have the file at their root; Bundle.module is DulcetKit's own there.
+        let file = Bundle(for: JoinExchangeBundleToken.self).url(forResource: "join-exchange", withExtension: "json")
+        #endif
+        // Not #require: the cases are listed before the test runs, and an issue recorded then goes round between Swift Testing
+        // and XCTest until the process crashes.
+        guard let file else { throw CocoaError(.fileNoSuchFile) }
         return try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? Object)
     }
     static func cases() throws -> [String] { try #require(document()["cases"] as? [Object]).compactMap { $0["id"] as? String } }
