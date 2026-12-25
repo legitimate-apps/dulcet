@@ -207,8 +207,10 @@ private fun JoinNotices(joining: JoinViewModel?, account: AccountConnectViewMode
     notice?.let { JoinNotice(it) { joining.notice.value = null } }
     val status = account.state.collectAsStateWithLifecycle().value.status
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(lifecycle, status is AccountConnectStatus.Connected) {
-        if (status is AccountConnectStatus.Connected) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { joining.newDevices.watch() }
+    // Saved is what every later start finds; Connected only the first one, right after signing in.
+    val isIn = status is AccountConnectStatus.Saved || status is AccountConnectStatus.Connected
+    LaunchedEffect(lifecycle, isIn) {
+        if (isIn) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { joining.newDevices.watch() }
     }
     val new by joining.newDevices.asking.collectAsStateWithLifecycle()
     new?.let { NewDeviceQuestion(it, joining) }

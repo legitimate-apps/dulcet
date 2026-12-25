@@ -484,7 +484,7 @@ internal fun TvField(
                     inner()
                 },
                 // A text field consumes the D-pad for its cursor, which traps a remote in the first
-                // field. Up and Down leave the field; Left and Right still move the cursor.
+                // field. Up and Down leave the field; Left and Right too, except to move the cursor in what is being typed.
                 modifier = modifier.fillMaxWidth()
                     .semantics { if (errorMessage != null) error(errorMessage) }
                     .onFocusChanged { focused = it.isFocused; if (!it.isFocused) editing = false }
@@ -504,6 +504,8 @@ internal fun TvField(
                             }
                             Key.DirectionDown -> focusManager.moveFocus(FocusDirection.Down)
                             Key.DirectionUp -> focusManager.moveFocus(FocusDirection.Up)
+                            Key.DirectionLeft -> (!editing || value.isEmpty()) && focusManager.moveFocus(FocusDirection.Left)
+                            Key.DirectionRight -> (!editing || value.isEmpty()) && focusManager.moveFocus(FocusDirection.Right)
                             else -> false
                         }
                     }.testTag(tag),
