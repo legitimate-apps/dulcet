@@ -1882,15 +1882,18 @@ default. The preference is:
   song about to open may use one of the last five minutes: a complete song measures nothing more.
   Before the first song the pages' own answers tell, while they are still coming: the pace since one's first piece, once
   32 KiB and 200 ms have passed, with the other pages and covers that come beside it. It holds for five minutes on the same
-  network path, and only when it is under 1,170 kb/s and no song has said anything in that time: beside a song or a download a
+  network path, and only when it is under 1,800 kb/s and no song has said anything in that time: beside a song or a download a
   page gets only a part of the link. An answer that was all here before it was read proves only a faster link than was known.
   Compare against the source's exact byte length divided by catalog duration. A FLAC whose rate nobody has said yet
-  counts as 900 kb/s. With no estimate or no known source rate, open the original. With less than 1.3 times its bitrate available, request MP3 at
+  counts as 900 kb/s. With no estimate or no known source rate, open the original. An original above 320 kb/s needs twice its
+  bitrate and a smaller one 1.6 times: a song that plays can't change without a stop, and only what comes beyond its bitrate
+  carries it over a hole in the link. With less available, request MP3 at
   the highest of 256, 192, 128 and 96 kb/s that is below the source's bitrate and that the link carries 1.6 times (its
   pieces are small, and each is a trip of its own), else at the lowest one below the source's, using the ordinary
   legacy hints. Opening the original adds no
   metadata request. One correction may replace the opening attempt in the same listening session
-  before the decoder is ready. A transport failure before measurement keeps the normal failure
+  before the decoder is ready; an original stays there from 1.3 times its bitrate, since the first windows of a fast link
+  say less than it has. A transport failure before measurement keeps the normal failure
   and retry policy. On retry, ask for 256 kb/s at most when the source is above that, using the usual getSong
   check if the source rate is unknown. A speed change never switches a playing song; one that has run dry goes
   on lighter where it stopped. When the last three windows all call for a lighter version than the one that plays, its
@@ -2071,7 +2074,8 @@ song that is thrown away gives up what it waits for (§28, 2026-12-23).
 **CarPlay and AirPlay speakers get a song's beginning in one lot.** Their output starts at once when it finds six
 seconds of music, and else takes in twelve to fourteen first. While the sound goes there, the player gets at most one
 second at a song's opening or after a jump, enough to open it, then nothing until six and a half are here, and then all
-of them together; what comes later goes to it as it arrives. A light version's first read brings them. The song
+of them together; what comes later goes to it as it arrives. A light version's first read brings them; in one that goes on in
+the middle of a song it stays at 32 KiB, enough to open the file. The song
 prepared behind the current one is kept at one second the same way, until its turn or until the current one has less
 than 20 seconds left, since the two then run into each other. Once a song is heard, or the sound goes elsewhere, nothing
 is kept back (§28, 2026-12-25).
@@ -8924,7 +8928,7 @@ argue against the recorded rationale — not as filling in a blank.
 ## 28. Revision record
 
 **2026-12-25 — Dulcet Server reads a started song whole (§12.5, §30).** OBSERVED on an iPhone 11 Pro Max in CarPlay at 780 kbit/s
-while a backup wrote to the disks the music lies on: four pieces of one song got no first byte for 3 s and more, on new connections
+while other jobs read the disks the music lies on: four pieces of one song got no first byte for 3 s and more, on new connections
 too, and it stood still six times. The app asks for a song piece by piece over minutes, and each piece waited for the disks anew.
 The first request for a song now has the server read all of it (up to 200 MB) into the system's file cache.
 

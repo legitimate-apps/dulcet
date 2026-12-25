@@ -727,15 +727,19 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private func measuredQuality(_ track: DulcetTrack, speed: Int32? = nil) -> StreamingQuality {
         let speed = speed ?? recentSpeed(within: .seconds(300))
         return StreamingQuality.automatic.resolved(
-            sourceKbps: sourceRates[track.id] ?? (track.sourceContainer == .flac ? Self.usualFLAC : 0),
+            sourceKbps: sourceRate(track),
             speedKbps: speed == 0 && pagesComeSlowly ? ConnectionNetworkEvents.shared.paceKbps() : speed)
+    }
+
+    private func sourceRate(_ track: DulcetTrack) -> Int32 {
+        sourceRates[track.id] ?? (track.sourceContainer == .flac ? Self.usualFLAC : 0)
     }
 
     /// Kilobits per second of a FLAC whose rate nobody has said yet. Half of them have more.
     private static let usualFLAC: Int32 = 900
     /// Too slowly for a lossless song. Beside songs that load, a page gets only a part of the link: their own speed says more.
     private var pagesComeSlowly: Bool {
-        recentSpeed(within: .seconds(300)) == 0 && (1..<Self.usualFLAC * 13 / 10).contains(ConnectionNetworkEvents.shared.paceKbps())
+        recentSpeed(within: .seconds(300)) == 0 && (1..<Self.usualFLAC * 2).contains(ConnectionNetworkEvents.shared.paceKbps())
     }
 
     private static func kbps(_ quality: StreamingQuality) -> Int32 { quality.maxBitRateKbps?.int32Value ?? .max }
@@ -751,9 +755,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         return opening - Int64(here) > Self.openingLength(lighter) + Int64(speed) * 125
     }
 
-    private func automaticRead(_ track: DulcetTrack, attempt: String, quality: StreamingQuality) -> DulcetQualityRead {
+    /// `fromTheTop`: a song that goes on elsewhere needs of its beginning only what opens it.
+    private func automaticRead(_ track: DulcetTrack, attempt: String, quality: StreamingQuality, fromTheTop: Bool = true) -> DulcetQualityRead {
         let read = DulcetQualityRead(attempt: attempt, track: track, quality: quality)
-        if engine.beginsInOneLot, quality != .original {
+        if engine.beginsInOneLot, quality != .original, fromTheTop {
             read.openingLength = Self.openingLength(quality)
         }
         read.sample = { [weak self, weak read] kbps, total in
@@ -824,7 +829,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         guard inHand > 0, (duration - until) * (Double(rate) / Double(speed) - 1) > inHand,
               inHand < 10 + 6_000 / Double(speed) else { return }
         let quality = measuredQuality(read.track, speed: speed)
-        let ahead = automaticRead(read.track, attempt: read.attempt, quality: quality)
+        let ahead = automaticRead(read.track, attempt: read.attempt, quality: quality, fromTheTop: false)
         lighterAhead = .init(session: session.playbackSessionId, read: ahead)
         guard downloadController?.offlinePlaybackAsset(for: read.track, preferredQualityWireName: quality.wireName,
             allowLowerQualityFallback: false, asksForAtmos: false) == nil else { return }
@@ -961,8 +966,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                   preload?.endHeld != true else { return false }
             committedQuality = (session.playbackSessionId, lighter)
         } else {
-            // A light version that is opening stays, unless the link can't carry it at all and a lighter one is here sooner.
-            guard read.quality == .original || speed < Self.kbps(read.quality) && isSooner(lighter, than: read, speed: speed),
+            // An original that is opening stays with less than it takes to choose one: the first windows of a fast link
+            // say too little of it. A light version stays, unless the link can't carry it at all and a lighter one is
+            // here sooner.
+            guard read.quality == .original ? Int64(speed) * 10 < Int64(sourceRate(read.track)) * 13
+                      : speed < Self.kbps(read.quality) && isSooner(lighter, than: read, speed: speed),
                   isCurrentStart(read.attempt), pending != nil,
                   !progressingSessions.contains(session.playbackSessionId),
                   automaticRetry?.session != session.playbackSessionId,
@@ -2461,7 +2469,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
         if automatic {
             Self.log.notice("quality opening=\(Self.kbps(requestedQuality), privacy: .public) speed=\(self.recentSpeed(within: .seconds(300)), privacy: .public) pages=\(ConnectionNetworkEvents.shared.paceKbps(), privacy: .public) rate=\(self.sourceRates[track.id] ?? 0, privacy: .public)")
-            currentRead = automaticRead(track, attempt: directive.attemptId, quality: requestedQuality)
+            currentRead = automaticRead(track, attempt: directive.attemptId, quality: requestedQuality,
+                                        fromTheTop: startPosition(directive) <= 0)
         }
         stereoOnceItems.remove(track.id)
         atmosAttempt = nil
