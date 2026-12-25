@@ -39,12 +39,13 @@ public object AndroidServerIdentity {
      * Before asking to replace a saved account whose server answers with another identity: null when
      * it still holds the library this device knows and the identity is accepted (`ServerIdentityGate`),
      * `ServerIdentityChanged` for another library, any other error when the server did not say.
+     * [signedInTo] is the server that has just let the person in: only that one is asked about the songs.
      */
     public suspend fun checkLibrary(context: Context, id: String, savedIdentity: String,
-        request: AccountConnectionRequest): DomainError? {
+        request: AccountConnectionRequest, signedInTo: String): DomainError? {
         seed(context, id, savedIdentity)
         val store = DulcetDriverFactory(context.applicationContext).openDulcetDatabase()
-        return try { ServerIdentityGate(store.database, id, request).validate() } finally { store.close() }
+        return try { ServerIdentityGate(store.database, id, request, signedInTo).validate() } finally { store.close() }
     }
     /** The person kept the local data of an account whose server holds another library: look afresh next time. */
     public fun libraryQuestionAnswered(id: String) { OtherLibraries.forget(id) }

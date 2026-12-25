@@ -12,6 +12,7 @@ import com.legitimateapps.dulcet.core.AccountConnectionRequest
 import com.legitimateapps.dulcet.core.AccountConnectionResult
 import com.legitimateapps.dulcet.core.AccountConnector
 import com.legitimateapps.dulcet.core.AndroidConnections
+import com.legitimateapps.dulcet.core.DomainError
 import com.legitimateapps.dulcet.core.JoinedAddress
 import com.legitimateapps.dulcet.core.OwnershipAnchor
 import com.legitimateapps.dulcet.core.SavedServerPolicy
@@ -134,7 +135,11 @@ class NewDeviceHere(context: Context) {
 
 /** Whether an account signs in as it is. The connector sends a device's own key only to the server that gave it. */
 private suspend fun getsIn(request: AccountConnectionRequest): Boolean =
-    withTimeoutOrNull(GETS_IN) { AccountConnector().connect(request) } is AccountConnectionResult.Connected
+    withTimeoutOrNull(GETS_IN) { AccountConnector().connect(request) }.getsIn
+
+/** A busy server isn't gone: beside it there would be a second account, away from the music. */
+internal val AccountConnectionResult?.getsIn: Boolean
+    get() = this is AccountConnectionResult.Connected || (this as? AccountConnectionResult.Failed)?.error is DomainError.Server.Busy
 
 private val GETS_IN = 10.seconds
 

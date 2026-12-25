@@ -26,7 +26,7 @@ public suspend fun connectAndSaveAccount(
     store: AccountCredentialStore,
     stillWanted: () -> Boolean = { true },
     replacement: AccountReplacement? = null,
-    checkLibrary: suspend (StoredAccount, AccountConnectionRequest) -> DomainError? = store::checkLibrary,
+    checkLibrary: suspend (StoredAccount, AccountConnectionRequest, String) -> DomainError? = store::checkLibrary,
     /** [request]'s own device key at the address that gave it, when that is another one: there it can be ended for sure. */
     joined: AccountConnectionRequest? = null,
     /** Hears of every device key that nobody holds after this: one that wasn't saved, and one that another took the place of. */
@@ -67,7 +67,7 @@ private suspend fun connectAndSave(
     store: AccountCredentialStore,
     stillWanted: () -> Boolean,
     replacement: AccountReplacement?,
-    checkLibrary: suspend (StoredAccount, AccountConnectionRequest) -> DomainError?,
+    checkLibrary: suspend (StoredAccount, AccountConnectionRequest, String) -> DomainError?,
     previousActive: StoredAccount?,
     savedAccounts: List<StoredAccount>,
 ): AccountConnectOutcome {
@@ -95,7 +95,7 @@ private suspend fun connectAndSave(
                 if (store.load() != previousActive) return AccountConnectOutcome.Superseded
                 var previousIdentity = previous?.let(store::acceptedServerIdentity).orEmpty()
                 if (previous != null && policy.mayHoldTheSameLibrary(previousIdentity, result.account.serverIdentity)) {
-                    val error = checkLibrary(previous, request.copy(serverUrl = previous.serverUrl))
+                    val error = checkLibrary(previous, request.copy(serverUrl = previous.serverUrl), result.account.serverIdentity)
                     if (!stillWanted()) return AccountConnectOutcome.Superseded
                     if (error == null) previousIdentity = result.account.serverIdentity
                     else if (error != DomainError.Protocol.ServerIdentityChanged) return AccountConnectOutcome.Failed(error)

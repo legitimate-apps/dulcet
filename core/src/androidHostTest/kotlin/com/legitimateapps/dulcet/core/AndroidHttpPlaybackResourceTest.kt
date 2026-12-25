@@ -87,10 +87,13 @@ class AndroidHttpPlaybackResourceTest {
     @Test fun aDevicesOwnKeyStaysWithItsServerAndOutOfEveryAddress() {
         val key = "dulcet_dk_0a1b2c3d-0000-4000-8000-000000000000." + "k".repeat(43)
         WireServer { WireReply.audio() }.use { elsewhere ->
-            WireServer { request -> if (request.path == "/rest/stream.view") WireReply.redirect("/moved?${request.rawQuery}")
-                else WireReply.redirect("${elsewhere.url}/audio?${request.rawQuery}") }.use { home ->
+            WireServer { request -> when (request.path) {
+                "/.well-known/dulcet" -> WireReply.named("home")
+                "/rest/stream.view" -> WireReply.redirect("/moved?${request.rawQuery}")
+                else -> WireReply.redirect("${elsewhere.url}/audio?${request.rawQuery}") } }.use { home ->
                 consume(home.url, password = "$key@home")
-                assertEquals(listOf<String?>("Bearer $key", "Bearer $key"), home.requests.map { it.authorization })
+                assertEquals(listOf("/.well-known/dulcet" to null, "/rest/stream.view" to "Bearer $key", "/moved" to "Bearer $key"),
+                    home.requests.map { it.path to it.authorization })
             }
             assertNull(elsewhere.requests.single().authorization)
             assertEquals(setOf("v", "c", "f", "id"), elsewhere.requests.single().query.keys)
@@ -184,6 +187,53 @@ class AndroidHttpPlaybackResourceTest {
      * and closed after 23,385. The fixture replays that answer: the capped plan must not ask for an
      * estimate, and the cut-off body must fail rather than end the track early as if it finished.
      */
+    /** The way a saved account really comes back: its server's id, Android's number of the network, a song that is read on later. */
+    @OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
+    @Test fun aSongReadOnOverAnotherNetworkGoesToItsOwnServerOnly() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val networks = org.robolectric.Shadows.shadowOf(context.getSystemService(android.net.ConnectivityManager::class.java))
+        fun network(number: Int) {
+            val state = org.robolectric.shadows.ShadowNetworkInfo.newInstance(android.net.NetworkInfo.DetailedState.CONNECTED, number, 0, true,
+                android.net.NetworkInfo.State.CONNECTED)
+            networks.addNetwork(org.robolectric.shadows.ShadowNetwork.newInstance(number), state)
+            networks.setActiveNetworkInfo(state)
+        }
+        var id = "home"
+        var onTheWay = {}
+        WireServer { request ->
+            when {
+                request.path == "/.well-known/dulcet" -> WireReply.named(id)
+                request.path == "/rest/stream.view" && request.query["id"] != null -> { onTheWay(); WireReply.redirect("/audio?${request.rawQuery}") }
+                else -> WireReply.audio()
+            }
+        }.use { server ->
+            val anchor = OwnershipAnchor("another-network", server.url, USER, ServerIdentityPolicy.identity("dulcet", "home"))
+            val account = PlaybackEndpointAccount(anchor.accountId, server.url, USER, PASSWORD, true)
+            val authorizer = AuthenticatedEndpointClient(AuthenticatedEndpointCredentials(server.url, USER, PASSWORD, true), "playback-resource-test")
+            val resource = AndroidHttpPlaybackResource(account, playbackPlan(), authorizer)
+            fun paths() = server.requests.map { it.path }.also { server.requests.clear() }
+            try {
+                network(android.net.ConnectivityManager.TYPE_WIFI)
+                AndroidConnections(context).restore(anchor)
+                resource.open(0, -1).close()
+                assertEquals(listOf("/.well-known/dulcet", "/rest/stream.view", "/audio"), paths(), "at home")
+                id = "somebody else"
+                network(android.net.ConnectivityManager.TYPE_ETHERNET)
+                assertEquals(DomainError.Protocol.ServerIdentityChanged, assertFailsWith<AndroidPlaybackIOException> { resource.open(4096, -1) }.error)
+                assertEquals(listOf("/.well-known/dulcet"), paths())
+                id = "home"
+                onTheWay = { id = "somebody else"; network(android.net.ConnectivityManager.TYPE_WIFI) }
+                assertFailsWith<AndroidPlaybackIOException> { resource.open(4096, -1) }
+                assertEquals(listOf("/.well-known/dulcet", "/rest/stream.view", "/.well-known/dulcet"), paths(), "not after a redirect either")
+            } finally {
+                authorizer.close()
+                KnownServers.shared.know(server.url, USER, "")
+                ConnectionRouteRegistry.forget(anchor.accountId)
+                ConnectionNetworkEvents.whichNetwork.store(null)
+            }
+        }
+    }
+
     @Test fun aCappedStreamAsksForNoEstimateAndACutOffBodyFailsRatherThanEnding() {
         val body = MP3.copyOf(23_385)
         WireServer { WireReply(200, body, declaredLength = 24_576, contentType = "audio/mpeg") }.use { server ->
@@ -286,6 +336,7 @@ class AndroidHttpPlaybackResourceTest {
         companion object {
             fun redirect(location: String) = WireReply(302, byteArrayOf(), location)
             fun audio() = WireReply(200, AUDIO)
+            fun named(id: String) = WireReply(200, """{"standard":"dulcet","server":{"instanceId":"$id"}}""".toByteArray(), contentType = "application/json")
         }
     }
     private class WireServer(tls: SSLContext? = null, private val respond: (WireRequest) -> WireReply) : AutoCloseable {
