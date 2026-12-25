@@ -17,6 +17,9 @@ import SwiftUI
     /// How many of its songs were on since the station began.
     @ObservationIgnored private var heard = 0
     @ObservationIgnored private var brings = false
+    /// The second song has been on for its moment, or a third came: what is found now can be shown at once.
+    @ObservationIgnored private var isTime = false
+    @ObservationIgnored private var hasAnswer = false
     @ObservationIgnored private var looking: Task<Void, Never>?
     @ObservationIgnored private var waiting: Task<Void, Never>?
     @ObservationIgnored private var renewing: Task<Void, Never>?
@@ -34,25 +37,35 @@ import SwiftUI
         guard key != nil, let now, now != entry else { return }
         entry = now
         heard += 1
+        look()
         waiting?.cancel()
         guard !isShown, heard > 1 else { return }
         // With the second song, once it has been on for a moment; whoever has already gone past two looks for something else.
         waiting = Task { [weak self, heard] in
             if heard == 2 { guard (try? await Task.sleep(for: .seconds(5))) != nil else { return } }
+            self?.isTime = true
             self?.show()
         }
     }
 
     private func begin(_ key: DulcetStationKey?) {
         looking?.cancel(); waiting?.cancel(); renewing?.cancel()
-        station = key; entry = nil; heard = 0; songs = []; brings = false; isShown = false
-        guard let key, let services, isDue() else { return }
+        station = key; entry = nil; heard = 0; songs = []; brings = false; isShown = false; isTime = false
+        looking = nil; hasAnswer = false
+    }
+
+    /// With every song until there is an answer: after a start of the app the station is there before its account, and a
+    /// weak line may leave the first one out.
+    private func look() {
+        guard looking == nil, !hasAnswer, let station, let services, isDue() else { return }
         looking = Task { [weak self] in
             await services.refresh()
-            guard !Task.isCancelled, services.isOffered, services.connections.isEmpty, let finds = await services.finds(key.id), !Task.isCancelled, let self else { return }
-            self.brings = finds.brings; self.songs = finds.songs
-            // The third song was on before the server had answered.
-            if self.heard > 2 { self.show() }
+            let finds = !Task.isCancelled && services.isOffered && services.connections.isEmpty ? await services.finds(station.id) : nil
+            guard !Task.isCancelled, let self else { return }
+            self.looking = nil
+            guard let finds else { return }
+            self.hasAnswer = true; self.brings = finds.brings; self.songs = finds.songs
+            if self.isTime { self.show() }
         }
     }
 
@@ -68,9 +81,11 @@ import SwiftUI
     /// Songs passed while the app was away: whoever comes back to the station sees it then.
     func cameToFront() {
         guard station != nil, !isShown, heard > 1 else { return }
+        look()
         waiting?.cancel()
         waiting = Task { [weak self] in
             guard (try? await Task.sleep(for: .seconds(2))) != nil else { return }
+            self?.isTime = true
             self?.show()
         }
     }

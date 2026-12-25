@@ -268,7 +268,10 @@ struct DulcetRadioView: View {
         .onChange(of: store.librarySession?.isOnline) { _, online in
             if online == true { page.readAgain(in: store.librarySession) }
         }
-        .onChange(of: store.librarySession?.answeredReconnects) { _, _ in page.readAgain(in: store.librarySession) }
+        .onChange(of: store.librarySession?.answeredReconnects) { _, _ in
+            page.readAgain(in: store.librarySession)
+            Task { await store.librarySession?.streamingServices?.refresh() }
+        }
         .onChange(of: store.librarySession?.streamingServices?.connections.filter(\.isWorking).map(\.id) ?? []) { old, new in
             if !Set(new).subtracting(old).isEmpty { newServices += 1 }
         }

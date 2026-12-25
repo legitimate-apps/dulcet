@@ -208,6 +208,8 @@ struct DulcetServiceHintOnCover: ViewModifier {
             ZStack(alignment: .bottom) {
                 if isShown {
                     DulcetServiceHintCard(place: .player)
+                        // The player opens from a small cover, and the version that fitted there stayed.
+                        .id(size)
                         .frame(maxWidth: DulcetMetrics.serviceHintMaxWidth)
                         .frame(maxHeight: .infinity, alignment: .bottom)
                         .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))

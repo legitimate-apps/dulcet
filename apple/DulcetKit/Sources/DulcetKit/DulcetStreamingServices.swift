@@ -196,7 +196,13 @@ public final class DulcetStreamingServices {
     private func unconnected(_ services: [String]) -> [String] { services.filter { service in !connections.contains { $0.isOwn && $0.service == service } } }
 
     public func refresh() async {
-        take(await server.readStreamingServices())
+        // The first one after the app has come up may be lost on a weak line, and nobody asks a second time.
+        for wait in [0, 2, 6] {
+            if wait > 0 { guard (try? await Task.sleep(for: .seconds(wait))) != nil else { return } }
+            guard let page = await server.readStreamingServices() else { continue }
+            take(page)
+            break
+        }
         await countPlays()
     }
 
