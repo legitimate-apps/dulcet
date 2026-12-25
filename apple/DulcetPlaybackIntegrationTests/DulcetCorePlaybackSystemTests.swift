@@ -1171,7 +1171,6 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         }
     }
 
-    /// The same while the first try still runs, once the phone itself has found no network.
     /// Next in a dead spot, on a server with one address: the song waits and starts when the server is back.
     func testNextWhilePlayingWaitsForAServerFoundAwayByThatStart() async throws {
         let fixture = makeFixture(tracks: ["a", "b"])
@@ -1196,6 +1195,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         XCTAssertNotEqual(retry, next)
     }
 
+    /// The same while the first try still runs, once the phone itself has found no network.
     func testNextDuringTheFirstSignInWaitsWithNoNetworkToo() async throws {
         let fixture = makeFixture(tracks: ["a", "b"], downloadController: EmptyLocalDownloads(), configuresAccount: false)
         defer { fixture.controller.disconnect(); fixture.queue.close() }
