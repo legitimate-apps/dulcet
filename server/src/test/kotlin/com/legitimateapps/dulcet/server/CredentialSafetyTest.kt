@@ -63,4 +63,41 @@ class CredentialSafetyTest {
         assertEquals(HttpStatusCode.PayloadTooLarge, client.post("/oauth/token") { contentType(ContentType.Application.FormUrlEncoded); setBody("client_id=" + "a".repeat(65537)) }.status)
         ctx.db.close()
     }
+
+    @Test fun stalledLargeBodyReturns429WithRetryAfterAndFreesItsSlot() {
+        val ctx = Fixtures.context(createTempDirectory("stalled-body"))
+        ctx.users.create("reader", "pw", false)
+        val api = RestApi(ctx.users, mapOf("ping" to { ok() }), emptySet(), ctx.db, bodyTimeoutMillis = 250L)
+        val server = io.ktor.server.engine.embeddedServer(io.ktor.server.cio.CIO, host = "127.0.0.1", port = 0) {
+            routing { api.install(this) }
+        }.start(wait = false)
+        try {
+            val port = kotlinx.coroutines.runBlocking { server.engine.resolvedConnectors().first().port }
+            val stalledResponse = java.net.Socket("127.0.0.1", port).use { socket ->
+                socket.soTimeout = 5_000
+                socket.getOutputStream().write(
+                    ("POST /rest/ping HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/x-www-form-urlencoded\r\n" +
+                        "Content-Length: 70000\r\nConnection: close\r\n\r\nu=reader&p=pw").toByteArray(),
+                )
+                socket.getOutputStream().flush()
+                socket.getInputStream().readAllBytes().decodeToString()
+            }
+            assertTrue(stalledResponse.startsWith("HTTP/1.1 429 "), stalledResponse)
+            assertTrue(stalledResponse.lines().any { it.equals("Retry-After: 5", ignoreCase = true) }, stalledResponse)
+
+            val prefix = "u=reader&p=pw&v=1.16.1&c=test&f=json&pad="
+            val fullBody = prefix + "x".repeat(70_000 - prefix.length)
+            val recovered = java.net.http.HttpClient.newHttpClient().send(
+                java.net.http.HttpRequest.newBuilder(java.net.URI("http://127.0.0.1:$port/rest/ping"))
+                    .header("Content-Type", "application/x-www-form-urlencoded")
+                    .POST(java.net.http.HttpRequest.BodyPublishers.ofString(fullBody)).build(),
+                java.net.http.HttpResponse.BodyHandlers.ofString(),
+            )
+            assertEquals(200, recovered.statusCode(), recovered.body())
+            assertTrue("\"status\":\"ok\"" in recovered.body(), recovered.body())
+        } finally {
+            server.stop(100, 1000)
+            ctx.db.close()
+        }
+    }
 }
