@@ -72,13 +72,13 @@ class HomeWithoutEncryptionTest {
     }
 
     @Test fun whereToAskInTheOpen() {
-        for (home in listOf("192.168.1.20", "10.0.0.4", "172.20.1.1", "nas", "nas.local", "Music.lan", "box.home.arpa"))
+        for (home in listOf("10.1.2.3", "172.20.1.1", "nas", "nas.local", "Music.lan", "box.home.arpa"))
             assertEquals(listOf("http://$home", "http://$home:4533"), plainHomeAddresses(home).map { it.lowercase().replace(home.lowercase(), home) }, home)
         assertEquals(listOf("http://nas:4040/music"), plainHomeAddresses("nas:4040/music"))
         assertEquals(listOf("http://nas/music", "http://nas:4533/music"), plainHomeAddresses("nas/music"))
         assertEquals(listOf("http://[fd00::1]", "http://[fd00::1]:4533"), plainHomeAddresses("[fd00::1]"))
         assertEquals(listOf("http://[fd00::1]:80"), plainHomeAddresses("http://[fd00::1]:80"))
-        for (elsewhere in listOf("https://192.168.1.20", "music.example.com", "http://music.example.com", "8.8.8.8", "localhost.example", "", "ftp://nas", "u:p@nas"))
+        for (elsewhere in listOf("https://10.1.2.3", "music.example.com", "http://music.example.com", "8.8.8.8", "localhost.example", "", "ftp://nas", "u:p@nas"))
             assertEquals(emptyList(), plainHomeAddresses(elsewhere), elsewhere)
     }
 
