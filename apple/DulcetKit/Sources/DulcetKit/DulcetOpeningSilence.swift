@@ -18,7 +18,8 @@ protocol DulcetOpeningSilencing: AnyObject, Sendable {
 /// stood at 0:00 for good (OBSERVED, spec §12.10). `AVAudioPlayer` does not use that output.
 final class DulcetOpeningSilence: DulcetOpeningSilencing, @unchecked Sendable {
     /// 150 seconds of silence at 44.1 kHz, as most music is, 59 KB: longer than the 120 a start may
-    /// take (`startupRecoveryVerdictBudget`), so it never ends before the song opens or fails.
+    /// take (`startupRecoveryVerdictBudget`), so it never ends before the song opens or fails. A song
+    /// that waits for its server asks anew every 60 seconds or sooner, and begins this again if it ran out.
     static let file = Bundle.module.url(forResource: "OpeningSilence", withExtension: "m4a")
 
     /// Making a player takes time, and the engine's own queue is opening the song.
@@ -29,7 +30,8 @@ final class DulcetOpeningSilence: DulcetOpeningSilencing, @unchecked Sendable {
     func begin() {
         queue.async { [self] in
             // Without the file or an output nothing plays, and only the Pause button is lost.
-            guard player == nil, let url = Self.file, let silence = try? AVAudioPlayer(contentsOf: url) else { return }
+            if let player, player.isPlaying { return }
+            guard let url = Self.file, let silence = try? AVAudioPlayer(contentsOf: url) else { return }
             silence.play()
             player = silence
         }

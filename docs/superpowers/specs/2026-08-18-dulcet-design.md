@@ -1872,7 +1872,8 @@ default. The preference is:
   `dulcetMp3Ranges` version 1 (§29.4). Discovery runs in the background when Automatic
   is configured. A missing, pending or failed answer leaves Original in effect. Explicit
   choices keep their behavior on every server. On an advertising server, estimate payload speed inside the first 32 KiB of a media read, excluding
-  the wait for the first packet. Exclude low-priority and preload transfers. Drop interrupted
+  the wait for the first packet. Exclude low-priority transfers, and those of the song read ahead while the
+  playing one still has bytes to come. Drop interrupted
   windows on pause or path change and when elapsed wall time and uptime differ by at least
   250 ms. Keep measuring slow transfers. If the first original payload is still short of
   a window two seconds after bytes start arriving, use 131 kb/s as an upper bound for
@@ -1880,12 +1881,20 @@ default. The preference is:
   median of the last three current-item windows for 30 seconds, forgetting it on a path change. The choice for a
   song about to open may use one of the last five minutes: a complete song measures nothing more.
   Compare against the source's exact byte length divided by catalog duration. With no estimate
-  or no known source rate, open the original. For a source above 256 kb/s and less than 1.3 times
-  its bitrate available, request MP3 at 256 kb/s using the ordinary legacy hints. Opening the original adds no
+  or no known source rate, open the original. With less than 1.3 times its bitrate available, request MP3 at
+  the highest of 256, 192, 128 and 96 kb/s that is below the source's bitrate and that the link carries 1.6 times (its
+  pieces are small, and each is a trip of its own), else at the lowest one below the source's, using the ordinary
+  legacy hints. Opening the original adds no
   metadata request. One correction may replace the opening attempt in the same listening session
   before the decoder is ready. A transport failure before measurement keeps the normal failure
-  and retry policy. On retry, respect the 256 kb/s source cutoff, using the usual getSong
-  check if the source rate is unknown. A speed change never switches a playing song.
+  and retry policy. On retry, ask for 256 kb/s at most when the source is above that, using the usual getSong
+  check if the source rate is unknown. A speed change never switches a playing song; one that has run dry goes
+  on lighter where it stopped. When the last three windows all call for a lighter version than the one that plays, its
+  rest would come too late at that speed, and what is loaded lasts less than 10 s and a transfer of 750 KB, the lighter
+  version is read ahead: its first 32 KiB, and 64 KiB pieces from 4 s before the end of what is loaded. The playing version asks
+  for nothing more meanwhile. Once it runs dry the listen goes on from those bytes, with or without a link. If the
+  link carries the playing version again before that, the network path changes, or the listener pauses, jumps or picks a
+  quality, the lighter one is dropped and the playing one goes on.
   Only a track-owned failure of the Automatic MP3 retries the original, once in the same
   listen at the saved position. Connection and account failures retain normal recovery.
   A foreground 429 waits Retry-After, capped at ten seconds per wait within the transport
@@ -2054,9 +2063,12 @@ the network makes it ask anew. The wait ends when the player says so or when the
 song that is thrown away gives up what it waits for (§28, 2026-12-23).
 
 Covers come after the audible song too. While it opens or waits for bytes, no further cover is asked for, as long as
-bytes for it keep coming; when none came for 4 s the covers go on. On a link that needs 2 s or more for half a megabyte
-they also wait while what the listener has in hand is less than the next piece takes, half a megabyte at least, and 2 s;
-with more in hand they come two at a time until the song is complete (§28, 2026-12-24).
+bytes for it keep coming; when none came for 4 s the covers go on, or for 12 s where a song opens on a slow link. That
+is a link that needs 2 s or more for half a megabyte. There they also wait while what the listener has in hand is less
+than the next piece takes, half a megabyte at least, and 2 s; with more in hand they come two at a time until the song
+is complete. The playing song's own cover goes before all others, and as soon as the next piece, 64 KB and 2 s are in
+hand. Beside a song on a slow link a page gets 512 pixels where it asked for 1024, and one picture is fetched in one size
+at a time, so that the others can use it (§28, 2026-12-24).
 
 **🚨 Preload is the single behaviour most likely to trip the server's transcode limiter, and revision 2
 made it unconditional.** Resolving *and validating* the next plan while the current one plays means
@@ -2069,8 +2081,9 @@ assumed, because the protocol does not expose the cap:
 - Start optimistic — assume the server tolerates playback **plus** one preload.
 - On the **first `Server.Busy` attributable to a preload**, drop that server's budget to **1** and stop
   preloading *transcoded* streams for the rest of the session. Log it; surface it in diagnostics.
-- **The next song's beginning is read before its turn** on Apple, for a FLAC and while the link has room for it (§28,
-  2026-12-24): AVFoundation alone leaves it at the first moments until then.
+- **The next song is read before its turn** on Apple, for a FLAC: its first 30 s while the link has room for them, and all
+  of it, at most 48 MB, once the playing song asks for nothing more (§28, 2026-12-24). AVFoundation alone leaves it at the
+  first moments until then; other formats it reads whole.
 - **Preloading a direct-play stream never consumes a transcode slot**, so it continues regardless. The
   budget applies to transcoded plans only, which is also why `PlaybackPlan.transcode` (§9.4) has to be
   known before preload is scheduled.
@@ -2128,6 +2141,11 @@ A preload that meets `Server.Busy` is discarded, the budget records it (which ma
 transcoded plan exists), and **no preload is attempted again before the server's `Retry-After`**
 (minimum one second; five when the server named none, which is what the reference server sends).
 The boundary after a failed preload is an ordinary fresh start.
+
+**On Apple a preload lost while the server is away is asked for again before its turn**: no answer, or a 5xx, says
+nothing about the song. It doesn't count toward the limit of failed preloads for one song, and is prepared again after
+2, 4, 8, 16 and then every 30 s as long as the song before it plays, or at once when the network or the server is back.
+No other occasion shortens that wait.
 
 Gapless *output* is not a toolkit checkbox: `AVQueuePlayer` and ExoPlayer concatenation remove application-level replacement latency, but
 seamless boundaries also depend on encoder delay/padding metadata, decoder behavior, container, and
@@ -2190,7 +2208,8 @@ Listing route and interruption events is not a policy. The normative policy:
   is asked again for the same range after 0.5, 1, 2 and 4 s, every 5 s for about two minutes, every
   15 s through 10 minutes, then every 60 s until 30 minutes have passed since the first loss on the
   monotonic clock (never persisted; a try already under way can still run to the request timeout).
-  Finding none of the server's addresses ready is such a loss too. A returning network
+  Finding none of the server's addresses ready is such a loss too, and so is a gateway that could not reach
+  the server (502–504, 520–524, 530) unless its body is JSON or XML: the song keeps what it has. A returning network
   or path/topology change wakes any waiting or in-flight read immediately so the same item
   resumes without pausing `AVPlayer` (avoiding background suspension on a locked iPhone);
   meanwhile the engine shows buffering once buffered audio runs out. A refusal, rejected
@@ -2199,8 +2218,8 @@ Listing route and interruption events is not a policy. The normative policy:
   (progressive) read is never asked again, and a stream that has answered no read fails at once.
   A loss that outlasts the loader's budget or fails on a progressive stream hands off to route
   recovery: it restarts the entry at the confirmed position (a transcode at that position only
-  with `transcodeOffset`, §12.5), for enrolled accounts and, once the song has played, for
-  single-address accounts, and a returning network, topology change, or server answer wakes a
+  with `transcodeOffset`, §12.5), for enrolled accounts and, once the song has played, or was reached by
+  itself or by Next or Previous while the music played (2026-12-24), for single-address accounts, and a returning network, topology change, or server answer wakes a
   waiting recovery at once. For real connectivity loss, route recovery ramps through 2, 4 and
   8 s, probes every 15 s through 10 minutes, backs off to 60 s probes after 10 minutes, and
   stops at 30 minutes (monotonic, never persisted), failing into the normal visible playback
@@ -2259,9 +2278,18 @@ follows within the 2 s handover (§12.9), so the next start replaces the entry i
 "Not Playing". Every start asked to play from the beginning is one engine command, `handOver`, that
 stops and prepares in a single step, asks the new item to play at once and never marks the outgoing
 entry paused: a skip while playing, Play on a new queue, a song chosen in Up Next, the next song
-after an end, Try Again, and a song that waited for the sign-in (2026-12-22). A restart that route
-recovery makes by itself is not one of them: against a server that is away it may be one of many, and
-each would read as a song playing. It opens paused and is played at Ready. A Pause and then Play while
+after an end, Try Again, a song that waited for the sign-in (2026-12-22), and on iOS and macOS a restart
+that route recovery makes by itself (2026-12-24). On tvOS that restart opens paused and is played at Ready:
+nothing shows the song that waits there, and each of many tries would read as a song playing.
+
+**A song that waits for its server keeps the display (iOS and macOS, 2026-12-24).** When the song before it has ended
+or fallen silent and nothing of the next one is here, the system entry is the next song at once: title, cover, playing,
+rate 0. The audio session stays active past the grace period without a queue (§12.9), and the opening silence below
+runs, so the app stays in the background and the song starts by itself when the line is back. Each try of route
+recovery takes over from that entry as playing. Pause, a call and a lost output turn it into a paused one; when
+recovery gives up, the entry and the session go. CarPlay's Now Playing has no place for the reason of the wait.
+
+A Pause and then Play while
 such a start opens asks the engine at once, not at Ready. Transport samples restore an evicted system dictionary from retained
 metadata. Commands arriving for a stale session are rejected, not applied to the current one.
 
@@ -5372,7 +5400,7 @@ than a committed generation. What changes is that **the result carries an honest
 |---|---|---|
 | `serverAndDevice` | the server search completed and local rows were merged | none needed, or "Your server" |
 | `deviceWhileServerPending` | too few letters for this server (§18.1), or the request is in flight | nothing: a line that comes and goes moves the rows under it |
-| `deviceOffline` | the server is unreachable | Android: "Searching what's available offline — 1,204 albums and 9,870 tracks on this device". Apple: the shared connection status names the confirmed cause, and each row says whether it plays (§28, 2026-11-27) |
+| `deviceOffline` | the server is unreachable | Android: "Searching what's available offline — 1,204 albums and 9,870 tracks on this device". Apple: the shared connection status names the confirmed cause; what doesn't play is pale, and only VoiceOver says "On this device" (§28, 2026-12-24) |
 | `deviceServerFailed(kind)` | the server search failed | Android: the device label plus the §18.12 kind. Apple: transport failures use the same connection status as `deviceOffline`. Other failures are stated when there are no matches to show. |
 
 The counts in the offline label are the seen-cache's own, so the person can tell "no match" from "no
@@ -8870,11 +8898,23 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-24 — The next song survives a short server fault, and a song that waits keeps the display (§12.8, §12.9,
+§12.10).** OBSERVED on an iPhone 11 Pro Max in CarPlay: a 502 from the proxy 35 s before a song's turn threw the
+prepared song away, nothing asked for it again, and silence followed the song before it. In a dead spot of 178 s the
+app gave up the audio session 10 s after a song had ended and emptied the car's display until the next one could play.
+OBSERVED later that evening on the same phone, on a server with one address that went silent: a song reached by Next was
+given up after its first 60 s and stood there paused after the server was back. It waits now as a song reached by itself does.
 **2026-12-24 — Genre stations look for new songs by the artists at home in the genre (§29.4.2).** The
 rule before asked that 0.4 of an artist's tags be the genre. Songs carry many tags, so OBSERVED on a copy of a 44,051-song
 library 183 of 263 genre stations had no artist to look by, Dance-Pop, Disco and Synth-Pop among them, and brought no new
-song. An artist is now measured against its own strongest other genre; 206 of the 263 have artists. The other 57, mostly
-small, stay with the library's songs.
+song. An artist is now measured against its own strongest other genre, and a genre nobody is at home in goes by those
+who carry it often; 230 of the 263 have artists. The other 33 stay with the library's songs.
+
+**2026-12-24 — Every search result on Apple is two lines (§16.15).** OBSERVED on an iPhone 11 Pro Max: a song whose album
+didn't fit beside its artist took a third line and, without the server, "On this device" a fourth, so three results stood
+above the keyboard where Apple Music shows four, and rows grew when the connection went. The kind, the artist and the album
+share one line now and a long one is cut off; at accessibility sizes they still wrap. What doesn't play is pale, a
+downloaded song has its mark, and VoiceOver still says "On this device" or that an album isn't available offline.
 
 **2026-12-24 — After a dead spot the music goes on within seconds (§12.9, Dulcet API connections).** OBSERVED on an
 iPhone simulator with an HTTPS server at LTE speed and FLAC of 1.1 Mbit/s: a read that hung in a gap of 40 s was asked
@@ -8889,11 +8929,50 @@ the reader's reconnect took, and the app made "Can’t reach your server" of it.
 has failed, the connection's message is "Connecting to the server…", and a page that says "offline" asks for no second
 one.
 
+**2026-12-24 — The next FLAC is read whole once the playing one is here (§12.5, §12.8).** A dead spot at a change of songs
+was silence as soon as the first 30 s of the next song were over. Once the playing song asks for nothing more, the rest of
+the next one follows its beginning, piece by piece, at most 48 MB. It gives way to the playing song, to covers on their
+way (the artwork gate says so) and to a song the listener chooses instead, which stops the piece under way; in Low Data
+Mode it doesn't happen. A failure in the rest isn't reported: with its beginning here the song can start, and its own read
+finds out. The metadata comes last, so the streaming cache keeps the complete file even if its turn never comes. At times
+AVFoundation does read on in the next song by itself; the two then share their pieces. OBSERVED on an iPhone simulator,
+lossless songs of 1.05 to 1.36 Mbit/s at 12 Mbit/s: a dead spot of 60 s that began 5 s before the end of a song was 24.8 s
+of silence, one of 120 s 81.4 s. Both pass without any at that change. The next song (14.2 MB) was complete 45 s after the
+playing one (22.2 MB) had begun, every byte came once, and it still played from the device after another album had been
+started and the network was gone. Whoever changes the album in between has read up to that one song in vain, before 4.4 MB.
+At 780 kbit/s, where the songs come as MP3, nothing changes: AVFoundation reads those whole by itself.
+
+**2026-12-24 — The lighter version is read while the original still plays (§12.5).** OBSERVED on an iPhone simulator: a
+lossless song of 1.16 Mbit/s that had 32 s in hand when the link went from 12 Mbit/s to 240 kbit/s played those, stood still
+for 9.7 s, and went on as MP3 at 128 kb/s. The slow link had been measured half a minute earlier. The lighter version is now
+read during that time, from just before the place where the original ends: the same drive has 0.5 s of silence. One already
+at 256 kb/s, whose link went from 780 to 240 kbit/s in the middle of the song, went on at 128 kb/s after 0.3 s.
+
+**2026-12-24 — A song read ahead tells how quick the link has become (§12.5).** OBSERVED on an iPhone simulator: after a
+song at 240 kbit/s the link went to 12 Mbit/s, and the next three songs, the last of them 50 s later, still came as MP3 at
+128 kb/s. A song that is here as a whole before its turn leaves nothing to measure in it, and what it read before wasn't
+counted. It counts now while the playing song asks for nothing, and in the same drive all three came as the original. The
+song already prepared stays what it is when the link gets better: it plays through the next dead spot. When the link gets
+worse, it is asked for once more as a lighter one, as long as less than half of it is here and more than 18 s of the
+playing song are left: from 780 to 240 kbit/s that took 8 s, from 256 to 128 kb/s.
+
+**2026-12-24 — Automatic goes below 256 kb/s where the link can't carry that (§12.5, §29.4).** On a line of 240 kbit/s,
+400 ms each way, a lossless song went on as MP3 at 256 kb/s and played 10 to 11 seconds of every 15.5. It now goes on at
+128 kb/s: sound 11.3 seconds after the tap, one gap of a second right after it, none after that, and all of the song was
+there 90 seconds in. The rate may be any of 256, 192, 128 and 96 kb/s; a server that offers `dulcetMp3Ranges` answers
+each by range, and has since it first offered it. A song that has run dry goes on lighter once more where it stopped.
+
 **2026-12-24 — The next song comes as soon as the one that plays is here (§12.5, §12.8).** OBSERVED on an iPhone
 simulator at 780 kbit/s: a song of 2:49 was complete 90 s before its end, and the next one was asked for only 16 s before
 it, as the original, because the last measured speed was older than 30 s. The next song is now asked for when the current
 one asks for nothing more, and the choice between original and MP3 for a song about to open uses a speed measured in the
 last five minutes.
+
+**2026-12-24 — The playing song's cover goes first, and none beside a song's first bytes (§12.8).** The player can call a
+song playing a moment before it is ready. That word let all waiting covers out beside the first bytes of the song, up to
+1024 pixels each: OBSERVED four at once on an iPhone simulator at 240 kbit/s with 0.8 s a round trip, where one of 200 KB
+takes 7 s. It counts from Ready on. In the same place, three times Next in 4 s: sound came 7.4 and 7.7 s after the
+last one, with no cover beside its first bytes, and its cover stood there within 3 s.
 
 **2026-12-24 — Looking around no longer stops the music on a slow line (§12.8).** OBSERVED on an iPhone simulator at
 240 kbit/s with 0.8 s a round trip: with an MP3 of 96 kbit/s playing, the artist list, an artist and the albums were
@@ -18063,8 +18142,8 @@ Work already admitted can overlap a new scan or transcode.
 
 An authenticated `getOpenSubsonicExtensions` response listing
 `{"name":"dulcetMp3Ranges","versions":[1]}` promises exact byte ranges on the ordinary
-`stream` request with `format=mp3`, `maxBitRate=256` and no time offset. A cold or warm
-single-range response carries HTTP 206, the exact total in Content-Range and a strong
+`stream` request with `format=mp3`, no time offset and `maxBitRate` at any constant rate of MPEG-1 layer III, 32 to 320.
+A cold or warm single-range response carries HTTP 206, the exact total in Content-Range and a strong
 ETag stable across requests for that representation. No new stream parameter is required.
 
 #### Dolby Atmos (`dulcetAtmos` v1)
@@ -18254,7 +18333,9 @@ its genre tagging is that genre or a narrower kind of it, so a pop act whose son
 The songs a streaming service brings to a genre station are looked for by the artists at home in that genre: those with at
 least four songs in it whose share of it, narrower kinds included, is at least 0.6 of their share of any other genre that
 is not a wider name for it. Where fewer than four are, the nearest above 0.3 fill up to four. An artist hardly anyone
-listens to is left out while a known one has four songs there. A
+listens to counts only where no known one is found that way. A genre nobody is at home in, because it is only ever a second
+name beside a broader one, as Jazz Rap is beside Hip Hop, goes by two to four artists who carry it on at least 0.3 of their
+songs; one alone is too often tagged wrong, and Christmas genres stay without. A
 decade goes by the year the song first came out: the MusicBrainz release group's first date for its album where known, no
 year from a compilation or from an album named as an anniversary, remastered or expanded edition with no known date, and
 otherwise the earliest tagged year among its copies; a year before 1900 is no year.

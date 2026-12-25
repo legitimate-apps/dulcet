@@ -13,7 +13,10 @@ import UIKit.UIGestureRecognizerSubclass
 /// window, while a copy of the cover travels between the two artwork frames. The player's own
 /// content stays hidden while the cover is in flight and fades in once it lands
 /// (``DulcetPlayerMorph``). Every piece is a UIKit animation in the transition's container, so
-/// UIKit's percent-driven controller scrubs all of it with the finger.
+/// UIKit's percent-driven controller scrubs the opening with the finger.
+///
+/// Pulled down, the open player follows the finger whole, as Music's does, and nothing is dismissed
+/// yet: let go far enough down it shrinks into the mini player from there, else it springs back.
 @MainActor
 final class DulcetPlayerTransition: NSObject, ObservableObject, UIViewControllerTransitioningDelegate, UIGestureRecognizerDelegate {
     weak var presenter: UIViewController?
@@ -31,9 +34,10 @@ final class DulcetPlayerTransition: NSObject, ObservableObject, UIViewController
     private var openWhenAttached = false
     private var closeAfterOpening = false
     private var interactionTravel: CGFloat = 1
-    /// The distance commit decisions are measured against; a dismissal keeps the whole window
-    /// height so a shrink that tracks a shorter travel does not make a slow drag commit sooner.
-    private var commitTravel: CGFloat = 1
+    /// How far down the finger holds the open player, and where it held it when this pull began.
+    private var pulled: CGFloat = 0
+    private var pullBase: CGFloat = 0
+    private var isPulling = false
     private weak var dismissalScrollView: UIScrollView?
     private var scrollWasEnabled = true
     private var content: () -> AnyView = { AnyView(EmptyView()) }
@@ -80,7 +84,16 @@ final class DulcetPlayerTransition: NSObject, ObservableObject, UIViewController
             closeAfterOpening = transition.presenting
             return
         }
+        dismiss(player, velocity: 0)
+    }
+
+    private func dismiss(_ player: DulcetPlayerHost, velocity: CGFloat) {
+        // It can close under the finger, too, when the queue is over.
+        isPulling = false
         beginTransition(presenting: false, interactive: false)
+        transition?.pulled = pulled
+        transition?.pullVelocity = velocity
+        pulled = 0
         player.presentingViewController?.dismiss(animated: true)
     }
 
@@ -128,14 +141,9 @@ final class DulcetPlayerTransition: NSObject, ObservableObject, UIViewController
         let height = max(1, window?.bounds.height ?? 1)
         let sourceTop = regions.allObjects.first(where: { $0.role == .source && $0.window === window && $0.isVisible })
             .map { $0.convert($0.bounds, to: window).minY } ?? height
-        let barTop = miniBarFrame(in: window).map(\.minY)
         // The emerging surface starts at the mini-player, so there is no window-bottom gap
-        // before it follows the finger. A dismissal that shrinks back into the mini player moves
-        // its top edge from the window's top to the bar's, so that is the finger's travel;
-        // without a bar to land in, it slides fully offscreen.
-        interactionTravel = presenting ? min(height, max(1, sourceTop))
-            : min(height, max(1, barTop ?? height))
-        commitTravel = presenting ? interactionTravel : max(1, height)
+        // before it follows the finger. Without a bar to land in, a dismissal slides fully offscreen.
+        interactionTravel = presenting ? min(height, max(1, sourceTop)) : height
         let animator = DulcetPlayerAnimator(presenting: presenting, interactive: interactive, travel: interactionTravel)
         animator.morph = morph
         animator.geometry = { [weak self] playerView in self?.morphGeometry(playerView: playerView) }
@@ -166,10 +174,6 @@ final class DulcetPlayerTransition: NSObject, ObservableObject, UIViewController
         regions.allObjects.filter { $0.role == role && $0.window != nil && $0.window === window && $0.isPlaced }
     }
 
-    private func miniBarFrame(in window: UIWindow?) -> CGRect? {
-        placed(.miniBar, in: window).map { $0.convert($0.bounds, to: window) }.first { !$0.isEmpty }
-    }
-
     /// The frames the morph travels between, in the player view's coordinates, or nil when the
     /// mini player is not on screen to grow from or shrink into.
     private func morphGeometry(playerView: UIView) -> DulcetPlayerMorphGeometry? {
@@ -196,34 +200,78 @@ final class DulcetPlayerTransition: NSObject, ObservableObject, UIViewController
 
     @objc private func openPan(_ pan: DulcetPlayerPan) {
         if pan.state == .began { open(interactive: true) }
-        drive(pan, presenting: true)
+        drive(pan)
     }
 
     @objc private func closePan(_ pan: DulcetPlayerPan) {
-        if pan.state == .began, let player, transition == nil {
+        guard let player, let view = player.view else { return }
+        if pan.state == .began, transition == nil, !player.isBeingDismissed {
             if let scroll = dismissalScrollView {
                 scrollWasEnabled = scroll.isScrollEnabled
                 scroll.isScrollEnabled = false
             }
-            beginTransition(presenting: false, interactive: true)
-            player.presentingViewController?.dismiss(animated: true)
+            isPulling = true
+            player.fillsWindow = false
+            // Caught again while springing back, it goes on from where it is.
+            pullBase = view.layer.presentation()?.sublayerTransform.m42 ?? 0
+            if view.mask == nil {
+                let mask = UIView(frame: view.bounds)
+                mask.backgroundColor = .black
+                mask.layer.cornerCurve = .continuous
+                mask.layer.cornerRadius = DulcetPlayerAnimator.filledRadius(view)
+                view.mask = mask
+            }
+            UIView.animate(withDuration: 0.15) { view.mask?.layer.cornerRadius = DulcetPlayerAnimator.heldRadius(view) }
         }
-        drive(pan, presenting: false)
+        guard isPulling else { return }
+        let distance = pullBase + pan.verticalTravel
+        pull(view, to: distance < 0 ? distance / (1 + abs(distance) / 80) : distance)
+        guard pan.state == .ended || pan.state == .cancelled || pan.state == .failed else { return }
+        isPulling = false
+        let velocity = pan.releaseVelocity
+        let finish = pan.state == .ended && Self.closesPull(distance: distance, velocity: velocity, height: view.bounds.height)
+        DulcetPlayerFrameProbe.event("release presenting=false distance=\(distance) velocity=\(velocity) finish=\(finish)")
+        if finish {
+            dismiss(player, velocity: velocity)
+        } else {
+            springBack(player, view: view)
+        }
     }
 
-    private func drive(_ pan: DulcetPlayerPan, presenting: Bool) {
-        guard let transition, transition.interactive, transition.presenting == presenting else { return }
-        let direction: CGFloat = presenting ? -1 : 1
-        let distance = pan.verticalTravel * direction
-        let velocity = pan.releaseVelocity * direction
+    /// Moves what the player draws, not its view: a moved view's safe area changes, and its layout with it.
+    /// The mask moves along.
+    private func pull(_ view: UIView, to distance: CGFloat) {
+        pulled = distance
+        view.layer.sublayerTransform = CATransform3DMakeTranslation(0, distance, 0)
+    }
+
+    private func springBack(_ player: DulcetPlayerHost, view: UIView) {
+        UIView.animate(withDuration: 0.4, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0,
+                       options: [.allowUserInteraction, .beginFromCurrentState]) {
+            self.pull(view, to: 0)
+            view.mask?.layer.cornerRadius = DulcetPlayerAnimator.filledRadius(view)
+        } completion: { [weak self, weak player] _ in
+            // Caught again, or closing: whoever has it now tidies up.
+            guard let self, let player, self.player === player, !self.isPulling, self.transition == nil else { return }
+            view.mask = nil
+            player.fillsWindow = true
+        }
+        dismissalScrollView?.isScrollEnabled = scrollWasEnabled
+        dismissalScrollView = nil
+    }
+
+    private func drive(_ pan: DulcetPlayerPan) {
+        guard let transition, transition.interactive, transition.presenting else { return }
+        let distance = -pan.verticalTravel
+        let velocity = -pan.releaseVelocity
         let travel = interactionTravel
         interaction?.update(min(1, max(0, distance / travel)))
         transition.updateRubber(distance: distance, travel: travel)
         if pan.state == .ended || pan.state == .cancelled || pan.state == .failed {
             transition.returnRubber()
             let finish = pan.state == .ended
-                && Self.commitsPan(distance: distance, velocity: velocity, travel: commitTravel)
-            DulcetPlayerFrameProbe.event("release presenting=\(presenting) distance=\(distance) velocity=\(velocity) finish=\(finish)")
+                && Self.commitsPan(distance: distance, velocity: velocity, travel: travel)
+            DulcetPlayerFrameProbe.event("release presenting=true distance=\(distance) velocity=\(velocity) finish=\(finish)")
             // Native percent-driven completion owns both finishing and cancellation. Faster
             // release velocities shorten the remaining animation without a second transition.
             interaction?.completionSpeed = min(2, max(1, velocity / travel))
@@ -232,10 +280,15 @@ final class DulcetPlayerTransition: NSObject, ObservableObject, UIViewController
     }
 
     static func commitsPan(distance: CGFloat, velocity: CGFloat, travel: CGFloat) -> Bool {
-        // Require some travel in the intended direction before a high release speed can
-        // open or close the player.
+        // Require some travel in the intended direction before a high release speed can open the player.
         guard distance >= 24 else { return false }
         return distance + velocity * 0.18 >= travel * 0.25 || velocity >= 550
+    }
+
+    /// A pull closes the player from about half the window, or with a flick. Short of that it was a look underneath.
+    static func closesPull(distance: CGFloat, velocity: CGFloat, height: CGFloat) -> Bool {
+        guard distance >= 24 else { return false }
+        return distance + velocity * 0.18 >= height * 0.5 || velocity >= 800
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
@@ -451,6 +504,16 @@ private final class DulcetPlayerAnimator: NSObject, UIViewControllerAnimatedTran
     var morph: DulcetPlayerMorph?
     var geometry: (UIView) -> DulcetPlayerMorphGeometry? = { _ in nil }
     private let reduceMotion = UIAccessibility.isReduceMotionEnabled
+    /// How far down the finger let go of the player, and how fast.
+    var pulled: CGFloat = 0
+    var pullVelocity: CGFloat = 0
+    /// Inside the phone display's own rounding, so taking the mask off the resting player changes
+    /// nothing visible; square on displays with small corners.
+    static func filledRadius(_ view: UIView) -> CGFloat {
+        view.traitCollection.userInterfaceIdiom == .phone ? 36 : 0
+    }
+    /// Its corners in the finger's hold, on every device.
+    static func heldRadius(_ view: UIView) -> CGFloat { max(filledRadius(view), 24) }
 
     /// The share of the motion over which the player fades in over the mini player as it starts
     /// to grow, or fades out into it as it finishes shrinking.
@@ -480,7 +543,12 @@ private final class DulcetPlayerAnimator: NSObject, UIViewControllerAnimatedTran
         travel = max(1, min(travel, context.containerView.bounds.height))
         if !reduceMotion {
             view.layoutIfNeeded()
-            if let geometry = geometry(view) {
+            // Measured at rest: the pull is added to the cover's frame where it is used.
+            let held = view.layer.sublayerTransform
+            view.layer.sublayerTransform = CATransform3DIdentity
+            let measured = geometry(view)
+            view.layer.sublayerTransform = held
+            if let geometry = measured {
                 morph(view, geometry: geometry, context: context)
                 return
             }
@@ -494,13 +562,11 @@ private final class DulcetPlayerAnimator: NSObject, UIViewControllerAnimatedTran
         let duration = transitionDuration(using: context)
         let bounds = view.bounds
         let barRadius = geometry.bar.height / 2
-        // Inside the phone display's own rounding, so dropping the mask on landing changes
-        // nothing visible; square on displays with small corners.
-        let filledRadius: CGFloat = view.traitCollection.userInterfaceIdiom == .phone ? 36 : 0 // design-token: allow near the phone display corner, mask only
+        let filledRadius = Self.filledRadius(view)
         let mask = UIView(frame: presenting ? geometry.bar : bounds)
         mask.backgroundColor = .black
         mask.layer.cornerCurve = .continuous
-        mask.layer.cornerRadius = presenting ? barRadius : filledRadius
+        mask.layer.cornerRadius = presenting ? barRadius : pulled > 0 ? Self.heldRadius(view) : filledRadius
         view.mask = mask
 
         var flyer: UIImageView?
@@ -509,7 +575,7 @@ private final class DulcetPlayerAnimator: NSObject, UIViewControllerAnimatedTran
             copy.contentMode = .scaleAspectFill
             copy.clipsToBounds = true
             copy.layer.cornerCurve = .continuous
-            let start = presenting ? artwork.mini : artwork.player
+            let start = presenting ? artwork.mini : artwork.player.offsetBy(dx: 0, dy: pulled)
             copy.frame = view.convert(start, to: context.containerView)
             copy.layer.cornerRadius = DulcetMetrics.artworkCornerRadius(forSize: start.width)
             copy.isAccessibilityElement = false
@@ -526,7 +592,8 @@ private final class DulcetPlayerAnimator: NSObject, UIViewControllerAnimatedTran
 
         let artworkTarget = geometry.artwork.map { presenting ? $0.player : $0.mini }
         let travel = {
-            mask.frame = self.presenting ? bounds : geometry.bar
+            // The pull still moves everything the view draws, its mask too.
+            mask.frame = self.presenting ? bounds : geometry.bar.offsetBy(dx: 0, dy: -self.pulled)
             mask.layer.cornerRadius = self.presenting ? filledRadius : barRadius
             if let flyer, let artworkTarget {
                 flyer.frame = view.convert(artworkTarget, to: context.containerView)
@@ -567,7 +634,8 @@ private final class DulcetPlayerAnimator: NSObject, UIViewControllerAnimatedTran
             UIView.animate(withDuration: duration, delay: 0, options: [.curveLinear, .allowUserInteraction],
                            animations: travel, completion: completion)
         } else {
-            UIView.animate(withDuration: duration, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: 0,
+            UIView.animate(withDuration: duration, delay: 0, usingSpringWithDamping: 1,
+                           initialSpringVelocity: max(0, pullVelocity) / max(1, geometry.bar.minY - pulled),
                            options: [.allowUserInteraction], animations: travel, completion: completion)
         }
     }
@@ -592,6 +660,7 @@ private final class DulcetPlayerAnimator: NSObject, UIViewControllerAnimatedTran
         let completion: (Bool) -> Void = { [weak self] _ in
             guard let self else { return }
             let finished = !context.transitionWasCancelled
+            view.mask = nil
             view.transform = .identity
             view.layer.cornerRadius = 0
             view.layer.sublayerTransform = CATransform3DIdentity
@@ -621,7 +690,7 @@ private final class DulcetPlayerAnimator: NSObject, UIViewControllerAnimatedTran
         let excess = distance < 0 ? distance : max(0, distance - travel)
         let rubber = excess / (1 + abs(excess) / 80)
         if !reduceMotion {
-            movingView?.layer.sublayerTransform = CATransform3DMakeTranslation(0, (presenting ? -1 : 1) * rubber, 0)
+            movingView?.layer.sublayerTransform = CATransform3DMakeTranslation(0, -rubber, 0)
         }
     }
 

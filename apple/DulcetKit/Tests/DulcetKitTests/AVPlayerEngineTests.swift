@@ -2051,7 +2051,8 @@ private struct CrossfadeFixture {
                      "Preparation must not start or consume the incoming track")
         // A read cut off by the takeover gives the item a fresh asset, one step below the queued one.
         let queuedURL = try #require(await MainActor.run { (discardedQueuedIncoming.asset as? AVURLAsset)?.url })
-        try #require(prepared.loaderURL?.absoluteString.hasPrefix(queuedURL.absoluteString) == true,
+        try #require(prepared.loaderURL?.host() == queuedURL.host() && prepared.loaderURL?.query() == queuedURL.query() &&
+                     prepared.loaderURL?.path().hasPrefix(queuedURL.path()) == true,
                      "Preparation must keep the queued item's loader")
         try #require(!events.containsProgressBegan && !events.snapshot.contains {
             if case .advancedToPreloaded = $0 { true } else { false }
@@ -4075,6 +4076,53 @@ struct AVPlayerEngineTests {
         #expect(!engine.presentPausedSelection(nil, attemptID: .init("unknown")), "an unread entry cannot be published")
         #expect(controls.clearCount == 1, "the retired entry must be withdrawn immediately")
         #expect(!controls.send(.next(sessionID: third.playbackSessionID)))
+        _ = await execute(engine, .release(commandID: .init("release")))
+    }
+
+    /// In a dead spot the coming song stays on the Lock Screen and in the car until it can play.
+    @Test
+    func aSongThatWaitsForItsServerKeepsTheDisplayAndTheAudio() async throws {
+        let clock = ManualAVPlayerEngineClock()
+        let audioSession = RecordingAudioSession(), controls = RecordingSystemMediaControls(), silence = RecordingOpeningSilence()
+        let engine = DulcetAVPlayerEngine(clock: clock, usesAVFoundationMediaStack: false,
+            audioSession: audioSession, systemMediaControls: controls, openingSilence: silence)
+        let first = plan(session: "first", attempt: "first-attempt"), next = plan(session: "next", attempt: "next-attempt", title: "Next")
+        _ = await execute(engine, .handOver(commandID: .init("first"), plan: first, playing: true))
+        engine.reportCurrentItemReadyForTesting(duration: 60, seekability: .seekable)
+        let waiting = DulcetSystemNowPlayingState(sessionID: next.playbackSessionID, metadata: next.metadata,
+            duration: 120, position: 0, rate: 0, isPlaying: false, seekability: .unknown,
+            remoteCapabilities: .init(allowsNext: true), artworkImageData: nil)
+        let clears = controls.clearCount
+
+        engine.presentWaitingSelection(waiting, attemptID: next.attemptID, silencing: false)
+        _ = await engine.probeQueueLivenessForTesting()
+        #expect(controls.publications.last?.sessionID == first.playbackSessionID, "the old song still sounds")
+
+        engine.presentWaitingSelection(waiting, attemptID: next.attemptID, silencing: true)
+        try await waitUntil("the wait was not held", engine: engine) { silence.isPlaying }
+        #expect(controls.publications.last?.sessionID == next.playbackSessionID)
+        #expect(controls.publications.last?.isPlaying == true)
+        #expect(controls.publications.last?.rate == 0)
+        let begins = silence.begins
+        _ = await execute(engine, .handOver(commandID: .init("try"), plan: next, playing: true))
+        #expect(controls.publications.last?.isPlaying == true && silence.isPlaying && silence.begins == begins,
+            "a try goes on as playing")
+        engine.presentWaitingSelection(waiting, attemptID: next.attemptID, silencing: true)
+        _ = await engine.probeQueueLivenessForTesting()
+        #expect(!clock.fireScheduledDeadline(), "no deadline empties the display")
+
+        audioSession.publish(.interruptionBegan)
+        _ = await engine.probeQueueLivenessForTesting()
+        #expect(controls.publications.last?.isPlaying == false && !silence.isPlaying, "a call pauses the wait")
+        #expect(controls.publications.last?.sessionID == next.playbackSessionID)
+
+        _ = await execute(engine, .handOver(commandID: .init("next"), plan: next, playing: true))
+        #expect(controls.publications.last?.sessionID == next.playbackSessionID)
+        #expect(controls.clearCount == clears, "the display was never empty")
+        engine.presentWaitingSelection(waiting, attemptID: next.attemptID, silencing: true)
+        engine.withdrawPausedSelection(for: next.attemptID)
+        _ = await engine.probeQueueLivenessForTesting()
+        #expect(controls.clearCount == clears + 1 && audioSession.deactivationCount == 1, "giving up lets go of both")
         _ = await execute(engine, .release(commandID: .init("release")))
     }
 

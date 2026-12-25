@@ -107,7 +107,8 @@ final class DulcetCorePlaybackWireSource: @unchecked Sendable {
 /// Per-attempt observations. Never keep the transport alive after the player releases it.
 @MainActor
 final class DulcetQualityRead {
-    let attempt: String
+    /// A version read ahead gets the one it is played under.
+    var attempt: String
     let track: DulcetTrack
     let quality: StreamingQuality
     let delivery = DulcetPlaybackDelivery()
@@ -171,7 +172,7 @@ enum DulcetCorePlaybackPlanFactory {
             expectedContainer: expectedContainer,
             source: source ?? DulcetCorePlaybackWireSource(client: client),
             fixtureRequestOrigin: fixtureRequestOrigin,
-            automaticMP3: qualityRead?.quality == .kbps256 && corePlan.isTranscoded,
+            automaticMP3: qualityRead.map { $0.quality != .original } == true && corePlan.isTranscoded,
             prefetch: prefetch,
             sample: qualityRead?.sample,
             delivery: qualityRead?.delivery

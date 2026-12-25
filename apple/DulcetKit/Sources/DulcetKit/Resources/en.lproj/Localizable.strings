@@ -108,7 +108,6 @@
 "player.queue" = "Queue";
 "player.playingOn" = "Playing on";
 "player.thisDevice" = "This Device";
-"player.automaticMP3" = "MP3 256 kb/s";
 "player.unknownAudioFormat" = "Audio";
 "player.playingOnOutput" = "Playing on %@";
 "player.playingFrom" = "Playing from %@";

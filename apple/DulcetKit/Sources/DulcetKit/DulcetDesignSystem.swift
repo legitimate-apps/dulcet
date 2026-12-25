@@ -933,6 +933,8 @@ struct DulcetArtworkView: View {
     /// A collection can promote another tile after this account runs out of candidate pictures.
     /// An offline miss is reconsidered when connectivity returns.
     var onNoPicture: ((DulcetArtworkReference) -> Void)? = nil
+    /// The picture has arrived. This view holds on to it; the memory cache may drop it at any time.
+    var onPicture: (() -> Void)? = nil
     @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.displayScale) private var displayScale
     @State private var decodedImage: CGImage?
@@ -1074,6 +1076,7 @@ struct DulcetArtworkView: View {
            let cached = store.cachedArtwork(reference, sizeBucket: sizeBucket, allowingOtherSizes: false) {
             decodedImage = isNearViewport ? cached : nil
             loadFinished = true
+            onPicture?()
             return
         }
         guard artwork.remoteReference != nil else {
@@ -1103,6 +1106,7 @@ struct DulcetArtworkView: View {
                 if let cached = store.cachedArtwork(reference, loadedAs: outcome, requested: sizeBucket) {
                     decodedImage = isNearViewport ? cached : nil
                     loadFinished = true
+                    onPicture?()
                     return
                 }
                 // A source without a memory cache hands over bytes only; they are decoded off the
@@ -1114,6 +1118,7 @@ struct DulcetArtworkView: View {
                     guard !Task.isCancelled, generation == loadGeneration else { return }
                     decodedImage = isNearViewport ? image : nil
                     loadFinished = true
+                    if image != nil { onPicture?() }
                 }
             case .failed where attempt < Self.transientRetryDelays.count:
                 // Only a transient failure is retried; `.unavailable` means there is no cover.

@@ -358,6 +358,9 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
     private var openingBuffer: ProgressivePlaybackBuffer?
     /// The same for an original file, whose opening read is handed out only once it is complete.
     private var openingRead: SharedOpeningRead?
+    /// Pieces of a light version that were read before anybody asked for them, one behind the other.
+    private var ahead: [SharedOpeningRead] = []
+    private static let mostPiecesAhead = 64
     private var playbackCancelled = false
     private var openingWindowPending = true
 
@@ -560,6 +563,58 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         session?.getAllTasks { $0.forEach { $0.cancel() } }
     }
 
+    /// Something of it is on its way.
+    public var isReading: Bool { lock.withLock { !transfersByTask.isEmpty } }
+
+    /// The song will go on in this light version from about `offset`, once the original has run dry (spec §12.5). Its
+    /// beginning and what follows that place are read now, until its turn comes, and whoever asks then gets them from
+    /// here. `ended`: a read failed for good.
+    public func readAhead(from offset: Int64, ended: @escaping @Sendable () -> Void) {
+        guard automaticMP3 else { return }
+        _ = loadProgressively(.init(range: .init(start: 0, endInclusive: 1), requiresAudioSignature: true),
+                              receive: { _, _ in }) { [weak self] outcome in
+            guard case let .loaded(_, information) = outcome else { return ended() }
+            self?.readPieceAhead(from: max(offset, 32 * 1024), of: information.contentLength, ended: ended)
+        }
+    }
+
+    private func readPieceAhead(from start: Int64, of length: Int64, ended: @escaping @Sendable () -> Void) {
+        guard start < length else { return }
+        let request = Self.boundedMP3Request(.init(range: .init(start: start, endInclusive: length - 1),
+                                                   requiresAudioSignature: false))
+        let piece = SharedOpeningRead(range: request.range) { [weak self] in
+            guard let self else { return .cancelled }
+            return claimDelivery()
+        }
+        guard lock.withLock({
+            guard isPrefetch, !playbackCancelled, ahead.count < Self.mostPiecesAhead else { return false }
+            ahead.append(piece)
+            return true
+        }) else { return }
+        _ = piece.subscribe { [weak self] outcome in
+            guard case .loaded = outcome else { return ended() }
+            self?.readPieceAhead(from: request.range.endInclusive + 1, of: length, ended: ended)
+        }
+        piece.install(load(request, progressive: nil) { piece.finish($0, admitted: $1) })
+    }
+
+    /// What was read ahead from there on, or is being read. Nil: ask the server.
+    private func loadFromAhead(
+        _ range: DulcetPlaybackByteRange,
+        receive: @escaping @Sendable (Data, DulcetPlaybackContentInformation) -> Void,
+        completion: @escaping @Sendable (DulcetPlaybackResourceLoadOutcome) -> Void
+    ) -> (any DulcetPlaybackResourceLoadOperation)? {
+        guard let piece = lock.withLock({
+            ahead.first { $0.range.start <= range.start && range.start <= $0.range.endInclusive }
+        }) else { return nil }
+        return piece.subscribe { outcome in
+            guard case let .loaded(data, information) = outcome else { return completion(outcome) }
+            let part = Data(data.dropFirst(Int(range.start - piece.range.start)).prefix(Int(range.length)))
+            receive(part, information)
+            completion(.loaded(data: part, contentInformation: information))
+        }
+    }
+
     public var loadsWholeRepresentationProgressively: Bool { streamsWholeResponses }
 
     public func setWholeRepresentationObserver(
@@ -582,6 +637,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         if automaticMP3, let head = lock.withLock({ openingBuffer }), request.range.start == 0 {
             return head.subscribe(request, receive: receive, completion: completion)
         }
+        if let operation = loadFromAhead(request.range, receive: receive, completion: completion) { return operation }
         if !streamsWholeResponses, request.range.start == 0, request.requiresAudioSignature {
             return loadOpening(request) { outcome in
                 if case let .loaded(data, information) = outcome { receive(data, information) }
@@ -1002,6 +1058,11 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                         completion(.failed(error: .transport, refreshReason: nil))
                         return
                     }
+                    // A gateway that could not reach the server is no word of the server's about the song.
+                    if Self.isGatewayWithoutServer(http) {
+                        failTransport(.transport, URLError(.cannotConnectToHost))
+                        return
+                    }
                     if http.statusCode == 429, let busy, !self.lock.withLock({ self.isPrefetch }) {
                         busy(TimeInterval.retryDelay(http.value(forHTTPHeaderField: "Retry-After"), now: Date(), fallback: 1))
                         return
@@ -1105,6 +1166,14 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         for transfer in transfers { transfer.cancellation() }
     }
 
+    /// The statuses the core's `gatewayCannotReachServer` names, unless the server itself said something in the body.
+    private static func isGatewayWithoutServer(_ response: HTTPURLResponse) -> Bool {
+        guard (502 ... 504).contains(response.statusCode) || (520 ... 524).contains(response.statusCode)
+            || response.statusCode == 530 else { return false }
+        let type = response.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
+        return !type.contains("json") && !type.contains("xml")
+    }
+
     private static func strongTag(_ response: HTTPURLResponse) -> String? {
         guard let tag = response.value(forHTTPHeaderField: "ETag"), tag.utf8.count >= 2,
               tag.first == "\"", tag.last == "\"",
@@ -1151,8 +1220,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         lock.lock()
         transfersByTask[taskIdentifier] = PlaybackTransfer(completion: completion, cancellation: cancellation,
             receive: receive, bodySnapshot: bodySnapshot, progress: progress, startedAt: now)
-        // A promoted item may still have a low-priority task in flight.
-        transfersByTask[taskIdentifier]?.measuresSpeed = !prefetch
+        transfersByTask[taskIdentifier]?.isPrefetch = prefetch
         transfersByTask[taskIdentifier]?.isTimed = !playbackPaused
         lock.unlock()
     }
@@ -1171,7 +1239,9 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         lock.lock()
         if transfersByTask[taskIdentifier] != nil { receivedBytes &+= UInt64(data.count) }
         let http = transfersByTask[taskIdentifier]?.response as? HTTPURLResponse
+        // A song whose turn has come may still have a low-priority task in flight, which measures nothing for it.
         let measuring = throughputSample != nil && !playbackCancelled && transfersByTask[taskIdentifier]?.measuresSpeed == true &&
+            transfersByTask[taskIdentifier]?.isPrefetch == isPrefetch &&
             (http?.statusCode == 200 || http?.statusCode == 206)
         let sample = measuring ? transfersByTask[taskIdentifier]?.measure(data.count) : nil
         if measuring && openingWindowPending {
@@ -1295,6 +1365,7 @@ struct PlaybackTransfer {
     private var windowTarget = 32 * 1024
 
     var measuresSpeed = true
+    var isPrefetch = false
 
     mutating func measure(_ bytes: Int, now: Timestamp = .init()) -> Double? {
         guard measuresSpeed else { return nil }
@@ -1327,6 +1398,15 @@ struct PlaybackTransfer {
     }
 
     var completedBody: Data { bodySnapshot?() ?? body }
+}
+
+/// Low Data Mode is on for the network in use.
+public enum DulcetLowDataMode {
+    private static let state = OSAllocatedUnfairLock(initialState: false)
+    public static var isOn: Bool {
+        get { state.withLock { $0 } }
+        set { state.withLock { $0 = newValue } }
+    }
 }
 
 /// Told of every piece of a song that arrives. While they do, a line that brings nothing else is slow, not dead.
@@ -1810,7 +1890,8 @@ private typealias PlaybackAuthority = @Sendable () -> Bool
 /// How a read ended, and with bytes the authority of the one attempt they came from.
 private typealias PlaybackLoadCompletion = @Sendable (DulcetPlaybackResourceLoadOutcome, PlaybackAuthority?) -> Void
 
-/// The opening range of an original file, read once. AVFoundation asks for two bytes and then again
+/// One range that is read once for everyone who asks for it: the opening range of an original file, or a piece read
+/// ahead. AVFoundation asks for two bytes and then again
 /// from zero; both get the one validated answer, which stays with its song. An answer longer than
 /// the range (a server that ignores it sends the whole file) is for those waiting and not kept.
 private final class SharedOpeningRead: @unchecked Sendable {
@@ -2217,8 +2298,9 @@ public enum DulcetPlaybackLinkRoom: Sendable {
     case all
     /// It has bytes to come, on a quick link.
     case ample
-    /// On a slow one, with more in the listener's hand than the next piece takes, and with less.
-    case some, none
+    /// On a slow one, with plenty in the listener's hand; with enough for the song's own cover beside its next piece;
+    /// and with less.
+    case some, little, none
 }
 
 public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelegate,
@@ -2248,8 +2330,10 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     /// False for a file on this device: there every piece is quick.
     private var readsNetwork = false
     private var listening = DulcetPlaybackListening()
-    /// A piece of ``readOn()`` is on its way, or there is nothing more for it to do.
-    private var readsOn = false
+    /// A piece of ``readOn(whole:)`` is on its way.
+    private var readsOn = false, readingOn: Task<Void, Never>?
+    /// There is nothing more to do for it.
+    private var hasBeginning = false, hasWhole = false
 
     public var latestContentInformation: DulcetPlaybackContentInformation? {
         lock.lock()
@@ -2344,26 +2428,41 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     /// as it plays: half a megabyte is over four seconds of an ordinary FLAC.
     var leavesRoom: Bool { !hasPendingRequests || pace.link.map { $0.seconds(for: DulcetPlaybackPieces.largest / 2) < 2 } == true }
 
+    /// Most covers of 512 pixels are smaller.
+    private static let coverLength: Int64 = 64 * 1024
+
     /// A link nobody has seen lately counts as quick.
     func room(inHand seconds: @autoclosure () -> TimeInterval) -> DulcetPlaybackLinkRoom {
         guard hasPendingRequests else { return .all }
         guard !leavesRoom, let link = pace.link else { return .ample }
         let piece = lock.withLock { contexts.values.map(\.pieceLength).max() } ?? 0
-        return seconds() < link.seconds(for: max(DulcetPlaybackPieces.largest / 2, piece)) + DulcetPlaybackPieces.reserve
-            ? .none : .some
+        let spare = seconds() - DulcetPlaybackPieces.reserve
+        if spare >= link.seconds(for: max(DulcetPlaybackPieces.largest / 2, piece)) { return .some }
+        return spare >= link.seconds(for: piece) + link.seconds(for: Self.coverLength) ? .little : .none
     }
 
-    /// The song prepared here gets the next piece of its beginning. A FLAC only: others have it in their opening
-    /// range. A refusal ends the resource, so it is reported like one the player ran into.
-    func readOn() {
+    /// The song prepared here gets the next piece of its beginning, and once that is here of the rest, if the link is
+    /// free for the `whole` song. A FLAC only: AVFoundation itself reads on in others. A file on this device is whole.
+    func readOn(whole wanted: Bool) {
         guard latestContentInformation != nil, let song = resource as? PaddedFLAC,
-              lock.withLock({ defer { readsOn = true }; return !readsOn }) else { return }
-        Task { [weak self] in
-            let ended = await song.readOn()
+              let whole = lock.withLock({ () -> Bool? in
+                  guard !readsOn, !hasBeginning || wanted && readsNetwork && !hasWhole else { return nil }
+                  readsOn = true
+                  return hasBeginning
+              }) else { return }
+        let reading = Task { [weak self] in
+            let ended = await song.readOn(whole: whole)
             guard let self else { return }
-            guard let ended else { return lock.withLock { readsOn = false } }
-            if case let .failed(error, reason) = ended { failureHandler(attemptID, error, reason) }
+            lock.withLock {
+                (readsOn, readingOn) = (false, nil)
+                guard ended != nil, !Task.isCancelled else { return }
+                if whole { hasWhole = true } else { hasBeginning = true }
+            }
+            // A refusal ends the resource, so it is reported like one the player ran into. With its beginning here the
+            // song can start: whether the rest was refused for good, its own read finds out.
+            if !whole, case let .failed(error, reason) = ended { failureHandler(attemptID, error, reason) }
         }
+        lock.withLock { if readsOn { readingOn = reading } }
     }
 
     // Only after detach. Old replies no longer own a context. Answers whether a read was refused
@@ -2387,10 +2486,12 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     func drain() {
         replies.lock()
         retired = true
-        let pending = lock.withLock {
+        let (pending, reading) = lock.withLock {
             defer { contexts.removeAll() }
-            return Array(contexts.values)
+            return (Array(contexts.values), readingOn)
         }
+        // Another song may need the link now.
+        reading?.cancel()
         if !pending.isEmpty { refusedRead = true }
         for context in pending {
             context.loadingRequest.finishLoading(with: URLError(.cancelled))

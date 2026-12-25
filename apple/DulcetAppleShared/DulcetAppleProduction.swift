@@ -1609,9 +1609,11 @@ final class DulcetNetworkReachability: DulcetReachabilityMonitoring {
         let monitor = NWPathMonitor()
         let deliver: @Sendable (NWPath) -> Void = { [weak self, weak monitor] path in
 #if DEBUG
-            let reachable = path.status == .satisfied && !Self.isCutForDebugging
+            let reachable = path.status == .satisfied && Self.debugWord != "none"
+            DulcetLowDataMode.isOn = path.isConstrained || Self.debugWord == "low"
 #else
             let reachable = path.status == .satisfied
+            DulcetLowDataMode.isOn = path.isConstrained
 #endif
             let constrained = path.isConstrained || path.isExpensive
             let cellularOnly = path.usesInterfaceType(.cellular) && !path.usesInterfaceType(.wifi) &&
@@ -1645,19 +1647,19 @@ final class DulcetNetworkReachability: DulcetReachabilityMonitoring {
 
 #if DEBUG
     /// A simulator has its Mac's network, which can't be taken away. With `-dulcet-debug-network-file PATH` there is none
-    /// while that file says "none".
-    private nonisolated static var isCutForDebugging: Bool {
-        guard let path = UserDefaults.standard.string(forKey: "dulcet-debug-network-file") else { return false }
-        return (try? String(contentsOfFile: path, encoding: .utf8))?.hasPrefix("none") == true
+    /// while that file says "none", and it is in Low Data Mode while it says "low".
+    private nonisolated static var debugWord: String? {
+        guard let path = UserDefaults.standard.string(forKey: "dulcet-debug-network-file") else { return nil }
+        return (try? String(contentsOfFile: path, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func watchDebugCut() {
         guard UserDefaults.standard.string(forKey: "dulcet-debug-network-file") != nil else { return }
         Task { [weak self, weak monitor] in
-            var cut = Self.isCutForDebugging
+            var word = Self.debugWord
             while let self, let monitor, self.monitor === monitor {
-                if Self.isCutForDebugging != cut {
-                    cut.toggle()
+                if Self.debugWord != word {
+                    word = Self.debugWord
                     previousRoute = nil
                     refreshCurrentPath()
                 }

@@ -113,7 +113,8 @@ class DiscoverScaleTest {
     private fun bounded(name: String, work: Work, statements: Int=600, transactions: Int=120) {
         assertTrue(work.statements<=statements,"$name exceeded bounded SQL budget: $work limit=$statements")
         assertTrue(work.transactions<=transactions,"$name exceeded bounded transaction budget: $work limit=$transactions")
-        assertTrue(work.catalogReads<=1,"$name reread the whole visible track catalog: $work")
+        // Once for the albums' names and ids, once for the songs, however many entries are looked for.
+        assertTrue(work.catalogReads<=2,"$name reread the whole visible track catalog: $work")
         assertTrue(work.rejectionReads<=2,"$name performed per-album rejection reads: $work")
     }
 

@@ -50,6 +50,11 @@ struct DulcetNowPlayingView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 #if os(iOS)
     @Environment(\.dulcetPlayerTransition) private var playerTransition
+    /// The cover is on its way between its place on the player and the small one over lyrics and Up Next.
+    @State private var coverTravels = false
+    @State private var coverTrips = 0
+    @State private var largeCoverSize = DulcetNowPlayingView.lyricsHeaderArtworkSize
+    @Namespace private var coverPlaces
 #endif
     @State private var scrubPreview: (selection: ScrubSelection, seconds: Double)?
     /// Whether this entry has buffered long enough to say so (``DulcetBufferingCue``).
@@ -280,6 +285,9 @@ struct DulcetNowPlayingView: View {
 #endif
             }
         }
+#if os(iOS)
+        .overlay(alignment: .topLeading) { travellingCover }
+#endif
         // While the cover travels between the mini player and here, everything but the backdrop
         // stands aside, and arrives once the cover lands (`DulcetPlayerMorph`).
         .modifier(DulcetPlayerMorphFade(hidden: morphHidesContent, fade: morphFade))
@@ -536,6 +544,8 @@ struct DulcetNowPlayingView: View {
             DulcetArtworkView(artwork: player.current.artwork, size: Self.lyricsHeaderArtworkSize)
 #if os(iOS)
                 .dulcetPlayerMorphAnchor(.playerArtwork)
+                .animation(nil) { $0.opacity(coverTravels ? 0 : 1) }
+                .matchedGeometryEffect(id: CoverPlace.panel, in: coverPlaces)
 #endif
             VStack(alignment: .leading, spacing: 2) {
                 Text(player.current.title)
@@ -560,6 +570,50 @@ struct DulcetNowPlayingView: View {
     }
 
     static let lyricsHeaderArtworkSize: CGFloat = 56
+
+#if os(iOS)
+    private enum CoverPlace { case player, panel }
+
+    private var showsPanel: Bool { showingLyrics || showingQueue }
+
+    /// The one cover seen while lyrics or Up Next opens or closes: it moves and shrinks between the two places
+    /// instead of one cover fading over the other. It waits unseen, at the place in use.
+    private var travellingCover: some View {
+        let small = showsPanel
+        let size = largeCoverSize
+        let corner = DulcetMetrics.artworkCornerRadius(forSize: small ? Self.lyricsHeaderArtworkSize : size)
+        return GeometryReader { place in
+            DulcetArtworkView(artwork: player.current.artwork, size: size, roundsCorners: false)
+                .scaleEffect(place.size.width / max(1, size), anchor: .topLeading)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+        .shadow(color: .black.opacity(small ? 0 : player.isPlaying ? 0.28 : 0.14), radius: 18, y: 8)
+        .scaleEffect(small ? 1 : coverScale)
+        .matchedGeometryEffect(id: small ? CoverPlace.panel : .player, in: coverPlaces, isSource: false)
+        .animation(nil) { $0.opacity(coverTravels ? 1 : 0) }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+#endif
+
+    /// Opens or closes lyrics or Up Next.
+    private func switchPanel(shows: Bool, _ change: @escaping () -> Void) {
+#if os(iOS)
+        if !regularLayout, !reduceMotion, shows != showsPanel {
+            coverTravels = true
+            coverTrips += 1
+            // An update later: a cover that leaves with its page keeps the look it had before.
+            DispatchQueue.main.async {
+                withAnimation(.snappy) { change() } completion: {
+                    coverTrips -= 1
+                    if coverTrips == 0 { coverTravels = false }
+                }
+            }
+            return
+        }
+#endif
+        withAnimation(reduceMotion ? nil : .snappy) { change() }
+    }
 
     private var lyricsPanel: some View {
         DulcetLivePlaybackTime(store: store) { elapsed in
@@ -598,7 +652,7 @@ struct DulcetNowPlayingView: View {
 
     private var lyricsToggle: some View {
         Button {
-            withAnimation(reduceMotion ? nil : .snappy) {
+            switchPanel(shows: !showingLyrics) {
                 showingLyrics.toggle()
                 if showingLyrics {
                     showingQueue = false
@@ -617,7 +671,8 @@ struct DulcetNowPlayingView: View {
                 .background(showsFooterSelection(showingLyrics, .lyrics) ? Color.primary.opacity(0.12) : .clear, in: Circle())
                 .contentShape(Rectangle())
         }
-        .disabled(lyricsAreKnownAbsent)
+        // Open, it still closes them.
+        .disabled(lyricsAreKnownAbsent && !showingLyrics)
         .accessibilityAddTraits(showingLyrics ? .isSelected : [])
 #if os(tvOS)
         .buttonStyle(DulcetTVActionButtonStyle(shape: .circle))
@@ -674,7 +729,7 @@ struct DulcetNowPlayingView: View {
 
     private var upNextToggle: some View {
         Button {
-            withAnimation(reduceMotion ? nil : .snappy) {
+            switchPanel(shows: !showingQueue) {
                 if regularLayout {
                     hidingSideColumn = showingLyrics ? false : !hidingSideColumn
                     showingLyrics = false
@@ -869,11 +924,19 @@ struct DulcetNowPlayingView: View {
             artwork: player.current.artwork,
             size: size,
             isPlaying: player.isPlaying,
-            // Reduce Motion keeps the cover still: the play state is carried by the control.
-            scale: player.isPlaying || presentation == .destination || reduceMotion
-                ? 1 : DulcetPlayerCover.pausedScale
+            scale: coverScale
         )
+#if os(iOS)
+        .animation(nil) { $0.opacity(coverTravels ? 0 : 1) }
+        .matchedGeometryEffect(id: CoverPlace.player, in: coverPlaces)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { largeCoverSize = $0 }
+#endif
         .modifier(DulcetArtworkSwipes(player: player, onControl: onControl, onDismiss: onDismiss))
+    }
+
+    /// Reduce Motion keeps the cover still: the play state is carried by the control.
+    private var coverScale: CGFloat {
+        player.isPlaying || presentation == .destination || reduceMotion ? 1 : DulcetPlayerCover.pausedScale
     }
 
     private func trackIdentity(alignment: HorizontalAlignment) -> some View {

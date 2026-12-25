@@ -38,6 +38,8 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         /** From here on an artist is one of a genre's own, see [RadioLibrary.Artist.atHome]. */
         private const val AT_HOME = 0.6
         private const val FEW = 4
+        /** The part of an artist's songs that carry a genre nobody is at home in, to look by it all the same. */
+        private const val OFTEN = 0.3
         /** Listeners an artist's best known songs have, below which its tags are nobody's but the file's. */
         private const val KNOWN = 500.0
         const val ALBUM_GAP = 20
@@ -536,12 +538,19 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
     private fun leading(library: RadioLibrary, station: String): List<TasteArtist> {
         library.artists[station.removePrefix("artist:")]?.let { return listOf(TasteArtist(it.name, 1.0)) }
         val genre = library.genres[station.removePrefix("genre:")] ?: return emptyList()
-        // One song, or an artist nobody knows, is too often tagged wrong to say what else belongs there.
+        // One song is too often tagged wrong to say what else belongs there, and so is an artist hardly anyone knows
+        // while there are others.
         val counts = genre.songs.groupingBy { it.artistId }.eachCount().filterValues { it >= FEW }
-        val theirs = counts.keys.mapNotNull(library.artists::get).let { all -> all.filter { it.fame >= KNOWN }.ifEmpty { all.filter { it.fame == 0.0 } } }
-        val near = theirs.map { it to it.atHome(genre) }.sortedWith(compareByDescending<Pair<RadioLibrary.Artist, Double>> { it.second }.thenBy { it.first.id })
+        val theirs = counts.keys.mapNotNull(library.artists::get).sortedBy { it.id }
+        val known = theirs.filter { it.fame >= KNOWN }.ifEmpty { theirs }
         // Many a narrow genre is nobody's own; then it goes by those it comes nearest to.
-        return near.filterIndexed { place, (_, home) -> home >= AT_HOME || place < FEW && home >= AT_HOME / 2 }.map { it.first }
+        fun near(artists: List<RadioLibrary.Artist>) = artists.map { it to it.atHome(genre) }.sortedByDescending { it.second }
+            .filterIndexed { place, (_, home) -> home >= AT_HOME || place < FEW && home >= AT_HOME / 2 }.map { it.first }
+        // Jazz Rap is only ever a second name for Hip Hop: there it is those who carry it on many of their songs,
+        // two at least: one alone brought club pop to Glam Rock.
+        fun often() = if (genre.christmas) emptyList() else known.map { it to counts.getValue(it.id).toDouble() / it.songs.size }
+            .filter { it.second >= OFTEN }.sortedByDescending { it.second }.take(FEW).map { it.first }.takeIf { it.size > 1 }.orEmpty()
+        return near(known).ifEmpty { near(theirs) }.ifEmpty { often() }
             .sortedWith(compareByDescending<RadioLibrary.Artist> { centrality(it, genre) * it.fame.pow(0.5) }.thenBy { it.id }).take(12).mapIndexed { place, artist -> TasteArtist(artist.name, 1 / (1 + 0.1 * place)) }
     }
 
