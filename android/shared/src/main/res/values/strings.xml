@@ -365,5 +365,18 @@
     <string name="car_artists">Artists</string>
     <string name="car_albums">Albums</string>
     <string name="car_downloaded">Downloaded</string>
+    <string name="car_play">Play</string>
     <string name="car_shuffle">Shuffle</string>
+    <string name="car_shuffle_on">Shuffle: on</string>
+    <string name="car_shuffle_off">Shuffle: off</string>
+    <string name="car_repeat_off">Repeat: off</string>
+    <string name="car_repeat_all">Repeat: all</string>
+    <string name="car_repeat_one">Repeat: one</string>
+    <string name="car_error_sign_in">Sign in on your phone</string>
+    <string name="car_error_no_network">No network</string>
+    <string name="car_error_server_unreachable">Server not reachable</string>
+    <string name="car_error_nothing_found">Nothing found for “%1$s”</string>
+    <string name="car_error_nothing_downloaded">Nothing downloaded matches “%1$s”</string>
+    <string name="car_error_nothing_playable">Nothing playable here</string>
+    <string name="car_error_unavailable">Not available</string>
 </resources>

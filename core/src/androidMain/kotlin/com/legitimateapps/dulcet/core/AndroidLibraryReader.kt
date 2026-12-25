@@ -148,6 +148,8 @@ public class AndroidLibraryReader internal constructor(
     // What the platform last reported, applied again to a session built after a failed setup.
     @Volatile internal var serverAvailableForPlayback = true
         private set
+    /** False once the reader observed the server unreachable; true otherwise. */
+    public val isServerReachable: Boolean get() = serverAvailableForPlayback
     @Volatile internal var automaticDownloadsMayStart = false
         private set
     private var reportedReachable: Boolean? = null

@@ -7,37 +7,32 @@ import android.net.Network
 import android.net.LinkProperties
 import com.legitimateapps.dulcet.core.ConnectionNetworkEvents
 import android.net.NetworkCapabilities
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Binder
 import android.os.IBinder
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaLibraryService
-import androidx.media3.common.ForwardingPlayer
-import androidx.media3.common.MediaItem
+import androidx.media3.session.SessionCommand
 import androidx.media3.common.Player
 import androidx.media3.common.MediaMetadata
-import com.google.common.util.concurrent.Futures
-import com.google.common.util.concurrent.ListenableFuture
+import androidx.media3.common.SimpleBasePlayer
 import com.legitimateapps.dulcet.AndroidAccountCredentialStore
 import com.legitimateapps.dulcet.CredentialStoreException
-import com.legitimateapps.dulcet.core.AndroidLocalPlaybackSource
-import com.legitimateapps.dulcet.core.AndroidPlaybackController
+import com.legitimateapps.dulcet.core.*
 import com.legitimateapps.dulcet.downloads.AndroidDownloads
 import com.legitimateapps.dulcet.library.SavedAccountConnection
-import com.legitimateapps.dulcet.core.NetworkCostClass
-import com.legitimateapps.dulcet.core.PlaybackEndpointAccount
+import com.legitimateapps.dulcet.shared.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 
 /** One owner for playback across both native shells, activity recreation and backgrounding. */
@@ -45,6 +40,8 @@ class PlaybackService : MediaLibraryService() {
     var playback: AndroidPlaybackController? = null
         private set
     private var session: MediaLibrarySession? = null
+    private var surfacePlayer: SessionSurfacePlayer? = null
+    private var libraryCallback: SystemMediaLibrary? = null
     var unavailableReason: String = "Connect an account before playing."
         private set
     inner class LocalBinder : Binder() { val service: PlaybackService get() = this@PlaybackService }
@@ -66,12 +63,17 @@ class PlaybackService : MediaLibraryService() {
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             ConnectionNetworkEvents.topologyChanged()
+            val changed = !networkAvailable
             networkAvailable = true
             playback?.setNetworkAvailable(true)
+            libraryCallback?.notifyNetworkChanged(available = true, changed = changed)
         }
         override fun onLost(network: Network) {
-            networkAvailable = getSystemService(ConnectivityManager::class.java)?.activeNetwork != null
+            val next = getSystemService(ConnectivityManager::class.java)?.activeNetwork != null
+            val changed = next != networkAvailable
+            networkAvailable = next
             playback?.setNetworkAvailable(networkAvailable)
+            if (changed) libraryCallback?.notifyNetworkChanged(available = next, changed = true)
         }
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
             val next = network to NetworkCapabilities(capabilities)
@@ -116,9 +118,16 @@ class PlaybackService : MediaLibraryService() {
     /** The account [playback] was built for; its credentials are the controller's for its life. */
     private var playbackAccountId: String? = null
     private var playbackEndpointAccount: PlaybackEndpointAccount? = null
-    private var widgetJob: Job? = null
+    private var stateJob: Job? = null
     private var widgetMetadataListener: Player.Listener? = null
+    private var favouriteWatch: AndroidLibraryFavouriteWatch? = null
+    private var watchedTrackRawId: String? = null
+    private var currentFavourite: Boolean? = null
+    private var lastArtworkTrackId: String? = null
+    private var lastWidgetDisplay: WidgetDisplay? = null
+    private var lastButtonState: ButtonState? = null
     private data class WidgetDisplay(val title: String, val subtitle: String, val playing: Boolean, val hasSession: Boolean, val needsReconnect: Boolean)
+    private data class ButtonState(val hasSession: Boolean, val canFavourite: Boolean, val favourite: Boolean, val canShuffleRepeat: Boolean, val shuffle: Boolean, val repeatMode: AndroidRepeatMode)
 
     /**
      * The controller for the account saved NOW, created once one exists. The service may have been
@@ -141,16 +150,17 @@ class PlaybackService : MediaLibraryService() {
         val activeId = store.activeAccountId()
         val account = try { store.load() }
         catch (_: CredentialStoreException) {
-            releasePlayback()
+            if (playback != null) releasePlayback()
             unavailableReason = "Saved credentials are unavailable. Reconnect your account."
             return null
-        } ?: run { releasePlayback(); return null }
+        } ?: run { if (playback != null) releasePlayback(); return null }
         if (!com.legitimateapps.dulcet.core.MediaBindingIdentity.isValidBinding(account.id, account.serverUrl, account.username)) {
             unavailableReason = "Saved server details are invalid. Reconnect your account."
             return null
         }
-        if (activeId != account.id) { releasePlayback(); return null }
+        if (activeId != account.id) { if (playback != null) releasePlayback(); return null }
         val endpoint = PlaybackEndpointAccount(account.id, account.serverUrl, account.username, account.password, account.allowLocalHttp)
+        SystemArtworkProvider.registerAccount(endpoint)
         playback?.let { existing ->
             if (activeId == account.id && existing.refreshAccount(endpoint)) {
                 // The local-source closure may retain this adapter without reopening the factory.
@@ -194,85 +204,168 @@ class PlaybackService : MediaLibraryService() {
         playback = controller
         playbackAccountId = account.id
         playbackEndpointAccount = endpoint
-        widgetJob?.cancel()
-        widgetJob = serviceScope.launch {
-            controller.state.map { WidgetDisplay(it.title, it.artist ?: it.album ?: "", it.playWhenReady, it.hasSession, it.needsReconnect) }
-                .distinctUntilChanged().collect { shown ->
-                    PlaybackWidgetState.publish(this@PlaybackService, shown.title, shown.subtitle, shown.playing, shown.hasSession, shown.needsReconnect)
-                }
-        }
+        lastArtworkTrackId = null; lastWidgetDisplay = null; lastButtonState = null
+        val surface = SessionSurfacePlayer(applicationContext, controller).also { surfacePlayer = it }
         widgetMetadataListener = object : Player.Listener {
             override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
-                PlaybackWidgetState.artwork(this@PlaybackService, mediaMetadata.artworkData)
+                val bytes = mediaMetadata.artworkData
+                if (bytes != null || playback?.state?.value?.artworkKey.isNullOrBlank()) PlaybackWidgetState.artwork(this@PlaybackService, bytes)
             }
         }.also { controller.sessionPlayer.addListener(it) }
-        PlaybackWidgetState.artwork(this, controller.sessionPlayer.mediaMetadata.artworkData)
-        val sessionPlayer = object : ForwardingPlayer(controller.sessionPlayer) {
-            override fun getAvailableCommands(): Player.Commands = super.getAvailableCommands().buildUpon()
-                .add(Player.COMMAND_SET_MEDIA_ITEM).add(Player.COMMAND_CHANGE_MEDIA_ITEMS).build()
-            override fun isCommandAvailable(command: Int) = availableCommands.contains(command)
-            // External selections are resolved by SystemMediaLibrary, then enter core playQueue.
-            override fun setMediaItems(items: MutableList<MediaItem>, resetPosition: Boolean) = Unit
-            override fun setMediaItems(items: MutableList<MediaItem>, startIndex: Int, startPositionMs: Long) = Unit
-            override fun setMediaItems(items: MutableList<MediaItem>) = Unit
-            override fun clearMediaItems() = Unit
+        controller.sessionPlayer.mediaMetadata.artworkData?.let { PlaybackWidgetState.artwork(this, it) }
+        val existingSession = session
+        if (existingSession != null) {
+            existingSession.setPlayer(surface)
+            sessionActivity()?.let(existingSession::setSessionActivity)
+            existingSession.notifyChildrenChanged(SystemMediaLibrary.ROOT, Int.MAX_VALUE, null)
+        } else {
+            session = createSession(surface)
         }
-        val builder = MediaLibrarySession.Builder(this, sessionPlayer,
-            SystemMediaLibrary(this, serviceScope) { ensurePlayback() })
-        // Tapping the notification or lock-screen card opens this app's own Now Playing.
-        val show = PlaybackIntents.showNowPlaying(this)
-        if (packageManager.resolveActivity(show, 0) != null)
-            builder.setSessionActivity(PendingIntent.getActivity(this, 0, show,
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
-        session = builder.build().also { addSession(it) }
+        stateJob?.cancel()
+        stateJob = serviceScope.launch { controller.state.collect(::onControllerState) }
         return controller
     }
 
-    /**
-     * Ends playback for an account that is signing out (spec §14.7): stops the session, removes
-     * and releases the media session, and closes the controller, which held that account's
-     * credentials. The next [ensurePlayback] builds a controller from whatever account is then
-     * saved, so a later account never inherits this one's controller. A no-op without one.
-     */
-    fun releasePlayback() {
-        val controller = playback ?: return
+    @OptIn(UnstableApi::class)
+    private fun createSession(player: Player): MediaLibrarySession {
+        val callback = SystemMediaLibrary(this, serviceScope, { ensurePlayback() }, { networkAvailable }, ::toggleCurrentFavourite)
+            .also { libraryCallback = it }
+        val builder = MediaLibrarySession.Builder(this, player, callback)
+            .setLibraryErrorReplicationMode(MediaLibrarySession.LIBRARY_ERROR_REPLICATION_MODE_NON_FATAL)
+        sessionActivity()?.let(builder::setSessionActivity)
+        return builder.build().also { callback.attach(it); addSession(it) }
+    }
+
+    private fun sessionActivity(): PendingIntent? {
+        val show = PlaybackIntents.showNowPlaying(this)
+        return if (packageManager.resolveActivity(show, 0) != null) {
+            PendingIntent.getActivity(this, 0, show, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        } else null
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun onControllerState(state: AndroidPlaybackState) {
+        surfacePlayer?.sync(state)
+        val entry = (state.currentIndex ?: state.queue.lastIndex.takeIf { it >= 0 })?.let(state.queue::getOrNull)
+        val track = entry?.track
+        entry?.queueEntryId?.let { id ->
+            if (lastArtworkTrackId != null && lastArtworkTrackId != id && playback?.sessionPlayer?.mediaMetadata?.artworkData == null) {
+                PlaybackWidgetState.artwork(this, null)
+            }
+            lastArtworkTrackId = id
+        }
+        val hasDisplay = state.hasSession || track != null
+        val title = state.title.ifBlank { track?.title.orEmpty() }
+        val subtitle = state.artist ?: state.album ?: track?.artist ?: track?.album ?: ""
+        if (!hasDisplay || title.isNotBlank()) {
+            val widget = WidgetDisplay(title, subtitle, state.playWhenReady, hasDisplay, state.needsReconnect)
+            if (widget != lastWidgetDisplay) {
+                lastWidgetDisplay = widget
+                PlaybackWidgetState.publish(this, widget.title, widget.subtitle, widget.playing, widget.hasSession, widget.needsReconnect)
+            }
+        }
+        val favTrackId = if (state.hasSession) track?.takeIf { it.service == null }?.rawId else null
+        if (favTrackId != watchedTrackRawId) {
+            favouriteWatch?.close(); favouriteWatch = null; watchedTrackRawId = favTrackId; currentFavourite = null
+            if (favTrackId != null) {
+                activeReader()?.let { r ->
+                    favouriteWatch = r.watchFavourite(AndroidLibraryEntity(AndroidLibraryEntityKind.Track, favTrackId)) { fav ->
+                        currentFavourite = fav; playback?.state?.value?.let(::updateSessionButtons)
+                    }
+                }
+            }
+        }
+        updateSessionButtons(state)
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun updateSessionButtons(state: AndroidPlaybackState) {
+        val currentSession = session ?: return
+        val track = if (state.hasSession) state.currentIndex?.let(state.queue::getOrNull)?.track else null
+        val next = ButtonState(state.hasSession, track != null && track.service == null, currentFavourite == true,
+            state.hasSession && state.station == null, state.shuffle, state.repeatMode)
+        if (next == lastButtonState) return
+        lastButtonState = next
+        fun btn(icon: Int, label: Int, action: String) = CommandButton.Builder(icon)
+            .setDisplayName(getString(label)).setSessionCommand(SessionCommand(action, Bundle.EMPTY))
+            .setSlots(CommandButton.SLOT_OVERFLOW).build()
+        val buttons = buildList {
+            if (next.canFavourite) add(btn(
+                if (next.favourite) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED,
+                if (next.favourite) R.string.library_favourite_remove else R.string.library_favourite_add, ACTION_TOGGLE_FAVOURITE))
+            if (next.canShuffleRepeat) {
+                add(btn(if (next.shuffle) CommandButton.ICON_SHUFFLE_ON else CommandButton.ICON_SHUFFLE_OFF,
+                    if (next.shuffle) R.string.car_shuffle_on else R.string.car_shuffle_off, ACTION_TOGGLE_SHUFFLE))
+                val (icon, label) = when (next.repeatMode) {
+                    AndroidRepeatMode.Off -> CommandButton.ICON_REPEAT_OFF to R.string.car_repeat_off
+                    AndroidRepeatMode.All -> CommandButton.ICON_REPEAT_ALL to R.string.car_repeat_all
+                    AndroidRepeatMode.One -> CommandButton.ICON_REPEAT_ONE to R.string.car_repeat_one
+                }
+                add(btn(icon, label, ACTION_CYCLE_REPEAT))
+            }
+        }
+        currentSession.setMediaButtonPreferences(buttons)
+    }
+
+    private fun activeReader(): AndroidLibraryReader? = playbackEndpointAccount?.let { ep ->
+        AndroidLibraryReader.forAccount(this, AndroidLibraryReaderAccount(ep.providerInstanceId, ep.normalizedBaseUrl, ep.username, ep.password, ep.allowLocalHttp), false)
+    }
+
+    private fun toggleCurrentFavourite(): Boolean {
+        val state = playback?.state?.value ?: return false
+        val track = if (state.hasSession) state.currentIndex?.let(state.queue::getOrNull)?.track else null
+        if (track == null || track.service != null) return false
+        val ok = activeReader()?.toggleFavourite(AndroidLibraryEntity(AndroidLibraryEntityKind.Track, track.rawId)) == true
+        if (ok) { currentFavourite = !(currentFavourite == true); updateSessionButtons(state) }
+        return ok
+    }
+
+    private fun teardownPlayback(stopController: Boolean) {
+        favouriteWatch?.close(); favouriteWatch = null; watchedTrackRawId = null; currentFavourite = null
         widgetMetadataListener?.let { playback?.sessionPlayer?.removeListener(it) }; widgetMetadataListener = null
-        widgetJob?.cancel(); widgetJob = null
-        PlaybackWidgetState.publish(this, "Dulcet", "Open your music library", false)
-        controller.stop()
+        stateJob?.cancel(); stateJob = null
+        libraryCallback?.close(); libraryCallback = null
+        lastArtworkTrackId = null; lastWidgetDisplay = null; lastButtonState = null
+        if (stopController) playback?.stop()
         session?.let { removeSession(it); it.release() }
-        controller.close()
-        session = null
-        playback = null
-        playbackAccountId = null
-        playbackEndpointAccount = null
+        playback?.close()
+        session = null; surfacePlayer = null; playback = null; playbackAccountId = null; playbackEndpointAccount = null
+    }
+
+    /** Ends playback for sign-out (spec §14.7) and always clears the widget, even without a live controller. */
+    fun releasePlayback() {
+        SystemArtworkProvider.clearAccount(playbackAccountId)
+        PlaybackWidgetState.clear(this)
+        teardownPlayback(stopController = true)
     }
 
     override fun onBind(intent: Intent?): IBinder? =
         if (intent?.action == LOCAL_BIND) LocalBinder() else super.onBind(intent)
 
+    @OptIn(UnstableApi::class)
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
         ensurePlayback()
-        return session
+        return session ?: createSession(
+            object : SimpleBasePlayer(Looper.getMainLooper()) { override fun getState(): State = State.Builder().build() },
+        ).also { session = it }
     }
 
     override fun onDestroy() {
-        widgetMetadataListener?.let { playback?.sessionPlayer?.removeListener(it) }; widgetMetadataListener = null
         serviceScope.cancel()
-        PlaybackWidgetState.publish(this, "Dulcet", "Open your music library", false)
+        PlaybackWidgetState.markStopped(this)
         if (networkCallbackRegistered) {
             networkCallbackRegistered = false
             runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(networkCallback) }
         }
-        session?.let { removeSession(it); it.release() }
-        playback?.close()
-        session = null
-        playback = null
+        teardownPlayback(stopController = false)
         super.onDestroy()
     }
 
     companion object {
         const val LOCAL_BIND = "com.legitimateapps.dulcet.playback.BIND"
+        const val ACTION_TOGGLE_FAVOURITE = "com.legitimateapps.dulcet.action.TOGGLE_FAVOURITE"
+        const val ACTION_TOGGLE_SHUFFLE = "com.legitimateapps.dulcet.action.TOGGLE_SHUFFLE"
+        const val ACTION_CYCLE_REPEAT = "com.legitimateapps.dulcet.action.CYCLE_REPEAT"
 
         /** Sign-out release binds in flight ([releasePlaybackForSignOut]); while any is, onCreate builds nothing. */
         internal val releaseBindings = java.util.concurrent.atomic.AtomicInteger(0)
