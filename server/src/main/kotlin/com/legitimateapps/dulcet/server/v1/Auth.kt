@@ -650,7 +650,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             if(pending!=null && pending.expires>clock() && pending.attempts<5 && !pending.used) {
                 db.write { execute("UPDATE api_authorization SET browser_hash=? WHERE id=?",sha(browser),pending.id) }
                 call.respondText(form(ClientIdentity(pending.clientId,pending.clientName,pending.verified),pending.scopes,mapOf("user_code" to code!!),true),ContentType.Text.Html)
-            } else call.respondText("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Dulcet device approval</title><form method=\"get\" action=\"/device\"><label>Device code <input name=\"user_code\" required></label><button>Review app</button></form></html>",ContentType.Text.Html)
+            } else call.respondText("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Dulcet device approval</title><form method=\"get\" action=\"device\"><label>Device code <input name=\"user_code\" required></label><button>Review app</button></form></html>",ContentType.Text.Html)
         }
         post("/device") { oauth(call) {
             val f=call.receiveParameters();limited(call,"device-approval")
