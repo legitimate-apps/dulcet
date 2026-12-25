@@ -3776,7 +3776,7 @@ struct DulcetReaderTrackListPage: View {
         }
 #if os(macOS)
         if rows.isEmpty, !window.items.isEmpty {
-            DulcetMacNothingFound().frame(maxWidth: .infinity)
+            DulcetMacNothingFound(underHeader: true).frame(maxWidth: .infinity)
         } else if kind == .album, rows.count == window.items.count {
             DulcetMacAlbumLastLine(window: window, countsWholeAlbum: showCompleteAlbum == nil)
         }
