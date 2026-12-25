@@ -1711,7 +1711,12 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     /// Current playback comes before the preload (spec §12.8), on the link too. Everything that ends
     /// the wait is an event, so ``emit(_:)`` settles this each time.
     private func settlePreparation() {
-        guard let preloaded else { current?.loader.stepAside(false); return }
+        guard let preloaded else {
+            current?.loader.stepAside(false)
+            current?.loader.setDeferMetadataRefill(false)
+            return
+        }
+        current?.loader.setDeferMetadataRefill(!preloaded.loader.isWhole)
         let waits = current.map {
             $0.playRequested && !$0.endEmitted && !$0.failureEmitted &&
                 ($0.isSeeking || !$0.readyEmitted || $0.buffering || needsWholeLink)

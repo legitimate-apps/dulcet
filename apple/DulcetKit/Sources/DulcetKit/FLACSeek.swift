@@ -208,6 +208,8 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
     /// Where the player itself is reading. At times it does go on in the next song, and then nothing is read twice.
     private var reads: [Int] = []
     private var contiguousEnd = 0
+    private var audioComplete = false
+    private var defersMetadataRefill = false
     private var metadataStarted = false
     /// Metadata the start skipped over, read later so that a complete listen can keep the file.
     private var skipped: [Range<Int>] = []
@@ -299,7 +301,7 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
             count = piece(start, min(131072, idx.length - start), idx)
         } else {
             guard whole, start == idx.length, let gap = skipped.first, !metadataStarted,
-                  source is DulcetCachingPlaybackResource else { return done }
+                  mayRefillMetadata else { return done }
             (start, count) = (gap.lowerBound, min(262144, gap.count))
         }
         var ended: DulcetPlaybackResourceLoadOutcome?
@@ -356,15 +358,29 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
             }
         }
         // Artwork can be much larger than the header. Skip it on startup,
-        // but let a complete sequential listen promote an original file.
+        // and only refill once the song's audio is wholly loaded and not competing with the next song.
         // A tail probe or a jump over a hole must never start a refill.
         if start <= max(idx.audio, contiguousEnd) { contiguousEnd = max(contiguousEnd, end) }
-        if contiguousEnd >= min(idx.length, idx.audio + 524288), idx.audio > Self.firstRead, !metadataStarted,
-           source is DulcetCachingPlaybackResource {
-            metadataStarted = true
-            refill(skipped)
+        if contiguousEnd >= idx.length {
+            audioComplete = true
+            startMetadataRefillIfReady()
         }
         return result
+    }
+
+    private var mayRefillMetadata: Bool {
+        !DulcetLowDataMode.isOn && (source as? DulcetCachingPlaybackResource)?.cachesRemoteResponses == true
+    }
+
+    func setDeferMetadataRefill(_ deferRefill: Bool) {
+        defersMetadataRefill = deferRefill
+        if !deferRefill { startMetadataRefillIfReady() }
+    }
+
+    private func startMetadataRefillIfReady() {
+        guard audioComplete, !defersMetadataRefill, !metadataStarted, !skipped.isEmpty, mayRefillMetadata else { return }
+        metadataStarted = true
+        refill(skipped)
     }
 
     // A short track may hand off immediately after the last audio byte.
@@ -373,7 +389,7 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
         Task(priority: .utility) { [source] in
             for gap in gaps {
                 var at = gap.lowerBound
-                while at < gap.upperBound, !Task.isCancelled {
+                while at < gap.upperBound, !Task.isCancelled, !DulcetLowDataMode.isOn {
                     let range = DulcetPlaybackByteRange(start: Int64(at),
                         endInclusive: Int64(min(gap.upperBound, at + 262144)-1))
                     guard case let .loaded(data, _) = await FLACProbe().read(source, range),
@@ -527,9 +543,11 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
                             let footer = try await bytes(idx.length-160, 160, idx)
                             j = Self.audioEnd(raw, from: i, footer: footer, length: j)
                             if !trailerStarted, contiguousEnd >= point.offset + raw.count,
-                               contiguousEnd < idx.length-160, source is DulcetCachingPlaybackResource {
+                               contiguousEnd < idx.length-160 {
                                 trailerStarted = true
-                                refill([contiguousEnd..<(idx.length-160)])
+                                skipped.append(contiguousEnd..<(idx.length-160))
+                                audioComplete = true
+                                startMetadataRefillIfReady()
                             }
                         }
                     } else {

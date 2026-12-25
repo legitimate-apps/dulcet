@@ -2437,6 +2437,7 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     /// How long the song is, while it is to begin in one lot (``DulcetPlaybackLot``).
     private var lotOf: TimeInterval?
     private var stepsAside = false
+    private var defersMetadataRefill = false
 
     public var latestContentInformation: DulcetPlaybackContentInformation? {
         lock.lock()
@@ -2572,6 +2573,16 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     /// The audible song comes first (spec §12.8): while it waits for bytes, the song prepared behind it
     /// starts no further transfer. The one under way is left to finish, and nothing is thrown away.
     func setHeld(_ held: Bool) { resource.holdTransfers(held) }
+
+    func setDeferMetadataRefill(_ deferRefill: Bool) {
+        guard let song = resource as? PaddedFLAC else { return }
+        let changed = lock.withLock { () -> Bool in
+            guard defersMetadataRefill != deferRefill else { return false }
+            defersMetadataRefill = deferRefill
+            return true
+        }
+        if changed { Task { await song.setDeferMetadataRefill(deferRefill) } }
+    }
 
     /// The player has asked for the song, and nothing of it is here yet.
     var awaitsFirstBytes: Bool { hasPendingRequests && lock.withLock { contentInformation == nil } }
