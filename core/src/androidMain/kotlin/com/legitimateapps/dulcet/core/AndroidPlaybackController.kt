@@ -279,8 +279,27 @@ public class AndroidPlaybackController internal constructor(
         return networkAvailable && (serverAvailable || localPlans == null || reconnecting)
     }
 
-    private var wire = boundaries?.wireTransport?.invoke(account)?.let { PlaybackWireClient(account, it) }
-        ?: PlaybackWireClient(account)
+    private fun retryWireTransport(transport: PlaybackEndpointTransport): PlaybackEndpointTransport =
+        object : PlaybackEndpointTransport {
+            private suspend inline fun <T> run(block: () -> T): T = try { block() }
+            catch (first: Throwable) {
+                if (!first.isNetworkChanged()) throw first
+                try { block() }
+                catch (second: Throwable) {
+                    if (second.isNetworkChanged()) throw AuthenticatedEndpointFailure(DomainError.Transport.Unreachable)
+                    throw second
+                }
+            }
+            override suspend fun get(endpoint: String, parameters: Map<String, String>,
+                options: AuthenticatedEndpointRequestOptions) = run { transport.get(endpoint, parameters, options) }
+            override suspend fun postJson(endpoint: String, parameters: Map<String, String>,
+                jsonBody: String) = run { transport.postJson(endpoint, parameters, jsonBody) }
+            override fun close() = transport.close()
+        }
+
+    private var wire = PlaybackWireClient(account, retryWireTransport(
+        boundaries?.wireTransport?.invoke(account)
+            ?: KtorPlaybackEndpointTransport(account, null, null, systemHostResolver())))
     /** The person's streaming quality and the network the service last reported (spec §12.5). */
     private val streamingQuality = StreamingQualityPolicy()
     @Volatile private var requests = AuthenticatedEndpointClient(AuthenticatedEndpointCredentials(
@@ -1631,8 +1650,19 @@ public class AndroidPlaybackController internal constructor(
     private data class Song(val container: AudioContainer?, val duration: kotlin.time.Duration?, val track: AndroidTrack)
     private suspend fun loadSong(rawId: String): Song {
         val authorization = AndroidServerIdentity.authorizationEpoch(account.providerInstanceId)
-        if (!authorizesRemoteReply(authorization)) throw CancellationException("metadata authorization retired")
-        val response = boundaries?.loadSong?.invoke(rawId) ?: requests.request("getSong", mapOf("id" to rawId))
+        suspend fun fetch(): AuthenticatedEndpointResponse {
+            if (!authorizesRemoteReply(authorization)) throw CancellationException("metadata authorization retired")
+            return boundaries?.loadSong?.invoke(rawId) ?: requests.request("getSong", mapOf("id" to rawId))
+        }
+        val response = try { fetch() }
+        catch (first: Throwable) {
+            if (!first.isNetworkChanged()) throw first
+            try { fetch() }
+            catch (second: Throwable) {
+                if (second.isNetworkChanged()) throw AndroidPlaybackIOException(DomainError.Transport.Unreachable)
+                throw second
+            }
+        }
         if (!authorizesRemoteReply(authorization)) throw CancellationException("metadata authorization retired")
         val envelope = parseLibraryEnvelope(response.body.decodeToString())
         if (response.statusCode == 429) {
@@ -1779,6 +1809,7 @@ public class AndroidPlaybackController internal constructor(
         if (contactOpen()) return false
         heldStart = directive
         if (wantsPlay) { wantsPlay = false; needsReconnect = true }
+        waitingGuard.release()
         publish()
         return true
     }
@@ -1788,7 +1819,7 @@ public class AndroidPlaybackController internal constructor(
         knownSong: Song? = null,
         authorization: Long? = AndroidServerIdentity.authorizationEpoch(account.providerInstanceId),
     ) {
-        if (!directive.shouldAutoPlay) wantsPlay = false
+        if (!directive.shouldAutoPlay) { wantsPlay = false; waitingGuard.release() }
         // The last line of defence: nothing is requested for another account's song.
         if (directive.itemId.providerInstanceId != account.providerInstanceId) {
             failure = DomainError.Auth.Forbidden; publish(); return
@@ -1832,6 +1863,7 @@ public class AndroidPlaybackController internal constructor(
                             queue.snapshot().currentSession?.playbackSessionId != session) return false
                         if (authorization != AndroidServerIdentity.authorizationEpoch(account.providerInstanceId)) {
                             wantsPlay = false
+                            waitingGuard.release()
                             failure = DomainError.Protocol.ServerIdentityChanged
                             android.util.Log.d("DulcetPlayQueue", "refused held-authorization generation=$generation")
                             publish()
@@ -1931,13 +1963,23 @@ public class AndroidPlaybackController internal constructor(
                     song.container ?: transcode, false, ANDROID_PROFILE,
                     LegacyPlaybackPreference(if (song.container == null) transcode else null, null))
                     .withStreamingQuality(streamingQuality.currentQuality)
-                val result = boundaries?.resolve?.invoke(request) ?: if (heldRouteFailureAttempt != null && directive.resumePosition?.isPositive() == true)
+                val result = boundaries?.resolve?.let { resolve ->
+                    try { resolve(request) }
+                    catch (first: Throwable) {
+                        if (!first.isNetworkChanged()) throw first
+                        try { resolve(request) }
+                        catch (second: Throwable) {
+                            if (second.isNetworkChanged()) PlaybackResolutionResult.Failed(DomainError.Transport.Unreachable)
+                            else throw second
+                        }
+                    }
+                } ?: if (heldRouteFailureAttempt != null && directive.resumePosition?.isPositive() == true)
                     wire.resolveForRouteRecovery(request, directive.resumePosition)
                 else wire.resolve(request)
                 if (generation != requestGeneration || queue.snapshot().currentSession?.playbackSessionId != session || closed) return@launch
                 if (!authorized()) return@launch
                 when (result) {
-                    is PlaybackResolutionResult.Failed -> if (!tryOfflineCacheFallback(result.error)) failBeforeStart(directive, result.error)
+                    is PlaybackResolutionResult.Failed -> if (!tryOfflineCacheFallback(result.error)) failBeforeStart(directive, result.error, generation)
                     is PlaybackResolutionResult.Resolved -> {
                         command(PlaybackCommand.Stop(id()))
                         activePlan = result.plan; currentStartDirective = null
@@ -2008,7 +2050,7 @@ public class AndroidPlaybackController internal constructor(
             }
             publish()
             transition.startDirective?.let { start(it) }
-        } else { failure = error; publish() }
+        }
     }
 
     private fun canRecoverRoute(attempt: AttemptId, error: DomainError, afterProgress: Boolean = false): Boolean {
@@ -2038,13 +2080,13 @@ public class AndroidPlaybackController internal constructor(
         waitingGuard.release()
     }
 
-    private fun wakeRouteRecoveryNow(topologyChanged: Boolean = false) {
-        val attempt = heldRouteFailureAttempt ?: return
+    private fun wakeRouteRecoveryNow(topologyChanged: Boolean = false, cutHangingStart: Boolean = topologyChanged) {
+        val attempt = heldRouteFailureAttempt ?: currentStartDirective?.attemptId ?: return
         if (closed || !ownsActiveQueue() || !contactOpen() || !wantsPlay || !networkAvailable ||
             routeRecoveryInterrupted || resolution?.isActive == true) return
         if (queue.snapshot().currentSession?.currentAttempt?.attemptId != attempt) return
         if (startJob?.isActive == true) {
-            val dir = currentStartDirective?.takeIf { topologyChanged && activePlan == null && it.attemptId == attempt }
+            val dir = currentStartDirective?.takeIf { cutHangingStart && activePlan == null && it.attemptId == attempt }
             if (dir != null) {
                 pendingRecoveryWake = false; requestGeneration++; start(dir)
             } else pendingRecoveryWake = true
@@ -2103,7 +2145,7 @@ public class AndroidPlaybackController internal constructor(
         routeRecoveryJob = scope.launch {
             if (delayMs > 0L) delay(delayMs) else if (fromStartJob) yield()
             routeRecoveryJob = null
-            if (closed || !ownsActiveQueue() || !contactOpen() || !wantsPlay || routeRecoveryInterrupted ||
+            if (closed || !ownsActiveQueue() || !wantsPlay || routeRecoveryInterrupted ||
                 queue.snapshot().currentSession?.currentAttempt?.attemptId != attempt) return@launch
             if (!networkAvailable) { scheduleRouteRecovery(attempt, error, countEpisode = false); return@launch }
             val retry = queue.retryCurrentForRouteRecovery(wantsPlay)
@@ -2479,9 +2521,9 @@ public class AndroidPlaybackController internal constructor(
         retiredAutoplay?.cancel()
         autoplayAuthenticationRefused = false
         account = expected
-        wire = PlaybackWireClient(expected,
+        wire = PlaybackWireClient(expected, retryWireTransport(
             boundaries?.wireTransport?.invoke(expected)
-                ?: KtorPlaybackEndpointTransport(expected, null, null, systemHostResolver()),
+                ?: KtorPlaybackEndpointTransport(expected, null, null, systemHostResolver())),
             transcodeBudget = oldWire.transcodeBudget)
         requests = AuthenticatedEndpointClient(AuthenticatedEndpointCredentials(
             expected.normalizedBaseUrl, expected.username, expected.password, expected.allowLocalHttp), "playback.resource")
@@ -2545,11 +2587,14 @@ public class AndroidPlaybackController internal constructor(
                         controller.preloadRetryAttempts = 0
                         controller.preloadTriedBoundary = null
                     }
+                    val returned = available && !controller.serverAvailable
                     controller.serverAvailable = available
                     controller.queue.deviceSongsChanged()
                     if (available) {
-                        controller.activeDataSourceFactory?.wakeRetries(topologyChanged = false)
-                        controller.wakeRouteRecoveryNow()
+                        controller.activeDataSourceFactory?.wakeRetries(topologyChanged = false, abortOpening = true)
+                        controller.wakeRouteRecoveryNow(
+                            cutHangingStart = returned || controller.heldRouteFailureAttempt != null ||
+                                controller.boundaryRecoveryAttempt == controller.currentStartDirective?.attemptId)
                         controller.settlePreload()
                         controller.answerAutoplay()
                         controller.fillQueueMetadata()

@@ -12,6 +12,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -143,7 +144,9 @@ internal class AndroidPlaybackDataSourceFactory(
     fun outageExhausted(): Boolean = outageStartedAtMillis?.let {
         SystemClock.elapsedRealtime() - it >= AndroidPlaybackOutagePolicy.OUTAGE_MAX_MS
     } == true
-    fun wakeRetries(topologyChanged: Boolean) { activeSources.forEach { it.wakeRetries(topologyChanged) } }
+    fun wakeRetries(topologyChanged: Boolean, abortOpening: Boolean = topologyChanged) {
+        activeSources.forEach { it.wakeRetries(topologyChanged, abortOpening) }
+    }
     fun setPlaybackPaused(paused: Boolean) { activeSources.forEach { it.setPlaybackPaused(paused) } }
     fun abortAll() { activeSources.forEach { it.abort() } }
 
@@ -220,7 +223,12 @@ internal class AndroidPlaybackDataSourceFactory(
 
         private fun openAndValidate(position: Long, requestedLength: Long, isBeside: Boolean = false): OpenedSegment {
             val expectedTag = if (position > 0L) streamEtag else null
-            val loaded = resource.open(position, requestedLength, expectedTag)
+            val loaded = try {
+                resource.open(position, requestedLength, expectedTag)
+            } catch (_: NetworkChangedFailure) {
+                try { resource.open(position, requestedLength, expectedTag) }
+                catch (_: NetworkChangedFailure) { throw AndroidPlaybackIOException(DomainError.Transport.Unreachable) }
+            }
             if (isBeside && !stateLock.withLock { if (closed || aborted) false else { besideResponse = loaded; true } }) {
                 runCatching { loaded.close() }; throw AndroidPlaybackIOException(DomainError.Transport.Cancelled)
             }
@@ -275,7 +283,17 @@ internal class AndroidPlaybackDataSourceFactory(
                 throw AndroidPlaybackIOException(DomainError.Protocol.UnexpectedBinary)
             closed = false; aborted = false; paused = isPaused(); activeSources += this
             transferInitializing(dataSpec)
-            val opened = openAndValidate(dataSpec.position, nextRequestLength(dataSpec.length))
+            var topologyAborts = 0
+            lateinit var opened: OpenedSegment
+            while (true) {
+                try {
+                    opened = openAndValidate(dataSpec.position, nextRequestLength(dataSpec.length))
+                    break
+                } catch (error: AndroidPlaybackIOException) {
+                    if (error.error == DomainError.Transport.Cancelled && !aborted && !closed && topologyAborts++ < 2) continue
+                    throw error
+                }
+            }
             stateLock.withLock { installSegmentLocked(opened) }
             spec = dataSpec
             remaining = if (dataSpec.length != C.LENGTH_UNSET.toLong())
@@ -329,14 +347,14 @@ internal class AndroidPlaybackDataSourceFactory(
                     }
                     EOF -> {
                         if (exactRemaining?.let { it > 0 } != true) { current.authorizeRead(); return@closed C.RESULT_END_OF_INPUT }
-                        current.routeTransportFailure?.invoke()
+                        if (!aborted && !closed) current.routeTransportFailure?.invoke()
                         detachReader(); resumeAtCursor(cursor, immediate = false)
                     }
                     TOPOLOGY_RESET -> { detachReader(); resumeAtCursor(cursor, immediate = true) }
                     is Exception -> {
                         val ioErr = (item as? AndroidPlaybackIOException) ?: AndroidPlaybackIOException(DomainError.Transport.Unreachable)
                         if (!AndroidPlaybackOutagePolicy.isConnectivityLoss(ioErr.error) || ioErr.restartAtMediaTime) throw ioErr
-                        current.routeTransportFailure?.invoke()
+                        if (!aborted && !closed) current.routeTransportFailure?.invoke()
                         detachReader(); resumeAtCursor(cursor, immediate = false)
                     }
                 }
@@ -401,11 +419,12 @@ internal class AndroidPlaybackDataSourceFactory(
             while (true) {
                 val ready = stateLock.withLock {
                     if (aborted || closed) throw AndroidPlaybackIOException(DomainError.Transport.Cancelled)
-                    if (paused) {
+                    if (tryNow) { tryNow = false; wakePending = false; topologyWoken = false; true }
+                    else if (paused) {
                         while (paused && !aborted && !closed) awaitWake(null)
                         if (aborted || closed) throw AndroidPlaybackIOException(DomainError.Transport.Cancelled)
-                        outageStartedAtMillis = SystemClock.elapsedRealtime(); losses = 0; tryNow = true; wakePending = false; topologyWoken = false; true
-                    } else if (tryNow || wakePending) { tryNow = false; wakePending = false; topologyWoken = false; true }
+                        outageStartedAtMillis = SystemClock.elapsedRealtime(); losses = 0; wakePending = false; topologyWoken = false; true
+                    } else if (wakePending) { wakePending = false; topologyWoken = false; true }
                     else {
                         val elapsed = (SystemClock.elapsedRealtime() - (outageStartedAtMillis ?: started)).coerceAtLeast(0L)
                         val delay = AndroidPlaybackOutagePolicy.nextDataSourceDelayMs(losses, elapsed)
@@ -429,6 +448,7 @@ internal class AndroidPlaybackDataSourceFactory(
                     }
                     return
                 } catch (error: AndroidPlaybackIOException) {
+                    if (error.error == DomainError.Transport.Cancelled && !aborted && !closed) continue
                     if (error.restartAtMediaTime) restartAtMediaTimeFlag.set(true)
                     if (!AndroidPlaybackOutagePolicy.isConnectivityLoss(error.error) || error.restartAtMediaTime) throw error
                     losses++
@@ -476,15 +496,16 @@ internal class AndroidPlaybackDataSourceFactory(
             }
         }
 
-        fun wakeRetries(topologyChanged: Boolean) {
-            var abortOpen = false
+        fun wakeRetries(topologyChanged: Boolean, abortOpening: Boolean = topologyChanged) {
+            var shouldAbortOpen = false
             stateLock.withLock {
                 if (closed || aborted) return
                 wakePending = true
-                if (topologyChanged) { topologyWoken = true; abortOpen = true }
+                if (topologyChanged) topologyWoken = true
+                shouldAbortOpen = abortOpening
                 wakeSignal.signalAll()
             }
-            if (abortOpen) resource.abortOpening()
+            if (shouldAbortOpen) resource.abortOpening()
         }
 
         fun setPlaybackPaused(value: Boolean) = stateLock.withLock {
@@ -521,11 +542,11 @@ internal class AndroidPlaybackDataSourceFactory(
 
         private inline fun <T> closed(block: () -> T): T = try { block() }
         catch (error: AndroidPlaybackIOException) {
-            if (error.error.isRouteTransportFailure()) response?.routeTransportFailure?.invoke()
+            if (!aborted && !closed && error.error.isRouteTransportFailure()) response?.routeTransportFailure?.invoke()
             close(); throw error
         }
         catch (_: Exception) {
-            response?.routeTransportFailure?.invoke()
+            if (!aborted && !closed) response?.routeTransportFailure?.invoke()
             close(); throw AndroidPlaybackIOException(DomainError.Transport.Unreachable)
         }
     }
@@ -652,10 +673,12 @@ internal class AndroidHttpPlaybackResource(
     private val fixtureRequestOrigin: String? = null,
     private val currentAuthorizer: (() -> AuthenticatedEndpointClient?)? = null,
 ) : AndroidPlaybackResource {
-    private val openingConnections = CopyOnWriteArraySet<HttpURLConnection>()
+    private val openingConnections = ConcurrentHashMap<HttpURLConnection, AtomicBoolean>()
 
     override fun abortOpening() {
-        val active = openingConnections.toList()
+        val active = openingConnections.entries.mapNotNull { (conn, flag) ->
+            if (flag.compareAndSet(false, true)) conn else null
+        }
         if (active.isNotEmpty()) {
             AndroidPlaybackDataSourceFactory.IO_POOL.submit { active.forEach { runCatching { it.disconnect() } } }
         }
@@ -707,7 +730,8 @@ internal class AndroidHttpPlaybackResource(
             requireAuthorization()
             requireRouteAuthorization()
             val connection = URL(url).openConnection() as HttpURLConnection
-            openingConnections += connection
+            val abortedByUs = AtomicBoolean(false)
+            openingConnections[connection] = abortedByUs
             try {
                 connection.instanceFollowRedirects = false
                 connection.connectTimeout = 15_000
@@ -764,7 +788,7 @@ internal class AndroidHttpPlaybackResource(
                     hostHeader = target.hostHeader
                     logical = proposed
                     redirects++
-                    openingConnections -= connection
+                    openingConnections.remove(connection)
                     connection.disconnect()
                     continue
                 }
@@ -781,7 +805,7 @@ internal class AndroidHttpPlaybackResource(
                 val input = if (status >= 400) connection.errorStream ?: java.io.ByteArrayInputStream(byteArrayOf())
                     else connection.inputStream
                 requireAuthorization()
-                openingConnections -= connection
+                openingConnections.remove(connection)
                 val guardedInput = object : java.io.FilterInputStream(input) {
                     override fun read(): Int {
                         requireAuthorization()
@@ -801,8 +825,10 @@ internal class AndroidHttpPlaybackResource(
                     if (prepared.routeGeneration != null) response.routeTransportFailure = ::reportRouteFailure
                 }
             } catch (error: Exception) {
-                openingConnections -= connection
+                openingConnections.remove(connection)
                 connection.disconnect()
+                if (abortedByUs.get()) throw AndroidPlaybackIOException(DomainError.Transport.Cancelled)
+                if (error.isNetworkChanged()) throw NetworkChangedFailure()
                 if (error is AndroidPlaybackIOException) {
                     if (error.error.isRouteTransportFailure()) reportRouteFailure()
                 } else if (error is IOException) reportRouteFailure()
@@ -810,9 +836,13 @@ internal class AndroidHttpPlaybackResource(
             }
         }
         @Suppress("UNREACHABLE_CODE") throw IllegalStateException()
-    } catch (error: AndroidPlaybackIOException) { throw error }
+    } catch (error: NetworkChangedFailure) { throw error }
+    catch (error: AndroidPlaybackIOException) { throw error }
     catch (error: AuthenticatedEndpointFailure) { throw AndroidPlaybackIOException(error.error) }
-    catch (_: Exception) { throw AndroidPlaybackIOException(DomainError.Transport.Unreachable) }
+    catch (error: Exception) {
+        if (error.isNetworkChanged()) throw NetworkChangedFailure()
+        throw AndroidPlaybackIOException(DomainError.Transport.Unreachable)
+    }
 }
 
 /** The URL as the account names it: the pinned connection URL with its logical authority restored. */

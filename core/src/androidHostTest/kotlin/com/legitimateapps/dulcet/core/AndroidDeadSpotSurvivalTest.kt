@@ -12,6 +12,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.MainCoroutineDispatcher
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
@@ -345,6 +347,58 @@ class AndroidDeadSpotSurvivalTest {
         }
     }
 
+    /**
+     * (5) Passing a scrobble point in a dead spot triggers real ServerIdentityGate validation
+     * against the unreachable server; the already-verified account stays open (no false reconnect
+     * prompt), and Next plays cleanly once the line returns.
+     */
+    @Test fun scrobblePointInDeadSpotKeepsContactOpenAndPlaysNextWhenLineReturns() {
+        // 26 s WAV at 8 kHz mono (16 KB/s): 13 s scrobble threshold; 232 KB = 14.5 s buffered (< 15 s headroom, > 20 s left).
+        val bodies = mapOf("s1" to waveWithPattern(seconds = 26), "s2" to waveWithPattern(seconds = 20))
+        val cutGate = CountDownLatch(1)
+        try {
+            FaultServer(bodies).use { server ->
+                server.script("s1", Fault.PauseThenCutAndRefuse(232_000, cutGate), Fault.Complete)
+                Fixture(server.url, onDelivery = null).use { f ->
+                    val c = f.controller; c.setAutoplay(false); c.setCrossfade(0)
+                    c.playQueue(listOf(track("s1", 26_000), track("s2", 20_000)),
+                        0, AndroidQueueSource.Album, "Album", "alb-1")
+                    awaitUntil(10_000L, { "pos=${f.exo().currentPosition} buf=${f.exo().bufferedPosition}" }) {
+                        f.exo().bufferedPosition >= 14_000L && f.exo().currentPosition >= 1_000L
+                    }
+                    assertTrue(f.exo().currentPosition < 5_000L, "Control: offline before 13 s scrobble threshold and 20 s preload window")
+                    assertEquals(0, server.allRequests("s2"), "Control: s2 must not have been preloaded")
+                    server.refuseConnections = true
+                    cutGate.countDown()
+                    // Play past the 13 s scrobble point while offline so the real outbox worker runs validate().
+                    awaitUntil(15_000L, { "pos=${f.exo().currentPosition} refused=${server.refused.get()} verified=${AndroidServerIdentity.isVerified(OWNER)} reconnect=${c.state.value.needsReconnect}" }) {
+                        f.exo().currentPosition >= 13_500L && server.refused.get() >= 2
+                    }
+                    runBlocking { AndroidServerIdentity.awaitValidation(OWNER) }
+                    assertTrue(AndroidServerIdentity.isVerified(OWNER), "Unreachable validation must not revoke verified contact")
+                    assertTrue(f.serverContact.isOpen(), "Server contact must stay open across a dead spot")
+                    assertFalse(c.state.value.needsReconnect)
+
+                    c.next()
+                    awaitUntil(5_000L, { "state=${c.state.value}" }) {
+                        c.state.value.currentIndex == 1 && c.state.value.phase == "Buffering"
+                    }
+                    assertFalse(c.state.value.needsReconnect, "Next in a dead spot must wait without asking to reconnect")
+                    assertNull(c.state.value.error)
+
+                    server.refuseConnections = false
+                    AndroidPlaybackController.notifyServerAvailable(OWNER, true)
+                    awaitUntil(10_000L, { "idx=${c.state.value.currentIndex} phase=${c.state.value.phase} reconnect=${c.state.value.needsReconnect} err=${c.state.value.error}" }) {
+                        c.state.value.currentIndex == 1 && c.state.value.phase == "Progressing"
+                    }
+                    assertFalse(c.state.value.needsReconnect)
+                    assertNull(c.state.value.error)
+                    assertTrue(server.streamReqs("s2").isNotEmpty())
+                }
+            }
+        } finally { cutGate.countDown() }
+    }
+
     private sealed interface Fault {
         data class CutAfter(val bytes: Int) : Fault
         data class SilentAfter(val bytes: Int, val release: CountDownLatch) : Fault
@@ -402,7 +456,21 @@ class AndroidDeadSpotSurvivalTest {
                 val out = s.getOutputStream()
                 if (uri.path?.endsWith("/getSong.view") == true) {
                     songRequests.computeIfAbsent(id) { AtomicInteger() }.incrementAndGet()
-                    val json = """{"subsonic-response":{"status":"ok","song":{"id":"$id","title":"Song $id","duration":36,"suffix":"wav"}}}""".toByteArray()
+                    val dur = bodies[id]?.takeIf { it.size > 44 }?.let { b ->
+                        val rate = ByteBuffer.wrap(b, 28, 4).order(ByteOrder.LITTLE_ENDIAN).int.coerceAtLeast(1)
+                        ((b.size - 44) / rate).coerceAtLeast(1)
+                    } ?: 36
+                    val json = """{"subsonic-response":{"status":"ok","song":{"id":"$id","title":"Song $id","duration":$dur,"suffix":"wav"}}}""".toByteArray()
+                    out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${json.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                    out.write(json); out.flush(); return
+                }
+                if (uri.path?.endsWith("/ping.view") == true) {
+                    val json = """{"subsonic-response":{"status":"ok","version":"1.16.1","type":"dulcet","serverVersion":"1.0","openSubsonic":true}}""".toByteArray()
+                    out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${json.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                    out.write(json); out.flush(); return
+                }
+                if (uri.path?.endsWith("/scrobble.view") == true) {
+                    val json = """{"subsonic-response":{"status":"ok"}}""".toByteArray()
                     out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${json.size}\r\nConnection: close\r\n\r\n".toByteArray())
                     out.write(json); out.flush(); return
                 }
@@ -452,12 +520,19 @@ class AndroidDeadSpotSurvivalTest {
 
     private class Fixture(
         baseUrl: String,
-        onDelivery: (RecordedPlaybackEvent) -> Unit = {},
+        onDelivery: ((RecordedPlaybackEvent) -> Unit)? = {},
         localPlans: AndroidLocalPlaybackSource? = null,
     ) : AutoCloseable {
         private val context = RuntimeEnvironment.getApplication()
         private val dbName = "dead-spot-${UUID.randomUUID()}.db"
         val store = DulcetDatabaseStore.open(DulcetDriverFactory(context, dbName).createDriver())
+        val serverContact = object : AndroidServerContact {
+            override fun isChosen() = true
+            override fun isOpen() = AndroidServerIdentity.isVerified(OWNER)
+            override suspend fun awaitValidation() { AndroidServerIdentity.awaitValidation(OWNER) }
+            override suspend fun awaitOpen() { AndroidServerIdentity.verified.first { OWNER in it } }
+        }
+        init { runBlocking { AndroidServerIdentity.validate(OWNER) { null } } }
         val controller = AndroidPlaybackController(
             context, PlaybackEndpointAccount(OWNER, baseUrl, "fixture", "fixture", true),
             AndroidPlaybackControllerBoundaries(
@@ -478,6 +553,7 @@ class AndroidDeadSpotSurvivalTest {
                 enqueueDelivery = onDelivery,
                 localPlans = localPlans,
             ),
+            serverContact = serverContact,
         )
 
         fun exo(): ExoPlayer = (AndroidPlaybackController::class.java.getDeclaredField("engine")
@@ -491,7 +567,10 @@ class AndroidDeadSpotSurvivalTest {
                 mapOf("id" to id), base.resolutionRequest.copy(itemId = item))
         }
 
-        override fun close() { controller.close(); store.close(); context.deleteDatabase(dbName) }
+        override fun close() {
+            controller.close(); store.close(); context.deleteDatabase(dbName)
+            AndroidServerIdentity.requireValidation(OWNER)
+        }
     }
 
     @Implements(AudioTrack::class)

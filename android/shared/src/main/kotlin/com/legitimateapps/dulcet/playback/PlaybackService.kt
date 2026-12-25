@@ -76,9 +76,14 @@ class PlaybackService : MediaLibraryService() {
             val current = getSystemService(ConnectivityManager::class.java)?.activeNetwork
             val next = current != null
             val changed = next != networkAvailable
+            val switched = next && activeNetwork == network && current != network
             if (activeNetwork == network) activeNetwork = current
             networkAvailable = next
             playback?.setNetworkAvailable(networkAvailable)
+            if (switched) {
+                ConnectionNetworkEvents.topologyChanged()
+                playback?.notifyNetworkTopologyChanged(networkSwitched = true)
+            }
             if (changed) libraryCallback?.notifyNetworkChanged(available = next, changed = true)
         }
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
