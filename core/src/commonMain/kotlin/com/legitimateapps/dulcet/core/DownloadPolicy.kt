@@ -845,37 +845,63 @@ internal class DownloadPolicyEngine(
         return DownloadPromotionResult.Promoted(requireNotNull(ownedRecord(downloadId)))
     }
 
+    internal data class OriginalStreamCacheCandidate(
+        val sourcePath: Path,
+        val temporaryPath: Path,
+        val expectedContainer: AudioContainer,
+        val expectedLength: Long,
+    )
+
+    internal fun originalStreamCacheCandidates(downloadId: DownloadId): List<OriginalStreamCacheCandidate> {
+        requireReconciled()
+        val row = ownedRecord(downloadId) ?: return emptyList()
+        if (row.identity.transcodeProfile != DownloadIdentity.ORIGINAL_PROFILE ||
+            row.state == DownloadState.Complete || row.state == DownloadState.Stale
+        ) return emptyList()
+        return recordsForItem(row.identity.serverId, row.identity.rawId).mapNotNull { candidate ->
+            val expectedLength = candidate.exactByteLength?.takeIf { it > 0L } ?: return@mapNotNull null
+            if (candidate.downloadId == row.downloadId ||
+                candidate.state != DownloadState.Complete ||
+                parseStreamCacheQuality(candidate.identity.transcodeProfile) != StreamingQuality.Original ||
+                !files.destinationExists(candidate)
+            ) return@mapNotNull null
+            OriginalStreamCacheCandidate(
+                sourcePath = files.destinationPath(candidate),
+                temporaryPath = files.temporaryPath(row),
+                expectedContainer = candidate.expectedContainer,
+                expectedLength = expectedLength,
+            )
+        }
+    }
+
+    internal fun copyCandidateToTemporary(candidate: OriginalStreamCacheCandidate): Boolean =
+        files.copyFileToTemporary(candidate.sourcePath, candidate.temporaryPath)
+
+    internal fun completeOriginalStreamCachePromotion(
+        downloadId: DownloadId,
+        candidate: OriginalStreamCacheCandidate,
+    ): DownloadPromotionResult {
+        requireReconciled()
+        recordTransferQuality(downloadId, DownloadQuality.Original)
+        return promote(
+            downloadId = downloadId,
+            metadata = DownloadResponseMetadata(
+                contentType = "application/octet-stream",
+                contentLength = PlaybackContentLength.Exact(candidate.expectedLength),
+            ),
+            acceptedContainers = listOf(candidate.expectedContainer),
+        )
+    }
+
     /**
      * Takes over a complete original file already in the streaming cache for [downloadId], running
      * the same validation and atomic promotion as a freshly downloaded file. Returns null if no
      * valid cached original exists so the caller downloads from the server as usual.
      */
     fun promoteFromOriginalStreamCache(downloadId: DownloadId): DownloadPromotionResult? {
-        requireReconciled()
-        val row = ownedRecord(downloadId) ?: return null
-        if (row.identity.transcodeProfile != DownloadIdentity.ORIGINAL_PROFILE ||
-            row.state == DownloadState.Complete || row.state == DownloadState.Stale
-        ) return null
-        val candidates = recordsForItem(row.identity.serverId, row.identity.rawId).filter { candidate ->
-            candidate.downloadId != row.downloadId &&
-                candidate.state == DownloadState.Complete &&
-                parseStreamCacheQuality(candidate.identity.transcodeProfile) == StreamingQuality.Original &&
-                candidate.exactByteLength != null &&
-                candidate.exactByteLength > 0 &&
-                files.destinationExists(candidate)
-        }
-        for (cached in candidates) {
-            val expectedLength = cached.exactByteLength ?: continue
-            if (!files.copyToTemporary(files.destinationPath(cached), row)) continue
-            recordTransferQuality(downloadId, DownloadQuality.Original)
-            val result = promote(
-                downloadId = downloadId,
-                metadata = DownloadResponseMetadata(
-                    contentType = "application/octet-stream",
-                    contentLength = PlaybackContentLength.Exact(expectedLength),
-                ),
-                acceptedContainers = listOf(cached.expectedContainer),
-            )
+        for (candidate in originalStreamCacheCandidates(downloadId)) {
+            if (!copyCandidateToTemporary(candidate)) continue
+            val result = completeOriginalStreamCachePromotion(downloadId, candidate)
             if (result is DownloadPromotionResult.Promoted || result is DownloadPromotionResult.AlreadyPromoted) {
                 return result
             }
@@ -1420,6 +1446,7 @@ internal class DownloadPolicyEngine(
 internal class DownloadFileStore(
     rootPath: String,
     private val fileSystem: FileSystem,
+    private val cloneFile: (Path, Path) -> Boolean = { _, _ -> false },
 ) {
     private val root = rootPath.toPath(normalize = true)
     private val temporaryRoot = root / ".tmp"
@@ -1451,12 +1478,17 @@ internal class DownloadFileStore(
         fileSystem.write(temporaryPath(row)) { write(bytes) }
     }
 
-    fun copyToTemporary(source: Path, target: DownloadRecord): Boolean = try {
+    fun copyFileToTemporary(source: Path, temporaryDestination: Path): Boolean = try {
         ensureDirectories()
-        fileSystem.copy(source, temporaryPath(target))
+        fileSystem.delete(temporaryDestination, mustExist = false)
+        // Prefer an OS copy-on-write clone on the same volume; never move the cached source,
+        // because playback may still be reading it.
+        if (!cloneFile(source, temporaryDestination)) {
+            fileSystem.copy(source, temporaryDestination)
+        }
         true
     } catch (_: Throwable) {
-        deleteTemporary(target)
+        fileSystem.delete(temporaryDestination, mustExist = false)
         false
     }
 

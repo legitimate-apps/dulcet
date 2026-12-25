@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.core
 
+import okio.Path
 import okio.Path.Companion.toPath
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
@@ -16,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import app.cash.sqldelight.db.SqlDriver
 import com.legitimateapps.dulcet.database.DulcetDatabase
+import platform.Foundation.NSFileManager
 import platform.Foundation.timeIntervalSince1970
 import platform.Foundation.NSData
 import platform.Foundation.NSMutableData
@@ -660,7 +662,7 @@ public class AppleDownloadClient(
             DownloadServerSnapshot(durationMilliseconds.takeIf { it >= 0 }, null),
             credentialGeneration, wallClockMilliseconds)
         val db = requireNotNull(database).database
-        val enqueued = db.transactionWithResult {
+        db.transaction {
             val priorState = policy.record(identity)?.state
             policy.prepareManualRetryIfNeeded(identity, wallClockMilliseconds)
             val row = policy.enqueue(request)
@@ -670,13 +672,6 @@ public class AppleDownloadClient(
                 priorState in setOf(DownloadState.Interrupted, DownloadState.Complete, DownloadState.Stale)) {
                 // An explicit restart is a new intent, even when storage reuses the row.
                 clearMeteredOverride(row.downloadId)
-            }
-            row
-        }
-        if (downloadQuality == DownloadQuality.Original) {
-            val promoted = policy.promoteFromOriginalStreamCache(enqueued.downloadId)
-            if (promoted is DownloadPromotionResult.Promoted || promoted is DownloadPromotionResult.AlreadyPromoted) {
-                clearMeteredOverride(enqueued.downloadId)
             }
         }
         true
@@ -1723,7 +1718,7 @@ public class AppleDownloadClient(
         )
         return DownloadPolicyEngine(
             opened.database,
-            DownloadFileStore(downloadRootPath, okio.FileSystem.SYSTEM),
+            DownloadFileStore(downloadRootPath, okio.FileSystem.SYSTEM, ::cloneDownloadFileOnApple),
             keepsResumeDataInFiles = true,
         ).also {
             bindingPurgedDownloadIds = it.bindMedia(DownloadMediaBinding(
@@ -1744,16 +1739,27 @@ public class AppleDownloadClient(
     ): AppleDownloadPreparationOutcomeDto {
         val row = scheduled.record
         if (downloadQuality == DownloadQuality.Original) {
-            val promoted = requireNotNull(engine).promoteFromOriginalStreamCache(row.downloadId)
-            if (promoted is DownloadPromotionResult.Promoted || promoted is DownloadPromotionResult.AlreadyPromoted) {
-                clearMeteredOverride(row.downloadId)
-                return AppleDownloadPreparationOutcomeDto(
-                    prepared = null,
-                    terminalState = "downloaded",
-                    errorKind = null,
-                    retryNotBeforeWallClock = null,
-                    failedRawId = row.identity.rawId,
-                )
+            val policy = requireNotNull(engine)
+            for (candidate in policy.originalStreamCacheCandidates(row.downloadId)) {
+                val copied = withContext(Dispatchers.Default) {
+                    policy.copyCandidateToTemporary(candidate)
+                }
+                requireReconciled()
+                if (identityRejected) {
+                    return AppleDownloadPreparationOutcomeDto(null, "interrupted", "serverIdentityChanged", null)
+                }
+                if (!copied) continue
+                val promoted = policy.completeOriginalStreamCachePromotion(row.downloadId, candidate)
+                if (promoted is DownloadPromotionResult.Promoted || promoted is DownloadPromotionResult.AlreadyPromoted) {
+                    clearMeteredOverride(row.downloadId)
+                    return AppleDownloadPreparationOutcomeDto(
+                        prepared = null,
+                        terminalState = "downloaded",
+                        errorKind = null,
+                        retryNotBeforeWallClock = null,
+                        failedRawId = row.identity.rawId,
+                    )
+                }
             }
         }
         val identityFailure = validateServerIdentityForPreparation()
@@ -1913,6 +1919,10 @@ public class AppleDownloadClient(
         check(isMediaBindingCurrent()) { "media binding was revoked" }
     }
 }
+
+@OptIn(ExperimentalForeignApi::class)
+private fun cloneDownloadFileOnApple(source: Path, destination: Path): Boolean =
+    NSFileManager.defaultManager.copyItemAtPath(source.toString(), toPath = destination.toString(), error = null)
 
 private class AppleDownloadOperationImpl(
     scope: CoroutineScope,
