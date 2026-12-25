@@ -2155,7 +2155,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             ? Set(client?.automaticDownloadIdentifiers() ?? []) : []
         var going = 0
         for (identifier, task) in live.sorted(by: { $0.key < $1.key }) {
-            let comesByItself = task.taskDescription.map(automatic.contains) == true
+            let comesByItself = task.downloadIdentifier.map(automatic.contains) == true
             let waitsLong = need == .stillLoads || comesByItself && going >= Self.automaticAtOnce
             let waits = need == .now || waitsLong && canStopForLong(task)
             if comesByItself, !waits { going += 1 }
