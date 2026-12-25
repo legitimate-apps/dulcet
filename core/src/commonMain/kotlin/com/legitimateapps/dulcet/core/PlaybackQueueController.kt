@@ -553,10 +553,12 @@ internal class PlaybackQueueController(
      * starts after all of them. [session] is the order the server pinned for the next page, where it
      * sent one; the station keeps it, a relaunch included.
      *
-     * Leading songs already in the queue are dropped so a page that overlaps the last one after a
-     * library change does not repeat its tail, while songs after the first new one stay in the
-     * station's order when a page crosses into the next lap. A page of nothing but songs already in
-     * the queue is taken whole as the next lap, and no song is added twice in a row. A page with no
+     * On `StationSource.Server` stations, leading songs already in the queue are dropped so a page
+     * that overlaps the last one after a library change does not repeat its tail, while songs after
+     * the first new one stay in the station's order when a page crosses into the next lap and no
+     * song is added twice in a row. On plain-request stations, songs already in the queue are
+     * dropped throughout the page (small artist pools return heard songs alongside new ones), and a
+     * page of nothing but songs already in the queue is taken whole as the next lap. A page with no
      * songs at all starts the station again in a new order, and a station with none left ends, so
      * AutoPlay can carry on if it is on. The answer is taken for the station's place even if the
      * listener stepped back meanwhile.
@@ -575,17 +577,26 @@ internal class PlaybackQueueController(
         answeredAutoplayKey = key
         val awaited = finishedAwaitingAutoplayKey == key
         finishedAwaitingAutoplayKey = null
-        val playable = items.filter { it.itemId.providerInstanceId == serverId.value && canPlayItem(it.itemId) }
         val present = state.entries.mapTo(mutableSetOf()) { it.providerItemId.rawId }
-        val candidates = playable.dropWhile { it.itemId.rawId in present }.ifEmpty { playable }
-        var previous = state.entries.lastOrNull()?.providerItemId
-        val taken = buildList {
-            for (item in candidates) {
-                if (item.itemId != previous) {
-                    add(item)
-                    previous = item.itemId
+        val taken = if (station.source == StationSource.Server) {
+            val playable = items.filter { it.itemId.providerInstanceId == serverId.value && canPlayItem(it.itemId) }
+            val candidates = playable.dropWhile { it.itemId.rawId in present }.ifEmpty { playable }
+            var previous = state.entries.lastOrNull()?.providerItemId
+            buildList {
+                for (item in candidates) {
+                    if (item.itemId != previous) {
+                        add(item)
+                        previous = item.itemId
+                    }
                 }
             }
+        } else {
+            val playable = items
+                .filter { it.itemId.providerInstanceId == serverId.value && canPlayItem(it.itemId) }
+                .distinctBy { it.itemId.rawId }
+            val last = state.entries.lastOrNull()?.providerItemId
+            playable.filter { it.itemId.rawId !in present }
+                .ifEmpty { playable.dropWhile { it.itemId == last } }
         }
         emptyStationPages = if (taken.isEmpty()) emptyStationPages + 1 else 0
         if (emptyStationPages >= MAX_EMPTY_STATION_PAGES || (returned == 0 && station.nextOffset == 0)) {
