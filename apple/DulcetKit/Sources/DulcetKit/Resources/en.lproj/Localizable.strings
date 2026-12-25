@@ -379,6 +379,7 @@
 "genres.chooseOne" = "Select a Genre";
 "find.genres" = "Find in Genres";
 "artists.chooseOne" = "Select an Artist";
+"artists.all" = "All Artists";
 "miniPlayer.window" = "Mini Player";
 "miniPlayer.nothing" = "Not Playing";
 "miniPlayer.switch" = "Switch to Mini Player";

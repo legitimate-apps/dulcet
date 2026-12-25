@@ -15,10 +15,13 @@ struct DulcetMacArtistColumns: View {
                              symbol: "music.mic", chooseOne: DulcetStrings.artistsChooseOne, identifier: "dulcet.artists.list",
                              rowContentHeight: DulcetMacArtistRow.artworkSize(scaledArtworkSize) + 2 * DulcetSpacing.xs,
                              order: store.librarySession?.libraryDepth.sorts[isMyLibrary ? "myLibrary.artists" : "artists"] ?? "",
-                             left: store.sidebarMemory?.artist, onShow: { store.sidebarMemory?.artist = $0 }) { artist, choose in
+                             left: store.sidebarMemory?.artist, onShow: { store.sidebarMemory?.artist = $0 },
+                             all: .init(DulcetStrings.allArtists, symbol: "music.mic")) { artist, choose in
             DulcetMacArtistRow(artist: artist, onPress: choose)
         } page: { id in
-            if isMyLibrary {
+            if id == DulcetMacAllRow.id {
+                DulcetMacAllArtistsPage(artists: artists, listTitle: title, isMyLibrary: isMyLibrary)
+            } else if isMyLibrary {
                 DulcetLibraryArtistPage(id: id, listTitle: title)
             } else {
                 DulcetReaderArtistPage(id: id, listTitle: title)
@@ -44,6 +47,8 @@ struct DulcetMacListAndPage<Row: View, Page: View>: View {
     /// The one that was open when the page was left.
     var left: DulcetProviderItemID? = nil
     var onShow: (DulcetProviderItemID) -> Void = { _ in }
+    /// The row over the names whose page has all of them.
+    var all: DulcetMacAllRow? = nil
     @ViewBuilder let row: (DulcetReaderItem, _ choose: @escaping () -> Void) -> Row
     @ViewBuilder let page: (DulcetProviderItemID) -> Page
     @State private var chosen: DulcetProviderItemID?
@@ -83,14 +88,23 @@ struct DulcetMacListAndPage<Row: View, Page: View>: View {
     private var list: some View {
         ScrollViewReader { proxy in
             let found = DulcetMacTypedWords(text).find(in: items)
-            List(found, selection: $chosen) { item in
-                row(item) { chosen = item.id }
-                    .contextMenu { DulcetReaderItemMenuItems(item: item) }
+            let all = text.isEmpty ? all : nil
+            List(selection: $chosen) {
+                if let all {
+                    all.frame(height: rowContentHeight)
+                        .accessibilityAction(.default) { chosen = DulcetMacAllRow.id }
+                        .tag(DulcetMacAllRow.id)
+                }
+                ForEach(found) { item in
+                    row(item) { chosen = item.id }
+                        .contextMenu { DulcetReaderItemMenuItems(item: item) }
+                }
             }
             .listStyle(.inset)
             .environment(\.defaultMinListRowHeight, rowContentHeight + DulcetMetrics.macInsetListRowMargins)
             .background {
-                DulcetMacListKeepsPlace(ids: found.map(\.id), rowHeight: rowContentHeight + DulcetMetrics.macInsetListRowMargins,
+                DulcetMacListKeepsPlace(ids: (all == nil ? [] : [DulcetMacAllRow.id]) + found.map(\.id),
+                                        rowHeight: rowContentHeight + DulcetMetrics.macInsetListRowMargins,
                                         shows: order + "\n" + text)
             }
             // Not the table's own search: it starts under the marked row, and a page opening between two letters
@@ -105,10 +119,115 @@ struct DulcetMacListAndPage<Row: View, Page: View>: View {
             .accessibilityLabel(title)
             .accessibilityIdentifier(identifier)
             .onAppear {
-                guard chosen == nil, let left, items.contains(where: { $0.id == left }) else { return }
+                guard chosen == nil, let left, left == DulcetMacAllRow.id && all != nil || items.contains(where: { $0.id == left }) else { return }
                 chosen = left
                 proxy.scrollTo(left, anchor: .center)
             }
+        }
+    }
+}
+
+/// "All Artists", the first row of the list, as in Music.
+struct DulcetMacAllRow: View {
+    static let id = DulcetProviderItemID(providerInstanceID: "", rawID: "all")
+    let title: String
+    let symbol: String
+
+    init(_ title: String, symbol: String) { (self.title, self.symbol) = (title, symbol) }
+
+    var body: some View {
+        HStack(spacing: DulcetSpacing.xs) {
+            Image(systemName: symbol)
+                .font(.title2)
+                .dulcetForeground(.secondaryTextOnWindow)
+                .frame(width: DulcetMetrics.macArtistRowArtworkSize)
+                .accessibilityHidden(true)
+            Text(title).font(.body).lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier("dulcet.library.all")
+    }
+}
+
+/// Every artist after the other, each with their albums and the songs of them.
+struct DulcetMacAllArtistsPage: View {
+    @Environment(DulcetPresentationStore.self) private var store
+    let artists: [DulcetReaderItem]
+    let listTitle: String
+    let isMyLibrary: Bool
+
+    var body: some View {
+        if isMyLibrary { mine } else { server }
+    }
+
+    private var mine: some View {
+        GeometryReader { geometry in
+            let inset = DulcetLibraryMetrics.horizontalInset(forWidth: geometry.size.width)
+            let session = store.librarySession
+            let songs = session.map(DulcetLibraryArtistAlbum.songsByAlbum) ?? [:]
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: DulcetSpacing.xl) {
+                    ForEach(artists) { artist in
+                        if let albums = session.map({ DulcetLibraryArtistAlbum.albums(of: artist.id, in: $0, songs: songs) }), !albums.isEmpty {
+                            DulcetAlbumsHeader(title: artist.displayTitle, identifier: "dulcet.artists.all") { shuffle in
+                                store.playMyLibraryArtist(artist, albums, shuffle: shuffle)
+                            } menu: {
+                                DulcetLibraryArtistMenu(artist: artist)
+                            }
+                            ForEach(albums) { album in
+                                DulcetLibraryArtistAlbumView(album: album, width: geometry.size.width - 2 * inset)
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, inset)
+                .padding(.vertical, DulcetSpacing.lg)
+            }
+            .modifier(DulcetSystemScrollChrome())
+        }
+        .accessibilityIdentifier("dulcet.artists.all")
+    }
+
+    private var server: some View {
+        DulcetReaderScreen(query: .albums(.alphabeticalByArtist)) { model in
+            DulcetReaderPage(title: listTitle, windowModel: model) { width in
+                DulcetReaderListBody(model: model) { window in
+                    LazyVStack(alignment: .leading, spacing: DulcetSpacing.xl) {
+                        ForEach(Array(window.items.enumerated()), id: \.element.id) { index, album in
+                            VStack(alignment: .leading, spacing: DulcetSpacing.xl) {
+                                if index == 0 || window.items[index - 1].artistID != album.artistID {
+                                    header(of: album)
+                                }
+                                DulcetLibraryArtistAlbumView(
+                                    album: .init(item: album, songs: nil, isMyLibrary: false),
+                                    width: width - 2 * DulcetLibraryMetrics.horizontalInset(forWidth: width)
+                                )
+                            }
+                            .id(album.id)
+                            .dulcetReaderRow(index, in: model)
+                        }
+                    }
+                }
+            }
+        }
+        .accessibilityIdentifier("dulcet.artists.all")
+    }
+
+    private func header(of album: DulcetReaderItem) -> some View {
+        let artist = artists.first { $0.id == album.artistID }
+        return DulcetAlbumsHeader(title: artist?.displayTitle ?? album.artistName ?? "", identifier: "dulcet.artists.all",
+                                  isEmpty: album.artistID == nil) { shuffle in
+            guard let id = album.artistID else { return }
+            store.librarySession?.resolveTracks(of: .artist(rawID: id.rawID)) { _, window in
+                store.playArtist(id: id, name: window.header?.displayTitle ?? album.artistName ?? "", topSongs: [],
+                                 albums: window.items.filter { $0.kind == .album }, shuffle: shuffle)
+            }
+        } menu: {
+            if let artist { DulcetReaderItemMenuItems(item: artist) }
         }
     }
 }
