@@ -140,6 +140,7 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
             }
             val media = requested(call)
             ctx.serviceSongs.ahead(call.user.id, media.id)
+            ctx.wholeSongs.read(media.path)
             val format = call.param("format")?.takeIf(String::isNotEmpty)
             val maxBitRate = call.int("maxBitRate", 0)
             val offset = call.int("timeOffset", 0)
@@ -204,6 +205,7 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
                 return@stream Reply.Handled
             }
             ctx.serviceSongs.ahead(call.user.id, media.id)
+            ctx.wholeSongs.read(media.path)
             transcode(call, media, decoded.format, decoded.bitrateKbps, decoded.channels, call.int("offset", 0))
             Reply.Handled
         },
