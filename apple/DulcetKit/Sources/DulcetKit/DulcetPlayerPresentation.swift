@@ -432,6 +432,9 @@ final class DulcetPlayerHost: UIHostingController<AnyView> {
     override init(rootView: AnyView) {
         super.init(rootView: rootView)
         modalPresentationCapturesStatusBarAppearance = true
+        // Nothing is typed here. Opened after a search on an iPad since turned, it kept room for the
+        // keyboard that had gone (OBSERVED on iPadOS 27.0).
+        safeAreaRegions = .container
     }
 
     @available(*, unavailable)
