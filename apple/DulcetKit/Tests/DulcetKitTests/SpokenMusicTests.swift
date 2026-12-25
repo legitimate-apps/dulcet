@@ -48,6 +48,7 @@ import Testing
         #expect(DulcetSpokenWish("some music") == .anything)
         #expect(DulcetSpokenWish("Play something in Dulcet") == .anything)
         #expect(DulcetSpokenWish("Dulcet") == .anything)
+        #expect(DulcetSpokenWish.withoutAppName("johnny cash, dulcet dev") == "johnny cash")
         #expect(DulcetSpokenWish("My favorite songs.") == .favourites)
         #expect(DulcetSpokenWish("my library") == .library)
         #expect(DulcetSpokenWish("more like this") == .similar)

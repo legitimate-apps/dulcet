@@ -29,9 +29,7 @@ public enum DulcetSpokenWish: Sendable, Equatable {
     case music([DulcetSpokenRequest])
 
     public init(_ words: String) {
-        // Siri may hand over the whole sentence: "play Johnny Cash in Dulcet".
-        let text = words.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
-            .replacingOccurrences(of: " (?:in|on|with|from|using) dulcet(?: dev)?$", with: "", options: [.regularExpression, .caseInsensitive])
+        let text = Self.withoutAppName(words) ?? ""
         var plain = DulcetSpokenMatching.plain(text)
         for start in ["play ", "shuffle ", "listen to "] where plain.hasPrefix(start) { plain.removeFirst(start.count) }
         switch plain {
@@ -44,6 +42,14 @@ public enum DulcetSpokenWish: Sendable, Equatable {
              "similar music", "similar songs", "something similar": self = .similar
         default: self = .music(Self.readings(of: text))
         }
+    }
+
+    /// Siri may hand over the whole sentence, "play Johnny Cash in Dulcet", or take the app for a singer: "johnny cash, dulcet dev".
+    public static func withoutAppName(_ words: String?) -> String? {
+        let text = words?.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+            .replacingOccurrences(of: "(?:^|[ ,]+(?:in|on|with|from|using) |^(?:in|on|with|from|using) |, *)dulcet(?: dev)?$", with: "",
+                                  options: [.regularExpression, .caseInsensitive])
+        return text?.isEmpty == false ? text : nil
     }
 
     private static func readings(of text: String) -> [DulcetSpokenRequest] {

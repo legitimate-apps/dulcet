@@ -52,6 +52,7 @@ final class DulcetSiriKitHandler: NSObject, @preconcurrency INPlayMediaIntentHan
     /// Siri has taken the sentence apart already.
     private static func wish(_ search: INMediaSearch?) -> DulcetSpokenWish {
         guard let search else { return .anything }
+        let artist = DulcetSpokenWish.withoutAppName(search.artistName)
         if search.reference == .currentlyPlaying { return .similar }
         let kind: DulcetSpokenRequest.Kind? = switch search.mediaType {
         case .song: .song
@@ -61,15 +62,17 @@ final class DulcetSiriKitHandler: NSObject, @preconcurrency INPlayMediaIntentHan
         case .genre: .genre
         default: nil
         }
-        if let name = search.mediaName, !name.isEmpty {
-            // The words alone may be a wish: "my favorites".
-            guard case let .music(readings) = DulcetSpokenWish(name) else { return DulcetSpokenWish(name) }
-            guard search.artistName != nil || kind != nil else { return .music(readings) }
+        if let name = DulcetSpokenWish.withoutAppName(search.mediaName) {
+            // The words alone may be a wish: "my favorites". But "music" by somebody is that artist.
+            guard case let .music(readings) = DulcetSpokenWish(name) else {
+                return artist.map { .music([.init(name: $0, kind: .artist), .init(name: $0)]) } ?? DulcetSpokenWish(name)
+            }
+            guard artist != nil || kind != nil else { return .music(readings) }
             // Siri's guess at what kind of thing it is can be wrong, so the name counts without it too.
-            return .music([.init(name: name, artist: search.artistName, kind: kind), .init(name: name, artist: search.artistName)] + readings)
+            return .music([.init(name: name, artist: artist, kind: kind), .init(name: name, artist: artist)] + readings)
         }
-        if let album = search.albumName, !album.isEmpty { return .music([.init(name: album, artist: search.artistName, kind: .album)]) }
-        if let artist = search.artistName, !artist.isEmpty { return .music([.init(name: artist, kind: .artist), .init(name: artist)]) }
+        if let album = DulcetSpokenWish.withoutAppName(search.albumName) { return .music([.init(name: album, artist: artist, kind: .album)]) }
+        if let artist { return .music([.init(name: artist, kind: .artist), .init(name: artist)]) }
         if let genre = search.genreNames?.first { return .music([.init(name: genre, kind: .genre), .init(name: genre)]) }
         return search.reference == .my ? .library : .anything
     }

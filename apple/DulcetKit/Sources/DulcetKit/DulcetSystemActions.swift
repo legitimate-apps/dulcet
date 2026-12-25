@@ -10,12 +10,13 @@ public final class DulcetSystemActions {
     var lastFound: DulcetSpokenMatch?
 
     public enum Failure: LocalizedError {
-        case connect, nothingPlaying, notFound, ambiguous, unavailable, changedAccount
+        case connect, nothingPlaying, notFound, noFavourites, ambiguous, unavailable, changedAccount
         public var errorDescription: String? {
             switch self {
             case .connect: "Open Dulcet and connect your music server first."
             case .nothingPlaying: "There is no song in the current queue."
             case .notFound: "I couldn't find that in your music."
+            case .noFavourites: "You don't have any favorites yet."
             case .ambiguous: "Several items have that name. Choose one in Dulcet."
             case .unavailable: "That music or action is unavailable right now. Open Dulcet to try again."
             case .changedAccount: "The active account changed. Try again."
@@ -189,6 +190,7 @@ public final class DulcetSystemActions {
 
     public func playFavourites(shuffle: Bool = false) async throws {
         let publication = try await window(.favourites)
+        guard !publication.items.isEmpty else { throw Failure.noFavourites }
         try enqueue(publication.playableTracks, kind: .library, name: DulcetStrings.readerFavorites, id: nil, shuffle: shuffle)
     }
 
