@@ -1928,6 +1928,17 @@ private final class DeferredCrossfadeSeekPlayer: AVQueuePlayer, @unchecked Senda
         return super.addPeriodicTimeObserver(forInterval: interval, queue: queue, using: block)
     }
 
+    /// Far from the song change nothing samples the time; the start of the fade is then the observer a seek has to fence.
+    nonisolated override func addBoundaryTimeObserver(
+        forTimes times: [NSValue], queue: DispatchQueue?, using block: @escaping @Sendable () -> Void
+    ) -> Any {
+        seekLock.withLock {
+            latestCallback = { _ in block() }
+            callbackQueue = queue
+        }
+        return super.addBoundaryTimeObserver(forTimes: times, queue: queue, using: block)
+    }
+
     nonisolated func deliverOriginalTimestamp(_ seconds: Double) -> Bool {
         let (queue, callback) = seekLock.withLock { (callbackQueue, originalCallback) }
         guard let queue, let callback else { return false }
@@ -7262,12 +7273,18 @@ private final class DelayedFLACRead: DulcetPlaybackResourceLoading, @unchecked S
     try writeVariableFLAC(url)
     var data = try Data(contentsOf: url)
     let end = data.count
+    // The first frame begins behind the last metadata block; from there every frame's checksum comes out at zero.
+    var start = 4, last = false
+    while !last {
+        last = data[start] & 128 != 0
+        start += 4 + Int(data[start+1]) << 16 + Int(data[start+2]) << 8 + Int(data[start+3])
+    }
     data += Data(count: 262144)
     data += Data("APETAGEX".utf8) + Data(count: 4) + Data([32, 0, 4, 0]) + Data(count: 16)
     data += Data("TAG".utf8) + Data(count: 125)
-    #expect(PaddedFLAC.audioEnd(Array(data), from: 42) == end)
+    #expect(PaddedFLAC.audioEnd(Array(data), from: start) == end)
     let tailBytes = Array(data.suffix(160))
-    #expect(PaddedFLAC.audioEnd(Array(data.prefix(end+32)), from: 42,
+    #expect(PaddedFLAC.audioEnd(Array(data.prefix(end+32)), from: start,
                                 footer: tailBytes, length: data.count) == end)
     let index = try #require(FLACIndex(Array(data), length: data.count))
     let length = 42 + index.pitch * index.frames
