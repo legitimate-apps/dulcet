@@ -84,11 +84,12 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     private var current: PlayerItemContext? {
         didSet {
             if current !== oldValue {
-                oldValue?.loader.setDeferMetadataRefill(false)
+                settleMetadataRefills()
                 room.withLock { $0 = (.ample, 0) }
             }
         }
     }
+    private var metadataRefills: [(loaderID: UUID, start: PaddedFLAC.MetadataRefill)] = []
     private var preloaded: PlayerItemContext? {
         didSet {
             let held = preloaded.map { (attemptID: $0.plan.attemptID, loader: $0.loader) }
@@ -1406,6 +1407,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         performOnQueueSynchronously { [self] in
             current?.loader.drain()
             preloaded?.loader.drain()
+            for refill in metadataRefills { refill.start() }
+            metadataRefills.removeAll()
             discardPreparedIncomingPlayer()
             endOverlap()
             removeCrossfadeTimeObserver()
@@ -1430,9 +1433,15 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     ) -> PlayerItemContext {
         let padded = plan.expectedContainer == .flac &&
             (resource as? any DulcetProgressivePlaybackResourceLoading)?.loadsWholeRepresentationProgressively != true
-        let input: any DulcetPlaybackResourceLoading = padded ? PaddedFLAC(resource) : resource
         // A decoder rebuild keeps its attempt ID. Fence already queued callbacks by loader too.
         let loaderID = UUID()
+        let input: any DulcetPlaybackResourceLoading = padded ? PaddedFLAC(resource) { [weak self, queue] start in
+            queue.async { [weak self] in
+                guard let self else { return start() }
+                self.metadataRefills.append((loaderID, start))
+                self.settleMetadataRefills()
+            }
+        } : resource
         let loader = DulcetAVAssetResourceLoaderDelegate(
             resource: input,
             attemptID: plan.attemptID,
@@ -1728,15 +1737,28 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         Self.log.info("room on the link=\(String(describing: left), privacy: .public) position=\(position, privacy: .public)")
     }
 
+    private func settleMetadataRefills() {
+        guard !metadataRefills.isEmpty else { return }
+        let currentID = current?.loaderID
+        let waitsForNext = preloaded?.loader.isWhole == false
+        let waitsForCurrent = current.map {
+            $0.endEmitted || $0.failureEmitted ? waitsForNext : $0.buffering || !$0.loader.isWhole
+        } ?? false
+        metadataRefills.removeAll { refill in
+            if refill.loaderID == currentID ? waitsForNext : waitsForCurrent { return false }
+            refill.start()
+            return true
+        }
+    }
+
     /// Current playback comes before the preload (spec §12.8), on the link too. Everything that ends
     /// the wait is an event, so ``emit(_:)`` settles this each time.
     private func settlePreparation() {
+        settleMetadataRefills()
         guard let preloaded else {
             current?.loader.stepAside(false)
-            current?.loader.setDeferMetadataRefill(false)
             return
         }
-        current?.loader.setDeferMetadataRefill(!preloaded.loader.isWhole)
         let waits = current.map {
             $0.playRequested && !$0.endEmitted && !$0.failureEmitted &&
                 ($0.isSeeking || !$0.readyEmitted || $0.buffering || needsWholeLink)

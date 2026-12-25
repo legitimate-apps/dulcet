@@ -232,6 +232,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private var failedWhilePlaying: String?
     var wantsPlaybackConnectionRecovery: Bool { routePlaybackWanted && wireClient != nil && hasIdentityAuthority }
     var onPlaybackTransportRecovery: (@MainActor () -> Void)?
+    var onAutoplayTransportRecovery: (@MainActor () -> Void)?
     /// Playback gave up on the server while the device has a network. Nothing else would ask again:
     /// the path did not change, and an open screen may have no read of its own to fail.
     var onPlaybackGaveUpOnServer: (@MainActor () -> Void)?
@@ -344,6 +345,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private var autoplayRetryAfter: ContinuousClock.Instant?
     private var autoplayRetry: Task<Void, Never>?
     private var autoplayFailures = 0
+    private var autoplayHadSession = false
     /// The boundary can complete synchronously or deliver after cancellation.
     struct AutoplayAnswer {
         let tracks: [DulcetTrack]?
@@ -3229,10 +3231,13 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private func afterPublishing(_ snapshot: ApplePlaybackQueueSnapshotDto) {
         sendCrossfadeIfChanged(snapshot)
         listenLink?.queueChanged()
-        if snapshot.currentSession == nil, autoplayFailures > 1, let deadline = autoplaySuppressedUntil {
-            autoplayFailures = 1
-            scheduleAutoplayRetry(until: min(deadline, clock.now.advanced(by: .seconds(5))))
+        // Give the queue one early retry before the engine releases the audio session.
+        if autoplayHadSession, snapshot.currentSession == nil, let deadline = autoplaySuppressedUntil {
+            autoplayFailures = min(autoplayFailures, 1)
+            let early = clock.now.advanced(by: .seconds(3))
+            if deadline > early { scheduleAutoplayRetry(until: early) }
         }
+        autoplayHadSession = snapshot.currentSession != nil
         serviceAutoplay()
         // An advance into the preload, a queue edit or a cleared cache moves the neighbours.
         prefetchNeighbourArtwork(snapshot)
@@ -3271,7 +3276,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             // after a few attempts, even when the network path never changes.
             queueClient.releaseAutoplayRequest(key: request.key)
             scheduleAutoplayRetry(until: clock.now.advanced(by: .seconds(15)))
-            onPlaybackTransportRecovery?()
+            onAutoplayTransportRecovery?()
             return
         }
         let key = request.key

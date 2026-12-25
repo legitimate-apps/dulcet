@@ -213,6 +213,9 @@ enum DulcetAppleProduction {
         playbackController.onPlaybackTransportRecovery = { [weak librarySession] in
             librarySession?.retryConnectionForPlayback()
         }
+        playbackController.onAutoplayTransportRecovery = { [weak librarySession] in
+            librarySession?.retryConnectionForAutoplay()
+        }
         playbackController.onPlaybackGaveUpOnServer = { [weak librarySession] in
             librarySession?.checkConnectionAfterPlaybackFailure()
         }
