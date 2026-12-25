@@ -1270,7 +1270,7 @@ struct DulcetTrackRow<Trailing: View>: View {
     @ViewBuilder
     private var playableMacRow: some View {
         let row = rowContent
-            .dulcetMacSongRow(macRow, in: store.songSelection, focus: $rowFocused, play: performActivation)
+            .dulcetMacSongRow(macRow, in: store.songSelection, track: track, focus: $rowFocused, menu: { AnyView(trackMenuItems) }, play: performActivation)
         if macList != nil {
             rowContent.modifier(macRowAccessibility)
         } else if allowsTrackDrag {

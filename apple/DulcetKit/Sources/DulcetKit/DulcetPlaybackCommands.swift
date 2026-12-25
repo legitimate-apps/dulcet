@@ -74,11 +74,58 @@ public struct DulcetPlaybackCommands: Commands {
             DulcetPlaybackMenuItems(store: store)
         }
 
+#if os(macOS)
+        CommandMenu(DulcetStrings.menuSong) {
+            DulcetSongMenuItems(store: store)
+        }
+#endif
+
         CommandGroup(after: .textEditing) {
             DulcetFindMenuItem(store: store)
         }
     }
 }
+
+#if os(macOS)
+/// Everything the selected songs' own context menu holds. With none selected, what it would mostly hold, dimmed.
+private struct DulcetSongMenuItems: View {
+    let store: DulcetPresentationStore
+
+    /// The menu bar keeps the items it has made; these make it ask for them again.
+    private struct Shown: Hashable {
+        let song: DulcetProviderItemID
+        let isFavorite: Bool?
+        let downloads: Int
+    }
+
+    var body: some View {
+        if let row = store.songSelection.selected, let menu = store.songSelection.menu {
+            menu()
+                .id(Shown(song: row.song, isFavorite: store.librarySession?.isFavourite(row.song, published: nil),
+                          downloads: store.downloadStateRevision))
+                .environment(store)
+                .environment(\.dulcetSongShareHost, store.songSelection.shareHost)
+        } else {
+            Group {
+                Section {
+                    Button(DulcetStrings.play, systemImage: "play") {}
+                    Button(DulcetStrings.playNext, systemImage: "text.line.first.and.arrowtriangle.forward") {}
+                    Button(DulcetStrings.addToQueue, systemImage: "text.line.last.and.arrowtriangle.forward") {}
+                }
+                Section {
+                    Button(DulcetStrings.download, systemImage: "arrow.down.circle") {}
+                    Button(DulcetStrings.playlistAddToEllipsis, systemImage: "text.badge.plus") {}
+                    Button(DulcetStrings.shareSong, systemImage: "square.and.arrow.up") {}
+                }
+                Section {
+                    Button(DulcetStrings.goToAlbum, systemImage: "square.stack") {}
+                }
+            }
+            .disabled(true)
+        }
+    }
+}
+#endif
 
 /// Command-F finds in the page where it has a field for that, and otherwise goes to Search.
 private struct DulcetFindMenuItem: View {

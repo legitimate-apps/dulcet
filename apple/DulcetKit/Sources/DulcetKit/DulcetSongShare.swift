@@ -52,7 +52,31 @@ extension View {
     func dulcetSongShareHost(area: CGRect? = nil, pointsAtMouse: Bool = false) -> some View {
         modifier(DulcetSongShareHost(area: area, pointsAtMouse: pointsAtMouse))
     }
+
+#if os(macOS)
+    /// Around the main window: Share Song in the menu bar's Song menu opens here.
+    public func dulcetMenuBarShareHost(store: DulcetPresentationStore) -> some View {
+        modifier(DulcetMenuBarShareHost(store: store))
+    }
+#endif
 }
+
+#if os(macOS)
+private struct DulcetMenuBarShareHost: ViewModifier {
+    @Namespace private var name
+    let store: DulcetPresentationStore
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                if let share = store.songShare, share.host == name {
+                    DulcetSongShareAnchor(share: share, area: nil, pointsAtMouse: true) { store.songShare = nil }.id(share.id)
+                }
+            }
+            .onAppear { store.songSelection.shareHost = name }
+    }
+}
+#endif
 
 private struct DulcetSongShareHost: ViewModifier {
     @Environment(DulcetPresentationStore.self) private var store
