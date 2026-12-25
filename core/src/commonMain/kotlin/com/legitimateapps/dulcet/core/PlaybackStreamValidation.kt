@@ -232,7 +232,7 @@ internal object PlaybackStreamValidator {
         TOO_MANY_REQUESTS -> DomainError.Server.Busy(parseRetryAfterSeconds(response.headers.retryAfter))
         401 -> DomainError.Auth.InvalidCredentials
         403 -> DomainError.Auth.Forbidden
-        else -> null
+        else -> response.statusCode.takeIf { it.isGatewayStatus }?.let { DomainError.Server.HttpStatus(it) }
     }
 
     private const val PARTIAL_CONTENT = 206

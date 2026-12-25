@@ -834,6 +834,7 @@ public class PlaybackWireClient private constructor(
                 requestUrl = response.redactedUrl,
             )
         }
+        if (response.statusCode.isGatewayStatus) return DomainError.Server.HttpStatus(response.statusCode)
         if (response.statusCode !in 200..299) return when (response.statusCode) {
             401 -> DomainError.Auth.InvalidCredentials
             403 -> DomainError.Auth.Forbidden

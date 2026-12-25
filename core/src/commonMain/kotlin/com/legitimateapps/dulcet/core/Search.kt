@@ -755,11 +755,12 @@ internal class LibrarySearchSession(
         var outcome = readServer(query)
         var floor = LIBRARY_BUSY_FLOOR
         while (submitted == generation && !closed) {
-            val busy = (outcome as? ServerOutcome.Failed)?.error as? DomainError.Server.Busy ?: break
+            val error = (outcome as? ServerOutcome.Failed)?.error ?: break
+            if (error !is DomainError.Server.Busy && !error.isGatewayFailure) break
             deadlineJob?.cancel()
             accept(outcome)
-            val wait = (busy.retryAfter ?: floor).coerceIn(floor, LIBRARY_BUSY_CAP)
-            busyUntil = reader.config.monotonic.markNow() + wait
+            val wait = ((error as? DomainError.Server.Busy)?.retryAfter ?: floor).coerceIn(floor, LIBRARY_BUSY_CAP)
+            if (error is DomainError.Server.Busy) busyUntil = reader.config.monotonic.markNow() + wait
             publish()
             delay(wait)
             floor = (floor * 2).coerceAtMost(LIBRARY_BUSY_CAP)

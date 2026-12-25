@@ -244,6 +244,7 @@ internal class LibraryReader(
 
     private fun rejectIdentity() {
         cancelWishRetry()
+        retryOutboxes = false
         identityRejected = true
         identityGeneration += 1
         // Rejection also changes an already-offline screen; goOffline alone is then a no-op.
@@ -302,7 +303,10 @@ internal class LibraryReader(
         if (changed && !value) {
             serverProbe?.cancel()
             serverProbe = null
-            if (answered) serverAnswersAgain?.invoke()
+            if (answered) {
+                serverAnswersAgain?.invoke()
+                if (retryOutboxes) readFailedForNow(0)
+            }
         }
         if (value) keepAsking()
     }
@@ -445,6 +449,7 @@ internal class LibraryReader(
     private suspend fun serverAnswersPing(): Boolean? = coroutineScope {
         val heard = ConnectionNetworkEvents.heardCount()
         var says: Boolean? = false
+        var gateway = false
         val ping = launch {
             says = try {
                 issue(whileOffline = false, watched = false) { transport.ping() }.requireOk("ping", emptyMap())
@@ -454,7 +459,8 @@ internal class LibraryReader(
             } catch (_: ReaderSendRefused) {
                 null
             } catch (failure: LibraryRequestFailure) {
-                if (failure.error == DomainError.Transport.Unreachable || failure.error == DomainError.Transport.Timeout) false else null
+                gateway = failure.error.isGatewayFailure
+                if (gateway || failure.error == DomainError.Transport.Unreachable || failure.error == DomainError.Transport.Timeout) false else null
             } catch (failure: Throwable) {
                 null
             }
@@ -465,7 +471,7 @@ internal class LibraryReader(
             left -= SILENCE_STEP_MILLIS
         }
         ping.cancel()
-        if (ConnectionNetworkEvents.heardCount() != heard) true else says
+        if (!gateway && ConnectionNetworkEvents.heardCount() != heard) true else says
     }
 
     /** Ordinary requests out now, and the watch over them; no watch runs without one. */
@@ -891,6 +897,7 @@ internal class LibraryReader(
                     phonePagesDeferred = onlyCar
                     if (!online) {
                         changeOnline(true)
+                        if (retryOutboxes) readFailedForNow(0)
                         transitioned = true
                         completingReconnect = true
                         // Every screen says at once that it is coming back, rather than "offline"
@@ -1022,6 +1029,7 @@ internal class LibraryReader(
 
     /** The one [readFailedAgain] coming; null when none is. */
     private var failedReadRetry: Job? = null
+    private var retryOutboxes = false
     private var failedReadRetryDelayMillis: Long = config.reconnectRetryInitialMillis
 
     /** Set by [MyLibrary]: reads it again if its last refresh failed in a way that passes. */
@@ -1046,6 +1054,10 @@ internal class LibraryReader(
 
     private suspend fun readFailedAgain() {
         if (!online || !foreground || serverUnreachable) return
+        if (retryOutboxes) {
+            retryOutboxes = false
+            if (canSend && busyFor() == null) flushOutboxes()
+        }
         visibleHandles().forEach { it.readFailedAgain() }
         myLibraryFailedAgain?.invoke()
         // Whatever failed again has asked for the next one.
@@ -1663,7 +1675,16 @@ internal class LibraryReader(
         // This is shared by ordinary reads, held-slot/repeated requests and every outbox send.
         // Nothing downstream may parse, cache, adopt or acknowledge a reply from a retired fence.
         if (refusesIdentity(generation, authorization)) throw ReaderSendRefused()
-        setServerUnreachable(false, republish = true)
+        // A proxy can send bytes while the server is still down. Only a server answer ends the outage.
+        if (response.statusCode.isGatewayStatus && parseLibraryEnvelope(response.body) == null) {
+            if (currentCoroutineContext()[OutboxRequestsKey] != null) {
+                retryOutboxes = true
+                readFailedForNow(0)
+            }
+            if (watched && !whileOffline) suspectServerUnreachable()
+        } else {
+            setServerUnreachable(false, republish = true)
+        }
         return SentResponse(seq, before, response)
     }
 
@@ -1751,6 +1772,7 @@ internal class LibraryReader(
     }
 
     private suspend fun flushOutboxes() {
+        retryOutboxes = false
         try {
             outboxes.flush()
         } catch (cancelled: CancellationException) {
@@ -2856,7 +2878,12 @@ internal val DomainError.Server.HttpStatus.tooLarge: Boolean get() = status == 4
  * Like any 5xx it proves nothing about whether the server applied the request ([provesNotApplied]).
  */
 internal val DomainError.Server.HttpStatus.gatewayCannotReachServer: Boolean
-    get() = status in 502..504 || status in 520..524 || status == 530
+    get() = status.isGatewayStatus
+
+internal val Int.isGatewayStatus: Boolean get() = this in 502..504 || this in 520..524 || this == 530
+
+internal val DomainError.isGatewayFailure: Boolean
+    get() = this is DomainError.Server.HttpStatus && gatewayCannotReachServer
 
 /**
  * A 4xx refused the request before anything handled it; a 5xx may come from a gateway after the
