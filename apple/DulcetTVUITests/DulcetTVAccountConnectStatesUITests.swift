@@ -103,11 +103,10 @@ final class DulcetTVAccountConnectStatesUITests: XCTestCase {
         let addressField = app.textFields["dulcet.account-connect.server-address"].firstMatch
         let passwordField = app.secureTextFields["dulcet.account-connect.password"].firstMatch
 
-        // 2. Input error: the form typed by remote, Connect pressed by remote, the address refused.
+        // 2. Input error: the form typed by remote, the address refused. With everything there, Next on the password signs in.
         guard typeByRemote("ftp://127.0.0.1:\(refused.port)", into: addressField, in: app),
               typeByRemote(server.username, into: app.textFields["dulcet.account-connect.username"].firstMatch, in: app),
-              typeByRemote(server.password, into: passwordField, in: app, secure: true),
-              pressByRemote(primary, in: app, name: "Connect") else { return }
+              typeByRemote(server.password, into: passwordField, in: app, secure: true) else { return }
         let invalidAddress = element(labelPrefix: "Check the Server Address", in: app)
         guard invalidAddress.waitForExistence(timeout: 15), tryAgain.waitForExistence(timeout: 5) else {
             XCTFail("An ftp:// address must show the input error: " + app.debugDescription)
@@ -141,8 +140,7 @@ final class DulcetTVAccountConnectStatesUITests: XCTestCase {
         // 5. Authentication error: the server's own answer to a wrong password.
         guard typeByRemote(server.url, into: app.textFields["dulcet.account-connect.server-address"].firstMatch, in: app),
               typeByRemote(server.password + "-wrong", into: app.secureTextFields["dulcet.account-connect.password"].firstMatch,
-                           in: app, secure: true),
-              pressByRemote(tryAgain, in: app, name: "Try Again") else { return }
+                           in: app, secure: true) else { return }
         let rejected = element(labelPrefix: "Wrong Username or Password", in: app)
         guard rejected.waitForExistence(timeout: 45) else {
             XCTFail("A wrong password must show the server's authentication answer: " + app.debugDescription)
@@ -153,8 +151,7 @@ final class DulcetTVAccountConnectStatesUITests: XCTestCase {
 
         // 6. Protocol error: the server's web-player address answers, but not as OpenSubsonic.
         guard typeByRemote(server.url + "/app", into: addressField, in: app),
-              typeByRemote(server.password, into: passwordField, in: app, secure: true),
-              pressByRemote(app.buttons["Sign In Again"].firstMatch, in: app, name: "Sign In Again") else { return }
+              typeByRemote(server.password, into: passwordField, in: app, secure: true) else { return }
         let notOpenSubsonic = element(labelPrefix: "This Isn’t a Music Server Dulcet Knows", in: app)
         guard notOpenSubsonic.waitForExistence(timeout: 45) else {
             XCTFail("The web-player address must show the protocol error: " + app.debugDescription)

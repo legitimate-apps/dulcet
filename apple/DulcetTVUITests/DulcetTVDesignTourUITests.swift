@@ -337,8 +337,7 @@ final class DulcetTVDesignTourUITests: XCTestCase {
         guard setLocalHTTPByRemote(app, on: true),
               typeByRemote(server.url, into: address, in: app),
               typeByRemote(server.username, into: username, in: app),
-              typeByRemote(server.password, into: password, in: app, secure: true),
-              pressByRemote(primary, in: app, name: "Connect") else { return false }
+              typeByRemote(server.password, into: password, in: app, secure: true) else { return false }
         return waitFor(60) {
             DulcetTVPages.title(app) == "Home" || self.element(labelPrefix: "Connected to", in: app).exists
         }
@@ -973,9 +972,10 @@ final class DulcetTVDesignTourUITests: XCTestCase {
         }
         _ = selectSection(app, "settings")
         step("connection-filled", app) {
-            self.typeByRemote(server.url, into: address, in: app)
+            // Next on the password signs in once the other two are there, so it comes first.
+            self.typeByRemote(server.password, into: password, in: app, secure: true)
+                && self.typeByRemote(server.url, into: address, in: app)
                 && self.typeByRemote(server.username, into: username, in: app)
-                && self.typeByRemote(server.password, into: password, in: app, secure: true)
                 && primary.isEnabled && self.settle(1)
         }
         step("connection-error-input", app) {
@@ -998,13 +998,11 @@ final class DulcetTVDesignTourUITests: XCTestCase {
         step("connection-error-authentication", app) {
             self.typeByRemote(server.url, into: address, in: app)
                 && self.typeByRemote(server.password + "-wrong", into: password, in: app, secure: true)
-                && self.pressByRemote(retry, in: app, name: "Try Again")
                 && self.element(labelPrefix: "Wrong Username or Password", in: app).waitForExistence(timeout: 45)
         }
         step("connection-error-protocol", app) {
             self.typeByRemote(server.url + "/app", into: address, in: app)
                 && self.typeByRemote(server.password, into: password, in: app, secure: true)
-                && self.pressByRemote(app.buttons["Sign In Again"].firstMatch, in: app, name: "Sign In Again")
                 && self.element(labelPrefix: "This Isn’t a Music Server Dulcet Knows", in: app).waitForExistence(timeout: 45)
         }
         step("connection-error-server", app) {
