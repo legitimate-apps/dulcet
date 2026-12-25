@@ -20,19 +20,23 @@ internal data class ClientIdentity(val id: String, val name: String, val verifie
 internal class ClientIdentities(private val preloaded: (String) -> JsonObject? = { null }) {
     private val cache = ConcurrentHashMap<String, Pair<Long, ClientIdentity>>()
     private val fetchSlots = java.util.concurrent.Semaphore(2)
+    private val fetching = ConcurrentHashMap.newKeySet<String>()
     private val deadline = Timer("dulcet-client-metadata-deadline", true)
-    fun get(id: String): ClientIdentity {
+    /** [caller] has one fetch at a time, so two slow hosts of one stranger don't take both places. */
+    fun get(id: String, caller: String): ClientIdentity {
         val uri = runCatching { URI(id) }.getOrNull()
         if (uri == null || uri.scheme != "https" || uri.host == null || uri.userInfo != null || uri.fragment != null || id.length > 2048) throw OAuthFailure("invalid_client")
         preloaded(id)?.let { return fromDocument(id,it) }
         cache[id]?.takeIf { it.first > System.currentTimeMillis() }?.let { return it.second }
-        if (!fetchSlots.tryAcquire()) throw ApiProblem(429, "rate-limited")
+        if (!fetching.add(caller)) throw ApiProblem(429, "rate-limited")
+        if (!fetchSlots.tryAcquire()) { fetching.remove(caller); throw ApiProblem(429, "rate-limited") }
         val identity = try {
             runCatching {
                 fromDocument(id,Json.parseToJsonElement(fetch(uri)).jsonObject)
             }.getOrElse { ClientIdentity(id, id, false) }
         } finally {
             fetchSlots.release()
+            fetching.remove(caller)
         }
         if (cache.size >= 2048) cache.entries.removeIf { it.value.first <= System.currentTimeMillis() }
         if (cache.size < 2048) cache[id] = System.currentTimeMillis() + (if (identity.verified) 86_400_000L else 60_000L) to identity

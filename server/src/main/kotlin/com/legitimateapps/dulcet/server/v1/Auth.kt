@@ -618,7 +618,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             call.respond(HttpStatusCode.NoContent)
         }
         get("/oauth/authorize") { oauth(call) {
-            val q=call.request.queryParameters;val clientId=q["client_id"] ?: throw OAuthFailure("invalid_request");limited(call,clientId);val client=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { identities.get(clientId) }
+            val q=call.request.queryParameters;val clientId=q["client_id"] ?: throw OAuthFailure("invalid_request");limited(call,clientId);val client=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { identities.get(clientId,caller(call)) }
             val redirect=q["redirect_uri"] ?: throw OAuthFailure("invalid_request");identities.validateRedirect(client,redirect)
             val scope=clientScopes(client,q["scope"] ?: "")
             if(q["response_type"]!="code" || q["code_challenge_method"]!="S256" || q["code_challenge"]?.matches(Regex("[A-Za-z0-9_-]{43}"))!=true || q["state"].isNullOrBlank()) throw OAuthFailure("invalid_request")
@@ -664,18 +664,20 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             if (call.configuredRoute()?.authAlias == false) throw OAuthFailure("invalid_target")
             val f=call.readFormLimited(65536);val client=f["client_id"] ?: throw OAuthFailure("invalid_client");if(client.length>2048) throw OAuthFailure("invalid_client")
             if(f["resource"]!=null && f["resource"]!=issuer(call)+"/dulcet/v1") throw OAuthFailure("invalid_target")
-            val deviceHash=when(f["grant_type"]) {
+            // Checked before the write lock, which a slow hash would hold; inside, the stored hash has to be the same.
+            val provenHash=when(f["grant_type"]) {
                 "authorization_code" -> {
                     val code=f["code"] ?: throw OAuthFailure("invalid_grant")
                     val a=db.read { authorization(this,code.substringBefore('.')) } ?: throw OAuthFailure("invalid_grant")
-                    if(a.userId==null || a.userCode!=null || a.used || a.expires<=clock() || a.clientId!=client || a.redirect!=f["redirect_uri"] || a.hash==null) throw OAuthFailure("invalid_grant")
-                    null
+                    if(a.userId==null || a.userCode!=null || a.used || a.expires<=clock() || a.clientId!=client || a.redirect!=f["redirect_uri"] || a.hash==null || !verifySecret(call,code,a.hash)) throw OAuthFailure("invalid_grant")
+                    a.hash
                 }
                 "refresh_token" -> {
                     val token=f["refresh_token"] ?: throw OAuthFailure("invalid_grant")
                     val cid=token.substringBefore('.').substringAfterLast('_')
-                    if(db.read { long("SELECT COUNT(*) FROM api_credential WHERE id=? AND kind='refresh'",cid) }==0L) throw OAuthFailure("invalid_grant")
-                    null
+                    val hash=db.read { string("SELECT secret_hash FROM api_credential WHERE id=? AND kind='refresh'",cid) } ?: throw OAuthFailure("invalid_grant")
+                    if(!verifySecret(call,token,hash)) throw OAuthFailure("invalid_grant")
+                    hash
                 }
                 "urn:ietf:params:oauth:grant-type:device_code" -> {
                     val device=f["device_code"] ?: throw OAuthFailure("invalid_grant")
@@ -698,7 +700,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
                         val code=f["code"] ?: throw OAuthFailure("invalid_grant")
                         val a=authorization(this,code.substringBefore('.')) ?: throw OAuthFailure("invalid_grant")
                         requireIssuer(a.id,call)
-                        if(a.userId==null || a.userCode!=null || a.used || a.expires<=clock() || a.clientId!=client || a.redirect!=f["redirect_uri"] || a.hash==null || !SlowHash.verify(code,a.hash)) throw OAuthFailure("invalid_grant")
+                        if(a.userId==null || a.userCode!=null || a.used || a.expires<=clock() || a.clientId!=client || a.redirect!=f["redirect_uri"] || a.hash!=provenHash) throw OAuthFailure("invalid_grant")
                         val verifier=f["code_verifier"] ?: throw OAuthFailure("invalid_grant")
                         if(!verifier.matches(Regex("[A-Za-z0-9._~-]{43,128}")) || !MessageDigest.isEqual(sha(verifier).toByteArray(),a.challenge!!.toByteArray())) throw OAuthFailure("invalid_grant")
                         execute("UPDATE api_authorization SET used=1 WHERE id=?",a.id)
@@ -707,8 +709,8 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
                         execute("UPDATE api_grant SET issuance_origin=? WHERE id=?",issuer(call),gid)
                         pair(this,grant(this,gid)!!)
                     }
-                    "refresh_token" -> refresh(this,f["refresh_token"] ?: "",client,f["scope"])
-                    "urn:ietf:params:oauth:grant-type:device_code" -> { requireIssuer((f["device_code"] ?: "").substringBefore('.'),call);deviceToken(this,f["device_code"] ?: "",client,deviceHash) }
+                    "refresh_token" -> refresh(this,f["refresh_token"] ?: "",client,f["scope"],provenHash)
+                    "urn:ietf:params:oauth:grant-type:device_code" -> { requireIssuer((f["device_code"] ?: "").substringBefore('.'),call);deviceToken(this,f["device_code"] ?: "",client,provenHash) }
                     else -> throw OAuthFailure("unsupported_grant_type")
                 }
             }
@@ -728,7 +730,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             call.send(JsonNull)
         } }
         post("/oauth/device_authorization") { oauth(call) {
-            val f=call.readFormLimited(65536);val clientId=f["client_id"] ?: throw OAuthFailure("invalid_client");limited(call,clientId);val client=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { identities.get(clientId) }
+            val f=call.readFormLimited(65536);val clientId=f["client_id"] ?: throw OAuthFailure("invalid_client");limited(call,clientId);val client=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { identities.get(clientId,caller(call)) }
             val scope=clientScopes(client,f["scope"] ?: "")
             val autoUser=ctx.testing.autoUser(client.id)
             if(autoUser!=null) {
@@ -739,7 +741,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             db.write { execute("INSERT INTO api_authorization(id,secret_hash,client_id,client_name,verified,scopes,expires,user_code,user_id) VALUES(?,?,?,?,?,?,?,?,?)",cid,FAST+sha(device),client.id,client.name,client.verified,scope.sorted().joinToString(" "),clock()+900_000,userCode,autoUser?.id);execute("UPDATE api_authorization SET issuer=? WHERE id=?",issuer(call),cid) }
             call.send(j("device_code" to device,"user_code" to userCode,"verification_uri" to "${issuer(call)}/device","verification_uri_complete" to "${issuer(call)}/device?user_code=$userCode","expires_in" to 900,"interval" to 5))
         } }
-        get("/device") {
+        get("/device") { oauth(call) {
             val browser=entropy();setCookie(call,browser)
             val code=call.request.queryParameters["user_code"]
             val pending=code?.let { db.read { single("SELECT id FROM api_authorization WHERE user_code=? AND scopes<>'$DEVICE_REQUEST'",it) { authorization(this,it.string("id"))!! } } }
@@ -748,7 +750,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
                 db.write { execute("UPDATE api_authorization SET browser_hash=? WHERE id=?",sha(browser),pending.id) }
                 call.respondText(form(ClientIdentity(pending.clientId,pending.clientName,pending.verified),pending.scopes,mapOf("user_code" to code!!),true),ContentType.Text.Html)
             } else call.respondText("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Dulcet device approval</title><form method=\"get\" action=\"device\"><label>Device code <input name=\"user_code\" required></label><button>Review app</button></form></html>",ContentType.Text.Html)
-        }
+        } }
         post("/device") { oauth(call) {
             val f=call.readFormLimited(65536);limited(call,"device-approval")
             val code=f["user_code"] ?: throw OAuthFailure("invalid_request")
@@ -776,11 +778,11 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
     private fun authorization(s:Db.Session,id:String):Authorization?=s.single("SELECT * FROM api_authorization WHERE id=? AND scopes<>'$DEVICE_REQUEST'",id) {
         Authorization(it.string("id"),it.stringOrNull("secret_hash"),it.string("client_id"),it.string("client_name"),it.bool("verified"),it.stringOrNull("redirect_uri"),it.stringOrNull("state"),it.stringOrNull("challenge"),scopes(it.string("scopes")),it.stringOrNull("user_id"),it.long("expires"),it.stringOrNull("browser_hash"),it.stringOrNull("user_code"),it.int("attempts"),it.long("poll_at"),it.int("interval_sec"),it.bool("used"))
     }
-    private fun refresh(s:Db.Session,token:String,client:String,scope:String?):JsonObject {
+    private fun refresh(s:Db.Session,token:String,client:String,scope:String?,provenHash:String):JsonObject {
         val cid=token.substringBefore('.').substringAfterLast('_')
         val c=s.single("SELECT * FROM api_credential WHERE id=? AND kind='refresh'",cid) { listOf(it.string("grant_id"),it.string("secret_hash"),it.long("expires"),it.longOrNull("used_at"),it.bytes("retry_pair")) } ?: throw OAuthFailure("invalid_grant")
         val g=grant(s,c[0] as String) ?: throw OAuthFailure("invalid_grant")
-        if(g.clientId!=client || !SlowHash.verify(token,c[1] as String) || !active(s,g) || (c[2] as Long)<=clock()) throw OAuthFailure("invalid_grant")
+        if(g.clientId!=client || c[1]!=provenHash || !active(s,g) || (c[2] as Long)<=clock()) throw OAuthFailure("invalid_grant")
         val used=c[3] as Long?
         if(used!=null) {
             if(used+60_000>clock() && c[4]!=null) return Json.parseToJsonElement(vault.open(c[4] as ByteArray)).jsonObject
