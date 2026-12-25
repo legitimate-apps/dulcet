@@ -3070,6 +3070,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             struct PreparedSummary: Sendable {
                 let downloadIdentifier: String
                 let url: String
+                let routeBaseUrl: String
                 let isTranscoded: Bool
                 let allowsResume: Bool
             }
@@ -3085,7 +3086,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
                     continuation.resume(returning: outcome.prepared.map {
                         PreparedSummary(
                             downloadIdentifier: $0.downloadIdentifier,
-                            url: $0.url,
+                            url: $0.url, routeBaseUrl: $0.routeBaseUrl,
                             isTranscoded: $0.isTranscoded,
                             allowsResume: $0.allowsResume
                         )
@@ -3098,8 +3099,8 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             XCTAssertEqual(client.allowsResume(downloadIdentifier: prepared.downloadIdentifier), advertisesRanges)
 
             let blob = Data("opaque-resume-blob".utf8)
-            _ = client.recordResumeData(downloadIdentifier: prepared.downloadIdentifier, data: blob, receivedBytes: 1, wallClockMilliseconds: 2_000)
-            let resume = client.resumeData(downloadIdentifier: prepared.downloadIdentifier, wallClockMilliseconds: 3_000)
+            _ = client.recordResumeData(downloadIdentifier: prepared.downloadIdentifier, data: blob, routeBaseUrl: prepared.routeBaseUrl, receivedBytes: 1, wallClockMilliseconds: 2_000)
+            let resume = client.resumeData(downloadIdentifier: prepared.downloadIdentifier, routeBaseUrl: prepared.routeBaseUrl, wallClockMilliseconds: 3_000)
             if advertisesRanges {
                 XCTAssertFalse(resume.restartFromZero)
                 XCTAssertEqual(resume.data as Data?, blob)
@@ -3117,7 +3118,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
                         continuation.resume(returning: outcome.prepared.map {
                             PreparedSummary(
                                 downloadIdentifier: $0.downloadIdentifier,
-                                url: $0.url,
+                                url: $0.url, routeBaseUrl: $0.routeBaseUrl,
                                 isTranscoded: $0.isTranscoded,
                                 allowsResume: $0.allowsResume
                             )
@@ -3126,7 +3127,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
                 }
                 let retryDto = try XCTUnwrap(retrySummary)
                 XCTAssertTrue(retryDto.url.contains("maxBitRate=128"))
-                XCTAssertTrue(client.resumeData(downloadIdentifier: retryDto.downloadIdentifier, wallClockMilliseconds: 61_000).restartFromZero)
+                XCTAssertTrue(client.resumeData(downloadIdentifier: retryDto.downloadIdentifier, routeBaseUrl: retryDto.routeBaseUrl, wallClockMilliseconds: 61_000).restartFromZero)
             } else {
                 XCTAssertTrue(resume.restartFromZero)
                 XCTAssertNil(resume.data)

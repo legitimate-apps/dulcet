@@ -961,6 +961,7 @@ public class AppleDownloadClient(
     public fun recordResumeData(
         downloadIdentifier: String,
         data: NSData,
+        routeBaseUrl: String?,
         receivedBytes: Long,
         wallClockMilliseconds: Long,
     ): AppleDownloadStatusOutcomeDto = try {
@@ -970,11 +971,12 @@ public class AppleDownloadClient(
         val row = policy.record(downloadId)
         val transcodedWithoutRanges = row?.transferQuality?.let(DownloadQuality::fromWireName)?.maxBitRateKbps != null &&
             !mp3RangesSupported()
-        val gotFurther = if (connectionsEnrolled || transcodedWithoutRanges) {
+        val gotFurther = if ((connectionsEnrolled && routeBaseUrl == null) || transcodedWithoutRanges) {
             policy.clearResumeData(downloadId)
             false
         } else {
-            policy.recordResumeData(downloadId, data.toDownloadByteArray(), wallClockMilliseconds, receivedBytes)
+            policy.recordResumeData(downloadId, data.toDownloadByteArray(), wallClockMilliseconds, receivedBytes,
+                routeBaseUrl ?: account.normalizedBaseUrl)
         }
         val retry = policy.recordFailure(
             downloadId,
@@ -997,19 +999,21 @@ public class AppleDownloadClient(
     public fun pauseForUnmeteredNetwork(
         downloadIdentifier: String,
         resumeData: NSData?,
+        routeBaseUrl: String?,
         receivedBytes: Long,
         wallClockMilliseconds: Long,
     ): AppleDownloadStatusOutcomeDto = try {
         requireReconciled()
         val policy = requireNotNull(engine)
         val downloadId = DownloadId(downloadIdentifier)
-        val bytes = if (connectionsEnrolled || resumeData == null) {
+        val bytes = if ((connectionsEnrolled && routeBaseUrl == null) || resumeData == null) {
             policy.clearResumeData(downloadId)
             null
         } else {
             resumeData.toDownloadByteArray().takeIf { it.isNotEmpty() }
         }
-        val row = policy.pauseForUnmeteredNetwork(downloadId, bytes, wallClockMilliseconds, receivedBytes)
+        val row = policy.pauseForUnmeteredNetwork(downloadId, bytes, wallClockMilliseconds, receivedBytes,
+                routeBaseUrl ?: account.normalizedBaseUrl)
         AppleDownloadStatusOutcomeDto(row?.state.appleState(), null, null)
     } catch (_: Throwable) {
         AppleDownloadStatusOutcomeDto("queued", "persistence", null)
@@ -1041,6 +1045,7 @@ public class AppleDownloadClient(
     @OptIn(ExperimentalForeignApi::class)
     public fun resumeData(
         downloadIdentifier: String,
+        routeBaseUrl: String,
         wallClockMilliseconds: Long,
     ): AppleDownloadResumeOutcomeDto = try {
         requireReconciled()
@@ -1048,10 +1053,7 @@ public class AppleDownloadClient(
         val downloadId = DownloadId(downloadIdentifier)
         val transcodedWithoutRanges = policy.record(downloadId)?.transferQuality
             ?.let(DownloadQuality::fromWireName)?.maxBitRateKbps != null && !mp3RangesSupported()
-        // Foundation resume blobs include an opaque original URL. Phase 1 keeps
-        // intent and files but restarts enrolled transfers using a fresh lease, and
-        // transcoded transfers restart from zero unless the server serves MP3 ranges.
-        if (ConnectionRouteRegistry.isEnrolled(account.normalizedBaseUrl, account.username) || transcodedWithoutRanges) {
+        if (transcodedWithoutRanges) {
             // Preparation already marked this row Downloading. Clearing the opaque blob must
             // retain that state, otherwise the scheduler could deliver a concurrent writer.
             policy.clearResumeData(downloadId)
@@ -1060,6 +1062,7 @@ public class AppleDownloadClient(
             val decision = policy.resumeDecision(
                 downloadId,
                 wallClockMilliseconds,
+                routeBaseUrl,
             )
         ) {
             is DownloadResumeDecision.Resume -> AppleDownloadResumeOutcomeDto(

@@ -1018,21 +1018,26 @@ internal class DownloadPolicyEngine(
         data: ByteArray,
         wallClockMilliseconds: Long,
         receivedBytes: Long = 0,
+        routeBaseUrl: String? = null,
     ): Boolean {
         requireReconciled()
         require(data.isNotEmpty())
         val before = (ownedRecord(downloadId) ?: return false).receivedBytesKept ?: 0
-        return keepResumeData(downloadId, data, wallClockMilliseconds, receivedBytes) && receivedBytes > before
+        return keepResumeData(downloadId, data, wallClockMilliseconds, receivedBytes, routeBaseUrl) && receivedBytes > before
     }
 
     /** False where the file can't be written, as on a full disk: the song begins anew then. */
-    private fun keepResumeData(downloadId: DownloadId, data: ByteArray, wallClockMilliseconds: Long, receivedBytes: Long): Boolean {
+    private fun keepResumeData(
+        downloadId: DownloadId, data: ByteArray, wallClockMilliseconds: Long, receivedBytes: Long, routeBaseUrl: String?,
+    ): Boolean {
         if (!keepsResumeDataInFiles) {
             store.updateResumeData(downloadId, data, wallClockMilliseconds)
             return true
         }
         try {
-            files.writeResumeData(downloadId, data)
+            // Keep the route and the opaque request together even if the app stops before the row is written.
+            val route = routeBaseUrl?.let { requireNotNull(MediaBindingIdentity.canonicalServerUrl(it)) }.orEmpty()
+            files.writeResumeData(downloadId, "$route\n".encodeToByteArray() + data)
         } catch (_: IOException) {
             forgetResumeData(downloadId)
             return false
@@ -1064,12 +1069,13 @@ internal class DownloadPolicyEngine(
         resumeData: ByteArray?,
         wallClockMilliseconds: Long,
         receivedBytes: Long = 0,
+        routeBaseUrl: String? = null,
     ): DownloadRecord? {
         requireReconciled()
         val row = ownedRecord(downloadId) ?: return null
         if (row.state == DownloadState.Complete || row.state == DownloadState.Stale) return row
         if (resumeData != null && resumeData.isNotEmpty()) {
-            keepResumeData(downloadId, resumeData, wallClockMilliseconds, receivedBytes)
+            keepResumeData(downloadId, resumeData, wallClockMilliseconds, receivedBytes, routeBaseUrl)
         }
         store.markQueued(downloadId)
         return ownedRecord(downloadId)
@@ -1112,10 +1118,19 @@ internal class DownloadPolicyEngine(
         return ownedRecord(downloadId)
     }
 
-    fun resumeDecision(downloadId: DownloadId, wallClockMilliseconds: Long): DownloadResumeDecision {
+    fun resumeDecision(
+        downloadId: DownloadId, wallClockMilliseconds: Long, routeBaseUrl: String? = null,
+    ): DownloadResumeDecision {
         requireReconciled()
         val row = ownedRecord(downloadId) ?: return DownloadResumeDecision.RestartFromZero
-        val data = row.platformResumeData?.let { if (keepsResumeDataInFiles) files.readResumeData(downloadId) else it }
+        val data = if (!keepsResumeDataInFiles) row.platformResumeData else row.platformResumeData?.let {
+            val route = if (routeBaseUrl == null) "" else MediaBindingIdentity.canonicalServerUrl(routeBaseUrl)
+            files.readResumeData(downloadId)?.let { bytes ->
+                val end = bytes.indexOf('\n'.code.toByte())
+                if (end < 0 || end == bytes.lastIndex || bytes.decodeToString(0, end) != route) null
+                else bytes.copyOfRange(end + 1, bytes.size)
+            }
+        }
         if (data == null || row.resumeDataIsTooOld(wallClockMilliseconds)) {
             forgetResumeData(downloadId)
             return DownloadResumeDecision.RestartFromZero

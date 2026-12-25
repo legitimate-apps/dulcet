@@ -468,11 +468,12 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         pauseDownloadForWiFi(identifier: identifier)
     }
 
-    private func pauseDownloadForWiFi(identifier: String, resumeData: Data? = nil, receivedBytes: Int64 = 0) {
+    private func pauseDownloadForWiFi(identifier: String, resumeData: Data? = nil, routeBaseURL: String? = nil, receivedBytes: Int64 = 0) {
         guard let client else { return }
         let outcome = client.pauseForUnmeteredNetwork(
             downloadIdentifier: identifier,
             resumeData: resumeData,
+            routeBaseUrl: routeBaseURL,
             receivedBytes: receivedBytes,
             wallClockMilliseconds: Date().downloadWallClockMilliseconds
         )
@@ -2342,6 +2343,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         let allowsResume = prepared.allowsResume
         let resume = !allowsResume ? nil : client.resumeData(
             downloadIdentifier: prepared.downloadIdentifier,
+            routeBaseUrl: prepared.routeBaseUrl,
             wallClockMilliseconds: Date().downloadWallClockMilliseconds
         )
         if !allowsResume {
@@ -2351,7 +2353,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         if let resume, resume.errorKind == nil, let data = resume.data as Data? {
             // It keeps the network limits of the request it was cut from, which the setting may have changed since.
             let candidate = session.downloadTask(withResumeData: data)
-            if taskMatchesNetworkPolicy(candidate, wifiOnly: wifiOnly) {
+            if let address = request.url?.downloadAddressWithoutQuery,
+               candidate.originalRequest?.url?.downloadAddressWithoutQuery == address,
+               candidate.currentRequest?.url?.downloadAddressWithoutQuery == address,
+               taskMatchesNetworkPolicy(candidate, wifiOnly: wifiOnly) {
                 resumableTask = candidate
                 resumedTaskIdentifiers.insert(candidate.taskIdentifier)
             } else {
@@ -3014,13 +3019,16 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         // What was loaded so far. A resumed download that is cut again brings its data again; one that ends without any
         // had its data refused, and starts anew.
         let loaded = (error as NSError?)?.userInfo[NSURLSessionDownloadTaskResumeData] as? Data
-        let resumeData = canResume && !client.connectionsEnrolled && loaded?.isEmpty == false ? loaded : nil
+        let stamp = task.downloadTaskStamp
+        let routeBaseURL = stamp?.routeBaseURL
+        let current = stamp?.credentialGeneration.map { $0 == credentialGeneration } ?? !client.connectionsEnrolled
+        let resumeData = canResume && current && loaded?.isEmpty == false ? loaded : nil
         let rejectedResumeData = resumedTaskIdentifiers.remove(task.taskIdentifier) != nil && resumeData == nil
         if let urlError = error as? URLError,
            let reason = urlError.networkUnavailableReason,
            reason == .cellular || reason == .expensive || reason == .constrained,
            requiresWiFi(downloadIdentifier) {
-            pauseDownloadForWiFi(identifier: downloadIdentifier, resumeData: resumeData, receivedBytes: task.countOfBytesReceived)
+            pauseDownloadForWiFi(identifier: downloadIdentifier, resumeData: resumeData, routeBaseURL: routeBaseURL, receivedBytes: task.countOfBytesReceived)
             refreshDownloadNetworkPath?()
             // A task can be refused while the monitor still reports usable Wi-Fi. Retry after
             // a delay in that case so a stale reading cannot spin or permanently hold the row.
@@ -3043,6 +3051,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             let outcome = client.recordResumeData(
                 downloadIdentifier: downloadIdentifier,
                 data: resumeData,
+                routeBaseUrl: routeBaseURL,
                 receivedBytes: task.countOfBytesReceived,
                 wallClockMilliseconds: Date().downloadWallClockMilliseconds
             )
