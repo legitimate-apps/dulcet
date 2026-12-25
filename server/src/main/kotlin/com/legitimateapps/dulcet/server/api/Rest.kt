@@ -23,6 +23,8 @@ import io.ktor.server.routing.Route
 import io.ktor.server.routing.route
 import io.ktor.http.HttpMethod
 import com.legitimateapps.dulcet.server.db.Db
+import com.legitimateapps.dulcet.server.v1.ApiAuth
+import com.legitimateapps.dulcet.server.v1.DeviceKey
 import com.legitimateapps.dulcet.server.v1.hasBody
 import kotlinx.coroutines.runBlocking
 import org.slf4j.LoggerFactory
@@ -48,6 +50,8 @@ class Call(
     val callback: String?,
     val user: User,
     val body: String?,
+    /** Whether whoever asked is still signed in, for an answer that takes a while. */
+    val stillIn: () -> Boolean = { true },
 ) {
     fun param(name: String): String? = parameters[name]?.firstOrNull()
     fun params(name: String): List<String> = parameters[name].orEmpty()
@@ -115,7 +119,8 @@ object Envelope {
  * GET or by POST with a form body (the `formPost` extension). Authentication is checked here once;
  * only `getOpenSubsonicExtensions` is open, as the OpenSubsonic spec requires.
  */
-class RestApi(private val users: Users, private val handlers: Map<String, Handler>, private val open: Set<String>, private val db: Db? = null, private val clientAddresses: com.legitimateapps.dulcet.server.auth.ClientAddresses = com.legitimateapps.dulcet.server.auth.ClientAddresses()) {
+class RestApi(private val users: Users, private val handlers: Map<String, Handler>, private val open: Set<String>, private val db: Db? = null, private val clientAddresses: com.legitimateapps.dulcet.server.auth.ClientAddresses = com.legitimateapps.dulcet.server.auth.ClientAddresses(),
+    private val auth: ApiAuth? = null) {
     private val log = LoggerFactory.getLogger(RestApi::class.java)
     private val failures = LinkedHashMap<String, Pair<Int, Long>>()
     private fun blocked(peer: String): Boolean = synchronized(failures) {
@@ -190,7 +195,9 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
             "jsonp" -> Format.JSONP
             else -> Format.XML
         }
-        if (directory && (format != Format.JSON || merged["p"] != null || merged["t"]?.size != 1 || merged["s"]?.size != 1 || merged["u"]?.size != 1)) {
+        val key = call.request.headers[io.ktor.http.HttpHeaders.Authorization]
+        if (directory && (format != Format.JSON || !ApiAuth.holdsDeviceKey(key) &&
+            (merged["p"] != null || merged["t"]?.size != 1 || merged["s"]?.size != 1 || merged["u"]?.size != 1))) {
             call.respond(Envelope.render(Envelope.error(10, "Directory requires JSON and salted token form authentication"), Format.JSON, null)); return
         }
         val callback = merged["callback"]?.firstOrNull()
@@ -206,8 +213,9 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
         val reply: Node = try {
             val peer = clientAddresses.resolve(call)
             suspend fun answer(): Reply {
-                val user = if (method in open) anonymous else authenticate(merged, peer)
-                return handler(Call(call, method, merged, format, callback, user, body))
+                val device = if (method in open) null else device(merged, key)
+                val user = device?.user ?: if (method in open) anonymous else authenticate(merged, peer)
+                return handler(Call(call, method, merged, format, callback, user, body, if (device == null) ({ true }) else ({ auth!!.isActive(device.id) })))
             }
             val result = when {
                 db == null || method in OUTSIDE || method in open -> answer()
@@ -253,6 +261,22 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
         java.util.zip.GZIPOutputStream(packed).use { it.write(plain) }
         response.headers.append(io.ktor.http.HttpHeaders.ContentEncoding, "gzip")
         respondBytes(packed.toByteArray(), content.contentType)
+    }
+
+    /**
+     * Who asks, when a device's own key is in the header. Null without one. The key never stands in an address, and a wrong one doesn't
+     * count towards [blocked]: it can't be guessed, and a device that was taken out and keeps asking would shut out everybody behind
+     * the same router.
+     */
+    private fun device(parameters: Map<String, List<String>>, header: String?): DeviceKey.Good? {
+        val key = auth?.deviceKey(header) ?: return null
+        if (listOf("u", "t", "s", "p", "apiKey").any { it in parameters }) throw SubsonicError(43, "Multiple conflicting authentication mechanisms provided")
+        listOf("v", "c").forEach { if (parameters[it]?.firstOrNull().isNullOrEmpty()) throw SubsonicError.missing(it) }
+        return when (key) {
+            is DeviceKey.Good -> key
+            DeviceKey.Removed -> throw SubsonicError(44, "This device was removed from the account", "device-removed")
+            DeviceKey.SignInAgain -> throw SubsonicError(44, "This device has to sign in again", "sign-in-again")
+        }
     }
 
     private fun authenticate(parameters: Map<String, List<String>>, peer: String): User {

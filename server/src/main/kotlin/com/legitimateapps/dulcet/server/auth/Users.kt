@@ -114,6 +114,15 @@ class Users(private val db: Db, internal val vault: PasswordVault, private val c
 
     fun count(): Long = db.read { long("SELECT COUNT(*) FROM user") }
 
+    /** That somebody has the password, without it going over the line: an HMAC over a number this server just made up. */
+    fun authenticateProof(name: String, challenge: String, proof: String): AuthOutcome = db.read {
+        val password = password(name) ?: return@read AuthOutcome.WrongCredentials
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256").apply { init(javax.crypto.spec.SecretKeySpec(password.toByteArray(), "HmacSHA256")) }
+        val expected = mac.doFinal("dulcet-session\n$challenge\n$name".toByteArray()).joinToString("") { "%02x".format(it) }
+        if (!MessageDigest.isEqual(expected.toByteArray(), proof.toByteArray())) return@read AuthOutcome.WrongCredentials
+        AuthOutcome.Ok(find(name)!!, string("SELECT password_hash FROM user WHERE name=?", name))
+    }
+
     fun authenticateToken(name: String, token: String, salt: String): AuthOutcome = db.read {
         val password = password(name) ?: return@read AuthOutcome.WrongCredentials
         val expected = md5Hex(password + salt)

@@ -92,6 +92,9 @@ Compatibility is proven by the suite in CONFORMANCE.md.
   only), nowPlaying, scan, revoked, heartbeat (>= every 30 s). Data schemas: EventData.
 - Webhooks: /webhooks (scope account), Standard Webhooks signatures (webhook-id, webhook-timestamp,
   webhook-signature, HMAC-SHA256).
+- Device keys (capability dulcet.deviceKeys): POST /device-requests {name, kind} -> {secret, code}; a device that is in:
+  GET and POST /me/device-requests/{code} {approve}; POST /device-requests/claim {secret} -> {key, id, user}. The key goes in
+  Authorization, also on /rest without u/t/s/p. Error 44 there: reason device-removed or sign-in-again.
 - Sessions: POST /session (capability dulcet.session) with {username, password, scopes, clientId, name} answers like
   /oauth/token; refresh there with client_id = clientId. For apps that already keep the password.
 - Account: GET|PATCH /me, POST /me/password, DELETE /me (account + user:delete + recent sign-in),

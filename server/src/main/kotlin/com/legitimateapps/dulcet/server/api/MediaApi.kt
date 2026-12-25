@@ -84,7 +84,7 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
         }
         if (offset > 0) {
             val process = withContext(Dispatchers.IO) { ctx.transcoder.start(media.path, format, bitrate, channels, offset, prefetch) }
-            call.ktor.respond(ProcessContent(process, type, null, null))
+            call.ktor.respond(ProcessContent(call, process, type, null, null))
             return
         }
         val identity = withContext(Dispatchers.IO) { SourceIdentity.read(media.path) }
@@ -127,7 +127,7 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
             val process = try {
                 ctx.transcoder.start(media.path, format, bitrate, channels, 0, prefetch)
             } catch (error: Exception) { Files.deleteIfExists(temporary); throw error }
-            try { call.ktor.respond(ProcessContent(process, type, temporary, cached)) }
+            try { call.ktor.respond(ProcessContent(call, process, type, temporary, cached)) }
             catch (error: Exception) { process.destroyForcibly(); Files.deleteIfExists(temporary); throw error }
         }
     }
@@ -374,7 +374,9 @@ private suspend fun serveMp3(call: Call, file: Mp3Cache.File, tag: String, prefe
         override suspend fun writeTo(channel: ByteWriteChannel) {
             withContext(Dispatchers.IO) {
                 var position = start
+                val lease = Lease(call)
                 while (position <= end) {
+                    lease.check()
                     val bytes = if (position == start) first else file.continuation(position)
                     val offset = (position % file.layout.block).toInt()
                     val count = minOf((bytes.size - offset).toLong(), end - position + 1).toInt()
@@ -387,6 +389,17 @@ private suspend fun serveMp3(call: Call, file: Mp3Cache.File, tag: String, prefe
     })
 }
 
+/** Breaks a long answer off soon after the key that asked for it has ended. */
+private class Lease(private val call: Call) {
+    private var asked = System.nanoTime()
+    fun check() {
+        val now = System.nanoTime()
+        if (now - asked < 2_000_000_000L) return
+        asked = now
+        if (!call.stillIn()) throw java.io.IOException("Signed out while this was being sent")
+    }
+}
+
 /** Serves a file with single-range support: 200 with the whole file, 206 for a range, 416 when unsatisfiable. */
 private suspend fun serveFile(call: Call, path: Path, type: ContentType, attachment: Boolean = false, cached: FileChannel? = null) {
     val length = cached?.size() ?: withContext(Dispatchers.IO) { Files.size(path) }
@@ -395,14 +408,14 @@ private suspend fun serveFile(call: Call, path: Path, type: ContentType, attachm
     extra.add(HttpHeaders.AcceptRanges to "bytes")
     if (attachment) extra.add(HttpHeaders.ContentDisposition to "attachment; filename=\"${path.fileName.toString().replace("\"", "")}\"")
     when {
-        range == null -> call.ktor.respond(FileContent(path, 0, length, type, HttpStatusCode.OK, extra, cached))
+        range == null -> call.ktor.respond(FileContent(call, path, 0, length, type, HttpStatusCode.OK, extra, cached))
         range.first < 0 -> {
             call.ktor.response.headers.append(HttpHeaders.ContentRange, "bytes */$length")
             call.ktor.respond(HttpStatusCode.RequestedRangeNotSatisfiable, "")
         }
         else -> {
             extra.add(HttpHeaders.ContentRange to "bytes ${range.first}-${range.last}/$length")
-            call.ktor.respond(FileContent(path, range.first, range.last - range.first + 1, type, HttpStatusCode.PartialContent, extra, cached))
+            call.ktor.respond(FileContent(call, path, range.first, range.last - range.first + 1, type, HttpStatusCode.PartialContent, extra, cached))
         }
     }
 }
@@ -429,6 +442,7 @@ internal fun parseRange(header: String, length: Long): LongRange? {
 }
 
 private class FileContent(
+    private val call: Call,
     private val path: Path,
     private val start: Long,
     private val length: Long,
@@ -445,7 +459,9 @@ private class FileContent(
             suspend fun copy(file: FileChannel) {
                 val buffer = ByteArray(64 * 1024)
                 var remaining = length
+                val lease = Lease(call)
                 while (remaining > 0) {
+                    lease.check()
                     val count = minOf(buffer.size.toLong(), remaining).toInt()
                     val read = file.read(ByteBuffer.wrap(buffer, 0, count), start + length - remaining)
                     if (read < 0) break
@@ -460,6 +476,7 @@ private class FileContent(
 
 /** Streams a transcode as it is produced; with [temporary]/[cached] it also keeps a copy, kept only when ffmpeg finished cleanly. */
 private class ProcessContent(
+    private val call: Call,
     private val process: Process,
     override val contentType: ContentType,
     private val temporary: Path?,
@@ -473,7 +490,9 @@ private class ProcessContent(
             withContext(Dispatchers.IO) {
                 val input = process.inputStream
                 val buffer = ByteArray(32 * 1024)
+                val lease = Lease(call)
                 while (true) {
+                    lease.check()
                     val read = input.read(buffer)
                     if (read < 0) break
                     copy?.write(buffer, 0, read)

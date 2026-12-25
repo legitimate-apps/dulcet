@@ -8898,6 +8898,15 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-24 — Dulcet Server gives each device a key of its own (Dulcet API section 3, capability `dulcet.deviceKeys`).** Until now
+every device kept the account's password and signed `/rest` with it, so none could be taken out alone. A device that is in can let in a new
+one; its key rides in the `Authorization` header on `/rest` and in Dulcet API, never in an address, and holds neither `account` nor `admin`. Taking
+a device out works with its next request, and the server stops sending it a song within 2 seconds. OBSERVED at 1 MB/s: what was on its way by then, some 12 MB, still arrived. `/rest` says "removed" (44, `device-removed`) only when
+the server has that on record; a changed password, a year without use and a key it has never seen are `sign-in-again`, and nothing may
+be deleted for those. Failures with such a key don't lock an address. Name and password work as before. Three columns came to `api_grant` and three to
+`api_authorization`; the schema stays 16. OBSERVED: the server before this one and this one took turns on the same data, and a key the older one ended is `sign-in-again` here. OBSERVED on macOS 15.8.1: a
+background download sends the header and keeps it when it resumes, and URLSession drops it on every redirect, to the same host too. No app uses it yet.
+
 **2026-12-24 — The next song survives a short server fault, and a song that waits keeps the display (§12.8, §12.9,
 §12.10).** OBSERVED on an iPhone 11 Pro Max in CarPlay: a 502 from the proxy 35 s before a song's turn threw the
 prepared song away, nothing asked for it again, and silence followed the song before it. In a dead spot of 178 s the
