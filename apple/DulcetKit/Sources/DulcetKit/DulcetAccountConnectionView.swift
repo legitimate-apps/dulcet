@@ -461,7 +461,7 @@ struct DulcetAccountConnectionView: View {
     /// identifiers wherever it appears.
     @ViewBuilder
     private var connectionsFormSection: some View {
-        if let manager = store.connectionsManager, manager.currentOwnership != nil {
+        if let manager = store.connectionsManager, store.providerInstanceID != nil {
 #if os(macOS)
             connectionsControls(manager)
 #else
@@ -517,7 +517,8 @@ struct DulcetAccountConnectionView: View {
     /// Reads the routes when `content` appears and follows them while it shows.
     private func connectionsKept(_ content: some View, by manager: any DulcetAccountConnectionsManaging) -> some View {
         content
-        .task(id: manager.currentOwnership) {
+        // Not the manager's owner: it is read from the keychain, too slow for every time the page is drawn.
+        .task(id: store.providerInstanceID) {
             connectionEnrollmentID = nil
             enrollingConnections = false
             connectionHTTPSAddress = ""
@@ -549,7 +550,7 @@ struct DulcetAccountConnectionView: View {
                 }
             }
 #endif
-            if let connectionState, connectionState.ownership == manager.currentOwnership {
+            if let connectionState, connectionState.ownership.accountID == store.providerInstanceID {
                 let routes = connectionState.routes.filter { !$0.removed }
                 let offline = connectionState.enrolled && !connectionState.routes.contains(where: { $0.selected && ($0.verifiedAtEnrollment || $0.checkResult == "Ready") && !$0.removed })
                 if connectionState.enrolled {

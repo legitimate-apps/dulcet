@@ -779,7 +779,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     private var localNetworkRetryUsed = false
     private var libraryGeneration = 0
     private var searchGeneration = 0
-    private var providerInstanceID: String? {
+    private(set) var providerInstanceID: String? {
         // Album and cover ids belong to one account, so nothing remembered or under way carries over.
         didSet { if providerInstanceID != oldValue { forgetArtworkOwners() } }
     }
