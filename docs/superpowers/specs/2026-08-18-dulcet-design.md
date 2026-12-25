@@ -1880,12 +1880,15 @@ default. The preference is:
   median of the last three current-item windows for 30 seconds, forgetting it on a path change. The choice for a
   song about to open may use one of the last five minutes: a complete song measures nothing more.
   Compare against the source's exact byte length divided by catalog duration. With no estimate
-  or no known source rate, open the original. For a source above 256 kb/s and less than 1.3 times
-  its bitrate available, request MP3 at 256 kb/s using the ordinary legacy hints. Opening the original adds no
+  or no known source rate, open the original. With less than 1.3 times its bitrate available, request MP3 at
+  the highest of 256, 192, 128 and 96 kb/s that is below the source's bitrate and that the link carries 1.6 times (its
+  pieces are small, and each is a trip of its own), else at the lowest one below the source's, using the ordinary
+  legacy hints. Opening the original adds no
   metadata request. One correction may replace the opening attempt in the same listening session
   before the decoder is ready. A transport failure before measurement keeps the normal failure
-  and retry policy. On retry, respect the 256 kb/s source cutoff, using the usual getSong
-  check if the source rate is unknown. A speed change never switches a playing song.
+  and retry policy. On retry, ask for 256 kb/s at most when the source is above that, using the usual getSong
+  check if the source rate is unknown. A speed change never switches a playing song; one that has run dry goes
+  on lighter where it stopped.
   Only a track-owned failure of the Automatic MP3 retries the original, once in the same
   listen at the saved position. Connection and account failures retain normal recovery.
   A foreground 429 waits Retry-After, capped at ten seconds per wait within the transport
@@ -8891,6 +8894,12 @@ iPhone simulator at 240 kbit/s with 0.8 s a round trip: after the sign-in, pages
 the reader's reconnect took, and the app made "Can’t reach your server" of it. While a reconnect is under way and nothing
 has failed, the connection's message is "Connecting to the server…", and a page that says "offline" asks for no second
 one.
+
+**2026-12-24 — Automatic goes below 256 kb/s where the link can't carry that (§12.5, §29.4).** On a line of 240 kbit/s,
+400 ms each way, a lossless song went on as MP3 at 256 kb/s and played 10 to 11 seconds of every 15.5. It now goes on at
+128 kb/s: sound 11.3 seconds after the tap, one gap of a second right after it, none after that, and all of the song was
+there 90 seconds in. The rate may be any of 256, 192, 128 and 96 kb/s; a server that offers `dulcetMp3Ranges` answers
+each by range, and has since it first offered it. A song that has run dry goes on lighter once more where it stopped.
 
 **2026-12-24 — The next song comes as soon as the one that plays is here (§12.5, §12.8).** OBSERVED on an iPhone
 simulator at 780 kbit/s: a song of 2:49 was complete 90 s before its end, and the next one was asked for only 16 s before
@@ -18072,8 +18081,8 @@ Work already admitted can overlap a new scan or transcode.
 
 An authenticated `getOpenSubsonicExtensions` response listing
 `{"name":"dulcetMp3Ranges","versions":[1]}` promises exact byte ranges on the ordinary
-`stream` request with `format=mp3`, `maxBitRate=256` and no time offset. A cold or warm
-single-range response carries HTTP 206, the exact total in Content-Range and a strong
+`stream` request with `format=mp3`, no time offset and `maxBitRate` at any constant rate of MPEG-1 layer III, 32 to 320.
+A cold or warm single-range response carries HTTP 206, the exact total in Content-Range and a strong
 ETag stable across requests for that representation. No new stream parameter is required.
 
 #### Dolby Atmos (`dulcetAtmos` v1)

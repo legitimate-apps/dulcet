@@ -2210,7 +2210,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         // Deliberately no suspension between accepting the response and observing Ready.
         read.delivery.record(.init(contentLength: 3_840_000, supportsByteRanges: true, container: .mp3))
         fixture.controller.receiveEngineEvent(.ready(attemptID: corrected, duration: 120, seekability: .seekable))
-        XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.audioFormat.codec, "MP3 256 kb/s")
+        XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.audioFormat.codec, "MP3 256 kbps")
         XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.seekability, .seekable)
         XCTAssertEqual(fixture.engine.remoteCapabilities.last?.1.seekableAttempt, corrected)
     }
@@ -2286,7 +2286,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         XCTAssertEqual(fast.queue.snapshot().snapshot?.currentSession?.attemptId, steady.rawValue, "one hiccup is not a slow link")
     }
 
-    func testAutomaticStalledOriginalGoesOnAsMP3InTheSameListen() async throws {
+    func testAutomaticStalledSongGoesOnLighterInTheSameListen() async throws {
         let fixture = try await automaticFixture(tracks: ["a"])
         fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
         let original = try await fixture.waitForPrepare(rawID: "a")
@@ -2316,6 +2316,10 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         fixture.emit(.buffering(attemptID: lighter, position: 70))
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(fixture.engine.count("prepare"), 2)
+        for _ in 0..<3 { fixture.controller.mediaSample(lighter.rawValue, kbps: 240, total: 3_840_000) }
+        let lightest = try await fixture.waitForPrepare(rawID: "a", after: 2)
+        XCTAssertEqual(fixture.controller.currentRead?.quality, .kbps128)
+        XCTAssertEqual(fixture.session(ofPrepare: original), fixture.session(ofPrepare: lightest))
     }
 
     func testAutomaticStallOnAFastLinkKeepsTheOriginal() async throws {
@@ -2510,7 +2514,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
     }
 
     func testAutomaticOfflineCacheNamesTheDeliveredFileAndKeepsSeeking() async throws {
-        for (quality, codec) in [("256", "MP3 256 kb/s"), ("320", "MP3")] {
+        for (quality, codec) in [("256", "MP3 256 kbps"), ("320", "MP3")] {
             let downloads = try CacheBackedLocalDownloads(account: account(provider))
             let fixture = makeFixture(tracks: ["a"], sourceContainer: .flac, downloadController: downloads)
             defer { fixture.controller.disconnect(); fixture.queue.close(); downloads.close() }

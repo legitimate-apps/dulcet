@@ -171,7 +171,7 @@ enum DulcetCorePlaybackPlanFactory {
             expectedContainer: expectedContainer,
             source: source ?? DulcetCorePlaybackWireSource(client: client),
             fixtureRequestOrigin: fixtureRequestOrigin,
-            automaticMP3: qualityRead?.quality == .kbps256 && corePlan.isTranscoded,
+            automaticMP3: qualityRead.map { $0.quality != .original } == true && corePlan.isTranscoded,
             prefetch: prefetch,
             sample: qualityRead?.sample,
             delivery: qualityRead?.delivery
