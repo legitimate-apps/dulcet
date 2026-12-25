@@ -220,16 +220,27 @@ struct StorefrontCardTests {
     private let answered: [DulcetListenNowShelf: DulcetShelfOutcome] =
         [.newReleases: .shown, .essentials: .shown, .christmas: .shown]
 
-    /// Three new releases, one to meet and one for the season, and no album twice. A shelf asked more than
+    /// Three new releases, one to meet and one for the season, and no album or artist twice. A shelf asked more than
     /// once about the same album must still give the same answer: that crashed the page once.
     @Test func cardsComeFromThreeShelvesAndNeverRepeatAnAlbum() {
-        let releases = (1...6).map { album("n\($0)", "New \($0)") }
+        let releases = (1...6).map { album("n\($0)", "New \($0)", artist: "n\($0)") }
         let cards = DulcetStorefrontCard.plan([
-            .newReleases: releases, .essentials: [releases[0], album("e1", "OK Computer")],
-            .christmas: [album("c1", "Noel"), album("c2", "Joy")], .newest: [album("j1", "Added")],
+            .newReleases: releases, .essentials: [releases[0], album("e1", "OK Computer", artist: "e1")],
+            .christmas: [album("c1", "Noel", artist: "c1"), album("c2", "Joy", artist: "c2")], .newest: [album("j1", "Added", artist: "j1")],
         ], outcomes: answered)
         #expect(cards.map(\.id.rawID) == ["n1", "n2", "n3", "e1", "c1"])
         #expect(cards.map(\.shelf) == [.newReleases, .newReleases, .newReleases, .essentials, .christmas])
+    }
+
+    /// A card is the artist's photo: two by one artist side by side were the same picture twice.
+    @Test func noTwoCardsAreByOneArtist() {
+        let shelves: [DulcetListenNowShelf: [DulcetReaderItem]] = [
+            .newReleases: [album("n1", "One", artist: "A"), album("n2", "Two", artist: "A"), album("n3", "Three", artist: "B")],
+            .essentials: [album("e1", "Four", artist: "B"), album("e2", "Five", artist: "C")],
+            .christmas: [album("c1", "Snow", artist: "C")],
+        ]
+        #expect(DulcetStorefrontCard.plan(shelves, outcomes: answered).map(\.id.rawID) == ["n1", "n3", "e2"])
+        #expect(DulcetStorefrontCard.shownAbove(.newReleases, cards: [], shelves: shelves).map(\.rawID).sorted() == ["n1", "n3"])
     }
 
     /// "From artists you already have", and not on the server: anything else, or a server that doesn't say, is left out.
@@ -248,7 +259,7 @@ struct StorefrontCardTests {
     /// Three shelves once opened on the same three records. A card's album goes last in New Releases and
     /// Just Added, and so does what New Releases then opens on in Just Added. Nothing is dropped.
     @Test func theCardsAlbumsGoLastInTheShelvesUnderThem() {
-        let releases = (1...6).map { album("n\($0)", "New \($0)") }
+        let releases = (1...6).map { album("n\($0)", "New \($0)", artist: "n\($0)") }
         let shelves: [DulcetListenNowShelf: [DulcetReaderItem]] = [.newReleases: releases, .newest: releases]
         func order(_ shelf: DulcetListenNowShelf, _ cards: [DulcetStorefrontCard]) -> [String] {
             DulcetListenNowPicks.arranged(releases, shownAbove: DulcetStorefrontCard.shownAbove(shelf, cards: cards, shelves: shelves)).map(\.id.rawID)
@@ -262,10 +273,10 @@ struct StorefrontCardTests {
     }
 
     @Test func theNewestReleasesCardsWaitForNoOtherShelf() {
-        #expect(DulcetStorefrontCard.plan([.essentials: [album("e1", "Old")]], outcomes: [.essentials: .shown]).isEmpty)
+        #expect(DulcetStorefrontCard.plan([.essentials: [album("e1", "Old", artist: "e1")]], outcomes: [.essentials: .shown]).isEmpty)
         // The new releases don't wait for the others, which only join after them, in their own order.
-        let all: [DulcetListenNowShelf: [DulcetReaderItem]] = [.newReleases: [album("n1", "New")],
-            .essentials: [album("e1", "Old")], .christmas: [album("c1", "Snow")]]
+        let all: [DulcetListenNowShelf: [DulcetReaderItem]] = [.newReleases: [album("n1", "New", artist: "n1")],
+            .essentials: [album("e1", "Old", artist: "e1")], .christmas: [album("c1", "Snow", artist: "c1")]]
         func cards(_ known: DulcetListenNowShelf...) -> [String] {
             DulcetStorefrontCard.plan(all, outcomes: Dictionary(uniqueKeysWithValues: known.map { ($0, .shown) })).map(\.id.rawID)
         }
@@ -277,8 +288,8 @@ struct StorefrontCardTests {
     /// A server without those shelves still opens New on what was just added to it.
     @Test func anOlderServerGetsCardsFromWhatWasAdded() {
         let none: [DulcetListenNowShelf: DulcetShelfOutcome] = [.newReleases: .empty, .essentials: .empty, .christmas: .empty]
-        let added = (1...5).map { album("j\($0)", "Added \($0)") }
-        let cards = DulcetStorefrontCard.plan([.newest: added, .random: [added[0], album("r1", "Any")]], outcomes: none)
+        let added = (1...5).map { album("j\($0)", "Added \($0)", artist: "j\($0)") }
+        let cards = DulcetStorefrontCard.plan([.newest: added, .random: [added[0], album("r1", "Any", artist: "r1")]], outcomes: none)
         #expect(cards.map(\.id.rawID) == ["j1", "j2", "j3", "r1"])
         #expect(DulcetStorefrontCard.plan([:], outcomes: none).isEmpty)
     }
@@ -286,7 +297,7 @@ struct StorefrontCardTests {
     /// Within its shelf an artist with a photo comes first, one not yet known next, one without last.
     @Test func photosLeadWithinTheirOwnShelf() {
         let cards = DulcetStorefrontCard.plan([
-            .newReleases: (1...3).map { album("n\($0)", "New \($0)") }, .essentials: [album("e1", "OK Computer")],
+            .newReleases: (1...3).map { album("n\($0)", "New \($0)", artist: "n\($0)") }, .essentials: [album("e1", "OK Computer", artist: "e1")],
         ], outcomes: answered)
         let photos = [cards[0].id: false, cards[2].id: true, cards[3].id: true]
         #expect(DulcetStorefrontCard.leadingWithPhotos(cards, photos: photos).map(\.id.rawID) == ["n3", "n2", "n1", "e1"])

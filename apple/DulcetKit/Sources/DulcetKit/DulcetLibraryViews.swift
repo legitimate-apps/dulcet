@@ -1095,13 +1095,13 @@ struct DulcetTrackRow<Trailing: View>: View {
         rowControls
 #if os(iOS)
             .contextMenu { if selection == nil { trackMenuItems } }
-            .swipeActions(edge: .leading, allowsFullSwipe: false) {
+            .dulcetRowSwipe(edge: .leading, allowsFullSwipe: false) {
                 if selection == nil {
                     DulcetFavouriteMenuItem(target: .init(kind: .track, id: track.id), published: track.isFavorite)
                         .tint(.accentColor)
                 }
             }
-            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            .dulcetRowSwipe(edge: .trailing, allowsFullSwipe: true) {
                 if offersQueueSwipeActions {
                     DulcetQueueInsertionMenuItems(
                         addition: resolvedQueueAddition,
@@ -1635,6 +1635,9 @@ struct DulcetTrackRow<Trailing: View>: View {
     }
 
     private func performActivation() {
+#if os(iOS)
+        DulcetOpenSwipe.close()
+#endif
         guard !unavailableOffline || searchPresentation != nil else { return }
         onActivate?()
     }
