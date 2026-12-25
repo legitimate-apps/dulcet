@@ -1316,7 +1316,10 @@ struct DulcetDestinationStack: View {
         // The split detail keeps its navigation owner when a destination changes. Recreating
         // it with an already-pushed path causes SwiftUI to write its initial [] over that push.
         .onAppear(perform: retainLibrary)
-        .onChange(of: store.snapshot) { _, _ in retainLibrary() }
+        .background {
+            // A view of its own reads the snapshot: read here, every change of songs drew the whole stack again.
+            if destination == .library, !usesReader { DulcetSnapshotWatch(store: store, changed: retainLibrary) }
+        }
         .onChange(of: readerRequest, initial: true) { _, request in
             store.navigationBindingReceipt("DulcetDestinationStack.request[\(destination)]",
                 oldPath: String(describing: readerPresentation.path), newPath: String(describing: request.path),
@@ -1448,6 +1451,14 @@ struct DulcetDestinationStack: View {
                 store.popLibrary(to: path)
             }
         )
+    }
+}
+
+private struct DulcetSnapshotWatch: View {
+    let store: DulcetPresentationStore
+    let changed: () -> Void
+    var body: some View {
+        Color.clear.onChange(of: store.snapshot) { _, _ in changed() }
     }
 }
 

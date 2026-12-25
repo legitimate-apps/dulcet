@@ -258,7 +258,7 @@ struct DulcetReaderRetryButton: View {
         .buttonStyle(.bordered)
         .controlSize(.small)
 #endif
-        .disabled(store.snapshot.accountConnection == .connecting)
+        .disabled(store.accountIsConnecting)
         .accessibilityIdentifier("dulcet.reader.retry")
     }
 }
@@ -314,7 +314,7 @@ struct DulcetReaderUnavailableView: View {
 
 extension DulcetPresentationStore {
     func readerConnectionIndicator(serverReadFailed: Bool = false) -> DulcetConnectionIndicator? {
-        librarySession?.connectionIndicator(connecting: snapshot.accountConnection == .connecting,
+        librarySession?.connectionIndicator(connecting: accountIsConnecting,
             serverReadFailed: serverReadFailed)
     }
 }
@@ -328,7 +328,7 @@ extension DulcetPresentationStore {
 
     /// Whether a cover that isn't on the device can come now. Covers that failed are asked for again once it can.
     var coversArrive: Bool {
-        snapshot.accountConnected && librarySession?.isOnline != false && librarySession?.serverIsAway != true
+        accountConnected && librarySession?.isOnline != false && librarySession?.serverIsAway != true
     }
 }
 
