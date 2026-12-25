@@ -129,9 +129,9 @@ public enum DulcetAccountErrorPresenter {
         let copy: (title: String, message: String, recovery: String) = switch context.kind {
         case .invalidServerURL where context.invalidServerURLIsInternationalized:
             (
-                "Use the Plain Spelling of This Address",
-                "Dulcet can’t use letters such as ü in a server address yet.",
-                "Enter the spelling that starts with xn--. For müsik.example.com that’s xn--msik-0ra.example.com."
+                "Write the Address Without Special Letters",
+                "Dulcet can’t open an address with letters such as ü in it.",
+                "Enter it as punycode, such as xn--msik-0ra.example.com for müsik.example.com."
             )
         case .invalidServerURL:
             (
@@ -177,9 +177,9 @@ public enum DulcetAccountErrorPresenter {
             )
         case .redirectRejected:
             (
-                "The Server Pointed to Another Address",
-                "Dulcet didn’t follow it, to keep your password safe.",
-                "Open this address in a browser, then enter the https address you end up at."
+                "The Server Sent Dulcet to Another Address",
+                "That address isn’t safe to sign in at.",
+                "Enter the server’s own https address."
             )
         case .serverIdentityChanged:
             ("The Server at This Address Has Changed", "Reconnect to review this server before using saved data.",
@@ -211,7 +211,7 @@ public enum DulcetAccountErrorPresenter {
         case .knownServerError:
             (
                 "The Server Couldn’t Sign You In",
-                "It answered, but with an error.",
+                "It answered with an error of its own.",
                 "Try again in a moment. If it keeps happening, check the server."
             )
         case .unknownServerError:
@@ -258,16 +258,16 @@ public enum DulcetAccountErrorPresenter {
             )
         case .crossOriginRedirectRejected:
             (
-                "The Server Pointed to Another Sign-In Page",
+                "Sign-In Goes Through Another Site",
                 context.targetHost.map {
-                    "It sent Dulcet to \($0). Dulcet didn’t follow, to keep your password safe."
-                } ?? "It sent Dulcet to another address. Dulcet didn’t follow, to keep your password safe.",
-                "On the server, let addresses under /rest/ skip that page, or use an address without it."
+                    "The server sends you to \($0) first."
+                } ?? "The server sends you to another site first.",
+                "Enter an address that leads straight to the music server, or let /rest/ through without that site’s SSO."
             )
         case .capabilityUnsupported:
             (
-                "The Server Is Missing Something Dulcet Needs",
-                "It may be an older version.",
+                "This Server Is Too Old for Dulcet",
+                "It lacks something Dulcet needs to sign in.",
                 "Update the server, then try again."
             )
         case .credentialPersistenceFailed where context.persistenceOperation == .load:
@@ -311,7 +311,7 @@ public enum DulcetAccountErrorPresenter {
         if context.kind == .crossOriginRedirectRejected {
             localizedMessage = DulcetStrings.dynamicFormatted(
                 "\(localizationPrefix).message",
-                fallback: "It sent Dulcet to %@. Dulcet didn’t follow, to keep your password safe.",
+                fallback: "The server sends you to %@ first.",
                 context.targetHost ?? "another host"
             )
         } else {
