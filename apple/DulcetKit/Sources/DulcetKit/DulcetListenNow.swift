@@ -491,40 +491,77 @@ struct DulcetListenNowShelfPage: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.dulcetListenNowShown) private var shown
     let shelf: DulcetListenNowShelf
+    /// Opened from its card on Home, whose name it has.
+    var isMix = false
     var body: some View {
         DulcetReaderScreen(query: .listenNow(shelf), showsDestinationStatus: true) { model in
             let items = model.window?.items ?? handedOver
-            let title = DulcetListenNowPicks.shelfTitle(shelf, items: items)
+            let title = isMix ? DulcetListenNowPicks.mixTitle(shelf, tracks: items) : DulcetListenNowPicks.shelfTitle(shelf, items: items)
+            let mix = (isMix || shelf == .dailyMix) && items.first?.kind == .track ? items.first : nil
 #if os(tvOS)
-            let showsMixHeader = false
-#else
-            let showsMixHeader = shelf == .dailyMix && items.first?.kind == .track
-#endif
-            DulcetReaderListPage(title: title, titleInHeader: showsMixHeader, freshness: model.window?.freshness) { width in
-#if !os(tvOS)
-                if showsMixHeader, let first = items.first {
-                    mixHeader(title: title, fallback: first.artwork, items: items, width: width)
-                        .padding(.bottom, DulcetSpacing.md)
-                }
-#endif
-#if os(iOS)
-                if model.window == nil, !handedOver.isEmpty {
-                    // The page opens as it zooms out of its card: the tracks Listen Now already
-                    // drew stand in for the few frames its own window takes to open, rather than
-                    // a spinner on an empty page.
-                    handedOverRows
-                } else {
-                    DulcetReaderListRows(model: model) { window in
+            if let mix, !dynamicTypeSize.isAccessibilitySize {
+                DulcetTVDetailColumns(title: title, ground: mix.artwork) {
+                    DulcetTVDetailHeader(title: title, titleIdentifier: "dulcet.mix.title") {
+                        mixCover(items, fallback: mix.artwork, size: DulcetTVDetailMetrics.artworkSize)
+                    } detail: {
+                        Text(verbatim: DulcetListenNowPicks.artistsLine(items))
+                            .font(.caption)
+                            .dulcetForeground(.secondaryTextOnWindow)
+                    } actions: {
+                        mixActions(items)
+                    }
+                } content: { width in
+                    DulcetReaderListBody(model: model) { window in
                         shelfRows(window, model: model, width: width)
                     }
                 }
+            } else {
+                list(model, title: title)
+            }
 #else
-                DulcetReaderListBody(model: model) { window in
+            list(model, title: title, mix: mix, items: items)
+#endif
+        }
+    }
+
+    private func list(_ model: DulcetLibraryWindowModel, title: String, mix: DulcetReaderItem? = nil, items: [DulcetReaderItem] = []) -> some View {
+        DulcetReaderListPage(title: title, titleInHeader: mix != nil, freshness: model.window?.freshness) { width in
+#if !os(tvOS)
+            if let mix {
+                mixHeader(title: title, fallback: mix.artwork, items: items, width: width)
+                    .padding(.bottom, DulcetSpacing.md)
+            }
+#endif
+#if os(iOS)
+            if model.window == nil, !handedOver.isEmpty {
+                // The page opens as it zooms out of its card: the tracks Listen Now already
+                // drew stand in for the few frames its own window takes to open, rather than
+                // a spinner on an empty page.
+                handedOverRows
+            } else {
+                DulcetReaderListRows(model: model) { window in
                     shelfRows(window, model: model, width: width)
                 }
-#endif
             }
+#else
+            DulcetReaderListBody(model: model) { window in
+                shelfRows(window, model: model, width: width)
+            }
+#endif
         }
+    }
+
+    private func mixCover(_ items: [DulcetReaderItem], fallback: DulcetArtwork, size: CGFloat) -> some View {
+        DulcetCollectionArtwork(covers: DulcetPlaylistPresentation.mosaicCandidates(in: items), fallback: fallback, size: size)
+    }
+
+    private func mixActions(_ items: [DulcetReaderItem]) -> some View {
+        DulcetTrackCollectionActions(tracks: items.compactMap(\.playableTrack).filter { $0.availability == .playable },
+                                     sourceName: sourceName(items), identifier: "dulcet.mix")
+    }
+
+    private func sourceName(_ items: [DulcetReaderItem]) -> String {
+        DulcetListenNowPicks.mixTitle(shelf, tracks: items)
     }
 
 #if !os(tvOS)
@@ -533,19 +570,17 @@ struct DulcetListenNowShelfPage: View {
         let arrangement = DulcetDetailHeaderArrangement.forWidth(width, accessibilitySize: accessibilitySize)
         return DulcetDetailHeader(
             title: title,
-            titleIdentifier: "dulcet.dailyMix.title",
+            titleIdentifier: "dulcet.mix.title",
             arrangement: arrangement,
             artworkSize: arrangement.artworkSize(width: width, accessibilitySize: accessibilitySize)
         ) { size in
-            DulcetCollectionArtwork(covers: DulcetPlaylistPresentation.mosaicCandidates(in: items),
-                                    fallback: fallback, size: size)
+            mixCover(items, fallback: fallback, size: size)
         } credit: {
             EmptyView()
         } accessory: {
             EmptyView()
         } actions: {
-            DulcetTrackCollectionActions(tracks: items.compactMap(\.playableTrack).filter { $0.availability == .playable },
-                                         sourceName: shelf.title, identifier: "dulcet.dailyMix")
+            mixActions(items)
         }
     }
 #endif
@@ -562,7 +597,7 @@ struct DulcetListenNowShelfPage: View {
         return ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
             DulcetReaderTrackRow(item: item, index: index + 1, showsLibraryQuickAction: true) { track in
                 store.playReaderTracks(items.compactMap(\.playableTrack), startingAt: track,
-                    sourceKind: .library, sourceID: nil, sourceName: shelf.title)
+                    sourceKind: .library, sourceID: nil, sourceName: sourceName(items))
             }
             .dulcetSongRowSeparator(above: index > 0, songRowShowingIndex: true, artwork: true)
         }
@@ -575,7 +610,7 @@ struct DulcetListenNowShelfPage: View {
             ForEach(Array(window.items.enumerated()), id: \.element.id) { index, item in
                 DulcetReaderTrackRow(item: item, index: index + 1, showsLibraryQuickAction: true) { track in
                     store.playReaderTracks(window.playableTracks, startingAt: track,
-                        sourceKind: .library, sourceID: nil, sourceName: shelf.title)
+                        sourceKind: .library, sourceID: nil, sourceName: sourceName(window.items))
                 }
                 .dulcetReaderRow(index, in: model)
                 .dulcetSongRowSeparator(above: index > 0, songRowShowingIndex: true, artwork: true)

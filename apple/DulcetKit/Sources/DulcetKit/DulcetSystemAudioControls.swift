@@ -18,7 +18,7 @@ public struct DulcetAirPlayRoutePicker: View {
 
     public var body: some View {
         DulcetRoutePickerRepresentable(tint: tint)
-            .frame(width: 44, height: 44)
+            .frame(width: DulcetNowPlayingView.footerControlSide, height: DulcetNowPlayingView.footerControlSide)
             .accessibilityLabel(DulcetQueueStrings.airPlay)
             .accessibilityIdentifier("dulcet.player.airPlay")
     }
@@ -40,12 +40,14 @@ private struct DulcetRoutePickerRepresentable: UIViewRepresentable {
     }
 
     private func apply(to view: AVRoutePickerView) {
-        #if os(iOS)
+        #if os(tvOS)
+        // Without the blurred plate of its own, like the buttons beside it.
+        view.routePickerButtonStyle = .plain
+        #endif
         if let tint {
             view.activeTintColor = UIColor(tint)
             view.tintColor = UIColor(tint)
         }
-        #endif
     }
 }
 #elseif os(macOS)

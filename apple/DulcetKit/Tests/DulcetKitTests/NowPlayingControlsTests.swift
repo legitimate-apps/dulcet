@@ -138,11 +138,7 @@ func theNowPlayingFooterOffersTheHeartAndLyricsOnEveryApplePlatform() {
     let withheld = Player.footerControls(offersFavourite: false, showsQueueToggle: true)
     #expect(offered == withheld, "server-side rating and favorite capabilities cannot hide player modes")
     #expect(!offered.contains(.rating) && !offered.contains(.sleepTimer), "track actions belong in More")
-#if os(tvOS)
-    #expect(offered == [.lyrics, .upNext])
-#else
     #expect(offered == [.lyrics, .airPlay, .upNext])
-#endif
     #expect(!Player.footerControls(offersFavourite: true, showsQueueToggle: false).contains(.upNext))
     #expect(Player.footerRows(offered) == [offered], "one compact row leaves room for transport and volume")
 }
