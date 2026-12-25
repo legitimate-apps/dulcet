@@ -248,6 +248,7 @@ targets:
       - DulcetPlaybackIntegrationTests
       - DulcetAppleShared/DulcetCoreArtworkFetcher.swift
       - DulcetAppleShared/DulcetCoreDownloads.swift
+      - DulcetAppleShared/DulcetDownloadFreeSpace.swift
       - DulcetAppleShared/DulcetCorePlayback.swift
       - DulcetAppleShared/DulcetCorePlaybackController.swift
       - DulcetAppleShared/SQLiteLoadExtensionUnsupported.c
@@ -536,6 +537,7 @@ targets:
       - DulcetPlaybackIntegrationTests/DulcetAppleConnectionIntegrationTest.swift
       - DulcetAppleShared/DulcetCoreArtworkFetcher.swift
       - DulcetAppleShared/DulcetCoreDownloads.swift
+      - DulcetAppleShared/DulcetDownloadFreeSpace.swift
       - DulcetAppleShared/DulcetCorePlayback.swift
       - DulcetAppleShared/DulcetCorePlaybackController.swift
       - DulcetAppleShared/SQLiteLoadExtensionUnsupported.c

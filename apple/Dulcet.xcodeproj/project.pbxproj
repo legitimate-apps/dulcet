@@ -159,8 +159,10 @@
 		52FA3FB9C4186438307D4881 /* StreamingQualityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA35037A1C67AF7F16950E02 /* StreamingQualityTests.swift */; };
 		531D3C99ADA6D2523EE0124F /* DulcetKit in Frameworks */ = {isa = PBXBuildFile; productRef = 26A11B38FFD4BF43C3F06F14 /* DulcetKit */; };
 		538E698176C022C10078E758 /* DulcetAppIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06F409F3617DB898D5297DBC /* DulcetAppIntents.swift */; };
+		53C80BF14C201053F51C850D /* DulcetDownloadFreeSpace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36CEB5142AA4A10E1B3F400B /* DulcetDownloadFreeSpace.swift */; };
 		542728F1CF98E6FD7F1937AA /* OfflineLibraryResourceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E81C13DDC0B22804F5B29A5A /* OfflineLibraryResourceTests.swift */; };
 		54EB9A0CD9A40B109736F35D /* ConnectionRecoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FFA00E2AD7069BE2D3408928 /* ConnectionRecoveryTests.swift */; };
+		5583D5760B7C91FE33F4BA3C /* DulcetDownloadFreeSpace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36CEB5142AA4A10E1B3F400B /* DulcetDownloadFreeSpace.swift */; };
 		5669BC0C6BCA15020EE89718 /* PlayerTintTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F7960D633A721CFE78E827C /* PlayerTintTests.swift */; };
 		571D8A91D2A6BBC93F573CA8 /* DulcetAppIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06F409F3617DB898D5297DBC /* DulcetAppIntents.swift */; };
 		57E70A80B0CB0A7E88A62776 /* DulcetAppleProduction.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0981D7D7493E2D1ED3C611B /* DulcetAppleProduction.swift */; };
@@ -2427,6 +2429,7 @@
 				81F031DB835C0760BDBA709A /* DulcetCoreDownloads.swift in Sources */,
 				D7479788E5F20D22A17A65C4 /* DulcetCorePlayback.swift in Sources */,
 				46CC7E0DF556A72759B05BF1 /* DulcetCorePlaybackController.swift in Sources */,
+				5583D5760B7C91FE33F4BA3C /* DulcetDownloadFreeSpace.swift in Sources */,
 				58BF95EDC47EA62C04893F46 /* SQLiteLoadExtensionUnsupported.c in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -2780,6 +2783,7 @@
 				07D27D9D8EA2A5E9996DA38E /* DulcetCorePlaybackController.swift in Sources */,
 				4E6FAE079C3930C4D870FF62 /* DulcetCorePlaybackPresentationTests.swift in Sources */,
 				6DABDE1F5DE520ACE0ED4162 /* DulcetCorePlaybackSystemTests.swift in Sources */,
+				53C80BF14C201053F51C850D /* DulcetDownloadFreeSpace.swift in Sources */,
 				02222E39EF9976878985D9CB /* DulcetMacPlaybackSystemLiveTests.swift in Sources */,
 				7A9CF930F506E52969D4B939 /* DulcetPlaybackIntegrationTests.swift in Sources */,
 				36A6FF0DE5B194DB10D4B67F /* SQLiteLoadExtensionUnsupported.c in Sources */,
