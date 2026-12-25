@@ -3,6 +3,7 @@
 package com.legitimateapps.dulcet
 
 import android.content.Context
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Looper
 import androidx.annotation.OptIn
@@ -24,6 +25,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ServiceController
+import org.robolectric.shadows.ShadowNetwork
 import org.robolectric.annotation.Config
 import java.io.File
 import java.io.FileInputStream
@@ -38,6 +40,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.*
 
 @RunWith(RobolectricTestRunner::class)
@@ -141,6 +144,28 @@ class AndroidAutoAndSystemControlsTest {
         assertEquals("good-2", controller.state.value.queue[1].track.rawId)
     }
 
+    /** Play in the car after Android ended the app, in a garage without a network: nobody opens a screen, and the first try outside fails too. */
+    @Test fun aSongAskedForWithoutANetworkStartsOnceTheServerAnswers() {
+        val connectivity = shadowOf(context.getSystemService(ConnectivityManager::class.java))
+        connectivity.setActiveNetworkInfo(null)
+        val (service, client) = startCar()
+        val controller = assertNotNull(service.playback)
+        val accountId = assertNotNull(AndroidAccountCredentialStore(context).activeAccountId())
+        client.play()
+        shadowOf(Looper.getMainLooper()).idle()
+        controller.playQueue(listOf(AndroidTrack(accountId, "good-1", "Good", "Artist", "Album", durationMilliseconds = 40_000)),
+            0, AndroidQueueSource.Album, "Album", "alb-0")
+        settleOnMain(200, advanceMainByMillis = 10, pollMillis = 10)
+        assertTrue(controller.state.value.let { it.needsReconnect && it.playWhenReady }, "the song should wait for the server: ${controller.state.value}")
+        assertEquals(0, server.requests.get(), "nothing is asked without a network")
+
+        server.dropNext.set(2)
+        connectivity.networkCallbacks.forEach { it.onAvailable(ShadowNetwork.newInstance(7)) }
+        await("the song goes on by itself", timeoutMs = 25_000, stepMs = 25) { !controller.state.value.needsReconnect }
+        assertTrue(controller.state.value.playWhenReady)
+        assertEquals(0, server.dropNext.get(), "the first try was meant to fail")
+    }
+
     @Test fun onlineListDoesNotReloadRepeatedly() {
         server.albumCount = 120
         var watching = false
@@ -209,6 +234,9 @@ private class CarTestServer : AutoCloseable {
     private val socket = ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"))
     val url = "http://127.0.0.1:${socket.localPort}"
     @Volatile var silent = false
+    /** So many calls are hung up on without an answer. */
+    val dropNext = AtomicInteger(0)
+    val requests = AtomicInteger(0)
     @Volatile var albumCount = 1
     private val hold = CountDownLatch(1)
     private val pool = Executors.newCachedThreadPool()
@@ -223,6 +251,8 @@ private class CarTestServer : AutoCloseable {
     }
 
     private fun answer(client: Socket) = client.use {
+        requests.incrementAndGet()
+        if (dropNext.getAndUpdate { maxOf(0, it - 1) } > 0) return@use
         if (silent) { hold.await(30, TimeUnit.SECONDS); return@use }
         client.soTimeout = 10_000
         val input = client.getInputStream().bufferedReader()

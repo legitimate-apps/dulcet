@@ -373,7 +373,7 @@ class PlaybackService : MediaLibraryService() {
 
     private fun openConnectionForSystemPlay() {
         val controller = playback ?: return
-        libraryCallback?.openConnectionForPlayback { error -> controller.abortHeldContact(error) }
+        libraryCallback?.openConnectionForPlayback(controller)
     }
 
     @OptIn(UnstableApi::class)
