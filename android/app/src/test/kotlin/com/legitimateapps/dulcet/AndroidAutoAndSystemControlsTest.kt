@@ -72,7 +72,8 @@ class AndroidAutoAndSystemControlsTest {
         return service to future.get().also { browser = it }
     }
 
-    private fun await(what: String, timeoutMs: Long = 15_000L, stepMs: Long = 50L, done: () -> Boolean) {
+    /** The app's clock moves by [stepMs] in 10 real ms: no faster than real, or the app gives up on a slow machine's server. */
+    private fun await(what: String, timeoutMs: Long = 15_000L, stepMs: Long = 10L, done: () -> Boolean) {
         val end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
         while (System.nanoTime() < end) {
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(stepMs))
