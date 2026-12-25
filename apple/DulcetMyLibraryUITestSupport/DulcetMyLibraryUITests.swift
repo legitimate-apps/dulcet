@@ -1230,7 +1230,8 @@ final class DulcetMyLibraryUITests: XCTestCase {
         try select("library")
 #endif
 #if os(tvOS)
-        let songs = libraryRow("songs")
+        // The server's songs: the person's own library has none here, and no sort to show.
+        let songs = app.buttons["dulcet.sidebar.server.songs"].firstMatch
 #else
         try select("browse")
         let songs = app.buttons["dulcet.library.songs"].firstMatch
