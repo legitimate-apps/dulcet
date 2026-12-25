@@ -649,7 +649,7 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         tracks = [:]
         pictures = []
         let inAlbum = page.header?.kind == .album
-        let rows = page.items.map { row -> CPListItem in
+        let rows = page.items.enumerated().map { offset, row -> CPListItem in
             // An album's songs share its cover, and its artist unless they name another.
             let detail = inAlbum && row.artistName == page.header?.artistName ? nil : row.artistName
             let isFolder = row.kind == .playlistFolder, hasPicture = !inAlbum && !isFolder && row.kind != .genre
@@ -667,7 +667,7 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
                     defer { completion() }
                     guard let self, let owner = self.owner else { return }
                     guard row.kind == .track else { return owner.open(row, downloaded: self.model.query.isDownloaded) }
-                    do { try await owner.startPlaying { try $0.play(row, among: items, of: page.header, named: self.title, inSongs: self.model.query == .songs) } }
+                    do { try await owner.startPlaying { try $0.play(row, at: page.first + offset, among: items, of: page.header, named: self.title, inSongs: self.model.query == .songs) } }
                     catch { owner.show(error) }
                 }
             }

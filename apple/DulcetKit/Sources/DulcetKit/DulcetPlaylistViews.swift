@@ -742,7 +742,6 @@ private struct DulcetPlaylistPageContent: View {
 
     @ViewBuilder
     private func trackRows(_ window: DulcetLibraryWindow, model: DulcetLibraryWindowModel) -> some View {
-        let playable = window.playableTracks
 #if os(iOS)
         let showsDuration = false
 #else
@@ -760,9 +759,11 @@ private struct DulcetPlaylistPageContent: View {
                                         sourceID: playlistSourceID(window), sourceDisplayName: window.header?.displayTitle ?? "")
                 }
             ) { track in
+                let picked = window.items.playableStarting(at: index)
                 store.playReaderTracks(
-                    playable,
+                    picked.tracks,
                     startingAt: track,
+                    startIndex: picked.startIndex,
                     sourceKind: playlistSourceKind(window),
                     sourceID: playlistSourceID(window),
                     sourceName: window.header?.displayTitle ?? ""

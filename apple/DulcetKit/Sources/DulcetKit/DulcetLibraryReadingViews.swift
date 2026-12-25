@@ -614,6 +614,7 @@ extension DulcetPresentationStore {
     func playReaderTracks(
         _ tracks: [DulcetTrack],
         startingAt start: DulcetTrack? = nil,
+        startIndex: Int? = nil,
         shuffle: Bool = false,
         sourceKind: DulcetPlaybackQueueSourceKind,
         sourceID: DulcetProviderItemID?,
@@ -623,12 +624,19 @@ extension DulcetPresentationStore {
             librarySession?.post(connectionTrouble ?? DulcetStrings.readerNothingPlayable)
             return
         }
+        let resolvedStart: Int? = if shuffle {
+            nil
+        } else if let startIndex, tracks.indices.contains(startIndex) {
+            startIndex
+        } else {
+            start.flatMap { track in tracks.firstIndex { $0.id == track.id } } ?? 0
+        }
         playTracks(DulcetPlaybackQueueIntent(
             tracks: tracks,
             sourceKind: sourceKind,
             sourceID: sourceID,
             sourceDisplayName: sourceName,
-            startIndex: shuffle ? nil : (start.flatMap { track in tracks.firstIndex { $0.id == track.id } } ?? 0),
+            startIndex: resolvedStart,
             shuffle: shuffle
         ))
     }
@@ -636,25 +644,35 @@ extension DulcetPresentationStore {
     /// A song tapped in Songs, of the server or of a picked library: it plays with those around it,
     /// never the whole list (spec §14.1).
     /// The songs after those follow as the queue runs low.
-    func playSong(_ track: DulcetTrack, in window: DulcetLibraryWindow, of list: DulcetLibraryQuery, sourceName: String) {
+    func playSong(_ track: DulcetTrack, in window: DulcetLibraryWindow, of list: DulcetLibraryQuery,
+                  sourceName: String, at index: Int? = nil) {
         let rows = window.items.map(\.id.rawID)
-        playSong(track, inSongs: window.playableTracks, from: .songs(list), sourceName: sourceName) { last in
+        let picked = index.map { window.items.playableStarting(at: $0) }
+        let songs = picked?.tracks ?? window.playableTracks
+        let start = picked?.startIndex ?? songs.firstIndex { $0.id == track.id }
+        playSong(track, inSongs: songs, startIndex: start, from: .songs(list), sourceName: sourceName) { last in
             let end = rows.lastIndex(of: last.id.rawID).map { $0 + 1 } ?? rows.count
             return (Array(rows[..<end]), window.leadingOffset + end)
         }
     }
 
     /// The same in My Library, whose songs are all here.
-    func playSong(_ track: DulcetTrack, inMyLibrary songs: [DulcetTrack], sourceName: String) {
-        playSong(track, inSongs: songs, from: .myLibrary, sourceName: sourceName) { last in
+    func playSong(_ track: DulcetTrack, inMyLibrary songs: [DulcetTrack], sourceName: String, at index: Int? = nil) {
+        let start = index.flatMap { songs.indices.contains($0) ? $0 : nil } ?? songs.firstIndex { $0.id == track.id }
+        playSong(track, inSongs: songs, startIndex: start, from: .myLibrary, sourceName: sourceName) { last in
             (songs.map(\.id.rawID).prefix { $0 != last.id.rawID } + [last.id.rawID], 0)
         }
     }
 
-    private func playSong(_ track: DulcetTrack, inSongs songs: [DulcetTrack], from source: DulcetQueueFeeder.Source, sourceName: String,
+    private func playSong(_ track: DulcetTrack, inSongs songs: [DulcetTrack], startIndex: Int? = nil,
+                          from source: DulcetQueueFeeder.Source, sourceName: String,
                           endingAt place: (DulcetTrack) -> (passed: [String], offset: Int)) {
-        let run = songs.songsRun(around: track)
-        playReaderTracks(run, startingAt: track, sourceKind: .library, sourceID: nil, sourceName: sourceName)
+        let picked: (tracks: [DulcetTrack], startIndex: Int?) = startIndex.map {
+            let run = songs.songsRun(aroundIndex: $0)
+            return (run.tracks, run.startIndex)
+        } ?? (songs.songsRun(around: track), nil)
+        let run = picked.tracks
+        playReaderTracks(run, startingAt: track, startIndex: picked.startIndex, sourceKind: .library, sourceID: nil, sourceName: sourceName)
         guard let session = librarySession, let last = run.last else { return }
         let (passed, offset) = place(last)
         let list: DulcetLibraryQuery? = if case let .songs(query) = source { query } else { nil }

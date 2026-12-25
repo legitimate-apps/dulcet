@@ -201,7 +201,9 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
                 ? DulcetStrings.downloadMissingOfflineHint : DulcetStrings.readerPlaysOnReconnect)
             return
         }
-        store.playReaderTracks(window.playableTracks, startingAt: track, sourceKind: sourceKind, sourceID: sourceID, sourceName: title)
+        let picked = window.items.playableStarting(at: row.index)
+        store.playReaderTracks(picked.tracks, startingAt: track, startIndex: picked.startIndex,
+                               sourceKind: sourceKind, sourceID: sourceID, sourceName: title)
     }
 
     // MARK: Changing one's own playlist

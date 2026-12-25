@@ -3665,6 +3665,34 @@ func aSongTappedInAListPlaysTheListFromThere() throws {
     #expect(source.queues.count == 2)
 }
 
+@Test @MainActor
+func tappingTheSecondCopyOfASongInAPlaylistStartsAtThatPosition() throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    session.open(account: readerAccount, mode: .connected)
+    let source = SystemActionTestSource(session)
+    let store = DulcetPresentationStore(source: source)
+    let actions = DulcetSystemActions(store: store)
+    let playlist = item("playlist", "pl-1", title: "Mix")
+    let away = item("track", "away", title: "Away", playability: "unavailableOffline")
+    let songs = [
+        item("track", "a", title: "A"),
+        away,
+        item("track", "b", title: "B"),
+        item("track", "a", title: "A"),
+        item("track", "c", title: "C"),
+    ]
+    let picked = songs.playableStarting(at: 3)
+    store.playReaderTracks(picked.tracks, startingAt: songs[3].playableTrack, startIndex: picked.startIndex,
+                           sourceKind: .playlist, sourceID: playlist.id, sourceName: "Mix")
+    #expect(source.queues.last?.tracks.map(\.id.rawID) == ["a", "b", "a", "c"])
+    #expect(source.queues.last?.startIndex == 2)
+
+    try actions.play(songs[3], at: 3, among: songs, of: playlist, named: "Mix")
+    #expect(source.queues.last?.tracks.map(\.id.rawID) == ["a", "b", "a", "c"])
+    #expect(source.queues.last?.startIndex == 2)
+}
+
 /// In the car without a signal: an album whose page was never opened with the server is known only by its downloads.
 @Test @MainActor
 func anAlbumKnownOnlyByItsDownloadsPlaysWithoutTheServer() async throws {
