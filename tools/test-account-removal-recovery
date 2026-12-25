@@ -225,6 +225,10 @@ struct Snapshot {
     var librarySession: ReaderSession?
     var reopenedReaders = 0
     func openConnectedReader(account: String, request: String) { reopenedReaders += 1 }
+    // The form is the open account's own throughout.
+    var openAccount: (form: String, status: Connection) { (currentSnapshot.accountForm, currentSnapshot.accountConnection) }
+    var accountBehindForm: (form: String, pageIsClosed: Bool)?
+    func accountPageClosed() {}
     func cancelLibraryBrowse() {}
     func cancelSearchRequest() {}
     // The removal path also cancels an in-flight library refresh. The control lifts that
