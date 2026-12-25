@@ -85,6 +85,12 @@ enum DulcetStrings {
     #else
     static let downloadAtmos = text("offline.downloadAtmos", "Download in Dolby Atmos")
     #endif
+    static let automaticDownloadsOffTitle = text("offline.automaticOff.title", "Turn Off Automatic Downloads?")
+    static let turnOff = text("offline.automaticOff.action", "Turn Off")
+    static func automaticDownloadsOffBody(songs: Int, size: String) -> String {
+        formatted("offline.automaticOff.body", "%1$@ (%2$@) will be removed from this device. Music you downloaded yourself stays.",
+                  readerCount(.tracks, songs), size)
+    }
     static let offlineAutomaticDownloadsOnCellular = text("offline.automaticDownloads.cellular", "Download Over Cellular")
     static let offlineAutomaticHint = text("offline.automaticHint", "Keep every playlist, and music you add to Library, on this device. With Download Over Cellular off, downloads wait for Wi-Fi unless you choose Download Now.")
     static let offlineDownloads = text("offline.downloads", "Downloads")

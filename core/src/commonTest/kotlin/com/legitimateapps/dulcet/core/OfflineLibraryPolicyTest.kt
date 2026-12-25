@@ -23,6 +23,19 @@ class OfflineLibraryPolicyTest {
         assertNotNull(engine.record(explicit.identity))
     }
 
+    @Test fun whatTurningOffSaysItRemovesIsWhatItRemoves() = fixture { engine, policy ->
+        policy.setAutomaticDownloadsEnabled("a", true)
+        val songs = listOf("asked", "first", "second").onEachIndexed { at, id -> cache(policy, id, at + 1L) }
+        engine.enqueue(request("asked"))
+        policy.reconcileAutomaticDownloads("a", songs.map { AutomaticDownloadMember(request(it), 1) })
+        val said = policy.stats("a")
+        val removed = policy.setAutomaticDownloadsEnabled("a", false).removed
+        assertEquals(setOf("first", "second"), removed.map { it.identity.rawId }.toSet())
+        assertEquals(removed.size, said.automaticOnlyCount)
+        assertEquals(removed.sumOf { it.fileSizeBytes }, said.automaticOnlyBytes)
+        assertNotNull(engine.record(request("asked").identity))
+    }
+
     @Test fun newestAutomaticAdditionMovesAheadOfPreviouslyQueuedSongs() = fixture { engine, policy ->
         policy.setAutomaticDownloadsEnabled("a", true)
         val old = AutomaticDownloadMember(request("old"), 1)

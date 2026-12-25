@@ -185,6 +185,8 @@ public class AppleOfflineLibraryStorageDto internal constructor(
     public val completedAutomaticCount: Int,
     public val errorKind: String?,
     public val waitingForWiFiAutomaticCount: Int = 0,
+    public val automaticOnlyCount: Int = 0,
+    public val automaticOnlyBytes: Long = 0,
 )
 
 /** One playlist's download for its page (spec §14.5.2). */
@@ -1266,7 +1268,8 @@ public class AppleDownloadClient(
             stats.downloadBytes + requireNotNull(engine).let { policy ->
                 policy.records(account.providerInstanceId).sumOf { policy.files.mixBytes(it) }
             }, stats.cacheBytes, stats.artworkBytes, stats.queuedAutomaticCount,
-            stats.completedAutomaticCount, null, stats.waitingForWiFiAutomaticCount)
+            stats.completedAutomaticCount, null, stats.waitingForWiFiAutomaticCount,
+            stats.automaticOnlyCount, stats.automaticOnlyBytes)
     } catch (_: Throwable) { AppleOfflineLibraryStorageDto(false, 0, 0, 0, 0, 0, 0, "persistence") }
 
     public fun protectedDownloadedAssets(): List<AppleDownloadedTrackAssetDto> = try {

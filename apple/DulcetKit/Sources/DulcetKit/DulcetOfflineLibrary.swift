@@ -7,6 +7,9 @@ public struct DulcetOfflineLibraryStorage: Sendable, Equatable {
     public var lacksSpace = false
     /// What loads by itself has reached the account's own limit, so nothing more comes by itself.
     public var reachedLimit = false
+    /// Songs here that turning Automatic Downloads off removes, and their size.
+    public var automaticOnlyCount = 0
+    public var automaticOnlyBytes: Int64 = 0
     public var automaticDownloadsEnabled: Bool
     public var automaticDownloadsOnCellular: Bool
     public var cacheBudgetBytes: Int64
@@ -195,6 +198,7 @@ struct DulcetOfflineLibrarySection: View {
     @Bindable var store: DulcetPresentationStore
     var inForm = false
     @State private var confirmsClearCache = false
+    @State private var confirmsAutomaticOff = false
     private var storage: DulcetOfflineLibraryStorage { store.offlineLibraryStorage ?? .init() }
     var body: some View {
         if store.offlineLibraryStorage != nil {
@@ -255,8 +259,18 @@ struct DulcetOfflineLibrarySection: View {
     private var automaticDownloadsToggle: some View {
         Toggle(DulcetStrings.offlineAutomaticDownloads, isOn: Binding(
             get: { storage.automaticDownloadsEnabled },
-            set: { store.setAutomaticDownloadsEnabled($0) }
-        )).accessibilityIdentifier("dulcet.offline.automaticDownloads")
+            set: { on in
+                // Off takes what came by itself off this device, so it says how much first.
+                if on || storage.automaticOnlyCount == 0 { store.setAutomaticDownloadsEnabled(on) } else { confirmsAutomaticOff = true }
+            }
+        ))
+        .accessibilityIdentifier("dulcet.offline.automaticDownloads")
+        .alert(DulcetStrings.automaticDownloadsOffTitle, isPresented: $confirmsAutomaticOff) {
+            Button(DulcetStrings.turnOff, role: .destructive) { store.setAutomaticDownloadsEnabled(false) }
+            Button(DulcetStrings.cancel, role: .cancel) {}
+        } message: {
+            Text(DulcetStrings.automaticDownloadsOffBody(songs: storage.automaticOnlyCount, size: bytes(storage.automaticOnlyBytes)))
+        }
     }
 
     private var automaticDownloadsOnCellularToggle: some View {

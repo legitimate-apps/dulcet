@@ -7,6 +7,8 @@ struct DulcetDownloadFreeSpace: Sendable, Equatable {
     let automatic: Int64
     /// For songs somebody asked for.
     let requested: Int64
+    /// False where the two are worked out from the plain free space.
+    let isSystemAnswer: Bool
 
     /// Without the system's answers, songs that load by themselves leave this much free.
     static let automaticFloor: Int64 = 2 * 1_024 * 1_024 * 1_024
@@ -17,9 +19,11 @@ struct DulcetDownloadFreeSpace: Sendable, Equatable {
         if let opportunistic, let important, important > 0 {
             automatic = opportunistic
             requested = important
+            isSystemAnswer = true
         } else {
             automatic = max(0, plain - Self.automaticFloor)
             requested = plain
+            isSystemAnswer = false
         }
     }
 

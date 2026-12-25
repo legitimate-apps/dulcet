@@ -1056,6 +1056,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             waitingForWiFiAutomaticCount: Int(value.waitingForWiFiAutomaticCount)
         )
         storage.downloadAtmos = downloadsAtmos
+        storage.automaticOnlyCount = Int(value.automaticOnlyCount)
+        storage.automaticOnlyBytes = value.automaticOnlyBytes
         storage.lacksSpace = hold == .deviceFull
         storage.reachedLimit = hold == .accountLimit
         return storage
@@ -1164,7 +1166,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                         refused = DulcetMixDownload.refusals(previous: refused, marked: marked, missing: row.rawId)
                         defaults.set(Array(refused), forKey: key)
                     } else if let bytes = action.reservation {
-                        guard client.reserveMixSpace(budget: diskBudgetBytes, bytes: bytes) else { continue }
+                        guard client.reserveMixSpace(budget: accountLimit(space), bytes: bytes) else { continue }
                         try files.moveItem(at: temporary, to: destination)
                         notifyDownloadStateChanged()
                     }
@@ -2044,6 +2046,14 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         freeSpace.flatMap { $0.readAt.duration(to: .now) < .seconds(2) ? $0.value : nil }
     }
 
+    /// Where the system says what it can spare, that is the only limit; our own stands in where it doesn't.
+    private func accountLimit(_ space: DulcetDownloadFreeSpace) -> Int64 {
+        #if DEBUG
+        if defaults.integer(forKey: "dulcet-debug-disk-budget-mb") > 0 { return diskBudgetBytes }
+        #endif
+        return space.isSystemAnswer ? .max : diskBudgetBytes
+    }
+
     /// Off the main thread: the system may take a quarter of a second to answer.
     private func readFreeSpaceThenSchedule() {
         guard freeSpaceRead == nil else { return }
@@ -2068,7 +2078,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         scheduleAfterPreparation = false
         let operation = client.prepareNextDownload(
             wallClockMilliseconds: Date().downloadWallClockMilliseconds,
-            diskBudgetBytes: diskBudgetBytes,
+            diskBudgetBytes: accountLimit(freeSpace),
             unknownLengthReservationBytes: unknownLengthReservationBytes,
             allowAutomaticDownloads: true,
             requireMeteredOverride: !allowAutomaticDownloadsOnCurrentNetwork && !hasWiFiStagingCapacity,
