@@ -12,6 +12,7 @@ import SwiftUI
 struct DulcetNowPlayingBar: View {
 #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.scenePhase) private var scenePhase
 #endif
     private var wideCompact: Bool {
 #if os(iOS)
@@ -65,6 +66,10 @@ struct DulcetNowPlayingBar: View {
         }
         .onChange(of: store.snapshot.nowPlaying?.current.artwork.remoteReference, initial: true) { _, reference in
             warmPlayerSizeArtwork(reference)
+        }
+        .onChange(of: defersExtraArtwork) { _, _ in
+            warmNearbyArtwork(nearbyArtworkReferences)
+            warmPlayerSizeArtwork(store.snapshot.nowPlaying?.current.artwork.remoteReference)
         }
         .onDisappear {
             warmNearbyArtwork([])
@@ -377,19 +382,24 @@ struct DulcetNowPlayingBar: View {
         return references
     }
 
+    private var defersExtraArtwork: Bool {
+        store.librarySession?.isMeteredNetwork == true && scenePhase != .active
+    }
+
     private func warmPlayerSizeArtwork(_ reference: DulcetArtworkReference?) {
         playerSizeArtworkLoad?.cancel()
         playerSizeArtworkLoad = nil
-        guard let reference, store.accountConnected,
+        guard !defersExtraArtwork, let reference, store.accountConnected,
               store.cachedArtwork(reference, sizeBucket: .pixels1024, allowingOtherSizes: false) == nil else { return }
         playerSizeArtworkLoad = store.loadArtwork(reference, sizeBucket: .pixels1024) { _ in }
     }
 
     private func warmNearbyArtwork(_ references: [DulcetArtworkReference]) {
-        for reference in nearbyArtworkLoads.keys.filter({ !references.contains($0) }) {
+        let wanted = defersExtraArtwork ? [] : references
+        for reference in nearbyArtworkLoads.keys.filter({ !wanted.contains($0) }) {
             nearbyArtworkLoads.removeValue(forKey: reference)?.cancel()
         }
-        for reference in references where nearbyArtworkLoads[reference] == nil {
+        for reference in wanted where nearbyArtworkLoads[reference] == nil {
             if store.cachedArtwork(reference, sizeBucket: .pixels256) == nil {
                 nearbyArtworkLoads[reference] = store.loadArtwork(reference, sizeBucket: .pixels256) { _ in }
             }

@@ -4085,13 +4085,17 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
     }
 
+    /// True when the app is not in front on a metered network (e.g. phone locked in CarPlay on cellular).
+    var isMeteredBackground: () -> Bool = { false }
+
     /// The covers of the entries either side of the current one, so Next and Previous -- from
     /// the app, the Lock Screen or Control Center -- publish their cover at once.
     private func prefetchNeighbourArtwork(_ published: ApplePlaybackQueueSnapshotDto? = nil) {
         guard let snapshot = published ?? queueClient.snapshot().snapshot else { return }
         // Every read of `snapshot.entries` copies the whole list across from the core.
         let index = Int(snapshot.currentIndex), entries = presentedQueue(snapshot).all
-        for offset in [index + 1, index - 1, index + 2] where entries.indices.contains(offset) {
+        let offsets = isMeteredBackground() ? [index + 1] : [index + 1, index - 1, index + 2]
+        for offset in offsets where entries.indices.contains(offset) {
             let entry = entries[offset]
             if let track = catalog[DulcetProviderItemID(providerInstanceID: entry.providerInstanceId, rawID: entry.rawId)] {
                 prefetchArtwork(for: track)

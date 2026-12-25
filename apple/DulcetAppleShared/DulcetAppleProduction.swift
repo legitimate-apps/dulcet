@@ -216,6 +216,9 @@ enum DulcetAppleProduction {
         playbackController.onPlaybackGaveUpOnServer = { [weak librarySession] in
             librarySession?.checkConnectionAfterPlaybackFailure()
         }
+        playbackController.isMeteredBackground = { [weak librarySession] in
+            librarySession?.isMeteredBackground == true
+        }
         reachability.onPlaybackPathChange = { [weak playbackController] reachable, changed in
             if reachable && changed {
                 playbackController?.notifyNetworkTopologyChanged()

@@ -271,6 +271,11 @@ public final class DulcetLibrarySession {
     @ObservationIgnored private var setupCheck: (any DulcetLibraryReaderCancellable)?
     @ObservationIgnored private var windows = NSHashTable<DulcetLibraryWindowModel>.weakObjects()
     @ObservationIgnored private var foreground: Bool
+    /// Observable phone/app foreground state, distinct from `isInFrontInCar`.
+    public private(set) var isAppInFront: Bool
+    /// Observable metered/constrained network state from reachability.
+    public private(set) var isMeteredNetwork = false
+    public var isMeteredBackground: Bool { isMeteredNetwork && !isAppInFront }
     /// The car's screen shows the app, with the phone locked perhaps. The saved sign-in is tried for it as well;
     /// what is watched and asked again goes by the device's own screen (§16.14).
     @ObservationIgnored private var isInFrontInCar = false
@@ -414,6 +419,7 @@ public final class DulcetLibrarySession {
         self.factory = factory
         self.reachability = reachability
         self.foreground = foreground
+        self.isAppInFront = foreground
         self.delays = delays
         self.unreachableGrace = unreachableGrace
     }
@@ -869,6 +875,7 @@ public final class DulcetLibrarySession {
     public func setForeground(_ foreground: Bool) {
         guard foreground != self.foreground else { return }
         self.foreground = foreground
+        self.isAppInFront = foreground
         if isInFrontInCar { limitReadingAhead() }
         reader?.setForeground(foreground)
         onConnectionEnvironmentChanged?(isForeground, lastReachable != false)
@@ -946,6 +953,7 @@ public final class DulcetLibrarySession {
         reachability.start { [weak self] reachable, constrained, pathChanged in
             guard let self, self.mode != .none, let reader = self.reader else { return }
             self.networkIsConstrained = constrained
+            if self.isMeteredNetwork != constrained { self.isMeteredNetwork = constrained }
             self.limitReadingAhead()
             self.receiveReachability(reachable, pathChanged: pathChanged, reader: reader)
         }

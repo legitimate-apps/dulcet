@@ -968,6 +968,7 @@ struct DulcetArtworkView: View {
     var onPicture: (() -> Void)? = nil
     @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.scenePhase) private var scenePhase
     @State private var decodedImage: CGImage?
     @State private var decodedReference: DulcetArtworkReference?
     @State private var operation: (any DulcetArtworkFetchOperation)?
@@ -1021,6 +1022,7 @@ struct DulcetArtworkView: View {
             startLoading()
         }
         .onChange(of: loadIdentity) { _, _ in if isOnScreen { startLoading() } }
+        .onChange(of: defersRemoteLoad) { _, deferred in if !deferred && isOnScreen { startLoading() } }
         .onDisappear {
             cancelLoading()
             isOnScreen = false
@@ -1104,6 +1106,10 @@ struct DulcetArtworkView: View {
         DulcetUIProofMarkers.record("artwork-\(image == nil ? "placeholder" : "image"):\(outcome)")
     }
 
+    private var defersRemoteLoad: Bool {
+        scenePhase == .background && store.librarySession?.isMeteredNetwork == true
+    }
+
     private func startLoading() {
         cancelLoading()
         loadFinished = false
@@ -1116,8 +1122,14 @@ struct DulcetArtworkView: View {
             onPicture?()
             return
         }
-        guard artwork.remoteReference != nil else {
+        guard let reference = artwork.remoteReference else {
             loadFinished = true
+            return
+        }
+        if defersRemoteLoad {
+            if let cached = store.cachedArtwork(reference, sizeBucket: sizeBucket) {
+                decodedImage = isNearViewport ? cached : nil
+            }
             return
         }
         load(attempt: 0)

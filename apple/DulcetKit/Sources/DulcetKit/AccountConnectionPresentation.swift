@@ -4163,6 +4163,24 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
             cachedOnly: request.cachedOnly,
             excludedSizeBuckets: request.excludedSizeBuckets
         )
+        if rejected.isEmpty,
+           let joined = coverLoadCoalescer.joinExisting(where: { existing in
+               existing.generation == loadKey.generation &&
+               existing.serverID == loadKey.serverID &&
+               existing.artworkKey == loadKey.artworkKey &&
+               existing.cachedOnly == loadKey.cachedOnly &&
+               existing.excludedSizeBuckets.isEmpty &&
+               existing.sizeBucket.rawValue >= loadKey.sizeBucket.rawValue
+           }, completion: { existingKey, outcome in
+               if existingKey.sizeBucket != loadKey.sizeBucket,
+                  case let .loaded(data) = outcome {
+                   completion(.loadedFromOtherSize(data, existingKey.sizeBucket))
+               } else {
+                   completion(outcome)
+               }
+           }) {
+            return joined
+        }
         return coverLoadCoalescer.request(key: loadKey, waitsForGate: false, start: { [weak self] finish in
             let state = CoverLoadState()
             let operation = artworkFetcher.fetch(request) { [weak self] outcome in
