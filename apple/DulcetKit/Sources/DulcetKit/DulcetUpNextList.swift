@@ -147,7 +147,8 @@ public struct DulcetUpNextSection: View {
         let floats = lift != nil
         baseRow(entry, offset: offset)
             .onDisappear { rowFrames[entry.id] = nil }
-            .opacity(lifted && floats ? 0 : 1)
+            // Until the lifted one has come to rest over it.
+            .opacity(lift?.entry?.id == entry.id ? 0 : 1)
             .background {
                 if lifted && !floats {
                     RoundedRectangle(cornerRadius: DulcetMetrics.liftedRowCornerRadius, style: .continuous)
@@ -256,12 +257,25 @@ public struct DulcetUpNextSection: View {
             transaction.disablesAnimations = true
             withTransaction(transaction) {
                 handleDrag = nil
-                lift?.end()
                 onEdit(intent)
             }
+            land(drag)
         } else {
-            lift?.end()
+            if completion == .dropped { land(drag) } else { lift?.end() }
             withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { handleDrag = nil }
+        }
+    }
+#endif
+
+#if os(iOS)
+    /// The lifted row glides from the finger to its place; the list already has the new order.
+    private func land(_ drag: DulcetQueueHandleDrag) {
+        guard let lift else { return }
+        withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : .spring(response: 0.25, dampingFraction: 0.9)) {
+            lift.translation = drag.landing
+        } completion: {
+            // Lifted again on the way, it belongs to the finger.
+            if handleDrag == nil, lift.entry?.id == drag.sourceID { lift.end() }
         }
     }
 #endif
@@ -391,7 +405,7 @@ public struct DulcetUpNextSection: View {
 
     private func remove(_ id: DulcetQueueEntryID) {
         DulcetHaptic.remove.play()
-        onEdit(.remove(id))
+        withAnimation(.snappy) { onEdit(.remove(id)) }
     }
 }
 
@@ -683,7 +697,7 @@ struct DulcetAutoplaySection: View {
     private func removeAutoplay(offset: Int) {
         let removals = model.removeAutoplayIntents(atOffsets: IndexSet(integer: offset))
         if !removals.isEmpty { DulcetHaptic.remove.play() }
-        removals.forEach(onEdit)
+        withAnimation(.snappy) { removals.forEach(onEdit) }
     }
 }
 
