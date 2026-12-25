@@ -66,6 +66,7 @@ class PlaybackService : MediaLibraryService() {
             val changed = !networkAvailable
             networkAvailable = true
             playback?.setNetworkAvailable(true)
+            if (!changed) playback?.notifyNetworkTopologyChanged()
             libraryCallback?.notifyNetworkChanged(available = true, changed = changed)
         }
         override fun onLost(network: Network) {
@@ -80,6 +81,7 @@ class PlaybackService : MediaLibraryService() {
             if (routeCapabilities != next) {
                 routeCapabilities = next
                 ConnectionNetworkEvents.topologyChanged()
+                playback?.notifyNetworkTopologyChanged()
             }
             val cost = capabilities.costClass()
             networkCost = cost
@@ -90,6 +92,7 @@ class PlaybackService : MediaLibraryService() {
             if (routeLink != next) {
                 routeLink = next
                 ConnectionNetworkEvents.topologyChanged()
+                playback?.notifyNetworkTopologyChanged()
             }
         }
     }

@@ -68,6 +68,7 @@ internal class AndroidPrefetchPlaybackResource(
     private var authorizeRead: () -> Unit = {}
     private var routeTransportFailure: (() -> Unit)? = null
     private var totalLength: Long? = null; private var contiguousEnd = 0L; private var readerPosition = 0L
+    private var etag: String? = null
     private var terminalError: AndroidPlaybackIOException? = null; private var retryDelayMs = 2_000L
     private var tempFile: File? = null; private var writerFile: RandomAccessFile? = null
     private val readerFiles = mutableSetOf<RandomAccessFile>()
@@ -108,6 +109,7 @@ internal class AndroidPrefetchPlaybackResource(
                 if (closed) { runCatching { loaded.close() }; return DomainError.Transport.Cancelled }
                 writeLocked(0L, prefix.bytes, 0, prefix.bytes.size)
                 contiguousEnd = size; headers = loaded.headers; authorizeRead = loaded.authorizeRead
+                etag = strongEtag(loaded.headers.etag)
                 routeTransportFailure = loaded.routeTransportFailure; totalLength = total; eofReached = completeNow
                 if (completeNow) { openResponse = null; runCatching { loaded.close() } }
                 response = null; opened = true; changed.signalAll()
@@ -161,8 +163,8 @@ internal class AndroidPrefetchPlaybackResource(
                     }
                     if (!truncated) return
                     if (reused && !isTranscoded && !reopenedOnDrop) { reopenedOnDrop = true; continue }
-                    if (isTranscoded) { failPump(DomainError.Protocol.UnexpectedBinary); return }
-                    if (backoffPump(DomainError.Protocol.UnexpectedBinary)) continue else return
+                    if (isTranscoded) { failPump(DomainError.Transport.Unreachable); return }
+                    if (backoffPump(DomainError.Transport.Unreachable)) continue else return
                 }
                 if (n > 0) {
                     reopenedOnDrop = false; retryDelayMs = 2_000L
@@ -203,7 +205,7 @@ internal class AndroidPrefetchPlaybackResource(
     }
 
     private fun reopenAt(cursor: Long): AndroidPlaybackResponse {
-        val loaded = upstream.open(cursor, -1L)
+        val loaded = upstream.open(cursor, -1L, if (cursor > 0L) etag else null)
         if (loaded.status != (if (cursor > 0L) 206 else 200)) {
             try { readAndValidatePlaybackPrefix(acceptedContainers, loaded, requiresSignature = false) }
             finally { runCatching { loaded.close() } }
@@ -229,7 +231,9 @@ internal class AndroidPrefetchPlaybackResource(
         else onBackgroundFailure(error)
     }
 
-    override fun open(position: Long, length: Long): AndroidPlaybackResponse {
+    override fun open(position: Long, length: Long): AndroidPlaybackResponse = open(position, length, null)
+
+    override fun open(position: Long, length: Long, ifRange: String?): AndroidPlaybackResponse {
         var baseHeaders = AuthenticatedEndpointResponseHeaders(null, null, null, null, null)
         var authCheck: () -> Unit = {}; var routeFailure: (() -> Unit)? = null; var total: Long? = null; var passthrough = false
         lock.withLock {
@@ -237,7 +241,7 @@ internal class AndroidPrefetchPlaybackResource(
             passthrough = !opened || (!eofReached && (position > contiguousEnd || (terminalError != null && (position == contiguousEnd || totalLength == null))))
             headers?.let { baseHeaders = it }; authCheck = authorizeRead; routeFailure = routeTransportFailure; total = totalLength
         }
-        if (passthrough) return upstream.open(position, length)
+        if (passthrough) return upstream.open(position, length, ifRange)
         authCheck()
         if (total != null && (position < 0 || position >= total)) throw AndroidPlaybackIOException(DomainError.Protocol.UnexpectedBinary)
         val whole = position == 0L && length < 0L

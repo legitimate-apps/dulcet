@@ -1,7 +1,15 @@
 package com.legitimateapps.dulcet.core
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioAttributes as PlatformAudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import androidx.media3.common.C
 
@@ -36,8 +44,8 @@ internal class AndroidPlaybackStartWakeLock(context: Context) {
         .apply { setReferenceCounted(false) }
     private var current = 0L
 
-    @Synchronized fun hold(): Long {
-        lock.acquire(TIMEOUT_MILLISECONDS)
+    @Synchronized fun hold(timeoutMs: Long = TIMEOUT_MILLISECONDS): Long {
+        lock.acquire(timeoutMs)
         return ++current
     }
 
@@ -47,5 +55,83 @@ internal class AndroidPlaybackStartWakeLock(context: Context) {
 
     private companion object {
         const val TIMEOUT_MILLISECONDS = 90_000L
+    }
+}
+
+/**
+ * Holds wake lock, audio focus and becoming-noisy handling while route recovery waits with no
+ * active ExoPlayer item, so calls, other apps and unplugged headphones behave as during playback,
+ * and nothing is held once paused or stopped.
+ */
+internal class AndroidPlaybackWaitingGuard(
+    context: Context,
+    private val wakeLock: AndroidPlaybackStartWakeLock,
+    private val onPause: () -> Unit,
+    private val onInterrupted: (Boolean) -> Unit,
+) {
+    private val appContext = context.applicationContext
+    private val main = Handler(Looper.getMainLooper())
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private var active = false
+    private var wakeHold: Long? = null
+    private var noisyRegistered = false
+    private var focusRequest: AudioFocusRequest? = null
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && active) onPause()
+        }
+    }
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        main.post {
+            if (!active) return@post
+            when (change) {
+                AudioManager.AUDIOFOCUS_LOSS -> onPause()
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                    wakeHold?.let(wakeLock::release); wakeHold = null; onInterrupted(true)
+                }
+                AudioManager.AUDIOFOCUS_GAIN -> {
+                    wakeHold = wakeLock.hold(AndroidPlaybackOutagePolicy.OUTAGE_MAX_MS); onInterrupted(false)
+                }
+            }
+        }
+    }
+
+    fun acquire(remainingMs: Long) {
+        val bounded = remainingMs.coerceIn(1_000L, AndroidPlaybackOutagePolicy.OUTAGE_MAX_MS)
+        if (!active) {
+            active = true
+            val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+                    appContext.registerReceiver(noisyReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                else @Suppress("DEPRECATION") appContext.registerReceiver(noisyReceiver, filter)
+                noisyRegistered = true
+            }
+            if (!requestFocus()) { release(); onPause(); return }
+        }
+        wakeHold = wakeLock.hold(bounded)
+    }
+
+    fun release() {
+        if (!active) return
+        active = false
+        wakeHold?.let(wakeLock::release); wakeHold = null
+        if (noisyRegistered) { noisyRegistered = false; runCatching { appContext.unregisterReceiver(noisyReceiver) } }
+        audioManager?.let { m ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) focusRequest?.let { runCatching { m.abandonAudioFocusRequest(it) } }.also { focusRequest = null }
+            else @Suppress("DEPRECATION") runCatching { m.abandonAudioFocus(focusListener) }
+        }
+    }
+
+    private fun requestFocus(): Boolean {
+        val m = audioManager ?: return true
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(PlatformAudioAttributes.Builder().setUsage(PlatformAudioAttributes.USAGE_MEDIA)
+                    .setContentType(PlatformAudioAttributes.CONTENT_TYPE_MUSIC).build())
+                .setOnAudioFocusChangeListener(focusListener, main).build().also { focusRequest = it }
+            m.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        } else @Suppress("DEPRECATION") (m.requestAudioFocus(focusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN) ==
+            AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
     }
 }
