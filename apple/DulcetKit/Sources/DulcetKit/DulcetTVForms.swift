@@ -2,6 +2,11 @@
 import SwiftUI
 import UIKit
 
+/// A button that is the whole screen: nothing shows that it has the focus.
+struct DulcetCalmRemoteStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { configuration.label }
+}
+
 /// Apple TV's one action control, for every button a page offers beside its content: a quiet glass
 /// shape at rest, white with dark words under focus, lifted a little. A single treatment, so a
 /// page's Play, Shuffle, heart and More read as one row.

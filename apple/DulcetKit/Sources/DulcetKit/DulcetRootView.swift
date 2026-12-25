@@ -531,6 +531,15 @@ private struct DulcetTVSectionNavigation: View {
 private struct DulcetTVPlayerCover: View {
     let store: DulcetPresentationStore
     @State private var arrivalFocus = DulcetArrivalFocus()
+    /// The UI tests wait on the player without touching the remote, and look for its controls afterwards.
+    private var growsCalm: Bool {
+#if DEBUG
+        !ProcessInfo.processInfo.arguments.contains("-dulcet-debug-scrobble-delivery-marker") && !DulcetUIProofMarkers.isEnabled
+            || ProcessInfo.processInfo.arguments.contains("-dulcet-debug-calm-player")
+#else
+        true
+#endif
+    }
 
     var body: some View {
         ZStack {
@@ -545,7 +554,7 @@ private struct DulcetTVPlayerCover: View {
             default:
                 // Also while it leaves, when the page behind is the one showing again.
                 if let player = store.snapshot.nowPlaying {
-                    DulcetNowPlayingView(player: player, onControl: store.sendPlaybackControl, onEdit: store.editQueue)
+                    DulcetNowPlayingView(player: player, growsCalm: growsCalm, onControl: store.sendPlaybackControl, onEdit: store.editQueue)
                 }
             }
         }
@@ -559,6 +568,34 @@ private struct DulcetTVPlayerCover: View {
         .dulcetPlaylistSheets(store: store)
         .modifier(DulcetJoinNotice(model: store.joining))
         .environment(arrivalFocus)
+    }
+}
+
+/// Tells of every move of the focus: whether it went to something in this view's own page, not to a menu over it, and whether the
+/// remote moved it.
+struct DulcetTVFocusWatch: UIViewRepresentable {
+    let moved: (_ isInside: Bool, _ byRemote: Bool) -> Void
+    func makeUIView(context: Context) -> Watcher { Watcher(moved: moved) }
+    func updateUIView(_ view: Watcher, context: Context) { view.moved = moved }
+
+    final class Watcher: UIView {
+        var moved: (Bool, Bool) -> Void
+        init(moved: @escaping (Bool, Bool) -> Void) {
+            self.moved = moved
+            super.init(frame: .zero)
+            isUserInteractionEnabled = false
+            NotificationCenter.default.addObserver(self, selector: #selector(focusMoved(_:)), name: UIFocusSystem.didUpdateNotification, object: nil)
+        }
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+        isolated deinit { NotificationCenter.default.removeObserver(self) }
+
+        @objc private func focusMoved(_ notification: Notification) {
+            guard let update = notification.userInfo?[UIFocusSystem.focusUpdateContextUserInfoKey] as? UIFocusUpdateContext else { return }
+            var page: UIResponder? = self
+            while let next = page, !(next is UIViewController) { page = next.next }
+            let isInside = (page as? UIViewController).flatMap { page in update.nextFocusedView.map { $0.isDescendant(of: page.view) } } ?? true
+            moved(isInside, !update.focusHeading.isEmpty)
+        }
     }
 }
 

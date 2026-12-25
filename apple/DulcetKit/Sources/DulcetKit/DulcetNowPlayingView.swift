@@ -75,6 +75,12 @@ struct DulcetNowPlayingView: View {
     /// choosing it -- a search result activated, the control that held focus gone with Search.
     @FocusState private var playPauseFocused: Bool
     @Environment(DulcetArrivalFocus.self) private var arrivalFocus: DulcetArrivalFocus?
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverRuns
+    /// Nobody has touched the remote for a while: the cover and the title are all there is.
+    @State private var isCalm = false
+    @State private var remoteMoves = 0
+    @State private var remoteIsElsewhere = false
+    @FocusState private var calmFocused: Bool
 #endif
     /// The side-by-side player's own height, cover to footer, once laid out.
     @State private var sideBySidePlayerHeight: CGFloat?
@@ -86,6 +92,10 @@ struct DulcetNowPlayingView: View {
     var lyricsPresentation: DulcetLyricsPanelState? = nil
     /// Opens with Up Next showing, as `lyricsPresentation` opens with lyrics.
     var opensQueue = false
+#if os(tvOS)
+    /// Whether the controls step aside while nobody touches the remote, as in Music on Apple TV.
+    var growsCalm = false
+#endif
     var presentation: Presentation = .destination
     var onControl: (DulcetPlaybackControlIntent) -> Void = { _ in }
     /// Queue edits from Up Next: jump, reorder, remove, clear.
@@ -225,11 +235,16 @@ struct DulcetNowPlayingView: View {
                 ScrollView {
                     HStack(alignment: .center, spacing: DulcetSpacing.xxl) {
                         playerCover(size: Self.televisionArtworkSize(height: geometry.size.height))
+                            .scaleEffect(isCalm ? 1.1 : 1)
                         VStack(alignment: .leading, spacing: Self.coverToTitleSpacing) {
-                            trackIdentity(alignment: .leading)
-                            playbackProgress
-                            transportControls
-                            footer(alignment: .leading, showsQueueToggle: true)
+                            if isCalm {
+                                identityText
+                            } else {
+                                trackIdentity(alignment: .leading)
+                                playbackProgress
+                                transportControls
+                                footer(alignment: .leading, showsQueueToggle: true)
+                            }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -244,6 +259,7 @@ struct DulcetNowPlayingView: View {
                 // It all fits but for the largest text. OBSERVED on tvOS 27.0: after a few presses of Up the page
                 // stood 615 points past its end, the heart that had the focus above the screen.
                 .scrollDisabled(!dynamicTypeSize.isAccessibilitySize)
+                .overlay { if isCalm { calmRemote } }
 #else
                 let verticalPadding = presentation == .sheet ? Self.sheetVerticalPadding : DulcetSpacing.xl
                 let bottomPadding = oneColumnBottomPadding
@@ -310,6 +326,20 @@ struct DulcetNowPlayingView: View {
         .onChange(of: playPauseFocused) { _, focused in
             if focused { arrivalFocus?.sectionControlFocused() }
         }
+        .background {
+            if growsCalm {
+                DulcetTVFocusWatch { isInside, byRemote in
+                    remoteIsElsewhere = !isInside
+                    if byRemote { remoteMoves += 1 }
+                }
+            }
+        }
+        .task(id: calmWait) {
+            guard calmWait.canCome else { return showControls(focused: !remoteIsElsewhere) }
+            guard !isCalm, (try? await Task.sleep(for: Self.calmAfter)) != nil else { return }
+            withAnimation(.easeInOut(duration: 0.6)) { isCalm = true }
+            calmFocused = true
+        }
 #endif
     }
 
@@ -330,6 +360,44 @@ struct DulcetNowPlayingView: View {
     }
 
 #if os(tvOS)
+    private static let calmAfter: Duration = .seconds(12)
+
+    /// What the calm waits for: 12 s without any of it changing.
+    private struct CalmWait: Equatable {
+        let canCome: Bool, moves: Int, song: DulcetProviderItemID?, shuffles: Bool, repeats: DulcetRepeatMode
+    }
+
+    private var calmWait: CalmWait {
+        CalmWait(canCome: growsCalm && player.isPlaying && !showingLyrics && !showingQueue && !remoteIsElsewhere && !voiceOverRuns
+                     && !dynamicTypeSize.isAccessibilitySize,
+                 // A song that ends by itself leaves the calm alone.
+                 moves: remoteMoves, song: isCalm ? nil : player.current.id, shuffles: player.shuffleEnabled, repeats: player.repeatMode)
+    }
+
+    /// The whole screen under the remote while the controls are away, as Apple's guide has it for Music: right is the next song,
+    /// left the song's beginning or the one before, and anything else brings the controls back.
+    private var calmRemote: some View {
+        Button { showControls(focused: true) } label: { Color.clear.contentShape(Rectangle()) }
+            .buttonStyle(DulcetCalmRemoteStyle())
+            .focused($calmFocused)
+            .onMoveCommand { direction in
+                switch direction {
+                case .right where player.canGoNext: onControl(.next)
+                case .left where player.canGoPrevious: onControl(.previous)
+                default: showControls(focused: true)
+                }
+            }
+            .accessibilityLabel(DulcetStrings.nowPlaying)
+            .accessibilityIdentifier("dulcet.now-playing.calm")
+    }
+
+    private func showControls(focused: Bool) {
+        guard isCalm else { return }
+        withAnimation(.easeOut(duration: 0.25)) { isCalm = false }
+        guard focused else { return }
+        Task { await dulcetHoldFocus($playPauseFocused, unlessMoved: arrivalFocus, while: { !isCalm }) }
+    }
+
     private func claimArrivalFocus() {
         guard let arrivalFocus, arrivalFocus.pending, !showingLyrics, !showingQueue else { return }
         playPauseFocused = true
