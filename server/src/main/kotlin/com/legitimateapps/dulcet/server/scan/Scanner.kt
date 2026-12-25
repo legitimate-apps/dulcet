@@ -50,7 +50,7 @@ class Scanner(
     private val progress = AtomicInteger(0)
     private val lifecycle = Any()
     private var rescanRequested = false
-    /** Whether the last [scanOnce] left songs of a first import for the next one. Only the running scan touches it. */
+    /** Whether the last [scanOnce] left songs for the next one. Only the running scan touches it. */
     private var partial = false
     private var active: Run? = null
 
