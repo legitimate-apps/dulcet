@@ -8,6 +8,10 @@ import Foundation
 
 /// The core's artwork trim inputs, handed from its completion -- which runs on the main thread --
 /// to the main-actor caller awaiting it. Immutable, and only ever read on the main thread.
+private struct MainThreadStatuses: @unchecked Sendable {
+    let value: [AppleDownloadStatusOutcomeDto]?
+}
+
 private struct MainThreadArtworkInputs: @unchecked Sendable {
     let value: ArtworkCacheInputs?
 }
@@ -872,14 +876,29 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     func status(for id: DulcetProviderItemID) -> DulcetDownloadState {
-        guard reconciled,
-              let account,
-              id.providerInstanceID == account.providerInstanceID,
-              let outcome = client?.status(
-                  rawId: id.rawID,
-                  allowAutomaticDownloads: allowAutomaticDownloadsOnCurrentNetwork
-              ),
-              outcome.errorKind == nil else {
+        guard reconciled, let account, id.providerInstanceID == account.providerInstanceID else { return state(of: id, nil) }
+        return state(of: id, client?.status(rawId: id.rawID, allowAutomaticDownloads: allowAutomaticDownloadsOnCurrentNetwork))
+    }
+
+    func readStatuses(for ids: [DulcetProviderItemID]) async -> [DulcetProviderItemID: DulcetDownloadState] {
+        guard reconciled, let account, let client else { return statuses(for: ids) }
+        let own = ids.filter { $0.providerInstanceID == account.providerInstanceID }
+        let read = await withCheckedContinuation { (continuation: CheckedContinuation<MainThreadStatuses, Never>) in
+            // Never cancelled: the completion always runs, closed client or not.
+            _ = client.readStatuses(rawIds: own.map(\.rawID),
+                                    allowAutomaticDownloads: allowAutomaticDownloadsOnCurrentNetwork) { statuses in
+                continuation.resume(returning: MainThreadStatuses(value: statuses))
+            }
+        }.value
+        guard reconciled, self.client === client, let read, read.count == own.count else { return statuses(for: ids) }
+        var states: [DulcetProviderItemID: DulcetDownloadState] = [:]
+        for (id, outcome) in zip(own, read) { states[id] = state(of: id, outcome) }
+        for id in ids where states[id] == nil { states[id] = state(of: id, nil) }
+        return states
+    }
+
+    private func state(of id: DulcetProviderItemID, _ outcome: AppleDownloadStatusOutcomeDto?) -> DulcetDownloadState {
+        guard let outcome, outcome.errorKind == nil else {
             if let pending = pendingTracks.first(where: { $0.track.id == id }) {
                 return !pending.downloadNow && !allowAutomaticDownloadsOnCurrentNetwork ? .waitingForWiFi : .queued
             }

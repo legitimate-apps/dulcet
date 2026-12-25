@@ -624,10 +624,7 @@ internal class DownloadPolicyEngine(
         return identity.rawId in explicitPlaylistTrackIds(identity.serverId)
     }
 
-    internal fun isRetryExhausted(row: DownloadRecord): Boolean =
-        row.state == DownloadState.Interrupted &&
-            row.retryNotBeforeWallClock == Long.MAX_VALUE &&
-            row.retryAttempt >= MAX_AUTOMATIC_RETRY_ATTEMPTS
+    internal fun isRetryExhausted(row: DownloadRecord): Boolean = row.isRetryExhausted
 
     internal fun isWaitingForUnmeteredNetwork(row: DownloadRecord, allowAutomaticDownloads: Boolean): Boolean {
         if (allowAutomaticDownloads) return false
@@ -1371,6 +1368,14 @@ internal class DownloadFileStore(
         return deleted
     }
 }
+
+internal val DownloadRecord.isRetryExhausted: Boolean
+    get() = state == DownloadState.Interrupted && retryNotBeforeWallClock == Long.MAX_VALUE &&
+        retryAttempt >= MAX_AUTOMATIC_RETRY_ATTEMPTS
+
+/** Every download row of [serverId], for a reader on a connection of its own. */
+internal fun readDownloadRecords(database: DulcetDatabase, serverId: String): List<DownloadRecord> =
+    SqlDownloadStore(database).forServer(serverId)
 
 private class SqlDownloadStore(private val database: DulcetDatabase) {
     private val queries = database.downloadsQueries

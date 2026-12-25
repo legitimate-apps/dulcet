@@ -68,9 +68,9 @@ public extension DulcetDataSource {
     var downloadsEnabled: Bool { false }
 }
 
-/// Optional capability of a data source: where each track's download stands, read synchronously,
-/// and word whenever any of that may have changed, so a row drawn before the answer was known
-/// (before the downloads were reconciled, say) is drawn again.
+/// Optional capability of a data source: where each track's download stands, read synchronously.
+/// The answer is observable, so a row drawn before it was known (before the downloads were
+/// reconciled, say) is drawn again when it differs. The handler has word of everything else.
 @MainActor
 public protocol DulcetDownloadStateReading: AnyObject {
     func albumHasDownloadsWaitingForWiFi(_ albumID: DulcetProviderItemID) -> Bool
@@ -676,14 +676,13 @@ public final class DulcetPresentationStore {
     /// Counts when the stored cover of the song in the player came in. The mini player may be drawn before it is read.
     var playerCoverArrivals = 0
 
-    /// Bumped whenever the source says a download state may have changed; read by
-    /// `downloadState(for:)` so every row showing one is drawn again.
+    /// Bumped whenever the source says something about the downloads may have changed: what a playlist
+    /// has, the space they take. A song's own state is watched by itself (`downloadState(for:)`).
     private(set) var downloadStateRevision = 0
 
     /// Where this track's download stands now: the source's answer where it keeps downloads,
     /// otherwise what the track itself carries.
     public func downloadState(for track: DulcetTrack) -> DulcetDownloadState {
-        _ = downloadStateRevision
         guard let reading = source as? any DulcetDownloadStateReading else { return track.downloadState }
         return reading.downloadState(for: track.id)
     }

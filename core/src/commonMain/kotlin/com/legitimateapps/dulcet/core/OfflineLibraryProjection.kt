@@ -224,6 +224,12 @@ internal data class OfflineLibraryPlan(val needsReconcile: Boolean, val hydratio
  * the caller runs it again on every change it is told about, and the reconcile itself stays the
  * authority: this only decides whether to call it.
  */
+internal class DownloadsRead(
+    val rowsByItem: Map<String, List<DownloadRecord>>,
+    val cacheOnly: Set<DownloadIdentity>,
+    val meteredOverrides: Set<String>,
+)
+
 internal class OfflineLibraryReconcilePlanner(private val database: DulcetDatabase) {
     private val projection = OfflineLibraryProjection(database)
 
@@ -273,6 +279,20 @@ internal class OfflineLibraryReconcilePlanner(private val database: DulcetDataba
             database.offlineLibraryQueries.selectCompletedCacheBytes(serverId).executeAsOne(),
             readProtectedArtworkKeys(database, serverId, protected),
             readStreamArtworkKeys(database, serverId),
+        )
+    }
+
+    /** The rows behind the download states of a server's songs; null when the stored binding is not [mediaBindingEpoch]. */
+    fun downloads(serverId: String, mediaBindingEpoch: String?): DownloadsRead? = database.transactionWithResult {
+        val stored = database.libraryDepthQueries.selectEntry(serverId, MEDIA_BINDING_CATEGORY, MEDIA_BINDING_KEY)
+            .executeAsOneOrNull()
+        if (!sameMediaBindingEpoch(mediaBindingEpoch, stored)) null
+        else DownloadsRead(
+            readDownloadRecords(database, serverId).groupBy { it.identity.rawId },
+            database.offlineLibraryQueries.selectServerRetentions(serverId).executeAsList()
+                .filter { it.explicit_download == 0L && it.automatic_download == 0L }
+                .mapTo(mutableSetOf()) { DownloadIdentity(it.server_id, it.raw_id, it.transcode_profile) },
+            database.libraryDepthQueries.selectEntryIDs(serverId, METERED_DOWNLOAD_CATEGORY, "1").executeAsList().toSet(),
         )
     }
 
