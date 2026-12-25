@@ -3729,7 +3729,9 @@ of every download already on its way is taken off, since an executor may have ha
 system at once. Songs that load by themselves wait when the device or the account's 10 GiB has no room
 left, and go on by themselves when there is. What somebody asked for goes first, isn't held to the
 10 GiB, and waits only where the device itself is full. While the device is full, Downloaded and a
-waiting album, playlist or song say "Not Enough Space", and each can still be asked for.
+waiting album, playlist or song say "Not Enough Space", and each can still be asked for. Past the 10 GiB
+a song that would load by itself shows as one that isn't downloaded, with Download offered: nothing says
+"Downloading" for what isn't.
 Nothing on the device is deleted to make that room. On iOS and macOS the two answers are the system's
 `volumeAvailableCapacityForOpportunisticUsage` and `...ForImportantUsage`; where it gives none, as on
 some external drives, the plain free space counts, less 2 GiB for what loads by itself. Android starts

@@ -5,6 +5,8 @@ public struct DulcetOfflineLibraryStorage: Sendable, Equatable {
     public var downloadAtmos = false
     /// Downloads wait because this device is full.
     public var lacksSpace = false
+    /// What loads by itself has reached the account's own limit, so nothing more comes by itself.
+    public var reachedLimit = false
     public var automaticDownloadsEnabled: Bool
     public var automaticDownloadsOnCellular: Bool
     public var cacheBudgetBytes: Int64
@@ -30,6 +32,9 @@ public struct DulcetOfflineLibraryStorage: Sendable, Equatable {
         self.completedAutomaticCount = completedAutomaticCount
         self.waitingForWiFiAutomaticCount = waitingForWiFiAutomaticCount
     }
+
+    /// What is added to My Library is downloaded without being asked for.
+    public var bringsMore: Bool { automaticDownloadsEnabled && !reachedLimit }
 }
 
 /// Artwork executors apply this shared-policy plan before the media cache is mutated.
@@ -273,7 +278,7 @@ struct DulcetOfflineLibrarySection: View {
                      )
                      : DulcetStrings.offlineDownloadProgress(
                         completed: storage.completedAutomaticCount,
-                        remaining: storage.queuedAutomaticCount
+                        remaining: storage.reachedLimit ? 0 : storage.queuedAutomaticCount
                      ))
                     .accessibilityIdentifier("dulcet.offline.progress")
             }
