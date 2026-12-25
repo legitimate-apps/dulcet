@@ -180,11 +180,6 @@ private struct DulcetHomeStart: View {
     /// A new server is still reading its music.
     private var isScanning: Bool { albums.window?.coverage == .unverifiedScanning }
 
-    /// More comes by itself: until there is any music, and while a scan has not filled one row yet.
-    private var awaitsMusic: Bool { hasNoMusic || isScanning && (random.window?.items.count ?? 0) < Self.shelfLimit }
-
-    private static let shelfLimit = 6
-
     /// Nobody can say that there is nothing on a server that didn't answer.
     private var unanswered: DulcetReaderUnavailableReason? {
         for model in [random, newest] {
@@ -214,19 +209,8 @@ private struct DulcetHomeStart: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .onAppear(perform: open)
-        .onDisappear { newest.close(); random.close() }
-        // The first albums of a new server come while somebody looks at this page.
-        .task(id: awaitsMusic) {
-            guard awaitsMusic, let session = store.librarySession else { return }
-            var asked = 0
-            albums.open(in: session)
-            defer { albums.close() }
-            while (try? await Task.sleep(for: .seconds(4))) != nil {
-                asked += 1
-                // The shelves are read each time they open. Whether the scan is over, only a reconnect asks.
-                if asked.isMultiple(of: 5) { session.reconnect() } else { newest.close(); random.close(); open() }
-            }
-        }
+        .onDisappear { newest.close(); random.close(); albums.close() }
+        .onChange(of: hasNoMusic) { _, _ in openAlbums() }
         .onChange(of: newest.window?.hasContent == true || random.window?.hasContent == true, initial: true) { page.showsServerMusic = $1 }
         .onChange(of: store.librarySession?.readerGeneration) { _, _ in open() }
     }
@@ -236,7 +220,7 @@ private struct DulcetHomeStart: View {
         if let window = model.window, window.hasContent {
             VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
                 DulcetLibraryShelf(title: title, identifier: "dulcet.listenNow.start.\(kind.rawValue).all", items: window.items,
-                    width: width, limit: Self.shelfLimit, offersAdd: true, subtitle: kind.tileSubtitle,
+                    width: width, limit: 6, offersAdd: true, subtitle: kind.tileSubtitle,
                     takesArrivalFocus: kind == .random || isEmpty(random)) { store.pushReaderPage(all) }
             }
         }
@@ -245,6 +229,12 @@ private struct DulcetHomeStart: View {
     private func open() {
         guard let session = store.librarySession else { return }
         newest.open(in: session); random.open(in: session)
+        openAlbums()
+    }
+
+    /// Only a page without any music asks whether some is coming.
+    private func openAlbums() {
+        if hasNoMusic, let session = store.librarySession { albums.open(in: session) } else { albums.close() }
     }
 }
 
