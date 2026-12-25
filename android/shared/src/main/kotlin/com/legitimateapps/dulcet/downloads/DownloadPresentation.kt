@@ -192,8 +192,9 @@ public class AccountDownloadRequests private constructor(private val context: Co
 
     public companion object {
         @Volatile private var instance: AccountDownloadRequests? = null
-        public fun of(context: Context): AccountDownloadRequests = instance ?: synchronized(this) {
-            instance ?: AccountDownloadRequests(context.applicationContext).also { instance = it }
+        public fun of(context: Context): AccountDownloadRequests = synchronized(this) {
+            val application = context.applicationContext
+            instance?.takeIf { it.context === application } ?: AccountDownloadRequests(application).also { instance = it }
         }
     }
 }
