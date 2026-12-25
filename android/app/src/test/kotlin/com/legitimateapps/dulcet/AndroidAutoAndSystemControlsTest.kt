@@ -247,7 +247,10 @@ private class CarTestServer : AutoCloseable {
         }
         if (endpoint == "stream") {
             if (params["id"] == "bad-1") {
-                out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                // As a server says it. A bare 404 is nobody's word about this song, and the queue stops on it (spec §12.12).
+                val gone = """{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":70,"message":"Song not found"}}}""".toByteArray()
+                out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${gone.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                out.write(gone)
             } else {
                 out.write("HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: ${WAV.size}\r\nConnection: close\r\n\r\n".toByteArray())
                 out.write(WAV)
