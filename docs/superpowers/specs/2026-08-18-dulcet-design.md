@@ -8981,9 +8981,11 @@ signed-out Home offer it on iPhone, iPad and Mac. One tap sends `POST /guest` to
 (`dulcet-demo.legitimateapps.com`), which answers with a name and a password; the app then signs in with them over OpenSubsonic
 like any other account. PROD still ships no preconfigured server: the address field stays empty, nothing is contacted before
 the tap, and the address is a constant of `DulcetDemoMusic` that no channel default can reach. Each guest has changes of their
-own, deleted a day after the last one. The server lets in 800 new guests a day; after that the button says that the demo is
+own, deleted a day after they last used them. The server lets in 800 new guests a day; after that the button says that the demo is
 full. For a guest, Account shows "Demo Music" and "Connect Your Server", which signs out without a question and takes the
-demo's queue, downloads and history with it. ASSUMED until driven: the pages after the tap.
+demo's queue, downloads and history with it. OBSERVED on a Mac and an iPhone 18 Pro Max simulator: the tap, the guest's Home,
+a song playing on the iPhone, Account as a guest, and back to an empty sign-in page. On the Mac also Account while the demo
+can't be reached. ASSUMED: Home by itself once the sign-in is through, and the line on a full day.
 
 **2026-12-25 — An open page follows a server that is still adding music (§16.11).** OBSERVED on Android with a new server of
 2,660 songs: somebody who signed in while it had none kept an empty Library after the first 101 were there, because the scan

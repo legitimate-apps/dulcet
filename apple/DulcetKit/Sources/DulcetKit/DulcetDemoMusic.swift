@@ -44,12 +44,9 @@ extension DulcetPresentationStore {
     private var formIsGuest: Bool { DulcetDemoMusic.isGuest(serverURL: accountServerURL, username: accountUsername) }
 
     /// The guest's name and our address were never typed here, so an attempt that came to nothing leaves the fields empty.
-    /// - Returns: whether they stood there.
-    @discardableResult
-    func emptyDemoFields() -> Bool {
-        guard formIsGuest, !savedIsGuest else { return false }
+    func emptyDemoFields() {
+        guard formIsGuest, !savedIsGuest else { return }
         fillIn(DulcetAccountConnectRequest(serverURL: "", username: "", password: "", allowLocalHTTP: false))
-        return true
     }
 
     /// Nobody is signed in and nothing is on its way.
@@ -63,6 +60,16 @@ extension DulcetPresentationStore {
         guard !Task.isCancelled, canStartDemo else { return }
         fillIn(DulcetAccountConnectRequest(serverURL: DulcetDemoMusic.serverURL, username: guest.username, password: guest.password, allowLocalHTTP: false))
         submitAccountConnection()
+        while true {
+            try? await Task.sleep(for: .milliseconds(100))
+            switch snapshot.accountConnection {
+            case .connecting: continue
+            // Straight to the music, not to the account page the sign-in runs on.
+            case .connected: if isDemoGuest { selectDestination(.listenNow) }; return
+            // The account page says why.
+            case .idle, .saved, .failed: emptyDemoFields(); return
+            }
+        }
     }
 }
 
@@ -102,10 +109,7 @@ struct DulcetDemoButton: View {
                     .accessibilityIdentifier("dulcet.demo.note")
             }
         }
-        .onChange(of: failed, initial: true) { _, failed in if failed, store.emptyDemoFields() { refusal = .unreachable } }
     }
-
-    private var failed: Bool { if case .failed = store.snapshot.accountConnection { true } else { false } }
 }
 
 /// Ends the demo, with everything it left here, and shows the sign-in page.
