@@ -100,9 +100,13 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
             running.keys.filter { it.startsWith(userId) }.forEach { running.remove(it)?.cancel() }
             return
         }
-        play(userId)
-        if (running.containsKey(userId)) over.add(userId)
-        refresh(userId)
+        val on = play(userId)
+        scope.launch(Dispatchers.IO) {
+            // The app asks at once for the station that is on: its first songs are looked for before those of Your Station.
+            if (!on.isNullOrEmpty()) delay(STATION_FIRST_MILLIS)
+            if (running.containsKey(userId)) over.add(userId)
+            refresh(userId)
+        }
     }
 
     /** Looks for songs again when the last time is a day ago. Returns at once. */
@@ -170,8 +174,8 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         }
     }
 
-    /** What somebody was shown before they connected a service is what plays first now that they have. Ahead of the searches, which take minutes. */
-    private fun play(userId: String) {
+    /** What somebody was shown before they connected a service is what plays first now that they have. Ahead of the searches, which take minutes. Answers with the station looked at last. */
+    private fun play(userId: String): String? {
         val shownHere = finds.keys.filter { it.first == userId }.mapNotNull { key -> finds.remove(key)?.let { key to it } }.sortedByDescending { it.second.looked }
         // The stations looked at last, one after the other: the first is the one somebody most likely has on, and waits for the service.
         scope.launch(Dispatchers.IO) {
@@ -190,6 +194,7 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
                 } while (--tries > 0)
             }
         }
+        return shownHere.firstOrNull()?.first?.second
     }
 
     private class Candidate(val row: OpenSongRow, val home: String, var weight: Double)
@@ -224,10 +229,11 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         // Found before, and still where the person wants it from: at the service they put first, or found since they last changed them.
         val preferred = services.of(userId).firstOrNull { it.working }?.instance
         val known = ctx.db.read { query("SELECT source,id,uri FROM service_song WHERE user_id=? AND source IS NOT NULL AND cover IS NOT NULL AND (created>? OR uri LIKE ?)", userId, services.changedAt(userId), "$preferred://%") { it.string("source") to it.string("id") } }.toMap()
-        candidates.sortedByDescending { it.weight }.take(if (own) CANDIDATES else STATION_CANDIDATES).forEach { candidate ->
+        for (candidate in candidates.sortedByDescending { it.weight }.take(if (own) CANDIDATES else STATION_CANDIDATES)) {
             songs.letPlay()
-            val id = known[candidate.row.id] ?: quietly { resolve(userId, quietly { ctx.deezer.song(candidate.row.id) } ?: candidate.row) }?.let(songs::keep) ?: return@forEach
+            val id = known[candidate.row.id] ?: quietly { resolve(userId, quietly { ctx.deezer.song(candidate.row.id) } ?: candidate.row) }?.let(songs::keep) ?: continue
             kept.add(id to candidate.weight)
+            if (first && kept.size == FIRST_ENOUGH) break
             if (kept.size % (if (first) 2 else if (own) 10 else 4) == 0) store(userId, station, kept, now)
         }
         store(userId, station, kept, now)
@@ -269,7 +275,7 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         val candidates = ArrayList<Candidate>()
         for ((id, fit) in fits.entries.sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }.thenBy { it.key }).take(if (first) FIRST_ARTISTS else ARTISTS)) {
             quietly { ctx.deezer.top(id).value }.orEmpty().asSequence()
-                .filter { fresh(it, held) }.distinctBy { SongTitles.work(it.title) }.take(if (first) 1 else PER_ARTIST)
+                .filter { fresh(it, held) }.distinctBy { SongTitles.work(it.title) }.take(if (first) FIRST_PER_ARTIST else PER_ARTIST)
                 .forEachIndexed { place, row -> candidates.add(Candidate(row, home.getValue(id).first, fit * surprise(row.rank) / (1 + 0.25 * place))) }
         }
         // One of their artists has no more than its share, or the one with the most songs around it fills the station.
@@ -392,6 +398,10 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         private const val ARTISTS = 90
         private const val FIRST_SEEDS = 5
         private const val FIRST_ARTISTS = 16
+        /** Not every service has the first one. */
+        private const val FIRST_PER_ARTIST = 3
+        private const val FIRST_ENOUGH = 6
+        private const val STATION_FIRST_MILLIS = 3_000L
         private const val SETTLE_MILLIS = 10_000L
         const val FIND = "find-"
         private const val SHOWN = 3
