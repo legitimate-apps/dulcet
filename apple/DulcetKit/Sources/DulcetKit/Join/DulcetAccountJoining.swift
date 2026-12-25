@@ -47,9 +47,7 @@ struct DulcetAccountJoining: ViewModifier {
                         store.cancelAccountConnection()
                         let here = store.besideSaved(request)
                         model.staysAt = here.staysAt
-                        // Or it would take the place of the account that is open here, with its music.
-                        if here.isAnother { store.addServer() }
-                        store.fillIn(here.request); store.submitAccountConnection()
+                        store.signIn(here)
                     case .password(let request): if !isIn { offered = request }
                     }
                 }

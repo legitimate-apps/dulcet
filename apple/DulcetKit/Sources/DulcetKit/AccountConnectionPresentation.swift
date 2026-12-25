@@ -663,11 +663,18 @@ public enum DulcetJoinedAddress: String, Sendable { case another = "Another", sa
 
 /// Where an account goes that another device handed over.
 public struct DulcetJoinedAccount: Equatable, Sendable {
+    /// What to sign in with here.
     public let request: DulcetAccountConnectRequest
+    /// The same account at the address that came over. A key from there can be ended there for sure.
+    public let joined: DulcetAccountConnectRequest
     /// It stands beside what is saved here, and takes nobody's place.
     public let isAnother: Bool
     /// What this person has here belongs to that plain address of the same server, and can't come along.
     public let staysAt: String?
+
+    init(_ joined: DulcetAccountConnectRequest, request: DulcetAccountConnectRequest? = nil, isAnother: Bool = false, staysAt: String? = nil) {
+        self.request = request ?? joined; self.joined = joined; self.isAnother = isAnother; self.staysAt = staysAt
+    }
 }
 
 /// Whether the server at a saved address, answering with another identity, still holds the library
@@ -695,6 +702,8 @@ public protocol DulcetSavedServerManaging: AnyObject {
     func addServer()
     /// Whoever signs in again gets back into what they have here, also when the other device knows their server by another address.
     func besideSaved(_ joined: DulcetAccountConnectRequest) -> DulcetJoinedAccount
+    /// A key that is about to be tried here, at the address that gave it. If it isn't kept, it ends there.
+    func willTry(_ joined: DulcetAccountConnectRequest)
     func selectSavedServer(_ id: String)
     func confirmServerReplacement()
     func cancelServerReplacement()
@@ -1521,7 +1530,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     }
 
     public func besideSaved(_ joined: DulcetAccountConnectRequest) -> DulcetJoinedAccount {
-        guard let store = credentialStore as? any DulcetSavedServerCredentialStoring else { return .init(request: joined, isAnother: false, staysAt: nil) }
+        guard let store = credentialStore as? any DulcetSavedServerCredentialStoring else { return .init(joined) }
         // The one that is open first.
         let ids = store.savedProviderInstanceIDs.filter { $0 == providerInstanceID } + store.savedProviderInstanceIDs.filter { $0 != providerInstanceID }
         let here = ids.compactMap { id -> (saved: DulcetAccountConnectRequest, address: DulcetJoinedAddress)? in
@@ -1531,13 +1540,13 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             return (saved, identityPolicy.joinedAddress(saved, identity, joined))
         }
         func first(_ address: DulcetJoinedAddress) -> DulcetAccountConnectRequest? { here.first { $0.address == address }?.saved }
-        if first(.same) != nil { return .init(request: joined, isAnother: false, staysAt: nil) }
+        if first(.same) != nil { return .init(joined) }
         if let saved = first(.saved) {
-            return .init(request: .init(serverURL: saved.serverURL, username: joined.username, password: joined.password, allowLocalHTTP: saved.allowLocalHTTP),
-                         isAnother: false, staysAt: nil)
+            return .init(joined, request: .init(serverURL: saved.serverURL, username: joined.username, password: joined.password, allowLocalHTTP: saved.allowLocalHTTP))
         }
-        return .init(request: joined, isAnother: !ids.isEmpty, staysAt: first(.savedIsPlain)?.serverURL)
+        return .init(joined, isAnother: !ids.isEmpty, staysAt: first(.savedIsPlain)?.serverURL)
     }
+    public func willTry(_ joined: DulcetAccountConnectRequest) { remember(joined) }
 
     /// Leaves the saved account's own form for a new one beside it.
     private func leaveSavedAccountForm() {
@@ -1905,12 +1914,17 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             return saved.compactMap { $0 }.filter(\.holdsDeviceKey)
         } catch { return nil }
     }
+    private func remember(_ key: DulcetAccountConnectRequest) {
+        if key.holdsDeviceKey, !knownKeys.contains(where: { $0.password == key.password }) { knownKeys.append(key) }
+    }
     private func tries(_ request: DulcetAccountConnectRequest) {
-        for key in (savedKeys() ?? []) + [request] where key.holdsDeviceKey && !knownKeys.contains(where: { $0.password == key.password }) { knownKeys.append(key) }
+        ((savedKeys() ?? []) + [request]).forEach(remember)
         endDroppedKeys(except: request)
     }
     private func endDroppedKeys(except trying: DulcetAccountConnectRequest? = nil) {
         guard !knownKeys.isEmpty, let saved = savedKeys() else { return }
+        // One that is kept ends where it is saved, whichever address it came from.
+        knownKeys = knownKeys.map { key in saved.first { $0.password == key.password } ?? key }
         let dropped = knownKeys.filter { key in key.password != trying?.password && !saved.contains { $0.password == key.password } }
         knownKeys.removeAll(where: dropped.contains)
         dropped.forEach { onKeyDropped?($0) }

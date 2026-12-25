@@ -85,16 +85,21 @@ struct RemovedDeviceTests {
             #expect(identity == "home")
             return address
         })
-        let store = DulcetPresentationStore(source: DulcetAccountDataSource(connector: connector, credentialStore: credentials,
-                                                                            downloadController: downloads, identityPolicy: policy))
+        let source = DulcetAccountDataSource(connector: connector, credentialStore: credentials, downloadController: downloads, identityPolicy: policy)
+        var ended: [String] = []
+        source.onKeyDropped = { ended.append($0.serverURL) }
+        let store = DulcetPresentationStore(source: source)
         if connector.requests.isEmpty { store.submitAccountConnection() }
         fail(.deviceRemoved)
         let new = DulcetAccountConnectRequest(serverURL: "https://music.home.example", username: "sam", password: "dulcet_dk_2.key@home", allowLocalHTTP: false)
         let place = store.besideSaved(new)
         #expect(place.request.serverURL == (address == .saved ? saved.serverURL : new.serverURL) && place.request.password == new.password)
         #expect(place.isAnother == (address != .saved) && place.staysAt == (address == .savedIsPlain ? saved.serverURL : nil))
-        if place.isAnother { store.addServer() }
-        store.fillIn(place.request); store.submitAccountConnection()
+        // Something else answers at the saved address by now.
+        store.signIn(place)
+        fail(.serverIdentityChanged)
+        #expect(ended == [new.serverURL], "It ends where it was given")
+        store.signIn(place)
         connector.complete(.connected(.init(serverName: "Music", normalizedServerURL: place.request.serverURL, canonicalUsername: "sam")))
         #expect(store.pendingDownloadRemovalCount == nil && downloads.removeAccountDataCount == 0, "Nobody is asked to give up music")
         #expect(credentials.savedProviderInstanceIDs.count == (address == .saved ? 1 : 2))
