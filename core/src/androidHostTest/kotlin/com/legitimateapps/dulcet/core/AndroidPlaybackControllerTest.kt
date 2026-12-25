@@ -73,8 +73,8 @@ class AndroidPlaybackControllerTest {
             Fixture(accountOwner = owner, serverContact = contact, localPlans = { null }, loadSong = { reads += it; song(it) }).use { f ->
                 assertTrue(contact.isOpen(), "Control: the account starts verified and connected")
                 kotlinx.coroutines.runBlocking {
-                    assertEquals(DomainError.Transport.Unreachable,
-                        AndroidServerIdentity.validate(owner) { DomainError.Transport.Unreachable })
+                    assertEquals(DomainError.Auth.InvalidCredentials,
+                        AndroidServerIdentity.validate(owner) { DomainError.Auth.InvalidCredentials })
                 }
                 AndroidPlaybackController.notifyServerAvailable(owner, false)
                 assertTrue(contact.isChosen(), "Control: a transient failure did not withdraw the connection choice")
@@ -123,7 +123,7 @@ class AndroidPlaybackControllerTest {
                 replacementReachedBeforeReturn = true
                 song(it)
             }).use { f ->
-                kotlinx.coroutines.runBlocking { AndroidServerIdentity.validate(owner) { DomainError.Transport.Unreachable } }
+                kotlinx.coroutines.runBlocking { AndroidServerIdentity.validate(owner) { DomainError.Auth.InvalidCredentials } }
                 AndroidPlaybackController.notifyServerAvailable(owner, false)
                 fun select(id: String) = f.controller.playQueue(listOf(AndroidTrack(owner, id, id, durationMilliseconds = 40_000)),
                     0, AndroidQueueSource.Album, "Album", "album")
@@ -165,7 +165,7 @@ class AndroidPlaybackControllerTest {
                     localPlans = { rawId -> if (rawId != "down") null else LocalPlaybackPlan(DownloadId("download:down"),
                         DownloadIdentity(owner, "down", DownloadIdentity.ORIGINAL_PROFILE), AudioContainer.Wav, 44, file.path) }
                 ).use { f ->
-                    kotlinx.coroutines.runBlocking { AndroidServerIdentity.validate(owner) { DomainError.Transport.Unreachable } }
+                    kotlinx.coroutines.runBlocking { AndroidServerIdentity.validate(owner) { DomainError.Auth.InvalidCredentials } }
                     AndroidPlaybackController.notifyServerAvailable(owner, false)
                     assertFalse(contact.isOpen(), "Control: the chosen account is unverified while the OS network stays available")
                     fun tracks(vararg ids: String) = ids.map { AndroidTrack(owner, it, "Title $it", durationMilliseconds = 40_000) }
@@ -209,7 +209,7 @@ class AndroidPlaybackControllerTest {
             }
             try {
                 Fixture(accountOwner = owner, serverContact = contact, localPlans = source).use { f ->
-                    kotlinx.coroutines.runBlocking { AndroidServerIdentity.validate(owner) { DomainError.Transport.Unreachable } }
+                    kotlinx.coroutines.runBlocking { AndroidServerIdentity.validate(owner) { DomainError.Auth.InvalidCredentials } }
                     AndroidPlaybackController.notifyServerAvailable(owner, false)
                     f.controller.playQueue(listOf("first", "second").map { AndroidTrack(owner, it, "Title $it", durationMilliseconds = 40_000) },
                         0, AndroidQueueSource.Library, "Library")
@@ -222,7 +222,7 @@ class AndroidPlaybackControllerTest {
                     assertEquals(listOf("first"), (f.prepared.map { it.itemId.rawId } + f.preparedLocal.map { it.itemId.rawId }),
                         "Contact opening before the authorization wait still resumes despite the reader's lagging outage hint")
                     assertFalse(f.controller.state.value.needsReconnect)
-                    kotlinx.coroutines.runBlocking { AndroidServerIdentity.validate(owner) { DomainError.Transport.Unreachable } }
+                    kotlinx.coroutines.runBlocking { AndroidServerIdentity.validate(owner) { DomainError.Auth.InvalidCredentials } }
                     AndroidPlaybackController.notifyServerAvailable(owner, false)
                     f.controller.next()
                     assertTrue(f.controller.state.value.needsReconnect,
@@ -261,7 +261,7 @@ class AndroidPlaybackControllerTest {
                 f.controller.playQueue(listOf(AndroidTrack(owner, "first", "First", null, "Album", 40_000)),
                     0, AndroidQueueSource.Album, "Album", "album")
                 assertEquals(1, reads, "Control: the selection's actual metadata read is suspended")
-                kotlinx.coroutines.runBlocking { AndroidServerIdentity.validate(owner) { DomainError.Transport.Unreachable } }
+                kotlinx.coroutines.runBlocking { AndroidServerIdentity.validate(owner) { DomainError.Auth.InvalidCredentials } }
                 AndroidPlaybackController.notifyServerAvailable(owner, false)
                 assertFalse(contact.isOpen(), "Control: contact closes while that reply is held")
                 release.complete(Unit)
@@ -291,7 +291,7 @@ class AndroidPlaybackControllerTest {
             val reads = mutableListOf<String>()
             try {
                 Fixture(accountOwner = owner, serverContact = contact, localPlans = { null }, loadSong = { reads += it; song(it) }).use { f ->
-                    kotlinx.coroutines.runBlocking { AndroidServerIdentity.validate(owner) { DomainError.Transport.Unreachable } }
+                    kotlinx.coroutines.runBlocking { AndroidServerIdentity.validate(owner) { DomainError.Auth.InvalidCredentials } }
                     AndroidPlaybackController.notifyServerAvailable(owner, false)
                     assertFalse(contact.isOpen(), "Control: $action starts with chosen contact closed")
                     fun select(rawId: String) = f.controller.playQueue(
@@ -1327,13 +1327,13 @@ class AndroidPlaybackControllerTest {
                 Fixture(accountOwner = owner, serverContact = contact, localPlans = { null }, loadSong = {
                     reads++
                     if (closesDuringRead && reads == 1) {
-                        kotlinx.coroutines.runBlocking { AndroidServerIdentity.validate(owner) { DomainError.Transport.Unreachable } }
+                        kotlinx.coroutines.runBlocking { AndroidServerIdentity.validate(owner) { DomainError.Auth.InvalidCredentials } }
                         AndroidPlaybackController.notifyServerAvailable(owner, false)
                     }
                     song(it)
                 }).use { f ->
                     if (!closesDuringRead) {
-                        kotlinx.coroutines.runBlocking { AndroidServerIdentity.validate(owner) { DomainError.Transport.Unreachable } }
+                        kotlinx.coroutines.runBlocking { AndroidServerIdentity.validate(owner) { DomainError.Auth.InvalidCredentials } }
                         AndroidPlaybackController.notifyServerAvailable(owner, false)
                     }
                     f.controller.playSong(owner, "selected", "")

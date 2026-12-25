@@ -1093,7 +1093,12 @@ public class AndroidPlaybackController internal constructor(
     public fun play() {
         if (!live()) return
         if (activePlan == null) {
-            if (resolution?.isActive == true || startJob?.isActive == true) {
+            val starting = startJob?.takeIf { it.isActive } ?: resolution?.takeIf { it.isActive }
+            if (starting != null) {
+                // Pause let go of the CPU, and a start begun while paused never held it.
+                if (!waitingGuard.isActive) startWakeLock.hold().let { hold ->
+                    starting.invokeOnCompletion { startWakeLock.release(hold) }
+                }
                 wantsPlay = true; syncDataSourcePaused(); recordPlayRequested(); return
             }
             if (routeRecoveryJob?.isActive == true && wantsPlay) return

@@ -28,6 +28,8 @@ import kotlin.time.Duration.Companion.milliseconds
 internal class AndroidPlaybackIOException(
     val error: DomainError,
     val restartAtMediaTime: Boolean = false,
+    /** We cut it ourselves for a better line: asking again at once is right, and it's no loss of the old one. */
+    val cutByUs: Boolean = false,
 ) : IOException("Playback resource rejected")
 
 internal object AndroidPlaybackOutagePolicy {
@@ -290,7 +292,7 @@ internal class AndroidPlaybackDataSourceFactory(
                     opened = openAndValidate(dataSpec.position, nextRequestLength(dataSpec.length))
                     break
                 } catch (error: AndroidPlaybackIOException) {
-                    if (error.error == DomainError.Transport.Cancelled && !aborted && !closed && topologyAborts++ < 2) continue
+                    if (error.cutByUs && !aborted && !closed && topologyAborts++ < 2) continue
                     throw error
                 }
             }
@@ -448,7 +450,7 @@ internal class AndroidPlaybackDataSourceFactory(
                     }
                     return
                 } catch (error: AndroidPlaybackIOException) {
-                    if (error.error == DomainError.Transport.Cancelled && !aborted && !closed) continue
+                    if (error.cutByUs && !aborted && !closed) continue
                     if (error.restartAtMediaTime) restartAtMediaTimeFlag.set(true)
                     if (!AndroidPlaybackOutagePolicy.isConnectivityLoss(error.error) || error.restartAtMediaTime) throw error
                     losses++
@@ -827,7 +829,7 @@ internal class AndroidHttpPlaybackResource(
             } catch (error: Exception) {
                 openingConnections.remove(connection)
                 connection.disconnect()
-                if (abortedByUs.get()) throw AndroidPlaybackIOException(DomainError.Transport.Cancelled)
+                if (abortedByUs.get()) throw AndroidPlaybackIOException(DomainError.Transport.Unreachable, cutByUs = true)
                 if (error.isNetworkChanged()) throw NetworkChangedFailure()
                 if (error is AndroidPlaybackIOException) {
                     if (error.error.isRouteTransportFailure()) reportRouteFailure()
