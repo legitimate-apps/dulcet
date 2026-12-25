@@ -93,6 +93,7 @@ internal class AndroidPlaybackResponse(
 internal fun interface AndroidPlaybackResource {
     fun open(position: Long, length: Long): AndroidPlaybackResponse
     fun open(position: Long, length: Long, ifRange: String?): AndroidPlaybackResponse = open(position, length)
+    fun abortOpening() {}
 }
 
 /**
@@ -139,6 +140,9 @@ internal class AndroidPlaybackDataSourceFactory(
         private set
 
     fun consumeRestartAtMediaTime(): Boolean = restartAtMediaTimeFlag.getAndSet(false)
+    fun outageExhausted(): Boolean = outageStartedAtMillis?.let {
+        SystemClock.elapsedRealtime() - it >= AndroidPlaybackOutagePolicy.OUTAGE_MAX_MS
+    } == true
     fun wakeRetries(topologyChanged: Boolean) { activeSources.forEach { it.wakeRetries(topologyChanged) } }
     fun setPlaybackPaused(paused: Boolean) { activeSources.forEach { it.setPlaybackPaused(paused) } }
     fun abortAll() { activeSources.forEach { it.abort() } }
@@ -289,9 +293,14 @@ internal class AndroidPlaybackDataSourceFactory(
                 val current = checkNotNull(response)
                 current.authorizeRead()
                 if (boundedOriginalRecovery && exactRemaining == 0L) {
-                    val continuation = checkNotNull(spec).buildUpon()
-                        .setPosition(checkNotNull(spec).position + deliveredThisOpen).setLength(remaining).build()
-                    close(); open(continuation); continue
+                    val cursor = checkNotNull(spec).position + deliveredThisOpen
+                    if (canResumeInPlace()) {
+                        detachReader(); resumeAtCursor(cursor, immediate = true)
+                    } else {
+                        val continuation = checkNotNull(spec).buildUpon().setPosition(cursor).setLength(remaining).build()
+                        close(); open(continuation)
+                    }
+                    continue
                 }
                 val maximum = if (remaining >= 0) minOf(length.toLong(), remaining).toInt() else length
                 if (prefixOffset < prefix.size) {
@@ -338,7 +347,7 @@ internal class AndroidPlaybackDataSourceFactory(
         private fun nextFromReader(activeReader: SegmentReader, cursor: Long): Any {
             var waitedSince = System.currentTimeMillis()
             while (true) {
-                var launchBeside: Long? = null; var staleBeside: Pair<Future<*>?, AndroidPlaybackResponse?>? = null
+                var launchBeside: Long? = null; var staleBeside: StaleBeside? = null
                 val result: Any? = stateLock.withLock {
                     if (aborted || closed) throw AndroidPlaybackIOException(DomainError.Transport.Cancelled)
                     hedgedWin?.let { win -> hedgedWin = null; return@withLock win }
@@ -364,7 +373,7 @@ internal class AndroidPlaybackDataSourceFactory(
                     }
                     null
                 }
-                staleBeside?.let { (f, r) -> f?.cancel(true); r?.let { IO_POOL.submit { runCatching { it.close() } } } }
+                staleBeside?.dispose()
                 launchBeside?.let { gen -> submitBeside(gen, cursor, nextRequestLength(remaining)) }
                 if (result != null) return result
             }
@@ -395,8 +404,8 @@ internal class AndroidPlaybackDataSourceFactory(
                     if (paused) {
                         while (paused && !aborted && !closed) awaitWake(null)
                         if (aborted || closed) throw AndroidPlaybackIOException(DomainError.Transport.Cancelled)
-                        outageStartedAtMillis = SystemClock.elapsedRealtime(); losses = 0; tryNow = true; wakePending = false; true
-                    } else if (tryNow || wakePending) { tryNow = false; wakePending = false; true }
+                        outageStartedAtMillis = SystemClock.elapsedRealtime(); losses = 0; tryNow = true; wakePending = false; topologyWoken = false; true
+                    } else if (tryNow || wakePending) { tryNow = false; wakePending = false; topologyWoken = false; true }
                     else {
                         val elapsed = (SystemClock.elapsedRealtime() - (outageStartedAtMillis ?: started)).coerceAtLeast(0L)
                         val delay = AndroidPlaybackOutagePolicy.nextDataSourceDelayMs(losses, elapsed)
@@ -407,6 +416,7 @@ internal class AndroidPlaybackDataSourceFactory(
                             if (paused) return@withLock false
                             wakePending = false
                         }
+                        topologyWoken = false
                         true
                     }
                 }
@@ -447,13 +457,34 @@ internal class AndroidPlaybackDataSourceFactory(
             if (!stateLock.withLock { if (closed || aborted || segmentGen != gen) false else { besideFuture = future; true } }) future.cancel(true)
         }
 
-        private fun clearBesideLocked() = (besideFuture to besideResponse).also { besideFuture = null; besideResponse = null }
+        private inner class StaleBeside(
+            val future: Future<*>?,
+            val response: AndroidPlaybackResponse?,
+            val win: OpenedSegment?,
+        ) {
+            fun dispose() {
+                future?.cancel(true)
+                response?.let { IO_POOL.submit { runCatching { it.close() } } }
+                win?.response?.let { IO_POOL.submit { runCatching { it.close() } } }
+            }
+        }
+
+        private fun clearBesideLocked(): StaleBeside {
+            segmentGen++
+            return StaleBeside(besideFuture, besideResponse, hedgedWin).also {
+                besideFuture = null; besideResponse = null; hedgedWin = null; hedgedError = null
+            }
+        }
 
         fun wakeRetries(topologyChanged: Boolean) {
+            var abortOpen = false
             stateLock.withLock {
                 if (closed || aborted) return
-                wakePending = true; if (topologyChanged) topologyWoken = true; wakeSignal.signalAll()
+                wakePending = true
+                if (topologyChanged) { topologyWoken = true; abortOpen = true }
+                wakeSignal.signalAll()
             }
+            if (abortOpen) resource.abortOpening()
         }
 
         fun setPlaybackPaused(value: Boolean) = stateLock.withLock {
@@ -461,19 +492,17 @@ internal class AndroidPlaybackDataSourceFactory(
         }
 
         private fun releaseHandles(closing: Boolean) {
-            val oldReader: SegmentReader?; val primaryToClose: AndroidPlaybackResponse?
-            val staleBeside: Pair<Future<*>?, AndroidPlaybackResponse?>; val win: OpenedSegment?
+            val oldReader: SegmentReader?; val primaryToClose: AndroidPlaybackResponse?; val staleBeside: StaleBeside
             stateLock.withLock {
                 if (closing) closed = true else aborted = true
-                staleBeside = clearBesideLocked(); win = hedgedWin.also { hedgedWin = null }
-                if (closing) hedgedError = null
+                staleBeside = clearBesideLocked()
                 oldReader = reader; if (closing) reader = null
                 primaryToClose = if (oldReader == null) response else null
                 if (closing) response = null
                 wakeSignal.signalAll()
             }
-            staleBeside.first?.cancel(true); staleBeside.second?.let { IO_POOL.submit { runCatching { it.close() } } }
-            win?.response?.let { IO_POOL.submit { runCatching { it.close() } } }
+            staleBeside.dispose()
+            resource.abortOpening()
             oldReader?.stop()
             primaryToClose?.let { runCatching { it.close() } }
         }
@@ -501,11 +530,11 @@ internal class AndroidPlaybackDataSourceFactory(
         }
     }
 
-    private companion object {
-        const val RECOVERY_CHUNK = 262144L
-        val EOF = Any()
-        val TOPOLOGY_RESET = Any()
-        val IO_POOL = Executors.newCachedThreadPool(ThreadFactory { r -> Thread(r, "dulcet-stream-io").apply { isDaemon = true } })
+    internal companion object {
+        private const val RECOVERY_CHUNK = 262144L
+        private val EOF = Any()
+        private val TOPOLOGY_RESET = Any()
+        internal val IO_POOL = Executors.newCachedThreadPool(ThreadFactory { r -> Thread(r, "dulcet-stream-io").apply { isDaemon = true } })
     }
 }
 
@@ -623,6 +652,15 @@ internal class AndroidHttpPlaybackResource(
     private val fixtureRequestOrigin: String? = null,
     private val currentAuthorizer: (() -> AuthenticatedEndpointClient?)? = null,
 ) : AndroidPlaybackResource {
+    private val openingConnections = CopyOnWriteArraySet<HttpURLConnection>()
+
+    override fun abortOpening() {
+        val active = openingConnections.toList()
+        if (active.isNotEmpty()) {
+            AndroidPlaybackDataSourceFactory.IO_POOL.submit { active.forEach { runCatching { it.disconnect() } } }
+        }
+    }
+
     override fun open(position: Long, length: Long): AndroidPlaybackResponse = open(position, length, null)
 
     override fun open(position: Long, length: Long, ifRange: String?): AndroidPlaybackResponse = try {
@@ -668,6 +706,7 @@ internal class AndroidHttpPlaybackResource(
             requireAuthorization()
             requireRouteAuthorization()
             val connection = URL(url).openConnection() as HttpURLConnection
+            openingConnections += connection
             try {
                 connection.instanceFollowRedirects = false
                 connection.connectTimeout = 15_000
@@ -675,10 +714,8 @@ internal class AndroidHttpPlaybackResource(
                 connection.useCaches = false
                 hostHeader?.let { connection.setRequestProperty("Host", it) }
                 keyHeader?.let { connection.setRequestProperty("Authorization", it) }
-                range?.let {
-                    connection.setRequestProperty("Range", it)
-                    ifRange?.let { tag -> connection.setRequestProperty("If-Range", tag) }
-                }
+                range?.let { connection.setRequestProperty("Range", it) }
+                if (range != null && ifRange != null) connection.setRequestProperty("If-Range", ifRange)
                 connection.setRequestProperty("Accept-Encoding", "identity")
                 fixtureRequestOrigin?.let { connection.setRequestProperty("X-Dulcet-Playback-Origin", it) }
                 val status = connection.responseCode
@@ -717,6 +754,7 @@ internal class AndroidHttpPlaybackResource(
                     hostHeader = target.hostHeader
                     logical = proposed
                     redirects++
+                    openingConnections -= connection
                     connection.disconnect()
                     continue
                 }
@@ -733,6 +771,7 @@ internal class AndroidHttpPlaybackResource(
                 val input = if (status >= 400) connection.errorStream ?: java.io.ByteArrayInputStream(byteArrayOf())
                     else connection.inputStream
                 requireAuthorization()
+                openingConnections -= connection
                 val guardedInput = object : java.io.FilterInputStream(input) {
                     override fun read(): Int {
                         requireAuthorization()
@@ -752,6 +791,7 @@ internal class AndroidHttpPlaybackResource(
                     if (prepared.routeGeneration != null) response.routeTransportFailure = ::reportRouteFailure
                 }
             } catch (error: Exception) {
+                openingConnections -= connection
                 connection.disconnect()
                 if (error is AndroidPlaybackIOException) {
                     if (error.error.isRouteTransportFailure()) reportRouteFailure()

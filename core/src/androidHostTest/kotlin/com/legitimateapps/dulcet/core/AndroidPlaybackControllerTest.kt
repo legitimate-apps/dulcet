@@ -225,12 +225,17 @@ class AndroidPlaybackControllerTest {
                     kotlinx.coroutines.runBlocking { AndroidServerIdentity.validate(owner) { DomainError.Transport.Unreachable } }
                     AndroidPlaybackController.notifyServerAvailable(owner, false)
                     f.controller.next()
-                    assertFalse(f.controller.state.value.needsReconnect,
-                        "A later outage cannot reactivate the completed held-selection admission")
+                    assertTrue(f.controller.state.value.needsReconnect,
+                        "Next waits on the chosen connection while contact is closed")
+                    assertEquals(listOf("first"), (f.prepared.map { it.itemId.rawId } + f.preparedLocal.map { it.itemId.rawId }),
+                        "Nothing is prepared for the next song before contact returns")
                     kotlinx.coroutines.runBlocking { assertNull(AndroidServerIdentity.validate(owner) { null }) }
                     settle(5)
-                    assertEquals(listOf("first"), (f.prepared.map { it.itemId.rawId } + f.preparedLocal.map { it.itemId.rawId }),
-                        "Ordinary offline continuation cannot revive a remote-only next entry")
+                    assertEquals(setOf("first", "second"), (f.prepared.map { it.itemId.rawId } + f.preparedLocal.map { it.itemId.rawId }).toSet(),
+                        "Next plays its song once contact returns")
+                    assertEquals("second", f.prepared.last().itemId.rawId)
+                    assertFalse(f.controller.state.value.needsReconnect)
+                    assertTrue(f.probe.requested)
                 }
             } finally { release.complete(Unit); file.delete(); AndroidServerIdentity.requireValidation(owner) }
         }
@@ -2028,10 +2033,11 @@ class AndroidPlaybackControllerTest {
             assertEquals(1, submitted.size, "The control requires 25 s of a 40 s track to have crossed the threshold")
             f.probe.fail(androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)
             shadowOf(Looper.getMainLooper()).idle()
-            assertEquals(DomainError.Transport.Unreachable, f.controller.state.value.error, "The control requires the failure line")
-            f.controller.togglePlayPause()
+            assertEquals("Buffering", f.controller.state.value.phase, "Recovery waits without surfacing an error")
+            assertNull(f.controller.state.value.error)
+            mainScheduler.advanceTimeBy(2_001)
             shadowOf(Looper.getMainLooper()).idle()
-            assertEquals(listOf("t1", "t1"), f.prepared.map { it.itemId.rawId }, "Play begins a further attempt for the entry")
+            assertEquals(listOf("t1", "t1"), f.prepared.map { it.itemId.rawId }, "Recovery begins a further attempt for the entry")
             assertEquals(f.prepared[0].playbackSessionId, f.prepared[1].playbackSessionId, "The retry is the same play, in the same session")
             // The engine loads the retried item from its start; the controller moves it to the saved position.
             f.probe.position = 0
@@ -2070,11 +2076,11 @@ class AndroidPlaybackControllerTest {
             ready(f)
             progress(f, 0, first)
             failConnection(f)
-            play(f)
+            mainScheduler.advanceTimeBy(2_001); shadowOf(Looper.getMainLooper()).idle()
             ready(f)
             progress(f, first, first + second)
             failConnection(f)
-            play(f)
+            mainScheduler.advanceTimeBy(2_001); shadowOf(Looper.getMainLooper()).idle()
             ready(f)
             assertEquals(3, f.prepared.size, "two failures, each retried: one attempt plus two retries")
             assertEquals(1, f.prepared.map { it.playbackSessionId }.toSet().size,

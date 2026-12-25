@@ -32,6 +32,7 @@ internal class AndroidCachingPlaybackResource(
     private var gatheredFrom = 0L
 
     override fun open(position: Long, length: Long): AndroidPlaybackResponse = open(position, length, null)
+    override fun abortOpening() = upstream.abortOpening()
 
     override fun open(position: Long, length: Long, ifRange: String?): AndroidPlaybackResponse {
         val response = upstream.open(position, length, ifRange)

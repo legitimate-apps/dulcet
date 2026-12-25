@@ -57,21 +57,26 @@ class PlaybackService : MediaLibraryService() {
      * Follows the default network's cost into the controller (spec §12.5). Only capabilities are
      * read: a default network's arrival always reports them, and a change of metering does too.
      */
+    private var activeNetwork: Network? = null
     private var routeCapabilities: Pair<Network, NetworkCapabilities>? = null
     private var routeLink: Pair<Network, LinkProperties>? = null
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             ConnectionNetworkEvents.topologyChanged()
-            val changed = !networkAvailable
+            val wasAvailable = networkAvailable
+            val switched = activeNetwork != null && activeNetwork != network
+            activeNetwork = network
             networkAvailable = true
             playback?.setNetworkAvailable(true)
-            if (!changed) playback?.notifyNetworkTopologyChanged()
-            libraryCallback?.notifyNetworkChanged(available = true, changed = changed)
+            if (wasAvailable) playback?.notifyNetworkTopologyChanged(networkSwitched = switched)
+            libraryCallback?.notifyNetworkChanged(available = true, changed = !wasAvailable)
         }
         override fun onLost(network: Network) {
-            val next = getSystemService(ConnectivityManager::class.java)?.activeNetwork != null
+            val current = getSystemService(ConnectivityManager::class.java)?.activeNetwork
+            val next = current != null
             val changed = next != networkAvailable
+            if (activeNetwork == network) activeNetwork = current
             networkAvailable = next
             playback?.setNetworkAvailable(networkAvailable)
             if (changed) libraryCallback?.notifyNetworkChanged(available = next, changed = true)
@@ -81,7 +86,9 @@ class PlaybackService : MediaLibraryService() {
             if (routeCapabilities != next) {
                 routeCapabilities = next
                 ConnectionNetworkEvents.topologyChanged()
-                playback?.notifyNetworkTopologyChanged()
+                val switched = activeNetwork != null && activeNetwork != network
+                activeNetwork = network
+                playback?.notifyNetworkTopologyChanged(networkSwitched = switched)
             }
             val cost = capabilities.costClass()
             networkCost = cost
@@ -92,7 +99,9 @@ class PlaybackService : MediaLibraryService() {
             if (routeLink != next) {
                 routeLink = next
                 ConnectionNetworkEvents.topologyChanged()
-                playback?.notifyNetworkTopologyChanged()
+                val switched = activeNetwork != null && activeNetwork != network
+                activeNetwork = network
+                playback?.notifyNetworkTopologyChanged(networkSwitched = switched)
             }
         }
     }
@@ -105,7 +114,8 @@ class PlaybackService : MediaLibraryService() {
         val connectivity = getSystemService(ConnectivityManager::class.java)
         // Read now, not only when the callback first reports: the callback is posted to the main
         // looper, so without this the first song resolves before any network is classified.
-        networkAvailable = connectivity?.activeNetwork != null
+        activeNetwork = connectivity?.activeNetwork
+        networkAvailable = activeNetwork != null
         networkCost = runCatching {
             connectivity?.let { it.getNetworkCapabilities(it.activeNetwork)?.costClass() }
         }.getOrNull()

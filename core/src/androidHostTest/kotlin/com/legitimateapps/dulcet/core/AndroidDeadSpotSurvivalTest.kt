@@ -14,6 +14,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.MainCoroutineDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -213,11 +214,15 @@ class AndroidDeadSpotSurvivalTest {
         val bodies = mapOf("s1" to waveWithPattern(seconds = 60, sampleRate = 96_000, channels = 2),
             "s2" to waveWithPattern(seconds = 20), "s3" to waveWithPattern(seconds = 20))
         val s1Hold = CountDownLatch(1)
+        val suspendingLocal = object : AndroidLocalPlaybackSource {
+            override fun isLocallyPlayable(rawId: String) = false
+            override suspend fun localPlan(rawId: String): LocalPlaybackPlan? = withContext(Dispatchers.IO) { null }
+        }
         try {
             FaultServer(bodies).use { server ->
                 // Hold s1 after 64 KB so preload never starts for s2 before the line drops.
                 server.script("s1", Fault.SilentAfter(65_536, s1Hold))
-                Fixture(server.url).use { f ->
+                Fixture(server.url, localPlans = suspendingLocal).use { f ->
                     val c = f.controller; c.setAutoplay(false); c.setCrossfade(0)
                     c.playQueue(listOf(track("s1", 60_000), track("s2", 20_000), track("s3", 20_000)),
                         0, AndroidQueueSource.Album, "Album", "alb-1")
@@ -229,7 +234,9 @@ class AndroidDeadSpotSurvivalTest {
                     c.setNetworkAvailable(false)
                     c.next()
                     c.next()
-                    shadowOf(Looper.getMainLooper()).idle()
+                    awaitUntil(5_000L, { "state=${c.state.value}" }) {
+                        c.state.value.currentIndex == 2 && c.state.value.phase == "Buffering"
+                    }
                     val waiting = c.state.value
                     assertTrue(waiting.hasSession, "Queue must not end when pressing Next offline")
                     assertEquals(2, waiting.currentIndex, "Two presses of Next must land on s3")
@@ -250,6 +257,92 @@ class AndroidDeadSpotSurvivalTest {
                 }
             }
         } finally { s1Hold.countDown() }
+    }
+
+    /**
+     * (4) A beside request that finished reading its prefix before the primary delivered the next
+     * chunk must never install itself at the stale byte offset and duplicate bytes to the decoder.
+     */
+    @Test fun staleBesidePastPrefixReadNeverDuplicatesBytesAfterPrimaryAdvances() {
+        val body = waveWithPattern(seconds = 8)
+        val primaryParked = CountDownLatch(1)
+        val primaryResume = CountDownLatch(1)
+        val primaryFinish = CountDownLatch(1)
+        val besidePastRead = CountDownLatch(1)
+        val besideRelease = CountDownLatch(1)
+        val besideClosedTwice = CountDownLatch(2)
+        val opens = AtomicInteger()
+        val resource = object : AndroidPlaybackResource {
+            override fun open(position: Long, length: Long): AndroidPlaybackResponse = open(position, length, null)
+            override fun open(position: Long, length: Long, ifRange: String?): AndroidPlaybackResponse {
+                val n = opens.incrementAndGet()
+                val headers = if (position == 0L)
+                    AuthenticatedEndpointResponseHeaders("audio/wav", PlaybackContentLength.Exact(body.size.toLong()),
+                        null, "bytes", null, etag = "\"etag-hedge\"")
+                else
+                    AuthenticatedEndpointResponseHeaders("audio/wav", PlaybackContentLength.Exact(body.size - position),
+                        null, "bytes", "bytes $position-${body.lastIndex}/${body.size}", etag = "\"etag-hedge\"")
+                if (n == 1) {
+                    var pos = 0
+                    val stream = object : java.io.InputStream() {
+                        override fun read(): Int = if (pos >= body.size) -1 else body[pos++].toInt() and 255
+                        override fun read(b: ByteArray, off: Int, len: Int): Int {
+                            if (pos >= body.size) return -1
+                            if (pos == 8_192) { primaryParked.countDown(); primaryResume.await(15, TimeUnit.SECONDS) }
+                            if (pos == 24_576) primaryFinish.await(15, TimeUnit.SECONDS)
+                            val cap = when { pos < 8_192 -> 8_192 - pos; pos < 24_576 -> 24_576 - pos; else -> body.size - pos }
+                            val take = minOf(len, cap)
+                            body.copyInto(b, off, pos, pos + take); pos += take
+                            return take
+                        }
+                    }
+                    return AndroidPlaybackResponse(200, headers, stream) {}
+                }
+                val authCalls = AtomicInteger()
+                val slice = body.copyOfRange(position.toInt(), body.size)
+                return AndroidPlaybackResponse(206, headers, java.io.ByteArrayInputStream(slice), {
+                    if (authCalls.incrementAndGet() == 2) {
+                        besidePastRead.countDown()
+                        besideRelease.await(15, TimeUnit.SECONDS)
+                    }
+                }) { besideClosedTwice.countDown() }
+            }
+        }
+        val base = playbackPlan(session = "s:hedge", attempt = "a:hedge", container = AudioContainer.Wav)
+        val factory = AndroidPlaybackDataSourceFactory(base, resource)
+        val ds = factory.createDataSource()
+        val got = ByteArrayOutputStream()
+        val delivered = AtomicInteger()
+        val reader = Thread {
+            try {
+                ds.open(DataSpec(Uri.parse("dulcet://resource")))
+                val buf = ByteArray(8_192)
+                while (true) {
+                    val n = ds.read(buf, 0, buf.size)
+                    if (n == C.RESULT_END_OF_INPUT) break
+                    got.write(buf, 0, n); delivered.addAndGet(n)
+                }
+            } finally { ds.close() }
+        }
+        try {
+            reader.start()
+            assertTrue(primaryParked.await(5, TimeUnit.SECONDS), "Primary must park after prefix")
+            Thread.sleep(1_100)
+            factory.wakeRetries(topologyChanged = false)
+            assertTrue(besidePastRead.await(5, TimeUnit.SECONDS), "Beside must reach post-prefix gate")
+            primaryResume.countDown()
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (delivered.get() < 24_576 && System.currentTimeMillis() < deadline) Thread.sleep(10)
+            assertTrue(delivered.get() >= 24_576, "Primary must advance past the beside byte offset")
+            besideRelease.countDown()
+            assertTrue(besideClosedTwice.await(5, TimeUnit.SECONDS), "Stale beside must be discarded instead of winning")
+            primaryFinish.countDown()
+            reader.join(5_000)
+            assertFalse(reader.isAlive)
+            assertContentEquals(body, got.toByteArray(), "Stale beside must never duplicate bytes")
+        } finally {
+            primaryResume.countDown(); primaryFinish.countDown(); besideRelease.countDown()
+        }
     }
 
     private sealed interface Fault {
@@ -360,6 +453,7 @@ class AndroidDeadSpotSurvivalTest {
     private class Fixture(
         baseUrl: String,
         onDelivery: (RecordedPlaybackEvent) -> Unit = {},
+        localPlans: AndroidLocalPlaybackSource? = null,
     ) : AutoCloseable {
         private val context = RuntimeEnvironment.getApplication()
         private val dbName = "dead-spot-${UUID.randomUUID()}.db"
@@ -382,6 +476,7 @@ class AndroidDeadSpotSurvivalTest {
                     ))
                 },
                 enqueueDelivery = onDelivery,
+                localPlans = localPlans,
             ),
         )
 

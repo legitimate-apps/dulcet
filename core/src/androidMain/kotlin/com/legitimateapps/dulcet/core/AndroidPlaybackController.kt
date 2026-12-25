@@ -336,7 +336,9 @@ public class AndroidPlaybackController internal constructor(
     private var routeRecoveryPositionMs = 0L
     private var routeRecoveryRestarts: Triple<QueueEntryId, Int, Long>? = null
     private var routeRecoveryInterrupted = false
+    private var pendingRecoveryWake = false
     private var heldRouteFailureAttempt: AttemptId? = null
+    private var currentStartDirective: PlaybackQueueStartDirective? = null
     private var boundaryRecoveryAttempt: AttemptId? = null
     private var activeDataSourceFactory: AndroidPlaybackDataSourceFactory? = null
     private var preloadDataSourceFactory: AndroidPlaybackDataSourceFactory? = null
@@ -380,7 +382,7 @@ public class AndroidPlaybackController internal constructor(
     public val state: StateFlow<AndroidPlaybackState> = mutableState
     private val playbackContext = context.applicationContext
     private val startWakeLock = AndroidPlaybackStartWakeLock(playbackContext)
-    private val waitingGuard = AndroidPlaybackWaitingGuard(playbackContext, startWakeLock,
+    private val waitingGuard: AndroidPlaybackWaitingGuard = AndroidPlaybackWaitingGuard(playbackContext, startWakeLock,
         onPause = { if (!closed) pause() },
         onInterrupted = { interrupted ->
             if (closed) return@AndroidPlaybackWaitingGuard
@@ -388,7 +390,10 @@ public class AndroidPlaybackController internal constructor(
             if (interrupted) {
                 routeRecoveryJob?.cancel(); routeRecoveryJob = null
             } else if (wantsPlay) {
-                heldRouteFailureAttempt?.let { attempt ->
+                if (activePlan != null) {
+                    waitingGuard.release()
+                    command(PlaybackCommand.Play(id()))
+                } else heldRouteFailureAttempt?.let { attempt ->
                     if (queue.snapshot().currentSession?.currentAttempt?.attemptId == attempt)
                         scheduleRouteRecovery(attempt, routeRecoveryError, immediate = true, countEpisode = false)
                 }
@@ -413,12 +418,15 @@ public class AndroidPlaybackController internal constructor(
     private fun Player.asRealExoPlayer(): ExoPlayer? =
         (this as? ExoPlayer)?.takeUnless { java.lang.reflect.Proxy.isProxyClass(it.javaClass) }
     private val supportsGapless: Boolean = boundaries?.player == null || initialPlayer.asRealExoPlayer() != null
-    private fun newPlayer(handleFocus: Boolean = true): Player = ExoPlayer.Builder(playbackContext).build().apply {
-        setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
-            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), handleFocus)
-        setHandleAudioBecomingNoisy(true)
-        repeatMode = Player.REPEAT_MODE_OFF
-    }
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun newPlayer(handleFocus: Boolean = true): Player = ExoPlayer.Builder(playbackContext)
+        .setStuckBufferingDetectionTimeoutMs(STUCK_BUFFERING_TIMEOUT_MS)
+        .build().apply {
+            setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), handleFocus)
+            setHandleAudioBecomingNoisy(true)
+            repeatMode = Player.REPEAT_MODE_OFF
+        }
     private val sessionBridge = if (boundaries?.player == null) AndroidSwitchingSessionPlayer(initialPlayer) else null
     private val exo: Player get() = engine.player
     private fun activeReadAheadBytes(): Long = when {
@@ -426,9 +434,15 @@ public class AndroidPlaybackController internal constructor(
         isAndroidDataSaverActive(playbackContext) -> BEGINNING_PREFETCH_BYTES
         else -> MAX_WHOLE_PREFETCH_BYTES
     }
+    private fun syncDataSourcePaused() {
+        val paused = !wantsPlay || closed
+        activeDataSourceFactory?.setPlaybackPaused(paused)
+        preloadDataSourceFactory?.setPlaybackPaused(paused)
+    }
     private fun promotePreloadPlan(plan: PlaybackPlan) {
         activePlan = plan
         activeDataSourceFactory = preloadDataSourceFactory; preloadDataSourceFactory = null
+        syncDataSourcePaused()
         consumed = preloadConsumed ?: AtomicLong()
         preloadConsumed = null; preloadAttempt = null; preloadPlan = null; preloadModeIsOverlap = false
         activePumpJob?.cancel()
@@ -443,7 +457,7 @@ public class AndroidPlaybackController internal constructor(
     private val engine: AndroidMedia3Engine = AndroidMedia3Engine(initialPlayer, onSystemPlayWhenReady = { wanted ->
         if (!closed) {
             wantsPlay = wanted
-            activeDataSourceFactory?.setPlaybackPaused(!wanted)
+            syncDataSourcePaused()
             if (!wanted) {
                 routeRecoveryJob?.cancel(); routeRecoveryJob = null
                 routeRecoveryInterrupted = false
@@ -516,10 +530,16 @@ public class AndroidPlaybackController internal constructor(
                         boundedOriginalRecovery = !isPreload && pendingResume?.let { it > 0 && !plan.isTranscoded() } == true,
                         isPaused = { !wantsPlay || closed })
                     if (!isPreload) activeDataSourceFactory = factory else preloadDataSourceFactory = factory
+                    val enrolled = ConnectionRouteRegistry.isEnrolled(account.normalizedBaseUrl, account.username)
                     val source = ProgressiveMediaSource.Factory(factory).apply {
-                        // DataSource and controller own retries, listen identity and offset re-resolution.
                         setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy() {
-                            override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long = C.TIME_UNSET
+                            override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+                                if (enrolled || plan.isTranscoded()) return C.TIME_UNSET
+                                val io = loadErrorInfo.exception as? AndroidPlaybackIOException
+                                if (io != null && (io.restartAtMediaTime || !AndroidPlaybackOutagePolicy.isConnectivityLoss(io.error) || factory.outageExhausted()))
+                                    return C.TIME_UNSET
+                                return super.getRetryDelayMsFor(loadErrorInfo)
+                            }
                         })
                     }.createMediaSource(item)
                     // Give the extractor the original-file seek before it starts loading. Seeking
@@ -791,18 +811,18 @@ public class AndroidPlaybackController internal constructor(
             answerAutoplay()
             if (available) {
                 activeDataSourceFactory?.wakeRetries(topologyChanged = returned)
-                wakeRouteRecoveryNow()
+                wakeRouteRecoveryNow(topologyChanged = returned)
                 settlePreload()
             }
         }
     }
 
-    /** Wakes active reads and recovery when the active network path changes (e.g. Wi-Fi <-> cellular). */
-    public fun notifyNetworkTopologyChanged() {
+    /** Wakes active reads and recovery; only [networkSwitched] drops a live connection to move paths. */
+    public fun notifyNetworkTopologyChanged(networkSwitched: Boolean = true) {
         scope.launch {
             if (closed || !networkAvailable) return@launch
-            activeDataSourceFactory?.wakeRetries(topologyChanged = true)
-            wakeRouteRecoveryNow()
+            activeDataSourceFactory?.wakeRetries(topologyChanged = networkSwitched)
+            wakeRouteRecoveryNow(topologyChanged = networkSwitched)
         }
     }
 
@@ -875,6 +895,7 @@ public class AndroidPlaybackController internal constructor(
         }
         val admittedTracks = tracks.map(::withKnownDuration)
         val admittedStartIndex = startIndex
+        resetRouteRecovery(); boundaryRecoveryAttempt = null
         requestGeneration++
         heldQueueAuthorization = null
         val previousWantsPlay = wantsPlay
@@ -1054,7 +1075,7 @@ public class AndroidPlaybackController internal constructor(
         if (!live()) return
         if (activePlan == null) {
             if (resolution?.isActive == true || startJob?.isActive == true) {
-                wantsPlay = true; recordPlayRequested(); return
+                wantsPlay = true; syncDataSourcePaused(); recordPlayRequested(); return
             }
             if (routeRecoveryJob?.isActive == true && wantsPlay) return
             if (refuseForeignQueue()) return
@@ -1063,22 +1084,11 @@ public class AndroidPlaybackController internal constructor(
                 needsReconnect = true; publish(); return
             }
             wantsPlay = true
+            syncDataSourcePaused()
             routeRecoveryStartedAt = null; routeRecoveryAttemptCount = 0
             routeRecoveryRestarts = null; routeRecoveryInterrupted = false; boundaryRecoveryAttempt = null
             recordPlayRequested()
-            // The engine holds nothing live -- after Stop, after a failure the core stopped on, or
-            // once the queue has finished. The Play reported above began a new pass; a finished
-            // queue has no session to report it on, and its natural end already began one.
-            // After a failure, Play is Android's Try Again (spec §12.1): a further attempt of the
-            // same play, inside its session, resuming where the failure saved its position (or,
-            // after a failure at or past the end, replaying it as a new session), so one
-            // listen interrupted by a failure scrobbles once. Otherwise the selected entry starts
-            // a new session.
             val failed = queue.snapshot().currentSession?.currentAttempt?.phase == PlaybackAttemptPhase.Failed
-            // Try Again may probe the selected song while the server is known unreachable, but
-            // it does not admit other remote songs. start() still validates any local file first;
-            // a missing/stale file can fall back to this deliberate remote retry. Until genuine
-            // remote progress, continuation and overlap keep using the last observed outage.
             val allowRemoteRetry = networkAvailable && contactOpen()
             val routeRecovery = if (failed && heldRouteFailureAttempt == queue.snapshot().currentSession?.currentAttempt?.attemptId)
                 queue.retryCurrentForRouteRecovery(true).takeIf { it.startDirective != null } else null
@@ -1091,13 +1101,12 @@ public class AndroidPlaybackController internal constructor(
                 publish()
                 return
             }
-            // Keep the recovery provenance through start(): a capped stream must negotiate
-            // the server offset. An end-of-track fallback starts a new listen and clears it.
-            transition(retry, preserveRouteRecovery = routeRecovery != null)
+            transition(retry, preserveRouteRecovery = routeRecovery != null, boundaryRecovery = routeRecovery != null)
         } else {
             wantsPlay = true
-            activeDataSourceFactory?.setPlaybackPaused(false)
+            syncDataSourcePaused()
             recordPlayRequested()
+            if (waitingGuard.isActive && !routeRecoveryInterrupted) waitingGuard.release()
             command(PlaybackCommand.Play(id()))
         }
     }
@@ -1114,7 +1123,7 @@ public class AndroidPlaybackController internal constructor(
     public fun pause() {
         if (!live()) return
         wantsPlay = false
-        activeDataSourceFactory?.setPlaybackPaused(true)
+        syncDataSourcePaused()
         routeRecoveryJob?.cancel(); routeRecoveryJob = null
         routeRecoveryInterrupted = false
         waitingGuard.release()
@@ -1604,6 +1613,8 @@ public class AndroidPlaybackController internal constructor(
         boundaryRecovery: Boolean = false,
     ) {
         if (!preserveRouteRecovery) resetRouteRecovery()
+        else transition.startDirective?.attemptId?.let { heldRouteFailureAttempt = it }
+        currentStartDirective = null
         boundaryRecoveryAttempt = if (boundaryRecovery) transition.startDirective?.attemptId else null
         requestGeneration++; resolution?.cancel(); startJob?.cancel()
         // A move within the queue the core holds abandons a new queue still loading, and with it
@@ -1787,10 +1798,11 @@ public class AndroidPlaybackController internal constructor(
         // for a track that is not playing.
         failure = null
         heldStart = null
+        currentStartDirective = directive
         val session = directive.playbackSessionId
         val generation = requestGeneration
         // No player holds a lock between tracks; Media3 releases its own in ENDED and IDLE.
-        val cpuHold = if (wantsPlay) startWakeLock.hold() else null
+        val cpuHold = if (wantsPlay && !waitingGuard.isActive) startWakeLock.hold() else null
         startJob?.cancel()
         startJob = scope.launch {
             suspend fun authorized(): Boolean {
@@ -1858,12 +1870,18 @@ public class AndroidPlaybackController internal constructor(
                 needsReconnect = false
                 heldQueueAuthorization = null
                 val plan = AndroidLocalPlaybackPlan(session, directive.attemptId, directive.itemId, lease.plan)
-                activePlan = plan
+                activePlan = plan; currentStartDirective = null
                 localLeases.put(directive.attemptId, lease)?.close()
                 if (pendingLease === lease) pendingLease = null
                 pendingResume = directive.resumePosition?.inWholeMilliseconds
                 command(PlaybackCommand.Prepare(id(), plan.attemptId, plan))
-                command(if (wantsPlay) PlaybackCommand.Play(id()) else PlaybackCommand.Pause(id()))
+                if (wantsPlay && !routeRecoveryInterrupted) {
+                    waitingGuard.release()
+                    command(PlaybackCommand.Play(id()))
+                } else {
+                    if (!wantsPlay) waitingGuard.release()
+                    command(PlaybackCommand.Pause(id()))
+                }
                 loadArtwork(plan)
                 return true
             }
@@ -1922,12 +1940,18 @@ public class AndroidPlaybackController internal constructor(
                     is PlaybackResolutionResult.Failed -> if (!tryOfflineCacheFallback(result.error)) failBeforeStart(directive, result.error)
                     is PlaybackResolutionResult.Resolved -> {
                         command(PlaybackCommand.Stop(id()))
-                        activePlan = result.plan
+                        activePlan = result.plan; currentStartDirective = null
                         pendingResume = if (result.plan.resolutionRequest.legacyTimeOffset != null) null
                             else directive.resumePosition?.inWholeMilliseconds
                         android.util.Log.d("DulcetPlayQueue", "prepared remote generation=$generation")
                         command(PlaybackCommand.Prepare(id(), result.plan.attemptId, result.plan))
-                        command(if (wantsPlay) PlaybackCommand.Play(id()) else PlaybackCommand.Pause(id()))
+                        if (wantsPlay && !routeRecoveryInterrupted) {
+                            waitingGuard.release()
+                            command(PlaybackCommand.Play(id()))
+                        } else {
+                            if (!wantsPlay) waitingGuard.release()
+                            command(PlaybackCommand.Pause(id()))
+                        }
                         loadArtwork(result.plan)
                     }
                 }
@@ -1961,6 +1985,7 @@ public class AndroidPlaybackController internal constructor(
     private fun failBeforeStart(directive: PlaybackQueueStartDirective, error: DomainError, generation: Long = requestGeneration) {
         if (generation == requestGeneration && !closed &&
             queue.snapshot().currentSession?.currentAttempt?.attemptId == directive.attemptId) {
+            currentStartDirective = null
             if (error == DomainError.Transport.Unreachable) serverAvailable = false
             val recoveringRoute = canRecoverRoute(directive.attemptId, error)
             failure = if (recoveringRoute && wantsPlay) null else error
@@ -1979,7 +2004,7 @@ public class AndroidPlaybackController internal constructor(
                 heldRouteFailureAttempt = directive.attemptId
                 routeRecoveryPositionMs = confirmedMediaPositionMilliseconds
                     ?: directive.resumePosition?.inWholeMilliseconds ?: routeRecoveryPositionMs
-                scheduleRouteRecovery(directive.attemptId, error)
+                scheduleRouteRecovery(directive.attemptId, error, fromStartJob = true)
             }
             publish()
             transition.startDirective?.let { start(it) }
@@ -1992,7 +2017,7 @@ public class AndroidPlaybackController internal constructor(
         val enrolled = ConnectionRouteRegistry.isEnrolled(account.normalizedBaseUrl, account.username)
         val isTls = error is DomainError.Security.TlsUntrusted
         if (isTls && !enrolled) return false
-        val continuing = wantsPlay && boundaryRecoveryAttempt == attempt
+        val continuing = boundaryRecoveryAttempt == attempt
         if (!enrolled && !afterProgress && !continuing && routeRecoveryStartedAt == null) return false
         val budget = if (isTls) AndroidPlaybackOutagePolicy.TLS_MAX_MS else AndroidPlaybackOutagePolicy.OUTAGE_MAX_MS
         val elapsed = routeRecoveryStartedAt?.let { (SystemClock.elapsedRealtime() - it).coerceAtLeast(0L) } ?: 0L
@@ -2008,17 +2033,25 @@ public class AndroidPlaybackController internal constructor(
         routeRecoveryStartedAt = null; routeRecoveryAttemptCount = 0
         routeRecoveryError = DomainError.Transport.Unreachable
         routeRecoveryPositionMs = 0L; routeRecoveryInterrupted = false
-        heldRouteFailureAttempt = null
+        pendingRecoveryWake = false
+        heldRouteFailureAttempt = null; currentStartDirective = null
         waitingGuard.release()
     }
 
-    private fun wakeRouteRecoveryNow() {
+    private fun wakeRouteRecoveryNow(topologyChanged: Boolean = false) {
         val attempt = heldRouteFailureAttempt ?: return
         if (closed || !ownsActiveQueue() || !contactOpen() || !wantsPlay || !networkAvailable ||
-            routeRecoveryInterrupted || routeRecoveryJob?.isActive != true ||
-            startJob?.isActive == true || resolution?.isActive == true) return
+            routeRecoveryInterrupted || resolution?.isActive == true) return
         if (queue.snapshot().currentSession?.currentAttempt?.attemptId != attempt) return
-        routeRecoveryJob?.cancel(); routeRecoveryJob = null
+        if (startJob?.isActive == true) {
+            val dir = currentStartDirective?.takeIf { topologyChanged && activePlan == null && it.attemptId == attempt }
+            if (dir != null) {
+                pendingRecoveryWake = false; requestGeneration++; start(dir)
+            } else pendingRecoveryWake = true
+            return
+        }
+        if (routeRecoveryJob?.isActive != true) return
+        routeRecoveryJob?.cancel(); routeRecoveryJob = null; pendingRecoveryWake = false
         scheduleRouteRecovery(attempt, routeRecoveryError, immediate = true, countEpisode = false)
     }
 
@@ -2027,28 +2060,35 @@ public class AndroidPlaybackController internal constructor(
         error: DomainError,
         immediate: Boolean = false,
         countEpisode: Boolean = true,
+        fromStartJob: Boolean = false,
     ) {
         // Paused intent does not acquire background audio execution or cause idle network probes.
-        if (!wantsPlay || routeRecoveryInterrupted || routeRecoveryJob?.isActive == true || startJob?.isActive == true) return
+        if (!wantsPlay || routeRecoveryInterrupted || routeRecoveryJob?.isActive == true ||
+            (!fromStartJob && startJob?.isActive == true)) return
         val now = SystemClock.elapsedRealtime()
         val startingEpisode = routeRecoveryStartedAt == null
-        if (countEpisode && startingEpisode && !immediate) {
+        var restartCount = 1
+        if (countEpisode && startingEpisode) {
             queue.snapshot().currentSession?.queueEntryId?.let { entryId ->
-                val count = routeRecoveryRestarts?.takeIf {
+                restartCount = routeRecoveryRestarts?.takeIf {
                     it.first == entryId && routeRecoveryPositionMs - it.third <= 30_000L
                 }?.let { it.second + 1 } ?: 1
-                if (count > ROUTE_RECOVERY_RESTART_LIMIT) {
+                if (restartCount > ROUTE_RECOVERY_RESTART_LIMIT) {
                     wantsPlay = false; failure = error; waitingGuard.release(); publish(); return
                 }
-                routeRecoveryRestarts = Triple(entryId, count, routeRecoveryPositionMs)
+                routeRecoveryRestarts = Triple(entryId, restartCount, routeRecoveryPositionMs)
             }
         }
+        val wokeDuringProbe = pendingRecoveryWake.also { pendingRecoveryWake = false }
+        val fast = (wokeDuringProbe && networkAvailable) || (immediate && (!countEpisode || restartCount <= 1))
         val began = routeRecoveryStartedAt ?: now.also { routeRecoveryStartedAt = it }
         routeRecoveryError = error
         val isTls = error is DomainError.Security.TlsUntrusted
         val elapsed = (now - began).coerceAtLeast(0L)
+        val effectiveAttempt = if (immediate && restartCount > 1) maxOf(routeRecoveryAttemptCount, restartCount - 2)
+            else routeRecoveryAttemptCount
         val delayMs = AndroidPlaybackOutagePolicy.nextRouteRecoveryDelayMs(
-            routeRecoveryAttemptCount, elapsed, isTls = isTls, immediate = immediate)
+            effectiveAttempt, elapsed, isTls = isTls, immediate = fast)
         if (delayMs == null) {
             wantsPlay = false; failure = error
             routeRecoveryStartedAt = null; routeRecoveryAttemptCount = 0
@@ -2059,9 +2099,9 @@ public class AndroidPlaybackController internal constructor(
         val budget = if (isTls) AndroidPlaybackOutagePolicy.TLS_MAX_MS else AndroidPlaybackOutagePolicy.OUTAGE_MAX_MS
         waitingGuard.acquire((budget - elapsed).coerceAtLeast(1_000L))
         if (!wantsPlay) return
-        if (!immediate) routeRecoveryAttemptCount++
+        if (!fast) routeRecoveryAttemptCount++
         routeRecoveryJob = scope.launch {
-            if (delayMs > 0L) delay(delayMs)
+            if (delayMs > 0L) delay(delayMs) else if (fromStartJob) yield()
             routeRecoveryJob = null
             if (closed || !ownsActiveQueue() || !contactOpen() || !wantsPlay || routeRecoveryInterrupted ||
                 queue.snapshot().currentSession?.currentAttempt?.attemptId != attempt) return@launch
@@ -2071,7 +2111,6 @@ public class AndroidPlaybackController internal constructor(
             if (retry.startDirective == null) {
                 wantsPlay = false; waitingGuard.release(); publish(); return@launch
             }
-            waitingGuard.release()
             transition(retry, preserveRouteRecovery = true)
         }
     }
@@ -2537,6 +2576,7 @@ private const val PRELOAD_MIN_HEADROOM_MS = 15_000L
 private const val PRELOAD_IDLE_HEADROOM_MS = 2_000L
 private const val PRELOAD_LATE_WINDOW_MS = 20_000L
 private const val ROUTE_RECOVERY_RESTART_LIMIT = 5
+private const val STUCK_BUFFERING_TIMEOUT_MS = (AndroidPlaybackOutagePolicy.OUTAGE_MAX_MS + 5 * 60 * 1_000L).toInt()
 
 private val ANDROID_PROFILE = PlaybackDeviceProfile("Dulcet", "Android", 1_411_200, 320_000,
     listOf(DirectPlayAudioProfile(AudioContainer.entries, listOf("mp3", "aac", "flac", "opus", "vorbis", "pcm"), maxAudioChannels = 2)),

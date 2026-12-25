@@ -73,6 +73,7 @@ internal class AndroidPlaybackWaitingGuard(
     private val main = Handler(Looper.getMainLooper())
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private var active = false
+    val isActive: Boolean get() = active
     private var wakeHold: Long? = null
     private var noisyRegistered = false
     private var focusRequest: AudioFocusRequest? = null
