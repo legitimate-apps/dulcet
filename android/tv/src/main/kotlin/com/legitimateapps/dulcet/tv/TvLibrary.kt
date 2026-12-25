@@ -1,6 +1,11 @@
 package com.legitimateapps.dulcet.tv
 
 import androidx.compose.ui.semantics.disabled
+import com.legitimateapps.dulcet.ui.LocalPlayingPage
+import com.legitimateapps.dulcet.ui.playingPage
+import com.legitimateapps.dulcet.ui.rememberRailState
+import com.legitimateapps.dulcet.core.AndroidPlayingSource
+import com.legitimateapps.dulcet.core.AndroidQueueSource
 import com.legitimateapps.dulcet.displayReleaseYear
 import com.legitimateapps.dulcet.library.trackDisplayTitle
 import com.legitimateapps.dulcet.library.playPlaylist
@@ -58,6 +63,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -307,8 +313,12 @@ internal fun TvLibraryEntry(
     val routes = rememberSaveable(saver = routeSaver) { mutableStateListOf(ROUTE_LISTEN_NOW) }
     val memory = remember { TvFocusMemory() }
     val states = rememberSaveableStateHolder()
-    val playbackState by remember(playback) { playback?.state ?: MutableStateFlow(AndroidPlaybackState()) }
-        .collectAsStateWithLifecycle()
+    val playbackState by key(playback) { remember { playback?.state ?: MutableStateFlow(AndroidPlaybackState()) }
+        .collectAsStateWithLifecycle() }
+    // The player is its own screen, and this one lets go of playback while that shows. Now Playing stays on
+    // the bar until playback answers again: it is where the person left, and the remote stays on it.
+    val playing = remember { booleanArrayOf(false) }
+    if (playback != null) playing[0] = playbackState.hasSession
 
     fun back() {
         if (routes.size > 1) {
@@ -345,7 +355,7 @@ internal fun TvLibraryEntry(
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)
         .onPreviewKeyEvent { navigation.keyPressed(); false }) {
         CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
-            TvTopBar(top, routes.first(), playbackState.hasSession, navigation,
+            TvTopBar(top, routes.first(), playing[0], navigation,
                 onListenNow = { show(routes, states, memory, ROUTE_LISTEN_NOW) },
                 onSearch = { show(routes, states, memory, ROUTE_SEARCH) },
                 onLibrary = { show(routes, states, memory, ROUTE_LIBRARY) },
@@ -375,6 +385,7 @@ internal fun TvLibraryEntry(
                         LocalTvNavigation provides navigation,
                         LocalTvSignInAgain provides onSignInAgain,
                         LocalTvCreateStation provides createStation,
+                        LocalPlayingPage provides playingPage(playbackState, playback),
                     ) {
                         val playingRawId = playbackState.queue.getOrNull(playbackState.currentIndex ?: -1)?.track?.rawId
                         when {
@@ -834,6 +845,9 @@ internal class TvRouteFocus {
 
     /** The screen's default element while it is composed: where the remote rests if its element leaves. */
     var fallback: FocusRequester? = null
+
+    /** Where Down from the bar lands, on a screen that leaves the remote on its tab; null goes to what lies nearest. */
+    var entry: FocusRequester? = null
 }
 
 /**
@@ -860,7 +874,7 @@ internal fun EnterRoute() {
  * comes back ([TvRouteFocus.pending]), or when it is the screen's [default] and nothing else is to be.
  */
 @Composable
-internal fun Modifier.tvFocus(tag: String, default: Boolean = false, withRoute: Boolean = false): Modifier {
+internal fun Modifier.tvFocus(tag: String, default: Boolean = false, withRoute: Boolean = false, entry: Boolean = false): Modifier {
     val route = LocalTvRouteFocus.current
     val bar = LocalTvNavigation.current
     val requester = remember { FocusRequester() }
@@ -876,6 +890,10 @@ internal fun Modifier.tvFocus(tag: String, default: Boolean = false, withRoute: 
         if (restore || claim) LaunchedEffect(tag) {
             if (runCatching { requester.requestFocus() }.isSuccess) route.restored()
         }
+    }
+    if (route != null) DisposableEffect(route, entry) {
+        if (entry) route.entry = requester
+        onDispose { if (route.entry === requester) route.entry = null }
     }
     val holding = remember { booleanArrayOf(false, false) }
     DisposableEffect(route, tag) {
@@ -1032,7 +1050,7 @@ private fun TvHomeRow(account: SearchAccount, index: Int, row: LibraryHomeRowSur
         }
         if (!current.tvReadFailed()) TvListStatus(current, "library.home.$index", session::retry)
         run {
-                val state = rememberLazyListState()
+                val state = rememberRailState(current.items.firstOrNull()?.rawId)
                 val returning = pendingPosition("library.home.$index.item.")
                 LaunchedEffect(returning, current.items.size) {
                     if (returning != null && returning < current.items.size) state.scrollToItem(returning)
@@ -1098,6 +1116,7 @@ internal fun TvLibraryPageFrame(
     val connectionShown = saved != null || failed != null
     val recoveryShown = connectionShown || failedRead != null || albumNotice != null
     val navigation = LocalTvNavigation.current
+    val route = LocalTvRouteFocus.current
     if (navigation != null && recoveryShown) {
         DisposableEffect(navigation) {
             navigation.reconnectShown = true
@@ -1136,9 +1155,13 @@ internal fun TvLibraryPageFrame(
         Box(Modifier.fillMaxWidth().weight(1f).clipToBounds().tvPageEdgeFade()
             .onFocusChanged { navigation?.contentFocused = it.hasFocus }
             .focusProperties {
+                onEnter = {
+                    if (requestedFocusDirection == FocusDirection.Down) route?.entry?.let { runCatching { it.requestFocus() } }
+                }
                 onExit = {
-                    if (navigation != null && navigation.reconnectShown && requestedFocusDirection == FocusDirection.Up) {
-                        navigation.reconnect.requestFocus()
+                    // Up leads to the page's own tab, not to whichever tab lies nearest.
+                    if (navigation != null && requestedFocusDirection == FocusDirection.Up) {
+                        (if (navigation.reconnectShown) navigation.reconnect else navigation.current).requestFocus()
                     }
                 }
             }
@@ -1772,6 +1795,7 @@ internal fun TvAlbumScreen(
                     TvDetailActions(
                         tag = "album",
                         playable = playable,
+                        page = AndroidPlayingSource(AndroidQueueSource.Album, album.rawId),
                         actionModifier = Modifier.intoTracks(),
                         moreModifier = Modifier.intoTracks(last = true),
                         favourite = album.favourite == true,
@@ -2062,11 +2086,17 @@ private fun TvDetailActions(
     moreModifier: Modifier = actionModifier,
     favourite: Boolean = false,
     onFavourite: (() -> Unit)? = null,
+    /** What this page plays from: its Play reads Pause while that plays. */
+    page: AndroidPlayingSource? = null,
 ) {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(TvSpacing.m), verticalArrangement = Arrangement.spacedBy(TvSpacing.s)) {
+    val playing = LocalPlayingPage.current?.takeIf { it.source == page }
+    // Close enough that Pause, wider than Play, still leaves all four on one line beside an album.
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(TvSpacing.s), verticalArrangement = Arrangement.spacedBy(TvSpacing.s)) {
         if (playable) {
-            TvAction(stringResource(R.string.tv_play), "$tag.play", icon = DulcetIcons.Play, default = true,
-                enabled = playEnabled, primary = true, modifier = actionModifier.height(TV_CONTROL_HEIGHT), onClick = onPlay)
+            TvAction(stringResource(if (playing != null) R.string.tv_player_pause else R.string.tv_play), "$tag.play",
+                icon = if (playing != null) DulcetIcons.Pause else DulcetIcons.Play, default = true,
+                enabled = playEnabled || playing != null, primary = true, modifier = actionModifier.height(TV_CONTROL_HEIGHT),
+                onClick = playing?.pause ?: onPlay)
             TvAction(stringResource(R.string.tv_shuffle), "$tag.shuffle", icon = DulcetIcons.Shuffle,
                 enabled = playEnabled, outlined = true, modifier = actionModifier.height(TV_CONTROL_HEIGHT), onClick = onShuffle)
         }
@@ -2384,6 +2414,7 @@ private fun TvPlaylistScreen(
                             TvDetailActions(
                                 tag = "playlist",
                                 playable = playable,
+                                page = AndroidPlayingSource(AndroidQueueSource.Playlist, playlist.rawId),
                                 moreDefault = !playable && current.itemsState != AndroidLibraryItemsState.Loading,
                                 onPlay = { shown?.let { play(it, 0, false) } },
                                 onShuffle = { shown?.let { play(it, 0, true) } },
@@ -2650,6 +2681,7 @@ private fun TvArtistScreen(
                         TvDetailActions(
                             tag = "artist",
                             playable = listed && albums.isNotEmpty(),
+                            page = AndroidPlayingSource(AndroidQueueSource.Artist, artist.rawId),
                             playEnabled = collecting == null,
                             favourite = artist.favourite == true,
                             onFavourite = { session.toggleFavourite(target) },
@@ -2744,7 +2776,8 @@ private fun showNowPlaying(context: Context) = context.startActivity(PlaybackInt
  */
 @Composable
 internal fun TvCard(account: SearchAccount, item: AndroidLibraryItem, tag: String, default: Boolean = false,
-                   width: Int? = 200, rank: Int? = null, caption: String? = tvItemSubtitle(item), onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
+                   width: Int? = 200, rank: Int? = null, caption: String? = tvItemSubtitle(item), onLongClick: (() -> Unit)? = null,
+                   entry: Boolean = false, onClick: () -> Unit) {
     val entity = tvItemArtworkEntity(item)
     val artwork = tvItemArtworkKey(item)
     val artist = item is AndroidLibraryItem.Artist
@@ -2753,7 +2786,7 @@ internal fun TvCard(account: SearchAccount, item: AndroidLibraryItem, tag: Strin
         modifier = if (width != null) Modifier.width(width.dp) else Modifier.fillMaxWidth(),
         imageCard = { interaction ->
             Card(onClick = onClick, onLongClick = onLongClick, interactionSource = interaction,
-                modifier = Modifier.fillMaxWidth().aspectRatio(1f).tvFocus(tag, default)
+                modifier = Modifier.fillMaxWidth().aspectRatio(1f).tvFocus(tag, default, entry = entry)
                     .semantics { text = AnnotatedString(item.displayTitle()) },
                 shape = CardDefaults.shape(shape),
                 scale = CardDefaults.scale(focusedScale = TV_CARD_FOCUS_SCALE),
@@ -2896,6 +2929,7 @@ internal fun TvAction(
     enabled: Boolean = true,
     outlined: Boolean = false,
     primary: Boolean = false,
+    entry: Boolean = false,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
@@ -2903,7 +2937,7 @@ internal fun TvAction(
         if (icon != null) Icon(icon, null, Modifier.size(TV_CONTROL_ICON))
         Text(label, Modifier.padding(start = if (icon != null) TvSpacing.s else 0.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
-    val m = modifier.tvFocus(tag, default).semantics { description?.let { contentDescription = it } }
+    val m = modifier.tvFocus(tag, default, entry = entry).semantics { description?.let { contentDescription = it } }
     // tv-material's own indication: a quiet surface at rest, the inverse fill when focused, so the
     // focused control is the only bright one on the screen.
     if (outlined) OutlinedButton(onClick = onClick, enabled = enabled, modifier = m, content = content)

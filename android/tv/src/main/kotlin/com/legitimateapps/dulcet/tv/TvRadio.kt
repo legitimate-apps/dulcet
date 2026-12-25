@@ -46,6 +46,7 @@ import androidx.tv.material3.ListItem
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.StandardCardContainer
 import androidx.tv.material3.Text
+import com.legitimateapps.dulcet.ui.rememberRailState
 import com.legitimateapps.dulcet.core.AndroidLibraryUnavailableReason
 import com.legitimateapps.dulcet.core.AndroidPlaybackController
 import com.legitimateapps.dulcet.core.AndroidPlaybackState
@@ -130,8 +131,8 @@ internal fun TvRadio(account: SearchAccount, session: LibrarySession, playbackSt
                 sections.isEmpty() -> item("none") {
                     TvEmptyState(stringResource(SharedR.string.radio_none), null, "radio.none", icon = DulcetIcons.Radio)
                 }
-                else -> sections.forEach { section ->
-                    if (section.id != MORE_GENRES) item(section.id) { TvStationShelf(account, section, tile, ::actions) }
+                else -> sections.forEachIndexed { place, section ->
+                    if (section.id != MORE_GENRES) item(section.id) { TvStationShelf(account, section, tile, first = place == 0, ::actions) }
                     else {
                         item(section.id) { Text(section.title, Modifier.tvInkColumn().padding(bottom = TvSpacing.s), style = MaterialTheme.typography.headlineSmall) }
                         itemsIndexed(section.stations.chunked(TV_STATION_COLUMNS), key = { _, row -> "${section.id}:${row.first().id}" }) { line, row ->
@@ -150,13 +151,13 @@ internal fun TvRadio(account: SearchAccount, session: LibrarySession, playbackSt
 }
 
 @Composable
-private fun TvStationShelf(account: SearchAccount, section: AndroidRadioSection, tile: Int, actions: (AndroidRadioStation) -> TvStationActions) {
+private fun TvStationShelf(account: SearchAccount, section: AndroidRadioSection, tile: Int, first: Boolean, actions: (AndroidRadioStation) -> TvStationActions) {
     Column(Modifier.fillMaxWidth().testTag("radio.${section.id}").padding(bottom = TvSpacing.l)) {
         Text(section.title, style = MaterialTheme.typography.headlineSmall)
-        LazyRow(Modifier.tvBleed(TV_PAGE_GUTTER, TV_PAGE_GUTTER), horizontalArrangement = Arrangement.spacedBy(TV_SHELF_GAP),
+        LazyRow(Modifier.tvBleed(TV_PAGE_GUTTER, TV_PAGE_GUTTER), state = rememberRailState(section.stations.firstOrNull()?.id), horizontalArrangement = Arrangement.spacedBy(TV_SHELF_GAP),
             contentPadding = PaddingValues(start = TV_PAGE_GUTTER, top = TvSpacing.l, end = TV_PAGE_GUTTER, bottom = TvSpacing.l)) {
             itemsIndexed(section.stations, key = { _, station -> station.id }) { index, station ->
-                TvStationTile(account, station, actions(station), tile, "radio.${section.id}.$index")
+                TvStationTile(account, station, actions(station), tile, "radio.${section.id}.$index", entry = first && index == 0)
             }
         }
     }
@@ -177,14 +178,14 @@ private fun Modifier.stationWords(station: AndroidRadioStation, actions: TvStati
 
 /** A station's square: an artist's photo, or the name set large on the station's own color. */
 @Composable
-private fun TvStationTile(account: SearchAccount, station: AndroidRadioStation, actions: TvStationActions, width: Int, tag: String) {
+private fun TvStationTile(account: SearchAccount, station: AndroidRadioStation, actions: TvStationActions, width: Int, tag: String, entry: Boolean) {
     val photo = rememberArtwork(account, station.artworkKey.takeIf { station.kind == "artist" }, STATION_PHOTO_PIXELS)
     val shape = RoundedCornerShape(TV_CARD_RADIUS)
     StandardCardContainer(
         modifier = Modifier.width(width.dp),
         imageCard = { interaction ->
             Card(onClick = actions.press, interactionSource = interaction,
-                modifier = Modifier.fillMaxWidth().aspectRatio(1f).tvFocus(tag).stationWords(station, actions),
+                modifier = Modifier.fillMaxWidth().aspectRatio(1f).tvFocus(tag, entry = entry).stationWords(station, actions),
                 shape = CardDefaults.shape(shape), scale = CardDefaults.scale(focusedScale = TV_CARD_FOCUS_SCALE), border = tvCardBorder(shape),
                 colors = CardDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                 Box(Modifier.fillMaxSize().background(StationLook.brush(station))) {

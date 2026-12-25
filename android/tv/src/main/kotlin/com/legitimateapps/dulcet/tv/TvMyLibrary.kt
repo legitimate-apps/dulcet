@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.tv
 
+import com.legitimateapps.dulcet.ui.rememberRailState
 import com.legitimateapps.dulcet.library.canBeQueued
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -115,6 +116,7 @@ internal fun TvMyLibraryHome(
                             }
                             item {
                                 LazyRow(Modifier.tvBleed(TV_PANE_GAP, TV_PAGE_GUTTER).testTag("mylibrary.recent.albums"),
+                                    state = rememberRailState(current.albums.first().rawId),
                                     contentPadding = PaddingValues(start = TV_PANE_GAP, end = TV_PAGE_GUTTER, top = 20.dp, bottom = 20.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                                     itemsIndexed(current.albums.take(RECENT_COUNT), key = { _, album -> album.rawId }) { position, album ->
                                         TvContextCard(account, session, playback, album.toLibraryItem(), "mylibrary.recent.album.$position", width = tile) {

@@ -128,7 +128,7 @@ internal const val TV_DETAIL_ART = 160
 internal const val TV_ALBUM_NOTICE_ART = 136
 
 /** The fixed column for album artwork, metadata and actions beside the song list. */
-internal val TV_ALBUM_HEADER_WIDTH = 376.dp
+internal val TV_ALBUM_HEADER_WIDTH = 384.dp
 
 /** Common grid and form control shapes. */
 internal val TV_CARD_RADIUS = 12.dp

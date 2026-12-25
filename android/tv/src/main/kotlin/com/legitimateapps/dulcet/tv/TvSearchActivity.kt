@@ -108,7 +108,7 @@ class TvSearchActivity : ComponentActivity() {
                 var adding by remember { mutableStateOf(false) }
                 var signingInAgain by remember { mutableStateOf(false) }
                 val libraryState = rememberSaveableStateHolder()
-                BackHandler(enabled = signingInAgain) { signingInAgain = false }
+                BackHandler(enabled = signingInAgain || adding && account != null) { signingInAgain = false; adding = false }
                 TvAccountHost(accountModel.signOut, account, accountModel.savedAccounts(),
                     selectServer = { adding = false; accountModel.switchServer(it) }, addServer = { adding = true }) {
                     val current = account
