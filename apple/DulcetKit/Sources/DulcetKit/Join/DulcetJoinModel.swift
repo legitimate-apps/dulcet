@@ -16,6 +16,8 @@ public final class DulcetJoinModel {
     enum Page: String, Identifiable { case join, add, devices; var id: String { rawValue } }
     /// The page that is open: "Sign In with Another Device", and on a Mac all three.
     var page: Page?
+    /// What a link brought, until the page that wants it is there.
+    var linkedCode: String?, linkedServer: String?
 
     public init(serving: any DulcetJoinServing) { self.serving = serving; joining = DulcetJoining(serving: serving) }
 
@@ -23,7 +25,19 @@ public final class DulcetJoinModel {
     public static var thisDevice: String { JoinDevice.this.name }
 
     /// The Account sheet is gone, with whatever page was open in it.
-    func accountClosed() { page = nil; joining.stop() }
+    func accountClosed() { page = nil; joining.stop(); linkedCode = nil; linkedServer = nil }
+
+    /// Whether the account page has to open for it.
+    func open(_ link: DulcetJoinLink) -> Bool {
+        switch link {
+        case .server(let address): linkedServer = address
+        case .newDevice(let code):
+            guard serving.hasAccount else { notice = DulcetStrings.joinSignInFirst(JoinDevice.this.title); return false }
+            linkedCode = code
+            page = .add
+        }
+        return true
+    }
 
     /// A device key that nobody holds any more: it would stand in the list of devices, and work, all the same.
     public func end(_ request: DulcetAccountConnectRequest) { serving.end(request) }

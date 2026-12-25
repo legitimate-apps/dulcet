@@ -39,7 +39,17 @@ public struct DulcetRootView: View {
 
     private func open(_ url: URL?) {
         if let link = url.flatMap(DulcetSongLink.init(url:)) { songLink = link }
+        guard let link = url.flatMap(DulcetJoinLink.init(url:)), store.joining?.open(link) == true else { return }
+#if os(iOS)
+        accountPresented = true
+#else
+        // Signed out, the form is the window.
+        if !store.showsOnlySignIn { openAccount(store) }
+#endif
     }
+#if os(macOS)
+    private let openAccount = DulcetAccountOpener()
+#endif
 #endif
     @State private var accountReturnDestination: DulcetSidebarDestination = .listenNow
 

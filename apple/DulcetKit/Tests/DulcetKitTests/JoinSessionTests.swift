@@ -103,6 +103,21 @@ struct JoinSessionTests {
         #expect(try await into.receive() == Data("no".utf8))
     }
 
+    @Test func linksOpenACodeOrAServerAndNothingElse() throws {
+        func link(_ text: String) -> DulcetJoinLink? { URL(string: text).flatMap(DulcetJoinLink.init(url:)) }
+        let code = JoinTicket(kind: .tv, port: 50_123, addresses: ["172.16.0.40"], secret: try #require(JoinScreen(.qr).show())).text
+        for same in [code, code.replacingOccurrences(of: "https://getdulcet.com/join/", with: "dulcet://join/")] { #expect(link(same) == .newDevice(code)) }
+        #expect(link("dulcet-dev://join/") == .newDevice(nil))
+        #expect(link("dulcet://server/#u=http%3A%2F%2Fnas%3A4533") == .server("nas:4533"), "Encrypted first, and asked before going on without")
+        #expect(link("dulcet://server/#u=https%3A%2F%2Fmusic.example.com%2F") == .server("https://music.example.com"))
+        for other in ["https://getdulcet.com.example.org/join/#q1.A", "http://getdulcet.com/join/#q1.A", "https://me@getdulcet.com/join/#q1.A", "https://getdulcet.com/song/#v=1",
+                      "https://getdulcet.com/server/#u=http%3A%2F%2Fnas", "dulcet://server/#u=nas", "dulcet://server/#u=javascript%3A1", "dulcet://server/#u=http%3A%2F%2Fme%3Ame%40nas",
+                      "dulcet://server/#u=http%3A%2F%2Fn%C3%A4s", "dulcet://server/#u=http%3A%2F%2Fnas%2F%3Fa", "dulcet://server/"] { #expect(link(other) == nil, "\(other)") }
+        for home in ["nas:4533", "10.1.2.3", "box.home.arpa", "[fd00::1]:4533"] { #expect(DulcetJoinLink.isAtHome(home), "\(home)") }
+        for away in ["https://music.example.com", "192.0.2.7:4533", "10.example.com"] { #expect(!DulcetJoinLink.isAtHome(away), "\(away)") }
+        #expect(DulcetJoinLink.isSame("nas:4533", "http://NAS:4533/") && !DulcetJoinLink.isSame("nas:4533", "http://nas"))
+    }
+
     @Test func aNoHandsNothingOver() async throws {
         let (beacon, joiner, helper) = try await proven(), server = Server(), me = phone; defer { beacon.stop() }
         let joining = Task { try await joiner.signIn(as: me, with: server) }
@@ -173,8 +188,8 @@ struct JoinSessionTests {
         let ticket = JoinTicket(kind: .tv, port: 50_123, addresses: ["fe80::1", "172.16.0.40"], secret: secret)
         #expect(ticket.addresses == ["172.16.0.40"])
         #expect(JoinTicket(ticket.text) == ticket)
-        #expect(ticket.text.hasPrefix("dulcet-join:q1."))
-        #expect(JoinTicket(ticket.text.replacingOccurrences(of: "dulcet-join:", with: "https://getdulcet.com/join/#")) == ticket, "As newer versions show it")
+        #expect(ticket.text.hasPrefix("https://getdulcet.com/join/#q1."))
+        #expect(JoinTicket(ticket.text.replacingOccurrences(of: "https://getdulcet.com/join/#", with: "dulcet-join:")) == ticket, "As the first version shows it")
         #expect(JoinTicket(ticket.text + "A") == nil && JoinTicket("https://example.com/join/#q1.AAAA") == nil)
         #expect(!"\(ticket) \(secret) \(JoinServer(urls: ["https://music.example.com"], id: "home", user: "sam", password: false))".contains("example"), "Nothing of it in a log")
         for (address, home) in ["10.1.2.3": true, "172.32.0.1": false, "100.64.0.1": false, "8.8.8.8": false, "127.0.0.1": false] {

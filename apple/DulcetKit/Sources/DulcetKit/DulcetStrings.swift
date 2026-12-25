@@ -1316,6 +1316,7 @@ extension DulcetStrings {
     static func joinRefused(_ this: String, by other: String) -> String { formatted("join.refused", "This %1$@ wasn’t let in on %2$@.", this, other) }
     static func joinOtherServer(_ this: String) -> String { formatted("join.otherServer", "Something else answers at your server’s address. Connect this %@ to the same Wi-Fi as your other device, then try again.", this) }
     static func joinSignInAgain(_ this: String) -> String { formatted("join.add.signInAgain", "Your server no longer accepts this %@, so it can’t let anybody in. Sign in again on it first.", this) }
+    static func joinSignInFirst(_ this: String) -> String { formatted("join.add.signInFirst", "To let a new device in, sign in on this %@ first. Then scan its code again.", this) }
     static func joinServerSilent(_ this: String) -> String { formatted("join.serverSilent", "This %@ can’t reach your server right now, so it can’t let anybody in. Check that the server is on, then try again.", this) }
     static func joinNoNetwork(_ this: String) -> String { formatted("join.noNetwork", "Connect this %@ to your home network, and a code for it comes up here.", this) }
     static func joinServerNotReached(_ this: String) -> String { formatted("join.serverNotReached", "This %@ can’t reach your server. Check that both devices are on the same Wi-Fi.", this) }

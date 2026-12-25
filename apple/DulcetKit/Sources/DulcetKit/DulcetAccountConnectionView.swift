@@ -376,7 +376,7 @@ struct DulcetAccountConnectionView: View {
         .onChange(of: focusedControl) { _, current in
             focusDidChange?(current)
         }
-        .modifier(DulcetAccountJoining(store: store, isSignedOut: isSignedOut) { moveFocus(to: .password) })
+        .modifier(DulcetAccountJoining(store: store, isSignedOut: isSignedOut) { moveFocus(to: store.accountUsername.isEmpty ? .username : .password) })
         .alert(DulcetStrings.plainHTTPOfferTitle, isPresented: Binding(
             // Both buttons answer; Escape and the remote's Back are Cancel.
             get: { store.plainHTTPOffer != nil }, set: { _ in }

@@ -1026,6 +1026,7 @@
 "join.add.another" = "Add Another Device";
 "join.add.notReached" = "Couldn’t reach it. Check that both devices are on the same Wi-Fi.";
 "join.add.unreadable" = "That code can’t be read here. Update Dulcet on both devices, then scan it again.";
+"join.add.signInFirst" = "To let a new device in, sign in on this %@ first. Then scan its code again.";
 "join.add.signInAgain" = "Your server no longer accepts this %@, so it can’t let anybody in. Sign in again on it first.";
 "join.add.serverNo" = "Your server didn’t let it in. Try again with a new code. If it happens again, sign in there with your password.";
 "join.add.notValid" = "That code isn’t valid any more. Use the one on the screen now.";

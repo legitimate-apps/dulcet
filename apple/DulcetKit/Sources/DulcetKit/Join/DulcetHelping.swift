@@ -219,6 +219,13 @@ final class DulcetHelping {
             } catch { fail(error, session) }
         }
     }
+    /// From a link: the phone's own camera read it. Whoever is being let in right now comes first.
+    func read(_ code: String) {
+        guard isFree else { return }
+        start()
+        back()
+        if let ticket = JoinTicket(code) { scan(ticket) } else { unreadable() }
+    }
     /// One of ours, but not one this version can read.
     func unreadable() {
         guard current == nil, step == .looking else { return }

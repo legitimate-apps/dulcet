@@ -360,11 +360,11 @@ struct DulcetAddDevicePage: View {
     /// Nothing was found for a while.
     @State private var long = false
     @State private var digits = ""
-    private let tell: (String) -> Void
+    private let model: DulcetJoinModel
 
-    init(serving: any DulcetJoinServing, tell: @escaping (String) -> Void) {
-        _helping = State(initialValue: DulcetHelping(serving: serving))
-        self.tell = tell
+    init(model: DulcetJoinModel) {
+        _helping = State(initialValue: DulcetHelping(serving: model.serving))
+        self.model = model
     }
 
     var body: some View {
@@ -374,8 +374,13 @@ struct DulcetAddDevicePage: View {
             // Back would look like stopping it, and after the yes nothing does.
             .navigationBarBackButtonHidden(helping.handingOver)
             .onAppear {
-                helping.tell = tell
+                helping.tell = { model.notice = $0 }
                 helping.start()
+            }
+            .onChange(of: model.linkedCode, initial: true) { _, code in
+                guard let code else { return }
+                model.linkedCode = nil
+                helping.read(code)
             }
             .onDisappear { helping.stop() }
             // The system closes every door of an app that isn't on screen; the new device hears of it at once.

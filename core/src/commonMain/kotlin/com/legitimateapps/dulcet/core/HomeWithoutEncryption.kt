@@ -69,7 +69,7 @@ internal fun plainHomeAddresses(typed: String): List<String> {
     val text = typed.trim()
     val scheme = text.substringBefore("://", "")
     if (scheme.isNotEmpty() && !scheme.equals("http", ignoreCase = true)) return emptyList()
-    val base = (normalizeServerUrl(if (scheme.isEmpty()) "http://$text" else text, allowLocalHttp = true) as? NormalizedServerUrl.Valid)
+    val base = (normalizeServerUrl(if (scheme.isEmpty()) "http://" + text else text, allowLocalHttp = true) as? NormalizedServerUrl.Valid)
         ?.candidates?.singleOrNull() ?: return emptyList()
     val url = try { Url(base) } catch (_: Exception) { return emptyList() }
     if (!url.host.isHomeAddress()) return emptyList()

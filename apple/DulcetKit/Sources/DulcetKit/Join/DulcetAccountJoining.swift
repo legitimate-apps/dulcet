@@ -15,7 +15,8 @@ struct DulcetAccountJoining: ViewModifier {
     let store: DulcetPresentationStore
     /// Nobody is signed in here and nothing is on its way.
     let isSignedOut: Bool
-    let askForPassword: @MainActor () -> Void
+    /// The cursor goes to what is still missing.
+    let askForRest: @MainActor () -> Void
     @Environment(\.scenePhase) private var scenePhase
     @State private var offered: DulcetJoinedAccount?
 
@@ -53,13 +54,25 @@ struct DulcetAccountJoining: ViewModifier {
                 }
             }
             .alert(DulcetStrings.joinYourServer, isPresented: Binding(get: { offered != nil }, set: { if !$0 { offered = nil } }), presenting: offered) { account in
-                Button(DulcetStrings.joinYourServerYes) { if account.isAnother { store.addServer() }; store.fillIn(account.request); askForPassword() }
+                Button(DulcetStrings.joinYourServerYes) { if account.isAnother { store.addServer() }; store.fillIn(account.request); askForRest() }
                 Button(DulcetStrings.joinNo, role: .cancel) {}
             } message: { Text($0.request.serverURL) }
+            .onChange(of: model.linkedServer, initial: true) { _, address in
+                guard let address else { return }
+                model.linkedServer = nil
+                take(address, model)
+            }
 #if os(iOS)
             // Everywhere else the window says it: here that lies under this sheet.
             .modifier(DulcetJoinNotice(model: model))
 #endif
+    }
+
+    /// From a server's own page. Nobody is asked about an address that only leads home: it stands in the form, and nothing is sent yet.
+    private func take(_ address: String, _ model: DulcetJoinModel) {
+        if case let .connected(account) = store.snapshot.accountConnection, DulcetJoinLink.isSame(address, account.normalizedServerURL) { return }
+        let account = DulcetJoinedAccount(.init(serverURL: address, username: "", password: "", allowLocalHTTP: false), isAnother: model.serving.hasAccount)
+        if account.isAnother || !DulcetJoinLink.isAtHome(address) { offered = account } else { store.fillIn(account.request); askForRest() }
     }
 
     @ViewBuilder private func pages(_ content: Content, _ model: DulcetJoinModel) -> some View {
@@ -75,7 +88,7 @@ struct DulcetAccountJoining: ViewModifier {
                 Group {
                     switch page {
                     case .join: DulcetJoinPage(joining: model.joining)
-                    case .add: DulcetAddDevicePage(serving: model.serving) { model.notice = $0 }
+                    case .add: DulcetAddDevicePage(model: model)
                     case .devices: DulcetDevicesPage(model: model) { model.page = nil; store.removeAccount() }
                     }
                 }
@@ -91,7 +104,7 @@ struct DulcetAccountJoining: ViewModifier {
         // Not when the page disappears: it does that too when the code's own page is opened from it.
         .onChange(of: model.page) { _, page in if page != .join { model.joining.stop() } }
         .navigationDestination(isPresented: Binding(get: { model.page == .add }, set: { if !$0 { model.page = nil } })) {
-            DulcetAddDevicePage(serving: model.serving) { model.notice = $0 }.modifier(DulcetAccountSheetClose(pushed: true))
+            DulcetAddDevicePage(model: model).modifier(DulcetAccountSheetClose(pushed: true))
         }
 #endif
     }
@@ -144,7 +157,7 @@ struct DulcetDeviceRows: View {
                 .accessibilityIdentifier("dulcet.account.addDevice")
                 .dulcetAccessibilityNavigationRowInsets()
 #else
-                NavigationLink { DulcetAddDevicePage(serving: model.serving) { model.notice = $0 } } label: { Label(DulcetStrings.addDevice, systemImage: "plus.circle") }
+                NavigationLink { DulcetAddDevicePage(model: model) } label: { Label(DulcetStrings.addDevice, systemImage: "plus.circle") }
                     .accessibilityIdentifier("dulcet.account.addDevice")
                     .dulcetAccessibilityNavigationRowInsets()
 #endif
