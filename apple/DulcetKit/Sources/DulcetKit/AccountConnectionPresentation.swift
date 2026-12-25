@@ -809,6 +809,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     public private(set) var pendingDownloadRemovalCount: Int?
     public private(set) var pendingReplacementChanges: DulcetSignOutOffer?
     private var replacementOfferSequence = 0
+    private var replacementPendingCountSeen: Int64? = 0
+    private var replacementAllowsSending = false
     public var downloadsOfAccount: Int { downloadController?.downloadCountToRemove ?? 0 }
     private let providerInstanceIDFactory: @MainActor () -> String
     /// The library reader for the account, when this app reads its library through one (§16.18).
@@ -1755,11 +1757,51 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     }
 
     public func confirmServerReplacement() {
+        guard pendingConnection != nil, let retiringID = questionedServerID else { return }
+        guard let seen = replacementPendingCountSeen else {
+            executeConfirmedServerReplacement()
+            return
+        }
+        let confirmGeneration = generation
+        let canSend = replacementAllowsSending
+            && librarySession?.reader != nil
+            && librarySession?.account?.providerInstanceID == retiringID
+            && librarySession?.isOnline == true
+        func finishConfirm(_ latest: Int64?) {
+            if latest == nil || (latest ?? 0) > seen {
+                replacementPendingCountSeen = latest
+                replacementOfferSequence += 1
+                pendingReplacementChanges = DulcetSignOutOffer(
+                    id: replacementOfferSequence,
+                    pendingCount: latest,
+                    phase: .asking(online: canSend)
+                )
+                publishInPlace(status: currentSnapshot.accountConnection, form: currentSnapshot.accountForm)
+            } else {
+                executeConfirmedServerReplacement()
+            }
+        }
+        if let session = librarySession, session.reader != nil,
+           session.account?.providerInstanceID == retiringID {
+            session.pendingChangeCount { [weak self] pending in
+                guard let self, self.generation == confirmGeneration, self.pendingConnection != nil else { return }
+                finishConfirm(pending.count)
+            }
+        } else if let countAccountPendingChanges {
+            finishConfirm(countAccountPendingChanges(retiringID))
+        } else {
+            executeConfirmedServerReplacement()
+        }
+    }
+
+    private func executeConfirmedServerReplacement() {
         let continuation = pendingConnection
         pendingConnection = nil
         questionedServerID = nil
         pendingDownloadRemovalCount = nil
         pendingReplacementChanges = nil
+        replacementPendingCountSeen = 0
+        replacementAllowsSending = false
         continuation?()
     }
 
@@ -1784,8 +1826,9 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                 guard let self, self.generation == sendGeneration,
                       self.pendingReplacementChanges?.phase == .sending else { return }
                 if reached, pending.count == 0 {
-                    self.confirmServerReplacement()
+                    self.executeConfirmedServerReplacement()
                 } else {
+                    self.replacementPendingCountSeen = pending.count
                     self.replacementOfferSequence += 1
                     self.pendingReplacementChanges = DulcetSignOutOffer(
                         id: self.replacementOfferSequence,
@@ -1805,6 +1848,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         questionedServerID = nil
         pendingDownloadRemovalCount = nil
         pendingReplacementChanges = nil
+        replacementPendingCountSeen = 0
+        replacementAllowsSending = false
         switchingToServerID = nil
         addingServer = false
         generation += 1
@@ -1974,6 +2019,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                 pendingDownloadRemovalCount = count
                 pendingConnection = commit
                 questionedServerID = retiringID
+                replacementPendingCountSeen = pendingChanges
+                replacementAllowsSending = !replacement
                 if pendingChanges == nil || (pendingChanges ?? 0) > 0 {
                     replacementOfferSequence += 1
                     pendingReplacementChanges = DulcetSignOutOffer(

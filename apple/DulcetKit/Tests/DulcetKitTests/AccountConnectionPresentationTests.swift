@@ -5704,6 +5704,46 @@ func destructiveSignInAndReplacementOfferPendingChangesAndCheckDatabaseWithoutRe
 }
 
 @Test @MainActor
+func confirmingReplacementReasksWhenPendingChangesGrowWhilePromptIsOpen() async throws {
+    let alice = DulcetAccountConnectRequest(serverURL: "https://music.example.invalid", username: "alice", password: "pw", allowLocalHTTP: false)
+    let credentials = SavedServerMemoryCredentials()
+    try credentials.save(alice, providerInstanceID: "old-id", serverIdentity: "server-old")
+    let connector = ControlledAccountConnector()
+    var pendingCount: Int64 = 0
+    var removedIDs: [String] = []
+    let source = DulcetAccountDataSource(
+        connector: connector,
+        credentialStore: credentials,
+        readServerIdentity: { _ in "server-old" },
+        countAccountDownloads: { _ in 2 },
+        countAccountPendingChanges: { $0 == "old-id" ? pendingCount : 0 },
+        removeSavedAccountData: { id in removedIDs.append(id); return true }
+    )
+    let store = DulcetPresentationStore(source: source)
+    connector.complete(.connected(.init(serverName: "Music", normalizedServerURL: alice.serverURL,
+        canonicalUsername: "alice", serverIdentity: "server-new")))
+    #expect(store.pendingDownloadRemovalCount == 2)
+    #expect(store.pendingReplacementChanges == nil)
+
+    // Music keeps playing and records a new play while the alert is open.
+    pendingCount = 1
+    store.confirmServerReplacement()
+    #expect(removedIDs.isEmpty, "must not delete the new unsent play without asking again")
+    #expect(store.pendingDownloadRemovalCount == 2)
+    #expect(store.pendingReplacementChanges?.pendingCount == 1)
+    #expect(store.pendingReplacementChanges?.phase == .asking(online: false))
+
+    // Confirming again with no further growth proceeds.
+    store.confirmServerReplacement()
+    await Task.yield()
+    await Task.yield()
+    #expect(removedIDs == ["old-id"])
+    #expect(store.pendingDownloadRemovalCount == nil)
+    #expect(store.pendingReplacementChanges == nil)
+    #expect(store.snapshot.accountConnection.isConnected)
+}
+
+@Test @MainActor
 func onlyAnotherLibraryAsksBeforeReplacingASavedServer() throws {
     final class Check: DulcetAccountConnectOperation { func cancel() {} }
     let request = DulcetAccountConnectRequest(serverURL: "https://music.example.invalid", username: "alice", password: "fixture", allowLocalHTTP: false)
