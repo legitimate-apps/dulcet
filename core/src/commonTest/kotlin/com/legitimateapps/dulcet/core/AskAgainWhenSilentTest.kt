@@ -17,8 +17,8 @@ class AskAgainWhenSilentTest {
     private var asked = 0
     private val turn = Mutex()
 
-    private suspend fun TestScope.ask(heard: () -> Long = { 0 }, ping: suspend () -> Boolean = { delay(100); true }, request: suspend (again: Boolean, answering: () -> Unit) -> String) =
-        askAgainWhenSilent(turn, heard, ping) { again, answering -> asked += 1; request(again, answering) }
+    private suspend fun TestScope.ask(heard: () -> Long = { 0 }, lost: () -> Long = { 0 }, changed: () -> Long = { 0 }, ping: suspend () -> Boolean = { delay(100); true }, request: suspend (again: Boolean, answering: () -> Unit) -> String) =
+        askAgainWhenSilent(turn, heard, lost, changed, ping) { again, answering -> asked += 1; request(again, answering) }
 
     @Test fun aQuickAnswerIsAskedForOnce() = runTest {
         assertEquals("first", ask { _, _ -> delay(300); "first" })
@@ -66,6 +66,18 @@ class AskAgainWhenSilentTest {
     @Test fun inADeadSpotItPingsUntilTheLineIsBack() = runTest {
         assertEquals("second", ask(ping = { delay(6_000).let { currentTime > 15_000 } }) { again, _ -> if (again) "second" else awaitCancellation() })
         assertEquals(16_000, currentTime)
+    }
+
+    @Test fun theFirstOneAnsweredOnANewConnectionSpeaksForTheRest() = runTest {
+        var pings = 0
+        assertEquals("second", ask(lost = { if (currentTime >= 1_200) 1 else 0 }, ping = { pings += 1; true }) { again, _ -> if (again) "second" else awaitCancellation() })
+        assertEquals(1_500, currentTime)
+        assertEquals(0, pings)
+    }
+
+    @Test fun afterAWordAboutTheNetworkThePingComesSooner() = runTest {
+        assertEquals("second", ask(changed = { if (currentTime >= 200) 1 else 0 }) { again, _ -> if (again) "second" else awaitCancellation() })
+        assertEquals(1_100, currentTime)
     }
 
     @Test fun onePingAtATimeTheOldestFirst() = runTest {

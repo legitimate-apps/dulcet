@@ -16,6 +16,7 @@ import io.ktor.http.URLBuilder
 import io.ktor.http.contentType
 import io.ktor.utils.io.readAvailable
 import io.ktor.util.AttributeKey
+import kotlin.concurrent.Volatile
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -128,7 +129,7 @@ internal class AuthenticatedEndpointClient(
     private class Ordinary(val client: HttpClient, val topology: Long) { var requests = 0; var isRetired = false }
     private val ordinaryLock = Mutex()
     private var ordinary = Ordinary(endpointClient(strictMediaFraming = false), ConnectionNetworkEvents.generation())
-    private var isClosed = false
+    @Volatile private var isClosed = false
 
     /** Runs [request] on the present client; a retired one closes after its last request. */
     private suspend fun <T> onOrdinary(request: suspend (HttpClient) -> T): T {
@@ -139,6 +140,8 @@ internal class AuthenticatedEndpointClient(
                 ordinary = Ordinary(endpointClient(strictMediaFraming = false), now)
                 old.isRetired = true
                 if (old.requests == 0) old.client.close()
+                // Closed meanwhile, outside this lock.
+                if (isClosed) ordinary.client.close()
             }
             ordinary.also { it.requests += 1 }
         }
