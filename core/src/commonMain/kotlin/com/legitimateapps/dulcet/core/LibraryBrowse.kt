@@ -830,14 +830,16 @@ private fun malformed(): Nothing =
 // these map absence to false/0, while rows seeded on upgrade keep them unknown (NULL).
 
 /** One `getScanStatus` reading. [lastScan] is the raw string; it is compared, never parsed. */
-internal data class ScanStatusReading(val lastScan: String?, val scanning: Boolean)
+/** [songs]: how many the server has written by now. A first import grows for hours under one [lastScan]. */
+internal data class ScanStatusReading(val lastScan: String?, val scanning: Boolean, val songs: Long? = null)
 
 internal fun parseScanStatus(body: String): ScanStatusReading {
     val payload = parseLibraryEnvelope(body)?.payload ?: malformed()
     val status = payload["scanStatus"] as? JsonObject ?: malformed()
     val scanning = (status["scanning"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
         ?: malformed()
-    return ScanStatusReading(lastScan = status.string("lastScan")?.takeIf(String::isNotBlank), scanning = scanning)
+    val songs = (status["count"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
+    return ScanStatusReading(lastScan = status.string("lastScan")?.takeIf(String::isNotBlank), scanning = scanning, songs = songs)
 }
 
 internal fun parseReaderMusicFolderIds(body: String): Set<String> =

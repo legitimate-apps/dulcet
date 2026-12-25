@@ -616,7 +616,7 @@ internal class BoundSeenCache internal constructor(
         depthQueries.selectEntry(serverId, category, rawId).executeAsOneOrNull()
     internal fun localTracks(): List<CachedTrack> = depthQueries.localTracks(serverId).executeAsList()
         .mapNotNull { track(it) }
-        .sortedWith(compareBy<CachedTrack> { catalogSortKey(it.record?.title.orEmpty(), stripArticles = false) }.thenBy { it.rawId })
+        .sortedByCatalogKey(stripArticles = false, { it.record?.title.orEmpty() }, { it.rawId })
 
 
     /**
@@ -1350,6 +1350,15 @@ internal class BoundSeenCache internal constructor(
         }
     }
 
+    /** The albums that are in My Library themselves, by id: one read of them and one of their credits. */
+    fun libraryAlbums(): Map<String, CachedAlbum> {
+        val credits = HashMap<String, MutableList<CacheCredit>>()
+        queries.selectLibraryAlbumCredits(serverId).executeAsList().forEach {
+            credits.getOrPut(it.owner_raw_id) { ArrayList() } += CacheCredit(creditRoleFromCacheWireName(it.role), it.name, it.artist_raw_id)
+        }
+        return queries.selectLibraryAlbums(serverId).executeAsList().associate { it.raw_id to it.toCached(credits[it.raw_id].orEmpty()) }
+    }
+
     class LibraryTrack(val rawId: String, val albumRawId: String?, val gone: Boolean, val record: CacheTrackRecord?)
 
     /**
@@ -1375,21 +1384,37 @@ internal class BoundSeenCache internal constructor(
     fun localAlbums(): List<CachedAlbum> =
         queries.selectLocalAlbums(serverId, -1).executeAsList()
             .map { it.toCached(credits("album", it.raw_id)) }
-            .sortedWith(compareBy<CachedAlbum> { catalogSortKey(it.record.title, stripArticles = true) }.thenBy { it.record.rawId })
+            .sortedByCatalogKey(stripArticles = true, { it.record.title }, { it.record.rawId })
 
     /** A bounded first paint of the catalog uses the primary credit, just as a grid page does. */
     fun previewAlbums(limit: Int): List<CachedAlbum> =
         queries.selectLocalAlbums(serverId, -1).executeAsList()
-            .sortedWith(compareBy<com.legitimateapps.dulcet.database.Cache_album> { catalogSortKey(it.title, stripArticles = true) }.thenBy { it.raw_id })
+            .sortedByCatalogKey(stripArticles = true, { it.title }, { it.raw_id })
             .take(limit.coerceAtLeast(0))
             .map {
                 it.toCached(primaryCredit(CreditRole.AlbumArtist, it.artist_name, it.artist_raw_id))
             }
 
     fun localArtists(): List<CachedArtist> =
-        queries.selectLocalArtists(serverId).executeAsList()
-            .map { it.toCached() }
-            .sortedWith(compareBy<CachedArtist> { catalogSortKey(it.record.name, stripArticles = true) }.thenBy { it.record.rawId })
+        (queries.selectLocalArtists(serverId).executeAsList().map { it.toCached() } +
+            queries.selectAlbumArtists(serverId).executeAsList().map { nameOnlyArtist(it.artist_raw_id!!, it.artist_name!!) })
+            .sortedByCatalogKey(stripArticles = true, { it.record.name }, { it.record.rawId })
+
+    /** The albums any list has brought of an artist, whose own page may never have been read. */
+    fun albumsBy(artistRawId: String): List<CachedAlbum> =
+        queries.selectAlbumsByArtist(serverId, artistRawId).executeAsList()
+            .map { it.toCached(primaryCredit(CreditRole.AlbumArtist, it.artist_name, it.artist_raw_id)) }
+
+    /** The songs any page has brought of a genre, album by album. */
+    fun tracksByGenre(genre: String): List<CachedTrack> =
+        queries.selectTracksByGenre(serverId, genre, 500).executeAsList().mapNotNull(::track)
+
+    /** An artist without an entry of its own here, by the name on an album or a song. */
+    fun creditedArtist(artistRawId: String): CachedArtist? =
+        queries.selectCreditedName(serverId, artistRawId).executeAsOneOrNull()?.let { nameOnlyArtist(artistRawId, it) }
+
+    private fun nameOnlyArtist(rawId: String, name: String) =
+        CachedArtist(CacheArtistRecord(rawId, name, nameOnly = true), CacheRowState(null, null, 0, 0, false))
 
     /**
      * A whole window's members with their entities, in server order, in one statement per item

@@ -716,6 +716,8 @@ public protocol DulcetSavedServerManaging: AnyObject {
     var offersSignOutWhileRefused: Bool { get }
     func canTrySavedSignIn(_ form: DulcetAccountConnectRequest) -> Bool
     var pendingDownloadRemovalCount: Int? { get }
+    /// How many downloads of the account in use would leave with it, as far as it can be read.
+    var downloadsOfAccount: Int { get }
     /// The saved server a timer retry is reconnecting to, while that retry runs, or nil.
     var quietReconnectServerName: String? { get }
     func addServer()
@@ -809,6 +811,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     private var preSubmissionSnapshot: DulcetSnapshot?
     public private(set) var pendingDownloadRemovalCount: Int?
     public private(set) var plainHTTPOffer: String?
+    public var downloadsOfAccount: Int { downloadController?.downloadCountToRemove ?? 0 }
     private let providerInstanceIDFactory: @MainActor () -> String
     /// The library reader for the account, when this app reads its library through one (§16.18).
     /// While it holds an account, Library and Search are drawn from it and nothing here reads

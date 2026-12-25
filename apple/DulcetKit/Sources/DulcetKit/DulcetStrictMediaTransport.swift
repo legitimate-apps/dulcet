@@ -154,7 +154,7 @@ final class DulcetStrictMediaURLProtocol: URLProtocol, @unchecked Sendable {
     private var asked = Date.distantPast
     /// A kept connection stayed silent, and this request is out again on a new one.
     private var followsSilence = false
-    private var newPorts = 0
+    private var withTakenPorts: [MediaConnection] = []
     private var timeout: DispatchWorkItem?
     private var timeoutGeneration = 0
     private var finished = false
@@ -218,11 +218,13 @@ final class DulcetStrictMediaURLProtocol: URLProtocol, @unchecked Sendable {
                 if case .tls = error { finish(error: URLError(.secureConnectionFailed)) }
                 else { finish(error: URLError(.networkConnectionLost)) }
             // The system gave out a port of this device that was still taken, and tries no other until the network changes.
+            // Given back at once, the same port is the next one it gives out, so it stays held until this request ends.
             case .waiting(.posix(.EADDRINUSE)):
-                guard newPorts < 3 else { finish(error: URLError(.networkConnectionLost)); return }
-                newPorts += 1
-                connection.close()
-                start(onlyNew: true)
+                guard withTakenPorts.count < 4 else { finish(error: URLError(.networkConnectionLost)); return }
+                connection.socket.stateUpdateHandler = nil
+                withTakenPorts.append(connection)
+                self.connection = nil
+                queue.asyncAfter(deadline: .now() + 0.05 * Double(withTakenPorts.count)) { [weak self] in self?.start(onlyNew: true) }
             default: break
             }
         }
@@ -377,6 +379,8 @@ final class DulcetStrictMediaURLProtocol: URLProtocol, @unchecked Sendable {
         // Before the client hears of the end: its next piece is asked for from there.
         if keepsConnection { connection?.keep() } else { connection?.close() }
         connection = nil
+        withTakenPorts.forEach { $0.close() }
+        withTakenPorts = []
         guard notify else { return }
         if let error { client?.urlProtocol(self, didFailWithError: error) }
         else { client?.urlProtocolDidFinishLoading(self) }

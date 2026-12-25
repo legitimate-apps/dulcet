@@ -271,7 +271,7 @@ internal class LibraryDepthWindow(reader: LibraryReader, query: LibraryQuery, li
                 val tracks = reader.downloads.downloadedTrackRawIds(cache.serverId).mapNotNull(cache::track)
                 if (current == LibraryQuery.DownloadedAlbums) {
                     tracks.mapNotNull { it.record }.albums()
-                        .sortedWith(compareBy<CachedAlbum> { catalogSortKey(it.record.title, stripArticles = true) }.thenBy { it.record.rawId })
+                        .sortedByCatalogKey(stripArticles = true, { it.record.title }, { it.record.rawId })
                         .map { CachedListRow(0, CacheItemKind.Album, album = it) }
                 } else {
                     // The album artist, as the albums are shelved; a song without one by its artist.
@@ -290,7 +290,7 @@ internal class LibraryDepthWindow(reader: LibraryReader, query: LibraryQuery, li
                         val releases = songs.mapNotNull { it.second }.distinct()
                         artist.copy(record = artist.record.copy(albumCount = releases.size.takeIf { it > 0 }))
                     }
-                        .sortedWith(compareBy<CachedArtist> { catalogSortKey(it.record.name, stripArticles = true) }.thenBy { it.record.rawId })
+                        .sortedByCatalogKey(stripArticles = true, { it.record.name }, { it.record.rawId })
                         .map { CachedListRow(0, CacheItemKind.Artist, artist = it) }
                 }
             }
@@ -430,9 +430,10 @@ internal fun LibraryReader.arrangeCategory(
     } }
 }
 
-internal fun <T> LibraryReader.applyMyLibraryCategory(items: List<T>, category: String, id: (T) -> String, rank: (T) -> Long, fallbackSort: String = "title", item: (T) -> LibraryItem): List<T> {
+internal fun <T> LibraryReader.applyMyLibraryCategory(items: List<T>, category: String, name: (T) -> String, stripArticles: Boolean, id: (T) -> String, rank: (T) -> Long, fallbackSort: String = "title", item: (T) -> LibraryItem): List<T> {
     val state = cache.libraryDepthState()
-    val base = if (state.sort(category) == "recentlyAdded") items.sortedByDescending(rank) else items
+    // Every other order is made below and ends with the id. What was added at the same time stands by name.
+    val base = if (state.sort(category) == "recentlyAdded") items.sortedByCatalogKey(stripArticles, name, id).sortedByDescending(rank) else items
     val byId = base.associateBy(id)
     return applyCategory(base.map(item), category, fallbackSort = fallbackSort).mapNotNull { byId[it.rawId] }
 }

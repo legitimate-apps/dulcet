@@ -395,7 +395,8 @@ struct DulcetAccountConnectionView: View {
             }
             Button(DulcetStrings.cancel, role: .cancel) {}.dulcetDefaultActionShortcut()
         } message: {
-            Text(DulcetStrings.signOutConfirmationBody)
+            let downloads = store.downloadsOfAccount
+            if downloads > 0 { Text(DulcetStrings.signOutConfirmationBody(downloads: downloads)) }
         }
     }
 
@@ -1101,8 +1102,6 @@ struct DulcetAccountConnectionView: View {
                                 .dulcetForeground(.offlineIconOnTint)
                         }
                         .accessibilityIdentifier("dulcet.account.notConnected")
-                    } footer: {
-                        DulcetSettingNote(DulcetStrings.savedAccountReconnectBody)
                     }
                 }
                 if let topFailure { failureSection(topFailure) }
@@ -1429,18 +1428,12 @@ struct DulcetAccountConnectionView: View {
     }
 
     private var accountRemovalProgress: some View {
-        HStack(alignment: .top, spacing: DulcetSpacing.md) {
+        HStack(spacing: DulcetSpacing.md) {
             ProgressView()
                 .controlSize(.small)
-                .accessibilityLabel(DulcetStrings.signingOut)
-            VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
-                Text(DulcetStrings.signingOut)
-                    .font(.headline)
-                Text(DulcetStrings.signingOutBody)
-                    .font(.callout)
-                    .dulcetForeground(.secondaryTextOnControl)
-                    .lineLimit(nil)
-            }
+                .accessibilityHidden(true)
+            Text(DulcetStrings.signingOut)
+                .font(.headline)
         }
         .padding(DulcetSpacing.md)
         .frame(maxWidth: .infinity, alignment: .leading)

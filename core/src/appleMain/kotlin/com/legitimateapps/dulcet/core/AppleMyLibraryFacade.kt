@@ -58,8 +58,8 @@ public class AppleMyLibraryClient(private val reader: AppleLibraryReaderClient) 
             }
         }
 
-    /** Recomputes local playability after a download/cache or reachability change, without I/O. */
-    public fun refreshLocal() { reader.onSession { session -> publishAll(session) } }
+    /** Recomputes local playability after a download/cache or reachability change, without I/O; quick ones together. */
+    public fun refreshLocal() { reader.onSession { session -> session.myLibrary.changedSoon() } }
 
     /** Missing metadata only, selected by shared retention policy. Sequential reader requests
      * use the normal epoch/cache/concurrency path; an offline reader sends nothing. */

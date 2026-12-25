@@ -132,6 +132,30 @@
       "platform": "android",
       "reason": "Its app test was removed with the nightly Discover jobs on 2026-12-24.",
       "pr": "#653"
+    },
+    {
+      "id": "library.sync",
+      "platform": "macos",
+      "reason": "The Apple apps no longer synchronize the library in production; they read it live (spec 16.8). The cell stops citing the old sync proofs and is n/a until phase R5 retires the row (spec 16.18).",
+      "pr": "#0"
+    },
+    {
+      "id": "library.sync",
+      "platform": "ios",
+      "reason": "The Apple apps no longer synchronize the library in production; they read it live (spec 16.8). The cell stops citing the old sync proofs and is n/a until phase R5 retires the row (spec 16.18).",
+      "pr": "#0"
+    },
+    {
+      "id": "library.sync",
+      "platform": "ipados",
+      "reason": "The Apple apps no longer synchronize the library in production; they read it live (spec 16.8). The cell stops citing the old sync proofs and is n/a until phase R5 retires the row (spec 16.18).",
+      "pr": "#0"
+    },
+    {
+      "id": "library.sync",
+      "platform": "tvos",
+      "reason": "The Apple apps no longer synchronize the library in production; they read it live (spec 16.8). The cell stops citing the old sync proofs and is n/a until phase R5 retires the row (spec 16.18).",
+      "pr": "#0"
     }
   ],
   "accepted_promotions": [
@@ -2441,132 +2465,28 @@
       ],
       "platforms": {
         "macos": {
-          "status": "shipped",
-          "evidence": [
-            {
-              "conformance": "CONF-31",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "LibrarySyncConformanceTest/conf31GenerationPinnedReads"
-            },
-            {
-              "conformance": "CONF-32",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "LibrarySyncConformanceTest/conf32AtomicSyncGenerationCommit"
-            },
-            {
-              "conformance": "CONF-33",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "LibrarySyncConformanceTest/conf33BoundedStabilityWitness"
-            },
-            {
-              "observes": "inside the macOS app host, the production library browser starts a real sync against the live fixture, displays committed generations 1 and 2 with the second started by the monotonic refresh scheduler, and a reopened store serves generation 2 with zero sync starts after an asserted connection refusal",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "DulcetMacAccountConnectAppTest/librarySyncUsesCommittedGenerationsSchedulesRefreshAndReopensOffline"
-            }
-          ],
-          "reason": "apple-ci executes CONF-31, CONF-32 and CONF-33 in the macosArm64 core-conformance runtime, retaining one exact test identity for each declared contract. In the same disposable-server job, DulcetMacAccountConnectAppTest/librarySyncUsesCommittedGenerationsSchedulesRefreshAndReopensOffline runs inside the macOS app host and closes the former integration gap: the production DulcetCoreLibraryBrowser starts AppleLibrarySyncClient, independently reopens and displays each committed SQLDelight generation, and preserves opaque folder, artist, album and track identifiers. The test observes generations 1 and 2, with generation 2 started by the real ContinuousClock refresh scheduler at a shortened test cadence; production uses the same scheduler for a 24-hour full-import cadence. It then requires an actual connection refusal from 127.0.0.1:1 before reconstructing a saved disconnected account over the same database and provider identity, where zero connector or sync starts occur and committed generation 2 remains browsable."
+          "status": "n/a",
+          "reason": "The Apple apps no longer synchronize the library in production: connecting opens the live reader and Library returns before full-library sync runs (spec 16.8, 16.18), which library.browse records. The previous committed database is read locally once on connect only to restore a pre-reader queue. The core sync contract (CONF-31, CONF-32, CONF-33) and app-host sync tests still run in apple-ci until phase R5 retires this row (spec 16.18)."
         },
         "ios": {
-          "status": "shipped",
-          "evidence": [
-            {
-              "conformance": "CONF-31",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "LibrarySyncConformanceTest/conf31GenerationPinnedReads"
-            },
-            {
-              "conformance": "CONF-32",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "LibrarySyncConformanceTest/conf32AtomicSyncGenerationCommit"
-            },
-            {
-              "conformance": "CONF-33",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "LibrarySyncConformanceTest/conf33BoundedStabilityWitness"
-            },
-            {
-              "observes": "inside the ios app host on its own simulator destination and fresh database, the production library browser starts a real sync against the live fixture, displays committed generations 1 and 2 with the second started by the monotonic refresh scheduler, and a reopened store serves generation 2 with zero sync starts after an asserted connection refusal",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "DulcetKeychainIOSTests/testLibrarySyncUsesCommittedGenerationsSchedulesRefreshAndReopensOfflineOnIOSSimulator"
-            }
-          ],
-          "reason": "apple-ci executes the platform-specific app-host test on ios, with its own execution guard and JUnit directory. DulcetCoreLibraryBrowser invokes production AppleLibrarySyncClient against the disposable fixture using a fresh platform-prefixed UUID database. The test independently reads SQLDelight generations 1 and 2, compares displayed opaque identifiers, asserts and emits the real monotonic scheduled-refresh firing, then asserts connection refusal before reopening saved metadata offline with zero connector or sync starts. This proves the production persistence and presentation integration on this destination; it does not claim physical-device or interaction coverage."
+          "status": "n/a",
+          "reason": "The Apple apps no longer synchronize the library in production: connecting opens the live reader and Library returns before full-library sync runs (spec 16.8, 16.18), which library.browse records. The previous committed database is read locally once on connect only to restore a pre-reader queue. The core sync contract (CONF-31, CONF-32, CONF-33) and app-host sync tests still run in apple-ci until phase R5 retires this row (spec 16.18)."
         },
         "ipados": {
-          "status": "shipped",
-          "reason": "CONF-31, CONF-32 and CONF-33 retain the shared iosSimulatorArm64 core controls. The separate iPad app-host execution supplies iPadOS integration evidence; the iPhone app-host run cannot satisfy its distinct test identity. apple-ci executes the platform-specific app-host test on ipados, with its own execution guard and JUnit directory. DulcetCoreLibraryBrowser invokes production AppleLibrarySyncClient against the disposable fixture using a fresh platform-prefixed UUID database. The test independently reads SQLDelight generations 1 and 2, compares displayed opaque identifiers, asserts and emits the real monotonic scheduled-refresh firing, then asserts connection refusal before reopening saved metadata offline with zero connector or sync starts. This proves the production persistence and presentation integration on this destination; it does not claim physical-device or interaction coverage.",
-          "evidence": [
-            {
-              "conformance": "CONF-31",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "LibrarySyncConformanceTest/conf31GenerationPinnedReads"
-            },
-            {
-              "conformance": "CONF-32",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "LibrarySyncConformanceTest/conf32AtomicSyncGenerationCommit"
-            },
-            {
-              "conformance": "CONF-33",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "LibrarySyncConformanceTest/conf33BoundedStabilityWitness"
-            },
-            {
-              "observes": "inside the ipados app host on its own simulator destination and fresh database, the production library browser starts a real sync against the live fixture, displays committed generations 1 and 2 with the second started by the monotonic refresh scheduler, and a reopened store serves generation 2 with zero sync starts after an asserted connection refusal",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "DulcetKeychainIOSTests/testLibrarySyncUsesCommittedGenerationsSchedulesRefreshAndReopensOfflineOnIPadOSSimulator"
-            }
-          ]
+          "status": "n/a",
+          "reason": "The Apple apps no longer synchronize the library in production: connecting opens the live reader and Library returns before full-library sync runs (spec 16.8, 16.18), which library.browse records. The previous committed database is read locally once on connect only to restore a pre-reader queue. The core sync contract (CONF-31, CONF-32, CONF-33) and app-host sync tests still run in apple-ci until phase R5 retires this row (spec 16.18)."
         },
         "tvos": {
-          "status": "shipped",
-          "evidence": [
-            {
-              "conformance": "CONF-31",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "LibrarySyncConformanceTest/conf31GenerationPinnedReads"
-            },
-            {
-              "conformance": "CONF-32",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "LibrarySyncConformanceTest/conf32AtomicSyncGenerationCommit"
-            },
-            {
-              "conformance": "CONF-33",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "LibrarySyncConformanceTest/conf33BoundedStabilityWitness"
-            },
-            {
-              "observes": "inside the tvos app host on its own simulator destination and fresh database, the production library browser starts a real sync against the live fixture, displays committed generations 1 and 2 with the second started by the monotonic refresh scheduler, and a reopened store serves generation 2 with zero sync starts after an asserted connection refusal",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "DulcetKeychainTVOSTests/testLibrarySyncUsesCommittedGenerationsSchedulesRefreshAndReopensOfflineOnTVOSSimulator"
-            }
-          ],
-          "reason": "apple-ci executes the platform-specific app-host test on tvos, with its own execution guard and JUnit directory. DulcetCoreLibraryBrowser invokes production AppleLibrarySyncClient against the disposable fixture using a fresh platform-prefixed UUID database. The test independently reads SQLDelight generations 1 and 2, compares displayed opaque identifiers, asserts and emits the real monotonic scheduled-refresh firing, then asserts connection refusal before reopening saved metadata offline with zero connector or sync starts. This proves the production persistence and presentation integration on this destination; it does not claim physical-device or interaction coverage."
+          "status": "n/a",
+          "reason": "The Apple apps no longer synchronize the library in production: connecting opens the live reader and Library returns before full-library sync runs (spec 16.8, 16.18), which library.browse records. The previous committed database is read locally once on connect only to restore a pre-reader queue. The core sync contract (CONF-31, CONF-32, CONF-33) and app-host sync tests still run in apple-ci until phase R5 retires this row (spec 16.18)."
         },
         "android": {
           "status": "n/a",
-          "reason": "The Android apps do not synchronize the library: they read it live and keep what was seen (spec 16.8, 16.18), which library.browse records, and their sync-backed app proofs were removed with the sync shells. The core sync contract (CONF-31, CONF-32, CONF-33) is still exercised by the core tests, which core-ci also runs on the Android host runtime, and is evidenced on the Apple cells, until this row is retired through accepted_removals in phase R5 (spec 16.18)."
+          "reason": "The Android apps do not synchronize the library: they read it live and keep what was seen (spec 16.8, 16.18), which library.browse records, and their sync-backed app proofs were removed with the sync shells. The core sync contract (CONF-31, CONF-32, CONF-33) is still exercised by the core tests until this row is retired through accepted_removals in phase R5 (spec 16.18)."
         },
         "androidtv": {
           "status": "n/a",
-          "reason": "The Android apps do not synchronize the library: they read it live and keep what was seen (spec 16.8, 16.18), which library.browse records, and their sync-backed app proofs were removed with the sync shells. The core sync contract (CONF-31, CONF-32, CONF-33) is still exercised by the core tests, which core-ci also runs on the Android host runtime, and is evidenced on the Apple cells, until this row is retired through accepted_removals in phase R5 (spec 16.18)."
+          "reason": "The Android apps do not synchronize the library: they read it live and keep what was seen (spec 16.8, 16.18), which library.browse records, and their sync-backed app proofs were removed with the sync shells. The core sync contract (CONF-31, CONF-32, CONF-33) is still exercised by the core tests until this row is retired through accepted_removals in phase R5 (spec 16.18)."
         }
       }
     },
@@ -3015,7 +2935,7 @@
     },
     {
       "id": "library.favourites",
-      "title": "Favourite what is in the library, shown at once",
+      "title": "Favourite and rate songs with stars, shown at once",
       "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#1620-favourites-and-ratings-in-a-reader-the-local-change-is-shown-at-once",
       "gates": [
         "account:authenticated"
@@ -6278,7 +6198,7 @@
     },
     {
       "id": "system.widgets",
-      "title": "Now Playing and Recently Played widgets",
+      "title": "Now Playing, Recently Played and Pinned widgets",
       "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#1211-external-system-surfaces",
       "gates": [],
       "conformance": [],
@@ -6321,7 +6241,15 @@
             "status": "blocked",
             "blocked_on": "system-widgets-android-os-trigger-proof",
             "reason": "The Android API 34 Home host rendered the visible canary and its Pause button controlled the existing player in the 21.228-second local emulator proof. Android Recently Played and pinned-item widgets are not implemented, so the combined row remains partial."
-          }
+          },
+          "evidence": [
+            {
+              "observes": "in Android unit tests, the Glance Now Playing widget adapts to a two-cell host by keeping the title and playback control without artwork",
+              "workflow": "core-ci",
+              "job": "core-ci",
+              "test": "DulcetWidgetContentTest/aTwoCellHostKeepsTitleAndControlWithoutArt"
+            }
+          ]
         },
         "androidtv": {
           "status": "n/a",
@@ -6591,15 +6519,15 @@
         },
         "tvos": {
           "status": "planned",
-          "reason": "Built: Radio was opened from the section bar on an Apple TV 4K simulator against a disposable Dulcet Server and two stations were started with the remote (2026-12-24). No test of it runs on Apple TV yet."
+          "reason": "Built: Radio opens from the section bar, starts stations and adds later pages to the queue. Missing proof: no tvOS test runs in CI (RadioStarterTests is excluded on tvOS)."
         },
         "android": {
           "status": "planned",
-          "reason": "Built: on an API 34 phone emulator against a disposable Dulcet Server, Radio was opened from its tab, Your Station and Discovery were started, paused, resumed and carried on after a relaunch, and songs of a connected service played, were sought in and followed one another (2026-12-24). No test drives the page yet."
+          "reason": "Built: the Radio tab starts stations and the playback controller replenishes them. Missing proof: no Android phone unit or emulator test in CI drives Radio loading or playback yet."
         },
         "androidtv": {
           "status": "planned",
-          "reason": "Android TV keeps its sections this round (spec 29.11)."
+          "reason": "Built: Android TV has a Radio destination, station playback and artist-based station creation. Missing proof: no Android TV unit or emulator test in CI drives the Radio destination or playback yet."
         }
       }
     },
@@ -6646,7 +6574,7 @@
         },
         "android": {
           "status": "planned",
-          "reason": "Android keeps one list of every playlist the account may read this round (spec 29.9)."
+          "reason": "Built: separate My Library and Server Library playlist pages, keeping another person's playlist, creating on the server and publishing or withdrawing one's own. Missing proof: no Android unit or emulator test in CI exercises the split playlist libraries yet."
         },
         "androidtv": {
           "status": "planned",
@@ -6792,8 +6720,21 @@
           }
         },
         "tvos": {
-          "status": "planned",
-          "reason": "Apple TV names the people and marks a new playlist, and changes nothing about them. The names in the list and on the page of a playlist with three and with five people, and New in the list until the playlist is opened, were looked at on an Apple TV simulator against a disposable Dulcet Server with made-up accounts; no test on Apple TV shows it yet."
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "on the Apple TV simulator in DulcetKitTVOSTests, DulcetPeopleLine and DulcetPlaylistPresentation format shared playlist participant lines for two, three and many people; this does not drive the Apple TV playlist screen or clearing New on open",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitTVOSTests/thePeopleOfAPlaylistAreNamedInOneLine"
+            }
+          ],
+          "reason": "Built (read-only): Apple TV displays playlist participants and the New mark and clears New when opened; participant management is not on Apple TV. DulcetKitTVOSTests covers the participant-line formatting in apple-ci; no Apple TV UI test drives the screen yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "tvos-playlist-people-ui-proof",
+            "reason": "No Apple TV UI test in apple-ci drives the playlist list and detail screens showing participants, the New mark, and clearing New when opened; participant management is not on tvOS."
+          }
         },
         "android": {
           "status": "planned",
@@ -6853,11 +6794,11 @@
         },
         "android": {
           "status": "planned",
-          "reason": "Android opens folders and plays what is in them, and changes nothing about them; not yet run there."
+          "reason": "Built (read-only): Android browses nested playlist folders and opens and plays playlists inside them; creating, renaming, moving and deleting folders remain on Apple. Missing proof: no Android phone unit or emulator test in CI exercises playlist folders yet."
         },
         "androidtv": {
           "status": "planned",
-          "reason": "Android TV opens folders and plays what is in them, and changes nothing about them; not yet run there."
+          "reason": "Built (read-only): Android TV browses playlist folders and plays playlists inside them; creating, renaming, moving and deleting folders remain on Apple. Missing proof: no Android TV unit or emulator test in CI exercises playlist folders yet."
         }
       }
     },
@@ -6900,15 +6841,15 @@
         },
         "tvos": {
           "status": "planned",
-          "reason": "Apple TV lists and plays a smart playlist like any other, with a gear beside its line, and changes nothing about its rules. The list, such a playlist's page and its menu were opened on an Apple TV simulator on 24 December 2026 against a disposable server, and it was played from there; no UI test yet."
+          "reason": "Built (read-only): Apple TV marks smart playlists in the list and detail page and plays them; rule editing is not on Apple TV. Missing proof: no Apple TV UI test in CI drives smart playlists yet."
         },
         "android": {
           "status": "planned",
-          "reason": "Android lists and plays a smart playlist like any other, says Smart Playlist under its name and changes nothing about it. The list and such a playlist's page were opened on an Android phone emulator on 24 December 2026 against a disposable server, and it was played from there; no UI test yet."
+          "reason": "Built (read-only): Android identifies smart playlists in the list and detail page and plays them; rule editing is not on Android yet. Missing proof: no Android phone test in CI drives smart playlists yet."
         },
         "androidtv": {
           "status": "planned",
-          "reason": "Android TV lists and plays a smart playlist like any other, says Smart Playlist on its page and changes nothing about it. The list, such a playlist's page and its menu were opened on an Android TV emulator on 24 December 2026 against a disposable server, and it was played from there; no UI test yet."
+          "reason": "Built (read-only): Android TV identifies smart playlists on the detail page and plays them; rule editing is not on Android TV. Missing proof: no Android TV test in CI drives smart playlists yet."
         }
       }
     },
@@ -6974,7 +6915,7 @@
       "platforms": {
         "macos": {
           "status": "partial",
-          "reason": "Hosted Settings views inspected. EqualizerTests exercise the renderer and saved preference. SoundCheckEngineTests exercise AVQueuePlayer transitions, mixed levels, live changes and Atmos bypass on muted fixtures. First insertion stalled the media clock as accepted in §12.15. Offline stereo music renders measured linked limiting and loudness across five presets.",
+          "reason": "Hosted Settings views inspected. EqualizerTests exercise the renderer and saved preference. SoundCheckEngineTests exercise AVQueuePlayer transitions, mixed levels, live changes and Atmos bypass on muted fixtures. First insertion stalled the media clock as accepted in \u00a712.15. Offline stereo music renders measured linked limiting and loudness across five presets.",
           "promotion_condition": {
             "status": "blocked",
             "blocked_on": "equalizer-playback-proof",
@@ -7001,7 +6942,7 @@
         },
         "tvos": {
           "status": "n/a",
-          "reason": "Apple TV is excluded from the EQ control and playback processing in §12.15."
+          "reason": "Apple TV is excluded from the EQ control and playback processing in \u00a712.15."
         },
         "android": {
           "status": "planned",
@@ -7029,7 +6970,7 @@
           "promotion_condition": {
             "status": "blocked",
             "blocked_on": "sound-check-playback-proof",
-            "reason": "A platform test must play two tagged stereo songs, check each item’s level across a transition, then repeat with Sound Check off and verify bypass."
+            "reason": "A platform test must play two tagged stereo songs, check each item\u2019s level across a transition, then repeat with Sound Check off and verify bypass."
           }
         },
         "ios": {
@@ -7038,7 +6979,7 @@
           "promotion_condition": {
             "status": "blocked",
             "blocked_on": "sound-check-playback-proof",
-            "reason": "A platform test must play two tagged stereo songs, check each item’s level across a transition, then repeat with Sound Check off and verify bypass."
+            "reason": "A platform test must play two tagged stereo songs, check each item\u2019s level across a transition, then repeat with Sound Check off and verify bypass."
           }
         },
         "ipados": {
@@ -7047,7 +6988,7 @@
           "promotion_condition": {
             "status": "blocked",
             "blocked_on": "sound-check-playback-proof",
-            "reason": "A platform test must play two tagged stereo songs, check each item’s level across a transition, then repeat with Sound Check off and verify bypass."
+            "reason": "A platform test must play two tagged stereo songs, check each item\u2019s level across a transition, then repeat with Sound Check off and verify bypass."
           }
         },
         "tvos": {
@@ -7056,7 +6997,7 @@
           "promotion_condition": {
             "status": "blocked",
             "blocked_on": "sound-check-playback-proof",
-            "reason": "A platform test must play two tagged stereo songs, check each item’s level across a transition, then repeat with Sound Check off and verify bypass."
+            "reason": "A platform test must play two tagged stereo songs, check each item\u2019s level across a transition, then repeat with Sound Check off and verify bypass."
           }
         },
         "android": {
@@ -7797,7 +7738,7 @@
         },
         "tvos": {
           "status": "planned",
-          "reason": "Server contracts and fixture evidence are in docs/evidence/discover-wishlist-server.md. Core transport, native reader/outbox and this app surface belong to later Discover/Wishlist lanes; no app support is claimed from server tests."
+          "reason": "Built in Now Playing: Apple TV can request an eligible streaming-service song and remove its request from the player; there is no full Wishlist browse screen on Apple TV. Missing proof: no Apple TV UI test in CI drives the player request button yet."
         },
         "android": {
           "status": "partial",
@@ -7810,7 +7751,7 @@
         },
         "androidtv": {
           "status": "planned",
-          "reason": "Server contracts and fixture evidence are in docs/evidence/discover-wishlist-server.md. Core transport, native reader/outbox and this app surface belong to later Discover/Wishlist lanes; no app support is claimed from server tests."
+          "reason": "Built in Now Playing: Android TV can request an eligible streaming-service song and remove its request from the player; there is no full Wishlist browse screen on Android TV. Missing proof: no Android TV unit or emulator test in CI drives the player request control yet."
         }
       }
     },
@@ -7852,7 +7793,7 @@
         },
         "tvos": {
           "status": "planned",
-          "reason": "Server contracts and fixture evidence are in docs/evidence/discover-wishlist-server.md. Core transport, native reader/outbox and this app surface belong to later Discover/Wishlist lanes; no app support is claimed from server tests."
+          "reason": "Built in Now Playing: Apple TV reads and displays the status of a requested streaming-service song in the player; there is no full Wishlist screen on Apple TV. Missing proof: no Apple TV UI test in CI verifies wish state display in the player yet."
         },
         "android": {
           "status": "partial",
@@ -7865,7 +7806,7 @@
         },
         "androidtv": {
           "status": "planned",
-          "reason": "Server contracts and fixture evidence are in docs/evidence/discover-wishlist-server.md. Core transport, native reader/outbox and this app surface belong to later Discover/Wishlist lanes; no app support is claimed from server tests."
+          "reason": "Built in Now Playing: Android TV distinguishes pending, wanted, requested, searching, unavailable and fulfilled requests for streaming-service songs in the player; there is no full Wishlist screen on Android TV. Missing proof: no Android TV unit or emulator test in CI verifies wish state display in the player yet."
         }
       }
     },
@@ -7934,28 +7875,117 @@
       ],
       "platforms": {
         "macos": {
-          "status": "planned",
-          "reason": "Server contracts and fixture evidence are in docs/evidence/discover-wishlist-server.md. Core transport, native reader/outbox and this app surface belong to later Discover/Wishlist lanes; no app support is claimed from server tests."
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in DulcetKitTests on macOS, Swift Discover and Wishlist contract models copy availability, wish states, notes and library references without loss",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitTests/copiesEveryFieldIntoSwiftValues"
+            },
+            {
+              "observes": "in DulcetKitTests on macOS, DulcetWishlistRowPresentation maps all five server wish states, unknown future states, plain-text notes and history filters from server truth",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitTests/statesNotesAndThirtyDayHistoryUseServerTruth"
+            }
+          ],
+          "reason": "Built: server endpoints (DiscoverApi, WishlistApi) and native macOS client adapters (DulcetCoreDiscover) are implemented. DulcetKitTests verifies Swift contract value mapping and wish-state presentation in apple-ci; live server contract roundtrips on Apple are not wired into apple-ci parity evidence yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "macos-wishlist-api-live-proof",
+            "reason": "Only Swift contract model and presentation unit tests run in apple-ci on macOS; live server-backed Discover and Wishlist contract roundtrips are not wired into apple-ci parity evidence."
+          }
         },
         "ios": {
-          "status": "planned",
-          "reason": "Server contracts and fixture evidence are in docs/evidence/discover-wishlist-server.md. Core transport, native reader/outbox and this app surface belong to later Discover/Wishlist lanes; no app support is claimed from server tests."
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in DulcetKitIOSTests on iPhone simulator, Swift Discover and Wishlist contract models copy availability, wish states, notes and library references without loss",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitIOSTests/copiesEveryFieldIntoSwiftValues"
+            },
+            {
+              "observes": "in DulcetKitIOSTests on iPhone simulator, DulcetWishlistRowPresentation maps all five server wish states, unknown future states, plain-text notes and history filters from server truth",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitIOSTests/statesNotesAndThirtyDayHistoryUseServerTruth"
+            }
+          ],
+          "reason": "Built: server endpoints (DiscoverApi, WishlistApi) and native iPhone simulator client adapters (DulcetCoreDiscover) are implemented. DulcetKitIOSTests verifies Swift contract value mapping and wish-state presentation in apple-ci; live server contract roundtrips on Apple are not wired into apple-ci parity evidence yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "ios-wishlist-api-live-proof",
+            "reason": "Only Swift contract model and presentation unit tests run in apple-ci on iPhone simulator; live server-backed Discover and Wishlist contract roundtrips are not wired into apple-ci parity evidence."
+          }
         },
         "ipados": {
-          "status": "planned",
-          "reason": "Server contracts and fixture evidence are in docs/evidence/discover-wishlist-server.md. Core transport, native reader/outbox and this app surface belong to later Discover/Wishlist lanes; no app support is claimed from server tests."
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in DulcetKitIOSTests on iPad simulator (full apple-ci run), Swift Discover and Wishlist contract models copy availability, wish states, notes and library references without loss",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitIOSTests/copiesEveryFieldIntoSwiftValues"
+            },
+            {
+              "observes": "in DulcetKitIOSTests on iPad simulator (full apple-ci run), DulcetWishlistRowPresentation maps all five server wish states, unknown future states, plain-text notes and history filters from server truth",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitIOSTests/statesNotesAndThirtyDayHistoryUseServerTruth"
+            }
+          ],
+          "reason": "Built: server endpoints (DiscoverApi, WishlistApi) and native iPad simulator (full apple-ci run) client adapters (DulcetCoreDiscover) are implemented. DulcetKitIOSTests verifies Swift contract value mapping and wish-state presentation in apple-ci; live server contract roundtrips on Apple are not wired into apple-ci parity evidence yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "ipados-wishlist-api-live-proof",
+            "reason": "Only Swift contract model and presentation unit tests run in apple-ci on iPad simulator (full apple-ci run); live server-backed Discover and Wishlist contract roundtrips are not wired into apple-ci parity evidence."
+          }
         },
         "tvos": {
-          "status": "planned",
-          "reason": "Server contracts and fixture evidence are in docs/evidence/discover-wishlist-server.md. Core transport, native reader/outbox and this app surface belong to later Discover/Wishlist lanes; no app support is claimed from server tests."
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in DulcetKitTVOSTests on the Apple TV simulator, Swift Wishlist contract models copy wish states, notes and library references without loss",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitTVOSTests/copiesEveryFieldIntoSwiftValues"
+            }
+          ],
+          "reason": "Built (partial client use): the Apple TV player consumes the Wishlist contract for streaming-service song requests. DulcetKitTVOSTests covers Swift model mapping in apple-ci; live server roundtrips and TV player UI interaction are not tested in CI yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "tvos-wishlist-api-live-proof",
+            "reason": "Only Swift contract model unit tests run on tvOS in apple-ci; no live server-backed Wishlist proof or TV player UI test runs in CI yet."
+          }
         },
         "android": {
-          "status": "planned",
-          "reason": "Server contracts and fixture evidence are in docs/evidence/discover-wishlist-server.md. Core transport, native reader/outbox and this app surface belong to later Discover/Wishlist lanes; no app support is claimed from server tests."
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in Android unit tests over the real AndroidLibraryReader, CoreDiscoverWishlistSource and SQLite wish/discover tables, per-provider wish outboxes and publications stay isolated",
+              "workflow": "core-ci",
+              "job": "core-ci",
+              "test": "DiscoverWishlistAccountIntegrationTest/sameUsernameDifferentProviderKeepsOutboxesSeparate"
+            },
+            {
+              "observes": "in Android unit tests, DiscoverWishlistSession preserves accepted add and remove commands until durable enqueue completes after view close",
+              "workflow": "core-ci",
+              "job": "core-ci",
+              "test": "DiscoverWishlistSessionTest/acceptedAddAndRemoveSurviveCloseBeforeDurableEnqueue"
+            }
+          ],
+          "reason": "Built: server endpoints (DiscoverApi, WishlistApi) and Android client adapters (AndroidDiscover, DiscoverWishlistSession) are implemented. core-ci verifies Android SQLite outbox integration and session lifecycle; PhoneWishlistIntegrationTest is opt-in and excluded from ordinary core-ci unit runs, and live Discover/Wishlist fixture JUnit is not wired into core-ci parity verification.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "android-wishlist-api-live-fixture-proof",
+            "reason": "Live server-backed Android Discover/Wishlist tests (PhoneWishlistIntegrationTest and DiscoverWishlistConformanceTest) are not yet wired into core-ci's parity evidence verifier."
+          }
         },
         "androidtv": {
           "status": "planned",
-          "reason": "Server contracts and fixture evidence are in docs/evidence/discover-wishlist-server.md. Core transport, native reader/outbox and this app surface belong to later Discover/Wishlist lanes; no app support is claimed from server tests."
+          "reason": "Built (partial client use): the Android TV player consumes the Wishlist contract for streaming-service song requests via LibrarySession and TvServiceSong. Missing proof: no Android TV unit or emulator test in CI exercises the Wishlist contract yet."
         }
       }
     },
@@ -7969,28 +7999,142 @@
       ],
       "platforms": {
         "macos": {
-          "status": "planned",
-          "reason": "Authenticated TLS directory/candidate lineage and fixed ownership anchor; phase 1 MP-01/02/10 acceptance required per native surface."
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in DulcetKitTests on macOS, unverified, removed and plain-HTTP addresses are rejected as verification sources while keeping the ownership anchor intact",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitTests/unverifiedOrRemovedAndHTTPAddressesCannotBecomeAppleVerificationSources"
+            },
+            {
+              "observes": "in DulcetKitTests on macOS, an HTTP-adopted account verifies through an admitted HTTPS route without mutating its frozen ownership anchor",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitTests/httpAdoptedAccountVerifiesThroughItsAdmittedHTTPSInsteadOfItsFrozenAnchor"
+            }
+          ],
+          "reason": "Built: macOS exposes verification, restores enrolled ownership and invokes the shared directory and server-lineage checks. DulcetKitTests covers verification-source and ownership-anchor rules in apple-ci; the full native enrollment and MP-09 UI proofs run in apple-conformance-connections* on full dispatch, but their JUnit artifact is not wired into apple-ci's parity evidence verifier yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "macos-connection-identity-parity-wiring",
+            "reason": "Native TLS/lineage enrollment and MP-09 UI proofs run on macOS in apple-conformance-connections* on full dispatch, but their JUnit artifact is not yet downloaded and verified by apple-ci's verify-parity-evidence step."
+          }
         },
         "ios": {
-          "status": "planned",
-          "reason": "Authenticated TLS directory/candidate lineage and fixed ownership anchor; phase 1 MP-01/02/10 acceptance required per native surface."
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in DulcetKitIOSTests on iPhone simulator, unverified, removed and plain-HTTP addresses are rejected as verification sources while keeping the ownership anchor intact",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitIOSTests/unverifiedOrRemovedAndHTTPAddressesCannotBecomeAppleVerificationSources"
+            },
+            {
+              "observes": "in DulcetKitIOSTests on iPhone simulator, an HTTP-adopted account verifies through an admitted HTTPS route without mutating its frozen ownership anchor",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitIOSTests/httpAdoptedAccountVerifiesThroughItsAdmittedHTTPSInsteadOfItsFrozenAnchor"
+            }
+          ],
+          "reason": "Built: iPhone simulator exposes verification, restores enrolled ownership and invokes the shared directory and server-lineage checks. DulcetKitIOSTests covers verification-source and ownership-anchor rules in apple-ci; the full native enrollment and MP-09 UI proofs run in apple-conformance-connections* on full dispatch, but their JUnit artifact is not wired into apple-ci's parity evidence verifier yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "ios-connection-identity-parity-wiring",
+            "reason": "Native TLS/lineage enrollment and MP-09 UI proofs run on iPhone simulator in apple-conformance-connections* on full dispatch, but their JUnit artifact is not yet downloaded and verified by apple-ci's verify-parity-evidence step."
+          }
         },
         "ipados": {
-          "status": "planned",
-          "reason": "Authenticated TLS directory/candidate lineage and fixed ownership anchor; phase 1 MP-01/02/10 acceptance required per native surface."
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in DulcetKitIOSTests on iPad simulator (full apple-ci run), unverified, removed and plain-HTTP addresses are rejected as verification sources while keeping the ownership anchor intact",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitIOSTests/unverifiedOrRemovedAndHTTPAddressesCannotBecomeAppleVerificationSources"
+            },
+            {
+              "observes": "in DulcetKitIOSTests on iPad simulator (full apple-ci run), an HTTP-adopted account verifies through an admitted HTTPS route without mutating its frozen ownership anchor",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitIOSTests/httpAdoptedAccountVerifiesThroughItsAdmittedHTTPSInsteadOfItsFrozenAnchor"
+            }
+          ],
+          "reason": "Built: iPad simulator (full apple-ci run) exposes verification, restores enrolled ownership and invokes the shared directory and server-lineage checks. DulcetKitIOSTests covers verification-source and ownership-anchor rules in apple-ci; the full native enrollment and MP-09 UI proofs run in apple-conformance-connections* on full dispatch, but their JUnit artifact is not wired into apple-ci's parity evidence verifier yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "ipados-connection-identity-parity-wiring",
+            "reason": "Native TLS/lineage enrollment and MP-09 UI proofs run on iPad simulator (full apple-ci run) in apple-conformance-connections* on full dispatch, but their JUnit artifact is not yet downloaded and verified by apple-ci's verify-parity-evidence step."
+          }
         },
         "tvos": {
-          "status": "planned",
-          "reason": "Authenticated TLS directory/candidate lineage and fixed ownership anchor; phase 1 MP-01/02/10 acceptance required per native surface."
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in DulcetKitTVOSTests on Apple TV simulator, unverified, removed and plain-HTTP addresses are rejected as verification sources while keeping the ownership anchor intact",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitTVOSTests/unverifiedOrRemovedAndHTTPAddressesCannotBecomeAppleVerificationSources"
+            },
+            {
+              "observes": "in DulcetKitTVOSTests on Apple TV simulator, an HTTP-adopted account verifies through an admitted HTTPS route without mutating its frozen ownership anchor",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitTVOSTests/httpAdoptedAccountVerifiesThroughItsAdmittedHTTPSInsteadOfItsFrozenAnchor"
+            }
+          ],
+          "reason": "Built: Apple TV simulator exposes verification, restores enrolled ownership and invokes the shared directory and server-lineage checks. DulcetKitTVOSTests covers verification-source and ownership-anchor rules in apple-ci; the full native enrollment and MP-09 UI proofs run in apple-conformance-connections* on full dispatch, but their JUnit artifact is not wired into apple-ci's parity evidence verifier yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "tvos-connection-identity-parity-wiring",
+            "reason": "Native TLS/lineage enrollment and MP-09 UI proofs run on Apple TV simulator in apple-conformance-connections* on full dispatch, but their JUnit artifact is not yet downloaded and verified by apple-ci's verify-parity-evidence step."
+          }
         },
         "android": {
-          "status": "planned",
-          "reason": "Authenticated TLS directory/candidate lineage and fixed ownership anchor; phase 1 MP-01/02/10 acceptance required per native surface."
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "on the Android phone emulator in core-ci, preserving HTTPS upgrade keeps the saved ownership anchor, refuses a different server's candidate without offering destructive replacement, and never dials the old HTTP anchor after relaunch",
+              "workflow": "core-ci",
+              "job": "core-ci",
+              "test": "AndroidEmulatorAccountConnectProofTest/mp09PreservingUpgradeCancelAndDifferentServerRefusal"
+            },
+            {
+              "observes": "on the Android phone emulator in core-ci, preserving HTTPS enrollment keeps the ownership anchor and never dials HTTP in player, download or artwork requests",
+              "workflow": "core-ci",
+              "job": "core-ci",
+              "test": "AndroidConnectionOwnershipDeviceTest/mp10PreservingHttpsEnrollmentNeverDialsHttpInPlayerDownloadArtwork"
+            }
+          ],
+          "reason": "Built and exercised on the Android phone emulator in core-ci (MP-09 UI upgrade/refusal and MP-10 transport proofs). Kept partial pending full MP-01/02/10 acceptance review before shipping.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "android-connection-identity-ship-review",
+            "reason": "Emulator MP-09 and MP-10 proofs pass in core-ci on Android phone emulator; explicit acceptance review of MP-01/02/10 coverage is required before promoting to shipped."
+          }
         },
         "androidtv": {
-          "status": "planned",
-          "reason": "Authenticated TLS directory/candidate lineage and fixed ownership anchor; phase 1 MP-01/02/10 acceptance required per native surface."
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "on the Android TV emulator in core-ci, preserving HTTPS upgrade keeps the saved ownership anchor, refuses a different server's candidate without offering destructive replacement, and never dials the old HTTP anchor after relaunch",
+              "workflow": "core-ci",
+              "job": "core-ci",
+              "test": "AndroidTvEmulatorAccountConnectProofTest/mp09PreservingUpgradeCancelAndDifferentServerRefusal"
+            },
+            {
+              "observes": "on the Android TV emulator in core-ci, preserving HTTPS enrollment keeps the ownership anchor and never dials HTTP in player, download or artwork requests",
+              "workflow": "core-ci",
+              "job": "core-ci",
+              "test": "AndroidConnectionOwnershipDeviceTest/mp10PreservingHttpsEnrollmentNeverDialsHttpInPlayerDownloadArtwork"
+            }
+          ],
+          "reason": "Built and exercised on the Android TV emulator in core-ci (MP-09 UI upgrade/refusal and MP-10 transport proofs). Kept partial pending full MP-01/02/10 acceptance review before shipping.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "androidtv-connection-identity-ship-review",
+            "reason": "Emulator MP-09 and MP-10 proofs pass in core-ci on Android TV emulator; explicit acceptance review of MP-01/02/10 coverage is required before promoting to shipped."
+          }
         }
       }
     },
@@ -8004,28 +8148,142 @@
       ],
       "platforms": {
         "macos": {
-          "status": "planned",
-          "reason": "Phase 1 enrollment/preserving HTTPS adoption and phase 2 selection/removal UI require separate native evidence; MP-02/09/10."
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in DulcetKitTests on macOS, live route check results (Ready, Unavailable, DifferentServer) drive displayed route status without altering stored addresses or fabricating check timestamps",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitTests/actualConnectionCheckOverridesHistoricEnrollmentWithoutChangingItsAddress"
+            },
+            {
+              "observes": "in DulcetKitTests on macOS, DulcetConnectionAccessPresentation decorates unavailable routes with local-network denial only on an adapter answer without changing ownership or route addresses",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitTests/privacyDenialRequiresAnActualAdapterAnswerAndGrantClearsOnlyTheDecoration"
+            }
+          ],
+          "reason": "Built: Settings lists saved connections, verifies new HTTPS addresses, removes routes and observes selection changes. DulcetKitTests covers route-state and access presentation in apple-ci; the full native MP-09 UI proofs run in apple-conformance-connections* on full dispatch, but their JUnit artifact is not wired into apple-ci's parity evidence verifier yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "macos-multiple-connections-parity-wiring",
+            "reason": "Native Settings UI MP-09 proofs run on macOS in apple-conformance-connections* on full dispatch, but their JUnit artifact is not yet wired into apple-ci's verify-parity-evidence."
+          }
         },
         "ios": {
-          "status": "planned",
-          "reason": "Phase 1 enrollment/preserving HTTPS adoption and phase 2 selection/removal UI require separate native evidence; MP-02/09/10."
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in DulcetKitIOSTests on iPhone simulator, live route check results (Ready, Unavailable, DifferentServer) drive displayed route status without altering stored addresses or fabricating check timestamps",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitIOSTests/actualConnectionCheckOverridesHistoricEnrollmentWithoutChangingItsAddress"
+            },
+            {
+              "observes": "in DulcetKitIOSTests on iPhone simulator, DulcetConnectionAccessPresentation decorates unavailable routes with local-network denial only on an adapter answer without changing ownership or route addresses",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitIOSTests/privacyDenialRequiresAnActualAdapterAnswerAndGrantClearsOnlyTheDecoration"
+            }
+          ],
+          "reason": "Built: Settings lists saved connections, verifies new HTTPS addresses, removes routes and observes selection changes. DulcetKitIOSTests covers route-state and access presentation in apple-ci; the full native MP-09 UI proofs run in apple-conformance-connections* on full dispatch, but their JUnit artifact is not wired into apple-ci's parity evidence verifier yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "ios-multiple-connections-parity-wiring",
+            "reason": "Native Settings UI MP-09 proofs run on iPhone simulator in apple-conformance-connections* on full dispatch, but their JUnit artifact is not yet wired into apple-ci's verify-parity-evidence."
+          }
         },
         "ipados": {
-          "status": "planned",
-          "reason": "Phase 1 enrollment/preserving HTTPS adoption and phase 2 selection/removal UI require separate native evidence; MP-02/09/10."
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in DulcetKitIOSTests on iPad simulator (full apple-ci run), live route check results (Ready, Unavailable, DifferentServer) drive displayed route status without altering stored addresses or fabricating check timestamps",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitIOSTests/actualConnectionCheckOverridesHistoricEnrollmentWithoutChangingItsAddress"
+            },
+            {
+              "observes": "in DulcetKitIOSTests on iPad simulator (full apple-ci run), DulcetConnectionAccessPresentation decorates unavailable routes with local-network denial only on an adapter answer without changing ownership or route addresses",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitIOSTests/privacyDenialRequiresAnActualAdapterAnswerAndGrantClearsOnlyTheDecoration"
+            }
+          ],
+          "reason": "Built: Settings lists saved connections, verifies new HTTPS addresses, removes routes and observes selection changes. DulcetKitIOSTests covers route-state and access presentation in apple-ci; the full native MP-09 UI proofs run in apple-conformance-connections* on full dispatch, but their JUnit artifact is not wired into apple-ci's parity evidence verifier yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "ipados-multiple-connections-parity-wiring",
+            "reason": "Native Settings UI MP-09 proofs run on iPad simulator (full apple-ci run) in apple-conformance-connections* on full dispatch, but their JUnit artifact is not yet wired into apple-ci's verify-parity-evidence."
+          }
         },
         "tvos": {
-          "status": "planned",
-          "reason": "Phase 1 enrollment/preserving HTTPS adoption and phase 2 selection/removal UI require separate native evidence; MP-02/09/10."
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in DulcetKitTVOSTests on Apple TV simulator, live route check results (Ready, Unavailable, DifferentServer) drive displayed route status without altering stored addresses or fabricating check timestamps",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitTVOSTests/actualConnectionCheckOverridesHistoricEnrollmentWithoutChangingItsAddress"
+            },
+            {
+              "observes": "in DulcetKitTVOSTests on Apple TV simulator, DulcetConnectionAccessPresentation decorates unavailable routes with local-network denial only on an adapter answer without changing ownership or route addresses",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitTVOSTests/privacyDenialRequiresAnActualAdapterAnswerAndGrantClearsOnlyTheDecoration"
+            }
+          ],
+          "reason": "Built: Settings lists saved connections, verifies new HTTPS addresses, removes routes and observes selection changes. DulcetKitTVOSTests covers route-state and access presentation in apple-ci; the full native MP-09 UI proofs run in apple-conformance-connections* on full dispatch, but their JUnit artifact is not wired into apple-ci's parity evidence verifier yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "tvos-multiple-connections-parity-wiring",
+            "reason": "Native Settings UI MP-09 proofs run on Apple TV simulator in apple-conformance-connections* on full dispatch, but their JUnit artifact is not yet wired into apple-ci's verify-parity-evidence."
+          }
         },
         "android": {
-          "status": "planned",
-          "reason": "Phase 1 enrollment/preserving HTTPS adoption and phase 2 selection/removal UI require separate native evidence; MP-02/09/10."
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "on the Android phone emulator in core-ci, Connections lists enrolled routes, fails over on outage, removes routes down to offline while keeping cached library access, and explicitly re-adds HTTPS without changing the saved account",
+              "workflow": "core-ci",
+              "job": "core-ci",
+              "test": "AndroidEmulatorAccountConnectProofTest/mp09CurrentReceiptRemovalOfflineCacheAndExplicitReadd"
+            },
+            {
+              "observes": "in Android shared unit tests, a stale displayed route id cannot remove a same-named route after switching accounts",
+              "workflow": "core-ci",
+              "job": "core-ci",
+              "test": "ConnectionSettingsTest/staleDisplayedRouteIdCannotRemoveSameNamedRouteFromNewAccount"
+            }
+          ],
+          "reason": "Built and exercised on the Android phone emulator in core-ci (MP-09 Settings UI and shared ConnectionSettings tests). Kept partial pending full MP-02/09/10 acceptance review before shipping.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "android-multiple-connections-ship-review",
+            "reason": "Emulator MP-09 and shared ConnectionSettings proofs pass in core-ci on Android phone emulator; explicit acceptance review of MP-02/09/10 coverage is required before promoting to shipped."
+          }
         },
         "androidtv": {
-          "status": "planned",
-          "reason": "Phase 1 enrollment/preserving HTTPS adoption and phase 2 selection/removal UI require separate native evidence; MP-02/09/10."
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "on the Android TV emulator in core-ci, Connections lists enrolled routes, fails over on outage, removes routes down to offline while keeping cached library access, and explicitly re-adds HTTPS without changing the saved account",
+              "workflow": "core-ci",
+              "job": "core-ci",
+              "test": "AndroidTvEmulatorAccountConnectProofTest/mp09CurrentReceiptRemovalOfflineCacheAndExplicitReadd"
+            },
+            {
+              "observes": "in Android shared unit tests, a stale displayed route id cannot remove a same-named route after switching accounts",
+              "workflow": "core-ci",
+              "job": "core-ci",
+              "test": "ConnectionSettingsTest/staleDisplayedRouteIdCannotRemoveSameNamedRouteFromNewAccount"
+            }
+          ],
+          "reason": "Built and exercised on the Android TV emulator in core-ci (MP-09 Settings UI and shared ConnectionSettings tests). Kept partial pending full MP-02/09/10 acceptance review before shipping.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "androidtv-multiple-connections-ship-review",
+            "reason": "Emulator MP-09 and shared ConnectionSettings proofs pass in core-ci on Android TV emulator; explicit acceptance review of MP-02/09/10 coverage is required before promoting to shipped."
+          }
         }
       }
     },
@@ -8040,19 +8298,19 @@
       "platforms": {
         "macos": {
           "status": "planned",
-          "reason": "Phase 2 fixed preference and bounded network/failure-driven selection preserving cost/reconnect/breaker policy; MP-03/08."
+          "reason": "Built: production restores enrolled routes, authenticated requests acquire the selected route and report transport failures to ServerRouteCoordinator. Missing parity proof: AppleConnectionOwnershipTest runs in apple-conformance-connections* on full apple-ci dispatch, but its JUnit artifact is not wired into apple-ci's verify-parity-evidence yet."
         },
         "ios": {
           "status": "planned",
-          "reason": "Phase 2 fixed preference and bounded network/failure-driven selection preserving cost/reconnect/breaker policy; MP-03/08."
+          "reason": "Built: production restores enrolled routes, authenticated requests acquire the selected route and report transport failures to ServerRouteCoordinator. Missing parity proof: AppleConnectionOwnershipTest runs in apple-conformance-connections* on full apple-ci dispatch, but its JUnit artifact is not wired into apple-ci's verify-parity-evidence yet."
         },
         "ipados": {
           "status": "planned",
-          "reason": "Phase 2 fixed preference and bounded network/failure-driven selection preserving cost/reconnect/breaker policy; MP-03/08."
+          "reason": "Built: production restores enrolled routes, authenticated requests acquire the selected route and report transport failures to ServerRouteCoordinator. Missing parity proof: AppleConnectionOwnershipTest runs in apple-conformance-connections* on full apple-ci dispatch, but its JUnit artifact is not wired into apple-ci's verify-parity-evidence yet."
         },
         "tvos": {
           "status": "planned",
-          "reason": "Phase 2 fixed preference and bounded network/failure-driven selection preserving cost/reconnect/breaker policy; MP-03/08."
+          "reason": "Built: production restores enrolled routes, authenticated requests acquire the selected route and report transport failures to ServerRouteCoordinator. Missing parity proof: AppleConnectionOwnershipTest runs in apple-conformance-connections* on full apple-ci dispatch, but its JUnit artifact is not wired into apple-ci's verify-parity-evidence yet."
         },
         "android": {
           "status": "shipped",
@@ -8103,19 +8361,19 @@
       "platforms": {
         "macos": {
           "status": "planned",
-          "reason": "Phase 2 queue/listening identity continuity and new stream attempt at confirmed position; MP-04 per engine."
+          "reason": "Built: playback transport failures trigger a recovery attempt for the current queue item at the confirmed playback position through ApplePlaybackWireFacade. Missing parity proof: DulcetAppleConnectionIntegrationTest MP-04 cases run in apple-conformance-connections* on full apple-ci dispatch, but their JUnit artifact is not wired into apple-ci's verify-parity-evidence yet."
         },
         "ios": {
           "status": "planned",
-          "reason": "Phase 2 queue/listening identity continuity and new stream attempt at confirmed position; MP-04 per engine."
+          "reason": "Built: playback transport failures trigger a recovery attempt for the current queue item at the confirmed playback position through ApplePlaybackWireFacade. Missing parity proof: DulcetAppleConnectionIntegrationTest MP-04 cases run in apple-conformance-connections* on full apple-ci dispatch, but their JUnit artifact is not wired into apple-ci's verify-parity-evidence yet."
         },
         "ipados": {
           "status": "planned",
-          "reason": "Phase 2 queue/listening identity continuity and new stream attempt at confirmed position; MP-04 per engine."
+          "reason": "Built: playback transport failures trigger a recovery attempt for the current queue item at the confirmed playback position through ApplePlaybackWireFacade. Missing parity proof: DulcetAppleConnectionIntegrationTest MP-04 cases run in apple-conformance-connections* on full apple-ci dispatch, but their JUnit artifact is not wired into apple-ci's verify-parity-evidence yet."
         },
         "tvos": {
           "status": "planned",
-          "reason": "Phase 2 queue/listening identity continuity and new stream attempt at confirmed position; MP-04 per engine."
+          "reason": "Built: playback transport failures trigger a recovery attempt for the current queue item at the confirmed playback position through ApplePlaybackWireFacade. Missing parity proof: DulcetAppleConnectionIntegrationTest MP-04 cases run in apple-conformance-connections* on full apple-ci dispatch, but their JUnit artifact is not wired into apple-ci's verify-parity-evidence yet."
         },
         "android": {
           "status": "shipped",
@@ -8166,15 +8424,15 @@
       "platforms": {
         "macos": {
           "status": "planned",
-          "reason": "Phase 2 cross-address safe restart under same DownloadId and intent; MP-02/05/07 per executor; no byte-resume claim."
+          "reason": "Built: downloads capture route generation, report transport failure, wait for the active task and restart safely under the same download identity (discarding resume data on enrolled connections). Missing parity proof: DulcetAppleConnectionIntegrationTest MP-05 cases run in apple-conformance-connections* on full apple-ci dispatch, but their JUnit artifact is not wired into apple-ci's verify-parity-evidence yet."
         },
         "ios": {
           "status": "planned",
-          "reason": "Phase 2 cross-address safe restart under same DownloadId and intent; MP-02/05/07 per executor; no byte-resume claim."
+          "reason": "Built: downloads capture route generation, report transport failure, wait for the active task and restart safely under the same download identity (discarding resume data on enrolled connections). Missing parity proof: DulcetAppleConnectionIntegrationTest MP-05 cases run in apple-conformance-connections* on full apple-ci dispatch, but their JUnit artifact is not wired into apple-ci's verify-parity-evidence yet."
         },
         "ipados": {
           "status": "planned",
-          "reason": "Phase 2 cross-address safe restart under same DownloadId and intent; MP-02/05/07 per executor; no byte-resume claim."
+          "reason": "Built: downloads capture route generation, report transport failure, wait for the active task and restart safely under the same download identity (discarding resume data on enrolled connections). Missing parity proof: DulcetAppleConnectionIntegrationTest MP-05 cases run in apple-conformance-connections* on full apple-ci dispatch, but their JUnit artifact is not wired into apple-ci's verify-parity-evidence yet."
         },
         "tvos": {
           "status": "n/a",
@@ -8264,19 +8522,19 @@
       "platforms": {
         "macos": {
           "status": "planned",
-          "reason": "Phase 2 cache/My Library/retention/artwork/files and actual offline playback; MP-02/03/07."
+          "reason": "Built: route changes keep the account-bound reader, cache and artwork ownership intact. Missing parity proof: AppleConnectionOwnershipTest (MP-02/03) and DulcetAppleConnectionIntegrationTest (MP-07, non-tvOS) run in apple-conformance-connections* on full apple-ci dispatch, but their JUnit artifact is not wired into apple-ci's verify-parity-evidence yet (and tvOS has no downloads/offline-replay proof)."
         },
         "ios": {
           "status": "planned",
-          "reason": "Phase 2 cache/My Library/retention/artwork/files and actual offline playback; MP-02/03/07."
+          "reason": "Built: route changes keep the account-bound reader, cache and artwork ownership intact. Missing parity proof: AppleConnectionOwnershipTest (MP-02/03) and DulcetAppleConnectionIntegrationTest (MP-07, non-tvOS) run in apple-conformance-connections* on full apple-ci dispatch, but their JUnit artifact is not wired into apple-ci's verify-parity-evidence yet (and tvOS has no downloads/offline-replay proof)."
         },
         "ipados": {
           "status": "planned",
-          "reason": "Phase 2 cache/My Library/retention/artwork/files and actual offline playback; MP-02/03/07."
+          "reason": "Built: route changes keep the account-bound reader, cache and artwork ownership intact. Missing parity proof: AppleConnectionOwnershipTest (MP-02/03) and DulcetAppleConnectionIntegrationTest (MP-07, non-tvOS) run in apple-conformance-connections* on full apple-ci dispatch, but their JUnit artifact is not wired into apple-ci's verify-parity-evidence yet (and tvOS has no downloads/offline-replay proof)."
         },
         "tvos": {
           "status": "planned",
-          "reason": "Phase 2 cache/My Library/retention/artwork/files and actual offline playback; MP-02/03/07."
+          "reason": "Built: route changes keep the account-bound reader, cache and artwork ownership intact. Missing parity proof: AppleConnectionOwnershipTest (MP-02/03) and DulcetAppleConnectionIntegrationTest (MP-07, non-tvOS) run in apple-conformance-connections* on full apple-ci dispatch, but their JUnit artifact is not wired into apple-ci's verify-parity-evidence yet (and tvOS has no downloads/offline-replay proof)."
         },
         "android": {
           "status": "shipped",
@@ -8339,19 +8597,19 @@
       "platforms": {
         "macos": {
           "status": "planned",
-          "reason": "Phase 2 My Library/favourite/rating/Wishlist intents and play identities; MP-06, REST scrobbles remain at-least-once."
+          "reason": "Built: the production reader reconnects and flushes durable account changes through the route-aware transport. Missing parity proof: AppleConnectionOwnershipTest (MP-03) runs in apple-conformance-connections* on full apple-ci dispatch, but its JUnit artifact is not wired into apple-ci's verify-parity-evidence yet."
         },
         "ios": {
           "status": "planned",
-          "reason": "Phase 2 My Library/favourite/rating/Wishlist intents and play identities; MP-06, REST scrobbles remain at-least-once."
+          "reason": "Built: the production reader reconnects and flushes durable account changes through the route-aware transport. Missing parity proof: AppleConnectionOwnershipTest (MP-03) runs in apple-conformance-connections* on full apple-ci dispatch, but its JUnit artifact is not wired into apple-ci's verify-parity-evidence yet."
         },
         "ipados": {
           "status": "planned",
-          "reason": "Phase 2 My Library/favourite/rating/Wishlist intents and play identities; MP-06, REST scrobbles remain at-least-once."
+          "reason": "Built: the production reader reconnects and flushes durable account changes through the route-aware transport. Missing parity proof: AppleConnectionOwnershipTest (MP-03) runs in apple-conformance-connections* on full apple-ci dispatch, but its JUnit artifact is not wired into apple-ci's verify-parity-evidence yet."
         },
         "tvos": {
           "status": "planned",
-          "reason": "Phase 2 My Library/favourite/rating/Wishlist intents and play identities; MP-06, REST scrobbles remain at-least-once."
+          "reason": "Built: the production reader reconnects and flushes durable account changes through the route-aware transport. Missing parity proof: AppleConnectionOwnershipTest (MP-03) runs in apple-conformance-connections* on full apple-ci dispatch, but its JUnit artifact is not wired into apple-ci's verify-parity-evidence yet."
         },
         "android": {
           "status": "shipped",
@@ -8474,6 +8732,737 @@
         "androidtv": {
           "status": "n/a",
           "reason": "Server settings are not offered on a television."
+        }
+      }
+    },
+    {
+      "id": "account.device_code_sign_in",
+      "title": "Sign in with a code from another device",
+      "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#131-authentication",
+      "gates": [],
+      "conformance": [],
+      "platforms": {
+        "macos": {
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in DulcetKitTests on macOS, completing a join exchange after explicit approval issues a per-device key to the joining device; does not drive the macOS UI",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitTests/aNewPhoneGetsAKeyOfItsOwnAfterTheYes"
+            }
+          ],
+          "reason": "Built: Mac can sign in with a code from another device and approve another device from Account Settings. DulcetKitTests covers the join exchange and session protocol in apple-ci; no macOS UI test drives the code-entry flow yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "macos-device-code-sign-in-ui-proof",
+            "reason": "No macOS UI test in apple-ci drives entering or approving a device sign-in code end to end."
+          }
+        },
+        "ios": {
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in DulcetKitIOSTests on the iPhone simulator, completing a join exchange after explicit approval issues a per-device key; does not drive the iPhone UI",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitIOSTests/aNewPhoneGetsAKeyOfItsOwnAfterTheYes"
+            }
+          ],
+          "reason": "Built: iPhone can sign in with a code or approve another device (including scanning a TV QR code). DulcetKitIOSTests covers the join exchange protocol in apple-ci; no iPhone UI test drives the flow yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "ios-device-code-sign-in-ui-proof",
+            "reason": "No iPhone UI test in apple-ci drives entering a code or approving a joining device end to end."
+          }
+        },
+        "ipados": {
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in DulcetKitIOSTests on the iPad simulator (full apple-ci run), completing a join exchange after explicit approval issues a per-device key; does not drive the iPad UI",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitIOSTests/aNewPhoneGetsAKeyOfItsOwnAfterTheYes"
+            }
+          ],
+          "reason": "Built: iPad can sign in with a code and approve another device from Account Settings. DulcetKitIOSTests runs on iPad in full apple-ci runs covering the join exchange; no iPad UI test drives the flow yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "ipados-device-code-sign-in-ui-proof",
+            "reason": "No iPad UI test in apple-ci drives entering a code or approving a joining device end to end."
+          }
+        },
+        "tvos": {
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in DulcetKitTVOSTests on the Apple TV simulator, completing a join exchange after explicit approval issues a per-device key; does not drive the Apple TV UI",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitTVOSTests/aNewPhoneGetsAKeyOfItsOwnAfterTheYes"
+            }
+          ],
+          "reason": "Built: Apple TV displays a sign-in code and QR code for another signed-in device to approve. DulcetKitTVOSTests covers the join exchange in apple-ci; no Apple TV UI test drives the remote sign-in flow yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "tvos-device-code-sign-in-ui-proof",
+            "reason": "No Apple TV UI test in apple-ci drives displaying a join code and completing sign-in on tvOS."
+          }
+        },
+        "android": {
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in Android shared unit tests, a phone entering a TV join code requires explicit confirmation before handing over a device key",
+              "workflow": "core-ci",
+              "job": "core-ci",
+              "test": "JoinHelpingTest/aPhoneTypesTheTelevisionsCodeAndIsAsked"
+            },
+            {
+              "observes": "in Android shared unit tests, the join session tolerates wrong code tries within its bound and completes once the right code is entered",
+              "workflow": "core-ci",
+              "job": "core-ci",
+              "test": "JoinSessionTest/codeFromTheTvWithWrongTriesFirst"
+            }
+          ],
+          "reason": "Built: Android phone can sign in with a code and approve another device via code or QR scan (PhoneJoining). Shared join protocol tests run in core-ci; no Android phone UI or emulator test drives the screens yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "android-device-code-sign-in-ui-proof",
+            "reason": "No Android phone UI or emulator test in core-ci drives the code-entry or approval screens end to end."
+          }
+        },
+        "androidtv": {
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in Android shared unit tests, the TV join flow treats presenting the code as consent and completes without a second prompt",
+              "workflow": "core-ci",
+              "job": "core-ci",
+              "test": "JoinHelpingTest/onATelevisionTheCodeIsTheYes"
+            },
+            {
+              "observes": "in Android shared unit tests, a TV QR join session handles handover and request takeover safely",
+              "workflow": "core-ci",
+              "job": "core-ci",
+              "test": "JoinSessionTest/qrFromTheTvAndARequestThatWasTakenOver"
+            }
+          ],
+          "reason": "Built: Android TV shows a sign-in code and QR code on TvConnectScreen (TvJoining). Shared join protocol tests run in core-ci; no Android TV UI or emulator test drives the screen yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "androidtv-device-code-sign-in-ui-proof",
+            "reason": "No Android TV UI or emulator test in core-ci drives the TV join screen and sign-in handoff end to end."
+          }
+        }
+      }
+    },
+    {
+      "id": "account.devices",
+      "title": "See and sign out your devices",
+      "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#131-authentication",
+      "gates": [
+        "account:authenticated"
+      ],
+      "conformance": [],
+      "platforms": {
+        "macos": {
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in DulcetKitTests on macOS, a device whose key was revoked reports removal and keeps local music until the user signs out; does not test the Devices settings screen",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitTests/aRemovedDeviceSaysSoAndKeepsItsMusicUntilItSignsOut"
+            }
+          ],
+          "reason": "Built: Account Settings lists signed-in devices and revokes their access (DulcetAccountJoining, DulcetJoinModel). DulcetKitTests covers removed-device handling in apple-ci; no macOS UI test drives listing or revoking devices yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "macos-devices-ui-proof",
+            "reason": "No macOS UI test in apple-ci lists signed-in devices and revokes one against a disposable server."
+          }
+        },
+        "ios": {
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in DulcetKitIOSTests on the iPhone simulator, a device whose key was revoked reports removal and keeps local music until the user signs out; does not test the Devices screen",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitIOSTests/aRemovedDeviceSaysSoAndKeepsItsMusicUntilItSignsOut"
+            }
+          ],
+          "reason": "Built: Account Settings lists signed-in devices and revokes their access. DulcetKitIOSTests covers removed-device handling in apple-ci; no iPhone UI test drives listing or revoking devices yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "ios-devices-ui-proof",
+            "reason": "No iPhone UI test in apple-ci lists signed-in devices and revokes one against a disposable server."
+          }
+        },
+        "ipados": {
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in DulcetKitIOSTests on the iPad simulator (full apple-ci run), a device whose key was revoked reports removal and keeps local music until sign-out; does not test the iPad Devices screen",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitIOSTests/aRemovedDeviceSaysSoAndKeepsItsMusicUntilItSignsOut"
+            }
+          ],
+          "reason": "Built: Account Settings lists signed-in devices and revokes their access. DulcetKitIOSTests runs on iPad in full apple-ci runs covering removed-device handling; no iPad UI test drives listing or revoking devices yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "ipados-devices-ui-proof",
+            "reason": "No iPad UI test in apple-ci lists signed-in devices and revokes one against a disposable server."
+          }
+        },
+        "tvos": {
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in DulcetKitTVOSTests on the Apple TV simulator, a device whose key was revoked reports removal and keeps local state until sign-out; does not test the Apple TV Devices screen",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitTVOSTests/aRemovedDeviceSaysSoAndKeepsItsMusicUntilItSignsOut"
+            }
+          ],
+          "reason": "Built: Account Settings on Apple TV lists signed-in devices and revokes their access. DulcetKitTVOSTests covers removed-device handling in apple-ci; no Apple TV UI test drives listing or revoking devices yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "tvos-devices-ui-proof",
+            "reason": "No Apple TV UI test in apple-ci lists signed-in devices and revokes one by remote."
+          }
+        },
+        "android": {
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in Android shared unit tests, a revoked device reports that it can no longer admit another device; does not drive the PhoneAccount Devices screen",
+              "workflow": "core-ci",
+              "job": "core-ci",
+              "test": "JoinHelpingTest/aRemovedDeviceSaysThatItCannotLetAnybodyIn"
+            }
+          ],
+          "reason": "Built: Account Settings lists signed-in devices and revokes their access (PhoneAccount, PhoneJoining, OwnDevices). core-ci covers revoked-device behavior in shared unit tests; no Android phone UI or emulator test drives listing or revoking devices yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "android-devices-ui-proof",
+            "reason": "No Android phone UI or emulator test in core-ci opens the Devices screen and revokes a device."
+          }
+        },
+        "androidtv": {
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in Android shared unit tests, a revoked device reports that it can no longer admit another device; does not drive the TV Devices screen",
+              "workflow": "core-ci",
+              "job": "core-ci",
+              "test": "JoinHelpingTest/aRemovedDeviceSaysThatItCannotLetAnybodyIn"
+            }
+          ],
+          "reason": "Built: Android TV Account lists signed-in devices and revokes their access (TvLibrary, TvJoining, OwnDevices). core-ci covers revoked-device behavior in shared unit tests; no Android TV UI or emulator test drives listing or revoking devices yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "androidtv-devices-ui-proof",
+            "reason": "No Android TV UI or emulator test in core-ci opens the Devices screen and revokes a device by remote."
+          }
+        }
+      }
+    },
+    {
+      "id": "search.lyrics",
+      "title": "Search for songs by their lyrics",
+      "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#2951-search-by-lyric",
+      "gates": [
+        "account:authenticated",
+        "extension:dulcetLyricsSearch"
+      ],
+      "conformance": [],
+      "platforms": {
+        "macos": {
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in DulcetKitTests on macOS, SearchTopResultTests keeps the matched lyric line only on lyric-matched rows in top and mixed results; does not drive live server lyric search UI",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitTests/lyricBelongsToTheMatchOnly"
+            }
+          ],
+          "reason": "Built: Mac Search queries dulcetLyricsSearch on Dulcet Server and highlights matched lyric lines (DulcetSearchView). DulcetKitTests verifies lyric-line attachment in apple-ci; no live macOS UI search test exercises lyric matches yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "macos-lyrics-search-ui-proof",
+            "reason": "No macOS UI test in apple-ci searches a lyric line against Dulcet Server and verifies the rendered excerpt."
+          }
+        },
+        "ios": {
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in DulcetKitIOSTests on the iPhone simulator, SearchTopResultTests keeps the matched lyric line only on lyric-matched rows; does not drive live iPhone search UI",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitIOSTests/lyricBelongsToTheMatchOnly"
+            }
+          ],
+          "reason": "Built: iPhone Search queries dulcetLyricsSearch on Dulcet Server and highlights matched lyric lines. DulcetKitIOSTests verifies lyric-line attachment in apple-ci; no live iPhone UI search test exercises lyric matches yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "ios-lyrics-search-ui-proof",
+            "reason": "No iPhone UI test in apple-ci searches a lyric line against Dulcet Server and verifies the rendered excerpt."
+          }
+        },
+        "ipados": {
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in DulcetKitIOSTests on the iPad simulator (full apple-ci run), SearchTopResultTests keeps the matched lyric line only on lyric-matched rows; does not drive live iPad search UI",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitIOSTests/lyricBelongsToTheMatchOnly"
+            }
+          ],
+          "reason": "Built: iPad Search queries dulcetLyricsSearch on Dulcet Server and highlights matched lyric lines. DulcetKitIOSTests runs on iPad in full apple-ci runs; no live iPad UI search test exercises lyric matches yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "ipados-lyrics-search-ui-proof",
+            "reason": "No iPad UI test in apple-ci searches a lyric line against Dulcet Server and verifies the rendered excerpt."
+          }
+        },
+        "tvos": {
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in DulcetKitTVOSTests on the Apple TV simulator, SearchTopResultTests keeps the matched lyric line only on lyric-matched rows; does not drive live Apple TV search UI",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitTVOSTests/lyricBelongsToTheMatchOnly"
+            }
+          ],
+          "reason": "Built: Apple TV Search queries dulcetLyricsSearch on Dulcet Server and displays matched lyric lines. DulcetKitTVOSTests verifies lyric-line attachment in apple-ci; no live Apple TV UI search test exercises lyric matches yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "tvos-lyrics-search-ui-proof",
+            "reason": "No Apple TV UI test in apple-ci searches a lyric line against Dulcet Server by remote."
+          }
+        },
+        "android": {
+          "status": "planned",
+          "reason": "Not yet enabled in Android phone Search (core Search supports searchLyrics, which Android leaves off)."
+        },
+        "androidtv": {
+          "status": "planned",
+          "reason": "Not yet enabled in Android TV Search (core Search supports searchLyrics, which Android TV leaves off)."
+        }
+      }
+    },
+    {
+      "id": "playback.gapless",
+      "title": "Play songs without a gap",
+      "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#128-gapless-and-preload",
+      "gates": [
+        "account:authenticated"
+      ],
+      "conformance": [],
+      "platforms": {
+        "macos": {
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in DulcetKitTests on macOS, AVQueuePlayer preloaded successor advance preserves the incoming item mix from time zero; acoustic continuity across codecs and output hardware is not measured",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitTests/nativeQueueAdvanceKeepsIncomingMixFromTimeZero"
+            }
+          ],
+          "reason": "Built: DulcetAVPlayerEngine preloads the next queue item into AVQueuePlayer for uninterrupted transitions. DulcetKitTests exercises native queue advance in apple-ci; audible continuity across codecs and output hardware is not measured in CI.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "macos-gapless-end-to-end-proof",
+            "reason": "Unit tests verify AVQueuePlayer preloaded advance; end-to-end multi-codec continuity on real audio output is not measured in CI."
+          }
+        },
+        "ios": {
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in DulcetKitIOSTests on the iPhone simulator, AVQueuePlayer preloaded successor advance preserves the incoming item mix from time zero; acoustic output is not measured",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitIOSTests/nativeQueueAdvanceKeepsIncomingMixFromTimeZero"
+            }
+          ],
+          "reason": "Built: DulcetAVPlayerEngine preloads the next queue item into AVQueuePlayer. DulcetKitIOSTests exercises native queue advance on iPhone in apple-ci; audible continuity across codecs and output devices is not measured in CI.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "ios-gapless-end-to-end-proof",
+            "reason": "Simulator engine tests verify AVQueuePlayer preloaded advance; real-device acoustic continuity across codecs is not measured in CI."
+          }
+        },
+        "ipados": {
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in DulcetKitIOSTests on the iPad simulator (full apple-ci run), AVQueuePlayer preloaded successor advance preserves the incoming item mix from time zero; acoustic output is not measured",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitIOSTests/nativeQueueAdvanceKeepsIncomingMixFromTimeZero"
+            }
+          ],
+          "reason": "Built: DulcetAVPlayerEngine preloads the next queue item into AVQueuePlayer. DulcetKitIOSTests runs on iPad in full apple-ci runs; audible continuity across codecs and output devices is not measured in CI.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "ipados-gapless-end-to-end-proof",
+            "reason": "Simulator engine tests verify AVQueuePlayer preloaded advance; real-device acoustic continuity across codecs is not measured in CI."
+          }
+        },
+        "tvos": {
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in DulcetKitTVOSTests on the Apple TV simulator, AVQueuePlayer preloaded successor advance preserves the incoming item mix from time zero; acoustic output is not measured",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitTVOSTests/nativeQueueAdvanceKeepsIncomingMixFromTimeZero"
+            }
+          ],
+          "reason": "Built: DulcetAVPlayerEngine preloads the next queue item into AVQueuePlayer. DulcetKitTVOSTests exercises native queue advance on Apple TV in apple-ci; audible continuity across codecs and HDMI/AirPlay output is not measured in CI.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "tvos-gapless-end-to-end-proof",
+            "reason": "Simulator engine tests verify AVQueuePlayer preloaded advance; real-device acoustic continuity across codecs is not measured in CI."
+          }
+        },
+        "android": {
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in Android host tests in core-ci, AndroidPlaybackController preloads the next item on ExoPlayer and advances across a gapless boundary, recovering when the server returns; acoustic output is not measured",
+              "workflow": "core-ci",
+              "job": "core-ci",
+              "test": "AndroidGaplessPreloadTest/offlineBeforeGaplessTransitionAdvancesAndRecoversWhenServerReturns"
+            }
+          ],
+          "reason": "Built: AndroidPlaybackController preloads the next Media3 item for gapless transitions. AndroidGaplessPreloadTest runs in core-ci on the Android host runtime; audible continuity across codecs and device hardware is not measured in CI.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "android-gapless-device-proof",
+            "reason": "Host ExoPlayer tests cover preload and boundary transitions; real-device acoustic continuity across codecs is not measured in CI."
+          }
+        },
+        "androidtv": {
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in Android host tests in core-ci, the shared AndroidPlaybackController preloads the next item on ExoPlayer and advances across a gapless boundary; acoustic output is not measured",
+              "workflow": "core-ci",
+              "job": "core-ci",
+              "test": "AndroidGaplessPreloadTest/offlineBeforeGaplessTransitionAdvancesAndRecoversWhenServerReturns"
+            }
+          ],
+          "reason": "Built: Android TV shares AndroidPlaybackController's Media3 next-item preload. AndroidGaplessPreloadTest runs in core-ci on the Android host runtime; audible continuity on TV hardware is not measured in CI.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "androidtv-gapless-device-proof",
+            "reason": "Host ExoPlayer tests cover preload and boundary transitions; Android TV emulator and real-device acoustic continuity are not measured in CI."
+          }
+        }
+      }
+    },
+    {
+      "id": "playback.repeat",
+      "title": "Repeat one song or the whole queue",
+      "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#143-repeat-and-completion-interact",
+      "gates": [
+        "account:authenticated"
+      ],
+      "conformance": [],
+      "platforms": {
+        "macos": {
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in DulcetKitTests on macOS, the Playback menu enables and dispatches cycleRepeat from authoritative Now Playing state; does not drive player bar UI or repeat completion end to end",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitTests/playbackMenuEnablementAndActionsComeFromNowPlayingState"
+            }
+          ],
+          "reason": "Built: Mac player bar, Now Playing and Playback menu cycle Repeat Off, All and One (PlaybackQueueControllerTest covers core repeat semantics in :core:jvmTest). DulcetKitTests covers menu command wiring in apple-ci; no macOS UI test drives repeat cycling through playback completion yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "macos-repeat-ui-proof",
+            "reason": "No macOS UI test in apple-ci clicks Repeat and observes Repeat One or Repeat All playback completion."
+          }
+        },
+        "ios": {
+          "status": "planned",
+          "reason": "Built: Now Playing cycles Repeat Off, All and One (core repeat completion is covered by PlaybackQueueControllerTest in :core:jvmTest). Missing proof: no iPhone UI or iOS-specific test in apple-ci drives Repeat yet."
+        },
+        "ipados": {
+          "status": "planned",
+          "reason": "Built: Now Playing cycles Repeat Off, All and One (core repeat completion is covered by PlaybackQueueControllerTest in :core:jvmTest). Missing proof: no iPad UI or iPad-specific test in apple-ci drives Repeat yet."
+        },
+        "tvos": {
+          "status": "planned",
+          "reason": "Built: Apple TV Now Playing cycles Repeat Off, All and One by remote (core repeat completion is covered by PlaybackQueueControllerTest in :core:jvmTest). Missing proof: no Apple TV UI test in apple-ci drives Repeat yet."
+        },
+        "android": {
+          "status": "planned",
+          "reason": "Built: PhoneNowPlaying cycles Repeat Off, All and One (core repeat completion is covered by PlaybackQueueControllerTest and AndroidPlaybackControllerTest). Missing proof: no Android phone UI or emulator test in core-ci drives the Repeat control yet."
+        },
+        "androidtv": {
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in Android TV Compose tests in core-ci, D-pad navigation reaches Repeat from Play, announces its state and activates cycleRepeatMode",
+              "workflow": "core-ci",
+              "job": "core-ci",
+              "test": "TvNowPlayingControlsTest/shuffleAndRepeatAreReachedFromPlayAndSayTheirState"
+            }
+          ],
+          "reason": "Built: TvPlaybackActivity cycles Repeat Off, All and One by remote. TvNowPlayingControlsTest verifies remote focus, announcements and action dispatch in core-ci; no Android TV emulator proof verifies repeat playback completion yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "androidtv-repeat-emulator-proof",
+            "reason": "Compose unit tests verify TV remote navigation and Repeat dispatch; no emulator playback proof verifies Repeat One/All completion on Android TV."
+          }
+        }
+      }
+    },
+    {
+      "id": "downloads.playlists",
+      "title": "Keep a playlist downloaded",
+      "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#1452-playlist-downloads-and-browsing-downloaded",
+      "gates": [
+        "account:authenticated"
+      ],
+      "conformance": [],
+      "platforms": {
+        "macos": {
+          "status": "planned",
+          "reason": "Built: playlists can be marked to stay downloaded and show download status (DulcetPlaylistViews, DulcetCoreDownloads; core rules covered by PlaylistDownloadTest in :core:jvmTest). Missing proof: no macOS app test in apple-ci drives keeping a playlist downloaded yet."
+        },
+        "ios": {
+          "status": "planned",
+          "reason": "Built: playlists can be marked to stay downloaded and show download status (DulcetPlaylistViews, DulcetCoreDownloads; core rules covered by PlaylistDownloadTest in :core:jvmTest). Missing proof: no iPhone UI or integration test in apple-ci drives keeping a playlist downloaded yet."
+        },
+        "ipados": {
+          "status": "planned",
+          "reason": "Built: playlists can be marked to stay downloaded and show download status (DulcetPlaylistViews, DulcetCoreDownloads; core rules covered by PlaylistDownloadTest in :core:jvmTest). Missing proof: no iPad UI or integration test in apple-ci drives keeping a playlist downloaded yet."
+        },
+        "tvos": {
+          "status": "n/a",
+          "reason": "tvOS has no durable user-managed media download contract in v1."
+        },
+        "android": {
+          "status": "planned",
+          "reason": "Built: PhonePlaylists offers downloading and removing a playlist download and displaying its status (AndroidDownloads; core rules covered by PlaylistDownloadTest in :core:jvmTest). Missing proof: no Android phone UI or emulator test in core-ci drives playlist downloads yet."
+        },
+        "androidtv": {
+          "status": "planned",
+          "reason": "Built: TvLibrary offers downloading and removing a playlist download and displaying its status (AndroidDownloads; core rules covered by PlaylistDownloadTest in :core:jvmTest). Missing proof: no Android TV UI or emulator test in core-ci drives playlist downloads yet."
+        }
+      }
+    },
+    {
+      "id": "downloads.dolby_atmos",
+      "title": "Download Dolby Atmos mixes",
+      "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#dolby-atmos-dulcetatmos-v1",
+      "gates": [
+        "account:authenticated",
+        "extension:dulcetAtmos"
+      ],
+      "conformance": [],
+      "platforms": {
+        "macos": {
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in DulcetKitTests on macOS, DulcetMixDownload fetches an Atmos mix only when enabled, marked, advertised, not stored and not refused",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitTests/testMixPlanAndFill"
+            },
+            {
+              "observes": "in DulcetKitTests on macOS, a local Atmos decoder failure removes only the Atmos mix file, preserves the stereo download and retries stereo once",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitTests/testDirectLocalDecoderFailureDeletesOnlyTheMixAndRetriesOnce"
+            }
+          ],
+          "reason": "Built: Settings toggles downloading Dolby Atmos alongside the stereo file (DulcetOfflineLibrary, DulcetCoreDownloads). DulcetKitTests covers mix selection, validation and stereo fallback in apple-ci; no live macOS download proof fetches and plays a downloaded Atmos file in CI yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "macos-atmos-download-live-proof",
+            "reason": "Only DulcetKit unit tests run in apple-ci; no live macOS download-and-offline-playback proof exercises a real Atmos mix download."
+          }
+        },
+        "ios": {
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in DulcetKitIOSTests on the iPhone simulator, DulcetMixDownload fetches an Atmos mix only when enabled, marked, advertised, not stored and not refused",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitIOSTests/testMixPlanAndFill"
+            },
+            {
+              "observes": "in DulcetKitIOSTests on the iPhone simulator, a local Atmos decoder failure removes only the Atmos mix file, preserves the stereo download and retries stereo once",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitIOSTests/testDirectLocalDecoderFailureDeletesOnlyTheMixAndRetriesOnce"
+            }
+          ],
+          "reason": "Built: Settings toggles downloading Dolby Atmos alongside the stereo file on iPhone. DulcetKitIOSTests covers mix selection, validation and stereo fallback in apple-ci; no live iPhone download proof fetches and plays a downloaded Atmos file in CI yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "ios-atmos-download-live-proof",
+            "reason": "Only DulcetKit unit tests run on iPhone in apple-ci; no live iPhone download-and-offline-playback proof exercises a real Atmos mix download."
+          }
+        },
+        "ipados": {
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in DulcetKitIOSTests on the iPad simulator (full apple-ci run), DulcetMixDownload fetches an Atmos mix only when enabled, marked, advertised, not stored and not refused",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitIOSTests/testMixPlanAndFill"
+            },
+            {
+              "observes": "in DulcetKitIOSTests on the iPad simulator (full apple-ci run), a local Atmos decoder failure removes only the Atmos mix file, preserves the stereo download and retries stereo once",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitIOSTests/testDirectLocalDecoderFailureDeletesOnlyTheMixAndRetriesOnce"
+            }
+          ],
+          "reason": "Built: Settings toggles downloading Dolby Atmos alongside the stereo file on iPad. DulcetKitIOSTests runs on iPad in full apple-ci runs; no live iPad download proof fetches and plays a downloaded Atmos file in CI yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "ipados-atmos-download-live-proof",
+            "reason": "Only DulcetKit unit tests run on iPad in full apple-ci runs; no live iPad download-and-offline-playback proof exercises a real Atmos mix download."
+          }
+        },
+        "tvos": {
+          "status": "n/a",
+          "reason": "tvOS has no durable user-managed media download contract in v1."
+        },
+        "android": {
+          "status": "planned",
+          "reason": "Android does not download Dolby Atmos mixes yet."
+        },
+        "androidtv": {
+          "status": "planned",
+          "reason": "Android TV does not download Dolby Atmos mixes yet."
+        }
+      }
+    },
+    {
+      "id": "playback.airplay",
+      "title": "Choose an AirPlay speaker",
+      "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#129-audio-session-focus-and-route-policy",
+      "gates": [],
+      "conformance": [],
+      "platforms": {
+        "macos": {
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in DulcetKitTests on macOS, the Now Playing footer control list includes the AirPlay route picker alongside Lyrics and Up Next; does not verify OS speaker discovery or AirPlay audio routing",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitTests/theNowPlayingFooterOffersTheHeartAndLyricsOnEveryApplePlatform"
+            }
+          ],
+          "reason": "Built: Mac player bar and Now Playing embed the system AVRoutePickerView (DulcetPlayerRoutePicker). DulcetKitTests verifies the footer includes AirPlay in apple-ci; actual AirPlay speaker discovery and routing depend on OS/network hardware outside CI.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "macos-airplay-device-routing-proof",
+            "reason": "Real AirPlay speaker discovery and audio handoff require physical OS/network devices unavailable in hosted CI."
+          }
+        },
+        "ios": {
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in DulcetKitIOSTests on the iPhone simulator, the Now Playing footer control list includes the AirPlay route picker alongside Lyrics and Up Next; does not verify OS AirPlay routing",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitIOSTests/theNowPlayingFooterOffersTheHeartAndLyricsOnEveryApplePlatform"
+            }
+          ],
+          "reason": "Built: iPhone Now Playing embeds the system AVRoutePickerView (DulcetAirPlayRoutePicker). DulcetKitIOSTests verifies the footer includes AirPlay in apple-ci; actual AirPlay speaker discovery and routing depend on physical OS/network devices outside CI.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "ios-airplay-device-routing-proof",
+            "reason": "Real AirPlay speaker discovery and audio handoff require physical OS/network devices unavailable in hosted CI."
+          }
+        },
+        "ipados": {
+          "status": "partial",
+          "evidence": [
+            {
+              "observes": "in DulcetKitIOSTests on the iPad simulator (full apple-ci run), the Now Playing footer control list includes the AirPlay route picker alongside Lyrics and Up Next; does not verify OS AirPlay routing",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitIOSTests/theNowPlayingFooterOffersTheHeartAndLyricsOnEveryApplePlatform"
+            }
+          ],
+          "reason": "Built: iPad Now Playing embeds the system AVRoutePickerView (DulcetAirPlayRoutePicker). DulcetKitIOSTests runs on iPad in full apple-ci runs; actual AirPlay speaker discovery and routing depend on physical OS/network devices outside CI.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "ipados-airplay-device-routing-proof",
+            "reason": "Real AirPlay speaker discovery and audio handoff require physical OS/network devices unavailable in hosted CI."
+          }
+        },
+        "tvos": {
+          "status": "n/a",
+          "reason": "Apple TV omits an in-app AirPlay button because output selection lives in tvOS Control Center."
+        },
+        "android": {
+          "status": "n/a",
+          "reason": "AirPlay is an Apple-only audio routing system."
+        },
+        "androidtv": {
+          "status": "n/a",
+          "reason": "AirPlay is an Apple-only audio routing system."
+        }
+      }
+    },
+    {
+      "id": "playback.mini_player",
+      "title": "Floating mini player on Mac",
+      "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#3-surfaces",
+      "gates": [],
+      "conformance": [],
+      "platforms": {
+        "macos": {
+          "status": "planned",
+          "reason": "Built: Window > Mini Player (Option-Command-M) opens a compact floating window with artwork, transport, lyrics and Up Next, and an optional Keep Mini Player on Top toggle (DulcetMacApp, DulcetMacMiniPlayer). Missing proof: no macOS UI test in apple-ci opens or drives the Mini Player window yet."
+        },
+        "ios": {
+          "status": "n/a",
+          "reason": "A separate floating mini player window is macOS-only; iPhone uses the in-app Now Playing bar."
+        },
+        "ipados": {
+          "status": "n/a",
+          "reason": "A separate floating mini player window is macOS-only; iPad uses the in-app Now Playing bar."
+        },
+        "tvos": {
+          "status": "n/a",
+          "reason": "A separate floating mini player window is macOS-only; Apple TV uses full-screen Now Playing."
+        },
+        "android": {
+          "status": "n/a",
+          "reason": "A separate floating mini player window is macOS-only; Android uses the in-app Now Playing bar."
+        },
+        "androidtv": {
+          "status": "n/a",
+          "reason": "A separate floating mini player window is macOS-only; Android TV uses full-screen Now Playing."
         }
       }
     }
