@@ -1033,7 +1033,7 @@ public class AndroidPlaybackController internal constructor(
                 if (!downloaded && knownOffline && !shuffle) {
                     android.util.Log.d("DulcetPlayQueue", "refused offline generation=$generation")
                     if (generation == requestGeneration) {
-                        wantsPlay = previousWantsPlay; failure = DomainError.Transport.Unreachable; publish()
+                        dropHeldAdditions(); wantsPlay = previousWantsPlay; failure = DomainError.Transport.Unreachable; publish()
                     }
                     return@launch
                 }
@@ -1082,10 +1082,10 @@ public class AndroidPlaybackController internal constructor(
             // is of a queue nobody is waiting for.
             catch (error: AndroidPlaybackIOException) {
                 android.util.Log.d("DulcetPlayQueue", "failed playback-io current=${generation == requestGeneration}")
-                if (generation == requestGeneration) { dropHeldAdditions(); failure = error.error; publish() }
+                if (generation == requestGeneration) { dropHeldAdditions(); wantsPlay = previousWantsPlay; failure = error.error; publish() }
             } catch (_: Exception) {
                 android.util.Log.d("DulcetPlayQueue", "failed unexpected current=${generation == requestGeneration}")
-                if (generation == requestGeneration) { dropHeldAdditions(); failure = DomainError.Transport.Unreachable; publish() }
+                if (generation == requestGeneration) { dropHeldAdditions(); wantsPlay = previousWantsPlay; failure = DomainError.Transport.Unreachable; publish() }
             }
         }
     }
@@ -1123,8 +1123,18 @@ public class AndroidPlaybackController internal constructor(
 
     public fun play() {
         if (!live()) return
+        val resolving = resolution?.takeIf { it.isActive }
+        if (resolving != null) {
+            // A new selection is still being fetched: keep the wish to play without unpausing the outgoing track.
+            if (!waitingGuard.isActive) startWakeLock.hold().let { hold ->
+                resolving.invokeOnCompletion { startWakeLock.release(hold) }
+            }
+            wantsPlay = true; syncDataSourcePaused(); recordPlayRequested()
+            if (activePlan == null) publish()
+            return
+        }
         if (activePlan == null) {
-            val starting = startJob?.takeIf { it.isActive } ?: resolution?.takeIf { it.isActive }
+            val starting = startJob?.takeIf { it.isActive }
             if (starting != null) {
                 // Pause let go of the CPU, and a start begun while paused never held it.
                 if (!waitingGuard.isActive) startWakeLock.hold().let { hold ->

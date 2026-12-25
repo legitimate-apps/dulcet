@@ -1741,6 +1741,51 @@ class AndroidPlaybackControllerTest {
         }
     }
 
+    @Test fun playWhileResolvingANewSelectionNeverUnpausesTheOldPausedTrack() {
+        val releaseNew = kotlinx.coroutines.CompletableDeferred<Unit>()
+        Fixture(loadSong = { id ->
+            if (id == "b") {
+                releaseNew.await()
+                throw AndroidPlaybackIOException(DomainError.Transport.Unreachable)
+            }
+            song(id)
+        }).use { f ->
+            f.controller.playQueue(album("a"), 0, AndroidQueueSource.Album, "Album A", "album-a")
+            f.controller.pause()
+            assertFalse(f.probe.requested)
+            assertFalse(f.controller.state.value.playWhenReady)
+            val titleBefore = f.controller.state.value.title
+
+            f.controller.playQueue(album("b"), 0, AndroidQueueSource.Album, "Album B", "album-b")
+            // Mirrors Media3 calling play() immediately after onSetMediaItems while resolution is still suspended.
+            f.controller.play()
+            assertFalse(f.probe.requested, "Old paused track must not unpause while new selection resolves")
+            assertFalse(f.controller.state.value.playWhenReady)
+
+            releaseNew.complete(Unit)
+            assertFalse(f.probe.requested, "Old paused track must stay paused when new selection fails")
+            assertFalse(f.controller.state.value.playWhenReady)
+            assertEquals(titleBefore, f.controller.state.value.title)
+            assertEquals(listOf("a"), f.prepared.map { it.itemId.rawId })
+        }
+
+        val releaseGood = kotlinx.coroutines.CompletableDeferred<Unit>()
+        Fixture(loadSong = { id ->
+            if (id == "b") releaseGood.await()
+            song(id)
+        }).use { f ->
+            f.controller.playQueue(album("a"), 0, AndroidQueueSource.Album, "Album A", "album-a")
+            f.controller.pause()
+            f.controller.playQueue(album("b"), 0, AndroidQueueSource.Album, "Album B", "album-b")
+            f.controller.play()
+            assertFalse(f.probe.requested, "Old paused track must stay silent while new track loads")
+            releaseGood.complete(Unit)
+            assertEquals(listOf("a", "b"), f.prepared.map { it.itemId.rawId })
+            assertTrue(f.probe.requested, "New track plays once resolved")
+            assertTrue(f.controller.state.value.playWhenReady)
+        }
+    }
+
     @Test fun anUnplayableFormatIsTranscodedAndItsStreamIsNotSeekable() {
         Fixture(loadSong = { id -> song(id, suffix = "wma") }).use { f ->
             f.controller.playSong(OWNER, "wma-song", "Legacy format")
