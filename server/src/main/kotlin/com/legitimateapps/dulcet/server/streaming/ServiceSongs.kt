@@ -248,6 +248,8 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
                 val by = found.associate { it.id to it.artist }
                 val given = songs.filterTo(HashSet(), ::isId)
                 val lately = songs.takeLast(8).mapNotNullTo(HashSet(), by::get)
+                // Whoever has just connected a service while a station plays hears first what they were shown.
+                if (songs.isEmpty() && System.currentTimeMillis() - (services?.changedAt(userId) ?: 0) < JUST_NOW_MILLIS) found.maxByOrNull { it.weight }?.let { songs.add(it.id); given.add(it.id) }
                 val fresh = found.filter { it.id !in given }
                 val new = DailyTurn.spread(DailyTurn(seed).order(fresh, { it.id }, { it.weight }).asSequence(), found.size, if (all) 4 else 2, { it.artist })
                     .partition { it.artist !in lately }.let { (first, later) -> first + later }.iterator()
@@ -285,6 +287,21 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         val finder = finder ?: return
         if (!connected(userId) || quiet(userId)) return
         withTimeoutOrNull(FIRST_MILLIS) { while (finder.searching(userId, pool(station)) && finder.picks(userId, pool(station)).isEmpty()) delay(FIRST_LOOK_MILLIS) }
+    }
+
+    class Shown(val id: String, val title: String, val artist: String)
+
+    /**
+     * Up to three songs that [station] has beside the library's: with a service connected the ones it can
+     * play by now, else what it would find. A search that has just begun gets a moment.
+     */
+    suspend fun shown(userId: String, station: String, artists: () -> List<TasteArtist>): List<Shown> {
+        val finder = finder ?: return emptyList()
+        if (!connected(userId)) return withTimeoutOrNull(FIRST_MILLIS) { scope.async(Dispatchers.IO) { finder.finds(userId, pool(station), artists) }.await() }.orEmpty().map { Shown(it.id, it.row.title, it.row.artist) }
+        withTimeoutOrNull(FIRST_MILLIS) { while (finder.picks(userId, pool(station)).isEmpty()) delay(FIRST_LOOK_MILLIS) }
+        val picks = finder.picks(userId, pool(station)).sortedByDescending { it.weight }.take(3).map { it.id }
+        val songs = byId(userId, picks)
+        return picks.mapNotNull(songs::get).map { Shown(it.id, it.title, it.artist) }
     }
 
     /** Song elements for [ids] in their order, library songs and service songs side by side. */
@@ -496,8 +513,11 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         }
     }
 
+    /** Whether [id] is a song that was only shown to [userId], never to be played. */
+    fun isShown(userId: String, id: String) = id.startsWith(NewSongs.FIND) && finder?.cover(userId, id) != null
+
     suspend fun cover(userId: String, id: String, size: Int?): Image? {
-        val url = find(userId, id)?.cover ?: return null
+        val url = (if (id.startsWith(NewSongs.FIND)) finder?.cover(userId, id) else find(userId, id)?.cover) ?: return null
         val original = covers[url] ?: run {
             val response = http.sendAsync(HttpRequest.newBuilder(URI(url)).timeout(Duration.ofSeconds(15)).build(), HttpResponse.BodyHandlers.ofInputStream()).await()
             val bytes = withContext(Dispatchers.IO) { response.body().use { it.readNBytes(MAX_COVER + 1) } }
@@ -526,6 +546,7 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         private const val AHEAD = 2
         private const val FIRST = 5
         private const val FIRST_MILLIS = 8_000L
+        private const val JUST_NOW_MILLIS = 600_000L
         private const val FIRST_LOOK_MILLIS = 250L
         private const val KEEP_MILLIS = 90L * 86_400_000
         private const val LOOK_MILLIS = 60_000L
