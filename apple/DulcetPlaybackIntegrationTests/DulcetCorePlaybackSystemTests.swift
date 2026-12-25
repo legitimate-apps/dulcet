@@ -154,7 +154,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
 
         controller.send(.play)
         XCTAssertTrue(engine.emit(.playbackProgressBegan(attemptID: outgoing, wallClock: Date(), mediaPosition: 2)))
-        await seed.waitFor { controller.currentPresentation.nowPlaying?.isPlaying == true }
+        await seed.waitFor { queue.snapshot().snapshot?.currentSession?.phase == "Progressing" }
         XCTAssertEqual(requested, ["a", "b", "a", "b"], "The preload waits for the answer already on its way")
         XCTAssertEqual(engine.count("preload"), 0, "The successor needs its own exact metadata")
         try XCTUnwrap(replies.removeValue(forKey: "b"))(nil)
