@@ -15,9 +15,9 @@ extension DulcetPresentationStore {
         case .serverSection(.songs): library.server?.songs
         case .section(.genres): library.server?.genres
         case .serverSection(.playlists): library.server?.playlists
-        case .myLibrarySection(.artists): library.artists.count
-        case .myLibrarySection(.albums): library.albums.count
-        case .myLibrarySection(.songs): library.songs.count
+        case .myLibrarySection(.artists): library.unfilteredArtists.count
+        case .myLibrarySection(.albums): library.unfilteredAlbums.count
+        case .myLibrarySection(.songs): library.unfilteredSongs.count
         default: nil
         }
         return count == 0 ? nil : count
@@ -45,6 +45,12 @@ extension DulcetPresentationStore {
         case .section(.favourites), .downloaded:
             place = .myLibrary
             kind = nil
+#if os(iOS)
+        case let .libraryArtist(id):
+            let albums = DulcetLibraryArtistAlbum.albums(of: id, in: librarySession)
+            return albums.isEmpty ? nil
+                : DulcetStrings.libraryLine(DulcetLibraryPlace.myLibrary.title, DulcetLibraryArtistAlbum.summary(albums))
+#endif
 #if !os(tvOS)
         case .wishlist:
             place = .myLibrary

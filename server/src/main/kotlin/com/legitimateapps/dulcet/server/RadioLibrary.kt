@@ -33,6 +33,8 @@ class RadioLibrary private constructor(
         val year: Int?, val genres: List<String>, val christmas: Boolean,
         /** 1, or less for a live take, demo or remix the library holds no original of. */
         val fit: Double,
+        /** Its title for comparing, as [RadioLibrary.name] gives it. */
+        val name: String,
     ) { lateinit var pick: Pick }
     /** One playable copy of a song. */
     class Pick(val id: String, val song: Song, val albumId: String, val album: String)
@@ -176,7 +178,7 @@ class RadioLibrary private constructor(
                     val year = same.mapNotNull { copy -> if (copy.album == null || copy.album.collection) null else if (copy.album.known) copy.album.year else if (copy.album.reissue) null else copy.row.year }.minOrNull()
                     val song = Song(
                         best.row.artistId, best.row.albumArtistId, rounded(same.maxOf { it.row.listeners }), year, genresOf[best.row.id].orEmpty(),
-                        best.row.albumId in christmasAlbums || SeasonalAlbums.isChristmasSong(best.row.title), if (best.otherTake) 0.2 else 1.0,
+                        best.row.albumId in christmasAlbums || SeasonalAlbums.isChristmasSong(best.row.title), if (best.otherTake) 0.2 else 1.0, name(best.row.title),
                     )
                     for (copy in copies) {
                         val pick = Pick(copy.row.id, song, copy.row.albumId, copy.row.albumArtistId + " " + (copy.album?.title ?: copy.row.albumId))

@@ -18,6 +18,8 @@ public struct DulcetListenEntry: Codable, Equatable, Identifiable, Sendable {
 
     struct Media: Codable, Equatable, Sendable {
         var container: DulcetAudioContainer?
+        /// The song's format is `other`: said apart, since an app from before that case couldn't read the song at all.
+        var comesConverted: Bool?
         var albumID: String?
         var artistIDs: [String?]?
         var artworkKey: String?
@@ -42,7 +44,8 @@ public struct DulcetListenEntry: Codable, Equatable, Identifiable, Sendable {
         let artists = track.credits.filter { $0.role == .artist }
         self.init(id: id, title: track.title, artists: artists.map(\.name), album: track.albumTitle,
                   seconds: track.duration.map { $0 / .seconds(1) }, songID: track.id.rawID, serverToken: serverToken,
-                  media: Media(container: track.sourceContainer, albumID: track.albumID?.rawID,
+                  media: Media(container: track.sourceContainer == .other ? nil : track.sourceContainer,
+                               comesConverted: track.sourceContainer == .other ? true : nil, albumID: track.albumID?.rawID,
                                artistIDs: artists.map { $0.id?.rawID },
                                artworkKey: track.artwork.remoteReference?.artworkKey,
                                atmos: track.hasAtmosMix ? true : nil, gain: track.trackGainDb, peak: track.trackPeak))
@@ -57,7 +60,8 @@ public struct DulcetListenEntry: Codable, Equatable, Identifiable, Sendable {
             credits: artists.enumerated().map { place, name in
                 DulcetCredit(role: .artist, name: name, id: artistIDs.indices.contains(place) ? artistIDs[place].map(id) : nil)
             },
-            albumTitle: album, duration: seconds.map { .seconds($0) }, sourceContainer: media?.container, mediaSourceID: nil,
+            albumTitle: album, duration: seconds.map { .seconds($0) },
+            sourceContainer: media?.comesConverted == true ? .other : media?.container, mediaSourceID: nil,
             artwork: DulcetArtwork(seed: songID, palette: .indigoCoral, remoteReference: media?.artworkKey.map {
                 DulcetArtworkReference(serverID: providerInstanceID, artworkKey: $0, albumID: media?.albumID, isSong: true)
             }),

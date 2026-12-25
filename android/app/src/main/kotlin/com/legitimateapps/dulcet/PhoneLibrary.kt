@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet
 
+import com.legitimateapps.dulcet.library.toTrack
 import com.legitimateapps.dulcet.library.trackDisplayTitle
 import com.legitimateapps.dulcet.library.canBeQueued
 import androidx.compose.foundation.background
@@ -103,6 +104,8 @@ import com.legitimateapps.dulcet.core.AndroidLibraryPlayability
 import com.legitimateapps.dulcet.core.AndroidLibraryPublication
 import com.legitimateapps.dulcet.core.AndroidLibraryUnavailableReason
 import com.legitimateapps.dulcet.core.AndroidQueueInsertion
+import com.legitimateapps.dulcet.core.AndroidPlayingSource
+import com.legitimateapps.dulcet.core.AndroidQueueSource
 import com.legitimateapps.dulcet.library.ArtistPlayResult
 import com.legitimateapps.dulcet.library.LibraryHomeRowSurface
 import com.legitimateapps.dulcet.library.LibraryObservation
@@ -137,6 +140,7 @@ import com.legitimateapps.dulcet.library.titleResource
 import com.legitimateapps.dulcet.library.unavailableLine
 import com.legitimateapps.dulcet.search.SearchAccount
 import com.legitimateapps.dulcet.shared.R as SharedR
+import com.legitimateapps.dulcet.ui.LocalPlayingPage
 import com.legitimateapps.dulcet.ui.DulcetIcons
 import com.legitimateapps.dulcet.ui.RatingStars
 import com.legitimateapps.dulcet.ui.rememberArtwork
@@ -309,7 +313,7 @@ private fun ReportViewport(surface: LibrarySurface, publication: AndroidLibraryP
 private const val PAGE_AHEAD = 12
 
 @Composable
-internal fun ArtistsList(session: LibrarySession, actions: PhoneActions, myLibrary: MyLibrarySession? = null) {
+internal fun ArtistsList(account: SearchAccount, session: LibrarySession, actions: PhoneActions, myLibrary: MyLibrarySession? = null) {
     val controls = rememberLibraryCategory(session, "artists")
     val surface = rememberSurface(session, "artists") { openArtists() }
     val publication by surface.state.collectAsState()
@@ -330,7 +334,7 @@ internal fun ArtistsList(session: LibrarySession, actions: PhoneActions, myLibra
         itemsIndexed(current?.items.orEmpty(), key = { _, item -> item.rawId }) { position, item ->
             if (item is AndroidLibraryItem.Artist) {
                 val tag = "library.artists.item.$position"
-                ArtistRow(item, Modifier.testTag(tag), library = libraryAction(myLibrary, item, tag),
+                ArtistRow(account, item, Modifier.testTag(tag), library = libraryAction(myLibrary, item, tag),
                     onFavourite = { session.toggleFavourite(AndroidLibraryEntity(AndroidLibraryEntityKind.Artist, item.rawId)) },
                     favouriteTag = "$tag.favourite") {
                     actions.openArtist(item.rawId)
@@ -442,7 +446,7 @@ internal fun FavouritesList(account: SearchAccount, session: LibrarySession, act
         if (artists.isNotEmpty()) {
             item { SectionHeading(SharedR.string.library_favourites_artists, "library.favourites.artists") }
             itemsIndexed(artists, key = { _, artist -> "artist:" + artist.rawId }) { position, artist ->
-                ArtistRow(artist, Modifier.testTag("library.favourites.artist.$position"),
+                ArtistRow(account, artist, Modifier.testTag("library.favourites.artist.$position"),
                     onFavourite = { session.toggleFavourite(AndroidLibraryEntity(AndroidLibraryEntityKind.Artist, artist.rawId)) },
                     favouriteTag = "library.favourites.artist.$position.favourite") { actions.openArtist(artist.rawId) }
             }
@@ -543,7 +547,7 @@ internal enum class ServerNoticeCondition(val tone: NoticeTone, val titleResourc
 
 internal fun serverNoticeCondition(error: DomainError?): ServerNoticeCondition = when (error) {
     DomainError.Transport.Unreachable -> ServerNoticeCondition.Unreachable
-    is DomainError.Auth.InvalidCredentials -> ServerNoticeCondition.Refused
+    is DomainError.Auth.InvalidCredentials, is DomainError.Auth.DeviceRemoved -> ServerNoticeCondition.Refused
     else -> ServerNoticeCondition.Failed
 }
 
@@ -560,7 +564,7 @@ internal fun ServerStateNotice(
     bottomGap: Dp = DulcetSpacing.s,
 ) {
     val refused = condition == ServerNoticeCondition.Refused
-    val openAccount = LocalOpenAccount.current
+    val signIn = LocalAccountActions.current?.signInAgain ?: LocalOpenAccount.current
     val resources = libraryResources()
     val body = if (refused) stringResource(R.string.library_notice_sign_in)
         else stringResource(R.string.library_notice_device_music)
@@ -579,9 +583,10 @@ internal fun ServerStateNotice(
         condition.tone, title,
         modifier = Modifier.padding(start = DulcetSpacing.pageGutter, end = DulcetSpacing.pageGutter,
             top = DulcetSpacing.s, bottom = bottomGap),
-        body = detail,
-        actionLabel = if (refused) openAccount?.let { stringResource(SharedR.string.library_sign_in_again) } else action,
-        onAction = if (refused) openAccount ?: {} else onAction, actionTag = actionTag, titleTag = lineTag,
+        // Right after the first sign-in there is no music on this device to speak of.
+        body = detail.takeIf { condition != ServerNoticeCondition.Connecting },
+        actionLabel = if (refused) signIn?.let { stringResource(SharedR.string.library_sign_in_again) } else action,
+        onAction = if (refused) signIn ?: {} else onAction, actionTag = actionTag, titleTag = lineTag,
     )
 }
 
@@ -659,7 +664,8 @@ internal fun AlbumTrackRow(session: LibrarySession, current: AndroidLibraryPubli
         onOpenArtist = item.artistRawId?.let { id -> { actions.openArtist(id) } },
         download = TrackDownload(downloads[item.rawId],
             onDownload = { requests.download(listOf(item)) }.takeIf { item.downloadItem() != null },
-            onRemove = { requests.remove(listOf(item.rawId)) }),
+            onRemove = { requests.remove(listOf(item.rawId)) },
+            onDownloadNow = { requests.downloadNow(listOf(item)) }.takeIf { item.downloadItem() != null }),
         queue = actions.trackQueue(item, album),
         onRate = { session.setRating(AndroidLibraryEntity(AndroidLibraryEntityKind.Track, item.rawId), it) },
         library = trackLibraryAction(myLibrary, item)) {
@@ -742,6 +748,16 @@ internal fun AlbumScreen(
                     HorizontalDivider()
                     val albumTracks = shown.items.filterIsInstance<AndroidLibraryItem.Track>()
                     val state = AlbumDownloads.of(albumTracks, downloads)
+                    if (state.waitingForWiFi > 0) PhoneMenuItem(
+                        text = { Text(stringResource(SharedR.string.download_now)) },
+                        leadingIcon = { Icon(DulcetIcons.Download, null) },
+                        onClick = {
+                            open = false
+                            requests.downloadNow(albumTracks.filter {
+                                downloads[it.rawId]?.state == com.legitimateapps.dulcet.core.AndroidDownloadState.WaitingForWiFi
+                            })
+                        },
+                        modifier = Modifier.testTag("album.downloadNow"))
                     if (!state.anyRequested && state.downloadable > 0) PhoneMenuItem(
                         text = { Text(stringResource(SharedR.string.download_album)) },
                         leadingIcon = { Icon(DulcetIcons.Download, null) },
@@ -814,7 +830,8 @@ internal fun AlbumScreen(
                     }
                     if (album != null) {
                         val songs = album.songCount ?: tracks.size.takeIf { current.itemsState == AndroidLibraryItemsState.Present }
-                        val downloadStatus = resources.albumDownloadLine(AlbumDownloads.of(tracks, downloads))
+                        val albumDownloads = AlbumDownloads.of(tracks, downloads)
+                        val downloadStatus = resources.albumDownloadLine(albumDownloads)
                         // The header's actions keep the page's 16 dp keyline; this column's inset is for statements.
                         LibraryDetailHeader(
                             title = album.title,
@@ -833,11 +850,21 @@ internal fun AlbumScreen(
                                 album.durationMilliseconds?.takeIf { it > 0 }?.let { longDuration(it) }).metadataLine(),
                             statusLine = downloadStatus,
                             statusLineTag = downloadStatus?.let { "album.download.status" },
+                            status = if (!albumDownloads.isWaitingForWiFi) null else ({
+                                TextButton(
+                                    onClick = {
+                                        requests.downloadNow(tracks.filter {
+                                            downloads[it.rawId]?.state == com.legitimateapps.dulcet.core.AndroidDownloadState.WaitingForWiFi
+                                        })
+                                    },
+                                    modifier = Modifier.testTag("album.downloadNow.inline"),
+                                ) { Text(stringResource(SharedR.string.download_now)) }
+                            }),
                         ) {
                             PlayShuffleButtons(
                                 onPlay = { actions.playAlbum(current, 0, false) },
                                 onShuffle = { actions.playAlbum(current, 0, true) },
-                                enabled = anyPlayable, tagPrefix = "album")
+                                enabled = anyPlayable, tagPrefix = "album", page = AndroidPlayingSource(AndroidQueueSource.Album, album.rawId))
                         }
                     }
                 }
@@ -958,6 +985,7 @@ internal fun ArtistScreen(account: SearchAccount, session: LibrarySession, rawId
                     Box {
                         IconButton(onClick = { more = true }, modifier = Modifier.testTag("artist.menu")) { Icon(DulcetIcons.MoreVert, stringResource(R.string.playlist_track_menu)) }
                         DropdownMenu(more, { more = false }) {
+                            LocalCreateStation.current?.let { create -> CreateStationItem("artist", { more = false }) { create(rawId, artist.name, null) } }
                             PhoneMenuItem(text = { Text(stringResource(if (session.isPinned(artist)) SharedR.string.library_unpin else SharedR.string.library_pin)) },
                                 leadingIcon = { Icon(LibraryRowIcons.PushPin, null) }, onClick = { more = false; session.togglePin(artist) }, modifier = Modifier.testTag("artist.pin"))
                         }
@@ -979,14 +1007,15 @@ internal fun ArtistScreen(account: SearchAccount, session: LibrarySession, rawId
                             title = artist.name,
                             titleTag = "artist.title",
                             heroTitle = heroTitle,
-                            artwork = { Monogram(artist.name, modifier = Modifier.detailHeroArt()) },
+                            artwork = { ArtistPicture(account, artist.artworkKey, artist.name, modifier = Modifier.detailHeroArt()) },
                             metadata = albumCount,
                             artworkSpacing = DulcetSpacing.l,
                         ) {
                             // Whether anything can play is the tracks' playability, known once each album is
                             // open; if nothing can, the tap says so.
                             PlayShuffleButtons(onPlay = { if (albums.isNotEmpty()) play(current, false) else actions.playTracksFrom(topSongs?.items.orEmpty(), null, artist.name, false) }, onShuffle = { if (albums.isNotEmpty()) play(current, true) else actions.playTracksFrom(topSongs?.items.orEmpty(), null, artist.name, true) },
-                                enabled = collecting == null && (albums.isNotEmpty() || topSongs?.items.orEmpty().any { it is AndroidLibraryItem.Track && it.canBeQueued() }), tagPrefix = "artist")
+                                enabled = collecting == null && (albums.isNotEmpty() || topSongs?.items.orEmpty().any { it is AndroidLibraryItem.Track && it.canBeQueued() }), tagPrefix = "artist",
+                                page = AndroidPlayingSource(AndroidQueueSource.Artist, artist.rawId))
                         }
                         note?.let { StatementText(it, "artist.note") }
                         OutcomeLines(outcomeLines, target, "artist.outcome")
@@ -1193,6 +1222,7 @@ internal fun AlbumCard(
 
 @Composable
 internal fun ArtistRow(
+    account: SearchAccount,
     item: AndroidLibraryItem.Artist,
     modifier: Modifier,
     onFavourite: (() -> Unit)? = null,
@@ -1210,7 +1240,7 @@ internal fun ArtistRow(
                 Text(if (count != null && count > 0) pluralStringResource(R.plurals.library_album_count, count, count)
                     else stringResource(R.string.library_artist_kind))
             },
-            leadingContent = { CentredSlot { Monogram(item.name, DulcetSizes.rowArt) } },
+            leadingContent = { CentredSlot { ArtistPicture(account, item.artworkKey, item.name, DulcetSizes.rowArt) } },
             trailingContent = if (hasMenu) ({ TrailingSlot { IconButton({ menuOpen = true }, Modifier.testTag((library?.tag ?: favouriteTag?.removeSuffix(".favourite") ?: "artist") + ".menu")) {
                 Icon(DulcetIcons.MoreVert, stringResource(R.string.playlist_track_menu))
             } } }) else null,
@@ -1269,6 +1299,7 @@ internal fun TrackRow(
     onClick: () -> Unit,
 ) {
     val unavailable = track.playability == AndroidLibraryPlayability.UnavailableOffline
+    val createStation = LocalCreateStation.current
     val resources = libraryResources()
     val rowTag = rowTagOverride ?: favouriteTag?.removeSuffix(".favourite")
     val status = download?.status
@@ -1291,16 +1322,20 @@ internal fun TrackRow(
         trailing = if (onFavourite != null || onAddToPlaylist != null || download != null || queue != null || onRate != null || library != null || pin != null) ({
             TrackMenu(rowTag, onAddToPlaylist, download, queue.takeIf { !unavailable }, onRate?.let { TrackRating(track.rating, it) }, library,
                 onFavourite = onFavourite, favorite = track.favourite == true, favoriteTag = favouriteTag, pin = pin,
-                onOpenAlbum = onOpenAlbum, onOpenArtist = onOpenArtist)
+                onOpenAlbum = onOpenAlbum, onOpenArtist = onOpenArtist,
+                onStation = createStation?.let { create -> track.artistRawId?.takeIf { !unavailable }?.let { id -> { create(id, track.title.orEmpty(), track.toTrack(create.provider)) } } })
         }) else null,
         onClick = { if (unavailable) onUnavailable() else onClick() },
     )
 }
 
 @Composable
-internal fun PlayShuffleButtons(onPlay: () -> Unit, onShuffle: () -> Unit, enabled: Boolean, tagPrefix: String) {
+internal fun PlayShuffleButtons(onPlay: () -> Unit, onShuffle: () -> Unit, enabled: Boolean, tagPrefix: String,
+                                page: AndroidPlayingSource? = null) {
+    val playing = LocalPlayingPage.current?.takeIf { it.source == page }
     DetailActionButtons(
-        DetailAction(R.string.action_play, DulcetIcons.Play, "$tagPrefix.play", enabled, onPlay),
+        if (playing != null) DetailAction(R.string.action_pause, DulcetIcons.Pause, "$tagPrefix.play", true, playing.pause)
+        else DetailAction(R.string.action_play, DulcetIcons.Play, "$tagPrefix.play", enabled, onPlay),
         DetailAction(R.string.action_shuffle, DulcetIcons.Shuffle, "$tagPrefix.shuffle", enabled, onShuffle),
     )
 }
@@ -1311,6 +1346,14 @@ internal fun Artwork(account: SearchAccount, key: String?, title: String, size: 
                      entity: ArtworkEntity = ArtworkEntity.Album) {
     val pixels = size?.let { (it.value * 3).toInt() } ?: 512
     ArtworkFrame(rememberArtwork(account, key, pixels), stringResource(R.string.artwork_description, title), size, modifier, entity)
+}
+
+/** An artist's photo, over the first letter of their name while it loads or where there is none. */
+@Composable
+internal fun ArtistPicture(account: SearchAccount, key: String?, name: String, size: Dp? = null, modifier: Modifier = Modifier) {
+    val photo = rememberArtwork(account, key, size?.let { (it.value * 3).toInt() } ?: 512)
+    if (photo == null) Monogram(name, size, modifier)
+    else ArtworkFrame(photo, stringResource(R.string.artwork_description, name), size, modifier, ArtworkEntity.Artist)
 }
 
 @Composable
@@ -1364,6 +1407,7 @@ internal class TrackDownload(
     /** Null when the track has no download (its original file would not play here). */
     val onDownload: (() -> Unit)?,
     val onRemove: () -> Unit,
+    val onDownloadNow: (() -> Unit)? = null,
 )
 
 /**
@@ -1387,7 +1431,7 @@ internal class TrackPin(val pinned: Boolean, val tag: String, val toggle: () -> 
 private fun TrackMenu(tag: String?, onAddToPlaylist: (() -> Unit)?, download: TrackDownload? = null, queue: TrackQueue? = null,
                       rating: TrackRating? = null, library: TrackLibrary? = null,
                       onFavourite: (() -> Unit)? = null, favorite: Boolean = false, favoriteTag: String? = null, pin: TrackPin? = null,
-                      onOpenAlbum: (() -> Unit)? = null, onOpenArtist: (() -> Unit)? = null) {
+                      onOpenAlbum: (() -> Unit)? = null, onOpenArtist: (() -> Unit)? = null, onStation: (() -> Unit)? = null) {
     var open by remember { mutableStateOf(false) }
     var rateOpen by remember { mutableStateOf(false) }
     if (rateOpen && rating != null) RatingDialog(tag ?: "track", rating) { rateOpen = false }
@@ -1399,7 +1443,8 @@ private fun TrackMenu(tag: String?, onAddToPlaylist: (() -> Unit)?, download: Tr
             if (queue != null) QueueInsertionItems(tag ?: "track", { open = false }, queue.onPlayNext, queue.onAddToQueue)
             val hasLibraryOrNavigationActions = onFavourite != null || pin != null || library != null ||
                 onAddToPlaylist != null || rating != null || onOpenAlbum != null || onOpenArtist != null
-            if (queue != null && hasLibraryOrNavigationActions) HorizontalDivider()
+            if (onStation != null) CreateStationItem(tag ?: "track", { open = false }, onStation)
+            if ((queue != null || onStation != null) && hasLibraryOrNavigationActions) HorizontalDivider()
             if (onFavourite != null) PhoneMenuItem(
                 text = { Text(stringResource(if (favorite) R.string.library_favorite_remove else R.string.library_favorite_add)) },
                 leadingIcon = { Icon(if (favorite) DulcetIcons.Favourite else DulcetIcons.FavouriteBorder, null) },
@@ -1444,6 +1489,23 @@ private fun TrackMenu(tag: String?, onAddToPlaylist: (() -> Unit)?, download: Tr
                 modifier = Modifier.testTag((tag ?: "track") + ".menu.artist"),
             )
             if (download?.status != null) {
+                if (download.status.state == com.legitimateapps.dulcet.core.AndroidDownloadState.WaitingForWiFi && download.onDownloadNow != null) {
+                    PhoneMenuItem(
+                        text = { Text(stringResource(SharedR.string.download_now)) },
+                        leadingIcon = { Icon(DulcetIcons.Download, null) },
+                        onClick = { open = false; download.onDownloadNow.invoke() },
+                        modifier = Modifier.testTag((tag ?: "track") + ".menu.downloadNow"),
+                    )
+                } else if (download.status.needsAttention &&
+                    download.onDownload != null
+                ) {
+                    PhoneMenuItem(
+                        text = { Text(stringResource(SharedR.string.download_track)) },
+                        leadingIcon = { Icon(DulcetIcons.Download, null) },
+                        onClick = { open = false; download.onDownload.invoke() },
+                        modifier = Modifier.testTag((tag ?: "track") + ".menu.download"),
+                    )
+                }
                 if (queue != null || hasLibraryOrNavigationActions) HorizontalDivider()
                 PhoneMenuItem(
                     text = { Text(stringResource(SharedR.string.download_track_remove), color = MaterialTheme.colorScheme.error) },
@@ -1466,7 +1528,7 @@ private fun TrackMenu(tag: String?, onAddToPlaylist: (() -> Unit)?, download: Tr
  * at once and sent like a heart's; Done only closes. Tagged `<tag>.rating` and `<tag>.rating.done`.
  */
 @Composable
-private fun RatingDialog(tag: String, rating: TrackRating, close: () -> Unit) {
+internal fun RatingDialog(tag: String, rating: TrackRating, close: () -> Unit) {
     AlertDialog(
         onDismissRequest = close,
         title = { Text(stringResource(SharedR.string.library_rating)) },
@@ -1481,6 +1543,15 @@ private fun RatingDialog(tag: String, rating: TrackRating, close: () -> Unit) {
         },
     )
 }
+
+/** Create Station (spec §18.5) as a menu item, tagged `<tag>.menu.station`. */
+@Composable
+internal fun CreateStationItem(tag: String, close: () -> Unit, onStation: () -> Unit) = PhoneMenuItem(
+    text = { Text(stringResource(SharedR.string.station_create)) },
+    leadingIcon = { Icon(DulcetIcons.Radio, null) },
+    onClick = { close(); onStation() },
+    modifier = Modifier.testTag("$tag.menu.station"),
+)
 
 /** Play Next and Add to Queue as menu items, tagged `<tag>.menu.playNext` and `<tag>.menu.addToQueue`. */
 @Composable

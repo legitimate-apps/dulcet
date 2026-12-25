@@ -101,7 +101,7 @@ final class DulcetMacAccountConnectStatesAppTest: XCTestCase {
         try await waitUntil(timeout: .seconds(15), "security error: state=\(store.snapshot.state)") {
             store.snapshot.state == .accountErrorSecurity
         }
-        _ = try await shipping.element(labelled: "Local HTTP Is Not Allowed")
+        _ = try await shipping.element(labelled: "This Address Isn’t Encrypted")
         XCTAssertNil(shipping.firstElement(labelled: "Check the Server Address"))
         print("DULCET MAC ACCOUNT STATE reached=error-security state=\(store.snapshot.state.rawValue)")
 
@@ -111,7 +111,7 @@ final class DulcetMacAccountConnectStatesAppTest: XCTestCase {
         try await waitUntil(timeout: .seconds(45), "transport error: state=\(store.snapshot.state)") {
             store.snapshot.state == .accountErrorTransport
         }
-        _ = try await shipping.element(labelled: "The Server Could Not Be Reached")
+        _ = try await shipping.element(labelled: "Can’t Reach the Server")
         print("DULCET MAC ACCOUNT STATE reached=error-transport state=\(store.snapshot.state.rawValue)")
 
         // 5. Authentication error: the server's own answer to a wrong password.
@@ -120,8 +120,8 @@ final class DulcetMacAccountConnectStatesAppTest: XCTestCase {
         try await waitUntil(timeout: .seconds(45), "authentication error: state=\(store.snapshot.state)") {
             store.snapshot.state == .accountErrorAuthentication
         }
-        _ = try await shipping.element(labelled: "The Username or Password Was Not Accepted")
-        XCTAssertNil(shipping.firstElement(labelled: "The Server Could Not Be Reached"))
+        _ = try await shipping.element(labelled: "Wrong Username or Password")
+        XCTAssertNil(shipping.firstElement(labelled: "Can’t Reach the Server"))
         print("DULCET MAC ACCOUNT STATE reached=error-authentication state=\(store.snapshot.state.rawValue)")
 
         // 6. Protocol error: the server's web-player address answers, but not as OpenSubsonic.
@@ -130,7 +130,7 @@ final class DulcetMacAccountConnectStatesAppTest: XCTestCase {
         try await waitUntil(timeout: .seconds(45), "protocol error: state=\(store.snapshot.state)") {
             store.snapshot.state == .accountErrorProtocol
         }
-        _ = try await shipping.element(labelled: "This Is Not an OpenSubsonic Endpoint")
+        _ = try await shipping.element(labelled: "This Isn’t a Music Server Dulcet Knows")
         print("DULCET MAC ACCOUNT STATE reached=error-protocol state=\(store.snapshot.state.rawValue)")
 
         // 7. Server error: `ping` answered with an OpenSubsonic error the account is not at fault for.
@@ -141,7 +141,7 @@ final class DulcetMacAccountConnectStatesAppTest: XCTestCase {
         try await waitUntil(timeout: .seconds(45), "server error: state=\(store.snapshot.state)") {
             store.snapshot.state == .accountErrorServer
         }
-        _ = try await shipping.element(labelled: "The Server Rejected Account Setup")
+        _ = try await shipping.element(labelled: "The Server Couldn’t Sign You In")
         let answered = try await proxy.serverErrorsAnswered()
         XCTAssertGreaterThan(answered, 0, "The server error shown must be the answer the proxy gave")
         proxy.disarmServerError()

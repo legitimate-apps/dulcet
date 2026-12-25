@@ -165,6 +165,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     internal val songOrders = com.legitimateapps.dulcet.server.api.SongOrders(db, access)
     internal val catalogCounts = com.legitimateapps.dulcet.server.api.CatalogCounts(db, access, catalog)
     val home = HomeRecommendations(this)
+    val radioSkips = RadioSkips(db)
     val radio = RadioStations(this)
     val discoverHttp = com.legitimateapps.dulcet.server.discover.PoliteHttp()
     val discoverCache = com.legitimateapps.dulcet.server.discover.DiscoverCache(db)
@@ -206,7 +207,8 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     override fun close() { serviceSongs.close(); playlistMaker.close(); smartPlaylists.close(); mp3Cache.close(); lyricsSearch.close(); loudness?.close(); firstYears?.close(); coversAhead?.close(); discover.close(); charts.close(); discoverCache.close(); integrations.close();wishFulfilment.close();wishJobs.close();lidarrWishes.close();artistPopularity.close();similarArtists.close();firstReleases.close();discoverHttp.close() }
     val artwork = Artwork(db, config.musicFolder, config.dataFolder.resolve("cache"), config.ffmpeg, access, playlistPictures::covers, integrations.takeIf { it.configured }, apiMedia.pictureFolder).also { it.kept = apiMedia::picture }
     val transcoder = Transcoder(config.ffmpeg)
-    internal val wholeSongs = com.legitimateapps.dulcet.server.media.WholeSongs()
+    internal val openSongs = com.legitimateapps.dulcet.server.media.OpenSongs()
+    internal val wholeSongs = com.legitimateapps.dulcet.server.media.WholeSongs(openSongs)
     internal val mp3Cache = com.legitimateapps.dulcet.server.media.Mp3Cache(transcoder)
     private var loudness: com.legitimateapps.dulcet.server.media.Loudness? = null
     fun startLoudness() {

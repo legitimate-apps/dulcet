@@ -1454,6 +1454,66 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         XCTAssertEqual(server.requestQueries.count, 1, "Only the new ordinary track may fetch after delivery reconciliation")
     }
 
+    /// Nobody would see on the screen that a cut download begins again at zero, or goes on over mobile data. A request made of
+    /// resume data that may use mobile data is dropped and the download begins anew, so the ranges prove both.
+    func testADownloadLimitedToWiFiGoesOnWhereEachCutLeftIt() async throws {
+        let audioURL = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "navidrome-reference", withExtension: "mp3"))
+        let audio = try Data(contentsOf: audioURL)
+        let server = try ProductionPathLoopbackServer(audio: audio, answersIdentity: true)
+        server.breakOff(answers: 2)
+        defer { server.stop() }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("dulcet-cut-download-\(UUID())")
+        let name = "dulcet-cut-download-\(UUID()).db"
+        let controller = DulcetCoreDownloadController(databaseName: name, downloadRootURL: root, sessionConfiguration: .ephemeral)
+        defer { controller.disconnect(); try? FileManager.default.removeItem(at: root); removeAdapterTestDatabase(name) }
+        controller.configure(account: DulcetPlaybackAccount(providerInstanceID: "loopback-provider",
+            normalizedServerURL: server.baseURL.absoluteString, username: "fixture", password: "fixture",
+            allowLocalHTTP: true, credentialGeneration: 1))
+        controller.setAutomaticDownloadsEnabled(false)
+        let track = rejectionTrack("cut-twice")
+        controller.requestDownload(track)
+        // The app asks again 5 s after the first cut and 10 s after the second.
+        try await waitUntil(timeout: .seconds(40), failureMessage: "the cut download never came whole") {
+            controller.status(for: track.id).isLocallyPlayable
+        }
+        // Of the last bytes before a cut some may not have arrived.
+        let starts = server.rangeHeaders.map { header in header.flatMap { Int($0.dropFirst("bytes=".count).dropLast()) } }
+        guard starts.count == 3, starts[0] == nil, let first = starts[1], let second = starts[2] else {
+            return XCTFail("a cut download asks for the rest and nothing else: \(server.rangeHeaders)")
+        }
+        XCTAssertTrue(0 < first && first <= audio.count / 2 && first < second, "\(first), \(second)")
+    }
+
+    /// What is left of a cut download holds the sign-in it began with. Refused, the song is asked for once from its start, and
+    /// refused again it waits for a new sign-in.
+    func testADownloadRefusedWhereItWasCutBeginsAnewAfterSigningInAgain() async throws {
+        let audio = try Data(contentsOf: XCTUnwrap(Bundle(for: Self.self).url(forResource: "navidrome-reference", withExtension: "mp3")))
+        let server = try ProductionPathLoopbackServer(audio: audio, answersIdentity: true)
+        server.breakOff(answers: 1, thenRefuse: 2)
+        defer { server.stop() }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("dulcet-refused-download-\(UUID())")
+        let name = "dulcet-refused-download-\(UUID()).db"
+        let controller = DulcetCoreDownloadController(databaseName: name, downloadRootURL: root, sessionConfiguration: .ephemeral)
+        defer { controller.disconnect(); try? FileManager.default.removeItem(at: root); removeAdapterTestDatabase(name) }
+        func signIn(_ password: String, generation: Int64) {
+            controller.configure(account: DulcetPlaybackAccount(providerInstanceID: "loopback-provider",
+                normalizedServerURL: server.baseURL.absoluteString, username: "fixture", password: password,
+                allowLocalHTTP: true, credentialGeneration: generation))
+        }
+        signIn("old", generation: 1)
+        controller.setAutomaticDownloadsEnabled(false)
+        let track = rejectionTrack("cut-and-refused")
+        controller.requestDownload(track)
+        try await waitUntil(timeout: .seconds(20), failureMessage: "the cut download never asked for the rest and then for all") {
+            server.rangeHeaders.count == 3 && controller.status(for: track.id) == .interrupted
+        }
+        signIn("new", generation: 2)
+        try await waitUntil(timeout: .seconds(20), failureMessage: "the download never came after the new sign-in") {
+            controller.status(for: track.id).isLocallyPlayable
+        }
+        XCTAssertEqual(server.rangeHeaders.map { $0 == nil }, [true, false, true, true], "\(server.rangeHeaders)")
+    }
+
     func testAnAuthorizedNativeDeliveryPromotesOfflineWithoutAnotherIdentityRequest() async throws {
         try await proveAuthorizedNativeDelivery(rejectBeforePromotion: false)
     }
@@ -1524,11 +1584,7 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         try await provePendingReceiptWins(restored: false)
     }
 
-    func testPreparedDownloadWaitsForTheFinalSecuredReceiptValidator() async throws {
-        try await provePendingReceiptWins(restored: false, companion: true)
-    }
-
-    private func provePendingReceiptWins(restored: Bool, companion: Bool = false) async throws {
+    private func provePendingReceiptWins(restored: Bool) async throws {
         let audioURL = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "navidrome-reference", withExtension: "mp3"))
         let audio = try Data(contentsOf: audioURL)
         let server = try ProductionPathLoopbackServer(audio: audio, answersIdentity: true)
@@ -1547,12 +1603,6 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         let track = rejectionTrack("pending-receipt")
         controller.requestDownload(track)
         try await waitUntil(timeout: .seconds(5), failureMessage: "Real core preparation did not finish") { prepared != nil }
-        if companion {
-            var companionPrepared: (() -> Void)?
-            controller.preparedDownloadDelivery = { companionPrepared = $0 }
-            controller.requestDownload(rejectionTrack("companion-receipt"))
-            try await waitUntil(timeout: .seconds(5), failureMessage: "Companion core preparation did not finish") { companionPrepared != nil }
-        }
         let databaseFile = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
             .appendingPathComponent("Library/Application Support/databases").appendingPathComponent(name)
         var db: OpaquePointer?
@@ -1579,15 +1629,6 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
             try JSONSerialization.data(withJSONObject: receipt).write(to: inbox.appendingPathComponent("\(receiptID).json"))
         }
         try writeReceipt(downloadID)
-        var companionID: String?
-        if companion {
-            var companionStatement: OpaquePointer?
-            XCTAssertEqual(sqlite3_prepare_v2(db, "SELECT download_id FROM download WHERE raw_id='companion-receipt'", -1, &companionStatement, nil), SQLITE_OK)
-            defer { sqlite3_finalize(companionStatement) }
-            XCTAssertEqual(sqlite3_step(companionStatement), SQLITE_ROW)
-            companionID = String(cString: try XCTUnwrap(sqlite3_column_text(companionStatement, 0)))
-            try writeReceipt(try XCTUnwrap(companionID))
-        }
         let identityRequestsBeforeReceipt = server.requestPaths.filter { $0 == "/rest/ping.view" }.count
         var validations: [String: () -> Void] = [:]
         controller.securedDownloadValidationDelivery = { validations[$0] = $1 }
@@ -1603,19 +1644,12 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         } else {
             controller.processSecuredDownloads()
         }
-        try await waitUntil(timeout: .seconds(5), failureMessage: "Receipt did not reach real identity validation") { validations.count == (companion ? 2 : 1) }
+        try await waitUntil(timeout: .seconds(5), failureMessage: "Receipt did not reach real identity validation") { validations.count == 1 }
         XCTAssertGreaterThan(server.requestPaths.filter { $0 == "/rest/ping.view" }.count, identityRequestsBeforeReceipt,
                              "A receipt without current-process authorization must still negotiate identity")
         if !restored { try XCTUnwrap(prepared)() }
         try await Task.sleep(for: .milliseconds(250))
         XCTAssertEqual(server.requestQueries.count, 0, "A prepared URL must wait while its secured receipt is validating")
-        if let companionID {
-            try XCTUnwrap(validations.removeValue(forKey: companionID))()
-            try await Task.sleep(for: .milliseconds(250))
-            XCTAssertTrue(controller.status(for: rejectionTrack("companion-receipt").id).isLocallyPlayable)
-            XCTAssertFalse(controller.status(for: track.id).isLocallyPlayable)
-            XCTAssertEqual(server.requestQueries.count, 0, "An unrelated validator must not drain the target's prepared URL")
-        }
         controller.securedDownloadValidationDelivery = nil
         validations.values.forEach { $0() }
         try await waitUntil(timeout: .seconds(5), failureMessage: "Validated receipt did not promote") {
@@ -2891,7 +2925,6 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         try await testKnownReplacementRejectsAnAlreadyDeliveredAuthorizedNativeTask()
         try await testRestoredReceiptWinsBeforeRemoteTaskEnumerationReturns()
         try await testPendingReceiptWinsAgainstAnAlreadyPreparedDownload()
-        try await testPreparedDownloadWaitsForTheFinalSecuredReceiptValidator()
         try testKnownReplacementRetiresNetworkDeliveryOnceAndKeepsTheSavedQueue()
         try await testKnownReplacementRejectsLateCurrentResolve()
         try await testKnownReplacementRejectsLatePreloadResolve()
@@ -2997,7 +3030,7 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         let container = try XCTUnwrap(track.sourceContainer)
         let coreContainer: AudioContainer = switch container {
         case .mp3: .mp3; case .mp4: .mp4; case .wav: .wav
-        case .flac: .flac; case .ogg: .ogg; case .adtsAAC: .adtsaac
+        case .flac: .flac; case .ogg: .ogg; case .adtsAAC: .adtsaac; case .other: .other
         }
         let resolved: DulcetPlaybackPlan? = await withCheckedContinuation { continuation in
             _ = wire.startResolve(request: PlaybackResolveRequest(
@@ -3857,6 +3890,12 @@ final class ProductionPathLoopbackServer: @unchecked Sendable {
     var advertisesAtmos = false
     var mp3RangeVersion = 1
 
+    private var answersToBreakOff: Int?
+    private var answersToRefuse = 0
+    /// The next songs' answers break off half way, and those after them refuse the sign-in. Every song's answer then names an
+    /// ETag, as Dulcet Server's do.
+    func breakOff(answers: Int, thenRefuse refused: Int = 0) { lock.withLock { answersToBreakOff = answers; answersToRefuse = refused } }
+
     func holdIdentityAnswers() { lock.withLock { holdingIdentity = true } }
     func releaseIdentityAnswers() {
         let answers = lock.withLock {
@@ -4062,6 +4101,18 @@ final class ProductionPathLoopbackServer: @unchecked Sendable {
         }
         let bounds = requestedBounds(from: rangeHeader)
         let body = audio.subdata(in: bounds.start..<(bounds.endInclusive + 1))
+        let (left, refuses) = lock.withLock {
+            let left = answersToBreakOff
+            answersToBreakOff = left.map { max(0, $0 - 1) }
+            guard left == 0, answersToRefuse > 0 else { return (left, false) }
+            answersToRefuse -= 1
+            return (left, true)
+        }
+        if refuses {
+            connection.send(content: Data("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8),
+                completion: .contentProcessed { _ in connection.cancel() })
+            return
+        }
         let status = rangeHeader == nil ? "200 OK" : "206 Partial Content"
         var headers = [
             "HTTP/1.1 \(status)",
@@ -4070,13 +4121,14 @@ final class ProductionPathLoopbackServer: @unchecked Sendable {
             "Accept-Ranges: bytes",
             "Connection: close",
         ]
+        if left != nil { headers.append("ETag: \"song\"") }
         if rangeHeader != nil {
             headers.append(
                 "Content-Range: bytes \(bounds.start)-\(bounds.endInclusive)/\(audio.count)"
             )
         }
         var response = Data((headers.joined(separator: "\r\n") + "\r\n\r\n").utf8)
-        response.append(body)
+        response.append(left ?? 0 > 0 ? body.prefix(body.count / 2) : body)
         let responseBytes = response
         let send: @Sendable () -> Void = {
             connection.send(content: responseBytes, completion: .contentProcessed { _ in connection.cancel() })

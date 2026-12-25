@@ -68,7 +68,7 @@ public struct DulcetMacMiniPlayer: View {
     // MARK: The song
 
     private var song: some View {
-        let words = DulcetNowPlayingBarWords(snapshot: store.snapshot)
+        let words = DulcetNowPlayingBarWords(snapshot: store.snapshot, waitsFor: store.playbackFailureReason)
         return VStack(spacing: DulcetSpacing.xs) {
             HStack(spacing: DulcetSpacing.sm) {
                 if !showsLargeCover { cover(size: DulcetMetrics.macMiniPlayerCoverSize) }
@@ -172,7 +172,7 @@ public final class DulcetMacMainWindow {
         NSApp.windows.first { $0.identifier?.rawValue.hasPrefix(Self.id) == true && (isPutAway || $0.isVisible || $0.isMiniaturized) }
     }
 
-    fileprivate func putAway() {
+    func putAway() {
         guard let window else { return }
         isPutAway = true
         window.orderOut(nil)
@@ -227,6 +227,8 @@ public struct DulcetMacMiniPlayerCommands: Commands {
 
     public var body: some Commands {
         CommandGroup(after: .windowSize) {
+            Button(DulcetStrings.appName) { DulcetMacMainWindow.shared.show(openWindow) }
+                .keyboardShortcut("0", modifiers: .command)
             let isSwitched = DulcetMacMainWindow.shared.isPutAway
             Button(isSwitched ? DulcetStrings.miniPlayerSwitchBack : DulcetStrings.miniPlayerSwitch) {
                 if isSwitched {

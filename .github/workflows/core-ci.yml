@@ -63,7 +63,8 @@ jobs:
     # OBSERVED 2026-10-29: run 40811257597 passed the cold core, Android and server
     # stages in 22 minutes, then the 25-minute envelope cut off API self-tests.
     # Leave room for that final stage's existing 480-second watchdog and cleanup.
-    timeout-minutes: 35
+    # OBSERVED 2026-12-25: run 51801474000, on a runner a third slower than others, was cut off there again.
+    timeout-minutes: 45
     # The required job downloads this job's evidence by the attempt that PRODUCED it. See there.
     outputs:
       attempt: ${{ github.run_attempt }}
@@ -186,10 +187,11 @@ jobs:
       # This is FFmpeg 6.1.1, also used by the pinned Linux conformance environment.
       - name: Test safe Discover verification evidence
         run: python3 -m unittest discover -s tools/server -p 'test_*.py'
+      # Half of the workers become test processes (server/build.gradle.kts): four are two, on the runner's four processors.
       - name: Test Dulcet Server
         run: >-
           ./gradlew --no-daemon
-          --max-workers=2
+          --max-workers=4
           :server:test
       - name: Upload server test results
         if: ${{ always() }}

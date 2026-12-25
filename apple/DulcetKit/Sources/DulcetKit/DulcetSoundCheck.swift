@@ -33,8 +33,6 @@ struct DulcetSoundCheckSection: View {
         Section {
             Toggle(DulcetStrings.soundCheck, isOn: Binding(get: { enabled }, set: update))
                 .accessibilityIdentifier("dulcet.sound-check")
-        } footer: {
-            DulcetSettingNote(DulcetStrings.soundCheckFootnote)
         }
         Section { DulcetEQRow() }
 #endif

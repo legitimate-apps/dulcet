@@ -291,7 +291,7 @@ public class LibrarySession internal constructor(
 
     /** The person's streaming services (spec §29.11). Closed with this session. */
     public val streamingServices: StreamingServicesSession
-        get() = streamingSession ?: StreamingServicesSession(reader).also { streamingSession = it }
+        get() = streamingSession ?: StreamingServicesSession(reader) { radioSession?.refresh(online = true) }.also { streamingSession = it }
 
     internal val isClosed: Boolean get() = closed
 
@@ -337,7 +337,7 @@ public class LibrarySession internal constructor(
             // epoch never covers (§16.11), so a list read live earlier in this session no longer
             // says what the server holds: the next favourites list opened reads it again.
             if (outcome.field == AndroidLibraryChangeField.Favourite &&
-                (outcome is AndroidLibraryChangeOutcome.Saved || outcome is AndroidLibraryChangeOutcome.Superseded)) {
+                ((outcome is AndroidLibraryChangeOutcome.Saved && outcome.sent) || outcome is AndroidLibraryChangeOutcome.Superseded)) {
                 favouritesGeneration += 1
             }
             latestOutcomes.update { it + (LibraryOutcomeKey(outcome.target, outcome.field) to outcome) }
@@ -1244,6 +1244,7 @@ public fun AndroidLibraryItem.Track.toTrack(providerInstanceId: String, album: A
         durationMilliseconds = durationMilliseconds,
         artworkKey = artworkKey ?: album?.artworkKey,
         albumRawId = albumRawId ?: album?.rawId,
+        artistRawId = artistRawId,
     )
 }
 

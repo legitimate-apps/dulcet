@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.tv
 
+import com.legitimateapps.dulcet.shared.R as SharedR
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -54,6 +55,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -143,14 +145,18 @@ internal fun TvConnectScreen(
     var username by remember(signInAccount) { mutableStateOf(signInAccount?.username.orEmpty()) }
     var password by remember { mutableStateOf("") }
     var allowLocalHttp by remember(signInAccount) { mutableStateOf(signInAccount?.allowLocalHttp == true) }
+    var joined by remember { mutableStateOf<AccountConnectionRequest?>(null) }
     var attempt by remember { mutableStateOf<Job?>(null) }
     var generation by remember { mutableStateOf(0L) }
     var persistenceFailed by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<DomainError?>(null) }
+    var ownKeyFailed by remember { mutableStateOf(false) }
+    var offered by remember { mutableStateOf<AccountConnectionRequest?>(null) }
     val scope = rememberCoroutineScope()
     val first = remember { FocusRequester() }
     val httpFocus = remember { FocusRequester() }
     val submitFocus = remember { FocusRequester() }
+    val passwordFocus = remember { FocusRequester() }
     var attemptCancelFocused by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
     val connecting = attempt != null
@@ -173,6 +179,7 @@ internal fun TvConnectScreen(
     fun submit() {
         // A queued click can still have the previous composition's handler.
         if (attempt != null) return
+        val hasOwnKey = com.legitimateapps.dulcet.isDeviceKey(password)
         val mine = ++generation
         failure = null
         persistenceFailed = false
@@ -180,12 +187,17 @@ internal fun TvConnectScreen(
         // Publish the job first, even when a validation failure completes without suspending.
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val outcome = connectAndSaveAccount(request, connect, store, stillWanted = { mine == generation },
-                replacement = replacement)
+                replacement = replacement, joined = joined, endKey = { com.legitimateapps.dulcet.endKeyLater(context, it) })
             if (mine != generation) return@launch
             finishAttempt()
             when (outcome) {
                 is AccountConnectOutcome.Connected -> onConnected()
-                is AccountConnectOutcome.Failed -> failure = outcome.error
+                is AccountConnectOutcome.Failed -> {
+                    failure = outcome.error
+                    ownKeyFailed = hasOwnKey
+                    // Nobody can correct this television's own key; the field is left for a password, unless the server was just out of reach.
+                    if (hasOwnKey && outcome.error !is DomainError.Transport) password = ""
+                }
                 AccountConnectOutcome.PersistenceFailed -> persistenceFailed = true
                 AccountConnectOutcome.Superseded -> Unit
             }
@@ -198,10 +210,30 @@ internal fun TvConnectScreen(
         val job = attempt ?: return
         generation += 1
         job.cancel()
+        // This television's own key ends with the try that was to keep it.
+        if (com.legitimateapps.dulcet.isDeviceKey(password)) password = ""
         finishAttempt()
     }
 
-    val errorPresentation = failure?.accountFailurePresentation()
+    fun fillIn(request: AccountConnectionRequest) {
+        server = request.serverUrl
+        username = request.username
+        password = request.password
+        allowLocalHttp = request.allowLocalHttp
+    }
+
+    offered?.let { request ->
+        TvMessageDialog("tv.join.server", stringResource(SharedR.string.join_your_server), request.serverUrl, { offered = null }, width = TvDialogWidth.List) {
+            TvDialogButton(stringResource(SharedR.string.join_your_server_yes), "tv.join.server.yes", {
+                offered = null
+                fillIn(request)
+                runCatching { passwordFocus.requestFocus() }
+            }, initialFocus = true)
+            TvDialogButton(stringResource(SharedR.string.join_no), "tv.join.server.no", { offered = null })
+        }
+    }
+
+    val errorPresentation = failure?.accountFailurePresentation(ownKeyFailed)
     val addressError = if (failure is DomainError.Input.InvalidServerUrl) {
         errorPresentation?.let { stringResource(it.title) }
     } else null
@@ -218,6 +250,13 @@ internal fun TvConnectScreen(
                     style = MaterialTheme.typography.displaySmall,
                     modifier = Modifier.testTag("tv.connect.title").semantics { heading() },
                 )
+                if (LocalTvHelping.current != null) TvJoinPanel(
+                    // Somebody just let this television in; whatever else is being tried here comes second.
+                    onSignedIn = { cancelAttempt(); joined = it.joined; fillIn(it.request); submit() },
+                    onPassword = { offered = it },
+                    connecting = connecting,
+                    modifier = Modifier.padding(top = TvSpacing.xl),
+                )
             }
             TvConnectForm(Modifier.weight(7f)) {
                 TvField(
@@ -233,7 +272,7 @@ internal fun TvConnectScreen(
                 TvField(stringResource(R.string.tv_password), password, { password = it }, !connecting, "tv.connect.password",
                     KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
                     visual = PasswordVisualTransformation(),
-                    modifier = Modifier.focusProperties { down = httpFocus },
+                    modifier = Modifier.focusRequester(passwordFocus).focusProperties { down = httpFocus },
                 )
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TvSpacing.l)) {
                     Switch(
@@ -355,11 +394,10 @@ private fun TvConnectCancel(tag: String, modifier: Modifier, onClick: () -> Unit
 private const val TV_CONNECT_DISABLED_INK_ALPHA = 0.72f
 
 @Composable
-private fun TvConnectProgress() {
+internal fun TvConnectProgress(color: Color = MaterialTheme.colorScheme.primary) {
     val transition = rememberInfiniteTransition(label = "connect progress")
     val angle by transition.animateFloat(0f, 360f,
         infiniteRepeatable(tween(1000, easing = LinearEasing)), label = "connect progress rotation")
-    val color = MaterialTheme.colorScheme.primary
     Canvas(Modifier.size(TV_CONTROL_ICON).semantics {
         progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate
     }) {

@@ -12,10 +12,7 @@ import kotlin.test.assertNull
  * source set supplies its own `ActiveChannelDefaults`. PROD's returns null because the source set
  * that could carry a URL is not part of that variant.
  *
- * This test guards the structure, not a value. Its counterpart in `testDev` asserts the DEV variant
- * DOES carry one, so a change that collapsed the two source sets into a single null-returning
- * implementation would fail there instead of passing silently here. A negative assertion whose
- * instrument cannot produce a positive proves nothing.
+ * This test reads what the PROD variant was compiled with.
  */
 class ProdChannelDefaultsTest {
     @Test

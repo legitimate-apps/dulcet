@@ -505,17 +505,19 @@ internal class OfflineLibraryPolicy(
         wallClockMilliseconds: Long,
         requestedQuality: StreamingQuality = StreamingQuality.Original,
         allowLowerQualityFallback: Boolean = true,
+        legacyCacheQualityUnknown: Boolean = false,
     ): OfflinePlaybackPlanResult {
         val allRows = engine.recordsForItem(serverId, rawId)
         val retainedRows = allRows.filterNot { isCache(it.identity) }.sortedBy { it.identity.isTranscoded }
         val cacheRows = allRows.filter { isCache(it.identity) }
+        val legacyAsOriginal = !legacyCacheQualityUnknown
         val matchingCacheRows = cacheRows
-            .filter { parseStreamCacheQuality(it.identity.transcodeProfile).satisfies(requestedQuality) }
-            .sortedBy { qualityPreferenceRank(parseStreamCacheQuality(it.identity.transcodeProfile), requestedQuality) }
+            .filter { parseStreamCacheQuality(it.identity.transcodeProfile, legacyAsOriginal).satisfies(requestedQuality) }
+            .sortedBy { qualityPreferenceRank(parseStreamCacheQuality(it.identity.transcodeProfile, legacyAsOriginal), requestedQuality) }
         val fallbackCacheRows = if (allowLowerQualityFallback) {
             cacheRows
-                .filterNot { parseStreamCacheQuality(it.identity.transcodeProfile).satisfies(requestedQuality) }
-                .sortedByDescending { parseStreamCacheQuality(it.identity.transcodeProfile)?.maxBitRateKbps ?: Int.MAX_VALUE }
+                .filterNot { parseStreamCacheQuality(it.identity.transcodeProfile, legacyAsOriginal).satisfies(requestedQuality) }
+                .sortedByDescending { parseStreamCacheQuality(it.identity.transcodeProfile, legacyAsOriginal)?.maxBitRateKbps ?: Int.MAX_VALUE }
         } else {
             emptyList()
         }
@@ -789,11 +791,14 @@ internal fun streamCacheProfile(
     quality: StreamingQuality = StreamingQuality.Original,
 ): String = "stream:${container.name}:${quality.wireName}"
 
-internal fun parseStreamCacheQuality(transcodeProfile: String): StreamingQuality? {
+internal fun parseStreamCacheQuality(
+    transcodeProfile: String,
+    legacyTwoPartAsOriginal: Boolean = true,
+): StreamingQuality? {
     if (!transcodeProfile.startsWith("stream:")) return null
     val parts = transcodeProfile.split(':')
     return when (parts.size) {
-        2 -> StreamingQuality.Original
+        2 -> if (legacyTwoPartAsOriginal) StreamingQuality.Original else null
         3 -> StreamingQuality.fromWireName(parts[2])
         else -> null
     }

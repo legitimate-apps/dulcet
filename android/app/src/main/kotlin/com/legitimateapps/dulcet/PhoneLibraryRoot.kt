@@ -130,7 +130,7 @@ internal fun LibraryRoutePage(
             }) {
             when (route) {
                 "albums" -> AlbumsGrid(account, session, actions, myLibrary)
-                "artists" -> ArtistsList(session, actions, myLibrary)
+                "artists" -> ArtistsList(account, session, actions, myLibrary)
                 "songs", "songsBrowse" -> DeviceSongs(account, session, actions, false, playingRawId)
                 "genres" -> GenresList(session, actions)
                 "downloaded" -> DeviceSongs(account, session, actions, true, playingRawId)
@@ -488,7 +488,7 @@ internal fun PinnedRow(account: SearchAccount, actions: PhoneActions, item: Andr
             },
             leadingContent = { CentredSlot {
                 when (item) {
-                    is AndroidLibraryItem.Artist -> Monogram(item.name, DulcetSizes.rowArt)
+                    is AndroidLibraryItem.Artist -> ArtistPicture(account, item.artworkKey, item.name, DulcetSizes.rowArt)
                     else -> Artwork(account, (item as? AndroidLibraryItem.Album)?.artworkKey
                         ?: (item as? AndroidLibraryItem.Track)?.artworkKey
                         ?: (item as? AndroidLibraryItem.Playlist)?.artworkKey, item.displayTitle(), DulcetSizes.rowArt,

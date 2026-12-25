@@ -34,7 +34,7 @@ public class AppleMyLibraryClient(private val reader: AppleLibraryReaderClient) 
             subscriptions += subscription
             if (listeningTo !== session) {
                 listeningTo = session
-                session.myLibrary.addChangeListener { if (listeningTo === session) publishAll(session) }
+                session.myLibrary.addChangeListener { if (listeningTo === session) publishAll(session, onlyChanges = true) }
             }
             publish(session, subscription)
         }
@@ -58,8 +58,8 @@ public class AppleMyLibraryClient(private val reader: AppleLibraryReaderClient) 
             }
         }
 
-    /** Recomputes local playability after a download/cache or reachability change, without I/O. */
-    public fun refreshLocal() { reader.onSession { session -> publishAll(session) } }
+    /** Recomputes local playability after a download/cache or reachability change, without I/O; quick ones together. */
+    public fun refreshLocal() { reader.onSession { session -> session.myLibrary.changedSoon() } }
 
     /** Missing metadata only, selected by shared retention policy. Sequential reader requests
      * use the normal epoch/cache/concurrency path; an offline reader sends nothing. */
@@ -129,16 +129,22 @@ public class AppleMyLibraryClient(private val reader: AppleLibraryReaderClient) 
         reader.onSession { session -> if (subscription in subscriptions) publish(session, subscription) }
     }
 
-    private fun publishAll(session: LibraryReaderSession) {
-        subscriptions.toList().forEach { publish(session, it) }
+    /**
+     * [onlyChanges]: every song the player keeps or lets go of asks for this, and mostly nothing of My Library
+     * is different. The app copies the whole library for each publication, on its main thread.
+     */
+    private fun publishAll(session: LibraryReaderSession, onlyChanges: Boolean = false) {
+        subscriptions.toList().forEach { publish(session, it, onlyChanges) }
     }
 
-    private fun publish(session: LibraryReaderSession, subscription: AppleMyLibrarySubscription) {
+    private fun publish(session: LibraryReaderSession, subscription: AppleMyLibrarySubscription, onlyChanges: Boolean = false) {
         val publication = try {
             session.myLibrary.snapshot(subscription.sort).toApple(++sequence, session.reader)
         } catch (_: Throwable) {
             return
         }
+        if (onlyChanges && subscription.last?.let(publication::saysTheSameAs) == true) return
+        subscription.last = publication
         subscription.emit(publication)
     }
 }
@@ -159,6 +165,9 @@ public class AppleMyLibrarySubscription internal constructor(
     /** Reader thread only. */
     internal var sort: MyLibrarySort = initialSort
         private set
+
+    /** Reader thread only. */
+    internal var last: AppleMyLibraryPublication? = null
 
     /** Re-sorts: `recentlyAdded` or `alphabetical`. A new publication follows. */
     public fun setSort(sort: String) {
@@ -215,6 +224,10 @@ public class AppleMyLibraryPublication internal constructor(
     public val serverSongCount: Int,
     public val serverGenreCount: Int,
     public val serverPlaylistCount: Int,
+    /** Non-null only when a category filter removed items from [albums], [artists], or [songs]. */
+    public val allAlbums: List<AppleMyLibraryAlbum>? = null,
+    public val allArtists: List<AppleMyLibraryArtist>? = null,
+    public val allSongs: List<AppleMyLibrarySong>? = null,
     private val snapshot: MyLibrarySnapshot,
 ) {
     /**
@@ -232,6 +245,11 @@ public class AppleMyLibraryPublication internal constructor(
         val entity = LibraryEntityKind.fromWireName(kind) ?: return "unknown"
         return snapshot.membership(entity.cacheKind, rawId, albumRawId).appleKind()
     }
+
+    /** The same library, and everything in it as playable as in [other]. */
+    internal fun saysTheSameAs(other: AppleMyLibraryPublication): Boolean = snapshot == other.snapshot &&
+        albums.map { it.playability } == other.albums.map { it.playability } &&
+        songs.map { it.playability to it.artistRawId } == other.songs.map { it.playability to it.artistRawId }
 
     /** How many songs of each album are members, by the album's id; music only downloaded here is not counted. */
     public val memberSongCounts: Map<String, Int> get() = snapshot.memberSongCounts
@@ -263,6 +281,9 @@ public class AppleMyLibraryAlbum internal constructor(
     public val playability: String?,
     /** When it, or the newest song of it here, was added; null where the server gives no times (`dulcetLibrary` before version 3). */
     public val addedAtEpochMillis: Long?,
+    public val starred: Boolean? = null,
+    /** -1 when unknown. */
+    public val userRating: Int = -1,
 )
 
 public class AppleMyLibraryArtist internal constructor(
@@ -275,6 +296,9 @@ public class AppleMyLibraryArtist internal constructor(
     public val pending: Boolean,
     /** When the newest of what shows them was added: the artist, an album or a song. Null as for an album. */
     public val addedAtEpochMillis: Long?,
+    public val starred: Boolean? = null,
+    /** -1 when unknown. */
+    public val userRating: Int = -1,
 )
 
 public class AppleMyLibrarySong internal constructor(
@@ -300,6 +324,13 @@ public class AppleMyLibrarySong internal constructor(
     public val playCount: Long = -1L,
     /** When this account last played it. */
     public val playedAtEpochMillis: Long? = null,
+    /** -1 when unknown. */
+    public val discNumber: Int = -1,
+    /** -1 when unknown. */
+    public val trackNumber: Int = -1,
+    public val starred: Boolean? = null,
+    /** -1 when unknown. */
+    public val userRating: Int = -1,
 )
 
 /**
@@ -343,36 +374,43 @@ internal fun MyLibrarySyncState.appleKind(): String = when (this) {
 internal fun MyLibrarySnapshot.toApple(sequence: Int, reader: LibraryReader? = null): AppleMyLibraryPublication {
     val downloaded = reader?.downloads?.downloadedTrackRawIds(reader.cache.serverId).orEmpty()
     val downloadedAlbums = if (reader == null) emptySet() else downloaded.mapNotNullTo(mutableSetOf()) { reader.cache.track(it)?.record?.albumRawId }
-    return AppleMyLibraryPublication(
-    sequence = sequence,
-    availability = availability.appleKind(),
-    syncState = syncState.appleKind(),
-    errorKind = lastError?.readerErrorKind(),
-    lastReadAtEpochMillis = lastReadAtWall ?: 0L,
-    albums = if (availability == MyLibraryAvailability.Unavailable) emptyList() else albums.map { album ->
+    fun mapAlbum(album: MyLibraryAlbum): AppleMyLibraryAlbum {
         val credit = album.record.credits.firstOrNull { it.role == CreditRole.AlbumArtist } ?: album.record.credits.firstOrNull()
-        AppleMyLibraryAlbum(
+        return AppleMyLibraryAlbum(
             album.record.rawId, album.record.title, credit?.name, credit?.artistRawId, album.record.year ?: 0,
             album.record.artworkKey, album.record.songCount ?: -1, album.explicitlyAdded, album.memberSongCount, album.pending,
             reader?.let { albumPlayability(album.record.rawId in downloadedAlbums, it.songsCanStream).appleKind() }, album.addedAt,
+            starred = album.record.userState.starred, userRating = album.record.userState.userRating ?: -1,
         )
-    },
-    artists = if (availability == MyLibraryAvailability.Unavailable) emptyList() else artists.map {
-        AppleMyLibraryArtist(it.record.rawId, it.record.name, it.record.artworkKey, albumCountFor(it) ?: -1, it.explicitlyAdded, it.pending, it.addedAt)
-    },
-    songs = if (availability == MyLibraryAvailability.Unavailable) emptyList() else songs.map { song ->
+    }
+    fun mapArtist(artist: MyLibraryArtist): AppleMyLibraryArtist =
+        AppleMyLibraryArtist(artist.record.rawId, artist.record.name, artist.record.artworkKey, albumCountFor(artist) ?: -1, artist.explicitlyAdded, artist.pending, artist.addedAt,
+            starred = artist.record.userState.starred, userRating = artist.record.userState.userRating ?: -1)
+    fun mapSong(song: MyLibrarySong): AppleMyLibrarySong {
         val credit = song.record.credits.firstOrNull()
-        AppleMyLibrarySong(
+        return AppleMyLibrarySong(
             song.record.rawId, song.record.title, song.record.albumRawId, song.record.albumTitle,
             credit?.name, credit?.artistRawId ?: reader?.cache?.artistLinkFor(credit), song.record.durationMilliseconds ?: -1L, song.record.artworkKey, song.pending, song.record.sourceContainer?.appleKind(),
             reader?.trackPlayability(song.record.rawId, downloaded)?.appleKind(), atmos = song.record.atmos,
             trackGainDb = song.record.trackGainDb, trackPeak = song.record.trackPeak, addedAtEpochMillis = song.addedAt,
             genre = song.record.genre, playCount = song.record.userState.playCount ?: -1L,
             playedAtEpochMillis = song.record.userState.played?.let(::parseIsoInstantMillis),
+            discNumber = song.record.discNumber ?: -1, trackNumber = song.record.trackNumber ?: -1,
+            starred = song.record.userState.starred, userRating = song.record.userState.userRating ?: -1,
         )
-    },
-    showsEverything = if (availability == MyLibraryAvailability.Unavailable) false else showsEverything,
-    canChooseShows = if (availability == MyLibraryAvailability.Unavailable) false else canChooseShows,
+    }
+    val available = availability != MyLibraryAvailability.Unavailable
+    return AppleMyLibraryPublication(
+    sequence = sequence,
+    availability = availability.appleKind(),
+    syncState = syncState.appleKind(),
+    errorKind = lastError?.readerErrorKind(),
+    lastReadAtEpochMillis = lastReadAtWall ?: 0L,
+    albums = if (available) albums.map(::mapAlbum) else emptyList(),
+    artists = if (available) artists.map(::mapArtist) else emptyList(),
+    songs = if (available) songs.map(::mapSong) else emptyList(),
+    showsEverything = if (available) showsEverything else false,
+    canChooseShows = if (available) canChooseShows else false,
     playlistLibraries = playlistLibraries != null,
     publishesPlaylists = playlistLibraries?.publishes == true,
     serverArtistCount = serverTotals?.artists ?: -1,
@@ -380,6 +418,10 @@ internal fun MyLibrarySnapshot.toApple(sequence: Int, reader: LibraryReader? = n
     serverSongCount = serverTotals?.songs ?: -1,
     serverGenreCount = serverTotals?.genres ?: -1,
     serverPlaylistCount = serverTotals?.playlists ?: -1,
+    // Filters only remove items, so comparing sizes tells whether the unfiltered list differs.
+    allAlbums = if (available && allAlbums.size != albums.size) allAlbums.map(::mapAlbum) else null,
+    allArtists = if (available && allArtists.size != artists.size) allArtists.map(::mapArtist) else null,
+    allSongs = if (available && allSongs.size != songs.size) allSongs.map(::mapSong) else null,
     snapshot = this,
 )
 }

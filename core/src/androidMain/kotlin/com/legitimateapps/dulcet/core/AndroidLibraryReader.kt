@@ -148,6 +148,8 @@ public class AndroidLibraryReader internal constructor(
     // What the platform last reported, applied again to a session built after a failed setup.
     @Volatile internal var serverAvailableForPlayback = true
         private set
+    /** False once the reader observed the server unreachable; true otherwise. */
+    public val isServerReachable: Boolean get() = serverAvailableForPlayback
     @Volatile internal var automaticDownloadsMayStart = false
         private set
     private var reportedReachable: Boolean? = null
@@ -538,6 +540,7 @@ public class AndroidLibraryReader internal constructor(
                             durationMilliseconds = record.durationMilliseconds,
                             artworkKey = record.artworkKey,
                             albumRawId = record.albumRawId,
+                            artistRawId = record.credits.firstNotNullOfOrNull { it.artistRawId },
                         )
                     }
                 }
@@ -831,12 +834,17 @@ public class AndroidLibraryReader internal constructor(
 
     /** Reader thread: the playlist editor's listener. */
     private fun fanOutPlaylistOutcome(outcome: PlaylistEditOutcome) {
+        notifyDownloadsMembershipChanged()
         val converted = try {
             outcome.toAndroid()
         } catch (_: Throwable) {
             return
         }
         playlistOutcomeListeners.toList().forEach { it.emit(converted) }
+    }
+
+    internal fun notifyDownloadsMembershipChanged() {
+        account?.providerInstanceId?.let(AndroidDownloadController::notifyMyLibraryChanged)
     }
 
     /**
@@ -1221,10 +1229,8 @@ private fun productionComposer(
             // Downloads (§14.5) are read from the `download` table on the reader's own connection:
             // a track whose file is complete publishes as `downloaded` and plays offline, on the
             // phone and on Android TV alike, which has app-private storage and a download executor.
-            // Playlist editing reaches the shells through [AndroidLibraryPlaylists]. The Android
-            // account does not carry the server's extensions, so `formPost` is off, as on Apple:
-            // without it an edit is batched within the parameter budget (§18.6), never refused for
-            // want of it.
+            // Playlist editing reaches the shells through [AndroidLibraryPlaylists], using the
+            // server's advertised `formPost` capability (remembered across launches).
             session = LibraryReaderSession(
                 opened.database, cache, live, scope,
                 LibraryReaderConfig().let { config ->
@@ -1235,7 +1241,7 @@ private fun productionComposer(
                     )
                 },
                 downloads = DownloadedTrackSource.fromDownloads(opened.database),
-                formPost = false,
+                formPost = null,
                 foreground = foreground,
                 identityAuthorization = { AndroidServerIdentity.authorizationEpoch(account.providerInstanceId) },
                 validateServerIdentity = {
@@ -1391,6 +1397,11 @@ public class AndroidLibraryWindow internal constructor(
     }
 
     private fun publish(publication: LibraryPublication) {
+        if (publication.freshness == LibraryFreshness.Live &&
+            (publication.query is LibraryQuery.Playlist || publication.query is LibraryQuery.PlaylistList)
+        ) {
+            owner.notifyDownloadsMembershipChanged()
+        }
         val converted = try {
             publication.toAndroid(sequence + 1)
         } catch (_: Throwable) {

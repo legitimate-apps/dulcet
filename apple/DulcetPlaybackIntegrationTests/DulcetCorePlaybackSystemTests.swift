@@ -3039,7 +3039,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             XCTAssertEqual(client.allowsResume(downloadIdentifier: prepared.downloadIdentifier), advertisesRanges)
 
             let blob = Data("opaque-resume-blob".utf8)
-            _ = client.recordResumeData(downloadIdentifier: prepared.downloadIdentifier, data: blob, wallClockMilliseconds: 2_000)
+            _ = client.recordResumeData(downloadIdentifier: prepared.downloadIdentifier, data: blob, receivedBytes: 1, wallClockMilliseconds: 2_000)
             let resume = client.resumeData(downloadIdentifier: prepared.downloadIdentifier, wallClockMilliseconds: 3_000)
             if advertisesRanges {
                 XCTAssertFalse(resume.restartFromZero)
@@ -5710,6 +5710,30 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
     /// A healthy queue and a local asset cannot bypass failed submitted-play persistence.
     /// The injected result comes from the real facade with an unavailable database; only the
     /// delivery configuration fails, so a queue failure cannot mask unsafe engine preparation.
+    /// The app opens with a song selected that isn't on this device, and the server doesn't let it
+    /// in. Play names the song and says it didn't play; it once did nothing at all.
+    func testPlayAfterARelaunchWithoutTheServerSaysTheSongDidNotPlay() async throws {
+        let seed = makeFixture(tracks: ["a", "b"])
+        seed.controller.replaceQueueAndPlay(seed.intent(startIndex: 0))
+        _ = try await seed.waitForPrepare(rawID: "a")
+
+        let queue = ApplePlaybackQueueClient(databaseName: ":memory:")
+        let engine = RecordingCommandEngine()
+        let controller = DulcetCorePlaybackController(queueClient: queue, engine: engine, catalog: seed.tracks)
+        defer { controller.disconnect(); queue.close() }
+        controller.configureOffline(account: account(provider))
+        controller.restorePersistedQueue(with: seed.tracks, catalogCoverage: .wholeLibrary)
+        let selected = try XCTUnwrap(queue.snapshot().snapshot)
+        XCTAssertEqual(selected.entries[Int(selected.currentIndex)].rawId, "a", "control: the song is selected")
+        XCTAssertNil(selected.currentSession, "control: and hasn't begun")
+
+        controller.send(.play)
+        XCTAssertEqual(controller.currentPresentation.status, .failed)
+        XCTAssertEqual(controller.currentPresentation.failure?.track?.id.rawID, "a")
+        XCTAssertEqual(controller.currentPresentation.failure?.canRetry, true)
+        XCTAssertEqual(engine.count("prepare"), 0)
+    }
+
     func testOfflinePersistenceFailureBlocksLocalPlaybackUntilReconnect() async throws {
         let track = DulcetTrack(
             id: DulcetProviderItemID(providerInstanceID: provider, rawID: "offline-persistence"),
@@ -5832,6 +5856,20 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 1))
         await Task.yield()
         XCTAssertEqual(fixture.engine.count("prepare"), 3, "Without a network there is no server to ask")
+    }
+
+    /// Its plan came from before the password changed; without this the player couldn't say why, until some page read something.
+    func testASongTheServerRefusesAsksWhetherTheSignInStillHolds() async throws {
+        for (failure, asked) in [(DulcetPlaybackFailure.authentication, 1), (.sourceUnavailable, 0)] {
+            let fixture = makeFixture(tracks: ["a"], downloadController: EmptyLocalDownloads())
+            var checks = 0
+            fixture.controller.onPlaybackGaveUpOnServer = { checks += 1 }
+            fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+            let attempt = try await fixture.waitForPrepare(rawID: "a")
+            fixture.emit(.failedBeforeStart(attemptID: attempt, error: failure))
+            await fixture.waitFor { fixture.controller.currentPresentation.status == .failed }
+            XCTAssertEqual(checks, asked, "\(failure)")
+        }
     }
 
     func testExplicitRetryCannotBypassOSOfflineAndWorksWhenNetworkReturns() async throws {

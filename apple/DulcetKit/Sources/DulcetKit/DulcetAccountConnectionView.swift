@@ -23,12 +23,11 @@ enum DulcetAccountConnectionFocus: String, Sendable {
 
     /// Where focus goes when a connection fails: to the field the person has to change when the
     /// failure names one, as a system sign-in form returns to Password after a wrong password;
-    /// otherwise to the retry. A TV form shows only its retry, so it always focuses that.
+    /// otherwise to the retry. A TV brings up its fields under the retry only for a refused password, so it focuses the retry otherwise.
     static func after(_ failure: DulcetAccountFailureKind, fieldsShown: Bool) -> Self {
-        guard fieldsShown else { return .tryAgain }
         switch failure {
         case .invalidCredentials: return .password
-        case .invalidServerURL: return .serverAddress
+        case .invalidServerURL: return fieldsShown ? .serverAddress : .tryAgain
         default: return .tryAgain
         }
     }
@@ -46,7 +45,7 @@ struct DulcetAccountConnectionView: View {
 #endif
 #if os(macOS)
     /// Set by the Settings window's Account pane: the height its form scrolls within.
-    @Environment(\.dulcetSettingsPaneHeight) private var settingsPaneHeight
+    @Environment(\.dulcetIsSettingsPane) private var isSettingsPane
 #endif
     @State private var lastSubmissionTimestamp: TimeInterval?
     /// Bumped by the primary action. Reconnect pressed during a timer retry replaces the retry
@@ -61,6 +60,17 @@ struct DulcetAccountConnectionView: View {
     @Namespace private var accountFocusScope
     @Environment(DulcetArrivalFocus.self) private var arrivalFocus: DulcetArrivalFocus?
 #endif
+    /// Once a sign-in was refused, its fields stand with that at the top, and stay there while this page is open.
+    @State private var fieldsWereFirst = false
+    private var fieldsComeFirst: Bool { fieldsWereFirst || refusalNeedsFields }
+    private var refusalNeedsFields: Bool {
+#if os(tvOS)
+        isRefused
+#else
+        // A removed device comes back sooner by another one: that row stands at the top.
+        isRefused && preferredFocus(for: shownConnection) == .password
+#endif
+    }
     @State private var showingSignOutConfirmation = false
 #if os(macOS)
     @State private var windowAnchor = DulcetAccountWindowAnchor()
@@ -112,6 +122,34 @@ struct DulcetAccountConnectionView: View {
             .lowercased().hasPrefix("http://")
     }
 
+    /// Nobody is signed in here, nothing is saved, and nothing is on its way.
+    private var isSignedOut: Bool {
+        guard store.snapshot.accountRemoval == .idle else { return false }
+        switch shownConnection { case .idle, .failed: return true; case .saved, .connecting, .connected: return false }
+    }
+
+    private var isRefused: Bool { store.offersSignOutWhileRefused }
+
+#if os(tvOS)
+    private var tvSignOutSection: some View {
+        Section {
+            // An ordinary row: the system's destructive row draws dim text on Apple TV,
+            // which reads as disabled. The confirmation's own button stays destructive.
+            Button {
+                showingSignOutConfirmation = true
+            } label: {
+                Label {
+                    Text(DulcetStrings.signOut)
+                } icon: {
+                    Image(systemName: "rectangle.portrait.and.arrow.right")
+                        .dulcetForeground(.dangerIconOnWindow)
+                }
+            }
+            .accessibilityIdentifier("dulcet.account.signOut")
+        }
+    }
+#endif
+
     private var savedServerName: String? {
         if case let .saved(serverName) = shownConnection { return serverName }
         return nil
@@ -122,7 +160,7 @@ struct DulcetAccountConnectionView: View {
         case .connecting: DulcetStrings.cancel
         case let .failed(failure):
             switch failure.kind {
-            case .invalidCredentials: DulcetStrings.signInAgain
+            case .invalidCredentials, .deviceRemoved: DulcetStrings.signInAgain
             case .transportUnreachable, .transportTimeout: DulcetStrings.tryAgain
             default: DulcetStrings.signIn
             }
@@ -159,7 +197,8 @@ struct DulcetAccountConnectionView: View {
 #if os(iOS)
         // On a phone this form is a tab. Focusing a field on arrival raises the keyboard over
         // the tab bar every time the tab is chosen, so a compact window waits for a tap.
-        guard horizontalSizeClass != .compact else { return }
+        // A refused password is what brings somebody here: its field is the one thing to do.
+        guard horizontalSizeClass != .compact || refusalNeedsFields else { return }
 #endif
         // AppKit has already selected the window's first key view, the address, with its text
         // selected; moveFocus hands that editor back when the policy's control cannot hold focus.
@@ -202,10 +241,30 @@ struct DulcetAccountConnectionView: View {
         }
 #endif
         focusedControl = target
+#if os(macOS)
+        if target == .password { focusPasswordField() }
+#endif
         return target
     }
 
 #if os(macOS)
+    /// In the Settings window the focus value alone leaves the keyboard with the window (OBSERVED on macOS 27.3).
+    private func focusPasswordField() {
+        Task { @MainActor in
+            for _ in 0..<20 {
+                guard focusedControl == .password || focusedControl == nil, let anchor = windowAnchor.view, let window = anchor.window,
+                      !(window.firstResponder is NSTextView) else { return }
+                if let field = Self.secureField(in: Self.enclosingHostingView(of: anchor)), field.isEnabled { window.makeFirstResponder(field) }
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+        }
+    }
+
+    private static func secureField(in view: NSView?) -> NSSecureTextField? {
+        guard let view else { return nil }
+        return view as? NSSecureTextField ?? view.subviews.lazy.compactMap { secureField(in: $0) }.first
+    }
+
     /// The SwiftUI hosting view this form is drawn in: the nearest `NSHostingView` above `view`.
     private static func enclosingHostingView(of view: NSView) -> NSView? {
         var current = view.superview
@@ -255,7 +314,7 @@ struct DulcetAccountConnectionView: View {
                     Button(primaryActionTitle) {
                         performAccountPrimaryAction()
                     }
-                    .disabled(!isConnecting && !canSubmit)
+                    .disabled(!isConnecting && !canSubmit && !canTrySavedSignIn)
                     .keyboardShortcut(.defaultAction)
                     .accessibilityIdentifier("dulcet.account-connect.primary-action")
                     .focused($focusedControl, equals: primaryFocus)
@@ -289,6 +348,7 @@ struct DulcetAccountConnectionView: View {
             setInitialFocusIfNeeded()
 #endif
         }
+        .onChange(of: refusalNeedsFields, initial: true) { _, needed in if needed { fieldsWereFirst = true } }
         // A timer retry draws no change here, so it moves no focus.
         .onChange(of: shownConnection) { previous, current in
             guard mayMoveFocus else { return }
@@ -302,7 +362,10 @@ struct DulcetAccountConnectionView: View {
             case (.connecting, .saved), (_, .saved):
                 moveFocus(to: .primaryAction)
             case let (_, .failed(failure)):
-                moveFocus(to: .after(failure.kind, fieldsShown: Self.showsFieldsOnFailure))
+                let target = DulcetAccountConnectionFocus.after(failure.kind, fieldsShown: Self.showsFieldsOnFailure)
+                // The field takes the cursor once it is no longer disabled, and has come up to its place.
+                if target == .password { DispatchQueue.main.async { moveFocus(to: target) }; return }
+                moveFocus(to: target)
             case (_, .connected):
                 moveFocus(to: nil)
             case (_, .idle):
@@ -312,6 +375,7 @@ struct DulcetAccountConnectionView: View {
         .onChange(of: focusedControl) { _, current in
             focusDidChange?(current)
         }
+        .modifier(DulcetAccountJoining(store: store, isSignedOut: isSignedOut) { moveFocus(to: .password) })
         .confirmationDialog(
             signOutConfirmationTitle,
             isPresented: $showingSignOutConfirmation,
@@ -322,7 +386,8 @@ struct DulcetAccountConnectionView: View {
             }
             Button(DulcetStrings.cancel, role: .cancel) {}.dulcetDefaultActionShortcut()
         } message: {
-            Text(DulcetStrings.signOutConfirmationBody)
+            let downloads = store.downloadsOfAccount
+            if downloads > 0 { Text(DulcetStrings.signOutConfirmationBody(downloads: downloads)) }
         }
     }
 
@@ -638,16 +703,12 @@ struct DulcetAccountConnectionView: View {
                     if enrollingConnections { ProgressView().accessibilityIdentifier("dulcet.connections.verifying") }
                 } header: {
                     if !connectionState.enrolled && routes.isEmpty { connectionsHeader(inline: inline) }
-                } footer: {
-                    DulcetSettingNote(DulcetStrings.connectionsPrivacy)
                 }
             } else {
                 Section {
                     if enrollingConnections { ProgressView().accessibilityIdentifier("dulcet.connections.verifying") }
                 } header: {
                     connectionsHeader(inline: inline)
-                } footer: {
-                    DulcetSettingNote(DulcetStrings.connectionsPrivacy)
                 }
             }
         }
@@ -765,6 +826,8 @@ struct DulcetAccountConnectionView: View {
         // One grouped form in every state, as tvOS Settings draws a page: secondary-text section
         // headers over full-width focusable rows, one type scale, and content that scrolls below
         // the page title rather than under it.
+        HStack(spacing: DulcetSpacing.xl) {
+        if isSignedOut, let joining = store.joining?.joining { DulcetJoinPanel(joining: joining).frame(width: DulcetMetrics.joinPanelWidth).padding(.leading, DulcetSpacing.xl) }
         Form {
             Section {
                 Text(DulcetStrings.accountSection)
@@ -790,27 +853,14 @@ struct DulcetAccountConnectionView: View {
                     .accessibilityIdentifier("dulcet.account.connected")
                 }
                 connectionsFormSection
+                DulcetDeviceRows(store: store)
                 Section {
                     NavigationLink { DulcetPlaybackSettingsPage(store: store) }
                     label: { Label(DulcetStrings.playbackSettings, systemImage: "play.circle") }
                         .accessibilityIdentifier("dulcet.account.playback")
                 }
                 savedServerSection
-                Section {
-                    // An ordinary row: the system's destructive row draws dim text on Apple TV,
-                    // which reads as disabled. The confirmation's own button stays destructive.
-                    Button {
-                        showingSignOutConfirmation = true
-                    } label: {
-                        Label {
-                            Text(DulcetStrings.signOut)
-                        } icon: {
-                            Image(systemName: "rectangle.portrait.and.arrow.right")
-                                .dulcetForeground(.dangerIconOnWindow)
-                        }
-                    }
-                    .accessibilityIdentifier("dulcet.account.signOut")
-                }
+                tvSignOutSection
             } else if store.snapshot.accountRemoval == .removing {
                 Section { accountRemovalProgress }
             } else {
@@ -818,23 +868,30 @@ struct DulcetAccountConnectionView: View {
                 // arrives and the screen does not cut it off. It stays there through Connecting and
                 // a failure, so the action never moves under the person's focus.
                 if savedServerName != nil || isFailure { tvStatusSection }
+                if fieldsComeFirst { tvConnectionForm }
                 savedServerSection
                 connectionsFormSection
-                tvConnectionForm
+                if !fieldsComeFirst { tvConnectionForm }
                 if savedServerName == nil && !isFailure { tvStatusSection }
+                if isRefused { tvSignOutSection }
             }
         }
         .frame(maxWidth: 1200)
         .frame(maxWidth: .infinity)
+        }
         .focusScope(accountFocusScope)
         .background(DulcetTVStationaryTabBar())
         .accessibilityIdentifier("dulcet.account.settingsForm")
 #elseif os(macOS)
         // A Mac form submits from a default push button at its bottom trailing edge, as the
         // system's account sign-in forms do; the window's toolbar stays the pane picker.
-        VStack(spacing: 0) {
-            nativeAccountForm
-            if !store.snapshot.accountConnection.isConnected { macPrimaryActionBar }
+        if !isSettingsPane, !store.snapshot.accountConnection.isConnected {
+            macSignInPage
+        } else {
+            VStack(spacing: 0) {
+                nativeAccountForm
+                if !store.snapshot.accountConnection.isConnected { macPrimaryActionBar }
+            }
         }
 #else
         nativeAccountForm
@@ -842,6 +899,28 @@ struct DulcetAccountConnectionView: View {
     }
 
 #if os(macOS)
+    /// All the window shows until somebody is signed in.
+    private var macSignInPage: some View {
+        GeometryReader { window in
+            ScrollView {
+                VStack(spacing: DulcetSpacing.md) {
+                    DulcetAppIcon(size: DulcetMetrics.macSignInIconSize)
+                    Text(DulcetStrings.accountConnectTitle)
+                        .font(.title.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("dulcet.account-connect.title")
+                    VStack(spacing: 0) {
+                        nativeAccountForm.scrollContentBackground(.hidden)
+                        macPrimaryActionBar
+                    }
+                }
+                .frame(width: DulcetMetrics.macSignInWidth)
+                .padding(.bottom, DulcetSpacing.xl)
+                .frame(maxWidth: .infinity, minHeight: window.size.height)
+            }
+        }
+    }
+
     private var macPrimaryActionBar: some View {
         HStack(spacing: DulcetSpacing.sm) {
             if isConnecting {
@@ -853,7 +932,7 @@ struct DulcetAccountConnectionView: View {
             Button(primaryActionTitle) {
                 performAccountPrimaryAction()
             }
-            .disabled(!isConnecting && !canSubmit)
+            .disabled(!isConnecting && !canSubmit && !canTrySavedSignIn)
             .keyboardShortcut(.defaultAction)
             .accessibilityIdentifier("dulcet.account-connect.primary-action")
             .focused($focusedControl, equals: primaryFocus)
@@ -863,12 +942,14 @@ struct DulcetAccountConnectionView: View {
     }
 #endif
 
-#if !os(tvOS)
     private var canSubmit: Bool {
         !store.accountServerURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !store.accountUsername.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !store.accountPassword.isEmpty
     }
+
+#if !os(tvOS)
+    private var canTrySavedSignIn: Bool { isRefused && store.canTrySavedSignIn }
 
     /// A failure's section sits under the fields and their notes, below the fold at the largest
     /// text sizes, while Sign In stays in the bar: without this a refused attempt showed nothing.
@@ -893,6 +974,26 @@ struct DulcetAccountConnectionView: View {
                     }
                 }
         }
+    }
+
+    private func failureSection(_ failure: DulcetAccountFailurePresentation) -> some View {
+        Section {
+            Label {
+                Text(failure.title)
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .dulcetForeground(.dangerIconOnTint)
+            }
+            .id(Self.failureRowID)
+            if failure.kind == .tlsUntrusted {
+                Link(DulcetStrings.openCertificateHelp, destination: DulcetLinks.certificateInstallationGuide)
+            }
+            if failure.kind == .localNetworkAccessDenied,
+               let settings = DulcetLinks.localNetworkSettings {
+                Link(DulcetStrings.openLocalNetworkSettings, destination: settings)
+                    .accessibilityIdentifier("dulcet.account-connect.local-network-settings")
+            }
+        } footer: { Text(failure.recovery) }
     }
 
     private static let failureRowID = "dulcet.account-connect.failure"
@@ -940,6 +1041,7 @@ struct DulcetAccountConnectionView: View {
                 }
                 .accessibilityHint(store.librarySession?.serverReportsNoEpoch == true ? DulcetStrings.readerNoEpoch : String())
                 connectionsFormSection
+                DulcetDeviceRows(store: store)
 #if !os(macOS)
                 // A Mac reaches these as its Settings window's own panes, never as links here.
                 Section {
@@ -984,47 +1086,18 @@ struct DulcetAccountConnectionView: View {
                                 .dulcetForeground(.offlineIconOnTint)
                         }
                         .accessibilityIdentifier("dulcet.account.notConnected")
-                    } footer: {
-                        DulcetSettingNote(DulcetStrings.savedAccountReconnectBody)
                     }
                 }
+                // Whoever was removed reads that first, not under the fields.
+                if case let .failed(failure) = store.snapshot.accountConnection, failure.kind == .deviceRemoved { failureSection(failure) }
+                if fieldsComeFirst { connectionFormSection }
+                if isSignedOut { DulcetJoinRow(store: store) }
                 savedServerSection
                 connectionsFormSection
-                Section {
-                    connectionForm
-                } header: {
-#if !os(macOS)
-                    Text(DulcetStrings.accountDetails)
-                        .accessibilityIdentifier("dulcet.account-connect.title")
-#endif
-                } footer: {
-                    VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
-                        if showsLocalHTTPConsent { Text(DulcetStrings.allowLocalHTTPHint) }
-#if os(macOS)
-                        Text(DulcetStrings.accountShortFooter)
-                            .accessibilityIdentifier("dulcet.account-connect.title")
-#endif
-                    }
-                }
+                if !fieldsComeFirst { connectionFormSection }
                 if case let .failed(failure) = store.snapshot.accountConnection,
-                   failure.kind != .invalidServerURL && failure.kind != .invalidCredentials {
-                    Section {
-                        Label {
-                            Text(failure.title)
-                        } icon: {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .dulcetForeground(.dangerIconOnTint)
-                        }
-                        .id(Self.failureRowID)
-                        if failure.kind == .tlsUntrusted {
-                            Link(DulcetStrings.openCertificateHelp, destination: DulcetLinks.certificateInstallationGuide)
-                        }
-                        if failure.kind == .localNetworkAccessDenied,
-                           let settings = DulcetLinks.localNetworkSettings {
-                            Link(DulcetStrings.openLocalNetworkSettings, destination: settings)
-                                .accessibilityIdentifier("dulcet.account-connect.local-network-settings")
-                        }
-                    } footer: { Text(failure.recovery) }
+                   failure.kind != .invalidServerURL && failure.kind != .invalidCredentials && failure.kind != .deviceRemoved {
+                    failureSection(failure)
                 }
                 if isConnecting { ProgressView(DulcetStrings.connecting).id(Self.progressRowID) }
             }
@@ -1032,7 +1105,7 @@ struct DulcetAccountConnectionView: View {
             // Outside the branches above: as one row in both, going on or offline leaves its page open.
             if store.snapshot.accountRemoval == .idle { supportRow }
 #endif
-            if store.snapshot.accountRemoval == .idle, case .connected = store.snapshot.accountConnection {
+            if store.snapshot.accountRemoval == .idle, store.snapshot.accountConnection.isConnected || isRefused {
                 Section {
                     signOutButton
                 }
@@ -1044,9 +1117,31 @@ struct DulcetAccountConnectionView: View {
 #endif
         .accessibilityIdentifier("dulcet.account.settingsForm")
 #if os(macOS)
-        .dulcetMacAccountFormHeight(settingsPaneHeight)
+        // The Settings pane takes its height from the form, up to where it scrolls; elsewhere the page scrolls.
+        .fixedSize(horizontal: false, vertical: !isSettingsPane)
         .frame(minWidth: 480)
 #endif
+    }
+
+    private var connectionFormSection: some View {
+        Section {
+            connectionForm
+        } header: {
+#if !os(macOS)
+            Text(DulcetStrings.accountDetails)
+                .accessibilityIdentifier("dulcet.account-connect.title")
+#endif
+        } footer: {
+            VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
+                if showsLocalHTTPConsent { Text(DulcetStrings.allowLocalHTTPHint) }
+#if os(macOS)
+                if isSettingsPane {
+                    Text(DulcetStrings.accountShortFooter)
+                        .accessibilityIdentifier("dulcet.account-connect.title")
+                }
+#endif
+            }
+        }
     }
 
     @ViewBuilder
@@ -1139,8 +1234,19 @@ struct DulcetAccountConnectionView: View {
 #endif
 
 #if !os(tvOS)
+    @ViewBuilder
+    private var refusedCredentials: some View {
+        if case let .failed(failure) = store.snapshot.accountConnection, failure.kind == .invalidCredentials {
+            fieldError(failure).id(Self.failureRowID)
+        }
+    }
+
     private var connectionForm: some View {
         Group {
+#if os(macOS)
+            // The Mac offers saved passwords in a bubble under the password field, on top of whatever stands there.
+            refusedCredentials
+#endif
             credentialRow(DulcetStrings.serverAddress) {
                 TextField(DulcetStrings.serverAddress, text: $store.accountServerURL, prompt: Text(DulcetStrings.serverAddressPlaceholder))
                     .labelsHidden()
@@ -1168,9 +1274,9 @@ struct DulcetAccountConnectionView: View {
                     .accessibilityIdentifier("dulcet.account-connect.password")
                     .focused($focusedControl, equals: .password)
             }
-            if case let .failed(failure) = store.snapshot.accountConnection, failure.kind == .invalidCredentials {
-                fieldError(failure).id(Self.failureRowID)
-            }
+#if !os(macOS)
+            refusedCredentials
+#endif
             if showsLocalHTTPConsent {
                 Toggle(DulcetStrings.allowLocalHTTP, isOn: $store.accountAllowLocalHTTP)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1234,7 +1340,12 @@ struct DulcetAccountConnectionView: View {
             SecureField(text: $store.accountPassword, prompt: tvPrompt(DulcetStrings.password, for: .password)) { Text(DulcetStrings.password) }
                 .dulcetCredentialInput(.password)
                 .submitLabel(.next)
-                .onSubmit { moveFocus(to: showsLocalHTTPConsent ? .allowLocalHTTP : .primaryAction) }
+                .onSubmit {
+                    // With everything there, the keyboard's Return signs in.
+                    if showsLocalHTTPConsent && !store.accountAllowLocalHTTP { moveFocus(to: .allowLocalHTTP) }
+                    else if canSubmit && !isConnecting { performAccountPrimaryAction() }
+                    else { moveFocus(to: primaryFocus) }
+                }
                 .accessibilityLabel(DulcetStrings.password)
                 .accessibilityIdentifier("dulcet.account-connect.password")
                 .textFieldStyle(.plain)
@@ -1302,18 +1413,12 @@ struct DulcetAccountConnectionView: View {
     }
 
     private var accountRemovalProgress: some View {
-        HStack(alignment: .top, spacing: DulcetSpacing.md) {
+        HStack(spacing: DulcetSpacing.md) {
             ProgressView()
                 .controlSize(.small)
-                .accessibilityLabel(DulcetStrings.signingOut)
-            VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
-                Text(DulcetStrings.signingOut)
-                    .font(.headline)
-                Text(DulcetStrings.signingOutBody)
-                    .font(.callout)
-                    .dulcetForeground(.secondaryTextOnControl)
-                    .lineLimit(nil)
-            }
+                .accessibilityHidden(true)
+            Text(DulcetStrings.signingOut)
+                .font(.headline)
         }
         .padding(DulcetSpacing.md)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1517,7 +1622,7 @@ struct DulcetAccountConnectionView: View {
                 Button {
                     store.submitAccountConnection()
                 } label: {
-                    Text(failure.kind == .invalidCredentials ? DulcetStrings.signInAgain : DulcetStrings.tryAgain)
+                    Text(failure.kind == .invalidCredentials || failure.kind == .deviceRemoved ? DulcetStrings.signInAgain : DulcetStrings.tryAgain)
 #if os(macOS)
                         .frame(minWidth: 96)
 #else
@@ -1734,29 +1839,11 @@ extension DulcetCredentialInputKind {
 #endif
 
 #if os(macOS)
-private struct DulcetSettingsPaneHeightKey: EnvironmentKey {
-    static let defaultValue: CGFloat? = nil
-}
-
 extension EnvironmentValues {
-    var dulcetSettingsPaneHeight: CGFloat? {
-        get { self[DulcetSettingsPaneHeightKey.self] }
-        set { self[DulcetSettingsPaneHeightKey.self] = newValue }
-    }
+    /// The account form stands in the Settings window.
+    @Entry var dulcetIsSettingsPane = false
 }
 
-extension View {
-    /// In the Settings window the form fills the pane's height and scrolls inside it; anywhere
-    /// else on the Mac it keeps its full content height.
-    @ViewBuilder func dulcetMacAccountFormHeight(_ paneHeight: CGFloat?) -> some View {
-        if let paneHeight {
-            self.frame(height: paneHeight)
-        } else {
-            self.fixedSize(horizontal: false, vertical: true)
-        }
-    }
-}
-#if os(macOS)
 /// The window hosting the Account form, so a focus move can resign AppKit's automatic editor.
 @MainActor
 final class DulcetAccountWindowAnchor {
@@ -1782,5 +1869,4 @@ private struct DulcetAccountWindowReader: NSViewRepresentable {
         anchor.view = nsView
     }
 }
-#endif
 #endif

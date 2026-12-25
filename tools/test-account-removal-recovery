@@ -171,6 +171,8 @@ struct Snapshot {
     var onAccountEnding: (() -> Void)?
     var activeOperation: Operation?
     var providerInstanceID: String? = "kept"
+    var activeAccountIsRefused = false
+    func reopenOffline() {}
     var artworkFetcher: AnyObject?
     var downloadController: (any DulcetDownloadControlling)?
     var credentialStore: Credentials? = Credentials()
@@ -194,6 +196,11 @@ struct Snapshot {
         currentSnapshot.state = state
         currentSnapshot.accountConnection = status
     }
+    // Ending the player gives up its writer; a removal that failed makes it again.
+    final class Playback { func disconnect() {} }
+    var playbackController: Playback? = Playback()
+    func configurePlayback(account: String, request: String) { configureDownloads(account: account, request: request) }
+    var removeSavedAccountData: (@MainActor (String) async -> Bool)?
     func configureDownloads(account: String, request: String) {
         downloadController?.configure(account: account)
     }
@@ -321,7 +328,7 @@ struct Failure: Error, CustomStringConvertible { var description: String }
                                 presentation.currentSnapshot.state == .accountConnected &&
                                 presentation.credentialStore?.deletes == 0 && !presentation.finished,
                                 "Keep Account returned connected with downloads unconfigured")
-                    try require(reader.closes == 0 && presentation.reopenedReaders == 1,
+                    try require(reader.closes == 1 && presentation.reopenedReaders == 1,
                                 "Keep Account did not leave the kept account's library open")
                 } else {
                     await worker.value

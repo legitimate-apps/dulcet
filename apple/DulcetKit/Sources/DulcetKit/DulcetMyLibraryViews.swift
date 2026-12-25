@@ -6,6 +6,9 @@ struct DulcetReaderCollectionRoot: View {
     let destination: DulcetSidebarDestination
     var body: some View {
         if destination == .library {
+#if os(tvOS)
+            if let row = store.libraryRow { DulcetTVLibraryView(row: row) }
+#else
             if store.myLibraryAvailable {
 #if os(iOS)
                 DulcetTouchLibraryRoot()
@@ -14,13 +17,9 @@ struct DulcetReaderCollectionRoot: View {
 #endif
             }
             else { DulcetPersonalLibraryRoot() }
-        } else {
-#if os(tvOS)
-            DulcetReaderLibraryRoot()
-                .dulcetNavigationTitle(destination.windowTitle, keepsTVNavigationBar: true)
-#else
-            DulcetStorefrontView()
 #endif
+        } else {
+            DulcetStorefrontView()
         }
     }
 }
@@ -116,6 +115,11 @@ struct DulcetMyLibraryButton: View {
                     session.setMyLibraryMembership(target, added: false)
                 }
             }
+        } else if let style, let session = store.librarySession, session.myLibrary.availability == .unknown,
+                  store.isSessionItem(target.id), let left = session.libraryAsLeft {
+            // The covers of a saved page are there before the library has answered.
+            let isOn = left.contains(target.id.rawID)
+            if !(offersOnlyAdding && isOn) { DulcetLibraryMark(style: style, isOn: isOn).accessibilityHidden(true) }
         }
     }
 }
@@ -343,17 +347,15 @@ struct DulcetMyLibraryCollection: View {
     let library: DulcetMyLibrarySnapshot
     let section: DulcetMyLibrarySection
     let width: CGFloat
-    var onFirstGridWidthChange: ((CGFloat) -> Void)? = nil
 
     var body: some View {
         switch section {
         // A song added on its own brings its album into the list.
-        case .recent: tiles(library.albums, observesWidth: true)
-        case .albums: tiles(library.albums)
+        case .recent, .albums: tiles(library.albums)
         case .artists:
 #if os(iOS)
             ForEach(library.artists) { artist in
-                DulcetReaderListRow(item: artist, showsCounts: false, isSeparated: true)
+                DulcetReaderListRow(item: artist, showsCounts: false, isSeparated: true, opens: .libraryArtist(artist.id))
             }
 #else
             tiles(library.artists)
@@ -363,20 +365,10 @@ struct DulcetMyLibraryCollection: View {
         }
     }
 
-    @ViewBuilder
-    private func tiles(_ items: [DulcetReaderItem], observesWidth: Bool = false) -> some View {
-        let grid = DulcetArtworkGrid(items: items, width: width) { item, _, size in
-            DulcetReaderTile(item: item, width: size)
+    private func tiles(_ items: [DulcetReaderItem]) -> some View {
+        DulcetArtworkGrid(items: items, width: width) { item, index, size in
+            DulcetReaderTile(item: item, width: size, takesFocusOnArrival: index == 0)
         }
-#if os(iOS)
-        if #available(iOS 27, *), observesWidth, let onFirstGridWidthChange {
-            grid.onGeometryChange(for: CGFloat.self) { proxy in
-                proxy.size.width
-            } action: { width in onFirstGridWidthChange(width) }
-        } else { grid }
-#else
-        grid
-#endif
     }
 
     @ViewBuilder
@@ -396,6 +388,7 @@ struct DulcetMyLibraryCollection: View {
             DulcetReaderTrackRow(item: item, index: index + 1, showsAlbum: false) { track in
                 store.playSong(track, inMyLibrary: items.compactMap(\.playableTrack), sourceName: DulcetLibraryPlace.myLibrary.title)
             }
+            .dulcetTakesFocusOnArrival(isEnabled: index == 0)
             .dulcetSongRowSeparator(above: index > 0, songRowShowingIndex: true, artwork: true)
         }
     }
@@ -416,7 +409,7 @@ struct DulcetMyLibrarySectionPage: View {
         } else {
 #if os(iOS)
             DulcetPadArtistColumns(isArtists: section == .artists, list: "mine", artists: store.librarySession?.myLibrary.artists ?? [],
-                                   holdsAll: true, title: title) { picked }
+                                   isMyLibrary: true, title: title) { picked }
 #else
             picked
 #endif
@@ -448,6 +441,17 @@ struct DulcetMyLibrarySectionPage: View {
 #endif
     }
 
+    private var category: String { "myLibrary.\(section.rawValue)" }
+
+    private var isFiltered: Bool {
+        let filter = store.librarySession?.libraryDepth.filters[category] ?? "all"
+        return !filter.isEmpty && filter != "all"
+    }
+
+    private func clearFilter() {
+        store.librarySession?.setLibraryCategory(category, filter: "all")
+    }
+
     /// Nothing to put in order yet.
     private var isEmpty: Bool {
         guard let library = store.librarySession?.myLibrary else { return true }
@@ -470,6 +474,12 @@ struct DulcetMyLibrarySectionPage: View {
             } else if let page = macPage {
                 page
             } else {
+#if os(tvOS)
+                DulcetReaderPage(title: title, tvControls: tvControls) { width in
+                    if section == .recent { DulcetPinnedLibraryItems() }
+                    if let library = store.librarySession?.myLibrary { collection(library, width: width, height: 0) }
+                }
+#else
                 GeometryReader { geometry in
 #if os(iOS)
                     let inset = DulcetSpacing.md
@@ -517,11 +527,10 @@ struct DulcetMyLibrarySectionPage: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .modifier(DulcetSystemScrollChrome())
-#if !os(tvOS)
                     .dulcetRefreshable(store) { refresh() }
 #endif
-#endif
                 }
+#endif
             }
         }
         .dulcetPageStatus(keepsRoom: section != .playlists) {
@@ -532,16 +541,19 @@ struct DulcetMyLibrarySectionPage: View {
             }
         }
         .dulcetForeground(.primaryTextOnWindow)
-        .modifier(DulcetLargePageTitle(title: title, keepsTVNavigationBar: section == .songs,
-                                       scrolledAway: titleAboveViewport, isNamedInside: section == .playlists))
+#if !os(tvOS)
+        .modifier(DulcetLargePageTitle(title: title, scrolledAway: titleAboveViewport, isNamedInside: section == .playlists))
+#endif
         .accessibilityIdentifier("dulcet.myLibrary.sectionPage.\(section.rawValue)")
-        .dulcetPageBarItem(.sort, isShown: section != .recent && section != .playlists && !isEmpty) {
+#if !os(tvOS)
+        .dulcetPageBarItem(.sort, isShown: section != .recent && section != .playlists && (!isEmpty || isFiltered)) {
             Menu {
-                DulcetLibraryCategoryControls(category: "myLibrary.\(section.rawValue)", offersArtist: section != .artists, menuPresentation: true)
+                DulcetLibraryCategoryControls(category: category, offersArtist: section != .artists, menuPresentation: true)
             } label: { Label(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") }
             .dulcetToolbarMenuTint()
             .accessibilityIdentifier("dulcet.myLibrary.\(section.rawValue).options")
         }
+#endif
 #if os(macOS)
         .dulcetPageBarItem(.action, isShown: section == .songs) {
             DulcetMyLibraryShuffle(songs: store.librarySession?.myLibrary.songs ?? [], inToolbar: true)
@@ -558,17 +570,27 @@ struct DulcetMyLibrarySectionPage: View {
         .onChange(of: store.librarySession?.readerGeneration) { _, _ in applySort() }
     }
 
+#if os(tvOS)
+    private var tvControls: AnyView? {
+        guard section != .recent, !isEmpty || isFiltered else { return nil }
+        return AnyView(HStack(spacing: DulcetSpacing.sm) {
+            if section == .songs { DulcetMyLibraryShuffle(songs: store.librarySession?.myLibrary.songs ?? []) }
+            DulcetLibraryCategoryControls(category: category, offersArtist: section != .artists)
+        })
+    }
+#endif
+
     @ViewBuilder private func collection(_ library: DulcetMyLibrarySnapshot, width: CGFloat, height: CGFloat) -> some View {
 #if os(macOS)
         if section == .albums, library.albums.isEmpty, !library.isFillingFirst {
-            nothingYet(DulcetStrings.noAlbums, buttonTitle: DulcetStrings.browseServerAlbums,
-                       identifier: "dulcet.myLibrary.albums.browse") { store.showServerAlbums() }
+            nothingYet(DulcetStrings.noAlbums, buttonTitle: isFiltered ? DulcetStrings.readerSeeAll : DulcetStrings.browseServerAlbums,
+                       identifier: "dulcet.myLibrary.albums.browse") { if isFiltered { clearFilter() } else { store.showServerAlbums() } }
         } else if section == .artists, library.artists.isEmpty, !library.isFillingFirst {
-            nothingYet(DulcetStrings.noArtists, buttonTitle: DulcetStrings.browseServerArtists,
-                       identifier: "dulcet.myLibrary.artists.browse") { store.showServerArtists() }
+            nothingYet(DulcetStrings.noArtists, buttonTitle: isFiltered ? DulcetStrings.readerSeeAll : DulcetStrings.browseServerArtists,
+                       identifier: "dulcet.myLibrary.artists.browse") { if isFiltered { clearFilter() } else { store.showServerArtists() } }
         } else if section == .songs, library.songs.isEmpty, !library.isFillingFirst {
-            nothingYet(DulcetStrings.noSongs, buttonTitle: DulcetStrings.findMusic,
-                       identifier: "dulcet.myLibrary.songs.empty") { store.navigate(to: .browse) }
+            nothingYet(DulcetStrings.noSongs, buttonTitle: isFiltered ? DulcetStrings.readerSeeAll : DulcetStrings.findMusic,
+                       identifier: "dulcet.myLibrary.songs.empty") { if isFiltered { clearFilter() } else { store.navigate(to: .browse) } }
         } else {
             rows(library, width: width, height: height)
         }
@@ -596,9 +618,9 @@ struct DulcetMyLibrarySectionPage: View {
                 DulcetStateMessage(
                     symbol: section.symbolName,
                     title: nothing,
-                    action: DulcetStateAction(DulcetStrings.openServerLibrary, isDefaultAction: false,
+                    action: DulcetStateAction(isFiltered ? DulcetStrings.readerSeeAll : DulcetStrings.openServerLibrary, isDefaultAction: false,
                                               accessibilityIdentifier: "dulcet.myLibrary.\(section.rawValue).browse") {
-                        store.pushReaderPage(.serverSection(section))
+                        if isFiltered { clearFilter() } else { store.pushReaderPage(.serverSection(section)) }
                     }
                 )
                 .embeddedInList(pageHeight: height)
@@ -626,7 +648,12 @@ struct DulcetMyLibrarySectionPage: View {
             DulcetMyLibraryCollection(library: library, section: section, width: width)
         }
 #else
-        if section == .songs && library.songs.isEmpty && !library.isFillingFirst {
+        if isFiltered && isEmpty && !library.isFillingFirst {
+            DulcetStateMessage(symbol: section.symbolName, title: DulcetStrings.readerEmptyList,
+                               action: DulcetStateAction(DulcetStrings.readerSeeAll, isDefaultAction: false,
+                                                         accessibilityIdentifier: "dulcet.myLibrary.\(section.rawValue).clearFilter") { clearFilter() })
+                .embeddedInScrollingPage()
+        } else if section == .songs && library.songs.isEmpty && !library.isFillingFirst {
             DulcetStateMessage(symbol: "music.note", title: DulcetStrings.readerEmptyList,
                                accessibilityIdentifier: "dulcet.myLibrary.songs.empty")
                 .embeddedInScrollingPage()
@@ -683,27 +710,16 @@ enum DulcetLibraryHomeContent: Equatable {
     }
 }
 
+#if os(macOS)
+/// What lies under the first page of the Mac's Library.
 struct DulcetMyLibraryView: View {
     @Environment(DulcetPresentationStore.self) private var store
     private var section: DulcetMyLibrarySection { store.myLibrarySection }
-    @Environment(\.displayScale) private var gridDisplayScale
-    @State private var recentGridWidth: CGFloat?
-    @State private var recentGridGeneration = 0
-#if os(iOS)
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    /// A phone lists the sections as rows that push their pages; a regular width has the sidebar's.
-    private var listsSections: Bool { horizontalSizeClass == .compact }
-#endif
-#if os(tvOS)
-    @Environment(DulcetArrivalFocus.self) private var arrivalFocus: DulcetArrivalFocus?
-    @FocusState private var focusedSection: DulcetMyLibrarySection?
-#endif
-    private var title: String { DulcetStrings.library }
 
     var body: some View {
-        root
+        compactHome
             .dulcetForeground(.primaryTextOnWindow)
-            .dulcetNavigationTitle(title, keepsTVNavigationBar: true)
+            .dulcetNavigationTitle(DulcetStrings.library)
             .accessibilityIdentifier("dulcet.myLibrary")
             .dulcetPageStatus {
                 if let library = store.librarySession?.myLibrary {
@@ -713,26 +729,13 @@ struct DulcetMyLibraryView: View {
             .onAppear {
                 applySort()
                 refresh()
-#if os(tvOS)
-                claimArrivalFocus()
-#endif
             }
-#if os(tvOS)
-            .onChange(of: arrivalFocus?.wantsSectionFocus == true) { _, wants in
-                if wants { claimArrivalFocus() }
-            }
-            .onChange(of: focusedSection) { _, current in
-                if current != nil { arrivalFocus?.sectionControlFocused() }
-            }
-#endif
             .onChange(of: section) { _, _ in applySort() }
             .onChange(of: store.librarySession?.readerGeneration) { _, _ in
                 applySort()
                 refresh()
             }
     }
-
-    private var root: some View { compactHome }
 
     /// One personal root on every platform; category selection opens an actual page.
     ///
@@ -787,9 +790,7 @@ struct DulcetMyLibraryView: View {
                             .dulcetHideListRowSeparator()
                     case .recentlyAdded:
                         Section {
-                            DulcetMyLibraryCollection(library: library, section: .recent, width: geometry.size.width,
-                                onFirstGridWidthChange: recordRecentGridWidth)
-                                .id(recentGridGeneration)
+                            DulcetMyLibraryCollection(library: library, section: .recent, width: geometry.size.width)
                                 .dulcetHideListRowSeparator()
                         } header: {
                             DulcetShelfHeader(title: DulcetStrings.recentlyAdded,
@@ -801,13 +802,13 @@ struct DulcetMyLibraryView: View {
                     case let .yourMusic(showsPlaylists, showsDownloads):
                         if showsPlaylists, let playlists {
                             homeShelf(DulcetStrings.readerPlaylists, identifier: "dulcet.myLibrary.home.playlists",
-                                items: playlists.items, width: geometry.size.width, observesWidth: true) {
+                                items: playlists.items, width: geometry.size.width) {
                                 store.pushReaderPage(.myLibrarySection(.playlists))
                             }
                         }
                         if showsDownloads, let downloads {
                             homeShelf(DulcetStrings.libraryDownloaded, identifier: "dulcet.myLibrary.home.downloaded",
-                                items: downloads.items, width: geometry.size.width, observesWidth: !showsPlaylists) {
+                                items: downloads.items, width: geometry.size.width) {
                                 store.pushReaderPage(.downloaded)
                             }
                         }
@@ -816,29 +817,17 @@ struct DulcetMyLibraryView: View {
             }
             .listStyle(.plain)
             .modifier(DulcetSystemScrollChrome())
-#if !os(tvOS)
             .dulcetRefreshable(store) { refresh() }
-#endif
         }
     }
 
     /// One shelf of the person's own playlists or downloads, as artwork tiles under a See All heading.
     private func homeShelf(_ title: String, identifier: String, items: [DulcetReaderItem], width: CGFloat,
-                           observesWidth: Bool, seeAll: @escaping () -> Void) -> some View {
+                           seeAll: @escaping () -> Void) -> some View {
         Section {
-            let grid = DulcetArtworkGrid(items: Array(items.prefix(DulcetLibraryHomeContent.shelfLimit)), width: width) { item, _, size in
+            DulcetArtworkGrid(items: Array(items.prefix(DulcetLibraryHomeContent.shelfLimit)), width: width) { item, _, size in
                 DulcetReaderTile(item: item, width: size)
             }
-            Group {
-#if os(iOS)
-                if #available(iOS 27, *), observesWidth {
-                    grid.onGeometryChange(for: CGFloat.self) { proxy in proxy.size.width } action: { recordRecentGridWidth($0) }
-                } else { grid }
-#else
-                grid
-#endif
-            }
-            .id(recentGridGeneration)
             .dulcetHideListRowSeparator()
         } header: {
             DulcetShelfHeader(title: title, identifier: identifier, onSeeAll: seeAll)
@@ -846,108 +835,13 @@ struct DulcetMyLibraryView: View {
         }
     }
 
-    private func recordRecentGridWidth(_ width: CGFloat) {
-#if os(iOS)
-        guard #available(iOS 27, *), width.isFinite else { return }
-        // Initial narrow-to-wide proposals can stale the lazy grid's accessibility node.
-        // List owns the scroll offset, so observe width rather than its moving viewport origin.
-        let pixelWidth = (width * gridDisplayScale).rounded() / gridDisplayScale
-        guard recentGridWidth != pixelWidth else { return }
-        if recentGridWidth != nil { recentGridGeneration += 1 }
-        recentGridWidth = pixelWidth
-#endif
-    }
-
-    /// The whole Library for one section, chosen by the sidebar or the television's section row.
-    @ViewBuilder
-    private func sectionContent(_ section: DulcetMyLibrarySection) -> some View {
-        if section == .playlists {
-            DulcetPlaylistsView()
-        } else {
-            GeometryReader { geometry in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: DulcetSpacing.md) {
-#if os(macOS)
-                        Button(DulcetStrings.myLibraryRefresh, systemImage: "arrow.clockwise") { refresh() }
-                            .accessibilityIdentifier("dulcet.myLibrary.refresh")
-#endif
-                        DulcetLibraryDepthHome(width: geometry.size.width)
-                        if section != .recent {
-                            DulcetLibraryCategoryControls(category: "myLibrary.\(section.rawValue)", offersArtist: section != .artists)
-                        }
-                        if let library = store.librarySession?.myLibrary {
-                            if (section == .songs || section == .recent) && !library.songs.isEmpty { DulcetMyLibraryShuffle(songs: library.songs) }
-                            DulcetMyLibraryStatusLines(library: library, onRetry: refresh)
-                            if library.albums.isEmpty && library.artists.isEmpty && library.songs.isEmpty {
-                                DulcetMyLibraryEmptyState()
-                            } else {
-                                DulcetMyLibraryCollection(library: library, section: section, width: geometry.size.width)
-                            }
-                        }
-                    }
-                    .padding(DulcetSpacing.md)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-#if !os(tvOS)
-                .dulcetRefreshable(store) { refresh() }
-#endif
-            }
-        }
-    }
-
-#if os(tvOS)
-    /// The sections and Refresh across the top of Library, as the reader's own bar lays them out:
-    /// one horizontal, scrollable row of focusable items -- never wrapped pills.
-    private var sectionBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: DulcetSpacing.xs) {
-                ForEach(DulcetMyLibrarySection.allCases) { choice in
-                    Button {
-                        store.selectMyLibrarySection(choice)
-                    } label: {
-                        Label(choice.title, systemImage: choice.symbolName)
-                            .font(.callout.weight(section == choice ? .semibold : .regular))
-                    }
-                    .buttonStyle(.bordered)
-                    .focused($focusedSection, equals: choice)
-                    .accessibilityIdentifier("dulcet.myLibrary.section.\(choice.rawValue)")
-                    .accessibilityAddTraits(section == choice ? .isSelected : [])
-                }
-                Button {
-                    refresh()
-                } label: {
-                    Label(DulcetStrings.myLibraryRefresh, systemImage: "arrow.clockwise")
-                        .font(.callout)
-                }
-                .buttonStyle(.bordered)
-                .accessibilityIdentifier("dulcet.myLibrary.refresh")
-            }
-            .padding(.horizontal, DulcetSpacing.lg)
-            .padding(.vertical, DulcetSpacing.xs)
-        }
-        .focusSection()
-    }
-
-    private func claimArrivalFocus() {
-        guard let arrivalFocus, arrivalFocus.pending, store.readerPath.isEmpty else { return }
-        focusedSection = section
-    }
-#endif
-
-    /// The section whose content the root draws: always Recently Added on a phone, where the rows
-    /// push their pages; elsewhere the sidebar's or section row's choice.
-    private var shownSection: DulcetMyLibrarySection {
-#if os(iOS)
-        if listsSections { return .recent }
-#endif
-        return section
-    }
-
     private func applySort() {
-        (store.librarySession?.reader as? any DulcetMyLibraryReading)?.setMyLibrarySort(shownSection == .recent ? .recentlyAdded : .alphabetical)
+        (store.librarySession?.reader as? any DulcetMyLibraryReading)?.setMyLibrarySort(section == .recent ? .recentlyAdded : .alphabetical)
     }
     private func refresh() { (store.librarySession?.reader as? any DulcetMyLibraryReading)?.refreshMyLibrary() }
 }
+#endif
+
 /// One section of everything on the server.
 struct DulcetServerSectionPage: View {
     @Environment(DulcetPresentationStore.self) private var store
@@ -978,7 +872,11 @@ struct DulcetMyLibraryShuffle: View {
     let songs: [DulcetReaderItem]
     var inToolbar = false
     var body: some View {
+#if os(tvOS)
+        button.buttonStyle(DulcetTVActionButtonStyle())
+#else
         if inToolbar { button.labelStyle(.iconOnly) } else { button.buttonStyle(.bordered) }
+#endif
     }
     private var button: some View {
         Button(DulcetStrings.libraryShufflePersonal, systemImage: "shuffle") {
@@ -1046,8 +944,11 @@ struct DulcetLibraryShelf: View {
     var offersAdd = false
     /// The line under an album's name, where it isn't artist and year.
     var subtitle: (DulcetReaderItem) -> String? = { _ in nil }
+    /// Apple TV: its first cover takes the remote when the page comes without having been chosen on the bar.
+    var takesArrivalFocus = false
     let seeAll: () -> Void
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.dynamicTypeSize) private var textSize
     @State private var settledWidth: CGFloat?
     @State private var generation = 0
 
@@ -1057,8 +958,9 @@ struct DulcetLibraryShelf: View {
             // A row, as the headings above it are: a list's own header would stay at the top with the covers under it.
             header.dulcetHideListRowSeparator()
 #endif
-            let grid = DulcetArtworkGrid(items: Array(items.prefix(limit)), width: width) { item, _, size in
+            let grid = DulcetArtworkGrid(items: Array(items.prefix(shownCount)), width: width) { item, index, size in
                 DulcetReaderTile(item: item, width: size, subtitle: subtitle(item), showsLibraryButtonOnCover: offersAdd)
+                    .modifier(DulcetShelfArrivalFocus(active: takesArrivalFocus && index == 0))
             }
             Group {
 #if os(iOS)
@@ -1076,6 +978,16 @@ struct DulcetLibraryShelf: View {
             header
 #endif
         }
+    }
+
+    /// `limit` or a few more, so the last row of covers is a whole one wherever there are enough.
+    private var shownCount: Int {
+        let columns = DulcetResponsiveGridLayout.covers(
+            availableWidth: max(0, width - 2 * DulcetLibraryMetrics.horizontalInset(forWidth: width)),
+            compact: width < 600, accessibility: textSize.isAccessibilitySize).gridItems.count
+        // Fewer than fill one row, as in a wide window: all of them.
+        guard columns > 0, items.count > limit, items.count >= columns else { return items.count }
+        return min((limit + columns - 1) / columns, items.count / columns) * columns
     }
 
     private var header: some View {

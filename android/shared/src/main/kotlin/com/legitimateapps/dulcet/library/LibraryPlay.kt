@@ -194,11 +194,12 @@ public fun queueSearchResult(
     return playback.addToQueue(listOf(track), insertion, AndroidQueueSource.Search, searchName)
 }
 
-internal fun SearchResultItem.toQueueTrack(providerInstanceId: String): AndroidTrack? {
+public fun SearchResultItem.toQueueTrack(providerInstanceId: String): AndroidTrack? {
     if (type != SearchResultType.Track) return null
     val artist = credits.singleOrNull { it.role == CreditRole.Artist }?.name?.takeIf { it.isNotBlank() }
     return AndroidTrack(providerInstanceId, id.rawId, title, artist, albumTitle?.takeIf { it.isNotBlank() },
-        duration?.inWholeMilliseconds, artworkKey = artworkKey, albumRawId = albumRawId)
+        duration?.inWholeMilliseconds, artworkKey = artworkKey, albumRawId = albumRawId,
+        artistRawId = credits.firstNotNullOfOrNull { it.id?.rawId })
 }
 
 /** An album whose tracks this device cannot play only because it is offline (§16.14). */

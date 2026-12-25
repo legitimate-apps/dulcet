@@ -1,6 +1,9 @@
 package com.legitimateapps.dulcet.downloads
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.Data
@@ -16,6 +19,7 @@ import com.legitimateapps.dulcet.CredentialStoreException
 import com.legitimateapps.dulcet.core.AndroidDownloadController
 import com.legitimateapps.dulcet.core.AndroidDownloadTasks
 import com.legitimateapps.dulcet.core.AndroidPlaybackController
+import com.legitimateapps.dulcet.core.DownloadQuality
 import com.legitimateapps.dulcet.core.PlaybackEndpointAccount
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -32,6 +36,45 @@ import java.util.concurrent.TimeUnit
  */
 public object AndroidDownloads {
     private var current: AndroidDownloadController? = null
+    private var networkRegisteredFor: Context? = null
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            val connectivity = networkRegisteredFor?.getSystemService(ConnectivityManager::class.java)
+            val controller = synchronized(this@AndroidDownloads) { current } ?: return
+            controller.setNetworkMetered(isActiveNetworkMetered(connectivity))
+            controller.notifyNetworkChanged()
+        }
+
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+            val metered = !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            synchronized(this@AndroidDownloads) { current }?.setNetworkMetered(metered)
+        }
+    }
+
+    internal fun notifyAllowMobileDataChanged(enabled: Boolean) {
+        synchronized(this) { current }?.setAllowMobileData(enabled)
+    }
+
+    internal fun notifyDownloadQualityChanged(quality: DownloadQuality) {
+        synchronized(this) { current }?.setDownloadQuality(quality)
+    }
+
+    private fun ensureNetworkMonitor(context: Context): Boolean {
+        val application = context.applicationContext
+        val connectivity = application.getSystemService(ConnectivityManager::class.java)
+        if (networkRegisteredFor !== application && connectivity != null) {
+            val registered = runCatching { connectivity.registerDefaultNetworkCallback(networkCallback) }.isSuccess
+            if (registered) networkRegisteredFor = application
+        }
+        return isActiveNetworkMetered(connectivity)
+    }
+
+    internal fun isActiveNetworkMetered(connectivity: ConnectivityManager?): Boolean {
+        if (connectivity == null) return false
+        if (connectivity.isActiveNetworkMetered) return true
+        val capabilities = connectivity.activeNetwork?.let(connectivity::getNetworkCapabilities) ?: return false
+        return !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+    }
 
     /** Already-open account availability, without credentials, database work or controller creation. */
     @Synchronized
@@ -67,10 +110,15 @@ public object AndroidDownloads {
                 // (a host test that never initialised it) no task could be started or found.
                 if (!WorkManager.isInitialized()) return@synchronized null
                 if (endpoint == null || endpoint.providerInstanceId != activeId) return@synchronized null
+                val settings = DownloadSettings.get(context)
+                val metered = ensureNetworkMonitor(context)
                 AndroidDownloadController(
                     context,
                     endpoint,
                     WorkManagerDownloadTasks(context, endpoint.providerInstanceId),
+                    initialAllowMobileData = settings.allowMobileData.value,
+                    initialNetworkMetered = metered,
+                    initialDownloadQuality = settings.quality.value,
                 ).also { current = it }
             }
         }
@@ -84,7 +132,13 @@ public object AndroidDownloads {
      */
     public suspend fun releaseForSignOut(context: Context, serverId: String) {
         val released = synchronized(this) {
-            current?.takeIf { it.providerInstanceId == serverId }?.also { it.close(); current = null }
+            val closed = current?.takeIf { it.providerInstanceId == serverId }?.also { it.close(); current = null }
+            if (current == null && networkRegisteredFor != null) {
+                val app = networkRegisteredFor
+                networkRegisteredFor = null
+                runCatching { app?.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(networkCallback) }
+            }
+            closed
         }
         // WorkManager initialises itself at process start through its startup provider; only a host
         // test that never initialised it has no instance, and such a test enqueued nothing.
@@ -119,7 +173,8 @@ public object AndroidDownloads {
 internal class WorkManagerDownloadTasks(context: Context, private val accountId: String) : AndroidDownloadTasks {
     private val application = context.applicationContext
     private val work: WorkManager get() = WorkManager.getInstance(application)
-    private val network = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+    private val unmetered = Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).build()
+    private val connected = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 
     override suspend fun outstanding(): List<String> = withContext(Dispatchers.IO) {
         work.getWorkInfosByTag(AndroidDownloads.accountTag(accountId)).get()
@@ -129,9 +184,11 @@ internal class WorkManagerDownloadTasks(context: Context, private val accountId:
             .distinct()
     }
 
-    override fun start(downloadId: String) {
+    override fun start(downloadId: String) = start(downloadId, allowMetered = false)
+
+    override fun start(downloadId: String, allowMetered: Boolean) {
         val request = OneTimeWorkRequestBuilder<DownloadWorker>()
-            .setConstraints(network)
+            .setConstraints(if (allowMetered) connected else unmetered)
             .setInputData(Data.Builder()
                 .putString(AndroidDownloads.KEY_DOWNLOAD_ID, downloadId)
                 .putString(AndroidDownloads.KEY_ACCOUNT_ID, accountId)
@@ -149,15 +206,26 @@ internal class WorkManagerDownloadTasks(context: Context, private val accountId:
         work.cancelUniqueWork(downloadId)
     }
 
-    override fun wakeAt(wallClockMilliseconds: Long) {
+    override fun wakeAt(wallClockMilliseconds: Long) = wakeAt(wallClockMilliseconds, allowMetered = false)
+
+    override fun wakeAt(wallClockMilliseconds: Long, allowMetered: Boolean) {
         val delay = (wallClockMilliseconds - System.currentTimeMillis()).coerceAtLeast(0)
         val request = OneTimeWorkRequestBuilder<DownloadWakeWorker>()
-            .setConstraints(network)
+            .setConstraints(if (allowMetered) connected else unmetered)
             .setInitialDelay(delay, TimeUnit.MILLISECONDS)
             .setInputData(Data.Builder().putString(AndroidDownloads.KEY_ACCOUNT_ID, accountId).build())
             .addTag(AndroidDownloads.accountTag(accountId))
             .build()
         work.enqueueUniqueWork("dulcet.download.wake:$accountId", ExistingWorkPolicy.REPLACE, request)
+    }
+
+    override fun wakeOnUnmetered() {
+        val request = OneTimeWorkRequestBuilder<DownloadWakeWorker>()
+            .setConstraints(unmetered)
+            .setInputData(Data.Builder().putString(AndroidDownloads.KEY_ACCOUNT_ID, accountId).build())
+            .addTag(AndroidDownloads.accountTag(accountId))
+            .build()
+        work.enqueueUniqueWork("dulcet.download.wake.unmetered:$accountId", ExistingWorkPolicy.REPLACE, request)
     }
 }
 

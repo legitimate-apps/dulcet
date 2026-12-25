@@ -3,6 +3,7 @@ import com.android.build.api.dsl.LibraryExtension
 plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.kotlin.compose.compiler)
+    alias(libs.plugins.kotlin.serialization)
 }
 
 extensions.configure<LibraryExtension> {
@@ -35,4 +36,8 @@ dependencies {
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.kotlinx.coroutines.core)
+    implementation(libs.kotlinx.serialization.json)
+    // Curve25519 for the six digits: the system's own has no calls for single points, and before Android 13 none at all.
+    implementation(libs.bouncycastle)
+    implementation(libs.zxing.core)
 }

@@ -22,6 +22,24 @@ class SavedServerIdentityTest {
         assertFalse(SavedServerPolicy.samePrincipal("https://music.example", "alice", "https://music.example/other", "alice"))
     }
 
+    @Test fun anAccountFromAnotherDeviceFindsTheSavedOneAtTheSameServer() {
+        val dulcet = ServerIdentityPolicy.identity("dulcet", "home")
+        fun at(savedUrl: String, joinedUrl: String, identity: String = dulcet, user: String = "sam", key: String = "dulcet_dk_${"a".repeat(36)}.${"k".repeat(43)}@home") =
+            SavedServerPolicy.joinedAddress(savedUrl, "sam", identity, joinedUrl, user, key)
+        assertEquals(JoinedAddress.Same, at("https://music.example", "https://MUSIC.example:443/"))
+        assertEquals(JoinedAddress.Saved, at("https://music.example", "https://music.home.example"))
+        assertEquals(JoinedAddress.Saved, at("https://music.example", "http://192.0.2.5:4533"))
+        assertEquals(JoinedAddress.Saved, at("music.example", "http://192.0.2.5:4533"), "legacy saved input means https")
+        assertEquals(JoinedAddress.Saved, at("http://192.0.2.5:4533", "http://192.0.2.6:4533"))
+        assertEquals(JoinedAddress.SavedIsPlain, at("http://192.0.2.5:4533", "https://music.example"), "a key that came over https stays off a plain address")
+        assertEquals(JoinedAddress.Another, at("https://music.example", "https://other.example", user = "robin"))
+        assertEquals(JoinedAddress.Another, at("https://music.example", "https://other.example", ServerIdentityPolicy.identity("dulcet", "elsewhere")))
+        assertEquals(JoinedAddress.Another, at("https://music.example", "https://other.example", ServerIdentityPolicy.identity("dulcet")))
+        assertEquals(JoinedAddress.Another, at("https://music.example", "https://other.example", ServerIdentityPolicy.identity("Navidrome", "home")))
+        assertEquals(JoinedAddress.Another, at("https://music.example", "https://other.example", key = ""))
+        assertEquals(JoinedAddress.Same, at("https://music.example", "https://music.example", key = ""), "The password is typed here")
+    }
+
     @Test fun differentProductsAndChangedDulcetHistoriesAreReplacementsInBothDirections() {
         val navidrome = ServerIdentityPolicy.identity("Navidrome")
         val dulcet = ServerIdentityPolicy.identity("dulcet", "history-1")

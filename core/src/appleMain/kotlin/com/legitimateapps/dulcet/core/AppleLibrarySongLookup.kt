@@ -48,6 +48,12 @@ internal fun lookupScopedLibrarySong(reader: AppleLibraryReaderClient, reference
             // cannot restore a gone item. The cache's existing retention rule owns that decision.
             library.cache.writeEntities(CacheWriteStamp(sent.issueSeq, library.cache.now(), null),
                 CacheEntitySource.SongLookup, CacheEntities(tracks = listOf(track)))
+            // It may be back, or in another album than the device knew. Its album's own list says so.
+            val album = track.albumRawId
+            if (album != null && library.cache.track(id)?.row?.gone == true) {
+                library.readAlbumDetail(album)
+                if (!valid()) return@operation AppleLibrarySongLookup(null, "identity-changed")
+            }
         }
         val cached = library.cache.track(id)?.takeUnless { it.row.gone || it.metadataMissing }
             ?: return@operation AppleLibrarySongLookup(null, if (library.online) "not-found" else "offline")

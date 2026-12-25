@@ -31,7 +31,7 @@ class AndroidEmulatorOfflineLibraryProofTest {
                 await("Account page") {
                     compose.onAllNodes(androidx.compose.ui.test.hasTestTag("account.storage")).fetchSemanticsNodes().isNotEmpty()
                 }
-                compose.onNodeWithTag("account.storage").performClick()
+                compose.onNodeWithTag("account.storage").performScrollTo().performClick()
                 await("Offline music settings") {
                     compose.onAllNodes(androidx.compose.ui.test.hasTestTag("offline.automatic")).fetchSemanticsNodes().isNotEmpty()
                 }

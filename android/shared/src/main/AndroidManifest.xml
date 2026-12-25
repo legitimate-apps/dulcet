@@ -17,5 +17,11 @@
                 <action android:name="android.media.browse.MediaBrowserService" />
             </intent-filter>
         </service>
+        <!-- Serves only read-only validated image files via opaque per-process tokens. -->
+        <provider
+            android:name="com.legitimateapps.dulcet.playback.SystemArtworkProvider"
+            android:authorities="${applicationId}.artwork"
+            android:exported="true"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>

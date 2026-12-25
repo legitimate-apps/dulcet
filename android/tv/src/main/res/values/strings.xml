@@ -66,6 +66,15 @@
     <string name="tv_player_repeat_one">Repeat one</string>
     <string name="tv_player_position">Playback position</string>
     <string name="tv_player_up_next">Up next</string>
+    <string name="tv_request_named">Request %1$s</string>
+    <string name="tv_request_remove">Cancel request</string>
+    <string name="tv_request_not_saved">Not saved</string>
+    <string name="tv_request_not_synced">Not synced yet</string>
+    <string name="tv_request_wanted">Requested</string>
+    <string name="tv_request_requested">Accepted</string>
+    <string name="tv_request_searching">Searching</string>
+    <string name="tv_request_unavailable">Not found</string>
+    <string name="tv_request_fulfilled">Arrived</string>
     <string name="tv_player_cover_art">Cover art</string>
     <string name="tv_playlist_add">Add to playlist…</string>
     <string name="tv_playlist_add_title">Add to playlist</string>

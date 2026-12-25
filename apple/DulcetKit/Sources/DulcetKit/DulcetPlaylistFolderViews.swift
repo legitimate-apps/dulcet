@@ -48,6 +48,13 @@ struct DulcetPlaylistsPageItem: Identifiable {
         let items = found ?? window.playlists(in: folder?.rawID, on: store.librarySession?.account?.providerInstanceID)
         return items.map { Self(item: $0, place: places[$0.id]) }
     }
+
+    /// The line under its cover, where there is no end of a row to stand New at.
+    func coverLine(in library: DulcetLibraryPlace) -> String {
+        let line = item.kind == .playlistFolder ? item.playlistCount.map { DulcetStrings.readerCount(.playlists, $0) }
+            : DulcetPlaylistPresentation.line(for: item, in: library)
+        return [item.standing.isNew ? DulcetStrings.playlistIsNew : nil, line].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " \u{00B7} ")
+    }
 }
 
 extension View {

@@ -73,10 +73,22 @@ internal class AccountConnectViewModel internal constructor(
     val replacement = AndroidAccountReplacement(application, credentialStore, playbackRelease, accountData)
     private val mutableAdding = MutableStateFlow(false)
     val adding = mutableAdding.asStateFlow()
+
+    /** After signing in through another device: the old address of the same server, which keeps what was downloaded. */
+    val musicStaysAt = MutableStateFlow<String?>(null)
+    private var staysAt: String? = null
+    private var joined: AccountConnectionRequest? = null
     fun savedAccounts(): List<StoredAccount> = runCatching { credentialStore.savedAccounts() }.getOrDefault(emptyList())
     fun addServer() {
         mutableAdding.value = true
         mutableState.value = AccountConnectUiState()
+    }
+
+    /** The same page for the account that is open: its address and name stand there, and whoever gets in keeps what is here. */
+    fun signInAgain() {
+        val saved = runCatching { credentialStore.load() }.getOrNull() ?: return
+        mutableAdding.value = true
+        mutableState.value = AccountConnectUiState(saved.serverUrl, saved.username, allowLocalHttp = saved.allowLocalHttp)
     }
     fun cancelAdding() {
         connectionGeneration += 1
@@ -100,6 +112,7 @@ internal class AccountConnectViewModel internal constructor(
         accountData = accountData,
         playback = playbackRelease,
         journal = removalJournal,
+        leave = { endOwnKey(application, it) },
         onSignedOut = ::clearAfterSignOut,
     )
 
@@ -109,6 +122,19 @@ internal class AccountConnectViewModel internal constructor(
         // of other accounts' data, run in the background (AccountSignOut.resumeInterrupted).
         signOut.resumeInterrupted()
         restoreSavedAccount()
+    }
+
+    /**
+     * What another device handed over: [submit] when it holds this device's own key, and otherwise only the password is missing.
+     * [staysAt] and [joined] as in [com.legitimateapps.dulcet.join.JoinArrival.SignedIn].
+     */
+    fun signInWith(request: AccountConnectionRequest, submit: Boolean, staysAt: String? = null, joined: AccountConnectionRequest? = null) {
+        // Somebody just said yes to this device; whatever else is being tried here comes second.
+        if (mutableState.value.status == AccountConnectStatus.Connecting) submitOrCancel()
+        mutableState.value = AccountConnectUiState(request.serverUrl, request.username, request.password, request.allowLocalHttp)
+        this.staysAt = staysAt
+        this.joined = joined
+        if (submit) submitOrCancel()
     }
 
     fun updateServerUrl(value: String) = updateFields { copy(serverUrl = value) }
@@ -121,7 +147,8 @@ internal class AccountConnectViewModel internal constructor(
             connectionGeneration += 1
             connectionJob?.cancel()
             connectionJob = null
-            mutableState.update { it.copy(status = AccountConnectStatus.Idle) }
+            // This device's own key ends with the try that was to keep it.
+            mutableState.update { it.copy(status = AccountConnectStatus.Idle, password = if (isDeviceKey(it.password)) "" else it.password) }
             return
         }
         val submitted = mutableState.value
@@ -140,6 +167,8 @@ internal class AccountConnectViewModel internal constructor(
                 credentialStore,
                 stillWanted = { submittedGeneration == connectionGeneration },
                 replacement = replacement,
+                joined = joined,
+                endKey = { endKeyLater(getApplication(), it) },
             )
             if (submittedGeneration != connectionGeneration) return@launch
             if (outcome == AccountConnectOutcome.Superseded) {
@@ -147,7 +176,12 @@ internal class AccountConnectViewModel internal constructor(
                 connectionJob = null
                 return@launch
             }
-            if (outcome is AccountConnectOutcome.Connected) mutableAdding.value = false
+            if (outcome is AccountConnectOutcome.Connected) {
+                mutableAdding.value = false
+                if (isDeviceKey(submitted.password)) musicStaysAt.value = staysAt
+                staysAt = null
+                joined = null
+            }
             mutableState.update { current ->
                 when (outcome) {
                     is AccountConnectOutcome.Connected -> current.copy(
@@ -156,9 +190,14 @@ internal class AccountConnectViewModel internal constructor(
                     )
                     AccountConnectOutcome.PersistenceFailed ->
                         current.copy(status = AccountConnectStatus.PersistenceFailed)
-                    is AccountConnectOutcome.Failed -> current.copy(
-                        status = AccountConnectStatus.Failed(outcome.error.accountFailurePresentation()),
-                    )
+                    is AccountConnectOutcome.Failed -> {
+                        // This device's own key: nobody can correct it, so the field is left for a password, unless the server was just out of reach.
+                        val hadKey = isDeviceKey(submitted.password)
+                        current.copy(
+                            password = if (hadKey && outcome.error !is DomainError.Transport) "" else current.password,
+                            status = AccountConnectStatus.Failed(outcome.error.accountFailurePresentation(hadKey)),
+                        )
+                    }
                     AccountConnectOutcome.Superseded -> current
                 }
             }
@@ -172,7 +211,7 @@ internal class AccountConnectViewModel internal constructor(
             mutableState.value = AccountConnectUiState(
                 serverUrl = saved.serverUrl,
                 username = saved.username,
-                password = saved.password,
+                password = if (saved.holdsDeviceKey) "" else saved.password,
                 allowLocalHttp = saved.allowLocalHttp,
                 status = AccountConnectStatus.Saved(saved.serverName),
             )

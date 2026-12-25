@@ -20,9 +20,11 @@ import kotlinx.coroutines.withContext
 /** UI adapter only: all retention, ownership, ordering and eviction decisions stay in the core. */
 public class OfflineStorageActions internal constructor(
     private val controller: AndroidDownloadController,
+    private val downloadSettings: DownloadSettings,
     private val launch: (suspend () -> Unit) -> Unit,
 ) {
     public fun automatic(enabled: Boolean) { launch { controller.setAutomaticDownloadsEnabled(enabled) } }
+    public fun allowMobileData(enabled: Boolean) { downloadSettings.setAllowMobileData(enabled) }
     public fun cacheBudget(bytes: Long) { launch { controller.setCacheBudgetBytes(bytes) } }
     public fun clearCache(onComplete: (() -> Unit)? = null) {
         clearCache(onFailure = {}, onComplete = onComplete)
@@ -41,17 +43,22 @@ public data class OfflineStoragePresentation(
     val settings: OfflineLibrarySettings,
     val stats: OfflineLibraryStats,
     val actions: OfflineStorageActions,
+    val allowMobileData: Boolean = false,
 )
 
 @Composable
 public fun rememberOfflineStorage(): OfflineStoragePresentation? {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
+    val downloadSettings = remember(context) { DownloadSettings.get(context) }
+    val allowMobileData by downloadSettings.allowMobileData.collectAsState()
     var controller by remember(context) { mutableStateOf<AndroidDownloadController?>(null) }
     LaunchedEffect(context) { controller = withContext(Dispatchers.IO) { AndroidDownloads.controller(context) } }
     val current = controller ?: return null
     val settings by current.offlineSettings.collectAsState()
     val stats by current.offlineStats.collectAsState()
-    val actions = remember(current, scope) { OfflineStorageActions(current) { block -> scope.launch(Dispatchers.IO) { block() } } }
-    return OfflineStoragePresentation(settings, stats, actions)
+    val actions = remember(current, downloadSettings, scope) {
+        OfflineStorageActions(current, downloadSettings) { block -> scope.launch(Dispatchers.IO) { block() } }
+    }
+    return OfflineStoragePresentation(settings, stats, actions, allowMobileData)
 }

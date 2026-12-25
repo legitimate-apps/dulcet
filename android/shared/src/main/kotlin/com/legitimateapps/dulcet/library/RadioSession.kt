@@ -5,6 +5,7 @@ import com.legitimateapps.dulcet.core.AndroidRadio
 import com.legitimateapps.dulcet.core.AndroidRadioSection
 import com.legitimateapps.dulcet.core.AndroidRadioStation
 import com.legitimateapps.dulcet.core.AndroidStationKey
+import com.legitimateapps.dulcet.core.AndroidTrack
 import com.legitimateapps.dulcet.core.DomainError
 import com.legitimateapps.dulcet.playback.PlaybackBinding
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,14 +50,14 @@ public class RadioSession internal constructor(reader: AndroidLibraryReader) : A
 
     /**
      * Starts [station] on [playback]. Anything chosen while its first songs are read wins over it.
-     * [ended] hears of a start that came to nothing.
+     * [first] opens it, for a station made from a song. [ended] hears of a start that came to nothing.
      */
-    public fun start(station: AndroidRadioStation, playback: PlaybackBinding, ended: (RadioStartFailure) -> Unit) {
+    public fun start(station: AndroidRadioStation, playback: PlaybackBinding, first: AndroidTrack? = null, ended: (RadioStartFailure) -> Unit) {
         if (closed) return
         val mine = ++starts
         val choice = playback.choices
         mutableStarting.value = station.key
-        radio.start(station, FIRST_PAGE) { outcome ->
+        radio.start(station, FIRST_PAGE, first) { outcome ->
             if (closed || mine != starts) return@start
             mutableStarting.value = null
             if (playback.choices != choice) return@start

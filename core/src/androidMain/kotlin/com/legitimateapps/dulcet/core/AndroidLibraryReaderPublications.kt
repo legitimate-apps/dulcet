@@ -30,7 +30,7 @@ public sealed interface AndroidLibraryQuery {
 
     public data class Artists(val musicFolderId: String? = null) : AndroidLibraryQuery
     public data class Artist(val rawId: String) : AndroidLibraryQuery
-    public data class Album(val rawId: String) : AndroidLibraryQuery
+    public data class Album(val rawId: String, val downloadedOnly: Boolean = false) : AndroidLibraryQuery
     /** Every playlist; the filter typed on the Playlists page hides nothing here. */
     public data object Playlists : AndroidLibraryQuery
     /** The Playlists page, with its filter. */
@@ -44,6 +44,9 @@ public sealed interface AndroidLibraryQuery {
     public data class Songs(val sort: String = "title", val filter: String = "") : AndroidLibraryQuery
     public data object ShuffleSongs : AndroidLibraryQuery
     public data object Downloaded : AndroidLibraryQuery
+    public data object DownloadedAlbums : AndroidLibraryQuery
+    public data object DownloadedArtists : AndroidLibraryQuery
+    public data object DownloadedPlaylists : AndroidLibraryQuery
     public data object Pinned : AndroidLibraryQuery
     public data class ArtistTopSongs(val rawId: String) : AndroidLibraryQuery
     public data object Genres : AndroidLibraryQuery
@@ -328,6 +331,8 @@ public data class AndroidLibrarySearchPublication(
     val serverPending: Boolean = false,
     /** One of [rows] has every word that was typed, or nearly. Without one they are only alike. */
     val holdsAllWords: Boolean = true,
+    /** Index in [rows] of the best match according to core ranking, or null when none leads. */
+    val topResultIndex: Int? = null,
 )
 
 /** Something a person can favourite or rate. */
@@ -348,8 +353,12 @@ public sealed interface AndroidLibraryChangeOutcome {
     public val target: AndroidLibraryEntity
     public val field: AndroidLibraryChangeField
 
-    public data class Saved(override val target: AndroidLibraryEntity, override val field: AndroidLibraryChangeField, val value: Int) :
-        AndroidLibraryChangeOutcome
+    public data class Saved(
+        override val target: AndroidLibraryEntity,
+        override val field: AndroidLibraryChangeField,
+        val value: Int,
+        val sent: Boolean = true,
+    ) : AndroidLibraryChangeOutcome
 
     /** The server refused it, or it failed repeatedly: the server's value shows again. */
     public data class NotSaved(override val target: AndroidLibraryEntity, override val field: AndroidLibraryChangeField, val error: DomainError) :
@@ -425,7 +434,7 @@ internal fun AndroidLibraryQuery.toCore(): LibraryQuery = when (this) {
     )
     is AndroidLibraryQuery.Artists -> LibraryQuery.Artists(musicFolderId?.takeIf { it.isNotBlank() })
     is AndroidLibraryQuery.Artist -> LibraryQuery.Artist(rawId.nonBlankId())
-    is AndroidLibraryQuery.Album -> LibraryQuery.Album(rawId.nonBlankId())
+    is AndroidLibraryQuery.Album -> LibraryQuery.Album(rawId.nonBlankId(), downloadedOnly)
     AndroidLibraryQuery.Playlists -> LibraryQuery.Playlists
     AndroidLibraryQuery.PlaylistsPage -> LibraryQuery.PlaylistsPage
     AndroidLibraryQuery.MyPlaylists -> LibraryQuery.MyPlaylists(isPage = true)
@@ -435,6 +444,9 @@ internal fun AndroidLibraryQuery.toCore(): LibraryQuery = when (this) {
     is AndroidLibraryQuery.Songs -> LibraryQuery.Songs(sort, filter)
     AndroidLibraryQuery.ShuffleSongs -> LibraryQuery.ShuffleSongs
     AndroidLibraryQuery.Downloaded -> LibraryQuery.Downloaded
+    AndroidLibraryQuery.DownloadedAlbums -> LibraryQuery.DownloadedAlbums
+    AndroidLibraryQuery.DownloadedArtists -> LibraryQuery.DownloadedArtists
+    AndroidLibraryQuery.DownloadedPlaylists -> LibraryQuery.DownloadedPlaylists
     AndroidLibraryQuery.Pinned -> LibraryQuery.Pinned
     is AndroidLibraryQuery.ArtistTopSongs -> LibraryQuery.ArtistTopSongs(rawId.nonBlankId())
     AndroidLibraryQuery.Genres -> LibraryQuery.Genres
@@ -551,6 +563,7 @@ internal fun SeenCacheCounts.toAndroid(): AndroidLibrarySeenCounts = AndroidLibr
 internal fun LibrarySearchPublication.toAndroid(sequence: Int): AndroidLibrarySearchPublication = AndroidLibrarySearchPublication(
     serverPending = serverPending,
     holdsAllWords = holdsAllWords(),
+    topResultIndex = rankedTopResultIndex(),
     query = query,
     sequence = sequence,
     scope = when (val current = scope) {
@@ -572,6 +585,11 @@ internal fun LibrarySearchPublication.toAndroid(sequence: Int): AndroidLibrarySe
         )
     },
 )
+
+private fun LibrarySearchPublication.rankedTopResultIndex(): Int? {
+    val lead = topResultIndex?.let(rows::getOrNull) ?: return null
+    return rankedRows().indexOfFirst { it.item.type == lead.item.type && it.item.id.rawId == lead.item.id.rawId }.takeIf { it >= 0 }
+}
 
 internal fun AndroidLibraryEntityKind.toCore(): LibraryEntityKind = when (this) {
     AndroidLibraryEntityKind.Artist -> LibraryEntityKind.Artist
@@ -597,7 +615,7 @@ internal fun MutationField.toAndroid(): AndroidLibraryChangeField = when (this) 
 }
 
 internal fun MutationOutcome.toAndroid(): AndroidLibraryChangeOutcome = when (this) {
-    is MutationOutcome.Saved -> AndroidLibraryChangeOutcome.Saved(target.toAndroid(), field.toAndroid(), value)
+    is MutationOutcome.Saved -> AndroidLibraryChangeOutcome.Saved(target.toAndroid(), field.toAndroid(), value, sent)
     is MutationOutcome.NotSaved -> AndroidLibraryChangeOutcome.NotSaved(target.toAndroid(), field.toAndroid(), error)
     is MutationOutcome.Held -> AndroidLibraryChangeOutcome.Held(target.toAndroid(), field.toAndroid(), error)
     is MutationOutcome.Superseded -> AndroidLibraryChangeOutcome.Superseded(target.toAndroid(), field.toAndroid(), serverValue)

@@ -130,6 +130,8 @@ public enum DulcetLibrarySection: String, CaseIterable, Identifiable, Sendable {
 public struct DulcetReaderReturn: Equatable, Sendable {
     public let page: DulcetReaderRoute?
     public let opened: DulcetReaderRoute
+    /// The tile it was opened from, when that is known: the same album can stand in several places.
+    var tile: UUID?
 }
 
 public enum DulcetReaderRoute: Hashable, Sendable {
@@ -149,6 +151,8 @@ public enum DulcetReaderRoute: Hashable, Sendable {
     /// One album list in one order: a home row's "See All".
     case albumList(DulcetAlbumListType)
     case listenNowShelf(DulcetListenNowShelf)
+    /// The songs of such a shelf as the mix its card on Home names.
+    case mix(DulcetListenNowShelf)
     case songs
     case downloaded
     /// One of the lists Downloaded opens on iPhone and iPad.
@@ -157,6 +161,10 @@ public enum DulcetReaderRoute: Hashable, Sendable {
     case myLibrarySection(DulcetMyLibrarySection)
     /// The same section of everything on the server.
     case serverSection(DulcetMyLibrarySection)
+#if os(iOS)
+    /// What My Library has of an artist, opened from its list of artists.
+    case libraryArtist(DulcetProviderItemID)
+#endif
 #if !os(tvOS)
     case wishlist
     case discover(DulcetDiscoverDestination)
@@ -188,22 +196,47 @@ public final class DulcetPresentationStore {
     @ObservationIgnored private let source: any DulcetDataSource
     public var connectionsManager: (any DulcetAccountConnectionsManaging)?
     @ObservationIgnored private var isApplyingSourceSnapshot = false
+#if os(macOS)
+    /// Whether the Settings window is open, so account alerts present there instead of the main window.
+    var settingsWindowOpen = false
+#endif
 
     /// Reading the snapshot keeps account chrome invalidated by source publications.
     public var savedServers: [DulcetSavedServer] {
         _ = snapshot
         return (source as? any DulcetSavedServerManaging)?.savedServers ?? []
     }
+    /// Whether Sign In Again can try what is saved once more, with nothing typed.
+    var canTrySavedSignIn: Bool {
+        _ = snapshot
+        return (source as? any DulcetSavedServerManaging)?.canTrySavedSignIn(accountFormRequest) ?? false
+    }
+    var offersSignOutWhileRefused: Bool {
+        _ = snapshot
+        return (source as? any DulcetSavedServerManaging)?.offersSignOutWhileRefused ?? false
+    }
     public var pendingDownloadRemovalCount: Int? {
         _ = snapshot
         return (source as? any DulcetSavedServerManaging)?.pendingDownloadRemovalCount
     }
+    var downloadsOfAccount: Int { (source as? any DulcetSavedServerManaging)?.downloadsOfAccount ?? 0 }
     /// Read with the snapshot, which the retry publishes as `.connecting`.
     public var quietReconnectServerName: String? {
         _ = snapshot
         return (source as? any DulcetSavedServerManaging)?.quietReconnectServerName
     }
     public func addServer() { (source as? any DulcetSavedServerManaging)?.addServer() }
+    func besideSaved(_ joined: DulcetAccountConnectRequest) async -> DulcetJoinedAccount {
+        await (source as? any DulcetSavedServerManaging)?.besideSaved(joined) ?? .init(joined)
+    }
+    /// Signs in with what another device handed over.
+    func signIn(_ account: DulcetJoinedAccount) {
+        // Or it would take the place of the account that is open here, with its music.
+        if account.isAnother { addServer() }
+        fillIn(account.request)
+        (source as? any DulcetSavedServerManaging)?.willTry(account.joined)
+        submitAccountConnection()
+    }
     public func selectSavedServer(_ id: String) {
         (source as? any DulcetSavedServerManaging)?.selectSavedServer(id)
     }
@@ -245,6 +278,14 @@ public final class DulcetPresentationStore {
     // another song on the same album leaves the album's button alone.
     private var playingSong: DulcetPlayTarget?
     private var playingCollection: DulcetPlayTarget?
+
+    // What every cover, page and tab asks of the snapshot, each notifying only when it changes itself.
+    // Read from the snapshot, a change of songs drew all of a hidden Home and its covers again.
+    private(set) var accountConnected: Bool
+    private(set) var accountIsConnecting: Bool
+    private(set) var accountFailed: Bool
+    private var hasPlayer: Bool
+    private var playbackFailed: Bool
 
     public private(set) var selectedDestination: DulcetSidebarDestination {
         didSet {
@@ -325,6 +366,35 @@ public final class DulcetPresentationStore {
     private var libraryRowPaths: [DulcetReaderRoute: [DulcetReaderRoute]] = [:]
     /// The place the player was opened from, while it shows.
     public private(set) var placeBehindPlayer: DulcetSidebarDestination?
+    /// Apple TV only: the player of a song that has just been started lies over the page it was started
+    /// from. Chosen on the bar, the player is a section like the others.
+    private(set) var playerCoversPage = false
+    /// Apple TV only: an album or artist opened in the player that was chosen on the bar lies on the player,
+    /// so bar and remote stay in its section. It is a page of Library's like any other; so many lie under it.
+    private var pagesUnderPlayer: Int?
+#if os(tvOS)
+    /// The section the bar shows: while the player covers a page, that page's.
+    var sectionOnBar: DulcetSidebarDestination {
+        if pagesUnderPlayer != nil { return .nowPlaying }
+        return playerCoversPage ? placeBehindPlayer ?? selectedDestination : selectedDestination
+    }
+
+    /// The pages a section's stack shows on its first one.
+    func pagesOnStack(of destination: DulcetSidebarDestination) -> [DulcetReaderRoute] {
+        // Without an account a section is the one page that asks for it.
+        guard readerOwnsLibrary else { return [] }
+        guard destination == .library || destination == .nowPlaying else { return readerPath(for: destination) }
+        let pages = readerPath(for: .library), under = pagesUnderPlayer ?? pages.count
+        return destination == .nowPlaying ? Array(pages.dropFirst(under))
+            : Array(pages.prefix(under).dropFirst(libraryRow == nil ? 0 : 1))
+    }
+
+    /// The remote's Back, or a link, changed what a section's stack shows.
+    func stackShows(_ pages: [DulcetReaderRoute], in destination: DulcetSidebarDestination) {
+        guard destination == sectionOnBar, isReaderDestination else { return }
+        receiveReaderPathFromStack(to: Array(readerPath.dropLast(pagesOnStack(of: destination).count)) + pages)
+    }
+#endif
 
     private func storedReaderPath(_ destination: DulcetSidebarDestination) -> [DulcetReaderRoute] {
         if let path = savedReaderPaths[destination] { return path }
@@ -358,6 +428,14 @@ public final class DulcetPresentationStore {
         readerArrival = nil
     }
 
+#if os(tvOS)
+    /// A row of Library's column was pressed: its page shows, and the remote goes on in it.
+    func enterLibraryRow(_ row: DulcetReaderRoute) {
+        openLibraryRow(row, atFirstPage: true)
+        readerArrival = row
+    }
+#endif
+
     /// Leaves the player for the place it was opened from, as it was left.
     func leavePlayer() {
         guard selectedDestination == .nowPlaying else { return }
@@ -383,6 +461,7 @@ public final class DulcetPresentationStore {
         myLibrarySection = .recent
         librarySection = .home
         savedReaderPaths = [:]
+        pagesUnderPlayer = nil
         libraryRowPaths = [:]
         readerPath = storedReaderPath(selectedDestination)
         readerReturn = nil
@@ -414,9 +493,8 @@ public final class DulcetPresentationStore {
     var searchScope = DulcetLibraryPlace.server
     /// Whether Search keeps its own stack of reader pages, as a phone's tab does: a result opens
     /// inside Search, Back returns to the same results, and the pages stay when the person goes
-    /// to another tab and comes back. The iPhone, the iPad and the Mac set it for good, whatever
-    /// the window's width: turning it off drops the open pages. On Apple TV it stays off and a
-    /// result opens in Library, whose stack its one column already shows.
+    /// to another tab and comes back. Every shell sets it for good, whatever the window's width:
+    /// turning it off drops the open pages.
     public var searchKeepsPages = false {
         didSet {
             guard searchKeepsPages != oldValue, !searchKeepsPages else { return }
@@ -517,6 +595,8 @@ public final class DulcetPresentationStore {
     /// The server's own settings, for an administrator. Without one Settings says nothing about them.
     @ObservationIgnored public var serverAdmin: DulcetServerAdminModel?
 #endif
+    /// Getting in with a signed-in device and letting others in, installed by the production composition.
+    @ObservationIgnored public var joining: DulcetJoinModel?
     /// The device's streaming-quality setting (spec §12.5), installed by the production
     /// composition. Without one the settings screen offers no choice.
     @ObservationIgnored public var streamingQualitySetting: (any DulcetStreamingQualitySetting)? {
@@ -651,6 +731,11 @@ public final class DulcetPresentationStore {
         storedSnapshot = initialSnapshot
         playingSong = initialSnapshot.nowPlaying?.playingSong
         playingCollection = initialSnapshot.nowPlaying?.playingCollection
+        accountConnected = initialSnapshot.accountConnected
+        accountIsConnecting = initialSnapshot.accountConnection == .connecting
+        accountFailed = initialSnapshot.accountFailed
+        hasPlayer = initialSnapshot.hasPlayer
+        playbackFailed = initialSnapshot.playbackFailed
         selectedDestination = initialSnapshot.selectedDestination
         libraryPath = DulcetLibraryRoute.page(in: initialSnapshot).map { [$0] } ?? []
         searchQuery = initialSnapshot.searchQuery
@@ -731,13 +816,31 @@ public final class DulcetPresentationStore {
 
     /// Keeps the showing destination's pages and brings back the ones `destination` was left with.
     private func leavePlace(for destination: DulcetSidebarDestination) {
+        if destination != .nowPlaying, destination != .library { closePagesOnPlayer() }
+        // A tile for the same album in the next section isn't the one Back returned to.
+        if destination != selectedDestination { readerReturn = nil }
         if isReaderDestination { savedReaderPaths[selectedDestination] = readerPath }
         if keepsReaderPages(destination) { readerPath = storedReaderPath(destination) }
+#if os(tvOS)
+        // Only a song that starts brings the player up without the bar.
+        if destination != .nowPlaying || selectedDestination != .nowPlaying {
+            playerCoversPage = destination == .nowPlaying && isApplyingSourceSnapshot && readerOwnsLibrary
+        }
+#endif
         if destination != .nowPlaying {
             placeBehindPlayer = nil
         } else if selectedDestination != .nowPlaying {
             placeBehindPlayer = selectedDestination
         }
+    }
+
+    /// What was opened in the player goes with it. False when there is nothing.
+    @discardableResult private func closePagesOnPlayer() -> Bool {
+        guard let under = pagesUnderPlayer else { return false }
+        pagesUnderPlayer = nil
+        let pages = Array(readerPath(for: .library).prefix(under))
+        if selectedDestination == .library { readerPath = pages } else { savedReaderPaths[.library] = pages }
+        return true
     }
 
     /// Chooses a top-level destination the way a tab bar or a sidebar does. Coming back to
@@ -753,9 +856,10 @@ public final class DulcetPresentationStore {
                 newPath: String(describing: readerPath), outcome: "drop:applyingSourceSnapshot requested=\(destination)")
             return
         }
+        let wasOnPlayer = closePagesOnPlayer()
         if keepsReaderPages(destination), readerOwnsLibrary {
             // The reader's pages are the store's own; the source is told only the destination.
-            if selectedDestination == destination {
+            if selectedDestination == destination, !wasOnPlayer {
                 readerPath = Array(readerPath.prefix(firstPageCount))
                 readerReturn = nil
                 readerArrival = nil
@@ -998,8 +1102,7 @@ public final class DulcetPresentationStore {
     /// Whether the now-playing bar shows: something is queued, opening or failed -- and a
     /// failure has not been dismissed.
     public var showsNowPlayingBar: Bool {
-        if snapshot.playbackFailed { return !playbackFailureDismissed }
-        return snapshot.nowPlaying != nil || snapshot.playbackStatus == .preparing
+        playbackFailed ? !playbackFailureDismissed : hasPlayer
     }
 
     /// Whether `target`'s music is what is sounding now, so its Play button shows Pause. Nil names no
@@ -1021,6 +1124,27 @@ public final class DulcetPresentationStore {
             start()
         }
     }
+
+#if os(tvOS)
+    /// The music of the control the remote rests on, while it rests on one that stands for some.
+    struct MusicUnderRemote {
+        let control: UUID
+        let target: DulcetPlayTarget?
+        let play: () -> Void
+    }
+    @ObservationIgnored var musicUnderRemote: MusicUnderRemote?
+
+    /// The remote's Play: starts the music under the remote; when that is what plays already, or there is
+    /// none, it pauses the song or goes on with it.
+    func remotePlayPressed() {
+        let player = snapshot.nowPlaying
+        if let music = musicUnderRemote, !playerCoversPage, music.target == nil || music.target != player?.sourceCollection {
+            music.play()
+        } else if let player {
+            sendPlaybackControl(player.isPlaying ? .pause : .play)
+        }
+    }
+#endif
 
     /// Whether this is the queue's current track, playing or paused. A listing marks its row by it.
     func isNowPlaying(_ track: DulcetTrack) -> Bool {
@@ -1072,6 +1196,12 @@ public final class DulcetPresentationStore {
         return session.mode != .none
     }
 
+    /// Nobody is signed in and nothing is saved: the Mac's window is the sign-in page alone, without a sidebar.
+    var showsOnlySignIn: Bool {
+        guard selectedDestination == .settings, !readerOwnsLibrary else { return false }
+        switch snapshot.accountConnection { case .idle, .connecting, .failed: return true; case .saved, .connected: return false }
+    }
+
     /// Opens a page from anywhere: from a destination with its own stack -- Library, and Search
     /// where it keeps pages -- it is pushed there; from elsewhere -- the player, Discover, a
     /// search result where Search keeps none -- Library comes forward showing it on top of the
@@ -1080,6 +1210,12 @@ public final class DulcetPresentationStore {
         let previousWriter = navigationWriter
         navigationWriter = "showReaderPage"
         defer { navigationWriter = previousWriter }
+#if os(tvOS)
+        if selectedDestination == .nowPlaying, !playerCoversPage {
+            selectDestination(.library)
+            pagesUnderPlayer = readerPath.count
+        }
+#endif
         if sidebarListsLibrary, selectedDestination == .nowPlaying { leavePlayer() }
         readerReturn = nil
         readerArrival = route
@@ -1095,7 +1231,7 @@ public final class DulcetPresentationStore {
         }
 #endif
         if isReaderDestination {
-            if readerPath.last != route { readerPath.append(route) }
+            if readerPath.last != route || readerPath.count == pagesUnderPlayer { readerPath.append(route) }
         } else {
             selectDestination(.library)
             readerPath = readerPath.prefix(firstPageCount) + [route]
@@ -1142,8 +1278,12 @@ public final class DulcetPresentationStore {
         zoomOrigin = isReaderDestination ? readerPath.last.map { ($0, tile) } : nil
     }
 
+    /// The tile each page was opened from, for the remote on the way back.
+    @ObservationIgnored private var tilesPressed: [DulcetReaderRoute: UUID] = [:]
+
     func pushReaderPage(_ route: DulcetReaderRoute, from tile: UUID?) {
         zoomOrigin = isReaderDestination ? tile.map { (route, $0) } : nil
+        tilesPressed[route] = tile
         let previousWriter = navigationWriter
         navigationWriter = "pushReaderPage"
         defer { navigationWriter = previousWriter }
@@ -1195,9 +1335,15 @@ public final class DulcetPresentationStore {
             openLibraryRow(.myLibrarySection(.playlists), atFirstPage: true)
             return
         }
-        readerReturn = DulcetReaderReturn(page: path.last, opened: readerPath[path.count])
+        let opened = readerPath[path.count]
+        readerReturn = DulcetReaderReturn(page: path.last, opened: opened, tile: tilesPressed[opened])
         readerArrival = nil
         readerPath = path
+        if path.count == pagesUnderPlayer {
+            readerReturn = nil
+            selectDestination(.nowPlaying)
+            pagesUnderPlayer = nil
+        }
     }
 
     /// Where Back last landed and what it came back from: the page now on top (nil for the
@@ -1471,6 +1617,12 @@ public final class DulcetPresentationStore {
         if !snapshot.playbackFailed { dismissedPlaybackFailure = nil }
         if playingSong != snapshot.nowPlaying?.playingSong { playingSong = snapshot.nowPlaying?.playingSong }
         if playingCollection != snapshot.nowPlaying?.playingCollection { playingCollection = snapshot.nowPlaying?.playingCollection }
+        if accountConnected != snapshot.accountConnected { accountConnected = snapshot.accountConnected }
+        let connecting = snapshot.accountConnection == .connecting
+        if accountIsConnecting != connecting { accountIsConnecting = connecting }
+        if accountFailed != snapshot.accountFailed { accountFailed = snapshot.accountFailed }
+        if hasPlayer != snapshot.hasPlayer { hasPlayer = snapshot.hasPlayer }
+        if playbackFailed != snapshot.playbackFailed { playbackFailed = snapshot.playbackFailed }
         let movesCurrentTrack = snapshot.nowPlaying?.current.id != storedSnapshot.nowPlaying?.current.id
         withMutation(keyPath: \.snapshot) {
             withMutation(keyPath: \.playbackElapsed) {
@@ -1558,4 +1710,10 @@ public final class DulcetPresentationStore {
             libraryPath.append(page)
         }
     }
+}
+
+private extension DulcetSnapshot {
+    /// Something is queued or opening.
+    var hasPlayer: Bool { nowPlaying != nil || playbackStatus == .preparing }
+    var accountFailed: Bool { if case .failed = accountConnection { true } else { false } }
 }

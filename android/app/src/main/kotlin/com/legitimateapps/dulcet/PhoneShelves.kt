@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -16,6 +17,7 @@ import com.legitimateapps.dulcet.core.*
 import com.legitimateapps.dulcet.core.ListenNowShelf.*
 import com.legitimateapps.dulcet.library.*
 import com.legitimateapps.dulcet.search.SearchAccount
+import com.legitimateapps.dulcet.ui.rememberRailState
 import com.legitimateapps.dulcet.ui.ArtworkEntity
 import com.legitimateapps.dulcet.ui.androidTitle
 
@@ -69,7 +71,7 @@ internal fun LibraryShelf(account: SearchAccount, shelf: ListenNowShelf, publica
             return@Column
         }
         val shown = if (items.size > 1) items.filter { it != leaveOut } else items
-        LazyRow(Modifier.testTag("$tag.items"), contentPadding = PaddingValues(horizontal = DulcetSpacing.pageGutter),
+        LazyRow(Modifier.testTag("$tag.items"), state = rememberRailState(shown.firstOrNull()?.rawId), contentPadding = PaddingValues(horizontal = DulcetSpacing.pageGutter),
             horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.cardGap)) {
             itemsIndexed(shown, key = { _, item -> item::class.simpleName + item.rawId }) { position, item ->
                 val card = "$tag.item.$position"
