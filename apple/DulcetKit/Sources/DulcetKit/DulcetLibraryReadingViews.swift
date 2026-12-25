@@ -1428,6 +1428,8 @@ struct DulcetReaderListRow: View {
     var library: DulcetLibraryPlace? = nil
     /// A line under the row that starts at the name, as Music's lists have it. Apple TV's rows have the whole line.
     var isSeparated = false
+    /// The page to open, where it isn't the item's own.
+    var opens: DulcetReaderRoute? = nil
 #if os(iOS)
     @State private var menuOpen = false
     @Environment(\.dulcetPadChoice) private var choice
@@ -1475,7 +1477,7 @@ struct DulcetReaderListRow: View {
                     return
                 }
 #endif
-                if let route = item.route { store.pushReaderPage(route) }
+                if let route = opens ?? item.route { store.pushReaderPage(route) }
             } label: {
                 HStack(spacing: labelSpacing) {
                     if let rank {
@@ -3251,6 +3253,9 @@ struct DulcetReaderRouteView: View {
         case let .albumList(type): DulcetReaderAlbumGridView(type: type, title: type.title)
         case let .myLibrarySection(section): DulcetMyLibrarySectionPage(section: section)
         case let .serverSection(section): DulcetServerSectionPage(section: section)
+#if os(iOS)
+        case let .libraryArtist(id): DulcetLibraryArtistPage(id: id)
+#endif
         }
     }
 }
