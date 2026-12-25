@@ -25,7 +25,7 @@ private class CoreAccountConnectionGateway(
     private val connector: AccountConnector = AccountConnector(),
 ) : AccountConnectionGateway {
     override suspend fun connect(request: AccountConnectionRequest): AccountConnectionResult =
-        connector.connect(request)
+        connector.connect(request, typed = true)
 
     override suspend fun connectAgain(request: AccountConnectionRequest, savedIdentity: String): AccountConnectionResult =
         connector.connect(request, savedIdentity)
@@ -49,6 +49,8 @@ internal data class AccountConnectUiState(
     val password: String = "",
     val allowLocalHttp: Boolean = false,
     val status: AccountConnectStatus = AccountConnectStatus.Idle,
+    /** The typed home server has no HTTPS; whether to go on without is being asked. */
+    val plainOffer: String? = null,
 ) {
     override fun toString(): String =
         "AccountConnectUiState(serverUrl=<redacted>, username=<redacted>, " +
@@ -153,6 +155,14 @@ internal class AccountConnectViewModel internal constructor(
     }
     fun updateAllowLocalHttp(value: Boolean) = updateFields { copy(allowLocalHttp = value) }
 
+    fun answerPlainOffer(connect: Boolean) {
+        val address = mutableState.value.plainOffer ?: return
+        mutableState.update { it.copy(plainOffer = null) }
+        if (!connect) return
+        mutableState.update { it.copy(serverUrl = address, allowLocalHttp = true) }
+        submitOrCancel()
+    }
+
     fun submitOrCancel() {
         if (mutableState.value.status == AccountConnectStatus.Connecting) {
             connectionGeneration += 1
@@ -211,7 +221,8 @@ internal class AccountConnectViewModel internal constructor(
                         val hadKey = isDeviceKey(submitted.password)
                         // Another server at the saved address: whoever wants to go there types the password for it.
                         val elsewhere = outcome.error == DomainError.Protocol.ServerIdentityChanged
-                        current.copy(
+                        if (outcome.plainHttpAddress != null) current.copy(status = AccountConnectStatus.Idle, plainOffer = outcome.plainHttpAddress)
+                        else current.copy(
                             password = if (elsewhere || (hadKey && outcome.error !is DomainError.Transport)) "" else current.password,
                             status = AccountConnectStatus.Failed(outcome.error.signInFailurePresentation(hadKey)),
                         )

@@ -174,7 +174,8 @@ public data class ConnectedAccount(
 
 public sealed interface AccountConnectionResult {
     public data class Connected(val account: ConnectedAccount) : AccountConnectionResult
-    public data class Failed(val error: DomainError) : AccountConnectionResult
+    /** [plainHttpAddress]: nothing speaks HTTPS at the typed home address, but music answers here without encryption. A person decides. */
+    public data class Failed(val error: DomainError, val plainHttpAddress: String? = null) : AccountConnectionResult
 }
 
 public enum class InvalidServerUrlReason {
@@ -495,10 +496,45 @@ public class AccountConnector internal constructor(
     /**
      * [savedIdentity] is what a saved account knows about its server, when the app connects by itself: an address without encryption
      * then says first who it is, and gets no sign-in if that is somebody else. Without it a person has just typed the sign-in for
-     * whatever answers there.
+     * whatever answers there. [typed]: a person just entered this address and may be asked about a home without encryption.
      */
-    public suspend fun connect(request: AccountConnectionRequest, savedIdentity: String = ""): AccountConnectionResult =
-        logSink.accountPhase("connect") { connectThroughSavedRoute(request, false, savedIdentity) }
+    public suspend fun connect(request: AccountConnectionRequest, savedIdentity: String = "", typed: Boolean = false): AccountConnectionResult =
+        logSink.accountPhase("connect") {
+            if (!typed) connectThroughSavedRoute(request, false, savedIdentity)
+            else offeringPlainHttp(request, ::askPlain) { connectThroughSavedRoute(it, false, savedIdentity) }
+        }
+
+    /** What is at [baseUrl], a home address without encryption. It hears nothing about the account. */
+    private suspend fun askPlain(baseUrl: String): PlainAnswer {
+        val client = createAccountHttpClient(clientTransport) {
+            expectSuccess = false
+            followRedirects = false
+            install(HttpTimeout) {
+                connectTimeoutMillis = PLAIN_QUESTION_TIMEOUT_MILLIS
+                requestTimeoutMillis = PLAIN_QUESTION_TIMEOUT_MILLIS
+                socketTimeoutMillis = PLAIN_QUESTION_TIMEOUT_MILLIS
+            }
+        }
+        return try {
+            val target = localHttpPolicy.targetFor("$baseUrl/rest/ping.view", allowLocalHttp = true)
+            client.prepareGet(target.url) {
+                target.hostHeader?.let { header(HttpHeaders.Host, it) }
+                parameter("v", AccountConnectionContract.protocolVersion)
+                parameter("c", CLIENT_NAME)
+                parameter("f", "json")
+            }.execute { response ->
+                if (response.status.value in 300..399) httpsOnTheSameMachine(baseUrl, response.headers[HttpHeaders.Location])
+                else if (parseEnvelope(smallBody(response)) != null) PlainAnswer.Music(baseUrl)
+                else PlainAnswer.None
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            PlainAnswer.None
+        } finally {
+            client.close()
+        }
+    }
 
     /** Which server is at [baseUrl]. Nothing about the account goes there. */
     internal suspend fun whoAnswers(baseUrl: String, allowLocalHttp: Boolean): ServerAnswer {
@@ -863,6 +899,24 @@ public class AccountConnector internal constructor(
         )
     }
 
+    /** What a machine nobody knows yet says, 64 KB at most. */
+    private suspend fun smallBody(response: HttpResponse): String {
+        if ((response.headers[HttpHeaders.ContentLength]?.toLongOrNull() ?: 0) > 65_536) {
+            throw RedirectPolicyFailure(DomainError.Protocol.TooLarge)
+        }
+        val bytes = ByteArray(65_537)
+        var size = 0
+        val channel = response.bodyAsChannel()
+        while (true) {
+            val count = channel.readAvailable(bytes, size, bytes.size - size)
+            if (count < 0) break
+            size += count
+            if (size > 65_536) throw RedirectPolicyFailure(DomainError.Protocol.TooLarge)
+        }
+        return try { bytes.decodeToString(0, size, throwOnInvalidSequence = true) }
+        catch (_: Exception) { throw RedirectPolicyFailure(DomainError.Protocol.MalformedEnvelope) }
+    }
+
     /** Same-origin, unauthenticated, no redirects: discovery cannot forward credentials or trust
      * another host's lineage. TLS/local-network policy is the account connection's own policy. */
     private suspend fun discoverInstanceId(client: HttpClient, baseUrl: String, allowLocalHttp: Boolean,
@@ -882,20 +936,7 @@ public class AccountConnector internal constructor(
             if (firstContact && response.status.value.let { it == 429 || it in 500..599 })
                 throw RedirectPolicyFailure(statusWithoutEnvelope(response.status.value, response.headers[HttpHeaders.RetryAfter]))
             if (response.status.value != 200) throw RedirectPolicyFailure(DomainError.Protocol.MalformedEnvelope)
-            if ((response.headers[HttpHeaders.ContentLength]?.toLongOrNull() ?: 0) > 65_536) {
-                throw RedirectPolicyFailure(DomainError.Protocol.TooLarge)
-            }
-            val bytes = ByteArray(65_537)
-            var size = 0
-            val channel = response.bodyAsChannel()
-            while (true) {
-                val count = channel.readAvailable(bytes, size, bytes.size - size)
-                if (count < 0) break
-                size += count
-                if (size > 65_536) throw RedirectPolicyFailure(DomainError.Protocol.TooLarge)
-            }
-            try { bytes.decodeToString(0, size, throwOnInvalidSequence = true) }
-            catch (_: Exception) { throw RedirectPolicyFailure(DomainError.Protocol.MalformedEnvelope) }
+            smallBody(response)
         }
         routeScope?.checkCurrent()
         val document = try { Json.parseToJsonElement(body) as? JsonObject } catch (_: Exception) { null }
@@ -1132,6 +1173,7 @@ public class AccountConnector internal constructor(
         const val CLIENT_NAME = "Dulcet"
         const val ACCOUNT_REQUEST_TIMEOUT_MILLIS = 30_000L
         const val FIRST_CONTACT_TIMEOUT_MILLIS = 10_000L
+        const val PLAIN_QUESTION_TIMEOUT_MILLIS = 5_000L
         val REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
         val SALT_PATTERN = Regex("[0-9a-f]{32}")
     }
@@ -1680,7 +1722,7 @@ private object SecureSaltSource : SaltSource {
     override fun nextSalt(): String = secureRandomBytes(16).toLowerHex()
 }
 
-private sealed interface NormalizedServerUrl {
+internal sealed interface NormalizedServerUrl {
     data class Valid(val candidates: List<String>) : NormalizedServerUrl
     data class Invalid(val error: DomainError) : NormalizedServerUrl
 }
@@ -1691,7 +1733,7 @@ internal fun savedServerEndpointMatches(savedInput: String, connectedUrl: String
     (normalizeServerUrl(savedInput, allowLocalHttp = true) as? NormalizedServerUrl.Valid)
         ?.candidates?.any { MediaBindingIdentity.sameEndpoint(it, connectedUrl) } == true
 
-private fun normalizeServerUrl(input: String, allowLocalHttp: Boolean): NormalizedServerUrl {
+internal fun normalizeServerUrl(input: String, allowLocalHttp: Boolean): NormalizedServerUrl {
     val trimmed = input.trim()
     if (trimmed.isEmpty()) {
         return NormalizedServerUrl.Invalid(
