@@ -795,8 +795,8 @@ extension DulcetPresentationStore {
 
     /// The first rows of a list whose page may show another stretch of it, which stays as it is.
     /// Offline that stretch may be all there is.
-    private func readTop(of list: DulcetLibraryQuery, shown window: DulcetLibraryWindow, count: Int,
-                         completion: @escaping @MainActor (DulcetListRun) -> Void) {
+    func readTop(of list: DulcetLibraryQuery, shown window: DulcetLibraryWindow, count: Int,
+                 completion: @escaping @MainActor (DulcetListRun) -> Void) {
         let shown = window.items.prefix(count)
         let here = DulcetListRun(items: Array(shown), passed: shown.map(\.id.rawID), nextOffset: window.leadingOffset + shown.count, ends: false)
         guard window.leadingOffset > 0, let session = librarySession, let reader = session.reader else { return completion(here) }

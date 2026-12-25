@@ -435,9 +435,13 @@ extension DulcetSystemActions {
         if qualified {
             return found(try await looking.answer(atLeast: DulcetSpokenMatching.certain) ?? looking.best ?? looking.fallback)
         }
-        looking.ask { [self] in ((try? await window(.genres, patience: 100, in: session))?.items ?? []).compactMap { .init($0, isOwn: false) } }
+        if requests.contains(where: { $0.kind == nil || $0.kind == .genre }) {
+            looking.ask { [self] in ((try? await window(.genres, patience: 100, in: session))?.items ?? []).compactMap { .init($0, isOwn: false) } }
+            if let match = try await looking.answer(atLeast: DulcetSpokenMatching.certain) { return found(match) }
+            if looking.best?.kind == .genre || requests.allSatisfy({ $0.kind == .genre }) { return found(looking.best) }
+        }
         looking.ask { [self] in
-            ((try? await window(.artists, minimumCount: 5_000, patience: 100, in: session))?.items ?? []).compactMap { .init($0, isOwn: false) }
+            ((try? await window(.artists, patience: 100, in: session))?.items ?? []).compactMap { .init($0, isOwn: false) }
         }
         return found(try await looking.answer(atLeast: DulcetSpokenMatching.certain) ?? looking.best ?? looking.fallback)
     }
@@ -477,9 +481,12 @@ extension DulcetSystemActions {
         // Asking for an artist every morning shouldn't start with the same song every morning.
         let shuffle = shuffle || match.kind == .artist || match.kind == .genre
         let choice = store?.playbackChoice
-        var songs = try await songs(of: match)
+        var songs = try await songs(of: match, startingQueue: true)
         Self.log.notice("start stage spoken songs \(songs.first.count, privacy: .public)")
         try enqueue(songs.first, kind: match.source, name: match.title, id: match.sourceID, shuffle: shuffle, after: choice)
+        if let place = songs.genrePlace, let session = store?.librarySession {
+            store?.queueFeeder.begin(.songs(.songsByGenre(match.title)), named: match.title, queued: songs.first, endingAt: place, in: session)
+        }
         await setRepeat(repeats)
         guard let rest = songs.rest else { return }
         let queued = Set(songs.first.map(\.id))
@@ -520,9 +527,10 @@ extension DulcetSystemActions {
     private struct Songs {
         var first: [DulcetTrack]
         var rest: AsyncStream<[DulcetTrack]>?
+        var genrePlace: DulcetQueueFeeder.Place?
     }
 
-    private func songs(of match: DulcetSpokenMatch) async throws -> Songs {
+    private func songs(of match: DulcetSpokenMatch, startingQueue: Bool = false) async throws -> Songs {
         let session = try await readySession(patience: 0)
         guard match.id.providerInstanceID == session.account?.providerInstanceID else { throw Failure.changedAccount }
         if match.kind == .song, let track = match.track ?? (lastFound?.id == match.id ? lastFound?.track : nil) { return .init(first: [track]) }
@@ -540,10 +548,24 @@ extension DulcetSystemActions {
                   let track = row.result.playableTrack else { throw Failure.unavailable }
             return .init(first: [track])
         }
+        func songs(in page: DulcetLibraryWindow) async throws -> Songs {
+            guard startingQueue, match.kind == .genre, let store else { return .init(first: page.playableTracks) }
+            let generation = session.readerGeneration
+            var first: DulcetListRun?
+            store.readTop(of: query, shown: page, count: DulcetQueueFeeder.songBatch) { first = $0 }
+            for _ in 0..<120 where first == nil { try await Task.sleep(for: .milliseconds(50)) }
+            guard generation == session.readerGeneration else { throw Failure.changedAccount }
+            guard let first else { throw Failure.unavailable }
+            let tracks = first.items.compactMap(\.playableTrack).filter { $0.availability == .playable }
+            return .init(first: tracks, genrePlace: .init(passed: first.passed, offset: first.nextOffset))
+        }
         // What the device has of it doesn't wait for the server.
-        if isConnecting, let here = try? await window(query, patience: 10, in: session).playableTracks, !here.isEmpty { return .init(first: here) }
+        if isConnecting, let page = try? await window(query, patience: 10, in: session) {
+            let here = try await songs(in: page)
+            if !here.first.isEmpty { return here }
+        }
         await untilConnected(session)
-        return .init(first: try await window(query, patience: 120, in: session).playableTracks)
+        return try await songs(in: window(query, patience: 120, in: session))
     }
 
     /// For at most three seconds.

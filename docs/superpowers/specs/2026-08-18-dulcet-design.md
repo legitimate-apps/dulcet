@@ -9129,7 +9129,9 @@ names two ways and asks for both (developer.apple.com/forums/thread/833920): the
 with Apple Intelligence (iOS 27, macOS 27), and SiriKit's `INPlayMediaIntent`, handled in the iOS app, for the others.
 SiriKit needs the entitlement `com.apple.developer.siri` and `INIntentsSupported`, `INSupportedMediaCategories` and
 `NSSiriUsageDescription`, so §22.3's allowlist has these three. `INAlternativeAppNames` lets the DEV app answer to
-"Dulcet" and differs per channel as the name does. An artist, a genre and the library play shuffled; an album and a
+"Dulcet" and differs per channel as the name does. An artist, a genre and the library play shuffled.
+A genre starts with the first portion available, at most 200 songs. With 25 left, the queue reads on
+from the last row reached and shuffles each new portion until the genre ends. An album and a
 playlist play in their order. Play Next and Play Last insert the requested songs, including collections
 such as Favorites, without interrupting the current song. Outcomes on a phone are in `FEATURES.yml` once seen (ASSUMED until then).
 
