@@ -42,7 +42,7 @@ class TasteArtist(val name: String, val weight: Double)
  */
 internal class NewSongs(private val ctx: ServerContext, private val songs: ServiceSongs, private val services: StreamingServices, private val scope: CoroutineScope) {
     private val log = LoggerFactory.getLogger("dulcet-streaming")
-    private val running = ConcurrentHashMap.newKeySet<String>()
+    private val running = ConcurrentHashMap<String, kotlinx.coroutines.Job>()
 
     class Pick(val id: String, val artist: String, val weight: Double)
 
@@ -94,7 +94,11 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         searched.keys.removeIf { it.startsWith(userId) }
         resting.keys.removeIf { it.startsWith(userId) }
         // Whoever connects a service opens Radio next.
-        if (sources.none { it.working }) return
+        if (sources.none { it.working }) {
+            // Nothing it found could be played. Out of the list first, so that a service connected right after starts a search of its own.
+            running.keys.filter { it.startsWith(userId) }.forEach { running.remove(it)?.cancel() }
+            return
+        }
         play(userId)
         if (userId in running) over.add(userId)
         refresh(userId)
@@ -104,8 +108,8 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
     fun refresh(userId: String, station: String = "", now: Long = System.currentTimeMillis(), artists: () -> List<TasteArtist> = { taste(userId) }) {
         val last = searched[userId + station] ?: ctx.db.read { long("SELECT COALESCE(MAX(seen),0) FROM service_pick WHERE user_id=? AND station=?", userId, station) }
         val key = userId + station
-        if (now - last < (if (station.isEmpty()) AGAIN_MILLIS else STATION_AGAIN_MILLIS) || now < (resting[key] ?: 0L) || !running.add(key)) return
-        scope.launch(Dispatchers.IO) {
+        if (now - last < (if (station.isEmpty()) AGAIN_MILLIS else STATION_AGAIN_MILLIS) || now < (resting[key] ?: 0L) ) return
+        val job = scope.launch(Dispatchers.IO, kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
                 var failed = false
                 while (true) {
@@ -120,8 +124,9 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
                     searched[key] = System.currentTimeMillis()
                     if (key !in over) break
                 }
-            } finally { running.remove(key) }
+            } finally { running.remove(key, coroutineContext[kotlinx.coroutines.Job]) }
         }
+        if (running.putIfAbsent(key, job) == null) job.start() else job.cancel()
     }
 
     private suspend fun search(userId: String, station: String, artists: () -> List<TasteArtist>) {
