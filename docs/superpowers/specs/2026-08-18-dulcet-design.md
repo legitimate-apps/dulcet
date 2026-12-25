@@ -8939,6 +8939,20 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-25 — A read on a connection that went silent is asked once more (§16.14).** A phone that goes from Wi-Fi to a mast
+can keep connections that bring nothing any more and are never closed, while the server takes new ones. OBSERVED on macOS
+with URLSession, plain HTTP/1.1 and a server that falls silent on its open connections: the read took 30.1 s and then failed
+(`SilentConnectionAppleTest` before the change, two of two). OBSERVED over HTTPS with HTTP/2: neither `URLSession.flush` nor
+`reset` gives up the shared connection; later requests went to the silent one until the session was replaced. The rule:
+- Reads only (`get…`, `search…`). A write and a form post go out once.
+- After 3 s without a byte from the server, or 5 s while other answers keep coming, a `ping` goes out on a new connection.
+  Answered while the read still has nothing, it proves the line and not the read's connection, and the read is asked once
+  more beside the ping. The first answer counts and the other request is cancelled. On a slow line the read's answer comes
+  before the ping's, and nothing is asked twice.
+- One ping at a time for each reader, the oldest read first.
+- After a change of topology, which a second try that answered also reports, the ordinary requests of an account get a new
+  client. The old one closes after its last request.
+
 **2026-12-25 — Apple TV's pages are laid out as in Apple Music there (§3.1, §16.15, §16.18, §18, §29.4.1).** The bar reads Home,
 Library, New, Radio, a glass for Search, Now Playing and the account's sign. Home and New are the iPhone's, shelf by shelf, and
 stand there at once on the next start; this ends the exception of 2026-12-19. **Library** is a narrow column of its pages, the rows
