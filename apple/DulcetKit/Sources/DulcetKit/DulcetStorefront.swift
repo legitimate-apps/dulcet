@@ -441,7 +441,7 @@ private struct DulcetArtistPhotoLoad: View {
 
 /// The artist's photo with the album's cover in its corner. When the server has no real photo, the cover
 /// stands whole on a blur of itself: cut to this shape, it would lose the words printed on it. Quiet until that is known, for a moment;
-/// what comes up then stays for the visit, so a card never changes its picture while someone looks at it.
+/// then the cover stands in, and a photo that comes after all fades in over it. Otherwise a card keeps its picture for the visit.
 private struct DulcetStorefrontPicture: View {
     private enum Picture: Equatable { case cover, photo(DulcetArtwork) }
 
@@ -449,6 +449,8 @@ private struct DulcetStorefrontPicture: View {
     @State private var kept: Picture?
     /// A photo the server is known to have may still not be on this device, and offline it won't come.
     @State private var photoArrived = false
+    /// The cover is up because the answer took too long or the question failed, not because there is no photo.
+    @State private var coverStandsIn = false
 #if os(macOS)
     @Environment(\.dulcetKeptPage) private var keptPage
     private var isShown: Bool { keptPage?.isShown ?? true }
@@ -500,12 +502,15 @@ private struct DulcetStorefrontPicture: View {
         .frame(width: width, height: height)
         .animation(.easeInOut(duration: DulcetStorefrontMetrics.photoFade), value: picture)
         // On a page that stays open behind another, a photo that came too late takes its place unseen.
-        .onChange(of: known, initial: true) { _, known in kept = isShown ? kept ?? known : known }
+        .onChange(of: known, initial: true) { _, known in
+            if case .photo = known, coverStandsIn { kept = known } else { kept = isShown ? kept ?? known : known }
+            coverStandsIn = photo == .failed
+        }
         .onChange(of: isShown) { _, isShown in if !isShown { kept = known } }
         .task(id: isShown) {
             guard isShown else { return }
             try? await Task.sleep(for: DulcetStorefrontMetrics.photoWait)
-            if !Task.isCancelled, !photoArrived { kept = .cover }
+            if !Task.isCancelled, !photoArrived { (coverStandsIn, kept) = (known == nil, .cover) }
         }
     }
 
