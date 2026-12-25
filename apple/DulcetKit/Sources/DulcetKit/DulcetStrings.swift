@@ -334,8 +334,6 @@ enum DulcetStrings {
     static let controlOn = text("control.on", "On")
     static let controlOff = text("control.off", "Off")
     static let buffering = text("player.buffering", "Buffering…")
-    static let paused = text("player.paused", "Paused")
-    static let readyToPlay = text("player.ready", "Ready to play")
     static let favorite = text("action.favorite", "Add to Favorites")
     static let unfavorite = text("action.unfavorite", "Remove from Favorites")
     static let volume = text("action.volume", "Volume")
