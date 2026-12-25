@@ -398,24 +398,13 @@ internal class PlaybackQueueController(
                 albumRawId = item.albumRawId,
             )
         }
-        // Each PlayNext insert lands directly after the current entry, so inserting in reverse
-        // keeps the caller's order: the first item given is the first one heard.
-        // With no current entry every PlayNext insert appends, so reversing would reverse the batch.
-        val hasCurrent = queues.load(serverId).currentIndex != null
-        val ordered = if (insertion.mode == QueueInsertionMode.PlayNext && hasCurrent) {
-            entries.asReversed()
-        } else {
-            entries
-        }
         // Add to Queue appends to the person's own queue, which ends where AutoPlay begins: the
         // entries go in before the first upcoming AutoPlay entry, in the order given.
         val before = queues.load(serverId)
         val firstAutoplay = before.firstUpcomingAutoplayIndex()
             ?.takeIf { insertion.mode == QueueInsertionMode.Append }
-        ordered.forEachIndexed { offset, entry ->
-            queues.insert(serverId, entry, insertion.mode)
-            if (firstAutoplay != null) queues.move(serverId, entry.queueEntryId, firstAutoplay + offset)
-        }
+            ?.let { before.entries[it].queueEntryId }
+        queues.insertAll(serverId, entries, insertion.mode, beforeEntryId = firstAutoplay)
         return editedTransition()
     }
 
@@ -518,7 +507,7 @@ internal class PlaybackQueueController(
                 albumRawId = item.albumRawId,
             )
         }
-        entries.forEach { queues.insert(serverId, it, QueueInsertionMode.Append) }
+        queues.insertAll(serverId, entries, QueueInsertionMode.Append)
         return startAwaitedEntry(serverId, awaited) ?: editedTransition()
     }
 
