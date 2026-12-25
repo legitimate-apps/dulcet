@@ -843,7 +843,7 @@ public class AppleDownloadClient(
             val failure = when (statusCode) {
                 401 -> DomainError.Auth.InvalidCredentials
                 403 -> DomainError.Auth.Forbidden
-                429 -> DomainError.Server.Busy(
+                429, 503 -> DomainError.Server.Busy(
                     retryAfterMilliseconds.takeIf { it >= 0 }?.milliseconds,
                 )
                 else -> DomainError.Server.Unknown(statusCode)

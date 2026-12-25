@@ -1248,7 +1248,7 @@ public class AndroidDownloadController internal constructor(
                     throw AndroidDownloadTransferFailure(when (response.status) {
                         401 -> DomainError.Auth.InvalidCredentials
                         403 -> DomainError.Auth.Forbidden
-                        429 -> DomainError.Server.Busy(parseRetryAfterSeconds(response.headers.retryAfter))
+                        429, 503 -> DomainError.Server.Busy(parseRetryAfterSeconds(response.headers.retryAfter))
                         in 200..299 -> DomainError.Protocol.UnexpectedBinary
                         else -> DomainError.Server.Unknown(response.status)
                     })
