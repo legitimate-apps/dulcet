@@ -612,6 +612,7 @@
 "settings.crossfade.off" = "Off";
 "settings.equalizer" = "EQ";
 "settings.equalizerFootnote" = "EQ doesn’t apply to songs playing in Dolby Atmos.";
+"settings.siri" = "Siri";
 "settings.soundCheck" = "Sound Check";
 "settings.soundCheckFootnote" = "Evens out volume between songs.";
 "settings.dolbyAtmos.title" = "Dolby Atmos";
