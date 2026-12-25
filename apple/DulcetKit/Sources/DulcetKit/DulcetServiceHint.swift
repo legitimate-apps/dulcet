@@ -106,13 +106,13 @@ import SwiftUI
         guard let station, let services else { return }
         renewing?.cancel()
         renewing = Task { [weak self] in
-            // The server answers as soon as one of them can be played, or after some seconds without.
-            for _ in 0..<8 {
+            // The server answers as soon as one of them can be played, or after some seconds without. Some services take minutes.
+            for turn in 0..<24 {
                 let finds = await services.finds(station.id)
                 guard !Task.isCancelled, let self, self.station == station else { return }
                 if finds?.brings == false { return }
                 if finds?.songs.contains(where: \.isPlayable) == true { self.store?.editQueue(.renewStation); return }
-                guard (try? await Task.sleep(for: .seconds(2))) != nil else { return }
+                guard (try? await Task.sleep(for: .seconds(turn < 8 ? 2 : 10))) != nil else { return }
             }
         }
     }

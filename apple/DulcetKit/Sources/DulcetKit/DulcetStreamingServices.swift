@@ -179,10 +179,14 @@ public final class DulcetStreamingServices {
     public private(set) var isSending = false
     /// Why the last try ended.
     public var problem: String?
+    /// A service was connected within the last minutes, here or elsewhere, and its first songs may still be looked for.
+    private(set) var isArriving = false
+    @ObservationIgnored private var arriving: Task<Void, Never>?
+    @ObservationIgnored private var hasRead = false
 
     public init(server: any DulcetStreamingConnecting) { self.server = server }
 
-    public func close() { watching?.cancel(); watching = nil }
+    public func close() { watching?.cancel(); watching = nil; arriving?.cancel(); arriving = nil }
 
     func finds(_ station: String) async -> DulcetStationFinds? { await server.readStationFinds(station) }
     var notesKey: String { server.streamingNotesKey }
@@ -266,6 +270,16 @@ public final class DulcetStreamingServices {
 
     private func take(_ page: DulcetStreamingPage?) {
         guard let page else { return }
+        if page.connections.isEmpty { arriving?.cancel(); arriving = nil; isArriving = false }
+        if hasRead, !Set(page.connections.filter(\.isWorking).map(\.id)).subtracting(connections.map(\.id)).isEmpty {
+            arriving?.cancel()
+            isArriving = true
+            arriving = Task { [weak self] in
+                guard (try? await Task.sleep(for: .seconds(180))) != nil else { return }
+                self?.isArriving = false
+            }
+        }
+        hasRead = true
         if connections != page.connections { connections = page.connections }
         if available != page.available { available = page.available }
         if more != page.more { more = page.more }
