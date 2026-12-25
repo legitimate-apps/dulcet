@@ -72,11 +72,14 @@ class SilentConnectionAppleTest {
             val first = began.elapsedNow()
             val next = TimeSource.Monotonic.markNow()
             val after = runCatching { transport.request("getGenres", emptyMap()) }
-            println("SILENT station after $first: ${answer.getOrNull()?.statusCode ?: answer.exceptionOrNull()}; the next read after ${next.elapsedNow()}: ${after.getOrNull()?.statusCode ?: after.exceptionOrNull()}")
+            val second = next.elapsedNow()
+            println("SILENT station after $first: ${answer.getOrNull()?.statusCode ?: answer.exceptionOrNull()}; the next read after $second: ${after.getOrNull()?.statusCode ?: after.exceptionOrNull()}")
             // The control: the station was asked on the connection that had gone silent.
             assertTrue(server.swallowed.value > 0, "nothing was asked on the silent connection")
             assertEquals(200, answer.getOrThrow().statusCode)
             assertTrue(first < 5.seconds, "the answer took $first")
+            assertEquals(200, after.getOrThrow().statusCode)
+            assertTrue(second < 1.seconds, "the next read took $second")
         } finally {
             transport.close()
             server.close()

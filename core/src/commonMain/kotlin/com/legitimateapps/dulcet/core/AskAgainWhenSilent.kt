@@ -19,7 +19,7 @@ import kotlin.concurrent.atomics.ExperimentalAtomicApi
  * Slow and dead look alike from here, so [ping] decides, on a new connection, once nothing has come for [SILENT_MILLIS]
  * (or [BUSY_MILLIS] while other answers keep coming): answered while this request still has nothing, the line is there
  * and this request's connection isn't. The first answer counts and the other request is given up. [turn] lets one
- * request at a time do this, the oldest first, so a page of reads never takes a thin line twice.
+ * request at a time ping, the oldest first, so the reads of a page follow each other as the line carries them.
  */
 @OptIn(ExperimentalAtomicApi::class)
 internal suspend fun <T> askAgainWhenSilent(
@@ -54,10 +54,10 @@ internal suspend fun <T> askAgainWhenSilent(
         }
         turn.withLock {
             while (!answering.load() && !ping()) delay(PING_AGAIN_MILLIS)
-            if (answering.load()) return@launch
-            askedAgain.store(true)
-            answer(again = true)
         }
+        if (answering.load()) return@launch
+        askedAgain.store(true)
+        answer(again = true)
     }
     var (again, result) = answers.receive()
     if (result.isFailure && askedAgain.load()) {
@@ -73,5 +73,5 @@ internal suspend fun <T> askAgainWhenSilent(
 
 private const val STEP_MILLIS = 500L
 private const val SILENT_MILLIS = 3_000L
-private const val BUSY_MILLIS = 8_000L
+private const val BUSY_MILLIS = 5_000L
 private const val PING_AGAIN_MILLIS = 1_000L

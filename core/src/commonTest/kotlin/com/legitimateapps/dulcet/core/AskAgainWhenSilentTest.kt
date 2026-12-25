@@ -43,7 +43,7 @@ class AskAgainWhenSilentTest {
 
     @Test fun whileOtherAnswersComeTheSecondTryWaitsLonger() = runTest {
         assertEquals("second", ask(heard = { currentTime / 1_000 }) { again, _ -> if (again) "second" else awaitCancellation() })
-        assertEquals(8_100, currentTime)
+        assertEquals(5_100, currentTime)
     }
 
     @Test fun aFailureBeforeTheSecondTryIsReportedAtOnce() = runTest {
@@ -68,12 +68,12 @@ class AskAgainWhenSilentTest {
         assertEquals(16_000, currentTime)
     }
 
-    @Test fun oneSecondTryAtATimeTheOldestFirst() = runTest {
+    @Test fun onePingAtATimeTheOldestFirst() = runTest {
         val order = mutableListOf<Pair<String, Long>>()
         for (name in listOf("a", "b")) launch {
             ask { again, _ -> if (again) { delay(1_000); name } else awaitCancellation() }.also { order += it to currentTime }
         }
         testScheduler.advanceUntilIdle()
-        assertEquals(listOf("a" to 4_100L, "b" to 5_200L), order)
+        assertEquals(listOf("a" to 4_100L, "b" to 4_200L), order)
     }
 }
