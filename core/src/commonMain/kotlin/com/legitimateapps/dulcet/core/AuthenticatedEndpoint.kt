@@ -69,6 +69,8 @@ internal data class AuthenticatedEndpointRequestOptions(
     val maxBodyBytes: Int? = null,
     /** Directory/discovery profiles never follow even a same-origin redirect. */
     val rejectRedirects: Boolean = false,
+    /** Called when the answer has begun to arrive. */
+    val answering: () -> Unit = {},
 ) {
     init {
         require(range == null || BYTE_RANGE_PATTERN.matches(range))
@@ -239,6 +241,7 @@ internal class AuthenticatedEndpointClient(
                 val answer = ConnectionNetworkEvents.pace.Answer()
                 statement.execute { response ->
                     ConnectionNetworkEvents.heard()
+                    options.answering()
                     if (response.status.value in setOf(401, 403, 429))
                         validatedRefusal = response.toSnapshot(ByteArray(0))
                     response.toSnapshot(response.bodyInPieces(options.maxBodyBytes, answer))
