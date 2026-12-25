@@ -157,6 +157,10 @@ public enum DulcetReaderRoute: Hashable, Sendable {
     case myLibrarySection(DulcetMyLibrarySection)
     /// The same section of everything on the server.
     case serverSection(DulcetMyLibrarySection)
+#if os(iOS)
+    /// What My Library has of an artist, opened from its list of artists.
+    case libraryArtist(DulcetProviderItemID)
+#endif
 #if !os(tvOS)
     case wishlist
     case discover(DulcetDiscoverDestination)
@@ -265,6 +269,14 @@ public final class DulcetPresentationStore {
     // another song on the same album leaves the album's button alone.
     private var playingSong: DulcetPlayTarget?
     private var playingCollection: DulcetPlayTarget?
+
+    // What every cover, page and tab asks of the snapshot, each notifying only when it changes itself.
+    // Read from the snapshot, a change of songs drew all of a hidden Home and its covers again.
+    private(set) var accountConnected: Bool
+    private(set) var accountIsConnecting: Bool
+    private(set) var accountFailed: Bool
+    private var hasPlayer: Bool
+    private var playbackFailed: Bool
 
     public private(set) var selectedDestination: DulcetSidebarDestination {
         didSet {
@@ -673,6 +685,11 @@ public final class DulcetPresentationStore {
         storedSnapshot = initialSnapshot
         playingSong = initialSnapshot.nowPlaying?.playingSong
         playingCollection = initialSnapshot.nowPlaying?.playingCollection
+        accountConnected = initialSnapshot.accountConnected
+        accountIsConnecting = initialSnapshot.accountConnection == .connecting
+        accountFailed = initialSnapshot.accountFailed
+        hasPlayer = initialSnapshot.hasPlayer
+        playbackFailed = initialSnapshot.playbackFailed
         selectedDestination = initialSnapshot.selectedDestination
         libraryPath = DulcetLibraryRoute.page(in: initialSnapshot).map { [$0] } ?? []
         searchQuery = initialSnapshot.searchQuery
@@ -1020,8 +1037,7 @@ public final class DulcetPresentationStore {
     /// Whether the now-playing bar shows: something is queued, opening or failed -- and a
     /// failure has not been dismissed.
     public var showsNowPlayingBar: Bool {
-        if snapshot.playbackFailed { return !playbackFailureDismissed }
-        return snapshot.nowPlaying != nil || snapshot.playbackStatus == .preparing
+        playbackFailed ? !playbackFailureDismissed : hasPlayer
     }
 
     /// Whether `target`'s music is what is sounding now, so its Play button shows Pause. Nil names no
@@ -1493,6 +1509,12 @@ public final class DulcetPresentationStore {
         if !snapshot.playbackFailed { dismissedPlaybackFailure = nil }
         if playingSong != snapshot.nowPlaying?.playingSong { playingSong = snapshot.nowPlaying?.playingSong }
         if playingCollection != snapshot.nowPlaying?.playingCollection { playingCollection = snapshot.nowPlaying?.playingCollection }
+        if accountConnected != snapshot.accountConnected { accountConnected = snapshot.accountConnected }
+        let connecting = snapshot.accountConnection == .connecting
+        if accountIsConnecting != connecting { accountIsConnecting = connecting }
+        if accountFailed != snapshot.accountFailed { accountFailed = snapshot.accountFailed }
+        if hasPlayer != snapshot.hasPlayer { hasPlayer = snapshot.hasPlayer }
+        if playbackFailed != snapshot.playbackFailed { playbackFailed = snapshot.playbackFailed }
         let movesCurrentTrack = snapshot.nowPlaying?.current.id != storedSnapshot.nowPlaying?.current.id
         withMutation(keyPath: \.snapshot) {
             withMutation(keyPath: \.playbackElapsed) {
@@ -1580,4 +1602,10 @@ public final class DulcetPresentationStore {
             libraryPath.append(page)
         }
     }
+}
+
+private extension DulcetSnapshot {
+    /// Something is queued or opening.
+    var hasPlayer: Bool { nowPlaying != nil || playbackStatus == .preparing }
+    var accountFailed: Bool { if case .failed = accountConnection { true } else { false } }
 }

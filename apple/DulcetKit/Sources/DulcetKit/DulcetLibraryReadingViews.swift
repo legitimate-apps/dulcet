@@ -260,7 +260,7 @@ struct DulcetReaderRetryButton: View {
         .buttonStyle(.bordered)
         .controlSize(.small)
 #endif
-        .disabled(store.snapshot.accountConnection == .connecting)
+        .disabled(store.accountIsConnecting)
         .accessibilityIdentifier("dulcet.reader.retry")
     }
 }
@@ -317,8 +317,9 @@ struct DulcetReaderUnavailableView: View {
 
 extension DulcetPresentationStore {
     func readerConnectionIndicator(serverReadFailed: Bool = false) -> DulcetConnectionIndicator? {
-        if offersSignOutWhileRefused, case let .failed(failure) = snapshot.accountConnection { return .init(cause: failure.kind == .deviceRemoved ? .deviceRemoved : .signInRefused) }
-        return librarySession?.connectionIndicator(connecting: snapshot.accountConnection == .connecting,
+        // The snapshot is read only while the account has failed: read always, a change of songs would draw every page again.
+        if accountFailed, offersSignOutWhileRefused, case let .failed(failure) = snapshot.accountConnection { return .init(cause: failure.kind == .deviceRemoved ? .deviceRemoved : .signInRefused) }
+        return librarySession?.connectionIndicator(connecting: accountIsConnecting,
             serverReadFailed: serverReadFailed)
     }
 }
@@ -334,7 +335,7 @@ extension DulcetPresentationStore {
 
     /// Whether a cover that isn't on the device can come now. Covers that failed are asked for again once it can.
     var coversArrive: Bool {
-        snapshot.accountConnected && librarySession?.isOnline != false && librarySession?.serverIsAway != true
+        accountConnected && librarySession?.isOnline != false && librarySession?.serverIsAway != true
     }
 }
 
@@ -1428,6 +1429,8 @@ struct DulcetReaderListRow: View {
     var library: DulcetLibraryPlace? = nil
     /// A line under the row that starts at the name, as Music's lists have it. Apple TV's rows have the whole line.
     var isSeparated = false
+    /// The page to open, where it isn't the item's own.
+    var opens: DulcetReaderRoute? = nil
 #if os(iOS)
     @State private var menuOpen = false
     @Environment(\.dulcetPadChoice) private var choice
@@ -1475,7 +1478,7 @@ struct DulcetReaderListRow: View {
                     return
                 }
 #endif
-                if let route = item.route { store.pushReaderPage(route) }
+                if let route = opens ?? item.route { store.pushReaderPage(route) }
             } label: {
                 HStack(spacing: labelSpacing) {
                     if let rank {
@@ -3251,6 +3254,9 @@ struct DulcetReaderRouteView: View {
         case let .albumList(type): DulcetReaderAlbumGridView(type: type, title: type.title)
         case let .myLibrarySection(section): DulcetMyLibrarySectionPage(section: section)
         case let .serverSection(section): DulcetServerSectionPage(section: section)
+#if os(iOS)
+        case let .libraryArtist(id): DulcetLibraryArtistPage(id: id)
+#endif
         }
     }
 }

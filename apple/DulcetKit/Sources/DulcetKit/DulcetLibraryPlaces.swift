@@ -45,6 +45,12 @@ extension DulcetPresentationStore {
         case .section(.favourites), .downloaded:
             place = .myLibrary
             kind = nil
+#if os(iOS)
+        case let .libraryArtist(id):
+            let albums = DulcetLibraryArtistAlbum.albums(of: id, in: librarySession)
+            return albums.isEmpty ? nil
+                : DulcetStrings.libraryLine(DulcetLibraryPlace.myLibrary.title, DulcetLibraryArtistAlbum.summary(albums))
+#endif
 #if !os(tvOS)
         case .wishlist:
             place = .myLibrary

@@ -553,6 +553,20 @@ struct DulcetShelfSongGrid: View {
     }
 }
 
+/// The one part of a shelf's song that a change of songs draws again.
+private struct DulcetShelfSongTitle: View {
+    @Environment(DulcetPresentationStore.self) private var store
+    let title: String
+    let track: DulcetTrack?
+    let playable: Bool
+    var body: some View {
+        Text(verbatim: title)
+            .font(.body)
+            .dulcetForeground(!playable ? .secondaryTextOnWindow
+                : track.map(store.isNowPlaying) == true ? .accentTextOnWindow : .primaryTextOnWindow)
+    }
+}
+
 private struct DulcetShelfSongRow: View {
     @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -591,10 +605,7 @@ private struct DulcetShelfSongRow: View {
                         DulcetArtworkView(artwork: item.artwork, size: DulcetMetrics.rowArtworkSize, muted: !playable)
                     }
                     VStack(alignment: .leading, spacing: 0) {
-                        Text(verbatim: item.displayTitle)
-                            .font(.body)
-                            .dulcetForeground(!playable ? .secondaryTextOnWindow
-                                : track.map(store.isNowPlaying) == true ? .accentTextOnWindow : .primaryTextOnWindow)
+                        DulcetShelfSongTitle(title: item.displayTitle, track: track, playable: playable)
                             .lineLimit(lines)
                         Text(verbatim: item.artistName ?? String())
                             .font(.subheadline)

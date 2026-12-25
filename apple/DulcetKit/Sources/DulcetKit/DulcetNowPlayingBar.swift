@@ -380,7 +380,7 @@ struct DulcetNowPlayingBar: View {
     private func warmPlayerSizeArtwork(_ reference: DulcetArtworkReference?) {
         playerSizeArtworkLoad?.cancel()
         playerSizeArtworkLoad = nil
-        guard let reference, store.snapshot.accountConnected,
+        guard let reference, store.accountConnected,
               store.cachedArtwork(reference, sizeBucket: .pixels1024, allowingOtherSizes: false) == nil else { return }
         playerSizeArtworkLoad = store.loadArtwork(reference, sizeBucket: .pixels1024) { _ in }
     }

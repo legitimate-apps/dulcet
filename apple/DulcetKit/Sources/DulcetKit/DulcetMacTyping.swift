@@ -9,7 +9,7 @@ extension View {
         background(DulcetMacTypedNames(onType: nil))
     }
 
-    /// The same for a page with no list to take them, such as a grid: the letters typed so far.
+    /// The same for a page that finds the name itself, as a grid does: the letters typed so far.
     func dulcetMacTyping(_ onType: @escaping (String) -> Void) -> some View {
         background(DulcetMacTypedNames(onType: onType))
     }
@@ -52,16 +52,19 @@ final class DulcetMacTypedNamesView: NSView {
               !isHiddenOrHasHiddenAncestor, !(window.firstResponder is NSText),
               event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
               let characters = event.charactersIgnoringModifiers, let first = characters.first,
-              first.isLetter || first.isNumber else { return event }
-        guard let onType else {
-            if let list = list(in: window.contentView), window.firstResponder !== list { window.makeFirstResponder(list) }
-            return event
-        }
+              first.isLetter || first.isNumber || continuesName(first, at: event.timestamp) else { return event }
+        if let list = list(in: window.contentView), window.firstResponder !== list { window.makeFirstResponder(list) }
+        guard let onType else { return event }
         // As long a pause as AppKit's lists allow before a letter begins a new name.
         typed = event.timestamp - lastKey > 1 ? characters : typed + characters
         lastKey = event.timestamp
         onType(typed)
         return nil
+    }
+
+    /// A space inside a name being typed is part of it. Before one it is Play.
+    private func continuesName(_ character: Character, at time: TimeInterval) -> Bool {
+        character == " " && onType != nil && !typed.isEmpty && time - lastKey <= 1
     }
 
     /// The list drawn over this view.
@@ -105,7 +108,7 @@ final class DulcetMacAlbumNames {
     }
 
     /// "The Discovery" stands under D, and is found by either word.
-    static func album(_ typed: String, in items: [DulcetReaderItem], byArtist: Bool) -> DulcetProviderItemID? {
+    static func album(_ typed: String, in items: [DulcetReaderItem], byArtist: Bool = false) -> DulcetProviderItemID? {
         let options: String.CompareOptions = [.anchored, .caseInsensitive, .diacriticInsensitive]
         let names = items.lazy.map { (id: $0.id, name: byArtist ? $0.artistName ?? "" : $0.displayTitle) }
         return names.first { $0.name.range(of: typed, options: options) != nil }?.id
