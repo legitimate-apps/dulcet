@@ -129,7 +129,8 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
 
     private fun picture(source: Source, size: Int?): Image? {
         val original = runCatching { load(source) }.getOrNull() ?: return null
-        return if (size == null || size <= 0) original else resized(source, original, size)
+        val bucket = size?.let(::bucketSize) ?: 0
+        return if (bucket <= 0) original else resized(source, original, bucket)
     }
 
     private data class Found(val source: Source?, val cacheSeconds: Long?, val ofPlaylist: Boolean)
@@ -236,7 +237,8 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
 
     /** [image] in the size asked for, kept nowhere. */
     fun shrunk(image: Image, size: Int): Image {
-        val edge = size.coerceIn(16, 2048)
+        val edge = bucketSize(size)
+        if (edge <= 0) return image
         if (tooLargePixels(image.bytes)) return placeholder(edge)
         val decoded = decodeImage(image.bytes)?.takeIf { it.width > edge || it.height > edge } ?: return image
         return Image(encodeJpeg(scale(decoded, edge)), "image/jpeg")
@@ -393,7 +395,8 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
     }
 
     private fun resized(source: Source, original: Image, size: Int): Image {
-        val clamped = size.coerceIn(16, 2048)
+        val clamped = bucketSize(size)
+        if (clamped <= 0) return original
         val stamp = when (source) {
             is Source.FolderFile -> "${source.path}|${runCatching { Files.getLastModifiedTime(source.path).toMillis() }.getOrDefault(0)}"
             is Source.Embedded -> "${source.path}|${runCatching { Files.getLastModifiedTime(source.path).toMillis() }.getOrDefault(0)}|embedded"
@@ -418,7 +421,7 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
     }
 
     internal fun placeholder(size: Int?): Image {
-        val edge = (size ?: 600).coerceIn(16, 1200)
+        val edge = if (size == null || size <= 0) 600 else bucketSize(size).let { if (it in 1..1024) it else 1024 }
         val cached = cacheFolder.resolve("art").resolve("placeholder_$edge.png")
         readIfPresent(cached)?.let { return Image(it, "image/png") }
         val image = BufferedImage(edge, edge, BufferedImage.TYPE_INT_RGB)
@@ -444,6 +447,9 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         private val log = LoggerFactory.getLogger(Artwork::class.java)
         const val MAX_IMAGE_BYTES = 20 * 1024 * 1024
         const val MAX_IMAGE_PIXELS = 50_000_000L
+        /** Cached longest-edge sizes; includes every size requested by the apps, collage tiles and default placeholder. */
+        val SIZES = intArrayOf(96, 256, 512, 600, 1024, 2048, 3000)
+        fun bucketSize(size: Int): Int = if (size <= 0) 0 else SIZES.firstOrNull { it >= size } ?: 0
         const val REMOTE_CACHE_SECONDS = 86_400L
 
         internal fun readBounded(file: Path, limit: Int = MAX_IMAGE_BYTES): ByteArray? =

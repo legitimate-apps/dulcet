@@ -216,8 +216,9 @@ class ApiMedia(private val ctx:ServerContext) {
                 if(scope !in p.scopes) throw ApiProblem(403,"insufficient-scope",extra=j("requiredScopes" to listOf(scope)))
                 val size=obj["size"]?.jsonPrimitive?.intOrNull ?: 0
                 if(size!=0 && size !in 16..3000) throw ApiProblem(400,"invalid-request")
+                val bucket=if(kind=="artwork") Artwork.bucketSize(size) else 0
                     if(kind=="original") { if(!ctx.access.download(p.user.id)) throw ApiProblem(403,"permission-denied");try { source(id,p.user.id) } catch (_:RequestFiles.Missing) { return@map JsonNull } } else if(!visibleArtwork(p.user.id,id)) throw ApiProblem(404,"not-found")
-                val (token,expires)=grant(p,kind,id,size)
+                val (token,expires)=grant(p,kind,id,bucket)
                 j("kind" to kind,"id" to id,"url" to "dulcet/v1/media/$token","expiresAt" to iso(expires))
             }
             call.header(HttpHeaders.CacheControl,"no-store");call.send(j("urls" to urls))
@@ -287,18 +288,28 @@ class ApiMedia(private val ctx:ServerContext) {
     private suspend fun serveArt(call:ApplicationCall,id:String,size:Int,mime:String) {
         val source=artRoot.resolve(id)
         if(!nonEmpty(source)) throw ApiProblem(404,"not-found")
-        var bytes=Artwork.readBounded(source) ?: run {
-            val fallback=ctx.artwork.placeholder(size.takeIf { it>0 })
-            serveFile(call,source,ContentType.parse(fallback.contentType),"private, max-age=${Artwork.STAND_IN_CACHE_SECONDS}",bytes=fallback.bytes)
-            return
-        }
+        val bucket=Artwork.bucketSize(size)
+        val cachedVariant=if(bucket>0) artRoot.resolve("${id}_${bucket}.jpg") else null
+        var variant=source
         var type=mime
-        if(Artwork.tooLargePixels(bytes)) {
-            val fallback=ctx.artwork.placeholder(size.takeIf { it>0 })
-            bytes=fallback.bytes;type=fallback.contentType
-        } else if(size>0) {
-            val original=Artwork.decodeImage(bytes) ?: throw ApiProblem(500,"server-error")
-            if(original.width>size||original.height>size) { bytes=Artwork.encodeJpeg(Artwork.scale(original,size));type="image/jpeg" }
+        var bytes=cachedVariant?.let { Artwork.readBounded(it) }?.also { variant=cachedVariant;type="image/jpeg" }
+            ?: Artwork.readBounded(source) ?: run {
+                val fallback=ctx.artwork.placeholder(bucket.takeIf { it>0 })
+                serveFile(call,source,ContentType.parse(fallback.contentType),"private, max-age=${Artwork.STAND_IN_CACHE_SECONDS}",bytes=fallback.bytes)
+                return
+            }
+        if(variant==source) {
+            if(Artwork.tooLargePixels(bytes)) {
+                val fallback=ctx.artwork.placeholder(bucket.takeIf { it>0 })
+                serveFile(call,source,ContentType.parse(fallback.contentType),"private, max-age=${Artwork.STAND_IN_CACHE_SECONDS}",bytes=fallback.bytes)
+                return
+            } else if(bucket>0) {
+                val original=Artwork.decodeImage(bytes) ?: throw ApiProblem(500,"server-error")
+                if(original.width>bucket||original.height>bucket) {
+                    bytes=Artwork.encodeJpeg(Artwork.scale(original,bucket));type="image/jpeg";variant=cachedVariant!!
+                    runCatching { writeAtomic(variant,bytes) }
+                }
+            }
         }
         val tag="\"${ctx.journal.instanceId}.${hash(bytes)}\""
         call.response.headers.append(HttpHeaders.ETag,tag);call.response.headers.append(HttpHeaders.Vary,"Authorization")
@@ -306,9 +317,7 @@ class ApiMedia(private val ctx:ServerContext) {
             call.response.headers.append(HttpHeaders.CacheControl,"private, max-age=31536000, immutable")
             call.respond(HttpStatusCode.NotModified)
         } else {
-            val variant=if(size==0) source else artRoot.resolve("${id}_${size}_${hash(bytes)}")
-            val cached=size==0 || nonEmpty(variant) || runCatching { writeAtomic(variant,bytes) }.isSuccess
-            serveFile(call,variant,ContentType.parse(type),"private, max-age=31536000, immutable",bytes=if(cached) null else bytes)
+            serveFile(call,variant,ContentType.parse(type),"private, max-age=31536000, immutable",bytes=if(nonEmpty(variant)) null else bytes)
         }
     }
 }
