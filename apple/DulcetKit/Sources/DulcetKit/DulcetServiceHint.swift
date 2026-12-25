@@ -24,7 +24,9 @@ import SwiftUI
     private var services: DulcetStreamingServices? { store?.librarySession?.streamingServices }
 
     /// The services the server offers, for the words under the songs.
-    var offered: [String] { services?.available ?? [] }
+    var offered: [String] { looked ?? services?.available ?? [] }
+    var looked: [String]?
+    func look(_ songs: [DulcetStationFinds.Song], offered: [String]) { self.songs = songs; looked = offered; isShown = true }
 
     /// To be called with every song that comes on, and when the player empties.
     func follow(_ playing: DulcetNowPlaying?, in store: DulcetPresentationStore) {
