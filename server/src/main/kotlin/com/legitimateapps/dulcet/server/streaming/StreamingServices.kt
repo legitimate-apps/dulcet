@@ -103,7 +103,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         clear(everything)
         if (further.isEmpty()) attempt("the services it has are not known") {
             val there = admin.call("providers/manifests").objects().mapNotNullTo(HashSet()) { it.text("domain") }
-            further = FURTHER.filter { it in there }
+            further = FURTHER.filter { it in there && (it != YOUTUBE || settings.youTubeHelper != null) }
         }
         val ours = ctx.db.read { query("SELECT assistant_user FROM service_person WHERE server=?", id) { it.string("assistant_user") } }.toSet()
         val still = ctx.db.read { query("SELECT instance FROM service_quiet") { it.string("instance") } }.toSet()
@@ -433,7 +433,12 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
             val next = submit(flow, JsonObject(mapOf("soloist_download_consent" to JsonPrimitive(true))))
             if (next.text("step_id") != SPOTIFY_KEY) return present(flow, next, origin)
         }
-        val whole = if (flow.service != SOUNDCLOUD || values.text(CLIENT_ID) != null) values else JsonObject(values + (CLIENT_ID to JsonPrimitive(soundCloudClient())))
+        val whole = when {
+            flow.service == SOUNDCLOUD && values.text(CLIENT_ID) == null -> JsonObject(values + (CLIENT_ID to JsonPrimitive(soundCloudClient())))
+            // The name is only there to tell accounts apart, and there is one of a service for each person.
+            flow.service == YOUTUBE -> JsonObject(values + mapOf("username" to JsonPrimitive("dulcet-$userId"), "po_token_server_url" to JsonPrimitive(settings.youTubeHelper.orEmpty())))
+            else -> values
+        }
         return present(flow, submit(flow, whole), origin)
     }
 
@@ -474,7 +479,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         return when (step.text("type")) {
             "form" -> {
                 val browser = BROWSER[flow.service]
-                val fields = step["entries"].objects().filter { flow.service != SOUNDCLOUD || it.text("key") != CLIENT_ID }
+                val fields = step["entries"].objects().filter { it.text("key") !in OURS[flow.service].orEmpty() }
                 val errors = step["errors"] as? JsonObject ?: JsonObject(emptyMap())
                 // Nothing to decide on it: Apple Music's first page only leads to the next one.
                 val asks = fields.any { it.text("type") !in NOTES && it.text("advanced") != "true" && (it.text("required") == "true" || it["options"].objects().isNotEmpty()) }
@@ -484,7 +489,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
                     val type = field.text("type")
                     JsonObject(j(
                         "key" to field.text("key"), "type" to if (field["options"].objects().isNotEmpty()) "choice" else when (type) { "secure_string" -> "secret"; "boolean" -> "switch"; in NOTES -> "note"; else -> "text" },
-                        "cookie" to browser?.cookies?.get(field.text("key")), "label" to if (field.text("key") == SPOTIFY_KEY) "API key" else field.text("label"), "help" to ServiceWords.help(field.text("description")), "link" to (if (field.text("key") == SPOTIFY_KEY) SPOTIFY_KEYS else field.text("help_link")), "linkTitle" to "Get the Key".takeIf { field.text("key") == SPOTIFY_KEY }, "required" to (field.text("required") == "true"), "advanced" to (field.text("advanced") == "true"),
+                        "cookie" to browser?.cookies?.get(field.text("key")), "whole" to (true.takeIf { flow.service == YOUTUBE && isSignIn }), "label" to if (field.text("key") == SPOTIFY_KEY) "API key" else field.text("label"), "help" to ServiceWords.help(field.text("description")), "link" to (if (field.text("key") == SPOTIFY_KEY) SPOTIFY_KEYS else field.text("help_link")), "linkTitle" to "Get the Key".takeIf { field.text("key") == SPOTIFY_KEY }, "required" to (field.text("required") == "true"), "advanced" to (field.text("advanced") == "true"),
                         "value" to (field.text("value") ?: field.text("default_value")).takeIf { type != "secure_string" }, "error" to ServiceWords.error(flow.service, field.text("key")?.let(errors::text)),
                         "options" to field["options"].objects().map { j("value" to it.text("value"), "title" to (it.text("title") ?: it.text("value"))) },
                     ).filterValues { it != JsonNull })
@@ -564,10 +569,10 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         private const val APPLE_TOKEN = "music-user-token"
         /** The services songs can come from, by their names at Music Assistant. */
         private val SERVICES = ServiceKind.ALL.keys
-        /** Those somebody can connect from an app. YouTube Music needs a helper of its own beside Music Assistant, so it is connected and shared there. */
+        /** Those somebody can connect from an app. */
         val OFFERED = listOf(APPLE, "spotify", "tidal", "deezer", "qobuz", "soundcloud")
         /** Offered below those where this Music Assistant has them: nobody here has an account to try them with. */
-        private val FURTHER = SERVICES - OFFERED.toSet() - "ytmusic"
+        private val FURTHER = SERVICES - OFFERED.toSet()
         private val NOTES = setOf("alert", "label", "divider", "icon", "image", "url", "action", "unknown")
         private const val PATH = "/streaming"
         private const val TOKEN = "music_assistant_token"
@@ -579,6 +584,9 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         private class Browser(val page: String, val cookies: Map<String, String>)
         private const val SOUNDCLOUD = "soundcloud"
         private const val SPOTIFY = "spotify"
+        private const val YOUTUBE = "ytmusic"
+        /** What a form asks and this server answers. */
+        private val OURS = mapOf(SOUNDCLOUD to setOf(CLIENT_ID), YOUTUBE to setOf("username", "po_token_server_url"))
         private const val SPOTIFY_TERMS = "soloist_terms"
         private const val SPOTIFY_KEY = "soloist_api_key"
         private const val SPOTIFY_KEYS = "https://developer.spotify.com/dashboard/soloist"
@@ -586,6 +594,8 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         private val SOUNDCLOUD_CLIENT = Regex(""""hydratable":"apiClient","data":\{"id":"(\w+)"""")
         private val BROWSER = mapOf(
             SOUNDCLOUD to Browser("https://soundcloud.com/signin", mapOf("authorization" to "oauth_token", "refresh_token" to "oauth_refresh_token")),
+            // The cookie that comes last. All of the site's are needed.
+            YOUTUBE to Browser("https://www.youtube.com/signin?next=https%3A%2F%2Fmusic.youtube.com%2F", mapOf("cookie" to "LOGIN_INFO")),
             "deezer" to Browser("https://account.deezer.com/en/login/", mapOf("arl_token" to "arl")),
         )
         private const val FLOW_MILLIS = 30 * 60_000L

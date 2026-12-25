@@ -204,7 +204,7 @@ private fun ServiceIcon(service: String, kind: StreamingServiceKind?, account: S
 private fun StreamingStepPage(services: StreamingServicesSession, step: StreamingStep, sending: Boolean) {
     BackHandler(onBack = services::cancel)
     val typed = remember(step.id, step.fields) { mutableStateMapOf<String, String>() }
-    val cookies = step.fields.mapNotNull { field -> field.cookie?.let { ServiceCookie(field.key, it, field.required) } }
+    val cookies = step.fields.mapNotNull { field -> field.cookie?.let { ServiceCookie(field.key, it, field.required, field.whole) } }
     val signInUrl = step.url?.takeIf { step.type == "form" && cookies.isNotEmpty() && it.startsWith("https://") }
     fun value(field: StreamingField) = typed[field.key] ?: field.text
     val complete = step.fields.all { !it.required || it.type == "note" || !value(it).isNullOrBlank() }

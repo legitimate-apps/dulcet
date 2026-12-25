@@ -260,7 +260,7 @@ private struct DulcetStreamingStepSheet: View {
                 if services.isSending {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    DulcetServiceSignIn(url: url, cookies: Dictionary(uniqueKeysWithValues: step.fields.compactMap { field in field.cookie.map { (field.id, (name: $0, isRequired: field.isRequired)) } }), back: back) { found in
+                    DulcetServiceSignIn(url: url, cookies: Dictionary(uniqueKeysWithValues: step.fields.compactMap { field in field.cookie.map { (field.id, (name: $0, isRequired: field.isRequired, isWhole: field.isWhole)) } }), back: back) { found in
                         services.answer(found.map { .init(key: $0.key, value: $0.value, isSwitch: false) })
                     }
                     .ignoresSafeArea(edges: .bottom)

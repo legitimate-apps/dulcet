@@ -32,7 +32,7 @@ what to do, and are left out where the page or the form does.
 
 | `type` | What it is |
 |---|---|
-| `form` | `fields[]` to fill in. A field has `key`, `label`, `type` (`text`, `secret`, `switch`, `choice` with `options[]`, `note`), `required`, `advanced`, and may have `help`, `link` with a `linkTitle`, `value` and `error`. `error` on the step is about all of it. Where the form has a `url`, nobody types: the person signs in on that page, and a field's `cookie` names the cookie that holds its value then. |
+| `form` | `fields[]` to fill in. A field has `key`, `label`, `type` (`text`, `secret`, `switch`, `choice` with `options[]`, `note`), `required`, `advanced`, and may have `help`, `link` with a `linkTitle`, `value` and `error`. `error` on the step is about all of it. Where the form has a `url`, nobody types: the person signs in on that page, and a field's `cookie` names the cookie that holds its value then; with `whole` it is all of that site's cookies, once that one is there. |
 | `open` | A page to open in a browser at `url`, with a `code` to enter where there is one. |
 | `wait` | Something is happening elsewhere; `progress` says what, `image` may be a picture to scan. |
 | `done` | Connected. |

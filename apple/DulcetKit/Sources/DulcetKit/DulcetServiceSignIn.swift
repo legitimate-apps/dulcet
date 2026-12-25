@@ -15,13 +15,18 @@ final class DulcetServiceSignInBack {
 /// are what the person's server needs. Nothing of the page stays on this device.
 struct DulcetServiceSignIn {
     let url: URL
-    /// By field: the cookie that holds its value, and whether it can do without.
-    let cookies: [String: (name: String, isRequired: Bool)]
+    /// By field: the cookie that holds its value, whether it can do without, and whether it wants all of the site's once that one is there.
+    let cookies: [String: (name: String, isRequired: Bool, isWhole: Bool)]
     let back: DulcetServiceSignInBack
     let finished: @MainActor ([String: String]) -> Void
 
     @MainActor
     final class Coordinator: NSObject, WKUIDelegate, WKHTTPCookieStoreObserver {
+#if os(iOS)
+        private static let browser = "Mobile/15E148 Safari/604.1"
+#else
+        private static let browser = "Safari/605.1.15"
+#endif
         private let page: DulcetServiceSignIn
         private var ending: Task<Void, Never>?
         private var popups: [WKWebView] = []
@@ -33,6 +38,8 @@ struct DulcetServiceSignIn {
         func makeView() -> WKWebView {
             let configuration = WKWebViewConfiguration()
             configuration.websiteDataStore = .nonPersistent()
+            // Google turns away a page that doesn't say which browser shows it.
+            configuration.applicationNameForUserAgent = "Version/\(ProcessInfo.processInfo.operatingSystemVersion.majorVersion).0 " + Self.browser
             configuration.websiteDataStore.httpCookieStore.add(self)
             configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
             let view = WKWebView(frame: .zero, configuration: configuration)
@@ -80,7 +87,11 @@ struct DulcetServiceSignIn {
                 let domain = cookie.domain.hasPrefix(".") ? String(cookie.domain.dropFirst()) : cookie.domain
                 return !cookie.value.isEmpty && (domain == site || domain.hasSuffix("." + site))
             }
-            return page.cookies.compactMapValues { wanted in all.first { $0.name == wanted.name }.map { $0.value.removingPercentEncoding ?? $0.value } }
+            return page.cookies.compactMapValues { wanted in
+                all.first { $0.name == wanted.name }.map { cookie in
+                    wanted.isWhole ? all.map { "\($0.name)=\($0.value)" }.joined(separator: "; ") : cookie.value.removingPercentEncoding ?? cookie.value
+                }
+            }
         }
 
         // Signing in with Apple or another account opens a window of its own.

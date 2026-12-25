@@ -89,6 +89,7 @@ nobody here has tried them yet: please say how it went. YouTube Music needs a to
 | `integration-music-assistant-api-key` | absent | An administrator's token, for a Music Assistant that is already in use. |
 | `integration-music-assistant-player-url` | absent | This server's own address as Music Assistant reaches it, best a fixed IP address: `http://192.0.2.10:4533`. |
 | `integration-music-assistant-users` | nobody | Names of accounts, separated by commas, that may also use what was connected in Music Assistant itself and belongs to nobody there. With one name, what was played lately on such a service also counts for that person's stations, whoever played it. |
+| `integration-music-assistant-youtube-helper-url` | absent | YouTube Music needs a helper beside Music Assistant. Its address as Music Assistant reaches it, for the container below `http://youtube-helper:4416`. People are offered YouTube Music once this is set. |
 
 ```sh
 docker network create dulcet
@@ -97,6 +98,14 @@ docker run -d --name dulcet --network dulcet -p 4533:4533 -v /path/to/music:/mus
   -e DULCET_INTEGRATION_MUSIC_ASSISTANT_URL=http://music-assistant:8095 \
   -e DULCET_INTEGRATION_MUSIC_ASSISTANT_PLAYER_URL=http://192.0.2.10:4533 dulcet-server
 ```
+
+Two services need more than that:
+
+- **Spotify** is connected by choosing "Music Assistant Pairing" in the Spotify app, which finds it only in its own network. Run
+  Music Assistant with `--network host` instead, give Dulcet Server `--add-host host.docker.internal:host-gateway` and the
+  address `http://host.docker.internal:8095`. Each person makes a key of their own on Spotify's page on the way.
+- **YouTube Music**: `docker run -d --name youtube-helper --network dulcet brainicism/bgutil-ytdlp-pot-provider`, and its address
+  in the setting above.
 
 Dulcet Server turns off Music Assistant's copying of a connected account's library right after it is connected. A
 deleted account's services are removed from Music Assistant. If another Music Assistant answers at the

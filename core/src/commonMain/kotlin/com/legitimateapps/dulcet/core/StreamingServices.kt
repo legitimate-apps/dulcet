@@ -58,6 +58,8 @@ public data class StreamingField(
     public val type: String = "text",
     /** At a service that is signed in to on its own page, [StreamingStep.url]: the cookie that holds this value then. */
     public val cookie: String? = null,
+    /** Once [cookie] is there, the value is all of that site's cookies, as a browser sends them. */
+    public val whole: Boolean = false,
     public val label: String? = null,
     public val help: String? = null,
     public val link: String? = null,
