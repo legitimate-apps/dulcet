@@ -381,6 +381,18 @@
       "source": "account.serverUrl"
     },
     {
+      "file": "android/shared/src/main/kotlin/com/legitimateapps/dulcet/playback/SystemArtworkProvider.kt",
+      "kind": "ownership",
+      "type": "PlaybackEndpointAccount",
+      "source": "s.serverUrl"
+    },
+    {
+      "file": "android/shared/src/main/kotlin/com/legitimateapps/dulcet/playback/SystemMediaLibrary.kt",
+      "kind": "ownership",
+      "type": "PlaybackEndpointAccount",
+      "source": "account.serverUrl"
+    },
+    {
       "file": "android/shared/src/main/kotlin/com/legitimateapps/dulcet/ui/Artwork.kt",
       "kind": "ownership",
       "type": "PlaybackEndpointAccount",
