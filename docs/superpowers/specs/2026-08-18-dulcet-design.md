@@ -9979,8 +9979,9 @@ a Library that holds what the person added keeps pages of its own.
 A tap starts the selected occurrence in the latest list, including changes beyond the page on screen.
 If it has gone, the list refreshes without starting another song. CarPlay queues at most 500 playable songs
 around the selection, up to 100 before it and up to 499 after it. Lists read the app's own reader windows, so they update in place and say what they are doing:
-a spinner while reading, "Can't reach your server" when it does not answer, and "Connect your music server" only with
-no account. The Library tab shows what the phone's Library shows, added music or all of it. Rows carry covers (artists
+a spinner for up to five seconds while reading, "Can't reach your server" when it does not answer,
+and "Connect your music server" only with no account. A withdrawn playlist loses its header and actions
+and shows the same message as on the phone. The Library tab shows what the phone's Library shows, added music or all of it. Rows carry covers (artists
 round), loaded a few at a time and only for a list on screen. An album, artist or playlist opens with its cover, Play and
 Shuffle (`CPListTemplateDetailsHeader` from iOS 26.4, two rows before it). A page holds up to 100 rows, fewer where the
 car allows fewer. More… and Previous keep the position even when a song repeats at a page boundary.

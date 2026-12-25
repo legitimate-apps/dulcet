@@ -712,7 +712,16 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
             if shown != nil, let reason = window?.itemsUnavailable, reason != .gone { return }
             latest = nil
             shown = nil
-            if window?.itemsUnavailable != nil { return template.sayUnreachable() }
+            if let reason = window?.itemsUnavailable {
+                if reason == .gone {
+                    covers.cancel()
+                    pictures = []
+                    tracks = [:]
+                    template.clearList()
+                    return template.say(reason.listMessage)
+                }
+                return template.sayUnreachable()
+            }
             return template.say("Nothing here yet")
         }
         // Genres come all at once, so a letter is found among them here, as in the person's own lists.
@@ -814,7 +823,7 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         let start: (Bool) -> @MainActor () async throws -> Void = { [weak owner, weak self, weak model] shuffle in
             {
                 try await owner?.startPlaying {
-                    guard let self, self.model === model else { throw CancellationError() }
+                    guard let self, self.model === model, self.shown?.header?.id == header.id else { throw CancellationError() }
                     try await $0.play(header, shuffle: shuffle, downloaded: downloaded)
                 }
             }
