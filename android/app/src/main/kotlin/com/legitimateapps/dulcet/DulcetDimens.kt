@@ -75,6 +75,9 @@ internal object DulcetSizes {
     /** The capsule that asks for a song, in a row and in the player. */
     val requestWidth = 48.dp
     val requestHeight = 32.dp
+    /** The disc a mark or a menu stands in on a cover, and the glyph in it. */
+    val coverDisc = 32.dp
+    val coverMark = 20.dp
     /** The widest a column of chart songs gets, on a wide screen. */
     val twoLineBarLargeText = 112.dp
     val songColumnMax = 420.dp

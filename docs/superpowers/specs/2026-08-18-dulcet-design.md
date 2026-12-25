@@ -3735,6 +3735,23 @@ downloaded, and what plays offline, is one core rule, `OnDeviceMedia` (§14.5.1)
 
 ### 14.6 Storage budget and eviction priority
 
+**A full device.** Before a download starts, the device is asked what it can still take; the full size
+of every download already on its way is taken off, since an executor may have handed hundreds to its
+system at once. Songs that load by themselves wait while it has no room, and go on by themselves when
+there is. What somebody asked for goes first. While the device is full, Downloaded and a waiting album,
+playlist or song say "Not Enough Space", and each can still be asked for. Nothing on the device is
+deleted to make that room.
+
+On iOS and macOS the two answers are the system's `volumeAvailableCapacityForOpportunisticUsage` and
+`...ForImportantUsage`, and they are the only limit (2026-12-25). Where the system gives none, on Apple TV
+and some external drives, the plain free space counts, less 2 GiB for what loads by itself, and that is
+held to 10 GiB for each account. Past the 10 GiB a song that would load by itself shows as one that isn't
+downloaded, with Download offered: nothing says "Downloading" for what isn't. Android starts one download
+at a time and holds both kinds to its disk budget (§14.5).
+
+Turning Automatic Downloads off removes what came by itself, so it asks first, with the number of songs
+and their size.
+
 One disk budget per account, user-configurable, with a strict priority order:
 
 | class | evictable |
@@ -8949,6 +8966,14 @@ scales decoded samples per stream offset before `AudioTrack` (bypassing Atmos MI
 keeping `player.volume` for volume, sleep fade and crossfade), and toggling Sound Check discards
 a prepared preload only when its gain changes.
 
+**2026-12-25 — Downloads look at the space that is left (§14.6).** OBSERVED on a Mac: a fresh sign-in handed 191 songs of the
+account's own playlists to the system within minutes and went on with 11 GB free, since only finished songs counted against the
+10 GiB and nothing asked the device. The scheduler now counts what is on its way and takes the system's answer for free space;
+what somebody asked for goes first, and says "Not Enough Space" when it doesn't fit. On an external APFS drive with 845 GB free
+the system answered 0 to both of its questions, so the plain figure stands in there. The account's own 10 GiB is gone wherever the
+system answers: it kept part of a larger library offline and nothing said why. Turning Automatic Downloads off removed what had
+come by itself without a word; it now asks first, with the number of songs and their size.
+
 **2026-12-25 — Android plays on through dead spots (§12.9, §12.12).** Android now matches iPhone's
 30-minute outage ride-out for both single- and multi-address accounts: `AndroidPlaybackDataSource`
 continues ETag-tagged originals in place at the exact byte with `If-Range` (including across bounded
@@ -12001,6 +12026,31 @@ screen. The player and background downloads on Apple's systems use requests sign
 this doesn't hold back. An id is public: this protects from a stranger's machine that happens to
 stand there, not from one that copies the id. Whoever does that gets a device's own key, good until
 it is removed, or the token of a password, which can be sent again. Only `https` prevents that.
+
+**2026-12-25 — A new server at home is found by its bare address, and somebody is asked before going on without encryption.**
+A server that was just set up at home answers on port 4533 without `https`. An address typed without
+`http://` is still tried over `https` first. When that hasn't answered after 1.5 seconds, or has
+failed, the same address gets one unsigned `GET /rest/ping.view` without a name, on port 80 and then
+4533 unless a port was typed; `https` gets 4.5 seconds more at most once music has answered there.
+Only an answer in the Subsonic form counts, and only then the app asks once: "Connect without
+encryption?", with the address, and that others on this network could get into the account. Cancel
+leaves the form as it was; nothing signed goes out before the answer. This is for private addresses
+and names that only a home network knows, and for an address that a person has just typed: never for
+a saved account, a reconnect, a device's own key, a bad certificate or a public name. A redirect
+from `http` to `https` on the same machine is followed, to another machine it is not. The switch
+"Allow HTTP on this local network" stays for whoever types `http://`.
+
+**2026-12-25 — Links into the apps: a new device's code, and a server's address.**
+The square on a new device's screen is `https://getdulcet.com/join/#q1.…`, so that a phone's ordinary
+camera opens Dulcet with it. It is read like the app's own scan: a connection to private addresses
+only, and "Let … in?" with the device's name before anything is handed over. Signed out, the app says
+to sign in first and drops the code. What stands behind `#` is never sent to the website; the page
+there, for whoever doesn't have the app or has a system that didn't open it, has one button that
+hands the code on (`dulcet://join/#q1.…`). The first form of the square, `dulcet-join:q1.…`, is still
+read. `dulcet://server/#u=…` comes from the first page of somebody's own server and only fills in the
+address; name and password are typed. An address that doesn't lead home, or any while somebody is
+signed in, is shown in full first: "Is this your server?" The development apps use `dulcet-dev://`.
+An address link opened again from Android's list of recent apps counts for nothing.
 
 **2026-10-21 — Preserve media across authenticated saved-username confirmation.**
 A successful reconnect with the exact saved username and password may confirm a different username

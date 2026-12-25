@@ -134,10 +134,14 @@ def main():
     wake = threading.Event()
     threading.Thread(target=listen, args=(server, wake), daemon=True).start()
     log("offering", ", ".join(maker["name"] for maker in config["makers"]))
+    away = False  # Said once when the server falls silent, and once when it is back.
     while True:
         try:
             wake.clear()
             job = server.post("/playlist-jobs/claim", offer)
+            if away:
+                log("the server answers again")
+                away = False
             if job is None:
                 wake.wait(IDLE)
                 continue
@@ -149,10 +153,14 @@ def main():
         except urllib.error.HTTPError as error:
             if error.code in (401, 403):
                 sys.exit("The server doesn't accept this token for playlist jobs.")
-            log("the server answered", error.code)
+            if not away:
+                log("the server answered", error.code)
+            away = True
             wake.wait(IDLE)
         except (OSError, ValueError) as error:
-            log("no answer:", type(error).__name__)
+            if not away:
+                log("no answer:", type(error).__name__)
+            away = True
             wake.wait(IDLE)
 
 

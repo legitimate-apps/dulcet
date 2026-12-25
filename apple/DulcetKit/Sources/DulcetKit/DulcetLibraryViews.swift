@@ -807,7 +807,7 @@ enum DulcetDownloadIndicator: Equatable {
     init?(_ state: DulcetDownloadState) {
         switch state {
         case .notDownloaded, .cached: return nil
-        case .queued: self = .waiting
+        case .queued, .waitingForSpace: self = .waiting
         case .waitingForWiFi: self = .waitingForWiFi
         case .downloading: self = .transferring
         case .downloaded: self = .downloaded
@@ -1695,12 +1695,13 @@ struct DulcetTrackRow<Trailing: View>: View {
     private var downloadStateAccessibilityValue: String {
         if track.downloadState == .missingFile { return DulcetStrings.downloadMissing }
         guard !offline || track.downloadState == .downloaded || track.downloadState == .stale
-            || track.downloadState == .waitingForWiFi else { return "" }
+            || track.downloadState == .waitingForWiFi || track.downloadState == .waitingForSpace else { return "" }
         switch track.downloadState {
         case .notDownloaded: return ""
         case .cached: return "Cached for offline playback"
         case .queued: return DulcetStrings.downloadQueued
         case .waitingForWiFi: return DulcetStrings.downloadWaitingForWiFi
+        case .waitingForSpace: return DulcetStrings.downloadNotEnoughSpace
         case .downloading: return DulcetStrings.downloading
         case .downloaded: return DulcetStrings.downloaded
         case .interrupted, .failed: return DulcetStrings.downloadFailed
@@ -1765,6 +1766,12 @@ struct DulcetTrackRow<Trailing: View>: View {
                 .buttonStyle(.borderless)
                 .help(DulcetStrings.downloadWaitingForWiFi)
                 .accessibilityLabel(DulcetStrings.downloadWaitingForWiFi)
+        case .waitingForSpace:
+            Button(DulcetStrings.download, systemImage: "arrow.down.circle.dotted", action: action)
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .help(DulcetStrings.downloadNotEnoughSpace)
+                .accessibilityLabel(DulcetStrings.downloadNotEnoughSpace)
         case .interrupted, .failed:
             Button(DulcetStrings.retryDownload, systemImage: "arrow.clockwise", action: action)
                 .labelStyle(.iconOnly)
@@ -2289,7 +2296,7 @@ struct DulcetTrackDownloadMenuItem: View {
     var body: some View {
         if let onDownload {
             switch state {
-            case .notDownloaded, .cached:
+            case .notDownloaded, .cached, .waitingForSpace:
                 Button(DulcetStrings.download, systemImage: "arrow.down.circle", action: onDownload)
                     .accessibilityIdentifier(downloadIdentifier)
             case .waitingForWiFi:

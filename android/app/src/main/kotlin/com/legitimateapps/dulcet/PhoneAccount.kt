@@ -1,7 +1,9 @@
 package com.legitimateapps.dulcet
 
 import com.legitimateapps.dulcet.join.listsDevices
+import com.legitimateapps.dulcet.join.JoinLink
 import com.legitimateapps.dulcet.join.joinWorks
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.produceState
 import androidx.activity.compose.BackHandler
@@ -68,6 +70,8 @@ internal fun AccountPage(back: () -> Unit, services: StreamingServicesSession? =
     var section by rememberSaveable { mutableStateOf("root") }
     BackHandler(enabled = section != "root") { section = "root" }
     val joining = LocalJoining.current
+    val link = joining?.link?.collectAsStateWithLifecycle()?.value
+    LaunchedEffect(link) { if (link is JoinLink.NewDevice) section = "add" }
     when (section) {
         "add" -> if (joining != null) AddDevicePage(joining, back = { section = "root" })
         "devices" -> DevicesPage(onSignOut = { section = "root"; actions.requestSignOut() }, back = { section = "root" })

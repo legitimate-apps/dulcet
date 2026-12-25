@@ -69,6 +69,7 @@
     <string name="download_downloaded">Downloaded</string>
     <string name="download_queued">Waiting to download</string>
     <string name="download_waiting_for_wifi">Downloads on Wi-Fi</string>
+    <string name="download_not_enough_space">Not enough space</string>
     <string name="download_now">Download now</string>
     <string name="download_kept_by_automatic">Still kept by Automatic Downloads or a downloaded playlist.</string>
     <string name="download_in_progress">Downloading</string>
@@ -345,6 +346,9 @@
     <string name="library_depth_save_failed">Couldn’t save this Library choice on this device. Try the change again.</string>
     <string name="offline_storage_title">Offline music</string>
     <string name="offline_automatic_downloads">Automatic downloads</string>
+    <string name="offline_automatic_off_title">Turn off automatic downloads?</string>
+    <string name="offline_automatic_off_action">Turn off</string>
+    <string name="offline_automatic_off_body">%1$s (%2$s) will be removed from this device. Music you downloaded yourself stays.</string>
     <string name="offline_download_over_mobile_data">Download over mobile data</string>
     <string name="offline_automatic_waiting_for_wifi">%1$d downloaded · %2$d to download on Wi-Fi</string>
     <string name="offline_automatic_waiting_for_wifi_only">%1$d to download on Wi-Fi</string>
@@ -363,6 +367,9 @@
     <string name="offline_cache_limit">Cache limit: %1$s</string>
     <string name="offline_clear_cache">Clear cache</string>
     <string name="account_add_server">Add server</string>
+    <string name="plain_offer_title">Connect without encryption?</string>
+    <string name="plain_offer_body">%1$s has no encrypted connection. Others on this network could listen in and get into your account. Connect only if this is your server at home.</string>
+    <string name="plain_offer_confirm">Connect</string>
     <string name="account_replacement_title">Replace this server?</string>
     <string name="account_replacement_body">The server at this address has changed. Replacing it removes %1$d downloads from this device, along with its saved library and queue. Cancel keeps your account unchanged.</string>
     <string name="account_replacement_confirm">Replace server</string>

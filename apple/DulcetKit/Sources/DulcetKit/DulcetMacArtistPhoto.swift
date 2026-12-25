@@ -20,7 +20,7 @@ struct DulcetMacArtistPhotoPage<Hero: View, MenuItems: View, Content: View>: Vie
     var body: some View {
         GeometryReader { geometry in
             let barBottom = runsUnderToolbar ? geometry.safeAreaInsets.top : 0
-            let height = DulcetArtistHeroLayout.macHeight(width: geometry.size.width, pageHeight: geometry.size.height + barBottom)
+            let height = DulcetArtistHeroLayout.wideHeight(width: geometry.size.width, pageHeight: geometry.size.height + barBottom)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     hero(height, barBottom)

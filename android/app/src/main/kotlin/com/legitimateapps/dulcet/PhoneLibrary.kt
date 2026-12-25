@@ -758,7 +758,7 @@ internal fun AlbumScreen(
                             })
                         },
                         modifier = Modifier.testTag("album.downloadNow"))
-                    if (!state.anyRequested && state.downloadable > 0) PhoneMenuItem(
+                    if (!state.complete && (state.pending == 0 || state.isWaitingForSpace) && state.downloadable > 0) PhoneMenuItem(
                         text = { Text(stringResource(SharedR.string.download_album)) },
                         leadingIcon = { Icon(DulcetIcons.Download, null) },
                         onClick = { open = false; requests.download(albumTracks) },
@@ -1050,7 +1050,7 @@ internal fun ArtistScreen(account: SearchAccount, session: LibrarySession, rawId
                 }
                 itemsIndexed(grouped, key = { _, album -> album.value.rawId }) { _, indexed ->
                     val album = indexed.value
-                    AlbumCard(account, album, Modifier.testTag("artist.album.${indexed.index}"), omitArtist = true) { actions.openAlbum(album.rawId) }
+                    AlbumCard(account, album, Modifier.testTag("artist.album.${indexed.index}"), library = libraryAction(myLibrary, album, "artist.album.${indexed.index}"), omitArtist = true) { actions.openAlbum(album.rawId) }
                 }
             }
         }
@@ -1161,8 +1161,9 @@ internal fun StatementText(text: String, tag: String) {
  * An Add to Library / Remove from Library offered on a card or row (My Library, spec §29.4): [added]
  * draws the check and offers Remove, anything else the + and Add; [tag] is the element's own tag, so
  * the menu item is `$tag.library`. Only ever non-null where the server advertises `dulcetLibrary`.
+ * [onCover]: the mark stands on the picture too, wherever the server's music is shown.
  */
-internal class MembershipAction(val added: Boolean, val tag: String, val toggle: () -> Unit)
+internal class MembershipAction(val added: Boolean, val tag: String, val onCover: Boolean = false, val toggle: () -> Unit)
 
 /** A track row's Add to Library / Remove from Library: the membership it shows, and the toggle. */
 internal class TrackLibrary(val membership: com.legitimateapps.dulcet.library.MyLibraryMembership, val toggle: () -> Unit)
@@ -1216,6 +1217,7 @@ internal fun AlbumCard(
             }
         }),
         moreTag = favourite?.let { it.tag + ".menu" },
+        corner = library?.takeIf { it.onCover }?.let { { CoverMembershipButton(it) } },
         onClick = onClick,
     )
 }
@@ -1382,7 +1384,7 @@ internal fun libraryAction(myLibrary: MyLibrarySession?, item: AndroidLibraryIte
     if (myLibrary == null) return null
     val target = item.favouriteTarget() ?: return null
     val membership = membershipOf(myLibrary, target) ?: return null
-    return MembershipAction(membership == MyLibraryMembership.Added, tag) { myLibrary.toggleMembership(target, membership) }
+    return MembershipAction(membership == MyLibraryMembership.Added, tag, onCover = true) { myLibrary.toggleMembership(target, membership) }
 }
 
 /** A track row's Add/Remove in its menu, or null where the control hides (see [libraryAction]). */
@@ -1496,7 +1498,8 @@ private fun TrackMenu(tag: String?, onAddToPlaylist: (() -> Unit)?, download: Tr
                         onClick = { open = false; download.onDownloadNow.invoke() },
                         modifier = Modifier.testTag((tag ?: "track") + ".menu.downloadNow"),
                     )
-                } else if (download.status.needsAttention &&
+                } else if ((download.status.needsAttention ||
+                        download.status.state == com.legitimateapps.dulcet.core.AndroidDownloadState.WaitingForSpace) &&
                     download.onDownload != null
                 ) {
                     PhoneMenuItem(

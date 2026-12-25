@@ -265,12 +265,12 @@ internal class LibraryDepthWindow(reader: LibraryReader, query: LibraryQuery, li
                 cache.track(id)?.let { CachedListRow(0, CacheItemKind.Track, track = it) }
             }
             LibraryQuery.DownloadedAlbumsRecent -> reader.downloads.trackSets(cache.serverId).newestFirst
-                .mapNotNull { cache.track(it)?.record?.albumRawId }.distinct().mapNotNull(cache::album)
+                .mapNotNull { cache.track(it)?.record }.albums()
                 .map { CachedListRow(0, CacheItemKind.Album, album = it) }
             LibraryQuery.DownloadedAlbums, LibraryQuery.DownloadedArtists -> {
                 val tracks = reader.downloads.downloadedTrackRawIds(cache.serverId).mapNotNull(cache::track)
                 if (current == LibraryQuery.DownloadedAlbums) {
-                    tracks.mapNotNull { it.record?.albumRawId }.distinct().mapNotNull(cache::album)
+                    tracks.mapNotNull { it.record }.albums()
                         .sortedWith(compareBy<CachedAlbum> { catalogSortKey(it.record.title, stripArticles = true) }.thenBy { it.record.rawId })
                         .map { CachedListRow(0, CacheItemKind.Album, album = it) }
                 } else {
@@ -324,6 +324,17 @@ internal class LibraryDepthWindow(reader: LibraryReader, query: LibraryQuery, li
             if (query is LibraryQuery.ArtistTopSongs) cachedFreshness(readAt, serverTopSongs != null) else LibraryFreshness.Cached(null, if (reader.online) LibraryCachedReason.Stale else offlineReason()),
             if (query is LibraryQuery.ArtistTopSongs) LibraryCoverage.Open else LibraryCoverage.Complete,
             items.size, null, items, if (awaited) LibraryItemsState.Loading else LibraryItemsState.Present, LibraryItemsOrder.LocalView)
+    }
+    /** The albums of these songs. One this device hasn't read yet is named from its first song: its music is here. */
+    private fun List<CacheTrackRecord>.albums(): List<CachedAlbum> = distinctBy { it.albumRawId }.mapNotNull { song ->
+        val rawId = song.albumRawId ?: return@mapNotNull null
+        cache.album(rawId) ?: song.albumTitle?.takeIf(String::isNotBlank)?.let { title ->
+            val albumArtists = song.credits.filter { it.role == CreditRole.AlbumArtist }
+            CachedAlbum(
+                CacheAlbumRecord(rawId, title, albumArtists.ifEmpty { song.credits }, genre = song.genre, artworkKey = song.artworkKey),
+                CacheRowState(null, null, 0, 0, false), detailComplete = false,
+            )
+        }
     }
     override fun mentionsAny(rawIds: Set<String>): Boolean = true
     override fun loadMore() { reader.checkConfined() }
