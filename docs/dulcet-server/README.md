@@ -21,17 +21,17 @@ server/build/install/dulcet-server/bin/dulcet-server serve --music=DIR --data=DI
 ```sh
 ./gradlew :server:installDist
 docker build -f server/Dockerfile -t dulcet-server server/build/install/dulcet-server
-docker run -p 4533:4533 -v /path/to/music:/music:ro -v dulcet-data:/data \
+docker run --name dulcet -p 4533:4533 -v /path/to/music:/music:ro -v dulcet-data:/data \
   -e DULCET_ADMIN_USER=admin -e DULCET_ADMIN_PASSWORD=change-me dulcet-server
 ```
 
-Add more people while the server is running:
+Write your own password in place of `change-me`: the server doesn't start with the example's.
+
+Add a person while the server is running. It asks for their password:
 
 ```sh
-docker compose exec dulcet-server dulcet-server user add anna
+docker exec -it dulcet dulcet-server user add anna
 ```
-
-It prompts for the password on a terminal, or reads `DULCET_USER_PASSWORD`.
 
 What changes daily on Home, New and Radio changes at midnight of the container's clock, which is UTC. Add `-e TZ=Europe/Berlin`, with your own zone, for midnight at home.
 
@@ -39,6 +39,10 @@ What changes daily on Home, New and Radio changes at midnight of the container's
 
 A private playlist is private from administrators too since database schema 16 (December 2026). If you go back to
 a version from before that, administrators see other people's private playlists again while it runs.
+
+From this version on the server doesn't start while `DULCET_ADMIN_PASSWORD` is `change me` or `change-me`, as in our
+examples. If yours is, write another in that line and start it again. The setting only makes the first account, so if
+that account has the example's password, change it too: `dulcet-server user add NAME NEWPASSWORD` sets a new one.
 
 ### Settings
 
@@ -53,7 +57,7 @@ Each setting can be given as `--name=value` or in the environment as `DULCET_NAM
 | `ffmpeg`, `ffprobe` | on `PATH` | Tools for reading tags, artwork and transcoding. |
 | `lrclib` | `on` | `off` turns off LRCLIB lookups for tracks that have no lyrics of their own. |
 | `lrclib-url` | `https://lrclib.net` | LRCLIB endpoint. |
-| `rescan-interval` | `0` (off) | Seconds between quiet change checks. |
+| `rescan-interval` | `0` (off), `300` in the Docker image | Seconds between quiet checks for new and changed music. |
 | `scan-on-start` | `true` | Scan once at start. |
 | `covers-ahead` | `on` | Read covers before a page asks for them; `off` turns it off. |
 | `flacs-ahead` | `on` | Make songs in formats the apps can't play (WavPack, AIFF, Monkey's Audio and others) into FLAC before somebody plays them, newest first, one at a time while nothing else needs the computer, up to a third of the 16 GB kept for converted songs; `off` turns it off. |
@@ -201,15 +205,15 @@ dulcet-server user add <name> [--admin] | user list | user token <name> [--scope
 dulcet-server import navidrome --url=URL --user=NAME --into=LOCAL_USER [--dry-run]
 ```
 
-`user add`, `user list`, `user token` and `user library` work beside a running server of the same
-version on the same data folder (for example, `docker compose exec dulcet-server dulcet-server user add anna`).
-`user add <name>` prompts for a password on a terminal, or reads `DULCET_USER_PASSWORD` (a password
-argument after `<name>` is still accepted, though visible in process listings and shell history).
-Changing a person's password ends their active sessions, tokens and device keys in the running server.
+The `user` commands work while the server runs. `user add` asks for the password, or reads it from
+`DULCET_USER_PASSWORD`. A password after the name works too, but it stays in the shell's history. For
+somebody who already has an account, `user add` sets a new password and signs out all their devices.
 
-`scan` and `import` refuse to run while the server is running on the same data folder: trigger a
-scan from the app or API (`POST /dulcet/v1/admin/scans` or `/rest/startScan`), or stop the server
-first. `scan` belongs to a server of the same version (older servers take no lock). Run `scan` and `import` as the user the server runs as: files they create belong to whoever ran them.
+`scan` and `import` need the server stopped, and say so if it isn't. A running server looks for new music
+by itself every `rescan-interval` seconds, or at once after `POST /dulcet/v1/admin/scans` or
+`/rest/startScan`. Run both commands as the user the server runs as, because the files they make belong to
+whoever ran them. Stop servers from before December 2026 yourself first: `scan` and `import` can't tell
+that those are running.
 
 The importer reads the remote server with an ordinary OpenSubsonic login (`DULCET_IMPORT_PASSWORD`,
 or `--password=PW`). It copies that user's stars, ratings, play counts and playlists into the chosen
