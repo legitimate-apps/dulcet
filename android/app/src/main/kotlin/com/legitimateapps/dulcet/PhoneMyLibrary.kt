@@ -136,7 +136,7 @@ internal fun MyLibraryHome(
             if (albums.isNotEmpty()) item(key = "mylibrary.recent") {
                 Column {
                     DulcetSectionHeader(stringResource(R.string.my_library_new), Modifier.testTag("mylibrary.recent"))
-                    LazyRow(Modifier.testTag("mylibrary.recent.albums"),
+                    LazyRow(Modifier.testTag("mylibrary.recent.albums"), state = rememberRailState(albums.first().rawId),
                         contentPadding = PaddingValues(horizontal = DulcetSpacing.pageGutter),
                         horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.cardGap)) {
                         itemsIndexed(albums, key = { _, album -> album.rawId }) { index, album ->

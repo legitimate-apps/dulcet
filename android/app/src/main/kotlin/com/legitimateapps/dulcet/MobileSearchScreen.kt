@@ -23,6 +23,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -117,6 +118,8 @@ internal fun MobileSearchScreen(
     myLibrary: MyLibrarySession? = null,
     /** Where to look for what the server doesn't have, while something can be asked for. */
     elsewhere: PhoneSearchElsewhere? = null,
+    /** Where a found song's menu leads: a playlist to add it to, its album and its artist. */
+    places: SearchedSongPlaces? = null,
 ) {
     val state by presenter.state.collectAsStateWithLifecycle()
     val recents by presenter.recents.collectAsStateWithLifecycle()
@@ -311,6 +314,7 @@ internal fun MobileSearchScreen(
                             } },
                             onQueue = onQueue?.takeIf { result.type == SearchResultType.Track && available }
                                 ?.let { queue -> { insertion -> queue(result, insertion) } },
+                            places = places,
                             myLibrary = myLibrary,
                             request = if (missing != null) partly?.let { item -> { SearchRequest(missing.session, item, "rest.$index") {} } } else null,
                             songsHere = partly?.availability?.songsHere(),
@@ -373,6 +377,8 @@ private fun RecentSearchSlot(
     }
 }
 
+internal class SearchedSongPlaces(val addToPlaylist: (PlaylistAddition) -> Unit, val openAlbum: (String) -> Unit, val openArtist: (String) -> Unit)
+
 /** The artist whose station a result starts: an artist's own, a song's first credited one. */
 private fun SearchResultItem.stationArtist(): String? = when (type) {
     SearchResultType.Artist -> id.rawId
@@ -390,6 +396,7 @@ internal fun MobileSearchResult(
     onPlay: (() -> Unit)?,
     onQueue: ((AndroidQueueInsertion) -> Unit)? = null,
     onStation: (() -> Unit)? = null,
+    places: SearchedSongPlaces? = null,
     myLibrary: MyLibrarySession? = null,
     request: (@Composable () -> Unit)? = null,
     /** "4 of 10 songs", for an album that isn't all here. */
@@ -431,7 +438,7 @@ internal fun MobileSearchResult(
                     if (target != null && membership != null) MembershipButton(membership, "search.library.$index") {
                         myLibrary?.toggleMembership(target, membership)
                     }
-                    if (onPlay != null || onQueue != null || onStation != null) SearchResultQueueMenu(index, onQueue, onPlay, onStation)
+                    if (onPlay != null || onQueue != null || onStation != null) SearchResultQueueMenu(index, onQueue, onPlay, onStation, result, places)
                 }
             }
         },
@@ -453,6 +460,8 @@ private fun SearchResultQueueMenu(
     onQueue: ((AndroidQueueInsertion) -> Unit)?,
     onPlay: (() -> Unit)?,
     onStation: (() -> Unit)?,
+    song: SearchResultItem,
+    places: SearchedSongPlaces?,
 ) {
     var open by remember { mutableStateOf(false) }
     Box {
@@ -467,6 +476,22 @@ private fun SearchResultQueueMenu(
             onQueue?.let { queue -> QueueInsertionItems("search.queue.$index", { open = false },
                 { queue(AndroidQueueInsertion.PlayNext) }, { queue(AndroidQueueInsertion.AddToQueue) }) }
             onStation?.let { CreateStationItem("search.queue.$index", { open = false }, it) }
+            if (places != null && song.type == SearchResultType.Track) {
+                HorizontalDivider()
+                PhoneMenuItem(
+                    text = { Text(stringResource(R.string.playlist_add_to)) },
+                    leadingIcon = { Icon(DulcetIcons.PlaylistAdd, null) },
+                    onClick = { open = false; places.addToPlaylist(PlaylistAddition.Songs(listOf(song.id.rawId), song.title, song.artworkKey)) },
+                    modifier = Modifier.testTag("search.queue.$index.addToPlaylist"))
+                song.albumRawId?.let { album -> PhoneMenuItem(
+                    text = { Text(stringResource(R.string.library_go_to_album)) },
+                    leadingIcon = { Icon(DulcetIcons.LibraryMusic, null) },
+                    onClick = { open = false; places.openAlbum(album) }, modifier = Modifier.testTag("search.queue.$index.album")) }
+                song.stationArtist()?.let { artist -> PhoneMenuItem(
+                    text = { Text(stringResource(R.string.library_go_to_artist)) },
+                    leadingIcon = { Icon(DulcetIcons.Person, null) },
+                    onClick = { open = false; places.openArtist(artist) }, modifier = Modifier.testTag("search.queue.$index.artist")) }
+            }
         }
     }
 }

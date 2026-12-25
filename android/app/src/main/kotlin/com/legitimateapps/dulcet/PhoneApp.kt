@@ -396,7 +396,8 @@ internal fun PhoneApp(
                 if (!queueSearchResult(playback, provider, result, insertion, libraryName)) queueEditRefused(context)
             } else null), myLibrary = myLibrarySession.takeIf { split }, elsewhere = remember(discoverSession) {
                     PhoneSearchElsewhere(discoverSession, openDiscoverArtist, openDiscoverAlbum)
-                }.takeIf { discoverPublication?.access?.requestsAvailable == true }) }
+                }.takeIf { discoverPublication?.access?.requestsAvailable == true },
+                    places = SearchedSongPlaces(actions.addToPlaylist, actions.openAlbum, actions.openArtist)) }
         }
         }
     }

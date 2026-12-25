@@ -163,7 +163,7 @@ internal fun PhoneRadio(account: SearchAccount, session: LibrarySession, playbac
 private fun StationShelf(account: SearchAccount, section: AndroidRadioSection, actions: (AndroidRadioStation) -> StationActions) {
     Column(Modifier.fillMaxWidth().testTag("radio.${section.id}")) {
         DulcetSectionHeader(section.title)
-        LazyRow(contentPadding = PaddingValues(horizontal = DulcetSpacing.pageGutter),
+        LazyRow(state = rememberRailState(section.stations.firstOrNull()?.id), contentPadding = PaddingValues(horizontal = DulcetSpacing.pageGutter),
             horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.cardGap)) {
             itemsIndexed(section.stations, key = { _, station -> station.id }) { index, station ->
                 StationTile(account, station, actions(station), Modifier.railTileWidth().testTag("radio.${section.id}.$index"))
