@@ -776,6 +776,10 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         }
         let retryID = UUID()
         let retrying = RetryingPlaybackLoadOperation(
+            onStall: { [weak self, isProgressive = progressive != nil] retrying in
+                guard !isProgressive else { return }
+                _ = self?.checkForSilence(request, progressive: nil, retrying: retrying, silence: 1)
+            },
             onFinish: { [weak self] in
                 guard let self else { return }
                 self.lock.lock()
@@ -801,18 +805,24 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                        retrying: RetryingPlaybackLoadOperation,
                        silence: TimeInterval, after wait: TimeInterval) {
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + wait) { [weak self, weak retrying] in
-            guard let self, let retrying else { return }
-            let asks = lock.withLock { !holdsTransfers && !playbackPaused }
-            guard let look = retrying.look(for: silence, asks: asks) else { return }
-            if let beside = look.beside {
-                Self.rangeGuardLogger.notice("Playback byte-range read is silent; asking beside it")
-                let prefix = progressive == nil && !request.requiresAudioSignature
-                    ? retrying.currentTaskIdentifier.flatMap { receivedPrefix(for: $0, matching: request.range) }
-                    : nil
-                ask(request, progressive: progressive, retrying: retrying, generation: beside, isRetryAttempt: true, prefix: prefix)
-            }
-            watch(request, progressive: progressive, retrying: retrying, silence: silence, after: look.wait)
+            guard let self, let retrying,
+                  let wait = checkForSilence(request, progressive: progressive, retrying: retrying, silence: silence) else { return }
+            watch(request, progressive: progressive, retrying: retrying, silence: silence, after: wait)
         }
+    }
+
+    private func checkForSilence(_ request: DulcetPlaybackResourceLoadRequest, progressive: ProgressivePlaybackBuffer?,
+                                 retrying: RetryingPlaybackLoadOperation, silence: TimeInterval) -> TimeInterval? {
+        let asks = lock.withLock { !holdsTransfers && !playbackPaused }
+        guard let look = retrying.look(for: silence, asks: asks) else { return nil }
+        if let beside = look.beside {
+            Self.rangeGuardLogger.notice("Playback byte-range read is silent; asking beside it")
+            let prefix = progressive == nil && !request.requiresAudioSignature
+                ? retrying.currentTaskIdentifier.flatMap { receivedPrefix(for: $0, matching: request.range) }
+                : nil
+            ask(request, progressive: progressive, retrying: retrying, generation: beside, isRetryAttempt: true, prefix: prefix)
+        }
+        return look.wait
     }
 
     private func receivedPrefix(
@@ -845,9 +855,8 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         lock.withLock { rangeRequestInstants.removeAll() }
     }
 
-    /// Wakes any byte-range read waiting out a network loss (and, on a network topology change,
-    /// cancels an in-flight read that has gone quiet so it moves to the new path
-    /// immediately instead of waiting out a stale socket timeout).
+    /// A new path restarts reads still waiting for their first byte. A stalled range read
+    /// keeps its beginning and asks for the rest beside it.
     public func wakeTransportRetries(topologyChanged: Bool) {
         if topologyChanged { discardMeasurementWindows() }
         lock.lock()
@@ -1786,6 +1795,7 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
     @unchecked Sendable {
     private let lock = NSLock()
     private var completion: PlaybackLoadCompletion?
+    private let onStall: @Sendable (RetryingPlaybackLoadOperation) -> Void
     private var onFinish: (@Sendable () -> Void)?
     private var inner: (any DulcetPlaybackResourceLoadOperation)?
     private var pending: DispatchWorkItem?
@@ -1807,9 +1817,11 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
     private var busyDeadline: DispatchTime?
 
     init(
+        onStall: @escaping @Sendable (RetryingPlaybackLoadOperation) -> Void,
         onFinish: @escaping @Sendable () -> Void,
         completion: @escaping PlaybackLoadCompletion
     ) {
+        self.onStall = onStall
         self.onFinish = onFinish
         self.completion = completion
     }
@@ -2019,8 +2031,12 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
             DispatchQueue.global(qos: .userInitiated).async(execute: work)
             return
         }
-        if cancelInFlight, busyDeadline == nil, let oldInner = inner, let work = restartWork,
-           !receivedProgress || ProcessInfo.processInfo.systemUptime - lastSign >= 1 {
+        if cancelInFlight, busyDeadline == nil, let oldInner = inner, let work = restartWork {
+            if receivedProgress {
+                lock.unlock()
+                DispatchQueue.global(qos: .userInitiated).async { self.onStall(self) }
+                return
+            }
             self.inner = nil
             self.attemptGeneration = nextGeneration()
             let beside = self.beside?.operation
