@@ -3,15 +3,22 @@ import Foundation
 import MediaPlayer
 #endif
 
-/// Whom somebody plays in the music library on this device, as weights of artists. The counting stays
-/// here; only the names and weights go to the person's own server, once Apple Music is connected.
-struct DulcetPlayedElsewhere: Codable, Equatable, Sendable {
+/// What somebody plays in the music library on this device, as weights of artists and songs. The counting
+/// stays here; only names, titles and weights go to the person's own server, once Apple Music is
+/// connected, and the server keeps of the songs only those it has itself.
+public struct DulcetPlayedElsewhere: Codable, Equatable, Sendable {
     struct Song: Sendable {
         let id: UInt64
         let artist: String
+        var title = ""
         let plays: Int
         let lastPlayed: Date?
         let added: Date
+    }
+    public struct Loved: Equatable, Sendable {
+        public let artist: String
+        public let title: String
+        public let weight: Double
     }
     struct Heard: Codable, Equatable, Sendable {
         var plays: Int
@@ -59,6 +66,14 @@ struct DulcetPlayedElsewhere: Codable, Equatable, Sendable {
         return Dictionary(uniqueKeysWithValues: sums.sorted { ($0.value, $1.key) > ($1.value, $0.key) }.prefix(most).map { ($0.key, ($0.value * 1000).rounded() / 1000) })
     }
 
+    /// The songs played most, with their weights.
+    func loved(of library: [Song], most: Int = 300) -> [Loved] {
+        library.compactMap { song -> Loved? in
+            guard let weight = songs[String(song.id)]?.weight, weight > 0.05, let artist = Self.first(of: song.artist), !song.title.isEmpty, song.title.count <= 300 else { return nil }
+            return Loved(artist: artist, title: song.title, weight: (weight * 1000).rounded() / 1000)
+        }.sorted { ($0.weight, $1.title) > ($1.weight, $0.title) }.prefix(most).map(\.self)
+    }
+
     /// Without the guests of one song. Whether "A, B" is one act or two is for the server to find out.
     private static func first(of artist: String) -> String? {
         var name = artist
@@ -79,7 +94,7 @@ enum DulcetMusicLibrary {
         return await Task.detached(priority: .utility) {
             (MPMediaQuery.songs().items ?? []).compactMap { item in
                 guard item.playCount > 0, let artist = item.artist, !artist.isEmpty else { return nil }
-                return .init(id: item.persistentID, artist: artist, plays: item.playCount, lastPlayed: item.lastPlayedDate, added: item.dateAdded)
+                return .init(id: item.persistentID, artist: artist, title: item.title ?? "", plays: item.playCount, lastPlayed: item.lastPlayedDate, added: item.dateAdded)
             }
         }.value
 #else
