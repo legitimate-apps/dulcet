@@ -168,6 +168,7 @@ private struct DulcetHomeStart: View {
     @State private var albums = DulcetLibraryWindowModel(query: .albums(.newest))
     let page: DulcetShelfPageModel
     let width: CGFloat
+    private static let shelfLimit = 6
 
     private func isEmpty(_ model: DulcetLibraryWindowModel) -> Bool {
         guard let window = model.window, !window.hasContent else { return false }
@@ -211,6 +212,11 @@ private struct DulcetHomeStart: View {
         .onAppear(perform: open)
         .onDisappear { newest.close(); random.close(); albums.close() }
         .onChange(of: hasNoMusic) { _, _ in openAlbums() }
+        // Chance draws other albums each time it is read, and a new server is read again and again. A full
+        // row stays as it is until the next visit, so no cover changes under a finger.
+        .onChange(of: random.window) { _, window in
+            if let window, window.freshness == .live, window.items.count >= Self.shelfLimit { random.close() }
+        }
         .onChange(of: newest.window?.hasContent == true || random.window?.hasContent == true, initial: true) { page.showsServerMusic = $1 }
         .onChange(of: store.librarySession?.readerGeneration) { _, _ in open() }
     }
@@ -220,7 +226,7 @@ private struct DulcetHomeStart: View {
         if let window = model.window, window.hasContent {
             VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
                 DulcetLibraryShelf(title: title, identifier: "dulcet.listenNow.start.\(kind.rawValue).all", items: window.items,
-                    width: width, limit: 6, offersAdd: true, subtitle: kind.tileSubtitle,
+                    width: width, limit: Self.shelfLimit, offersAdd: true, subtitle: kind.tileSubtitle,
                     takesArrivalFocus: kind == .random || isEmpty(random)) { store.pushReaderPage(all) }
             }
         }
