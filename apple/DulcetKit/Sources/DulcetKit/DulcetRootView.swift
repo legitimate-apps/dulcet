@@ -1522,11 +1522,7 @@ private struct DulcetOptionalNowPlayingBar: ViewModifier {
                 // The system accessory reserves the mini player's space, but the page
                 // still owns its playback notices. A hidden stack must not draw them.
                 .overlay(alignment: .bottom) {
-                    if drawsNotices {
-                        DulcetPlaybackNoticeRegion {
-                            DulcetPlaybackNoticeStack(notices: notices)
-                        }
-                    }
+                    if drawsNotices { DulcetPageBottomNotices(store: store, notices: notices) }
                 }
         }
 #endif

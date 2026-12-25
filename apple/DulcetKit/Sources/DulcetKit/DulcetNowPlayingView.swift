@@ -930,6 +930,9 @@ struct DulcetNowPlayingView: View {
         .animation(nil) { $0.opacity(coverTravels ? 0 : 1) }
         .matchedGeometryEffect(id: CoverPlace.player, in: coverPlaces)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { largeCoverSize = $0 }
+        .modifier(DulcetServiceHintOnCover(size: size, scale: coverScale, isHidden: coverTravels))
+#elseif os(macOS)
+        .modifier(DulcetServiceHintOnCover(size: size, scale: coverScale, isHidden: false))
 #endif
         .modifier(DulcetArtworkSwipes(player: player, onControl: onControl, onDismiss: onDismiss))
     }

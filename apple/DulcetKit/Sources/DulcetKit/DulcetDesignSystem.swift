@@ -91,6 +91,15 @@ enum DulcetMetrics {
 extension DulcetMetrics {
     /// The disc of a one-tap control on a cover or at the end of a row; its hit area is `minimumTouchTarget`.
     static let coverButtonSize: CGFloat = 30
+    /// The hint to connect a streaming service: covers laid over one another, on the player's cover and above the small player.
+    static let serviceHintCoverSize: CGFloat = 48
+    static let serviceHintCoverOverlap: CGFloat = 15
+    static let serviceHintSmallCoverSize: CGFloat = 42
+    static let serviceHintSmallCoverOverlap: CGFloat = 17
+    static let serviceHintCoverRing: CGFloat = 2
+    static let serviceHintCornerRadius: CGFloat = 22
+    static let serviceHintWordsWidth: CGFloat = 116
+    static let serviceHintMaxWidth: CGFloat = 420
 
     /// Corner radius for square artwork drawn `size` points wide. One fixed 12 pt radius turned a
     /// 28 pt thumbnail into a circle, the shape Dulcet keeps for artists. Artists stay `Circle()`.

@@ -9,6 +9,17 @@ enum DulcetStrings {
     static let playbackSettings = text("settings.playback", "Playback")
     static let downloadsStorage = text("settings.downloadsStorage", "Downloads & Storage")
     static let streamingConnectAny = text("streaming.connectAny", "Connect a streaming service")
+    static let serviceHintStation = text("streaming.hint.station", "Hear new songs on this station")
+    static let serviceHintTitle = text("streaming.hint.title", "Hear new songs")
+    static let serviceHintConnect = text("streaming.hint.connect", "Connect a Streaming Service")
+    static let serviceHintConnectShort = text("streaming.hint.connectShort", "Connect")
+    static func serviceHintWith(_ services: String) -> String { formatted("streaming.hint.with", "with %@", services) }
+    /// The first services by name, and whether there are more; nil without any.
+    static func serviceNames(_ services: [String], most: Int) -> String? {
+        let names = services.prefix(most).map(DulcetStreamedSong.name(of:))
+        guard !names.isEmpty else { return nil }
+        return services.count > most ? formatted("streaming.hint.more", "%@ and more", names.joined(separator: ", ")) : names.formatted(.list(type: .and))
+    }
     static let streamingServices = text("settings.streaming", "Streaming Services")
     static let streamingNotConnected = text("streaming.notConnected", "Not Connected")
     static let streamingDisconnect = text("streaming.disconnect", "Disconnect")

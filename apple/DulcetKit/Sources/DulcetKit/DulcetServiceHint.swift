@@ -65,6 +65,16 @@ import SwiftUI
     /// Set by the view: on the lock screen and in the car there is nobody to look at it.
     @ObservationIgnored var isInFront: @MainActor () -> Bool = { true }
 
+    /// Songs passed while the app was away: whoever comes back to the station sees it then.
+    func cameToFront() {
+        guard station != nil, !isShown, heard > 1 else { return }
+        waiting?.cancel()
+        waiting = Task { [weak self] in
+            guard (try? await Task.sleep(for: .seconds(2))) != nil else { return }
+            self?.show()
+        }
+    }
+
     /// Closed by hand: it rests for two weeks, and after the second time for good.
     func close() {
         isShown = false
@@ -134,7 +144,10 @@ struct DulcetServiceHintWatch: ViewModifier {
             .onChange(of: Playing(station: playing?.stationID, entry: playing.flatMap { now in now.currentEntryIndex.map { now.queueEntries[$0].id } }), initial: true) {
                 hint.follow(store.snapshot.nowPlaying, in: store)
             }
-            .onChange(of: isActive, initial: true) { _, active in hint.isInFront = { active } }
+            .onChange(of: isActive, initial: true) { _, active in
+                hint.isInFront = { active }
+                if active { hint.cameToFront() }
+            }
             .onChange(of: store.librarySession?.streamingServices?.connections.filter(\.isWorking).map(\.id) ?? []) { old, new in
                 if !Set(new).subtracting(old).isEmpty { hint.connected() }
             }

@@ -675,11 +675,7 @@ struct DulcetNowPlayingBarPlacement: ViewModifier {
     func body(content: Content) -> some View {
         insettingBar(content
             .overlay(alignment: .bottom) {
-                if drawsNotices {
-                    DulcetPlaybackNoticeRegion {
-                        DulcetPlaybackNoticeStack(notices: notices)
-                    }
-                }
+                if drawsNotices { DulcetPageBottomNotices(store: store, notices: notices) }
             }
 #if os(macOS)
             .dulcetLibraryNotices(store: store)
