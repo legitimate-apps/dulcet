@@ -1499,6 +1499,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private(set) var queueGeneration = 0
 
     func replaceQueueAndPlay(_ intent: DulcetPlaybackQueueIntent) {
+        replaceQueueAndPlay(intent, fromAddition: false)
+    }
+
+    private func replaceQueueAndPlay(_ intent: DulcetPlaybackQueueIntent, fromAddition: Bool) {
         guard account != nil, !intent.tracks.isEmpty else {
             publishFailure()
             return
@@ -1536,7 +1540,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             publishFailure()
             return
         }
-        queueGeneration += 1
+        if !fromAddition { queueGeneration += 1 }
         Self.startLog.notice("start stage directive")
         if let directive = transition.startDirective, directive.shouldAutoPlay {
             artworkFetchGate?.beginOpening(id: directive.attemptId)
@@ -2136,7 +2140,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // what the person just started.
         guard let queued = queueClient.snapshot().snapshot, !queued.entries.isEmpty,
               queued.entries.first?.providerInstanceId == account?.providerInstanceId else {
-            replaceQueueAndPlay(playInstead)
+            replaceQueueAndPlay(playInstead, fromAddition: true)
             return true
         }
         catalog.merge(
