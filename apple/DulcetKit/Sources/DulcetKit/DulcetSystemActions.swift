@@ -149,6 +149,7 @@ public final class DulcetSystemActions {
     }
 
     public func shuffleLibrary() async throws {
+        let choice = store?.playbackChoice
         let session = try await readySession()
         let generation = session.readerGeneration
         for _ in 0..<100 where session.myLibrary.availability == .unknown {
@@ -159,24 +160,26 @@ public final class DulcetSystemActions {
         let own = session.myLibrary.songs.filter { !$0.isUnavailableOffline }.compactMap(\.playableTrack)
         // Without the server and with none of them on the device it is what else is downloaded.
         if session.myLibrary.availability == .available, !own.isEmpty {
-            try enqueue(own, kind: .library, name: DulcetStrings.myLibraryTitle, id: nil, shuffle: true)
+            try enqueue(own, kind: .library, name: DulcetStrings.myLibraryTitle, id: nil, shuffle: true, after: choice)
             return
         }
         guard session.myLibrary.availability != .unknown else { throw Failure.unavailable }
-        try await shuffleServerLibrary()
+        try await shuffleServerLibrary(after: choice)
     }
 
     /// All the music on the server, on and on, as Shuffle on the Songs page plays it. Without the server, what is downloaded here.
-    public func shuffleServerLibrary() async throws {
+    public func shuffleServerLibrary() async throws { try await shuffleServerLibrary(after: store?.playbackChoice) }
+
+    private func shuffleServerLibrary(after choice: Int?) async throws {
         let session = try await readySession()
         if session.serverAnswers, let songs = try? await window(.shuffleSongs).playableTracks, !songs.isEmpty, let store {
             let name = store.serverSourceName(orList: DulcetStrings.librarySongs)
-            try enqueue(songs, kind: .library, name: name, id: nil, shuffle: true)
+            try enqueue(songs, kind: .library, name: name, id: nil, shuffle: true, after: choice)
             store.queueFeeder.begin(.shuffle, named: name, queued: songs, in: session)
             return
         }
         try Task.checkCancellation()
-        try enqueue(try await window(.downloaded).playableTracks, kind: .library, name: DulcetStrings.libraryDownloaded, id: nil, shuffle: true)
+        try enqueue(try await window(.downloaded).playableTracks, kind: .library, name: DulcetStrings.libraryDownloaded, id: nil, shuffle: true, after: choice)
     }
 
     /// Starts a station, or goes on with it where it is the one that is paused.

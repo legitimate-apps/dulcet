@@ -869,8 +869,8 @@ public final class DulcetLibrarySession {
     public func setForeground(_ foreground: Bool) {
         guard foreground != self.foreground else { return }
         self.foreground = foreground
+        if isInFrontInCar { limitReadingAhead() }
         reader?.setForeground(foreground)
-        limitReadingAhead()
         onConnectionEnvironmentChanged?(isForeground, lastReachable != false)
         if foreground {
             reachability?.refreshCurrentPath()
