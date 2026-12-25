@@ -230,7 +230,8 @@ struct DulcetPageBottomNotices: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let isShown = store.serviceHint.isShown && store.showsNowPlayingBar
+        // Where the player is a page of its own, the hint is on its cover.
+        let isShown = store.serviceHint.isShown && store.showsNowPlayingBar && store.selectedDestination != .nowPlaying
         VStack(spacing: 0) {
             DulcetPlaybackNoticeRegion { DulcetPlaybackNoticeStack(notices: notices) }
             if isShown {
