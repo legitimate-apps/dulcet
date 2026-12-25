@@ -93,6 +93,18 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private let sessionConfiguration: URLSessionConfiguration
     private let diskBudgetBytes: Int64
     private let unknownLengthReservationBytes: Int64
+    private var freeSpace: (value: DulcetDownloadFreeSpace, readAt: ContinuousClock.Instant)?
+    private var freeSpaceRead: Task<Void, Never>?
+    private enum Hold {
+        /// This device is full: every download waits.
+        case deviceFull
+        /// What loads by itself has reached the account's own limit; the rest is there to be asked for.
+        case accountLimit
+    }
+    private var hold: Hold? {
+        didSet { if hold != oldValue { notifyDownloadStateChanged() } }
+    }
+    private var startsSinceHold = 0
     private let defaults: UserDefaults
     private static let automaticDownloadsOnCellularKey = "dulcet.offline.automaticDownloadsOnCellular"
     private(set) var automaticDownloadsOnCellular: Bool
@@ -258,7 +270,12 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         self.downloadRootURL = downloadRootURL
         self.sessionConfiguration = sessionConfiguration
         self.downloadsEnabled = downloadsEnabled
+        #if DEBUG
+        let forcedLimit = defaults.integer(forKey: "dulcet-debug-disk-budget-mb")
+        self.diskBudgetBytes = forcedLimit > 0 ? Int64(forcedLimit) * 1_048_576 : diskBudgetBytes
+        #else
         self.diskBudgetBytes = diskBudgetBytes
+        #endif
         self.unknownLengthReservationBytes = unknownLengthReservationBytes
         self.defaults = defaults
         self.automaticDownloadsOnCellular = defaults.bool(forKey: Self.automaticDownloadsOnCellularKey)
@@ -759,6 +776,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         }
         refreshArtworkBudget()
         notifyDownloadStateChanged()
+        // The one that waited for room may be gone, or its room here.
+        if hold != nil { scheduleNextDownload() }
         return DulcetDownloadRemovalOutcome(
             removedRawIDs: Set(outcome.removedRawIds),
             retainedByAutomaticRawIDs: Set(outcome.retainedByAutomaticRawIds),
@@ -918,6 +937,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         if parsed == .interrupted && missingFileRawIDs.contains(id.rawID) {
             return .missingFile
         }
+        // What was asked for never waits for the account's limit, so there only songs nobody asked for are queued.
+        if parsed == .queued, let hold { return hold == .deviceFull ? .waitingForSpace : .notDownloaded }
         return parsed
     }
 
@@ -1035,6 +1056,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             waitingForWiFiAutomaticCount: Int(value.waitingForWiFiAutomaticCount)
         )
         storage.downloadAtmos = downloadsAtmos
+        storage.automaticOnlyCount = Int(value.automaticOnlyCount)
+        storage.automaticOnlyBytes = value.automaticOnlyBytes
+        storage.lacksSpace = hold == .deviceFull
+        storage.reachedLimit = hold == .accountLimit
         return storage
     }
 
@@ -1082,8 +1107,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             let marked = refused.subtracting(cleared).union(rows.filter { $0.marked == 1 }.map(\.rawId))
             refused = DulcetMixDownload.refusals(previous: refused, marked: marked, missing: nil)
             defaults.set(Array(refused), forKey: key)
+            let root = downloadRootURL
             for row in rows where row.marked == 1 && !refused.contains(row.rawId) {
-                guard canFill, generation == mixGeneration else { return }
+                let space = await Task.detached(priority: .utility) { DulcetDownloadFreeSpace.read(at: root) }.value
+                guard canFill, generation == mixGeneration, space.automatic >= unknownLengthReservationBytes else { return }
                 let destination = URL(fileURLWithPath: row.stereoPath + ".atmos.m4a")
                 let files = FileManager.default
                 guard files.fileExists(atPath: row.stereoPath), !files.fileExists(atPath: destination.path) else { continue }
@@ -1139,7 +1166,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                         refused = DulcetMixDownload.refusals(previous: refused, marked: marked, missing: row.rawId)
                         defaults.set(Array(refused), forKey: key)
                     } else if let bytes = action.reservation {
-                        guard client.reserveMixSpace(budget: diskBudgetBytes, bytes: bytes) else { continue }
+                        guard client.reserveMixSpace(budget: accountLimit(space), bytes: bytes) else { continue }
                         try files.moveItem(at: temporary, to: destination)
                         notifyDownloadStateChanged()
                     }
@@ -1225,7 +1252,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                   allowAutomaticDownloads: allowAutomaticDownloadsOnCurrentNetwork
               ),
               value.errorKind == nil else { return nil }
-        return DulcetPlaylistDownload(
+        var download = DulcetPlaylistDownload(
             wanted: value.wanted,
             automatic: value.automatic,
             songCount: Int(value.songCount),
@@ -1234,6 +1261,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             songsKnown: value.songsKnown,
             waitingForWiFiCount: Int(value.waitingForWiFiCount)
         )
+        download.lacksSpace = hold == .deviceFull
+        // Songs of it that are here stay; the others can be asked for, like any playlist's.
+        if hold == .accountLimit, download.automatic, !download.isComplete { download.wanted = false }
+        return download
     }
     func setPlaylistDownload(_ playlistRawID: String, wanted: Bool) {
         guard reconciled, let client,
@@ -1963,6 +1994,11 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
            client?.isPreparedRequestCurrent(routeBaseUrl: prepared.routeBaseUrl, routeGeneration: prepared.routeGeneration) == true,
            let url = URL(string: prepared.url),
            let account {
+            // In the last room one song starts as another ends; two in a row mean there is room again.
+            if hold != nil {
+                startsSinceHold += 1
+                if startsSinceHold > 1 { hold = nil }
+            }
             var request = URLRequest(url: url)
             request.cachePolicy = .reloadIgnoringLocalCacheData
             prepared.hostHeader.map { request.setValue($0, forHTTPHeaderField: "Host") }
@@ -1993,25 +2029,64 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 notifyDownloadStopped(rawID: targetItemID.rawID)
             }
         }
+        startsSinceHold = 0
+        hold = outcome.terminalState == "waitingForSpace" ? .deviceFull
+            : outcome.errorKind == "diskBudgetExceeded" ? .accountLimit : nil
         if outcome.retryExhausted {
             scheduleNextDownload()
+        } else if hold == .deviceFull {
+            // The system says nothing when room appears; look again now and then.
+            scheduleRetry(at: Date().downloadWallClockMilliseconds + 60_000)
         } else {
             scheduleRetry(at: outcome.retryNotBeforeWallClock?.int64Value)
+        }
+    }
+
+    /// One reading serves the songs handed over in the next two seconds; what they take is counted
+    /// by the core.
+    private var recentFreeSpace: DulcetDownloadFreeSpace? {
+        freeSpace.flatMap { $0.readAt.duration(to: .now) < .seconds(2) ? $0.value : nil }
+    }
+
+    /// Where the system says what it can spare, that is the only limit; our own stands in where it doesn't.
+    private func accountLimit(_ space: DulcetDownloadFreeSpace) -> Int64 {
+        #if DEBUG
+        if defaults.integer(forKey: "dulcet-debug-disk-budget-mb") > 0 { return diskBudgetBytes }
+        #endif
+        return space.isSystemAnswer ? .max : diskBudgetBytes
+    }
+
+    /// Off the main thread: the system may take a quarter of a second to answer.
+    private func readFreeSpaceThenSchedule() {
+        guard freeSpaceRead == nil else { return }
+        let root = downloadRootURL
+        freeSpaceRead = Task { @MainActor [weak self] in
+            let value = await Task.detached(priority: .utility) { DulcetDownloadFreeSpace.read(at: root) }.value
+            guard let self else { return }
+            freeSpace = (value, .now)
+            freeSpaceRead = nil
+            scheduleNextDownload()
         }
     }
 
     private func scheduleNextDownload() {
         guard reconciled, remoteEligible, networkReachable, !identityRejected, validatingDeliveries.isEmpty,
               pendingAutomaticDownloadsEnabled == nil, queuePrepareOperation == nil, let client else { return }
+        guard let freeSpace = recentFreeSpace else { return readFreeSpaceThenSchedule() }
+        // The core takes off the whole size of a song on its way; what has arrived is already gone
+        // from the free space.
+        let arrived = knownTasks.values.reduce(Int64(0)) { $1.state == .running ? $0 + max(0, $1.countOfBytesReceived) : $0 }
         let generation = reconciliationGeneration
         scheduleAfterPreparation = false
         let operation = client.prepareNextDownload(
             wallClockMilliseconds: Date().downloadWallClockMilliseconds,
-            diskBudgetBytes: diskBudgetBytes,
+            diskBudgetBytes: accountLimit(freeSpace),
             unknownLengthReservationBytes: unknownLengthReservationBytes,
             allowAutomaticDownloads: true,
             requireMeteredOverride: !allowAutomaticDownloadsOnCurrentNetwork && !hasWiFiStagingCapacity,
-            prioritizeMeteredOverride: !allowAutomaticDownloadsOnCurrentNetwork
+            prioritizeMeteredOverride: !allowAutomaticDownloadsOnCurrentNetwork,
+            automaticFreeBytes: freeSpace.automatic.addingClamped(arrived),
+            requestedFreeBytes: freeSpace.requested.addingClamped(arrived)
         ) { [weak self] outcome in
             Task { @MainActor [weak self] in
                 guard let self, generation == reconciliationGeneration else { return }

@@ -4,6 +4,8 @@ public enum DulcetDownloadState: String, Sendable, Hashable {
     case notDownloaded
     case queued
     case waitingForWiFi
+    /// This device is full; it goes on by itself when there is room.
+    case waitingForSpace
     case downloading
     case interrupted
     case missingFile

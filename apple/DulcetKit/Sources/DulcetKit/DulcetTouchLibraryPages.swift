@@ -85,17 +85,21 @@ struct DulcetArtistPlainHeader: View {
 /// Library › Downloaded on iPhone and iPad: a row each for the playlists, artists and songs on this
 /// device, then its albums, as Music's Downloaded is laid out.
 struct DulcetDownloadedRoot: View {
+    @Environment(DulcetPresentationStore.self) private var store
+    private var lacksSpace: Bool { store.offlineLibraryStorage?.lacksSpace == true }
+
     var body: some View {
         DulcetReaderScreen(query: .downloadedAlbumsRecent) { albums in
             DulcetReaderScreen(query: .downloaded) { songs in
                 GeometryReader { geometry in
                     List {
                         if isEmpty(songs.window) {
-                            let state = DulcetDownloadedPage.emptyState
+                            let state = DulcetDownloadedPage.emptyState(lacksSpace: lacksSpace)
                             DulcetStateMessage(symbol: state.systemImage, title: state.title, message: state.hint)
                                 .embeddedInList(pageHeight: geometry.size.height)
                                 .dulcetHideListRowSeparator()
                         } else {
+                            if lacksSpace { DulcetNotEnoughSpaceLine().dulcetHideListRowSeparator() }
                             content(albums, width: geometry.size.width)
                         }
                     }

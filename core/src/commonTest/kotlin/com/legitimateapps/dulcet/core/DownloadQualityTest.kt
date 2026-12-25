@@ -418,7 +418,7 @@ class DownloadQualityTest {
     private fun scheduleContext(wallClock: Long = NOW) = DownloadSchedulingContext(
         serverId = SERVER_ID,
         wallClockMilliseconds = wallClock,
-        diskBudgetBytes = 100L * 1024 * 1024,
+        diskBudgetBytes = 1024L * 1024 * 1024,
         unknownLengthReservationBytes = 1024L * 1024,
         activeTranscodes = ActiveTranscodeCounts(),
     )

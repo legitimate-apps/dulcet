@@ -67,6 +67,7 @@
 "playlist.people.leave.failed" = "Couldn’t leave · %@";
 "download.playlist.waiting" = "Waiting to Download";
 "download.unavailableOffline" = "Connect to your server to load the album’s songs.";
+"download.notEnoughSpace" = "Not Enough Space";
 "download.state.waitingForWiFi" = "Downloads on Wi-Fi";
 "action.download.now" = "Download Now";
 "download.state.queued" = "Queued";
@@ -673,6 +674,9 @@
 // Offline library storage and retention
 "offline.music" = "Offline Music";
 "offline.automaticDownloads" = "Automatic Downloads";
+"offline.automaticOff.title" = "Turn Off Automatic Downloads?";
+"offline.automaticOff.action" = "Turn Off";
+"offline.automaticOff.body" = "%1$@ (%2$@) will be removed from this device. Music you downloaded yourself stays.";
 "offline.automaticDownloads.cellular" = "Download Over Cellular";
 "offline.automaticHint" = "Keep every playlist, and music you add to Library, on this device. With Download Over Cellular off, downloads wait for Wi-Fi unless you choose Download Now.";
 "offline.downloads" = "Downloads";
