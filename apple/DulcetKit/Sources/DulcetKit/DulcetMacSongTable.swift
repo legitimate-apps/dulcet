@@ -320,7 +320,16 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
                                                name: NSView.boundsDidChangeNotification, object: scroll.contentView)
     }
 
+    /// Selected songs that left with their rows, or with the whole table, are no longer selected for the menu bar either.
+    private func forgetSelection(of songs: Set<DulcetProviderItemID>) {
+        // Not while the page is being drawn.
+        Task { [store] in
+            if let selected = store.songSelection.selected, songs.contains(selected.song) { store.songSelection.clear() }
+        }
+    }
+
     fileprivate func detach() {
+        forgetSelection(of: Set(table?.selectedRowIndexes.compactMap { item(at: $0)?.id } ?? []))
         rest?.cancel()
         NotificationCenter.default.removeObserver(self)
         menuHost.rootView = AnyView(EmptyView())
@@ -416,6 +425,7 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
             if item.id == held?.id { heldRow = index + firstRow }
         }
         table.selectRowIndexes(selection, byExtendingSelection: false)
+        if selection.isEmpty { forgetSelection(of: selected) }
         if let held, let heldRow {
             moveTop(to: table.rect(ofRow: heldRow).minY + held.offset)
         } else if startsOver {
