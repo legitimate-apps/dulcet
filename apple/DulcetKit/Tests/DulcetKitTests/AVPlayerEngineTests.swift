@@ -63,10 +63,11 @@ struct SoundCheckEngineTests {
         #expect(events.snapshot.contains(.failedBeforeStart(attemptID: next.attemptID, error: .engine)))
     }
 
-    /// Two listeners, each with a file of their own, joined as SharePlay joins two devices.
+#if !os(tvOS)
+    /// Two listeners, each with a file of their own, joined as SharePlay joins two devices. Apple TV has no listening together.
     @Test
     func twoListenersPauseSeekSkipAndEndTogether() async throws {
-        guard #available(macOS 26, iOS 26, tvOS 26, *) else { return }
+        guard #available(macOS 26, iOS 26, *) else { return }
         nonisolated(unsafe) let medium = AVPlaybackCoordinationMedium()
         struct Listener { let player: AVQueuePlayer, engine: DulcetAVPlayerEngine, events: PlaybackEventRecorder }
         let both: [Listener] = (0..<2).map { _ in
@@ -101,6 +102,9 @@ struct SoundCheckEngineTests {
         try await waitUntil("the pause never arrived", engine: both[1].engine) {
             both[1].events.snapshot.contains { if case .paused = $0 { true } else { false } }
         }
+        // Nobody presses Play before the players stand still. Asked for within hundredths of a second, it can lose to the pause.
+        try await waitUntil("the two never stood still", engine: both[0].engine) { both.allSatisfy { $0.player.timeControlStatus == .paused } }
+        try await Task.sleep(for: .milliseconds(500))
         _ = await execute(both[1].engine, .play(commandID: .init("again")))
         try await waitUntil("the other's Play never arrived", engine: both[0].engine) {
             both[0].events.snapshot.contains { if case .resumed = $0 { true } else { false } }
@@ -130,6 +134,7 @@ struct SoundCheckEngineTests {
         try await Task.sleep(for: .seconds(1))
         #expect(plays(0) && both[0].events.snapshot.count { if case .paused = $0 { true } else { false } } == pauses)
     }
+#endif
 
     /// The player reports an empty queue while the insertion is pending and again after a song that
     /// ended before its first progress sample. Neither is a dropped song, which would be put in again.
