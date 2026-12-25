@@ -222,7 +222,8 @@ class JoinDoor internal constructor(private val home: JoinHome, private val allo
         // One is in: nobody else has business here now.
         connection.whenProven = { keep { it === connection } }
         if (!place(from, connection)) return connection.close()
-        connection.whenClosed { keep { it !== connection } }
+        // Closing it here as well would throw away what the other side said last, its "no" for one.
+        connection.whenClosed { synchronized(open) { open.removeAll { it.second === connection } } }
         if (arrivals.trySend(connection).isFailure) connection.close()
     }
 
