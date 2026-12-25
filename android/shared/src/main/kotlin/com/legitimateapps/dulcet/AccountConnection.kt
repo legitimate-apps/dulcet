@@ -5,6 +5,24 @@ import com.legitimateapps.dulcet.core.AccountConnectionResult
 import com.legitimateapps.dulcet.core.DomainError
 import com.legitimateapps.dulcet.library.SavedAccountConnection
 import java.net.URI
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+
+internal object AccountEnrollment {
+    private val jobs = mutableMapOf<String, Job>()
+
+    @Synchronized fun cancel(id: String) { jobs.remove(id)?.cancel() }
+
+    @Synchronized fun start(store: AccountCredentialStore, account: StoredAccount, request: AccountConnectionRequest) {
+        cancel(account.id)
+        val job = afterwards.launch(Dispatchers.IO) {
+            runCatching { if (account in store.savedAccounts()) store.enrollConnections(account, request) }
+        }
+        jobs[account.id] = job
+        job.invokeOnCompletion { synchronized(this) { jobs.remove(account.id, job) } }
+    }
+}
 
 /** What connecting an account ended in. Carries no credential and no URL beyond the saved server's. */
 public sealed interface AccountConnectOutcome {
@@ -45,7 +63,13 @@ public suspend fun connectAndSaveAccount(
         val again = (outcome as? AccountConnectOutcome.Failed)?.error is DomainError.Transport
         val keys = ((savedAccounts + listOfNotNull(previousActive)).map(StoredAccount::request) + request)
             .filter { isDeviceKey(it.password) && !(again && it == request) }.distinct()
-        if (keys.isNotEmpty()) readingSaved { heldKeys(store) }?.let { now -> keys.filterNot { it.password in now }
+        // A successful save and leaving the cancellable form must occupy the same main-thread turn.
+        val held = when {
+            keys.isEmpty() -> null
+            outcome is AccountConnectOutcome.Connected -> heldKeys(store)
+            else -> readingSaved { heldKeys(store) }
+        }
+        held?.let { now -> keys.filterNot { it.password in now }
             .forEach { endKey(if (it.password == joined?.password) joined else it) } }
     }
 }
@@ -120,6 +144,7 @@ private suspend fun connectAndSave(
                 val changesSelection = previous?.id != previousActive?.id || !continuesSaved
                 if (previousActive != null && changesSelection && (previous == null || continuesSaved) && replacement?.retirePlayback() == false)
                     return AccountConnectOutcome.PersistenceFailed
+                if (!stillWanted()) return AccountConnectOutcome.Superseded
                 val continued = if (continuesSaved) {
                     store.saveAuthenticatedContinuation(requireNotNull(previous), confirmed)
                 } else null
@@ -133,7 +158,7 @@ private suspend fun connectAndSave(
                 if (1 in result.account.capabilities.extensions["dulcetRoutes"].orEmpty() &&
                     saved.serverUrl.startsWith("https://")) {
                     // A failed directory leaves the authenticated single route and owned state.
-                    runCatching { store.enrollConnections(saved, request) }
+                    AccountEnrollment.start(store, saved, request)
                 }
                 AccountConnectOutcome.Connected(serverName, result.account.normalizedBaseUrl)
             } catch (_: CredentialStoreException) {

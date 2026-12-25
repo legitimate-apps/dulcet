@@ -193,6 +193,7 @@ public class AndroidAccountCredentialStore public constructor(
             }
 
             if (!keepPrevious && previousId != null && previousId != account.id) {
+                AccountEnrollment.cancel(previousId)
                 preferences.edit().remove(payloadKey(previousId)).apply()
                 // The new account is already committed, so old-key deletion is best-effort.
                 // A stale keystore entry is preferable to destroying the active credential.
@@ -257,6 +258,7 @@ public class AndroidAccountCredentialStore public constructor(
             preferences.edit().putString(payloadKey(expected.id), previousPayload).commit()
             throw CredentialStoreException(CredentialStoreException.Reason.PersistenceFailed)
         }
+        AccountEnrollment.cancel(expected.id)
         if (confirmed.serverIdentity.isNotEmpty()) com.legitimateapps.dulcet.core.AndroidServerIdentity.accept(
             applicationContext, confirmed.id, confirmed.serverIdentity)
         return confirmed
@@ -283,6 +285,7 @@ public class AndroidAccountCredentialStore public constructor(
     override fun delete() { activeAccountId()?.let(::remove) }
 
     override fun remove(id: String) {
+        AccountEnrollment.cancel(id)
         val wasActive = activeAccountId() == id
         val payload = preferences.getString(payloadKey(id), null)
         val edit = preferences.edit().remove(payloadKey(id))
