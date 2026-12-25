@@ -4626,7 +4626,7 @@ func theCarsScreenKeepsAskingTheServerBehindALockedPhone() throws {
     let factory = RecordingReaderFactory()
     let reachability = ManualReachability()
     let delays = ManualDelays()
-    let session = DulcetLibrarySession(factory: factory, reachability: reachability, delays: delays, foreground: false)
+    let session = DulcetLibrarySession(factory: factory, reachability: reachability, foreground: false, delays: delays)
     session.wantsPlaybackConnectionRecovery = { false }
     session.open(account: readerAccount, mode: .connected)
     let reader = try #require(factory.made.first)
