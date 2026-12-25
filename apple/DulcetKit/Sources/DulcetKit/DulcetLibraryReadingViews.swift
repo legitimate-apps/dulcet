@@ -681,8 +681,23 @@ extension DulcetPresentationStore {
         }
     }
 
-    func playStation(seed: DulcetProviderItemID, title: String, kind: DulcetReaderItemKind) {
+    /// The artist a station is made from: the one chosen, or the song's. Nil where the reader makes no stations or the
+    /// song names no artist; similar songs are played then.
+    func stationArtist(seed: DulcetProviderItemID, kind: DulcetReaderItemKind, song: DulcetTrack?) -> DulcetProviderItemID? {
+        guard librarySession?.radio != nil else { return nil }
+        let artist = kind == .artist ? seed : song?.credits.lazy.compactMap { self.libraryArtistID(for: $0) }.first
+        return artist?.providerInstanceID == librarySession?.account?.providerInstanceID ? artist : nil
+    }
+
+    func playStation(seed: DulcetProviderItemID, title: String, kind: DulcetReaderItemKind, song: DulcetTrack? = nil) {
         guard kind == .track || kind == .artist else { return }
+        if let artist = stationArtist(seed: seed, kind: kind, song: song) {
+            DulcetStationStarter.shared.play(
+                DulcetRadioStation(id: artist.rawID, title: title, kind: "artist", source: "artist", artworkKey: nil,
+                                   artistID: artist.rawID, queueTitle: DulcetStrings.stationName(title)),
+                first: song, store: self)
+            return
+        }
         resolveStation(seed: seed) { [weak self] tracks, _ in
             guard let self, self.librarySession?.account?.providerInstanceID == seed.providerInstanceID else { return }
             DulcetUIProofMarkers.record("station-play:" + tracks.map { $0.id.rawID }.joined(separator: ","))

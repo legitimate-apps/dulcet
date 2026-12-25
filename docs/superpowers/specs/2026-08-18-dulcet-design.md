@@ -6435,12 +6435,15 @@ document at every cap, so adopting them needs no change to what is downloaded.
 
 ### 18.5 Similar / radio
 
-A song's and an artist's menu offers **Create Station** for the current account. Opening the menu and
-activating the action reuse Listen Now's persistent reader window and call `getSimilarSongs2` with the opaque
-song or artist ID. A nonempty answer replaces the queue with those songs in server order and starts the first.
-A live empty answer, an unsupported endpoint (error 70, HTTP 404 or HTTP 501) marks the action unavailable and
-hides it without starting playback. Offline, cached or failed reads neither start playback nor revoke a
-station's availability. Other read failures keep the reader's normal cached/error behavior.
+A song's and an artist's menu offers **Create Station** for the current account. It starts the artist's Radio station
+(§29.4): the one a tap on the artist's tile starts, which goes on for as long as it is listened to and mixes in what the
+listener's streaming services play. From a song it is the station of the song's artist, called after the song, and the
+song opens it. Where the server's Radio has no station for that
+artist, the same station is made from plain requests. A song that names no artist, or a reader without Radio, plays `getSimilarSongs2` with the opaque song or
+artist ID instead, through Listen Now's persistent reader window: a nonempty answer replaces the queue with those songs
+in server order and starts the first; a live empty answer or an unsupported endpoint (error 70, HTTP 404 or HTTP 501)
+marks the action unavailable and hides it without starting playback. Offline, cached or failed reads neither start
+playback nor revoke a station's availability.
 `sonicSimilarity` remains negotiated and recorded; this local-library station path does not depend on an
 external similarity provider. A station's queue has library origin, not the seed artist's own Play/Shuffle
 collection identity. While it plays, that artist's header therefore keeps Play; choosing it replaces the station
@@ -8919,6 +8922,10 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-25 — Create Station starts the artist's Radio station (§18.5).** It played one answer of `getSimilarSongs2`, a list
+that ended and never held a song of the listener's streaming services, while a tap on the same artist's tile in Radio
+started a station that does both. iPhone, iPad, Mac and Apple TV now start that station, and Android gains the action.
 
 **2026-12-25 — In the car a song starts as soon as six and a half seconds of it are here (§12.5, §12.8).** OBSERVED on an iPhone 11
 Pro Max with iOS 27.2 in CarPlay, with a small player of its own at 650 kbit/s: the output takes music in by blocks of

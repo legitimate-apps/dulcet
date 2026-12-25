@@ -13,6 +13,7 @@ private final class Cancel: DulcetLibraryReaderCancellable, DulcetAccountConnect
 /// A reader whose station starts wait until the test answers them.
 private final class RadioReader: DulcetLibraryReading, DulcetRadioReading {
     private(set) var held: [(DulcetRadioOutcome<DulcetRadioStart>) -> Void] = []
+    private(set) var asked: [DulcetRadioStation] = []
 
     func answer(_ start: DulcetRadioStart) {
         let answers = held
@@ -29,6 +30,7 @@ private final class RadioReader: DulcetLibraryReading, DulcetRadioReading {
     }
     func startStation(_ station: DulcetRadioStation, count: Int,
                       _ completion: @escaping @MainActor (DulcetRadioOutcome<DulcetRadioStart>) -> Void) -> any DulcetLibraryReaderCancellable {
+        asked.append(station)
         held.append { completion($0) }
         return Cancel()
     }
@@ -163,6 +165,22 @@ private let rock = DulcetRadioStation(id: "x:1", title: "Rock", kind: "genre", s
     app.reader.answer(app.start)
     #expect(app.store.playbackChoice == before, "the late station sent nothing to play")
     #expect(starter.startingID == nil)
+}
+
+@MainActor
+@Test func createStationFromASongStartsItsArtistsRadioStation() {
+    let app = RadioApp()
+    let artist = DulcetProviderItemID(providerInstanceID: server, rawID: "artist-1")
+    let song = DulcetTrack(
+        id: DulcetProviderItemID(providerInstanceID: server, rawID: "song-2"), title: "Seed",
+        credits: [DulcetCredit(role: .artist, name: "A", id: artist)], albumTitle: nil, discNumber: nil, trackNumber: nil,
+        duration: .seconds(200), mediaSourceID: nil, artwork: DulcetArtwork(seed: "song-2", palette: .indigoCoral))
+    app.store.playStation(seed: song.id, title: song.title, kind: .track, song: song)
+    #expect(app.reader.asked.last?.key == DulcetStationKey(source: "artist", id: "artist-1"))
+    #expect(app.reader.asked.last?.queueTitle == "Seed Station")
+    app.store.playStation(seed: artist, title: "A", kind: .artist)
+    #expect(app.reader.asked.last?.key == DulcetStationKey(source: "artist", id: "artist-1"))
+    #expect(app.reader.asked.last?.queueTitle == "A Station")
 }
 
 @Test func stationsAreTheSameOnlyWithTheSameSourceAndID() {
