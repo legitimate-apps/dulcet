@@ -39,6 +39,8 @@ public final class DulcetServiceSongs {
     private var found: [String: DulcetTrack] = [:]
     @ObservationIgnored private var missing: Set<String> = []
     @ObservationIgnored private var albums: [String: Task<Void, Never>] = [:]
+    /// Counts the changes of the services: an answer from before one says nothing of the services now.
+    @ObservationIgnored private var turn = 0
     /// The song that was tapped and isn't found yet, by its item.
     var looking: String?
 
@@ -52,7 +54,7 @@ public final class DulcetServiceSongs {
     /// The services changed, and with them what they have.
     func forget() {
         albums.values.forEach { $0.cancel() }
-        found = [:]; missing = []; albums = [:]; looking = nil
+        found = [:]; missing = []; albums = [:]; looking = nil; turn += 1
     }
 
     func track(_ item: DulcetDiscoverItem) -> DulcetTrack? { found[item.id] }
@@ -93,8 +95,10 @@ public final class DulcetServiceSongs {
                 DulcetServiceWant(key: item.id, artist: item.artist ?? "", title: item.title,
                                   isrc: item.isrc)
             }
+            let before = turn, began = ContinuousClock.now
             let answer = await server.findServiceSongs(wanted, on: album)
             guard !Task.isCancelled else { return false }
+            if turn != before { continue }
             if let answer, !answer.songs.isEmpty || !answer.missing.isEmpty {
                 stalled = 0; silent = 0
                 found.merge(answer.songs) { _, latest in latest }
@@ -105,8 +109,10 @@ public final class DulcetServiceSongs {
                 silent += 1
             }
             if answer?.albumFound == false || !goesOn() { return answer != nil }
-            // No answer at all comes back at once; one that found nothing yet has waited on the server.
+            // One that found nothing yet has mostly waited on the server; no answer at all, or a service that is out, comes
+            // back at once.
             if answer == nil { try? await Task.sleep(for: .seconds(silent <= Self.patience ? 1 : 30)) }
+            else if stalled > 0, ContinuousClock.now - began < .seconds(1) { try? await Task.sleep(for: .seconds(1)) }
         }
         return false
     }
