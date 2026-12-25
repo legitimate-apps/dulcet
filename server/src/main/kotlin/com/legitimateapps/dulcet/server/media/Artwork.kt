@@ -493,8 +493,8 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         private val log = LoggerFactory.getLogger(Artwork::class.java)
         const val MAX_IMAGE_BYTES = 20 * 1024 * 1024
         const val MAX_IMAGE_PIXELS = 50_000_000L
-        /** Cached longest-edge sizes; includes every size requested by the apps, collage tiles and default placeholder. */
-        val SIZES = intArrayOf(96, 256, 512, 600, 1024, 2048, 3000)
+        /** Cached longest-edge sizes; includes every size requested by the apps, Discover artist tiles, collage tiles and default placeholder. */
+        val SIZES = intArrayOf(96, 256, 500, 512, 600, 1024, 2048, 3000)
         fun bucketSize(size: Int): Int = if (size <= 0) 0 else SIZES.firstOrNull { it >= size } ?: 0
         const val REMOTE_CACHE_SECONDS = 86_400L
 
