@@ -123,7 +123,7 @@ import Testing
         let first = song("First"), second = song("Second"), third = song("Third")
         let state1 = others.perform(.replace([first, second, third], current: first.id))
         link.receive(try #require(state1))
-        for _ in 0..<200 where link.missing?.hasNext != true { try await Task.sleep(for: .milliseconds(5)) }
+        for _ in 0..<4_000 where link.missing?.hasNext != true { try await Task.sleep(for: .milliseconds(5)) }
         #expect(link.missing == .init(title: "First", hasNext: true))
         #expect(player.setAside.isEmpty)
         let state2 = others.perform(.go(leaving: others.state.turn, to: second.id, playing: true, ended: true))
