@@ -3,7 +3,9 @@ package com.legitimateapps.dulcet.core
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -533,6 +535,38 @@ class LibraryDepthTest {
         reader.changeLibraryDepth { it.cache.setLibraryCategory("songs", "title", "all") }
         assertEquals(null, reader.libraryDepthState().errorKind)
         assertEquals("title", reader.libraryDepthState().sort("songs"))
+    }
+
+    @Test fun artistTopSongsClearsFailureAndStopsRetryingAfterRetrySucceeds() = readerTest { env ->
+        val cache = env.store.bind(binding)
+        cache.writeEntities(stamp(cache), CacheEntitySource.Detail, CacheEntities(artists = listOf(CacheArtistRecord("artist-1", "Artist One"))))
+        var topSongsCalls = 0
+        env.server.responseOverride = { request ->
+            if (request.endpoint == "getTopSongs") {
+                topSongsCalls += 1
+                if (topSongsCalls == 1) LibraryEndpointResponse(502, "", "<redacted>")
+                else body(""""topSongs":{"song":[{"id":"top-1","title":"Top One"}]}""")
+            } else null
+        }
+        val reader = env.reader()
+        reader.setForeground(true)
+        reader.connect()
+        val pubs = Publications(env.server)
+        val handle = reader.open(LibraryQuery.ArtistTopSongs("artist-1"), pubs)
+        runCurrent()
+        assertIs<LibraryCachedReason.Failed>(assertIs<LibraryFreshness.Cached>(pubs.last.freshness).reason)
+
+        advanceTimeBy(LibraryReaderConfig().reconnectRetryInitialMillis + 1)
+        runCurrent()
+        assertEquals(listOf("top-1"), pubs.ids())
+        assertIs<LibraryFreshness.Live>(pubs.last.freshness)
+        assertEquals(2, topSongsCalls)
+
+        advanceTimeBy(LibraryReaderConfig().reconnectRetryMaxMillis * 2)
+        runCurrent()
+        assertEquals(2, topSongsCalls, "a successful retry must not keep polling getTopSongs")
+        handle.close()
+        reader.setForeground(false)
     }
 
 }
