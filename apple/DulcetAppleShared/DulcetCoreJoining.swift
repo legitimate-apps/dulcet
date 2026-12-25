@@ -66,6 +66,7 @@ final class DulcetCoreJoining: DulcetJoinServing {
         func offeredBy() async throws -> String {
             try await withCheckedThrowingContinuation { done in client.offeredBy { done.resume(with: result($0) { $0 as String }) } }
         }
+        func check() async throws { try await finished { client.check(completion: $0) } }
         func asking(code: String) async throws -> (name: String, kind: String) {
             try await withCheckedThrowingContinuation { done in client.asking(code: code) { done.resume(with: result($0) { ($0.name, $0.kind) }) } }
         }

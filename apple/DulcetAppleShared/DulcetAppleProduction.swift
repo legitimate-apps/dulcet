@@ -353,6 +353,9 @@ enum DulcetAppleProduction {
                     connectedUrl: newURL, confirmedUsername: newUser)
             }, isReplacement: { old, new in
                 SavedServerPolicy.shared.isServerReplacement(savedServerIdentity: old, connectedServerIdentity: new)
+            }, joinedAddress: { saved, identity, joined in
+                DulcetJoinedAddress(rawValue: SavedServerPolicy.shared.joinedAddress(savedUrl: saved.serverURL, savedUsername: saved.username,
+                    savedServerIdentity: identity, joinedUrl: joined.serverURL, username: joined.username, deviceKey: joined.password).name) ?? .another
             }),
             countAccountDownloads: { id in
                 let count = Int(AppleMediaBindingClient.shared.downloadCount(databaseName: databaseName, providerInstanceId: id))

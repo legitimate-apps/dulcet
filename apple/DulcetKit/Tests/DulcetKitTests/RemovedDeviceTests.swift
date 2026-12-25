@@ -55,6 +55,31 @@ struct RemovedDeviceTests {
         #expect(credentials.savedProviderInstanceIDs.count == 2)
     }
 
+    /// The other device may know the same server by another address: the music here must neither go nor seem gone.
+    @Test(arguments: [DulcetJoinedAddress.saved, .savedIsPlain, .another])
+    func signingInAgainThroughAnotherDeviceKeepsTheMusic(_ address: DulcetJoinedAddress) async throws {
+        let credentials = SavedServerMemoryCredentials()
+        try credentials.save(saved, providerInstanceID: "here", serverIdentity: "home")
+        let policy = DulcetAccountIdentityPolicy(samePrincipal: { $0 == $2 && $1 == $3 }, isReplacement: { _, _ in false }, joinedAddress: { _, identity, _ in
+            #expect(identity == "home")
+            return address
+        })
+        let store = DulcetPresentationStore(source: DulcetAccountDataSource(connector: connector, credentialStore: credentials,
+                                                                            downloadController: downloads, identityPolicy: policy))
+        if connector.requests.isEmpty { store.submitAccountConnection() }
+        fail(.deviceRemoved)
+        let new = DulcetAccountConnectRequest(serverURL: "https://music.home.example", username: "sam", password: "dulcet_dk_2.key@home", allowLocalHTTP: false)
+        let place = store.besideSaved(new)
+        #expect(place.request.serverURL == (address == .saved ? saved.serverURL : new.serverURL) && place.request.password == new.password)
+        #expect(place.isAnother == (address != .saved) && place.staysAt == (address == .savedIsPlain ? saved.serverURL : nil))
+        if place.isAnother { store.addServer() }
+        store.fillIn(place.request); store.submitAccountConnection()
+        connector.complete(.connected(.init(serverName: "Music", normalizedServerURL: place.request.serverURL, canonicalUsername: "sam")))
+        #expect(store.pendingDownloadRemovalCount == nil && downloads.removeAccountDataCount == 0, "Nobody is asked to give up music")
+        #expect(credentials.savedProviderInstanceIDs.count == (address == .saved ? 1 : 2))
+        #expect(try credentials.load()?.password == new.password)
+    }
+
     /// Error 44 can come from anything in front of the server too. Only the password is asked for.
     @Test func anEndedKeyDeletesNothing() async throws {
         let (store, credentials) = try launched(saved)

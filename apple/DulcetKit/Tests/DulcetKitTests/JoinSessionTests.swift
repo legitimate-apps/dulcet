@@ -16,6 +16,7 @@ struct JoinSessionTests {
         func newDevice(serverURL: String, instanceID: String) -> any DulcetNewDeviceAsking { Asking(server: self, url: serverURL, id: instanceID) }
         func account() -> (username: String, addresses: [String], access: any DulcetDeviceAccess)? { ("sam", ["http://172.16.0.5:4533", "https://music.example.com"], self) }
         func offeredBy() async throws -> String { if let id { return id } else { throw DulcetDeviceProblem.notOffered } }
+        func check() async throws {}
         func asking(code: String) async throws -> (name: String, kind: String) { (renames ?? asked.last ?? "", "phone") }
         func answer(code: String, letIn: Bool) async throws {
             approved.append(letIn)

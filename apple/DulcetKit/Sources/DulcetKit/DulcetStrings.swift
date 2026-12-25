@@ -1271,8 +1271,8 @@ extension DulcetStrings {
     static let addDeviceLooking = text("join.add.looking", "Looking for new devices…")
     static let addDeviceNothingYet = text("join.add.nothing", "Nothing yet. Check that both devices are on the same Wi-Fi and that Dulcet is open on the new one.")
     static let addDeviceFound = text("join.add.found", "New Devices")
-    static let addDeviceTypeThere = text("join.add.typeThere", "Type this code there. For your own devices only: it can play and change your library as you, and let in others.")
-    static let addDeviceAskKeys = text("join.add.ask.keys", "It can play and change your library as you, and let in other devices. It can’t change your password or the server. Only go on if that device is in front of you.")
+    static let addDeviceTypeThere = text("join.add.typeThere", "Type this code there. For your own devices only: it can play and change your library as you, and let in or remove others.")
+    static let addDeviceAskKeys = text("join.add.ask.keys", "It can play and change your library as you, and let in or remove your other devices. It can’t change your password or the server. Only go on if that device is in front of you.")
     static let addDeviceAskPassword = text("join.add.ask.password", "It gets your server’s address and your username, and asks for your password. Only go on if that device is in front of you.")
     static let letItIn = text("join.add.letIn", "Let It In")
     static let notNow = text("join.add.notNow", "Not Now")
@@ -1300,6 +1300,7 @@ extension DulcetStrings {
     static func joinAsksThere(_ this: String) -> String { formatted("join.asksThere", "It asks whether to let this %@ in.", this) }
     static func joinRefused(_ this: String, by other: String) -> String { formatted("join.refused", "This %1$@ wasn’t let in on %2$@.", this, other) }
     static func joinOtherServer(_ this: String) -> String { formatted("join.otherServer", "Something else answers at your server’s address. Connect this %@ to the same Wi-Fi as your other device, then try again.", this) }
+    static func joinSignInAgain(_ this: String) -> String { formatted("join.add.signInAgain", "Your server no longer accepts this %@, so it can’t let anybody in. Sign in again on it first.", this) }
     static func joinServerSilent(_ this: String) -> String { formatted("join.serverSilent", "This %@ can’t reach your server right now, so it can’t let anybody in. Check that the server is on, then try again.", this) }
     static func joinNoNetwork(_ this: String) -> String { formatted("join.noNetwork", "Connect this %@ to your home network, and a code for it comes up here.", this) }
     static func joinServerNotReached(_ this: String) -> String { formatted("join.serverNotReached", "This %@ can’t reach your server. Check that both devices are on the same Wi-Fi.", this) }
@@ -1321,6 +1322,7 @@ extension DulcetStrings {
     static func removeDeviceSpoken(_ device: String) -> String { "\(removeDevice), \(device)" }
     static var addDeviceMenu: String { "\(addDevice)…" }
     static var devicesMenu: String { "\(devices)…" }
+    static func joinStaysAt(_ this: String, _ address: String) -> String { formatted("join.staysAt", "You’re signed in at a new address. The music already downloaded on this %1$@ stays with the old one, %2$@. You can switch between them in Account.", this, address) }
     static func joinNotice(_ notice: String?) -> String { notice ?? "" }
     static func joinWrongHint(_ again: Bool) -> String { again ? joinWrong : "" }
     /// A code the way it is read: three and three, and out loud one by one.

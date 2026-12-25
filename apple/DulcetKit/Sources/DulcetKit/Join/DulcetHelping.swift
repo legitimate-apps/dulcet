@@ -40,6 +40,8 @@ final class DulcetHelping {
     /// From opening the page until it's gone, or until who was agreed to is in.
     @ObservationIgnored private var access: (any DulcetDeviceAccess)?
     @ObservationIgnored private var instanceID: String?
+    /// The server doesn't take this device itself any more, so it can't let anybody in.
+    @ObservationIgnored private var notIn = false
     @ObservationIgnored private let me = JoinDevice.this
     @ObservationIgnored private let screen = JoinScreen(.code)
     @ObservationIgnored private var search: Task<Void, Never>?
@@ -69,7 +71,7 @@ final class DulcetHelping {
         guard search == nil else { return }
         if access == nil {
             guard let account = serving.account() else { return }
-            username = account.username; addresses = account.addresses; access = account.access; givesKeys = nil
+            username = account.username; addresses = account.addresses; access = account.access; givesKeys = nil; notIn = false
         }
         screen.openedByPerson(); sentAway = []
         Task { [weak self] in await self?.askServer() }
@@ -102,9 +104,20 @@ final class DulcetHelping {
     }
     private func letGo() { access?.close(); access = nil }
     private func askServer() async {
-        while !Task.isCancelled, givesKeys == nil, let access {
-            do { instanceID = try await access.offeredBy(); givesKeys = true }
+        while !Task.isCancelled, givesKeys == nil, !notIn, let access {
+            do {
+                let id = try await access.offeredBy()
+                try await access.check()
+                instanceID = id; givesKeys = true
+            }
             catch DulcetDeviceProblem.notOffered { instanceID = nil; givesKeys = false }
+            catch DulcetDeviceProblem.signInAgain {
+                // Not asked again before somebody wants it: with a password that has changed that would lock this address out.
+                notIn = true
+                guard current == nil, search != nil else { return }
+                screen.discard(); shown?.close(); shown = nil
+                step = .failed(DulcetStrings.joinSignInAgain(me.title))
+            }
             catch { try? await Task.sleep(for: .seconds(3)) }
         }
     }
@@ -234,14 +247,16 @@ final class DulcetHelping {
         // On a television nobody is asked any more: from here on, leaving the page keeps nobody out.
         if me.kind == .tv { handingOver = true }
         do {
-            guard try await serverAnswers(session) else { return end(session, .failed(DulcetStrings.joinServerSilent(me.title))) }
+            guard try await serverAnswers(session) else {
+                return end(session, .failed(notIn ? DulcetStrings.joinSignInAgain(me.title) : DulcetStrings.joinServerSilent(me.title)))
+            }
             guard let access else { throw JoinSession.Failure.gone }
-            outcome = try await session.letIn(username: username, addresses: addresses, instanceID: instanceID, access: access) { asked in
+            outcome = try await session.letIn(username: username, addresses: addresses, instanceID: instanceID, access: access, notIn: { await self.isNotIn() }) { asked in
                 await self.agreed(to: asked, device, session)
             }
         } catch JoinSession.Failure.refused where handingOver {
             // The code was right; it was the server that said no.
-            return end(session, .failed(DulcetStrings.joinServerSaidNo))
+            return end(session, .failed(notIn ? DulcetStrings.joinSignInAgain(me.title) : DulcetStrings.joinServerSaidNo))
         }
         guard let outcome else {
             guard current === session else { return }
@@ -255,12 +270,13 @@ final class DulcetHelping {
     /// not at all once the new device has left.
     private func serverAnswers(_ session: JoinSession) async throws -> Bool {
         let end = ContinuousClock.now + .seconds(15)
-        while givesKeys == nil, ContinuousClock.now < end {
+        while givesKeys == nil, !notIn, ContinuousClock.now < end {
             guard !session.isOver else { throw JoinSession.Failure.gone }
             try await Task.sleep(for: .milliseconds(200))
         }
         return givesKeys != nil
     }
+    private func isNotIn() { notIn = true }
     private func agreed(to name: String, _ device: JoinDevice, _ session: JoinSession) async -> Bool {
         guard current === session, !Task.isCancelled else { return false }
         self.name = name.isEmpty ? device.kind.title : name
@@ -289,6 +305,9 @@ final class DulcetHelping {
         current?.close(); current = nil
         say(false)
         step = .looking
+        guard notIn else { return }
+        notIn = false; givesKeys = nil
+        Task { [weak self] in await self?.askServer() }
     }
     private func end(_ session: JoinSession, _ how: Step) {
         session.close()

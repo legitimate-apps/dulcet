@@ -30,7 +30,10 @@ struct DulcetAccountJoining: ViewModifier {
     private func joining(_ content: Content, _ model: DulcetJoinModel) -> some View {
         @Bindable var model = model
         return pages(content, model)
-            .task(id: account) { await model.look() }
+            .task(id: account) {
+                if case let .connected(account) = store.snapshot.accountConnection { model.signedIn(at: account.normalizedServerURL) }
+                await model.look()
+            }
             .onAppear {
                 model.joining.arrived = { arrival in
                     model.page = nil
@@ -42,7 +45,11 @@ struct DulcetAccountJoining: ViewModifier {
                         if isIn { model.end(request); return }
                         // Somebody just said yes to this device; whatever else is being tried here comes second.
                         store.cancelAccountConnection()
-                        store.fillIn(request); store.submitAccountConnection()
+                        let here = store.besideSaved(request)
+                        model.staysAt = here.staysAt
+                        // Or it would take the place of the account that is open here, with its music.
+                        if here.isAnother { store.addServer() }
+                        store.fillIn(here.request); store.submitAccountConnection()
                     case .password(let request): if !isIn { offered = request }
                     }
                 }

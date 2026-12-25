@@ -985,6 +985,7 @@
 "join.twins" = "Two devices here have the same name. If the code is wrong for one, choose the other.";
 "join.yourServer" = "Is this your server?";
 "join.yourServer.yes" = "Yes, Continue";
+"join.staysAt" = "You’re signed in at a new address. The music already downloaded on this %1$@ stays with the old one, %2$@. You can switch between them in Account.";
 "join.no" = "No";
 "join.panel.title" = "Already have Dulcet on another device?";
 "join.panel.body" = "Open Account there and choose Add a Device. Scan this, or type the code.";
@@ -1006,14 +1007,15 @@
 "join.add.looking" = "Looking for new devices…";
 "join.add.nothing" = "Nothing yet. Check that both devices are on the same Wi-Fi and that Dulcet is open on the new one.";
 "join.add.found" = "New Devices";
-"join.add.typeThere" = "Type this code there. For your own devices only: it can play and change your library as you, and let in others.";
-"join.add.ask.keys" = "It can play and change your library as you, and let in other devices. It can’t change your password or the server. Only go on if that device is in front of you.";
+"join.add.typeThere" = "Type this code there. For your own devices only: it can play and change your library as you, and let in or remove others.";
+"join.add.ask.keys" = "It can play and change your library as you, and let in or remove your other devices. It can’t change your password or the server. Only go on if that device is in front of you.";
 "join.add.ask.password" = "It gets your server’s address and your username, and asks for your password. Only go on if that device is in front of you.";
 "join.add.letIn" = "Let It In";
 "join.add.notNow" = "Not Now";
 "join.add.another" = "Add Another Device";
 "join.add.notReached" = "Couldn’t reach it. Check that both devices are on the same Wi-Fi.";
 "join.add.unreadable" = "That code can’t be read here. Update Dulcet on both devices, then scan it again.";
+"join.add.signInAgain" = "Your server no longer accepts this %@, so it can’t let anybody in. Sign in again on it first.";
 "join.add.serverNo" = "Your server didn’t let it in. Try again with a new code. If it happens again, sign in there with your password.";
 "join.add.notValid" = "That code isn’t valid any more. Use the one on the screen now.";
 "join.add.brokeOff" = "The connection broke off. Try again.";

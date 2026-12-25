@@ -36,6 +36,8 @@ public struct DulcetOwnDevice: Identifiable, Equatable, Sendable {
 @MainActor public protocol DulcetDeviceAccess: AnyObject, Sendable {
     /// The id of a server that gives each device its own key; `notOffered` elsewhere.
     func offeredBy() async throws -> String
+    /// Whether the server still takes this device itself: `signInAgain` when it was removed, or its password changed.
+    func check() async throws
     func asking(code: String) async throws -> (name: String, kind: String)
     func answer(code: String, letIn: Bool) async throws
     func devices() async throws -> [DulcetOwnDevice]
@@ -124,8 +126,10 @@ extension JoinSession {
     static func isPlain(_ url: String) -> Bool { !url.lowercased().hasPrefix("https://") }
 
     /// The helper, once proven: asks its person about the new device by name, and only after their yes hands over the address and
-    /// approves its request. Nil: they said no. `instanceID` is nil where the server gives out no keys.
-    func letIn(username: String, addresses: [String], instanceID: String?, access: any DulcetDeviceAccess, ask: @Sendable (String) async -> Bool) async throws -> Outcome? {
+    /// approves its request. Nil: they said no. `instanceID` is nil where the server gives out no keys. `notIn` hears that the server
+    /// doesn't take the helper itself any more.
+    func letIn(username: String, addresses: [String], instanceID: String?, access: any DulcetDeviceAccess, notIn: @Sendable () async -> Void = {},
+               ask: @Sendable (String) async -> Bool) async throws -> Outcome? {
         let name = try await joinerName()
         guard await ask(name) else { try? await refuse(); return nil }
         return try await hand(over: JoinServer(urls: addresses, id: instanceID ?? "", user: username, password: instanceID == nil)) { code in
@@ -135,6 +139,7 @@ extension JoinSession {
                 try await access.answer(code: code, letIn: true)
                 return true
             } catch let problem as DulcetDeviceProblem {
+                if problem == .signInAgain { await notIn() }
                 // Without a clear no from the server it may have been a yes.
                 return [.unreachable, .busy, .closed].contains(problem) ? nil : false
             } catch { return nil }

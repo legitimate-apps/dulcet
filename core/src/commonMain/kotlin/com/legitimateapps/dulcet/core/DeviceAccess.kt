@@ -166,6 +166,9 @@ internal class DeviceAccess(
     /** The id of the server, for the new device to recognise it by; null where it gives out no keys. */
     suspend fun offeredBy(): String? = if (exchange.keysOffered()) DeviceKey.of(password)?.instanceId ?: exchange.instanceId() else null
 
+    /** Whether the server still takes this device itself: one that was removed, or whose password changed, can let nobody in. */
+    suspend fun check() { ownId() }
+
     suspend fun asking(code: String): AskingDevice {
         val body = call(HttpMethod.Get, "/me/device-requests/${code.pathSegment()}")
         return AskingDevice(body?.text("name") ?: throw DeviceAccessFailure(DeviceAccessFailureKind.Failed), body.text("kind") ?: "other")

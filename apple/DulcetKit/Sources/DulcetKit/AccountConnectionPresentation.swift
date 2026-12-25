@@ -645,13 +645,29 @@ public struct DulcetSavedServer: Identifiable, Sendable, Hashable {
 public struct DulcetAccountIdentityPolicy {
     public let samePrincipal: (String, String, String, String) -> Bool
     public let isReplacement: (String, String) -> Bool
+    /// What a saved account, whose server is the one with this identity, is to one that another device handed over.
+    public let joinedAddress: (DulcetAccountConnectRequest, String, DulcetAccountConnectRequest) -> DulcetJoinedAddress
     public init(samePrincipal: @escaping (String, String, String, String) -> Bool,
-                isReplacement: @escaping (String, String) -> Bool) {
+                isReplacement: @escaping (String, String) -> Bool,
+                joinedAddress: @escaping (DulcetAccountConnectRequest, String, DulcetAccountConnectRequest) -> DulcetJoinedAddress = { _, _, _ in .another }) {
         self.samePrincipal = samePrincipal
         self.isReplacement = isReplacement
+        self.joinedAddress = joinedAddress
     }
     public static let exact = Self(samePrincipal: { $0 == $2 && $1 == $3 },
                                   isReplacement: { !$0.isEmpty && !$1.isEmpty && $0 != $1 })
+}
+
+/// Somebody or something else, the very same, or the same under another address. The names are the core's.
+public enum DulcetJoinedAddress: String, Sendable { case another = "Another", same = "Same", saved = "Saved", savedIsPlain = "SavedIsPlain" }
+
+/// Where an account goes that another device handed over.
+public struct DulcetJoinedAccount: Equatable, Sendable {
+    public let request: DulcetAccountConnectRequest
+    /// It stands beside what is saved here, and takes nobody's place.
+    public let isAnother: Bool
+    /// What this person has here belongs to that plain address of the same server, and can't come along.
+    public let staysAt: String?
 }
 
 /// Whether the server at a saved address, answering with another identity, still holds the library
@@ -677,6 +693,8 @@ public protocol DulcetSavedServerManaging: AnyObject {
     /// The saved server a timer retry is reconnecting to, while that retry runs, or nil.
     var quietReconnectServerName: String? { get }
     func addServer()
+    /// Whoever signs in again gets back into what they have here, also when the other device knows their server by another address.
+    func besideSaved(_ joined: DulcetAccountConnectRequest) -> DulcetJoinedAccount
     func selectSavedServer(_ id: String)
     func confirmServerReplacement()
     func cancelServerReplacement()
@@ -1491,6 +1509,25 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         addingServer = true
         switchingToServerID = nil
         publish(state: .accountConnectIdle, form: .empty, status: .idle)
+    }
+
+    public func besideSaved(_ joined: DulcetAccountConnectRequest) -> DulcetJoinedAccount {
+        guard let store = credentialStore as? any DulcetSavedServerCredentialStoring else { return .init(request: joined, isAnother: false, staysAt: nil) }
+        // The one that is open first.
+        let ids = store.savedProviderInstanceIDs.filter { $0 == providerInstanceID } + store.savedProviderInstanceIDs.filter { $0 != providerInstanceID }
+        let here = ids.compactMap { id -> (saved: DulcetAccountConnectRequest, address: DulcetJoinedAddress)? in
+            guard let saved = savedRecord(id, in: store).request else { return nil }
+            let known = readServerIdentity(id) ?? ""
+            let identity = known.isEmpty ? (try? store.serverIdentity(providerInstanceID: id)) ?? "" : known
+            return (saved, identityPolicy.joinedAddress(saved, identity, joined))
+        }
+        func first(_ address: DulcetJoinedAddress) -> DulcetAccountConnectRequest? { here.first { $0.address == address }?.saved }
+        if first(.same) != nil { return .init(request: joined, isAnother: false, staysAt: nil) }
+        if let saved = first(.saved) {
+            return .init(request: .init(serverURL: saved.serverURL, username: joined.username, password: joined.password, allowLocalHTTP: saved.allowLocalHTTP),
+                         isAnother: false, staysAt: nil)
+        }
+        return .init(request: joined, isAnother: !ids.isEmpty, staysAt: first(.savedIsPlain)?.serverURL)
     }
 
     /// Leaves the saved account's own form for a new one beside it.

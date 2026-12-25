@@ -11,6 +11,8 @@ public final class DulcetJoinModel {
     private(set) var listsDevices = false
     /// How letting one in ended, when its page was gone by then.
     var notice: String?
+    /// After signing in through another device: the old address of the same server, which keeps what was downloaded.
+    @ObservationIgnored var staysAt: String?
     enum Page: String, Identifiable { case join, add, devices; var id: String { rawValue } }
     /// The page that is open: "Sign In with Another Device", and on a Mac all three.
     var page: Page?
@@ -25,6 +27,16 @@ public final class DulcetJoinModel {
 
     /// A device key that nobody holds any more: it would stand in the list of devices, and work, all the same.
     public func end(_ request: DulcetAccountConnectRequest) { serving.end(request) }
+
+    /// Somebody is signed in at `address` now.
+    func signedIn(at address: String) {
+        guard let staysAt else { return }
+        self.staysAt = nil
+#if !os(tvOS)
+        // An Apple TV downloads nothing.
+        if address != staysAt { notice = DulcetStrings.joinStaysAt(JoinDevice.this.title, staysAt) }
+#endif
+    }
 
     func look() async {
         guard let access = serving.account()?.access else { listsDevices = false; return }

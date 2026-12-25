@@ -60,6 +60,9 @@ public class AppleDeviceAccessClient public constructor(account: AppleServerAdmi
     public fun offeredBy(completion: (AppleDeviceAccessOutcome<String>) -> Unit): Unit =
         scope.answer(completion) { access.offeredBy() ?: throw DeviceAccessFailure(DeviceAccessFailureKind.NotOffered) }
 
+    /** Whether the server still takes this device itself: null, or `signInAgain`. */
+    public fun check(completion: (String?) -> Unit): Unit = scope.answer<Unit>({ completion(it.errorKind) }) { access.check() }
+
     public fun asking(code: String, completion: (AppleDeviceAccessOutcome<AppleAskingDeviceDto>) -> Unit): Unit =
         scope.answer(completion) { access.asking(code).let { AppleAskingDeviceDto(it.name, it.kind) } }
 

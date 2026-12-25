@@ -208,6 +208,9 @@ public final class DulcetPresentationStore {
         return (source as? any DulcetSavedServerManaging)?.quietReconnectServerName
     }
     public func addServer() { (source as? any DulcetSavedServerManaging)?.addServer() }
+    func besideSaved(_ joined: DulcetAccountConnectRequest) -> DulcetJoinedAccount {
+        (source as? any DulcetSavedServerManaging)?.besideSaved(joined) ?? .init(request: joined, isAnother: false, staysAt: nil)
+    }
     public func selectSavedServer(_ id: String) {
         (source as? any DulcetSavedServerManaging)?.selectSavedServer(id)
     }

@@ -391,7 +391,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
                 val now=live(p)
                 grant(this,call.parameters["tokenId"]!!)?.takeIf { it.userId==p.user.id }?.let {
                     if(it.kind!="device") requireScopes(now,"account")
-                    // On record as taken out: only then may the device be told so, and forget what it holds.
+                    // On record as taken out: only then may the device be told so.
                     if(it.kind=="device" && it.id!=p.tokenId) execute("UPDATE api_grant SET ended='removed' WHERE id=? AND revoked=0",it.id)
                     revoke(this,it.id)
                 }
