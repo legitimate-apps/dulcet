@@ -1231,3 +1231,102 @@ enum DulcetLinks {
 #endif
     }()
 }
+
+// MARK: Letting another device in
+
+extension DulcetStrings {
+    static let joinTitle = text("join.title", "Sign In with Another Device")
+    static let joinNote = text("join.note", "If Dulcet is already signed in on another device, you only need a six-digit code.")
+    static let joinOpenThere = text("join.open", "On the device that’s signed in, open Account in Dulcet and choose Add a Device.")
+    static let joinLooking = text("join.looking", "Looking for your other device…")
+    static let joinNothingYet = text("join.nothing", "Nothing yet. Check that both devices are on the same Wi-Fi and that Add a Device is open on the other one.")
+    static let joinNetworkRefused = text("join.networkRefused", "Dulcet can’t look around your network. Turn on Local Network for Dulcet in Settings.")
+    static let joinShowsACode = text("join.showsCode", "Get a code")
+    static let joinNoCodeBody = text("join.noCode.body", "Open Account in Dulcet there and choose Add a Device.")
+    static let joinCodeField = text("join.codeField", "Code, six digits")
+    static let joinWrongNew = text("join.wrong.new", "That wasn’t the code. There’s a new one now.")
+    static let joinWrong = text("join.wrong", "That wasn’t the code. Try again.")
+    static let joinTwin = text("join.twin", "Another device here has the same name. If this one shows no code, go back and choose the other.")
+    static let joinTwins = text("join.twins", "Two devices here have the same name. If the code is wrong for one, choose the other.")
+    static let joinYourServer = text("join.yourServer", "Is this your server?")
+    static let joinYourServerYes = text("join.yourServer.yes", "Yes, Continue")
+    static let joinNo = text("join.no", "No")
+    static let joinPanelTitle = text("join.panel.title", "Already have Dulcet on another device?")
+    static let joinPanelBody = text("join.panel.body", "Open Account there and choose Add a Device. Scan this, or type the code.")
+    static let joinPanelQR = text("join.panel.qr", "Square code for Dulcet on your other device")
+    static let joinContinueThere = text("join.continueThere", "Continue on your other device")
+    static let joinTooManyTries = text("join.tooManyTries", "That wasn’t the code. Check that you chose the right device.")
+    static let joinYourOtherDevice = text("join.yourOtherDevice", "your other device")
+    static let joinKindPhone = text("join.kind.phone", "Phone")
+    static let joinKindTablet = text("join.kind.tablet", "Tablet")
+    static let joinKindTV = text("join.kind.tv", "TV")
+    static let joinKindComputer = text("join.kind.computer", "Computer")
+    static let addDevice = text("join.add", "Add a Device")
+    static let addDeviceOpen = text("join.add.open", "Open Dulcet on the new device. A TV shows its code right away. Anywhere else, choose Sign In with Another Device.")
+    static let addDeviceOpenTV = text("join.add.open.tv", "On your phone, tablet, or Mac, open Dulcet, choose Sign In with Another Device, and pick this Apple TV. The code comes up here.")
+    static let addDeviceScan = text("join.add.scan", "Scan Its Code")
+    static let addDeviceCamera = text("join.add.camera", "Camera. Point it at the square code on the new device.")
+    static let addDeviceCameraOff = text("join.add.cameraOff", "To scan the code on it, turn on Camera for Dulcet in Settings.")
+    static let goBack = text("join.goBack", "Go Back")
+    static let addDeviceLooking = text("join.add.looking", "Looking for new devices…")
+    static let addDeviceNothingYet = text("join.add.nothing", "Nothing yet. Check that both devices are on the same Wi-Fi and that Dulcet is open on the new one.")
+    static let addDeviceFound = text("join.add.found", "New Devices")
+    static let addDeviceTypeThere = text("join.add.typeThere", "Type this code there. For your own devices only: it can play and change your library as you, and let in others.")
+    static let addDeviceAskKeys = text("join.add.ask.keys", "It can play and change your library as you, and let in other devices. It can’t change your password or the server. Only go on if that device is in front of you.")
+    static let addDeviceAskPassword = text("join.add.ask.password", "It gets your server’s address and your username, and asks for your password. Only go on if that device is in front of you.")
+    static let letItIn = text("join.add.letIn", "Let It In")
+    static let notNow = text("join.add.notNow", "Not Now")
+    static let addAnother = text("join.add.another", "Add Another Device")
+    static let joinNotReached = text("join.add.notReached", "Couldn’t reach it. Check that both devices are on the same Wi-Fi.")
+    static let joinUnreadable = text("join.add.unreadable", "That code can’t be read here. Update Dulcet on both devices, then scan it again.")
+    static let joinServerSaidNo = text("join.add.serverNo", "Your server didn’t let it in. Try again with a new code. If it happens again, sign in there with your password.")
+    static let joinNotValid = text("join.add.notValid", "That code isn’t valid any more. Use the one on the screen now.")
+    static let joinBrokeOffAgain = text("join.add.brokeOff", "The connection broke off. Try again.")
+    static let devices = text("devices.title", "Devices")
+    static let devicesNote = text("devices.note", "Devices that signed in with your password aren’t listed here. To sign those out, change your password.")
+    static let devicesNone = text("devices.none", "No device has been let in yet.")
+    static let devicesFailed = text("devices.failed", "Your devices couldn’t be loaded.")
+    static let thisDevice = text("devices.this", "This Device")
+    static let removeDevice = text("devices.remove", "Remove")
+    static let deviceUsedLately = text("devices.usedLately", "Used in the last hour")
+    static let removeDeviceBody = text("devices.remove.body", "It can’t use your server any more. Music already downloaded on it may stay there.")
+    static let joinServerBusy = text("join.serverBusy", "Your server is getting too many requests. Wait a minute, then try again.")
+    static let removeThisDeviceBody = text("devices.remove.this.body", "You’ll be signed out here, and music downloaded here is deleted.")
+    static let removeDeviceFailed = text("devices.remove.failed", "It couldn’t be removed. Try again.")
+    static func joinTheOther(_ name: String) -> String { formatted("join.theOther", "the other %@", name) }
+    static func joinEnter(_ device: String) -> String { formatted("join.enter", "Enter the code shown on %@", device) }
+    static func joinNoCode(_ device: String) -> String { formatted("join.noCode", "No code on %@ yet", device) }
+    static func joinNowLetIn(_ device: String) -> String { formatted("join.nowLetIn", "Now choose Let It In on %@.", device) }
+    static func joinAsksThere(_ this: String) -> String { formatted("join.asksThere", "It asks whether to let this %@ in.", this) }
+    static func joinRefused(_ this: String, by other: String) -> String { formatted("join.refused", "This %1$@ wasn’t let in on %2$@.", this, other) }
+    static func joinOtherServer(_ this: String) -> String { formatted("join.otherServer", "Something else answers at your server’s address. Connect this %@ to the same Wi-Fi as your other device, then try again.", this) }
+    static func joinServerSilent(_ this: String) -> String { formatted("join.serverSilent", "This %@ can’t reach your server right now, so it can’t let anybody in. Check that the server is on, then try again.", this) }
+    static func joinNoNetwork(_ this: String) -> String { formatted("join.noNetwork", "Connect this %@ to your home network, and a code for it comes up here.", this) }
+    static func joinServerNotReached(_ this: String) -> String { formatted("join.serverNotReached", "This %@ can’t reach your server. Check that both devices are on the same Wi-Fi.", this) }
+    static func joinNotApproved(_ this: String) -> String { formatted("join.notApproved", "Your server didn’t let this %@ in. Try again.", this) }
+    static func joinKeyFailed(_ this: String) -> String { formatted("join.keyFailed", "Your server let this %@ in, but signing in failed. If a proxy stands in front of the server, it may be removing the sign-in. Use your password instead.", this) }
+    static func joinBrokeOff(_ other: String) -> String { formatted("join.brokeOff", "The connection to %@ broke off. Try again.", other) }
+    static func joinWants(_ device: String) -> String { formatted("join.add.wants", "%@ wants to join", device) }
+    static func joinLetIn(_ device: String) -> String { formatted("join.add.question", "Let %@ in?", device) }
+    static func joinShowsNoCode(_ device: String) -> String { formatted("join.add.noCode", "%@ isn’t showing a code any more. Close Dulcet there and open it again.", device) }
+    static func joinIsIn(_ device: String, as user: String) -> String { formatted("join.add.isIn", "%1$@ is in as %2$@.", device, user) }
+    static func joinAsksPassword(_ device: String, of user: String) -> String { formatted("join.add.asksPassword", "%1$@ has the address. It asks for %2$@’s password.", device, user) }
+    static func joinCouldNotReach(_ device: String) -> String { formatted("join.add.couldNotReach", "%@ couldn’t reach your server. Connect it to the same Wi-Fi, then try again.", device) }
+    static func joinNoAnswer(_ device: String) -> String { formatted("join.add.noAnswer", "There was no answer, so %@ may or may not be in. Look there, and try again if it isn’t.", device) }
+    static func joinSomethingElse(_ device: String) -> String { formatted("join.add.somethingElse", "%@ isn’t in, although your server let something in. Look at Devices.", device) }
+    static func deviceLetInBy(_ device: String, on date: String) -> String { formatted("devices.letInBy", "Let in by %1$@ on %2$@", device, date) }
+    static func deviceLetIn(_ date: String) -> String { formatted("devices.letIn", "Let in on %@", date) }
+    static func deviceLastUsed(_ when: String) -> String { formatted("devices.lastUsed", "Last used %@", when) }
+    static func removeDeviceQuestion(_ device: String?) -> String { formatted("devices.remove.question", "Remove %@?", device ?? "") }
+    static func removeDeviceSpoken(_ device: String) -> String { "\(removeDevice), \(device)" }
+    static var addDeviceMenu: String { "\(addDevice)…" }
+    static var devicesMenu: String { "\(devices)…" }
+    static func joinNotice(_ notice: String?) -> String { notice ?? "" }
+    static func joinWrongHint(_ again: Bool) -> String { again ? joinWrong : "" }
+    /// A code the way it is read: three and three, and out loud one by one.
+    static func joinDigits(_ digits: String) -> String { "\(digits.prefix(3)) \(digits.suffix(3))" }
+    static func joinDigitsSpoken(_ digits: String) -> String { digits.map(String.init).joined(separator: " ") }
+    static func joinDigit(_ digits: String, at place: Int) -> String {
+        place < digits.count ? String(digits[digits.index(digits.startIndex, offsetBy: place)]) : " "
+    }
+}

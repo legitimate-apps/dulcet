@@ -18,7 +18,7 @@
 		</dict>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Dulcet connects to the music server you choose, which may be on your local network.</string>
+	<string>Dulcet connects to your music server and to your other devices with Dulcet, which may be on your local network.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
@@ -55,5 +55,11 @@
 			<string>com.legitimateapps.dulcet.queue-item</string>
 		</dict>
 	</array>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_dulcet._tcp</string>
+	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>Dulcet scans the code on a new device you want to sign in. No picture is kept.</string>
 </dict>
 </plist>

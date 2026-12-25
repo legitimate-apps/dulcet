@@ -157,6 +157,8 @@ public enum DulcetAccountFailureKind: String, CaseIterable, Sendable, Hashable {
     case knownServerError
     case unknownServerError
     case invalidCredentials
+    /// Somebody removed this device from the account's list, and the server it knows said so.
+    case deviceRemoved
     case tokenAuthenticationUnsupported
     case forbidden
     case unsupportedAuthenticationChallenge
@@ -189,7 +191,7 @@ public enum DulcetAccountFailureKind: String, CaseIterable, Sendable, Hashable {
             .protocol
         case .knownServerError, .unknownServerError, .unrecognizedFailure:
             .server
-        case .invalidCredentials, .tokenAuthenticationUnsupported, .forbidden,
+        case .invalidCredentials, .deviceRemoved, .tokenAuthenticationUnsupported, .forbidden,
              .unsupportedAuthenticationChallenge, .crossOriginRedirectRejected:
             .authentication
         case .capabilityUnsupported:

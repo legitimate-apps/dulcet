@@ -43,10 +43,14 @@
 	<string>public.app-category.music</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_dulcet._tcp</string>
+	</array>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026 Legitimate LLC. All rights reserved.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Dulcet connects to the music server you choose, which may be on your local network.</string>
+	<string>Dulcet connects to your music server and to your other devices with Dulcet, which may be on your local network.</string>
 	<key>SKIncludeConsumableInAppPurchaseHistory</key>
 	<true/>
 </dict>

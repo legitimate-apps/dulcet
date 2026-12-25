@@ -112,6 +112,34 @@ struct DulcetAccountConnectionView: View {
             .lowercased().hasPrefix("http://")
     }
 
+    /// Nobody is signed in here, nothing is saved, and nothing is on its way.
+    private var isSignedOut: Bool {
+        guard store.snapshot.accountRemoval == .idle else { return false }
+        switch shownConnection { case .idle, .failed: return true; case .saved, .connecting, .connected: return false }
+    }
+
+    private var isRefused: Bool { store.offersSignOutWhileRefused }
+
+#if os(tvOS)
+    private var tvSignOutSection: some View {
+        Section {
+            // An ordinary row: the system's destructive row draws dim text on Apple TV,
+            // which reads as disabled. The confirmation's own button stays destructive.
+            Button {
+                showingSignOutConfirmation = true
+            } label: {
+                Label {
+                    Text(DulcetStrings.signOut)
+                } icon: {
+                    Image(systemName: "rectangle.portrait.and.arrow.right")
+                        .dulcetForeground(.dangerIconOnWindow)
+                }
+            }
+            .accessibilityIdentifier("dulcet.account.signOut")
+        }
+    }
+#endif
+
     private var savedServerName: String? {
         if case let .saved(serverName) = shownConnection { return serverName }
         return nil
@@ -122,7 +150,7 @@ struct DulcetAccountConnectionView: View {
         case .connecting: DulcetStrings.cancel
         case let .failed(failure):
             switch failure.kind {
-            case .invalidCredentials: DulcetStrings.signInAgain
+            case .invalidCredentials, .deviceRemoved: DulcetStrings.signInAgain
             case .transportUnreachable, .transportTimeout: DulcetStrings.tryAgain
             default: DulcetStrings.signIn
             }
@@ -312,6 +340,7 @@ struct DulcetAccountConnectionView: View {
         .onChange(of: focusedControl) { _, current in
             focusDidChange?(current)
         }
+        .modifier(DulcetAccountJoining(store: store, isSignedOut: isSignedOut) { moveFocus(to: .password) })
         .confirmationDialog(
             signOutConfirmationTitle,
             isPresented: $showingSignOutConfirmation,
@@ -765,6 +794,8 @@ struct DulcetAccountConnectionView: View {
         // One grouped form in every state, as tvOS Settings draws a page: secondary-text section
         // headers over full-width focusable rows, one type scale, and content that scrolls below
         // the page title rather than under it.
+        HStack(spacing: DulcetSpacing.xl) {
+        if isSignedOut, let joining = store.joining?.joining { DulcetJoinPanel(joining: joining).frame(width: DulcetMetrics.joinPanelWidth).padding(.leading, DulcetSpacing.xl) }
         Form {
             Section {
                 Text(DulcetStrings.accountSection)
@@ -790,27 +821,14 @@ struct DulcetAccountConnectionView: View {
                     .accessibilityIdentifier("dulcet.account.connected")
                 }
                 connectionsFormSection
+                DulcetDeviceRows(store: store)
                 Section {
                     NavigationLink { DulcetPlaybackSettingsPage(store: store) }
                     label: { Label(DulcetStrings.playbackSettings, systemImage: "play.circle") }
                         .accessibilityIdentifier("dulcet.account.playback")
                 }
                 savedServerSection
-                Section {
-                    // An ordinary row: the system's destructive row draws dim text on Apple TV,
-                    // which reads as disabled. The confirmation's own button stays destructive.
-                    Button {
-                        showingSignOutConfirmation = true
-                    } label: {
-                        Label {
-                            Text(DulcetStrings.signOut)
-                        } icon: {
-                            Image(systemName: "rectangle.portrait.and.arrow.right")
-                                .dulcetForeground(.dangerIconOnWindow)
-                        }
-                    }
-                    .accessibilityIdentifier("dulcet.account.signOut")
-                }
+                tvSignOutSection
             } else if store.snapshot.accountRemoval == .removing {
                 Section { accountRemovalProgress }
             } else {
@@ -822,10 +840,12 @@ struct DulcetAccountConnectionView: View {
                 connectionsFormSection
                 tvConnectionForm
                 if savedServerName == nil && !isFailure { tvStatusSection }
+                if isRefused { tvSignOutSection }
             }
         }
         .frame(maxWidth: 1200)
         .frame(maxWidth: .infinity)
+        }
         .focusScope(accountFocusScope)
         .background(DulcetTVStationaryTabBar())
         .accessibilityIdentifier("dulcet.account.settingsForm")
@@ -940,6 +960,7 @@ struct DulcetAccountConnectionView: View {
                 }
                 .accessibilityHint(store.librarySession?.serverReportsNoEpoch == true ? DulcetStrings.readerNoEpoch : String())
                 connectionsFormSection
+                DulcetDeviceRows(store: store)
 #if !os(macOS)
                 // A Mac reaches these as its Settings window's own panes, never as links here.
                 Section {
@@ -988,6 +1009,7 @@ struct DulcetAccountConnectionView: View {
                         DulcetSettingNote(DulcetStrings.savedAccountReconnectBody)
                     }
                 }
+                if isSignedOut { DulcetJoinRow(store: store) }
                 savedServerSection
                 connectionsFormSection
                 Section {
@@ -1032,7 +1054,7 @@ struct DulcetAccountConnectionView: View {
             // Outside the branches above: as one row in both, going on or offline leaves its page open.
             if store.snapshot.accountRemoval == .idle { supportRow }
 #endif
-            if store.snapshot.accountRemoval == .idle, case .connected = store.snapshot.accountConnection {
+            if store.snapshot.accountRemoval == .idle, store.snapshot.accountConnection.isConnected || isRefused {
                 Section {
                     signOutButton
                 }

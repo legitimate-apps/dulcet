@@ -27,6 +27,27 @@ enum DulcetSpacing {
 }
 
 enum DulcetMetrics {
+    /// Signing in with another device: a page's column, the Mac's sheet, and the boxes of a six-digit code.
+#if os(tvOS)
+    static let joinPageWidth: CGFloat = 1000
+    static let joinSquareSize: CGFloat = 340
+    static let joinDigitsSize: CGFloat = 88
+#else
+    static let joinPageWidth: CGFloat = 420
+    static let joinSquareSize: CGFloat = 176
+    static let joinDigitsSize: CGFloat = 44
+#endif
+    static let joinLargeDigitsSize: CGFloat = 56
+    static let joinPanelWidth: CGFloat = 560
+    static let joinSheetSize = CGSize(width: 460, height: 520)
+    static let joinSquareCornerRadius: CGFloat = 16
+    static let joinSymbolSize: CGFloat = 48
+    static let joinButtonMinHeight: CGFloat = 32
+    static let joinBoxSize = CGSize(width: 48, height: 60)
+    static let joinBoxDigitSize: CGFloat = 30
+    static let joinBoxCornerRadius: CGFloat = 10
+    /// A form on a television, in the middle of the screen.
+    static let tvFormWidth: CGFloat = 1200
     static let sidebarMinWidth: CGFloat = 210
     /// Keeps a list from touching the sidebar, so that it ends there and does not run on beneath it.
     static let listSidebarGap: CGFloat = 1

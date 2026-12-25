@@ -99,6 +99,7 @@ public struct DulcetRootView: View {
         .environment(store)
         .background(DulcetMacSpaceKey(store: store))
         .modifier(DulcetMacPlaylistDialogs(store: store))
+        .modifier(DulcetJoinNotice(model: store.joining))
         .dulcetPlainWindowToolbar()
         .tint(.dulcetAccent)
         .dulcetUIProofMarkers()
@@ -111,6 +112,8 @@ public struct DulcetRootView: View {
             }
         }
         .environment(\.dulcetOpenAccount, { accountPresented = true })
+        .onChange(of: accountPresented) { _, shows in if !shows { store.joining?.accountClosed() } }
+        .modifier(DulcetJoinNotice(model: store.joining, shows: !accountPresented))
         .sheet(isPresented: $accountPresented) {
             NavigationStack {
                 DulcetAccountConnectionView(store: store)
@@ -156,6 +159,7 @@ public struct DulcetRootView: View {
             }
         }
         .modifier(DulcetLibrarySessionChrome(store: store, scenePhase: scenePhase))
+        .modifier(DulcetJoinNotice(model: store.joining))
         .preferredColorScheme(proofColorScheme)
         .environment(\.dynamicTypeSize, proofTextSize)
         .environment(store)

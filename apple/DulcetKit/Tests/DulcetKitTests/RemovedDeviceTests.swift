@@ -1,0 +1,128 @@
+import Foundation
+import Testing
+@testable import DulcetKit
+
+/// A device that was let in with a key of its own, and whose key the server no longer takes.
+@MainActor
+struct RemovedDeviceTests {
+    private let saved = DulcetAccountConnectRequest(serverURL: "https://music.example.invalid", username: "sam", password: "dulcet_dk_1.key@home", allowLocalHTTP: false)
+    private let connector = ControlledAccountConnector(), downloads = ControlledDownloadController(onRemove: {})
+
+    /// Launched with its saved account, whose reconnect has just begun.
+    private func launched(_ request: DulcetAccountConnectRequest) throws -> (store: DulcetPresentationStore, credentials: SavedServerMemoryCredentials) {
+        let credentials = SavedServerMemoryCredentials()
+        try credentials.save(request, providerInstanceID: "here", serverIdentity: "")
+        let store = DulcetPresentationStore(source: DulcetAccountDataSource(connector: connector, credentialStore: credentials, downloadController: downloads))
+        if connector.requests.isEmpty { store.submitAccountConnection() }
+        #expect(connector.requests == [request])
+        return (store, credentials)
+    }
+    private func fail(_ kind: DulcetAccountFailureKind) {
+        connector.complete(.failed(DulcetAccountErrorPresenter.presentation(for: .init(kind: kind, serverName: "Music"))))
+    }
+
+    /// Whoever read a key on an open network could remove the others with it. Signing out gives up what is kept here, as always.
+    @Test func aRemovedDeviceSaysSoAndKeepsItsMusicUntilItSignsOut() async throws {
+        let (store, credentials) = try launched(saved)
+        fail(.deviceRemoved)
+        for _ in 0..<50 { await Task.yield() }
+        #expect(downloads.removeAccountDataCount == 0)
+        #expect(try credentials.load() == saved)
+        guard case .failed(let words) = store.snapshot.accountConnection else { Issue.record("It doesn't say why"); return }
+        #expect(words.kind == .deviceRemoved)
+        #expect(store.accountServerURL == saved.serverURL && store.accountUsername == "sam" && store.accountPassword.isEmpty)
+        #expect(store.offersSignOutWhileRefused)
+        store.removeAccount()
+        for _ in 0..<500 where (try? credentials.load()) != nil || store.snapshot.accountRemoval == .removing { await Task.yield() }
+        #expect(downloads.removeAccountDataCount == 1)
+        #expect((try? credentials.load()) == nil)
+    }
+
+    /// Refused on the way to another server, whoever signs out would lose the one in use.
+    @Test func aRefusalElsewhereOffersNoSignOutHere() async throws {
+        let credentials = SavedServerMemoryCredentials()
+        let other = DulcetAccountConnectRequest(serverURL: "https://other.example.invalid", username: "sam", password: "dulcet_dk_9.key@there", allowLocalHTTP: false)
+        try credentials.save(other, providerInstanceID: "there", serverIdentity: "")
+        try credentials.save(saved, providerInstanceID: "here", serverIdentity: "")
+        let store = DulcetPresentationStore(source: DulcetAccountDataSource(connector: connector, credentialStore: credentials, downloadController: downloads))
+        store.selectSavedServer("there")
+        #expect(connector.requests.last == other)
+        fail(.deviceRemoved)
+        #expect(!store.offersSignOutWhileRefused)
+        store.removeAccount()
+        for _ in 0..<50 { await Task.yield() }
+        #expect(downloads.removeAccountDataCount == 0)
+        #expect(credentials.savedProviderInstanceIDs.count == 2)
+    }
+
+    /// Error 44 can come from anything in front of the server too. Only the password is asked for.
+    @Test func anEndedKeyDeletesNothing() async throws {
+        let (store, credentials) = try launched(saved)
+        fail(.invalidCredentials)
+        for _ in 0..<50 { await Task.yield() }
+        #expect(downloads.removeAccountDataCount == 0)
+        #expect(try credentials.load() == saved)
+        guard case .failed(let words) = store.snapshot.accountConnection else { Issue.record("It doesn't say why"); return }
+        #expect(words.kind == .invalidCredentials && !words.title.contains("Password"), "Nobody typed one")
+        #expect(store.accountServerURL == saved.serverURL && store.accountUsername == "sam" && store.accountPassword.isEmpty, "The key isn't left in the field")
+    }
+
+    /// An account with a password never loses anything to that answer.
+    @Test func aPasswordAccountIsNeverForgotten() async throws {
+        let request = DulcetAccountConnectRequest(serverURL: saved.serverURL, username: "sam", password: "a password", allowLocalHTTP: false)
+        let (_, credentials) = try launched(request)
+        fail(.deviceRemoved)
+        for _ in 0..<50 { await Task.yield() }
+        #expect(downloads.removeAccountDataCount == 0)
+        #expect(try credentials.load() == request)
+    }
+
+    /// The Keychain can fail for one account, or have lost it. What the others hold stays good.
+    @Test(arguments: [DulcetCredentialStoreError.unexpectedStatus(-25308), .credentialMissing])
+    func anAccountThatCannotBeReadEndsNoOtherKey(_ failure: DulcetCredentialStoreError) throws {
+        let credentials = SavedServerMemoryCredentials()
+        let other = DulcetAccountConnectRequest(serverURL: "https://other.example.invalid", username: "sam", password: "dulcet_dk_9.key@there", allowLocalHTTP: false)
+        try credentials.save(other, providerInstanceID: "there", serverIdentity: "")
+        try credentials.save(saved, providerInstanceID: "here", serverIdentity: "")
+        let source = DulcetAccountDataSource(connector: connector, credentialStore: credentials, downloadController: downloads)
+        var ended: [String] = []
+        source.onKeyDropped = { ended.append($0.password) }
+        let store = DulcetPresentationStore(source: source)
+        if connector.requests.isEmpty { store.submitAccountConnection() }
+        credentials.failures["here"] = failure
+        store.fillIn(.init(serverURL: saved.serverURL, username: "sam", password: "dulcet_dk_2.key@home", allowLocalHTTP: false))
+        store.submitAccountConnection()
+        fail(.invalidCredentials)
+        #expect(!ended.contains(other.password))
+        #expect(failure == .credentialMissing || ended.isEmpty)
+    }
+
+    /// A key nobody holds would stand in the list of devices, and work.
+    @Test func aKeyThatIsNotKeptOrWasReplacedEnds() async throws {
+        let credentials = SavedServerMemoryCredentials()
+        try credentials.save(saved, providerInstanceID: "here", serverIdentity: "")
+        let source = DulcetAccountDataSource(connector: connector, credentialStore: credentials, downloadController: downloads)
+        var ended: [String] = []
+        source.onKeyDropped = { ended.append($0.password) }
+        let store = DulcetPresentationStore(source: source)
+        func letIn(_ key: String) {
+            store.fillIn(.init(serverURL: saved.serverURL, username: "sam", password: key, allowLocalHTTP: false))
+            store.submitAccountConnection()
+        }
+        store.cancelAccountConnection()
+        #expect(ended.isEmpty, "The saved one stays, whatever is cancelled")
+        letIn("dulcet_dk_2.key@home")
+        fail(.transportTimeout)
+        #expect(ended.isEmpty, "The server is only out of reach: the same key is tried again")
+        letIn("dulcet_dk_2.key@home")
+        store.cancelAccountConnection()
+        #expect(ended == ["dulcet_dk_2.key@home"] && store.accountPassword.isEmpty)
+        letIn("dulcet_dk_3.key@home")
+        fail(.invalidCredentials)
+        #expect(ended.last == "dulcet_dk_3.key@home" && ended.count == 2)
+        letIn("dulcet_dk_4.key@home")
+        connector.complete(.connected(.init(serverName: "Music", normalizedServerURL: saved.serverURL, canonicalUsername: "sam")))
+        #expect(try credentials.load()?.password == "dulcet_dk_4.key@home")
+        #expect(ended.last == saved.password && ended.count == 3, "The new one took its place")
+    }
+}

@@ -385,6 +385,10 @@ enum DulcetAppleProduction {
         DulcetSurfacePublisher.shared.attach(store)
         store.likeCommandDriver = DulcetLikeCommandDriver(store: store)
         store.connectionsManager = connections
+        let joining = DulcetJoinModel(serving: DulcetCoreJoining(credentials: credentialStore, connections: connections))
+        store.joining = joining
+        accountSource.onAccountEnding = { joining.leave() }
+        accountSource.onKeyDropped = { joining.end($0) }
         #if os(iOS) || os(macOS)
         store.listenTogether = DulcetListening(player: playbackController) { [weak connections] in connections?.activeServer }
         #endif
@@ -397,7 +401,7 @@ enum DulcetAppleProduction {
         store.support = makeSupport()
         let serverAdmin = DulcetCoreServerAdministration.model(credentialStore: credentialStore)
         store.serverAdmin = serverAdmin
-        accountSource.onAccountEnding = { serverAdmin.end() }
+        accountSource.onAccountEnding = { serverAdmin.end(); joining.leave() }
         #endif
         store.listeningSetting = listening
         store.dolbyAtmosSetting = dolbyAtmos
