@@ -154,12 +154,13 @@ struct DulcetServiceHintCard: View {
     @ViewBuilder
     private func fan(_ count: Int, size: CGFloat, overlap: CGFloat) -> some View {
         let songs = hint.songs.prefix(count)
-        if !songs.isEmpty, let server = store.librarySession?.account?.providerInstanceID {
+        if !songs.isEmpty {
+            let server = store.librarySession?.account?.providerInstanceID
             HStack(spacing: -overlap) {
                 ForEach(songs) { song in
                     DulcetArtworkView(artwork: DulcetArtwork(
                         seed: song.id, palette: .indigoCoral,
-                        remoteReference: song.artworkID.map { DulcetArtworkReference(serverID: server, artworkKey: $0) }), size: size)
+                        remoteReference: server.flatMap { server in song.artworkID.map { DulcetArtworkReference(serverID: server, artworkKey: $0) } }), size: size)
                         .padding(DulcetMetrics.serviceHintCoverRing)
                         .background(Color.dulcetWindow, in: RoundedRectangle(
                             cornerRadius: DulcetMetrics.artworkCornerRadius(forSize: size) + DulcetMetrics.serviceHintCoverRing, style: .continuous))
