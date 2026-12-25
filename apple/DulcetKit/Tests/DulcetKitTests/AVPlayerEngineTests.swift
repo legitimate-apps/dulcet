@@ -67,7 +67,7 @@ struct SoundCheckEngineTests {
     @Test
     func twoListenersPauseSeekSkipAndEndTogether() async throws {
         guard #available(macOS 26, iOS 26, tvOS 26, *) else { return }
-        let medium = AVPlaybackCoordinationMedium()
+        nonisolated(unsafe) let medium = AVPlaybackCoordinationMedium()
         struct Listener { let player: AVQueuePlayer, engine: DulcetAVPlayerEngine, events: PlaybackEventRecorder }
         let both: [Listener] = (0..<2).map { _ in
             let player = AVQueuePlayer()
