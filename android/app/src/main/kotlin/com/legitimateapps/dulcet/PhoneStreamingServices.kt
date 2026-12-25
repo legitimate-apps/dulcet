@@ -64,6 +64,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import com.legitimateapps.dulcet.ui.streamingServiceName
 import com.legitimateapps.dulcet.core.StreamingAnswer
 import com.legitimateapps.dulcet.core.StreamingConnection
 import com.legitimateapps.dulcet.core.StreamingField

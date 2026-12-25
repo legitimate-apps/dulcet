@@ -1,0 +1,792 @@
+{
+  "schemaVersion": 1,
+  "suite": "join-exchange",
+  "sources": [
+    "draft-irtf-cfrg-cpace-21 Appendix B.1",
+    "RFC 9380 Appendix J.4",
+    "an independent calculation"
+  ],
+  "cases": [
+    {
+      "id": "join-exchange.map-rfc9380-1",
+      "operation": "map",
+      "input": {
+        "bytes": "6a5a647fd9b4fb5bc0a99286e165330b74a6f5ad6c5e106ca1f0feb8a7e85f00"
+      },
+      "expected": "984f90bb6195e29b163c31283bb96c9ac0e29e6ef36cbf7c70644c860cdfb436"
+    },
+    {
+      "id": "join-exchange.map-rfc9380-2",
+      "operation": "map",
+      "input": {
+        "bytes": "7dbc054e99e0749eac661053d329789f0844c0cadf8cfa098f74a3c721d0be49"
+      },
+      "expected": "c1ea10be78ece1b5b761167918d69a610bd9486f5f1600fa70796b056ed8b316"
+    },
+    {
+      "id": "join-exchange.map-rfc9380-3",
+      "operation": "map",
+      "input": {
+        "bytes": "60d12373f12d78219b93741872039f95b235148e0a296c1b3d6da25b48b71264"
+      },
+      "expected": "ad3365f8981ab9e625730eea7a56600885642151ac356c32728826fead3dde71"
+    },
+    {
+      "id": "join-exchange.map-rfc9380-4",
+      "operation": "map",
+      "input": {
+        "bytes": "b5e1c9e08801dfa88e5f11faf2b54bf6478db5bdfa3f618655bb1bf19039125e"
+      },
+      "expected": "f01dea6c5db6c57f58edd88bddef449727ab19265ff481a3dab58f195ad4947a"
+    },
+    {
+      "id": "join-exchange.map-rfc9380-5",
+      "operation": "map",
+      "input": {
+        "bytes": "7d6d3d88ec568baa6954acb341f9c68f55d0d11eb10fac60bfa3a75de881f420"
+      },
+      "expected": "703991eec5d05fc1cdb9f9c973e637e41350bcf218286fe38e919b69e206d602"
+    },
+    {
+      "id": "join-exchange.map-rfc9380-6",
+      "operation": "map",
+      "input": {
+        "bytes": "1a265202fdb0aa65e14c0ad1c9777017ee9b811988052ec0d8b5a2c6beed4713"
+      },
+      "expected": "2bdba0d97eaedad089a0f257774e490b3c850201efbe2f2b0b5c503a7814a13f"
+    },
+    {
+      "id": "join-exchange.map-rfc9380-7",
+      "operation": "map",
+      "input": {
+        "bytes": "b651e85acee2a7ab40e1607ea9d5252371ede7ce0561889d38633e665b52365c"
+      },
+      "expected": "64c2e0464d6fe8c78c888f0ef3478f3636ec39cb8fa9df0ac43945f3db9dc27e"
+    },
+    {
+      "id": "join-exchange.map-rfc9380-8",
+      "operation": "map",
+      "input": {
+        "bytes": "b287f268d9e3c9d56528e8fd5410db82ab8013be07572fd3219a6d1c6cb4c724"
+      },
+      "expected": "caeaead116ef2fa297f964f0a6d2d616832632b9a62b9e77411ef62190060457"
+    },
+    {
+      "id": "join-exchange.map-rfc9380-9",
+      "operation": "map",
+      "input": {
+        "bytes": "19acd4c0b61cf39dedb85f1e01c8f987806dec9da5fae7b10b8a4300eb53855e"
+      },
+      "expected": "180ce646e171f2018a967a0293e5eb0d27703711b661bd4a693621a3b76f5030"
+    },
+    {
+      "id": "join-exchange.map-rfc9380-10",
+      "operation": "map",
+      "input": {
+        "bytes": "65948620ed7fd0012544c5091ba8578198ca523ba2993991789a7e25fd577d01"
+      },
+      "expected": "4587a91a1a34245734ac423dbb97c7c0928105a6a90f9c44b71a8d989b0e9238"
+    },
+    {
+      "id": "join-exchange.map-rfc9380-11",
+      "operation": "map",
+      "input": {
+        "bytes": "cd93505bd44881471aa9717ef2e6556ec2273460a602385228031f642b898d60"
+      },
+      "expected": "5be6c12167568f728512ebd2bbccb96068ea92cc0fc1f3973d765eda22521251"
+    },
+    {
+      "id": "join-exchange.map-rfc9380-12",
+      "operation": "map",
+      "input": {
+        "bytes": "a58dcabe9a1d3dd6d1d734022350af6185e64b058dcc32f2a7eabf9424b2f546"
+      },
+      "expected": "eb6e3e7fef21a95cf7dcf8ef27d9dca0b59bc4189c06af2bb9ccb08ce0d1567d"
+    },
+    {
+      "id": "join-exchange.map-rfc9380-13",
+      "operation": "map",
+      "input": {
+        "bytes": "aa0aa452d2e5e8f9500da5ef6732b3c3662d86331c11187ece6637440ce45f23"
+      },
+      "expected": "0fe9ab3c2ba71946befa626c49ee0b68c8a1c2e7507140e8793d88c9b966be3f"
+    },
+    {
+      "id": "join-exchange.map-rfc9380-14",
+      "operation": "map",
+      "input": {
+        "bytes": "5b6ff495ceddc5ef6926522fe32df848d2eed6e3db4dd09bda3b4644a5921e00"
+      },
+      "expected": "8396f14ff8260d372f96321c4b633e6a6edb57e840ec195d3800e79db80b7e22"
+    },
+    {
+      "id": "join-exchange.map-rfc9380-15",
+      "operation": "map",
+      "input": {
+        "bytes": "19dc53c5bd29a7d6638d9cac7b5c3007f793332087f91a299235669fafa1681a"
+      },
+      "expected": "96d16b2f47388d54e9e6fc668168c0ece81e25ab8a8913607b5f4de51e65cd3b"
+    },
+    {
+      "id": "join-exchange.map-zero",
+      "operation": "map",
+      "input": {
+        "bytes": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "expected": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "id": "join-exchange.map-one",
+      "operation": "map",
+      "input": {
+        "bytes": "0100000000000000000000000000000000000000000000000000000000000000"
+      },
+      "expected": "9cdb525555555555555555555555555555555555555555555555555555555555"
+    },
+    {
+      "id": "join-exchange.map-two",
+      "operation": "map",
+      "input": {
+        "bytes": "0200000000000000000000000000000000000000000000000000000000000000"
+      },
+      "expected": "b349328ee3388ee3388ee3388ee3388ee3388ee3388ee3388ee3388ee3388e63"
+    },
+    {
+      "id": "join-exchange.map-p-minus-1",
+      "operation": "map",
+      "input": {
+        "bytes": "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"
+      },
+      "expected": "9cdb525555555555555555555555555555555555555555555555555555555555"
+    },
+    {
+      "id": "join-exchange.map-p",
+      "operation": "map",
+      "input": {
+        "bytes": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"
+      },
+      "expected": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "id": "join-exchange.map-p-plus-1",
+      "operation": "map",
+      "input": {
+        "bytes": "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"
+      },
+      "expected": "9cdb525555555555555555555555555555555555555555555555555555555555"
+    },
+    {
+      "id": "join-exchange.map-2-255-minus-1",
+      "operation": "map",
+      "input": {
+        "bytes": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"
+      },
+      "expected": "1e5942dd97c756040d27755f1e5b11349cd47d796c45d07052f7e5b11541c349"
+    },
+    {
+      "id": "join-exchange.map-2-255",
+      "operation": "map",
+      "input": {
+        "bytes": "0000000000000000000000000000000000000000000000000000000000000080"
+      },
+      "expected": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "id": "join-exchange.map-2-256-minus-1",
+      "operation": "map",
+      "input": {
+        "bytes": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      },
+      "expected": "1e5942dd97c756040d27755f1e5b11349cd47d796c45d07052f7e5b11541c349"
+    },
+    {
+      "id": "join-exchange.map-half-p",
+      "operation": "map",
+      "input": {
+        "bytes": "f6ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff3f"
+      },
+      "expected": "9cdb525555555555555555555555555555555555555555555555555555555555"
+    },
+    {
+      "id": "join-exchange.map-2-32-minus-1",
+      "operation": "map",
+      "input": {
+        "bytes": "ffffffff00000000000000000000000000000000000000000000000000000000"
+      },
+      "expected": "cb637eab6524e4f69dfad6d68ee0db79aad99568d9e1dfe45af11b963dab3a5a"
+    },
+    {
+      "id": "join-exchange.map-2-224",
+      "operation": "map",
+      "input": {
+        "bytes": "0000000000000000000000000000000000000000000000000000000001000000"
+      },
+      "expected": "1ccae8529840b263fe80e5e2a59e1ade8fbdd842c526161d5d9daf60c7d21467"
+    },
+    {
+      "id": "join-exchange.map-2-256-minus-38",
+      "operation": "map",
+      "input": {
+        "bytes": "daffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      },
+      "expected": "8850773553773553773553773553773553773553773553773553773553773553"
+    },
+    {
+      "id": "join-exchange.map-many",
+      "operation": "map-many",
+      "input": {
+        "seed": "6a6f696e206d6170",
+        "count": 500
+      },
+      "expected": "8ba668dbda4472a84e7184977e296bcb8529e9bae96bd565bdafa154c0e12636"
+    },
+    {
+      "id": "join-exchange.draft-generator",
+      "operation": "generator",
+      "input": {
+        "secret": "50617373776f7264",
+        "ci": "0b415f696e69746961746f720b425f726573706f6e646572",
+        "sid": "7e4b4791d6a8ef019b936c79fb7f2c57"
+      },
+      "expected": {
+        "string": "0843506163653235350850617373776f72646d00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000180b415f696e69746961746f720b425f726573706f6e646572107e4b4791d6a8ef019b936c79fb7f2c57",
+        "point": "d04bf6d41f6a289632a2e929fa29bebd51092512a7829fdde7d314b62f05a73f"
+      }
+    },
+    {
+      "id": "join-exchange.draft-multiply-a",
+      "operation": "multiply",
+      "input": {
+        "scalar": "21b4f4bd9e64ed355c3eb676a28ebedaf6d8f17bdc365995b319097153044080",
+        "point": "d04bf6d41f6a289632a2e929fa29bebd51092512a7829fdde7d314b62f05a73f"
+      },
+      "expected": "1d13c89278cdadd826f6d8d7f887701430f8380ddc17611cdd6dc989ce0c9f32"
+    },
+    {
+      "id": "join-exchange.draft-multiply-b",
+      "operation": "multiply",
+      "input": {
+        "scalar": "848b0779ff415f0af4ea14df9dd1d3c29ac41d836c7808896c4eba19c51ac40a",
+        "point": "d04bf6d41f6a289632a2e929fa29bebd51092512a7829fdde7d314b62f05a73f"
+      },
+      "expected": "248cccf6d5cdc3646f0ad593f9e6cef4e69d4945f8372e623512ecea32185623"
+    },
+    {
+      "id": "join-exchange.draft-multiply-k-a",
+      "operation": "multiply",
+      "input": {
+        "scalar": "21b4f4bd9e64ed355c3eb676a28ebedaf6d8f17bdc365995b319097153044080",
+        "point": "248cccf6d5cdc3646f0ad593f9e6cef4e69d4945f8372e623512ecea32185623"
+      },
+      "expected": "5b067effbdc0b2a0e1d907b21ebb25cfedb96a852179a847c37e43ee71322c6b"
+    },
+    {
+      "id": "join-exchange.draft-multiply-k-b",
+      "operation": "multiply",
+      "input": {
+        "scalar": "848b0779ff415f0af4ea14df9dd1d3c29ac41d836c7808896c4eba19c51ac40a",
+        "point": "1d13c89278cdadd826f6d8d7f887701430f8380ddc17611cdd6dc989ce0c9f32"
+      },
+      "expected": "5b067effbdc0b2a0e1d907b21ebb25cfedb96a852179a847c37e43ee71322c6b"
+    },
+    {
+      "id": "join-exchange.draft-isk",
+      "operation": "isk",
+      "input": {
+        "sid": "7e4b4791d6a8ef019b936c79fb7f2c57",
+        "k": "5b067effbdc0b2a0e1d907b21ebb25cfedb96a852179a847c37e43ee71322c6b",
+        "ya": "1d13c89278cdadd826f6d8d7f887701430f8380ddc17611cdd6dc989ce0c9f32",
+        "ada": "414461",
+        "yb": "248cccf6d5cdc3646f0ad593f9e6cef4e69d4945f8372e623512ecea32185623",
+        "adb": "414462"
+      },
+      "expected": "6e19b875f7a561d6b3ca3dbb9ef42ac55de3e717881018204b8922b4d5e53bb2aa82c300bea7b65d2b671da71922ddf6472301b79bc270adfa8bf413285f2263"
+    },
+    {
+      "id": "join-exchange.draft-low-order-u0",
+      "operation": "multiply",
+      "input": {
+        "scalar": "af46e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449aff",
+        "point": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "expected": "badPeerKey"
+    },
+    {
+      "id": "join-exchange.draft-low-order-u1",
+      "operation": "multiply",
+      "input": {
+        "scalar": "af46e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449aff",
+        "point": "0100000000000000000000000000000000000000000000000000000000000000"
+      },
+      "expected": "badPeerKey"
+    },
+    {
+      "id": "join-exchange.draft-low-order-u2",
+      "operation": "multiply",
+      "input": {
+        "scalar": "af46e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449aff",
+        "point": "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"
+      },
+      "expected": "badPeerKey"
+    },
+    {
+      "id": "join-exchange.draft-low-order-u3",
+      "operation": "multiply",
+      "input": {
+        "scalar": "af46e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449aff",
+        "point": "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800"
+      },
+      "expected": "badPeerKey"
+    },
+    {
+      "id": "join-exchange.draft-low-order-u4",
+      "operation": "multiply",
+      "input": {
+        "scalar": "af46e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449aff",
+        "point": "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157"
+      },
+      "expected": "badPeerKey"
+    },
+    {
+      "id": "join-exchange.draft-low-order-u5",
+      "operation": "multiply",
+      "input": {
+        "scalar": "af46e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449aff",
+        "point": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"
+      },
+      "expected": "badPeerKey"
+    },
+    {
+      "id": "join-exchange.draft-low-order-u6",
+      "operation": "multiply",
+      "input": {
+        "scalar": "af46e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449aff",
+        "point": "daffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      },
+      "expected": "d8e2c776bbacd510d09fd9278b7edcd25fc5ae9adfba3b6e040e8d3b71b21806"
+    },
+    {
+      "id": "join-exchange.draft-low-order-u7",
+      "operation": "multiply",
+      "input": {
+        "scalar": "af46e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449aff",
+        "point": "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"
+      },
+      "expected": "badPeerKey"
+    },
+    {
+      "id": "join-exchange.draft-low-order-u8",
+      "operation": "multiply",
+      "input": {
+        "scalar": "af46e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449aff",
+        "point": "dbffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      },
+      "expected": "c85c655ebe8be44ba9c0ffde69f2fe10194458d137f09bbff725ce58803cdb38"
+    },
+    {
+      "id": "join-exchange.draft-low-order-u9",
+      "operation": "multiply",
+      "input": {
+        "scalar": "af46e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449aff",
+        "point": "d9ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      },
+      "expected": "db64dafa9b8fdd136914e61461935fe92aa372cb056314e1231bc4ec12417456"
+    },
+    {
+      "id": "join-exchange.draft-low-order-ua",
+      "operation": "multiply",
+      "input": {
+        "scalar": "af46e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449aff",
+        "point": "cdeb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b880"
+      },
+      "expected": "e062dcd5376d58297be2618c7498f55baa07d7e03184e8aada20bca28888bf7a"
+    },
+    {
+      "id": "join-exchange.draft-low-order-ub",
+      "operation": "multiply",
+      "input": {
+        "scalar": "af46e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449aff",
+        "point": "4c9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f11d7"
+      },
+      "expected": "993c6ad11c4c29da9a56f7691fd0ff8d732e49de6250b6c2e80003ff4629a175"
+    },
+    {
+      "id": "join-exchange.code-from-the-helper",
+      "operation": "exchange",
+      "input": {
+        "app": "app-one",
+        "kind": "code",
+        "shownBy": "helper",
+        "secret": "343832393133",
+        "joinerNonce": "8ce29a0d2319d25548bced33a603e1fe",
+        "helperNonce": "b75e63b9f356d63937dab3e2c4dd9f3f",
+        "joinerHello": "{\"t\":\"hello\",\"v\":1,\"app\":\"app-one\",\"kind\":\"phone\",\"name\":\"iPhone\",\"nonce\":\"8ce29a0d2319d25548bced33a603e1fe\"}",
+        "helperHello": "{\"t\":\"hello\",\"v\":1,\"app\":\"app-one\",\"kind\":\"tv\",\"name\":\"Living room TV\",\"nonce\":\"b75e63b9f356d63937dab3e2c4dd9f3f\"}",
+        "joinerScalar": "8df9a1ed2c75f03df9be7483f80ec89e8d1702446109af99ae3a9185c9798aee",
+        "helperScalar": "626b35a8cbd7de1c040537f75fd62f1c04faac74b227a71c7631fb7e3293d8c1",
+        "frames": [
+          "",
+          "{\"t\":\"server\"}",
+          "Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 "
+        ]
+      },
+      "expected": {
+        "joinerShare": "beb403be834d2c2cc5f0d504c60714d846e0bbc19242e3d6bf64be7831e9bd2d",
+        "helperShare": "832314fc3b65ecfb6be3f2024a8fb4f4d35030777373e7b51e338ced4d0bf07a",
+        "joinerTag": "7172fd2fa41ea016f4a162d281a1cb8e841f6facd45d8a6696a341dd87a81bca7beaadf4f4c979bbd3f3ffb66cb4be24a3555b6f8ca7b71980a0833be8c26d5c",
+        "helperTag": "8b446a1f608ae682ebbe948e520d788c5bb5f4a5508ea2b8c5e8aa0ddcae9f74110bd8b1a7220d9c224513a67c6de690f3dc6bddd9e26b81201ab1d6217e3eaf",
+        "joinerFrames": [
+          "903ef4967bc093c4e5d76178840fae8f",
+          "91108a8b248a4f741f6b086d49ec16a68aef00570375275d528dd493ad73",
+          "9698830626d3e75afc7f792593a0ab3b15a7912f8caa5bbfad01ec7061855d77b491a9b451fbb46191130ebe367b691d00ef8d9d452beb0b729e6c07e3d6955510c524d5bd26849690e35b6cd5af1b0136cb5711664498ec4cb04fa6646869b48567849b462f937441b016f0a84adce333f8c69adb507db2b4e4609a1de2de9bb0321ae0c53e088404349460eb6a433d7785abc79e75ac17342d11b815db4e4e885dfa27d2a3b844f8ee3bb8e233cfcc8880ab94d86a69e2c09b6308a91e53329093dee2f95eff3e38a616482f7fde30d1771c9251f394a58641dbc660bd5a64f3b8d8c57e1e7fe0ba4925cfc711a193ae71fbf390a4a336e9d7c8b304740fe4902668e55a0577175548476ff02badaf2802874e57e4f9ad0f1ddf88f5dd3ab754d352cc93e2d1fc30ae5750f744203b5d551f1e923d338d49997f1336f0e173aab6700e795ed0d5d7e9e9d8d49f737c6dff4112bc6b9f84c7cae9728d4ea00043777eaf806b45b30b14fe3e271e2356970a68b9d04c94f96f04f074c099a45c44cf4c2689b107302af0ec90c6b772cc9b9cf134f1f712d1f7188702c583a00c9708d8b9523a25260d857fc512680c5fc0d9b50e88949fd6cb1506f9b09d4acfdca1051444a0f2cc"
+        ],
+        "helperFrames": [
+          "342827f3feb64c54ecf893ef7e3d82c8",
+          "9b0677d2551ca19c9e85997037af7c62882e12265b41ea768de92190f343",
+          "61c2c372aa1515a9902a2cf2028d145a4f212ae3fb492d24e868767dc0da43bf4058e8cd799c7764c41c50328fb7283e881348b070bf01632ea7cb0d2db30b7ad71831a4a546459c9e32914ea39cd905a0e323e1ce51bd419f3ada7cc34e8066720f6995d6dc602611144ec2a312bc982de5781ae4cf6a514f2bc516ee4f3edc994bc7d175e6d1e737338150f02c4103399e77292759b64d404a0f2dae6845508eb39e3282b6d1c82757c75cd1d71426bdefd9743482543c2df6da728d3810d5f7c0db53df771598c97a78a2158bd86ee59a092abc5036f1442ca3e6faaa0be71209b058cb0391f05ca07b168bd0f793c96e3c433423b66d3b6064c85e28b12d2cb64740082f7b4253cdab2a0fb7d6556b1cce87f8749a68d05b47b512c7ecc3b5c8bdb886f488a79390849e262633e6513fd0e2934a4d4905e2ad872afba3afdca4df72a93e3bc62b57977bb12d32b64e9a0f09191de067d339c8408d886c329d3512de844900c0cd2991de5620d6bb772f805e425ffa7d1dd274a0d2b95dca4d645a9b6d7b8c432e6f10ecb22c7cb06328956abdb33e28b8c172a6918dd2c370f86dce77f608b9ac8e51f1c6c862f88df45b52d607c2e7345f7ba4572a4d864e57a5f00b973d5c"
+        ]
+      }
+    },
+    {
+      "id": "join-exchange.code-from-the-joiner",
+      "operation": "exchange",
+      "input": {
+        "app": "app-one",
+        "kind": "code",
+        "shownBy": "joiner",
+        "secret": "303034393133",
+        "joinerNonce": "0c129083955c0229b2cfda4b987400b9",
+        "helperNonce": "64b774f63fc888723e7d3797facc308b",
+        "joinerHello": "{\"t\":\"hello\",\"v\":1,\"app\":\"app-one\",\"kind\":\"phone\",\"name\":\"iPhone\",\"nonce\":\"0c129083955c0229b2cfda4b987400b9\"}",
+        "helperHello": "{\"t\":\"hello\",\"v\":1,\"app\":\"app-one\",\"kind\":\"tv\",\"name\":\"Living room TV\",\"nonce\":\"64b774f63fc888723e7d3797facc308b\"}",
+        "joinerScalar": "6926e78e646623e632a62ea3b09badfffa2c558669285d67873999d2c155768d",
+        "helperScalar": "bbdd2ad89d266a00a5d1d1e7866f00b885f2956c19e96234995ca9ccae81ce36",
+        "frames": [
+          "",
+          "{\"t\":\"server\"}",
+          "Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 "
+        ]
+      },
+      "expected": {
+        "joinerShare": "7afd2d16ce416fa3e8990db92c3ec3cc370107a93cadf8a629e6497b54ba143c",
+        "helperShare": "55c404c92a8d615472f55857a82ff2b2355eb9334ea3517db257bbc7bf9e9c58",
+        "joinerTag": "9a4c45f81039ffd7c04f9d08c7c98ee1beaf14fb5613c70833e0650c39715dbb55aa14a90b5d394b9c66e9a69ed799f7d4c53bd85a64ac964360a1ef2c92e6b8",
+        "helperTag": "8cfce8bc683aeea5300ea84cd258a3cd68b2488eaef445075e505fce2bbfc85d12ae4b20a42308f48ec6f87b252f25273278c8f3641d7c7b6bf25a38f772c33f",
+        "joinerFrames": [
+          "9a8fbd99d2dd8e8e81a4f69fd7f5981f",
+          "9754e5b7bd4a2ddbe78c24bbe4a0df018c7a168ce6ea956d82a11cb55908",
+          "4c53a8cbf8bc32e74ef92325bed23aa461726767ae35748d28a25fe6a968c4023993fd78f5242413d50abc3879a82cd79749d7eb6b84f6c7dc41c740226258c2fb34c70fa7dbd4da3ca203cc3ee85439795ee49f47746ea5b8588163e8d263e60a8b4b8c8bc0e744d498484dfb63756027ebf8730c3603151edc636791c1a505800e621537db087d4a85d90516b7c7a9253d31769e3717eb92599eca88bedecec7f15f9f5f215ea6e5dbef8f585c24b01cee565c1fc9194ecfd27a0f83051da14cba9fb92fd845d8714286e3e2db598a3e1c75cb326cfacda7b28f28b8e6bb6bd1d5103a3aa15b0a62161d594d8da945b95d3c501cc9ce127eb859709aecf2659f211da18bb2a9eea40854d41f18f29e0faa35eb06a4b1f9ce4ba3fb73c30835a59b7a9476bcabbd9e665535a55f435deadfa4dc013bc896620f9919b82765f6cdc0acf32b5a99d3cb8c3fb959f569c6b670eae36886d4b87309e59658955d8336f12697cf9663d9af718b2ffd631dc79a9230e2add037150a44ef3f286ccaf65b16b26dd1b2a5aaf60f2aaa502c04d87b6adce437b6d56534b8316f43c91a4465ff84026a67a3b46885b5dfed88c678b5582ac258c4dbaaa195940008099ffc7fba06748dc8b3c5"
+        ],
+        "helperFrames": [
+          "260e0f7fa717b16381c908da9dde4b39",
+          "90d1323e21d4f6ebade212502eb93331683bee2a20fc6e090c45b539f104",
+          "0a7726e9e504c5b9315e740ab1e6233dd47d67b091466fc4aa67dea01ee337cb95c2d080ce72aa3a1693c4fa1908d3eb3ce11525400b9ed734537f4726601f8ec07a1e31ed60759e0aa4a982b231b6de7b2328bbca87172754d6f13fa377174744d80255495d7e45ace3d74466ee9be26e924ffe16b667b2140b32deb434aa7fdf383fe10110b26b726e5dc991cc3e0c1edfff9a4101038b89b3deafcb9e8ed7a9ef191b911d1d747ab9720d8b41bf662a77af331cd30484022bdebfd14a8e0e3e2d0ee992c0ce839638e437ccdd0f2e91cd3df2a35f5484b48608c573d51e87907d1ecae05fc989b5b269e9c73871e25b3d2d8791e61bb1c86e707e93591df67523f844974cb9b840b2cb12befe05a8360010622d55330c009fc152f01247a3310a5c1094380a28d1f4d761c7ca76e26ee5d9cf835d59c2182a47c88f6a9038bff8ed20c499542f5830aeb1023469be9d43f0fa28df9c9fc3c0eb32e304f0cf3220a9468d1bd594f78d40e794bedb3c3275caa6e7e3f869c01c3f98d6303cf4bacd6ed877700f5f72af803fa75423e254c87ae2a4ff5f88a85090cf46bd563d0095f6afc4fd9bdd9482e8ff507408f173b5fe47a5342ba25720c4ba4696131d7b53036bd9fc056f"
+        ]
+      }
+    },
+    {
+      "id": "join-exchange.qr",
+      "operation": "exchange",
+      "input": {
+        "app": "app-one",
+        "kind": "qr",
+        "shownBy": "joiner",
+        "secret": "d847acf7bab1b6f761779f3995c693e2",
+        "joinerNonce": "df8d7912621a3176e46f1747e36506d9",
+        "helperNonce": "5e632eada6ae2288147231ad230df829",
+        "joinerHello": "{\"t\":\"hello\",\"v\":1,\"app\":\"app-one\",\"kind\":\"phone\",\"name\":\"iPhone\",\"nonce\":\"df8d7912621a3176e46f1747e36506d9\"}",
+        "helperHello": "{\"t\":\"hello\",\"v\":1,\"app\":\"app-one\",\"kind\":\"tv\",\"name\":\"Living room TV\",\"nonce\":\"5e632eada6ae2288147231ad230df829\"}",
+        "joinerScalar": "894a6f92d9a41d72c3bee7b99b1fbea51afdbd3cd94464d6f28e6c189fb4b117",
+        "helperScalar": "5889b87c09056f6b52ff3e43c2a4235ee3759ef0f96e38e32f5143112ccaf78e",
+        "frames": [
+          "",
+          "{\"t\":\"server\"}",
+          "Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 "
+        ]
+      },
+      "expected": {
+        "joinerShare": "3ed100127ecbab353ab105133700823ca30d9faa709d804ff5009dad20143b29",
+        "helperShare": "2605c6a77c60558ed108f857668140c7bda965ffde99ae783b6915f5381e7e02",
+        "joinerTag": "eabe3ac398fcdfbabab61726b133345ba1de6d9660f29df4821ff4bf731d7347e7a7cac8f370caad0605cd04aa2b17c66b956758ba238724ec18501f8fa2f949",
+        "helperTag": "8ba1d6bcc522064fc8bd33329db53c518f0bdbaf5d7d5b093a60781db4e4b90ad534890c16352e3e9fcef62e2474a6922edce6e103bc4cd89e267fd99247e104",
+        "joinerFrames": [
+          "e58b7b9d46eef1ffd8f3e957e3b4c209",
+          "06bea914b0a490cebda44bfa4d4a84db309fa454632c11e92ad05c38d1e4",
+          "dca84a19c1af459d0236818f7fbe18c04d77d28b53b316031fe2fd27635ec0a8115ad4937e0e312185c56f37ece0ba631ccdca379cc45165e2cc53478d53c3e794a11d6d6759234b8a771c001b832108f4c8d0d8831178ccb9835acde90b3ac9400420152ad4586e5066252d7cd44dabda888fae6bc46f7daceee533c6d7fa63da4e1932d9e42bc4a9f42b4354c1ed82ffd0238147fb1b2702aaad57823f597d962c5fda860332b46a3201f8b57773a7cd0670462d4597a740c78c33340f4b7d99e84abb2b776f1a9c312fcfe426d7c307a6ea2e395e0b24f0f33f090d6bb00a410859a859deb688d8d8aa2d7f89274fb3cd16b84ba7ba5fe8f791df49cc965c2e0fbd998299eaed32684eb8628575f9cae26d686e36718c825b8d67677165cad0cf98d02f45ef5f688fc8e1f072dec97c41dc4f40450697ca25440d05e43b98cb0e5a9ebe09d7886f3108475a1c47c89b04b351f2d47ff02ad1d0c0c063fd0f1e621a7d0fc85de08a3e043cf3af7e3916b3fbd25635aac4e6a2a0e0726d3f5420cbbd182f885796315f1d026dd6ad5fe7e5809119a94c3644a36e82b01836f244d61e055fbf2aa8d2efac449cf96dc3a9ff3414717f8b66edb466f134310cf7e845d0c5f0c325a8"
+        ],
+        "helperFrames": [
+          "a6edd544081a7389ff50efd17a6b4cf5",
+          "69c38ed838bb90bfeebb18322dc295e9a661df9d9042edde6f46e73ce7f2",
+          "c353c43dacad275dfa26cfe2f054a38f7c21a0fb05c7e50fd011a308990182396f2e510e1e3168f2b5cb5787442b9c043e24a449c0a502ff297a088ca729d349e2f6e1d0df41cd6ecd0210a299e842b885e5ac3ae1cc1b928c0c157fbb886f16f6d11c7479ceb853ecc564a379b93508af484f56c804f95fe36e51ddd0baf5c8be83dadb20e01d1712774e3207285ea9df9ffa56e21a4c814a8dd90a2d248649f271ed9f815189eddb410727fa938b2a7fedff6b186b564f9c16fb29465fb5ac5085d7a439809b05cf16635c85204bcff906340762f31c8c400ac0bbb34cb837305ae746b004bf9717a67d06880e2b801d4ef400d218711e9f4bdbb5a676bf7fa7b105e2578dacf33a83e85741b2a295494bb3e484d4be7b08fe00a9fc6b48aba2cbf9e1594789a5a04328363815d65c3739f0d3b1ddd7c217ac1e43500da5af0ce59f8b2e812a9b813df9d7c2a63868f60884865ebddfc881f4ef2d61a535c44d37c519da775a4580da12053e1f4e52ee24d9eeee015e753add264f582492e10073b6bb023da2168e23da804b98d4f5b129d86e66800982641790eddb47cf67a2b58e51a70bda680a1dc5c7653ef2c67f6dea123d42a50089c64b0b74b3de92b6050f3937afa3b2"
+        ]
+      }
+    },
+    {
+      "id": "join-exchange.only-zeros",
+      "operation": "exchange",
+      "input": {
+        "app": "app-one",
+        "kind": "code",
+        "shownBy": "helper",
+        "secret": "303030303030",
+        "joinerNonce": "8cfe98bde9dc653404aee600902f8dbf",
+        "helperNonce": "328fae1ed1857a4f4a36106ea13d108e",
+        "joinerHello": "{\"t\":\"hello\",\"v\":1,\"app\":\"app-one\",\"kind\":\"phone\",\"name\":\"iPhone\",\"nonce\":\"8cfe98bde9dc653404aee600902f8dbf\"}",
+        "helperHello": "{\"t\":\"hello\",\"v\":1,\"app\":\"app-one\",\"kind\":\"tv\",\"name\":\"Living room TV\",\"nonce\":\"328fae1ed1857a4f4a36106ea13d108e\"}",
+        "joinerScalar": "9f9bb1a6fac1f529ce0c5f1b7efa3952eb6f7bbd83d4e075b681559c2d7d009c",
+        "helperScalar": "2492e521a2ffb914eb3f70efea5259cb1fca6ba7bb42fc412780a50a550096a9",
+        "frames": [
+          "",
+          "{\"t\":\"server\"}",
+          "Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 "
+        ]
+      },
+      "expected": {
+        "joinerShare": "11eeebafac779161bd37f91ca5d7a9fc07f25667495b97c61836b6f5922bb15a",
+        "helperShare": "06013b12759f6d7c1eab93eddd2c4eb81af8d541874d8a710fa0137afd841674",
+        "joinerTag": "48cad34f83e6cbae5d5db81d61447a6b842a7e65d4b28c593898f10683b439201fab8956a8ae294f394c15f3ac703b0d0d4b3cf936d8aaf413b60d448c52c88b",
+        "helperTag": "f18e16262e7ae619a69c797193ea7d53f1d31c547ec3eb4a1a36fa17e623ff9eeb4f6f493042912ef1f7c00c1aaa032b2fe4a1d1fdb841d0f24b2aa01c4cf96f",
+        "joinerFrames": [
+          "090efc1545562650faec9d12613f6b8e",
+          "6c262f4b422e33b932c25cab997c53de4f15fd97fbc941f5927103898359",
+          "c0fe35fcc705b5b9b27e2973909fb4dfd07283ae1b5e750c4df458fa129cc9ec520d02a8bcdb68ddcf6bd0714941233dd695a95c7b6e55e8639326b2baf40cccb0d4e9f71413cc5c971c3dc79b3ae982ff1b53d9f9e92d296b78f5aa5ac799505e812cce1f18e87d08bcc5623ffe194633a92c355ec9b54c003f4f5d037f9d7d56775dd06b15a97b687d0195c398779cdac3ec738d258c624628795dfde555775a6d4bc2220ff970464b426e0640c5af483729664c93f1d8019d3210d36e7b6eea2367a54a628d89563bac4fb8bcb29f30e536f889175f1e080716346128ed55f92bf2031e37a91600535485c169fee2a904328d686b5b39ea9d320a27c7e2e3f5b3d2d8fa71d3cefc2b012d0aea6307d7b7ed88e7ae95d3bf1a14f7efc76f423acd2bfff047f6ffc0f9e263ed4129d66191df706cea1882132637528da13db0e0631aa7a968f16264ae1afcfdcc021e9723ed7ee918ea4b97a2632aa0a27f7c1828bd0056f3b30ac36a1de09ae0187e3e05c32b414fdbe21bb99b242ab36d90ee729dfab0cc16d4fcdc2e10d031be9426a6d6e6d730ded93a90439fcc316f348a08d46a264d4935096ba7e0aba0483256fb7ed91249815d94d966d04c16a9b6bb082e0acc4343b3"
+        ],
+        "helperFrames": [
+          "928d7bb6d1f8dc3479d1db2c6fc1e87e",
+          "9383e12ed50151d3d303030f366656936faa4c348399a50f8feaf9d01b52",
+          "b24680edaac3b974e0ec80f9009505011c2b13c2143072fb4b6ce0d24c3c9fbb24751bcf01200f7efd2c204632fe8eb346b368288afad7a33598a7f0230059404c59d84735eed1702045f9063fecf6eb90ebc463a8dbf68395a8628af456443c9f8d3cde68e2afe2266315e31ff7820e7436f4e81e1d0e5b9e9ae1bc28e349ef7b5cc2bc63f54e9965bff0cf129f0899ba2e4759ddc8521296035ff39ac30584052ecdf156008654a793d3f0b49e5e95e301767aecc9ccab749a27440e5e24c06b31e7df95b0f62b629db54b9d499026286fff53bb0aa8b07f469ac4317542e224e33ff8c19933f720cb784149b66ffcea287ccc7c3ca9847adff72c85a883f3f17f7ee3db8fb5f1a4f386ec3f245909295daa46207e376b4d238068f6bcd69b7dd547cd2ad49135c84951ee97f7cdec1a83229afb75f4ad93cfb4aba06598f13f6981c7ce38146f80e488f1d8e28cea3ff01e0bb1a2ce4ada3d2da408a1bc31d8f0a2a3c9fd0d694ed11df79a58cf506d81e3ca3ecb1cdafa525a9be7c3810bfe33353586891bd2e55b3edb1a525a808236c6d7bedcbdd4cdd916ff7a9f313f68095408281b6eb273f61b199713ade53c4563d13770b3edb330cf4e861c445fd7c23aa5cee98567"
+        ]
+      }
+    },
+    {
+      "id": "join-exchange.long-names",
+      "operation": "exchange",
+      "input": {
+        "app": "app-one",
+        "kind": "code",
+        "shownBy": "helper",
+        "secret": "393939393939",
+        "joinerNonce": "991257bba873150bf94bbe1654dd6225",
+        "helperNonce": "247501955c8dd54b96d3100266da1f4e",
+        "joinerHello": "{\"t\":\"hello\",\"v\":1,\"app\":\"app-one\",\"kind\":\"phone\",\"name\":\"Café’s iPhone Café’s iPhone Café’s iPhone Café’s iPhone Café’s iPhone Café’s iPhone Café’s iPhone Café’s iPhone Café’s iPhone Café’s iPhone Café’s iPhone Café’s iPhone \",\"nonce\":\"991257bba873150bf94bbe1654dd6225\"}",
+        "helperHello": "{\"t\":\"hello\",\"v\":1,\"app\":\"app-one\",\"kind\":\"tv\",\"name\":\"居間\",\"nonce\":\"247501955c8dd54b96d3100266da1f4e\"}",
+        "joinerScalar": "afb370ea89f15288ef3bb89b6f34620c865cfb557f132f890930ef00aadecc85",
+        "helperScalar": "6d8147ecbb868fb8f6e4710d8a1841b91990bd83c9cf7b9d1cc20a2c71be8382",
+        "frames": [
+          "",
+          "{\"t\":\"server\"}",
+          "Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 Café 👋 "
+        ]
+      },
+      "expected": {
+        "joinerShare": "d5ae3d1fadcd6f79ade6c17b54bb7b44f4aff9a661a238ab9f49cffaee162e0e",
+        "helperShare": "168d6d18c6fca4b74c87de93ac7c4be84c23cc10664ce53eb21fb3add1e8ec20",
+        "joinerTag": "d0ce8b859f6a29fba2ef31d959623c8c2cd424d3356ee4fab5659407b7d3345ad1b8fff967c6021fddd1bd7a28571e32366d7dec6ee1407795fb3074b6c037c2",
+        "helperTag": "2102569d9e8e99796dbd75ac560251127e4dd8bf587a5a05066b48cdf3f591471a6a8c2dc01402c02253c8c150b709e26095b0421e7f7f2ea130ae04fe522acb",
+        "joinerFrames": [
+          "b6a3e0444d923d882b7c43bd5cc6c3e0",
+          "eb89ed0b563b6432647eeb2814577f9a6ed2a6879f6c5a50ec080c323565",
+          "18acdc3df4bf4c36f29aa9dffe774c396628fff53ba7bdeffd2274e24b66b39bec6f89ba45f8efd6143e2d718c59992c7065522a8033939528419d6ef4027b46237b3b53aaca855cc9ec1705b22c6b4fe6f9a48dd7ed43e6227bec093b047edf218db57fdffbaa530ce65bbe608741ced56c0cad5df7db0d6f3bf76ffb565aeb250f9be4b428f0015376c38579b2bb28c7abe8b8a1ab3f402fb976a713d892eee4c0641273fbe7b735bbb74921a858369e8de933b6e5782627c36ac1dd84365847373ef5236c2912e820b48523f3dea9607ba0614bac781b29ebbf608607a768956190090a07bf817360195b020ea0d716dfb79ab4fe45e2467a61893e8aa0ff3d31848d915a7ca6093e3bf278b32855955d66ec71424732cd133cebfe52e4e2a3dede49775bc38afec5e9b5d1f405b75d47f90d4debafa89a85cf3a02eece04b584ac88045e7ad8d3d7c504020fca8a661d6191b4e9714ef484328c74b8c08b68a0a41ead93e51ccea7fdadadd7c3eb9229b72e69a9b01aa7dd4c5230851d10f6d719012f7e62e6d1bc1c23601526adb09dc039aeecd9a320154b308b018551936dec38acaaab50909d3d0c3251383a9a2c91d5678e9796e71655b230bc72c5c877a9b10e95ae0d"
+        ],
+        "helperFrames": [
+          "d7d4eb52df265a22bfb7d5411cb8a27a",
+          "e017951fd7fb676284817598e57fea95f51414c7f25cbeedf6d6aa5ce343",
+          "70dc6cf03ec7ec51a5eb22691b54d637abd3c26419a6098beb53511630b1f2753e417443d23df555d0e1f190c22f8a024cc78c29559ad28ef24334f08612c949706520d9e3f2a168f82e0ee72d946d684d1a96788909df001c8f8bb2b02d3311dfd0648e0782aa3f314e4f2540e3aea461ebdc6225c7d9f8a53a048008cc292041b8b99e42155a196beb7beb69f5998deddcaa27681df3b8aa669e8caab04fa25889399bcbce31c1d6ab34629a32cf717d8ec226f32917c7f9842e2674efb04bb6a27aa8a382474929a85d19a3a2a2ae5c709fd92017c1f1c518cfc9e0b056f8266c4a699e277a2a0b48c554aebdc7877f948c5aa7adf9d5c10eedfcddccf36591eca827c679542eb3a2e0929df92b6aed147f78f670c44891fa556b6998d1a5dccfac984da3cf621c23ebbe1002a29a321c52e92aed5470d1784eb0ae53d23331dfd419e53174c98ea48e437efe49a8336d95c884f6f3d5b7d6d06ead96e3f0a1f80233c12d6fbab4a288748f1b817cba7914381248135a89464a003c55b8c4ff703ee231f70030ac56970810eb806659eae00a859a3400c4458b58c736419e6bc0c52c6a46dc2c2813b1dc91ee31d20bb78b645304d6d8b5ce8421e3150947bb93de0e62b66b7f"
+        ]
+      }
+    },
+    {
+      "id": "join-exchange.refused-wrong-digit",
+      "operation": "refused",
+      "input": {
+        "app": "app-one",
+        "kind": "code",
+        "shownBy": "helper",
+        "secret": "343832393133",
+        "joinerNonce": "8ce29a0d2319d25548bced33a603e1fe",
+        "helperNonce": "b75e63b9f356d63937dab3e2c4dd9f3f",
+        "joinerHello": "{\"t\":\"hello\",\"v\":1,\"app\":\"app-one\",\"kind\":\"phone\",\"name\":\"iPhone\",\"nonce\":\"8ce29a0d2319d25548bced33a603e1fe\"}",
+        "helperHello": "{\"t\":\"hello\",\"v\":1,\"app\":\"app-one\",\"kind\":\"tv\",\"name\":\"Living room TV\",\"nonce\":\"b75e63b9f356d63937dab3e2c4dd9f3f\"}",
+        "joinerScalar": "8df9a1ed2c75f03df9be7483f80ec89e8d1702446109af99ae3a9185c9798aee",
+        "helperScalar": "626b35a8cbd7de1c040537f75fd62f1c04faac74b227a71c7631fb7e3293d8c1",
+        "helperSees": {
+          "secret": "343832393134"
+        }
+      },
+      "expected": "wrongCode"
+    },
+    {
+      "id": "join-exchange.refused-other-app",
+      "operation": "refused",
+      "input": {
+        "app": "app-one",
+        "kind": "code",
+        "shownBy": "helper",
+        "secret": "343832393133",
+        "joinerNonce": "8ce29a0d2319d25548bced33a603e1fe",
+        "helperNonce": "b75e63b9f356d63937dab3e2c4dd9f3f",
+        "joinerHello": "{\"t\":\"hello\",\"v\":1,\"app\":\"app-one\",\"kind\":\"phone\",\"name\":\"iPhone\",\"nonce\":\"8ce29a0d2319d25548bced33a603e1fe\"}",
+        "helperHello": "{\"t\":\"hello\",\"v\":1,\"app\":\"app-one\",\"kind\":\"tv\",\"name\":\"Living room TV\",\"nonce\":\"b75e63b9f356d63937dab3e2c4dd9f3f\"}",
+        "joinerScalar": "8df9a1ed2c75f03df9be7483f80ec89e8d1702446109af99ae3a9185c9798aee",
+        "helperScalar": "626b35a8cbd7de1c040537f75fd62f1c04faac74b227a71c7631fb7e3293d8c1",
+        "helperSees": {
+          "app": "app-two"
+        }
+      },
+      "expected": "wrongCode"
+    },
+    {
+      "id": "join-exchange.refused-code-taken-for-a-qr",
+      "operation": "refused",
+      "input": {
+        "app": "app-one",
+        "kind": "code",
+        "shownBy": "helper",
+        "secret": "343832393133",
+        "joinerNonce": "8ce29a0d2319d25548bced33a603e1fe",
+        "helperNonce": "b75e63b9f356d63937dab3e2c4dd9f3f",
+        "joinerHello": "{\"t\":\"hello\",\"v\":1,\"app\":\"app-one\",\"kind\":\"phone\",\"name\":\"iPhone\",\"nonce\":\"8ce29a0d2319d25548bced33a603e1fe\"}",
+        "helperHello": "{\"t\":\"hello\",\"v\":1,\"app\":\"app-one\",\"kind\":\"tv\",\"name\":\"Living room TV\",\"nonce\":\"b75e63b9f356d63937dab3e2c4dd9f3f\"}",
+        "joinerScalar": "8df9a1ed2c75f03df9be7483f80ec89e8d1702446109af99ae3a9185c9798aee",
+        "helperScalar": "626b35a8cbd7de1c040537f75fd62f1c04faac74b227a71c7631fb7e3293d8c1",
+        "helperSees": {
+          "kind": "qr"
+        }
+      },
+      "expected": "wrongCode"
+    },
+    {
+      "id": "join-exchange.refused-other-side-showing",
+      "operation": "refused",
+      "input": {
+        "app": "app-one",
+        "kind": "code",
+        "shownBy": "helper",
+        "secret": "343832393133",
+        "joinerNonce": "8ce29a0d2319d25548bced33a603e1fe",
+        "helperNonce": "b75e63b9f356d63937dab3e2c4dd9f3f",
+        "joinerHello": "{\"t\":\"hello\",\"v\":1,\"app\":\"app-one\",\"kind\":\"phone\",\"name\":\"iPhone\",\"nonce\":\"8ce29a0d2319d25548bced33a603e1fe\"}",
+        "helperHello": "{\"t\":\"hello\",\"v\":1,\"app\":\"app-one\",\"kind\":\"tv\",\"name\":\"Living room TV\",\"nonce\":\"b75e63b9f356d63937dab3e2c4dd9f3f\"}",
+        "joinerScalar": "8df9a1ed2c75f03df9be7483f80ec89e8d1702446109af99ae3a9185c9798aee",
+        "helperScalar": "626b35a8cbd7de1c040537f75fd62f1c04faac74b227a71c7631fb7e3293d8c1",
+        "helperSees": {
+          "shownBy": "joiner"
+        }
+      },
+      "expected": "wrongCode"
+    },
+    {
+      "id": "join-exchange.refused-changed-name",
+      "operation": "refused",
+      "input": {
+        "app": "app-one",
+        "kind": "code",
+        "shownBy": "helper",
+        "secret": "343832393133",
+        "joinerNonce": "8ce29a0d2319d25548bced33a603e1fe",
+        "helperNonce": "b75e63b9f356d63937dab3e2c4dd9f3f",
+        "joinerHello": "{\"t\":\"hello\",\"v\":1,\"app\":\"app-one\",\"kind\":\"phone\",\"name\":\"iPhone\",\"nonce\":\"8ce29a0d2319d25548bced33a603e1fe\"}",
+        "helperHello": "{\"t\":\"hello\",\"v\":1,\"app\":\"app-one\",\"kind\":\"tv\",\"name\":\"Living room TV\",\"nonce\":\"b75e63b9f356d63937dab3e2c4dd9f3f\"}",
+        "joinerScalar": "8df9a1ed2c75f03df9be7483f80ec89e8d1702446109af99ae3a9185c9798aee",
+        "helperScalar": "626b35a8cbd7de1c040537f75fd62f1c04faac74b227a71c7631fb7e3293d8c1",
+        "helperSees": {
+          "joinerHello": "{\"t\":\"hello\",\"v\":1,\"app\":\"app-one\",\"kind\":\"phone\",\"name\":\"iPad\",\"nonce\":\"8ce29a0d2319d25548bced33a603e1fe\"}"
+        }
+      },
+      "expected": "wrongCode"
+    },
+    {
+      "id": "join-exchange.refused-other-nonce",
+      "operation": "refused",
+      "input": {
+        "app": "app-one",
+        "kind": "code",
+        "shownBy": "helper",
+        "secret": "343832393133",
+        "joinerNonce": "8ce29a0d2319d25548bced33a603e1fe",
+        "helperNonce": "b75e63b9f356d63937dab3e2c4dd9f3f",
+        "joinerHello": "{\"t\":\"hello\",\"v\":1,\"app\":\"app-one\",\"kind\":\"phone\",\"name\":\"iPhone\",\"nonce\":\"8ce29a0d2319d25548bced33a603e1fe\"}",
+        "helperHello": "{\"t\":\"hello\",\"v\":1,\"app\":\"app-one\",\"kind\":\"tv\",\"name\":\"Living room TV\",\"nonce\":\"b75e63b9f356d63937dab3e2c4dd9f3f\"}",
+        "joinerScalar": "8df9a1ed2c75f03df9be7483f80ec89e8d1702446109af99ae3a9185c9798aee",
+        "helperScalar": "626b35a8cbd7de1c040537f75fd62f1c04faac74b227a71c7631fb7e3293d8c1",
+        "helperSees": {
+          "joinerNonce": "6d072c20183f164c974cae4d07a2c353"
+        }
+      },
+      "expected": "wrongCode"
+    },
+    {
+      "id": "join-exchange.refused-own-share-sent-back",
+      "operation": "reflected",
+      "input": {
+        "app": "app-one",
+        "kind": "code",
+        "shownBy": "helper",
+        "secret": "343832393133",
+        "joinerNonce": "8ce29a0d2319d25548bced33a603e1fe",
+        "helperNonce": "b75e63b9f356d63937dab3e2c4dd9f3f",
+        "joinerHello": "{\"t\":\"hello\",\"v\":1,\"app\":\"app-one\",\"kind\":\"phone\",\"name\":\"iPhone\",\"nonce\":\"8ce29a0d2319d25548bced33a603e1fe\"}",
+        "helperHello": "{\"t\":\"hello\",\"v\":1,\"app\":\"app-one\",\"kind\":\"tv\",\"name\":\"Living room TV\",\"nonce\":\"b75e63b9f356d63937dab3e2c4dd9f3f\"}",
+        "joinerScalar": "8df9a1ed2c75f03df9be7483f80ec89e8d1702446109af99ae3a9185c9798aee",
+        "helperScalar": "626b35a8cbd7de1c040537f75fd62f1c04faac74b227a71c7631fb7e3293d8c1"
+      },
+      "expected": "badPeerKey"
+    },
+    {
+      "id": "join-exchange.name-plain",
+      "operation": "name",
+      "input": {
+        "name": "Café’s iPhone"
+      },
+      "expected": "Café’s iPhone"
+    },
+    {
+      "id": "join-exchange.name-lines-and-directions",
+      "operation": "name",
+      "input": {
+        "name": "  Kitchen's\n iPhone‮​\t "
+      },
+      "expected": "Kitchen's iPhone"
+    },
+    {
+      "id": "join-exchange.name-long",
+      "operation": "name",
+      "input": {
+        "name": "Living room Living room Living room Living room Living room Living room Living room Living room Living room "
+      },
+      "expected": "Living room Living room Living room Livi"
+    },
+    {
+      "id": "join-exchange.name-accents",
+      "operation": "name",
+      "input": {
+        "name": "Ź́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́oe"
+      },
+      "expected": "Ź́́oe"
+    },
+    {
+      "id": "join-exchange.name-emoji-in-the-cut",
+      "operation": "name",
+      "input": {
+        "name": "📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺"
+      },
+      "expected": "📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺📺"
+    },
+    {
+      "id": "join-exchange.name-tags",
+      "operation": "name",
+      "input": {
+        "name": "TV󠁁󠁂 👋"
+      },
+      "expected": "TV 👋"
+    },
+    {
+      "id": "join-exchange.name-nothing",
+      "operation": "name",
+      "input": {
+        "name": " ‍\n"
+      },
+      "expected": ""
+    }
+  ]
+}

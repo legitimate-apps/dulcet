@@ -128,7 +128,7 @@ internal const val TV_DETAIL_ART = 160
 internal const val TV_ALBUM_NOTICE_ART = 136
 
 /** The fixed column for album artwork, metadata and actions beside the song list. */
-internal val TV_ALBUM_HEADER_WIDTH = 376.dp
+internal val TV_ALBUM_HEADER_WIDTH = 384.dp
 
 /** Common grid and form control shapes. */
 internal val TV_CARD_RADIUS = 12.dp
@@ -145,6 +145,12 @@ internal const val TV_ARTIST_GLYPH_FRACTION = 0.28f
 /** Toolbar controls on one line -- chips, dropdowns, actions -- share this height. */
 internal val TV_CONTROL_HEIGHT = 40.dp
 internal val TV_CONTROL_ICON = 20.dp
+
+/** The request of a streaming service's song in the player: as high as the controls beside it, and wider than they are. */
+internal val TV_REQUEST_WIDTH = 60.dp
+
+/** The circle on a station's tile that says it plays, is paused or starts. */
+internal val TV_STATION_BADGE = 32.dp
 
 /** The common top edge of the TV connect heading and form. */
 internal val TV_CONNECT_TOP = 40.dp
@@ -197,6 +203,9 @@ internal val TV_SCROLL_CUE = 32.dp
  */
 internal val TV_SCROLL_CUE_BAND = 48.dp
 
+/** Between the tiles of a shelf. */
+internal val TV_SHELF_GAP = 20.dp
+
 /** A shelf tile's width on a page at rest. */
 internal const val TV_SHELF_TILE = 180
 
@@ -218,3 +227,9 @@ internal val TV_RAIL_WIDTH = 300.dp
 
 /** The gap between a two-pane root's rail and its content pane. */
 internal val TV_PANE_GAP = TvSpacing.xl
+
+/** The square code on a new television's first page, read from the couch by a phone's camera. */
+internal val TV_JOIN_SQUARE = 168.dp
+
+/** The words and digits of Add a device: a line's length, not the page's. */
+internal val TV_JOIN_TEXT = 640.dp

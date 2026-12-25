@@ -105,7 +105,7 @@ class TvConnectScreenSignOutTest {
         compose.onNodeWithTag("tv.connect.server").selectWithRemote().performTextInput("https://music.example.invalid")
         press("tv.connect.submit")
         compose.waitUntil(5_000) {
-            runCatching { compose.onNodeWithTag("tv.connect.status").assertTextContains("not accepted", substring = true) }.isSuccess
+            runCatching { compose.onNodeWithTag("tv.connect.status").assertTextContains("didn’t accept", substring = true) }.isSuccess
         }
 
         compose.onNodeWithTag("tv.connect.server").performSemanticsAction(SemanticsActions.RequestFocus)
@@ -149,7 +149,7 @@ class TvConnectScreenSignOutTest {
 
         gate.complete(Unit)
         compose.waitUntil(5_000) {
-            runCatching { compose.onNodeWithTag("tv.connect.status").assertTextContains("not accepted", substring = true) }.isSuccess
+            runCatching { compose.onNodeWithTag("tv.connect.status").assertTextContains("didn’t accept", substring = true) }.isSuccess
         }
         compose.onNodeWithTag("tv.account.signout").assertIsEnabled()
     }

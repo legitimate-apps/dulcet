@@ -12,6 +12,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -241,6 +242,8 @@ public class AccountSignOut(
     private val accountData: AccountDataGateway,
     private val playback: PlaybackRelease,
     private val journal: AccountRemovalJournal,
+    /** Ends this device's own key on the server ([endOwnKey]). */
+    private val leave: suspend (StoredAccount) -> Unit = {},
     private val onSignedOut: () -> Unit,
 ) {
     private val mutableState = MutableStateFlow<SignOutState>(SignOutState.Idle)
@@ -411,7 +414,11 @@ public class AccountSignOut(
             journal.end(chosen.id)
             return reset(SignOutState.Failed)
         }
-        removeData(chosen.id)
+        coroutineScope {
+            // A server that doesn't answer keeps nobody waiting longer than the deleting takes, or five seconds.
+            chosen.account?.let { launch { leave(it) } }
+            removeData(chosen.id)
+        }
         reset(SignOutState.Idle)
         onSignedOut()
     }

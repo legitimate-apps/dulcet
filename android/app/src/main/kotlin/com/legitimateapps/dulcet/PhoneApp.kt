@@ -35,6 +35,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.legitimateapps.dulcet.library.toTrack
+import com.legitimateapps.dulcet.core.AndroidRadioStation
 import com.legitimateapps.dulcet.core.AndroidPlaybackController
 import com.legitimateapps.dulcet.core.AndroidPlaybackState
 import com.legitimateapps.dulcet.core.AndroidLibraryItem
@@ -48,6 +50,8 @@ import com.legitimateapps.dulcet.library.canBeQueued
 import com.legitimateapps.dulcet.library.queueAlbum
 import com.legitimateapps.dulcet.library.queueTrack
 import com.legitimateapps.dulcet.library.queueSearchResult
+import com.legitimateapps.dulcet.ui.LocalPlayingPage
+import com.legitimateapps.dulcet.ui.playingPage
 import com.legitimateapps.dulcet.ui.DroppedAdditionsNotice
 import com.legitimateapps.dulcet.ui.queueEditRefused
 import com.legitimateapps.dulcet.library.ArtistPlayResult
@@ -61,6 +65,7 @@ import com.legitimateapps.dulcet.library.queuePlaylistTrack
 import com.legitimateapps.dulcet.library.hostInForeground
 import com.legitimateapps.dulcet.library.LibrarySession
 import com.legitimateapps.dulcet.library.LibraryConnectionState
+import com.legitimateapps.dulcet.downloads.AndroidDownloads
 import com.legitimateapps.dulcet.downloads.rememberDownloadStatuses
 import com.legitimateapps.dulcet.library.MyLibraryAvailability
 import com.legitimateapps.dulcet.library.MyLibrarySession
@@ -130,6 +135,15 @@ internal fun PhoneApp(
     val playbackState by remember(playback) { playback?.state ?: MutableStateFlow(AndroidPlaybackState()) }
         .collectAsStateWithLifecycle()
     val foreground = hostInForeground()
+    LaunchedEffect(foreground, account.providerInstanceId) {
+        if (foreground) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                com.legitimateapps.dulcet.downloads.AndroidDownloads.controller(context)?.verifyStoredFiles()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) { }
+        }
+    }
     val library = remember(account) { LibrarySession(context, account, foreground, restoredAccount) }
     // My Library (spec §29.4): with `dulcetLibrary` advertised, Library is the account's own library
     // over the server's; without it, Library is the server's one list.
@@ -251,7 +265,7 @@ internal fun PhoneApp(
                 publications.firstOrNull()?.let { publication ->
                     val connection = library.connection.value
                     val offline = connection is LibraryConnectionState.Offline ||
-                        (connection as? LibraryConnectionState.Failed)?.error is DomainError.Auth.InvalidCredentials
+                        (connection as? LibraryConnectionState.Failed)?.error.refusesSignIn
                     val playable = if (onlyDownloaded || offline) publication.copy(items = publication.items.filter {
                         (it as? AndroidLibraryItem.Track)?.playability == AndroidLibraryPlayability.Downloaded
                     }) else publication
@@ -265,7 +279,14 @@ internal fun PhoneApp(
     val openDiscoverArtist: (String) -> Unit = { routes += "discoverArtist:$it" }
     val openDiscoverAlbum: (String) -> Unit = { routes += "discoverAlbum:$it" }
     var playlistEditing by remember { mutableStateOf(false) }
+    val connected by library.connection.collectAsState()
+    // A station is made on the server as it plays: without one there is nothing to start.
+    val createStation = StationMaker(provider) { artist, title, first ->
+        startStation(context, library.radio, AndroidRadioStation.ofArtist(artist, title), plays, first)
+    }.takeIf { connected is LibraryConnectionState.Online }
+    val goTo: (String) -> Unit = { page -> playerOpen = false; if (routes.lastOrNull() != page) routes += page }
     PhoneFrame(account, playbackState, playback, playerOpen, { playerOpen = it },
+        places = PlayerPlaces({ goTo("album:$it") }, { goTo("artist:$it") }, createStation),
         back = if (routes.isNotEmpty()) { { routes.removeAt(routes.lastIndex) } } else null, library = library, hideBottomBar = playlistEditing || routes.lastOrNull() == "account", tabs = {
         NavigationBar {
             NavigationBarItem(
@@ -314,7 +335,9 @@ internal fun PhoneApp(
         // The library's own state — which view, how far scrolled — is kept while a page is pushed
         // over it, so Back from a playlist returns to the playlists, not to the home rows.
         val saved = rememberSaveableStateHolder()
-        CompositionLocalProvider(LocalOpenAccount provides { routes += "account" }, LocalPlaylistEditing provides { playlistEditing = it }) {
+        CompositionLocalProvider(LocalOpenAccount provides { routes += "account" }, LocalPlaylistEditing provides { playlistEditing = it },
+            LocalCreateStation provides createStation,
+            LocalPlayingPage provides playingPage(playbackState, playback)) {
         when {
             route in LibraryRouteIds -> saved.SaveableStateProvider(route!!) {
                 LibraryRoutePage(route, account, library, actions, playingRawId, myLibrarySession.takeIf { split })
@@ -327,10 +350,12 @@ internal fun PhoneApp(
                 val downloads = rememberDownloadStatuses()
                 val connection by library.connection.collectAsState()
                 val restricted = connection is LibraryConnectionState.Offline ||
-                    (connection as? LibraryConnectionState.Failed)?.error is DomainError.Auth.InvalidCredentials
+                    (connection as? LibraryConnectionState.Failed)?.error.refusesSignIn
                 PhoneDiscoverPlaylist(discoverSession, route.removePrefix("discoverPlaylist:"), actions, discoverMemory,
                     downloadedOnly = restricted,
-                    isDownloaded = { ref -> ref.providerInstanceId == provider && downloads[ref.id]?.playsOffline == true },
+                    isDownloaded = { ref -> ref.providerInstanceId == provider && (downloads[ref.id]?.playsOffline == true ||
+                        // Kept by streaming: it plays here as well.
+                        AndroidDownloads.existingController(provider)?.isLocallyPlayable(ref.id) == true) },
                     playMatches = { title, items, shuffle ->
                         val tracks = items.mapNotNull { item ->
                             shelfLibraryRoute(item, provider)?.takeIf { it.type == "song" }?.let { ref ->
@@ -382,7 +407,8 @@ internal fun PhoneApp(
                 if (!queueSearchResult(playback, provider, result, insertion, libraryName)) queueEditRefused(context)
             } else null), myLibrary = myLibrarySession.takeIf { split }, elsewhere = remember(discoverSession) {
                     PhoneSearchElsewhere(discoverSession, openDiscoverArtist, openDiscoverAlbum)
-                }.takeIf { discoverPublication?.access?.requestsAvailable == true }) }
+                }.takeIf { discoverPublication?.access?.requestsAvailable == true },
+                    places = SearchedSongPlaces(actions.addToPlaylist, actions.openAlbum, actions.openArtist, library)) }
         }
         }
     }
@@ -412,6 +438,7 @@ internal fun PhoneFrame(
     back: (() -> Unit)? = null,
     library: LibrarySession? = null,
     hideBottomBar: Boolean = false,
+    places: PlayerPlaces? = null,
     tabs: @Composable () -> Unit,
     page: @Composable () -> Unit,
 ) {
@@ -453,7 +480,7 @@ internal fun PhoneFrame(
             enter = slideInVertically { it },
             exit = slideOutVertically { it },
         ) {
-            if (playback != null) NowPlayingScreen(account, playbackState, playback, library) { setPlayerOpen(false) }
+            if (playback != null) NowPlayingScreen(account, playbackState, playback, library, places) { setPlayerOpen(false) }
         }
     }
 }
@@ -463,6 +490,14 @@ private fun saveTab(preferences: android.content.SharedPreferences?, tab: PhoneT
 }
 
 internal val LocalPlaylistEditing = androidx.compose.runtime.staticCompositionLocalOf<(Boolean) -> Unit> { {} }
+
+/** Starts the station of an artist, by the artist's id and the station's name; a song given with it plays first. */
+internal class StationMaker(val provider: String, private val start: (String, String, AndroidTrack?) -> Unit) {
+    operator fun invoke(artistRawId: String, title: String, first: AndroidTrack?) = start(artistRawId, title, first)
+}
+
+/** Null without a connection: a station is made on the server as it plays. */
+internal val LocalCreateStation = androidx.compose.runtime.staticCompositionLocalOf<StationMaker?> { null }
 
 internal val NoPhoneRoute: (String) -> Unit = {}
 

@@ -29,15 +29,25 @@ internal class AndroidMedia3Engine(
     private val prepareOverlapSource: ((PlaybackPlan, Player) -> Unit)? = null,
     private val onPlayerChanged: (Player, PlaybackPlan) -> Unit = { _, _ -> },
     private val onPreloadFailed: (AttemptId, PlaybackPlan, DomainError) -> Unit = { _, _, _ -> },
+    private val prepareGaplessSource: ((PlaybackPlan) -> Unit)? = null,
+    private val removeGaplessNext: (() -> Unit)? = null,
+    private val removeCompletedGapless: (() -> Unit)? = null,
+    private val onGaplessAdvanced: (PlaybackPlan) -> Unit = {},
+    private val onPlaybackActivityChanged: () -> Unit = {},
 ) : PlaybackEngine {
     internal var player: Player = player
         private set
     internal var isAdvancingOverlap = false
         private set
+    private var takingOverGapless = false
     private var overlapMilliseconds = 0L
     private var preloaded: Pair<PlaybackPlan, Player>? = null
+    private var gaplessPreloaded: PlaybackPlan? = null
     private var tail: Player? = null
     internal val isOverlapping: Boolean get() = tail != null
+    internal val hasGaplessPreload: Boolean get() = gaplessPreloaded != null
+    internal fun holdsGaplessPreload(attemptId: AttemptId): Boolean =
+        gaplessPreloaded?.attemptId == attemptId && !terminal && !released
     private var fadeStarted = 0L
     private var fadeLength = 0L
     private var sleepGain = 1.0
@@ -67,15 +77,20 @@ internal class AndroidMedia3Engine(
         if (fraction >= 1.0) releaseTail()
     }
     private fun releaseTail() { handler.removeCallbacks(fader); tail?.release(); tail = null }
-    private fun discardPreload() {
+    private fun discardPreload(clearGaplessInPlayer: Boolean = true) {
         preloaded?.second?.let { it.removeListener(preloadCallbacks); it.release() }
         preloaded = null
+        if (gaplessPreloaded != null) {
+            gaplessPreloaded = null
+            if (clearGaplessInPlayer) removeGaplessNext?.invoke()
+        }
     }
     /** Only a nonzero core boundary may advance early. The tail has no reporting listener. */
     private fun advanceOverlap(): Boolean {
         val incoming = preloaded ?: return false
         if (overlapMilliseconds == 0L || incoming.second.playbackState != Player.STATE_READY) return false
         val outgoing = current ?: return false
+        val wasPlaying = player.playWhenReady
         val oldPosition = position
         terminal = true
         player.removeListener(callbacks)
@@ -105,7 +120,46 @@ internal class AndroidMedia3Engine(
             .add(Player.EVENT_PLAYBACK_STATE_CHANGED).build()))
         applyGains()
         handler.postDelayed(fader, 50)
-        player.play()
+        if (wasPlaying) player.play()
+        onPlaybackActivityChanged()
+        return true
+    }
+
+    private fun finishGaplessActivation(incoming: PlaybackPlan) {
+        status = PlaybackObservationStatus.Preparing
+        emit(PlaybackEngineEvent.Preparing(incoming.attemptId))
+        callbacks.onEvents(player, Player.Events(androidx.media3.common.FlagSet.Builder()
+            .add(Player.EVENT_PLAYBACK_STATE_CHANGED).build()))
+        onPlaybackActivityChanged()
+    }
+
+    /** Single-player gapless handover when Media3 advances into the queued next item. */
+    private fun promoteGaplessPreloaded(finalOutgoingPositionMs: Long) {
+        val outgoing = current ?: return
+        val incoming = gaplessPreloaded ?: return
+        if (terminal || released) return
+        val outgoingEnd = duration?.let(::absoluteTime) ?: absoluteTime(maxOf(confirmedPosition, finalOutgoingPositionMs))
+        gaplessPreloaded = null; isAdvancingOverlap = true
+        emit(PlaybackEngineEvent.EndedNaturally(outgoing.attemptId, outgoingEnd))
+        current = incoming; ready = false; began = false; terminal = false; buffering = false; interrupted = false
+        lastPosition = 0; confirmedPosition = 0; duration = null; startWall = null
+        removeCompletedGapless?.invoke(); onGaplessAdvanced(incoming)
+        emit(PlaybackEngineEvent.AdvancedToPreloaded(outgoing.attemptId, incoming.attemptId))
+        isAdvancingOverlap = false
+        finishGaplessActivation(incoming)
+    }
+
+    /** Next onto an already queued gapless item: core already advanced the session. */
+    internal fun takeOverGaplessPreload(attemptId: AttemptId): Boolean {
+        val incoming = gaplessPreloaded ?: return false
+        if (current == null || terminal || released || incoming.attemptId != attemptId || !player.playWhenReady) return false
+        gaplessPreloaded = null
+        current = incoming; ready = false; began = false; terminal = false; buffering = false; interrupted = false
+        lastPosition = 0; confirmedPosition = 0; duration = null; startWall = null
+        takingOverGapless = true
+        try { onGaplessAdvanced(incoming); player.seekToNextMediaItem(); removeCompletedGapless?.invoke() }
+        finally { takingOverGapless = false }
+        finishGaplessActivation(incoming)
         return true
     }
     private var listener: PlaybackEngineEventListener? = null
@@ -175,6 +229,7 @@ internal class AndroidMedia3Engine(
                 if (buffering) status = PlaybackObservationStatus.Buffering
                 confirmPosition()
                 lastPosition = player.currentPosition.coerceAtLeast(0)
+                onPlaybackActivityChanged()
             }
             val suppressed = player.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE
             if (suppressed != interrupted) {
@@ -186,6 +241,7 @@ internal class AndroidMedia3Engine(
             }
             if (player.playbackState == Player.STATE_ENDED) {
                 if (!advanceOverlap()) {
+                    discardPreload()
                     releaseTail()
                     terminal = true
                     status = PlaybackObservationStatus.Stopped
@@ -209,6 +265,7 @@ internal class AndroidMedia3Engine(
             if (!playWhenReady) tail?.pause()
             else tail?.play()
             if (reason != Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) onSystemPlayWhenReady(playWhenReady)
+            onPlaybackActivityChanged()
         }
 
         override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
@@ -216,6 +273,11 @@ internal class AndroidMedia3Engine(
         }
 
         override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+            if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION && !takingOverGapless &&
+                gaplessPreloaded != null && newPosition.mediaItemIndex > oldPosition.mediaItemIndex) {
+                promoteGaplessPreloaded(oldPosition.positionMs)
+                return
+            }
             // A seek adjustment is the engine completing the same user operation at an actual
             // decodable position. Report its old/new positions too; never count the snap as time played.
             if (reason == Player.DISCONTINUITY_REASON_SEEK ||
@@ -228,6 +290,7 @@ internal class AndroidMedia3Engine(
                 // follows so the next sample compares against the destination as well.
                 lastPosition = newPosition.positionMs.coerceAtLeast(0)
                 confirmedPosition = lastPosition
+                onPlaybackActivityChanged()
             }
         }
 
@@ -235,6 +298,7 @@ internal class AndroidMedia3Engine(
             val plan = current ?: return
             if (terminal) return
             terminal = true
+            discardPreload(clearGaplessInPlayer = false)
             releaseTail()
             status = PlaybackObservationStatus.Failed
             val failure = sanitizeAndroidPlaybackFailure(error)
@@ -287,6 +351,7 @@ internal class AndroidMedia3Engine(
                     if (command is PlaybackCommand.ReplaceCurrent &&
                         (current?.playbackSessionId != plan.playbackSessionId || current?.attemptId == plan.attemptId)) return rejected()
                     current?.let { emit(PlaybackEngineEvent.AttemptReplaced(it.attemptId, plan.attemptId)) }
+                    discardPreload(clearGaplessInPlayer = false)
                     current = plan
                     ready = false; began = false; terminal = false; buffering = false; interrupted = false
                     lastPosition = 0; confirmedPosition = 0; duration = null; startWall = null
@@ -309,7 +374,7 @@ internal class AndroidMedia3Engine(
                 is PlaybackCommand.Stop -> {
                     current?.takeUnless { terminal }?.let { emit(PlaybackEngineEvent.Skipped(it.attemptId, position, PlaybackSkipReason.User)) }
                     current = null
-                    discardPreload(); releaseTail()
+                    discardPreload(clearGaplessInPlayer = false); releaseTail()
                     player.pause(); player.stop(); player.clearMediaItems()
                     status = PlaybackObservationStatus.Stopped
                     armSampler()
@@ -334,9 +399,20 @@ internal class AndroidMedia3Engine(
                     player.setPlaybackSpeed(command.rate.toFloat())
                 }
                 is PlaybackCommand.PreloadNext -> {
-                    if (createOverlapPlayer == null || prepareOverlapSource == null || overlapMilliseconds == 0L || isOverlapping)
+                    val active = current ?: return rejected()
+                    if (terminal || command.plan.androidAttemptId != command.attemptId ||
+                        command.plan.androidSessionId == active.playbackSessionId) return rejected()
+                    if (overlapMilliseconds == 0L) {
+                        if (prepareGaplessSource == null || isOverlapping)
+                            return rejected(PlaybackCommandRejectionReason.Unsupported)
+                        discardPreload()
+                        gaplessPreloaded = command.plan
+                        prepareGaplessSource.invoke(command.plan)
+                        emit(PlaybackEngineEvent.Preparing(command.attemptId))
+                        return PlaybackCommandOutcome.CommandAccepted(command.commandId)
+                    }
+                    if (createOverlapPlayer == null || prepareOverlapSource == null || isOverlapping)
                         return rejected(PlaybackCommandRejectionReason.Unsupported)
-                    if (command.plan.androidAttemptId != command.attemptId) return rejected()
                     discardPreload()
                     val incoming = createOverlapPlayer.invoke()
                     preloaded = command.plan to incoming
@@ -347,12 +423,13 @@ internal class AndroidMedia3Engine(
                     return PlaybackCommandOutcome.CommandAccepted(command.commandId)
                 }
                 is PlaybackCommand.DiscardPreloaded -> {
-                    if (preloaded?.first?.androidAttemptId == command.attemptId) discardPreload()
+                    if (preloaded?.first?.androidAttemptId == command.attemptId ||
+                        gaplessPreloaded?.androidAttemptId == command.attemptId) discardPreload()
                 }
                 is PlaybackCommand.Release -> {
                     current?.let { emit(PlaybackEngineEvent.EngineTornDown(it.attemptId, PlaybackEngineTeardownReason.Released)) }
                     released = true; current = null
-                    discardPreload(); releaseTail()
+                    discardPreload(clearGaplessInPlayer = false); releaseTail()
                     handler.removeCallbacks(sampler); sampling = false
                     player.removeListener(callbacks); player.release()
                 }
@@ -388,6 +465,7 @@ internal class AndroidMedia3Engine(
         lastPosition = now
         val length = duration
         if (overlapMilliseconds > 0 && length != null && now >= length - overlapMilliseconds) advanceOverlap()
+        onPlaybackActivityChanged()
     }
 
     private fun emit(event: PlaybackEngineEvent) { listener?.onPlaybackEngineEvent(event) }

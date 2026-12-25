@@ -24,7 +24,23 @@ public fun AccountFailurePresentation.statement(resources: Resources): String {
     return resources.getString(title) + "\n" + said + " " + resources.getString(recovery)
 }
 
-public fun DomainError.accountFailurePresentation(): AccountFailurePresentation = when (this) {
+public fun DomainError.accountFailurePresentation(): AccountFailurePresentation = accountFailurePresentation(hasOwnKey = false)
+
+/** The server won't have the saved sign-in: a wrong password, a key that ended, or a device that was removed. */
+public val DomainError?.refusesSignIn: Boolean
+    get() = this == DomainError.Auth.InvalidCredentials || this == DomainError.Auth.DeviceRemoved
+
+/** [hasOwnKey]: this device was let in by another one, so there is no password of its own to check ([StoredAccount.holdsDeviceKey]). */
+public fun DomainError.accountFailurePresentation(hasOwnKey: Boolean): AccountFailurePresentation = when {
+    hasOwnKey && this == DomainError.Auth.InvalidCredentials -> AccountFailurePresentation(
+        R.string.error_key_ended_title,
+        R.string.error_key_ended_message,
+        R.string.error_key_ended_recovery,
+    )
+    else -> presentation()
+}
+
+private fun DomainError.presentation(): AccountFailurePresentation = when (this) {
     is DomainError.Input.InvalidServerUrl -> if (
         reason == InvalidServerUrlReason.UnsupportedInternationalizedHost
     ) {
@@ -58,8 +74,12 @@ public fun DomainError.accountFailurePresentation(): AccountFailurePresentation 
         R.string.error_tls_message,
         R.string.error_tls_recovery,
     )
+    DomainError.Security.LocalExceptionViolated -> AccountFailurePresentation(
+        R.string.error_not_encrypted_title,
+        R.string.error_not_encrypted_message,
+        R.string.error_not_encrypted_recovery,
+    )
     DomainError.Security.ResourceOutsideRoute,
-    DomainError.Security.LocalExceptionViolated,
     is DomainError.Security.RedirectRejected,
     -> AccountFailurePresentation(
         R.string.error_security_title,
@@ -89,8 +109,12 @@ public fun DomainError.accountFailurePresentation(): AccountFailurePresentation 
         R.string.error_server_message,
         R.string.error_server_recovery,
     )
+    DomainError.Auth.DeviceRemoved -> AccountFailurePresentation(
+        R.string.error_removed_title,
+        R.string.error_removed_message,
+        R.string.error_removed_recovery,
+    )
     DomainError.Auth.InvalidCredentials,
-    DomainError.Auth.DeviceRemoved,
     DomainError.Auth.TokenAuthUnsupported,
     DomainError.Auth.Forbidden,
     DomainError.Auth.UnsupportedAuthenticationChallenge,

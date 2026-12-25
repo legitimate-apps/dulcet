@@ -45,6 +45,9 @@ internal object DulcetSpacing {
 
 /** Element sizes. Media rows follow the restyle spec: 56 dp art, 48 dp targets. */
 internal object DulcetSizes {
+    /** Signing in with another device: the page's column, and the most a camera's picture is tall. */
+    val joinPage = 560.dp
+    val joinCamera = 420.dp
     /** The minimum size of anything a finger presses. */
     val touchTarget = 48.dp
     /** Every Material glyph, including a row's status glyph and its reserved box. */

@@ -1,0 +1,253 @@
+package com.legitimateapps.dulcet.tv
+
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.tv.material3.Icon
+import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.Text
+import com.legitimateapps.dulcet.core.AccountConnectionRequest
+import com.legitimateapps.dulcet.core.AndroidOwnDevice
+import com.legitimateapps.dulcet.join.JoinArrival
+import com.legitimateapps.dulcet.join.JoinHelping
+import com.legitimateapps.dulcet.join.JoinKind
+import com.legitimateapps.dulcet.join.JoinNewDevice
+import com.legitimateapps.dulcet.join.JoinSquare
+import com.legitimateapps.dulcet.join.NewDeviceHere
+import com.legitimateapps.dulcet.join.OwnDevices
+import com.legitimateapps.dulcet.join.here
+import com.legitimateapps.dulcet.join.isGood
+import com.legitimateapps.dulcet.join.joinEndedWords
+import com.legitimateapps.dulcet.join.joinKind
+import com.legitimateapps.dulcet.join.lines
+import com.legitimateapps.dulcet.join.needsSignIn
+import com.legitimateapps.dulcet.join.title
+import com.legitimateapps.dulcet.join.words
+import com.legitimateapps.dulcet.shared.R as SharedR
+import com.legitimateapps.dulcet.ui.DulcetIcons
+
+/** Three and three, read out one by one. */
+@Composable
+private fun TvJoinDigits(digits: String, style: TextStyle, modifier: Modifier = Modifier) {
+    val spoken = stringResource(SharedR.string.join_code_spoken, digits.toList().joinToString(" "))
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Text("${digits.take(3)} ${digits.drop(3)}", modifier.testTag("tv.join.digits").semantics { contentDescription = spoken },
+            style = style, fontWeight = FontWeight.Bold, maxLines = 1)
+    }
+}
+
+/**
+ * Beside the fields of the sign-in page: a signed-in phone scans the square or types the code, and typing an address with the remote is
+ * spared. Nothing until somebody could come in with it, and nothing the remote stops on. [onSignedIn] gets an account with this
+ * television's own key, [onPassword] one that only lacks the password.
+ */
+@Composable
+internal fun TvJoinPanel(onSignedIn: (JoinArrival.SignedIn) -> Unit, onPassword: (AccountConnectionRequest) -> Unit, connecting: Boolean, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val here = remember { NewDeviceHere(context) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(here) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { here.wait() } }
+    // Still on this page after trying: that sign-in didn't work out, and the next code comes up.
+    LaunchedEffect(connecting) { if (!connecting) here.television.again() }
+    val step by here.television.step.collectAsStateWithLifecycle()
+    val shown by here.television.shown.collectAsStateWithLifecycle()
+    val signedIn by rememberUpdatedState(onSignedIn)
+    val password by rememberUpdatedState(onPassword)
+    LaunchedEffect(step) {
+        when (val arrival = (step as? JoinNewDevice.Step.Ended)?.arrival) {
+            is JoinArrival.SignedIn -> signedIn(arrival)
+            is JoinArrival.Password -> password(arrival.request)
+            else -> Unit
+        }
+    }
+    val ended = (step as? JoinNewDevice.Step.Ended)?.let { joinEndedWords(context, it.arrival, here.me, there = null) }
+    TvJoinPanelContent(shown, step == JoinNewDevice.Step.SigningIn, ended, here.me.kind.here(context), modifier)
+}
+
+@Composable
+internal fun TvJoinPanelContent(shown: JoinNewDevice.Shown?, signingIn: Boolean, ended: String?, here: String, modifier: Modifier = Modifier) {
+    if (shown == null && !signingIn) return
+    val colors = MaterialTheme.colorScheme
+    Column(modifier.testTag("tv.join.panel"), verticalArrangement = Arrangement.spacedBy(TvSpacing.m)) {
+        Text(stringResource(if (signingIn) SharedR.string.join_continue_there else SharedR.string.join_panel_title),
+            Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text(
+            if (signingIn) stringResource(SharedR.string.join_asks_there, here) else ended ?: stringResource(SharedR.string.join_panel_body),
+            Modifier.semantics { if (signingIn || ended != null) liveRegion = LiveRegionMode.Polite },
+            style = MaterialTheme.typography.bodyMedium, color = if (ended != null && !signingIn) colors.error else colors.onSurfaceVariant,
+        )
+        if (shown != null && !signingIn) {
+            // The digits first: with large text the page may end inside the square, and nothing here takes the remote down to it.
+            shown.code?.let { TvJoinDigits(it, MaterialTheme.typography.headlineLarge) }
+            JoinSquare(shown.ticket, TV_JOIN_SQUARE)
+        }
+    }
+}
+
+/** Account → Add a device. A television only shows the code; being in front of it is the yes. */
+@Composable
+internal fun TvAddDeviceScreen(leave: () -> Unit) {
+    EnterRoute()
+    val here = LocalTvHelping.current ?: return
+    var fresh by rememberSaveable { mutableStateOf(true) }
+    LaunchedEffect(here) {
+        if (fresh) here.helping.opened()
+        fresh = false
+    }
+    val step by here.helping.step.collectAsStateWithLifecycle()
+    LifecycleStartEffect(here) {
+        here.start()
+        onStopOrDispose { here.stop() }
+    }
+    val view = LocalView.current
+    DisposableEffect(view) {
+        view.keepScreenOn = true
+        onDispose { view.keepScreenOn = false }
+    }
+    TvAddDeviceContent(step, here.helping::sendAway, here.helping::back, leave)
+}
+
+@Composable
+internal fun TvAddDeviceContent(step: JoinHelping.Step, sendAway: () -> Unit, back: () -> Unit, leave: () -> Unit) {
+    val context = LocalContext.current
+    TvSettingsPage("devices.add.surface") {
+        item { TvPageHeader(stringResource(SharedR.string.join_add), listSpacing = TvSpacing.l) }
+        item {
+            Column(Modifier.tvInkColumn().widthIn(max = TV_JOIN_TEXT), verticalArrangement = Arrangement.spacedBy(TvSpacing.l)) {
+                val said: @Composable (String) -> Unit = {
+                    Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.headlineSmall)
+                }
+                val note: @Composable (String) -> Unit = {
+                    Text(it, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                when (step) {
+                    is JoinHelping.Step.Showing -> {
+                        said(stringResource(SharedR.string.join_add_wants, step.device.title(context)))
+                        TvJoinDigits(step.code, MaterialTheme.typography.displayLarge)
+                        note(stringResource(SharedR.string.join_add_type_there))
+                    }
+                    is JoinHelping.Step.Ended, is JoinHelping.Step.Failed -> {
+                        val words = step.words(context).orEmpty()
+                        if (step.isGood) said(words)
+                        else Text(words, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                            style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.error)
+                    }
+                    JoinHelping.Step.Working -> TvLoadingProgress("devices.add.working")
+                    else -> {
+                        note(stringResource(SharedR.string.join_add_open_tv))
+                        note(stringResource(SharedR.string.join_add_looking))
+                    }
+                }
+            }
+        }
+        // One row all the way through, whatever it says: the remote rests on it and never loses its place.
+        item(key = "devices.add.action") {
+            val over = step is JoinHelping.Step.Ended || step is JoinHelping.Step.Failed
+            val signIn = LocalTvSignInAgain.current?.takeIf { step.needsSignIn }
+            TvSettingRow(
+                stringResource(when {
+                    step is JoinHelping.Step.Showing -> SharedR.string.join_add_not_now
+                    step.isGood -> SharedR.string.join_add_another
+                    signIn != null -> SharedR.string.library_sign_in_again
+                    over -> SharedR.string.devices_try_again
+                    else -> SharedR.string.join_back
+                }),
+                "devices.add.action", default = true, withRoute = true,
+                onClick = if (step is JoinHelping.Step.Showing) sendAway else signIn ?: if (over) back else leave,
+            )
+        }
+    }
+}
+
+/** Account → Devices. Choosing one asks whether to take it out; [LocalTvAccountActions] signs this very one out. */
+@Composable
+internal fun TvDevicesScreen() {
+    EnterRoute()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val devices = remember { OwnDevices(context, scope) }
+    val state by devices.state.collectAsStateWithLifecycle()
+    val actions = LocalTvAccountActions.current
+    var removing by remember { mutableStateOf<AndroidOwnDevice?>(null) }
+    var failed by remember { mutableStateOf(false) }
+    LaunchedEffect(devices) { devices.load() }
+    removing?.let { device ->
+        TvConfirmDialog(
+            tag = "devices.remove",
+            title = stringResource(SharedR.string.devices_remove_question, device.title(context)),
+            body = stringResource(SharedR.string.devices_remove_body),
+            safeLabel = stringResource(R.string.tv_cancel), safeTag = "devices.remove.cancel",
+            destructiveLabel = stringResource(SharedR.string.devices_remove), destructiveTag = "devices.remove.confirm",
+            onSafe = { removing = null },
+            onDestructive = {
+                removing = null
+                devices.remove(device) { failed = true }
+            },
+        )
+    }
+    TvSettingsPage("devices.surface") {
+        item { TvPageHeader(stringResource(SharedR.string.devices_title), subtitle = stringResource(SharedR.string.devices_note), listSpacing = TvSpacing.l) }
+        if (failed) item {
+            Text(stringResource(SharedR.string.devices_remove_failed), Modifier.tvInkColumn().semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.error)
+        }
+        when (val now = state) {
+            OwnDevices.State.Loading -> item { TvLoadingProgress("devices.loading") }
+            OwnDevices.State.Failed -> item {
+                TvNotice(stringResource(SharedR.string.devices_failed), "devices.failed", stringResource(SharedR.string.devices_try_again), "devices.retry", onAction = devices::load)
+            }
+            is OwnDevices.State.Loaded -> {
+                if (now.devices.isEmpty()) item {
+                    Text(stringResource(SharedR.string.devices_none), Modifier.tvInkColumn(), style = MaterialTheme.typography.bodyLarge)
+                }
+                now.devices.forEachIndexed { index, device ->
+                    item(key = device.id) {
+                        TvSettingRow(device.title(context), "devices.row.$index", supporting = device.lines(context).joinToString(" · "),
+                            leading = { Icon(device.joinKind.tvIcon, null) }, default = index == 0) {
+                            failed = false
+                            if (device.isThisOne) actions?.requestSignOut?.invoke() else removing = device
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private val JoinKind.tvIcon get() = when (this) {
+    JoinKind.PHONE -> DulcetIcons.Phone
+    JoinKind.TABLET -> DulcetIcons.Tablet
+    JoinKind.TV -> DulcetIcons.Tv
+    JoinKind.COMPUTER -> DulcetIcons.Computer
+}
+

@@ -41,7 +41,6 @@
     <string name="tv_empty_genres">No genres</string>
     <string name="tv_empty_downloaded_albums">No downloaded albums</string>
     <string name="tv_empty_show_all">Show all</string>
-    <string name="tv_quality_applies_next_song">Applies from the next song.</string>
     <string name="tv_empty_filtered_hint">Try another filter to see your music.</string>
     <string name="tv_empty_pinned">Nothing pinned</string>
     <string name="tv_empty_pinned_hint">Pin albums, artists, songs and playlists to keep them here.</string>
@@ -60,8 +59,6 @@
     <!-- Account and storage settings. -->
     <string name="tv_current_server">Current</string>
     <string name="tv_metered_networks">Metered networks</string>
-    <string name="tv_automatic_downloads_hint">Download music you add to your library.</string>
-    <string name="tv_downloaded_music">Downloaded music</string>
     <string name="tv_streaming_cache">Streaming cache</string>
     <string name="tv_cache_limit">Cache limit</string>
     <string name="tv_cache_limit_off">Don’t cache</string>
@@ -83,7 +80,6 @@
     <string name="tv_recently_played">Recently played</string>
     <string name="tv_album_add_to_playlist">Add to playlist</string>
     <string name="tv_go_to_artist">Go to artist</string>
-    <string name="tv_cache_used">Cache used</string>
     <string name="tv_duration_hours_minutes">%1$d hr %2$d min</string>
     <plurals name="tv_play_count">
         <item quantity="one">%1$d play</item>

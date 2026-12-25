@@ -23,7 +23,15 @@ class PlaybackServiceOwnershipTest {
             assertSame(service, binder.service)
             val playback = assertNotNull(service.playback)
             assertEquals(1, service.sessions.size, "Local binding must register service ownership")
-            assertSame(playback.sessionPlayer, (service.sessions.single().player as androidx.media3.common.ForwardingPlayer).wrappedPlayer)
+            val sessionPlayer = service.sessions.single().player
+            val wrapped = when (sessionPlayer) {
+                is androidx.media3.common.ForwardingPlayer -> sessionPlayer.wrappedPlayer
+                is androidx.media3.common.ForwardingSimpleBasePlayer ->
+                    androidx.media3.common.ForwardingSimpleBasePlayer::class.java.getDeclaredMethod("getPlayer")
+                        .apply { isAccessible = true }.invoke(sessionPlayer)
+                else -> sessionPlayer
+            }
+            assertSame(playback.sessionPlayer, wrapped)
             service.onUnbind(Intent(PlaybackService.LOCAL_BIND))
             assertEquals(1, service.sessions.size)
         } finally { lifecycle.destroy() }

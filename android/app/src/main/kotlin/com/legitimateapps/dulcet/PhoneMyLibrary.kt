@@ -74,6 +74,7 @@ import com.legitimateapps.dulcet.library.toTrack
 import com.legitimateapps.dulcet.library.toggleMembership
 import com.legitimateapps.dulcet.search.SearchAccount
 import com.legitimateapps.dulcet.shared.R as SharedR
+import com.legitimateapps.dulcet.ui.rememberRailState
 import com.legitimateapps.dulcet.ui.DulcetIcons
 import com.legitimateapps.dulcet.ui.ArtworkEntity
 
@@ -136,7 +137,7 @@ internal fun MyLibraryHome(
             if (albums.isNotEmpty()) item(key = "mylibrary.recent") {
                 Column {
                     DulcetSectionHeader(stringResource(R.string.my_library_new), Modifier.testTag("mylibrary.recent"))
-                    LazyRow(Modifier.testTag("mylibrary.recent.albums"),
+                    LazyRow(Modifier.testTag("mylibrary.recent.albums"), state = rememberRailState(albums.first().rawId),
                         contentPadding = PaddingValues(horizontal = DulcetSpacing.pageGutter),
                         horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.cardGap)) {
                         itemsIndexed(albums, key = { _, album -> album.rawId }) { index, album ->
@@ -205,7 +206,7 @@ internal fun MyLibraryCollection(account: SearchAccount, session: LibrarySession
     }
     when (route) {
         "myLibraryAlbums" -> MyLibraryAlbums(account, myLibrary, current, actions, header)
-        "myLibraryArtists" -> MyLibraryArtists(myLibrary, current, actions, header)
+        "myLibraryArtists" -> MyLibraryArtists(account, myLibrary, current, actions, header)
         else -> MyLibrarySongs(account, myLibrary, current, actions, playingRawId, header)
     }
 }
@@ -225,11 +226,11 @@ private fun MyLibraryEmpty(category: String, openServer: () -> Unit) {
 private const val RECENT_COUNT = 20
 
 @Composable
-private fun MyLibraryArtists(myLibrary: MyLibrarySession, publication: MyLibraryPublication, actions: PhoneActions, header: @Composable () -> Unit) {
+private fun MyLibraryArtists(account: SearchAccount, myLibrary: MyLibrarySession, publication: MyLibraryPublication, actions: PhoneActions, header: @Composable () -> Unit) {
     LazyColumn(Modifier.fillMaxSize().testTag("mylibrary.artists")) {
         item { header() }
         itemsIndexed(publication.artists, key = { _, artist -> artist.rawId }) { position, artist ->
-            MyLibraryArtistRow(myLibrary, artist, "mylibrary.artists.$position") {
+            MyLibraryArtistRow(account, myLibrary, artist, "mylibrary.artists.$position") {
                 actions.openArtist(artist.rawId)
             }
         }
@@ -288,9 +289,9 @@ private fun MyLibraryTrackRow(
     }
 }
 
-/** An artist of the library: monogram, name, album count, and its Remove beside it. */
+/** An artist of the library: photo, name, album count, and its Remove beside it. */
 @Composable
-private fun MyLibraryArtistRow(myLibrary: MyLibrarySession, artist: MyLibraryArtist, tag: String, onClick: () -> Unit) {
+private fun MyLibraryArtistRow(account: SearchAccount, myLibrary: MyLibrarySession, artist: MyLibraryArtist, tag: String, onClick: () -> Unit) {
     val target = AndroidLibraryEntity(AndroidLibraryEntityKind.Artist, artist.rawId)
     ListItem(
         headlineContent = { Text(artist.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -298,7 +299,7 @@ private fun MyLibraryArtistRow(myLibrary: MyLibrarySession, artist: MyLibraryArt
             Text(if (artist.albumCount > 0) pluralStringResource(R.plurals.library_album_count, artist.albumCount, artist.albumCount)
                 else stringResource(R.string.library_artist_kind))
         },
-        leadingContent = { Monogram(artist.name, DulcetSizes.rowArt) },
+        leadingContent = { ArtistPicture(account, artist.artworkKey, artist.name, DulcetSizes.rowArt) },
         trailingContent = {
             MembershipButton(MyLibraryMembership.Added, "$tag.library") { myLibrary.remove(target) }
         },

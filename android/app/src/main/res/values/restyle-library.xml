@@ -52,7 +52,7 @@
     <string name="library_notice_device_music">Showing music on this device.</string>
     <string name="library_notice_read_failed">Dulcet couldn’t load this music.</string>
     <string name="library_notice_sign_in">Update your server sign-in to reconnect.</string>
-    <string name="library_notice_connecting">Reconnecting to your server</string>
+    <string name="library_notice_connecting">Connecting to your server</string>
     <string name="library_notice_offline">You’re offline</string>
     <string name="library_notice_unreachable">@string/library_server_unreachable</string>
 

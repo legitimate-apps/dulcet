@@ -6,6 +6,7 @@ import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import com.legitimateapps.dulcet.core.StreamingQuality
 import com.legitimateapps.dulcet.core.StreamingQualityPreference
 import com.legitimateapps.dulcet.playback.StreamingQualitySettings
@@ -37,7 +38,7 @@ class PhoneStreamingQualityTest {
         assertEquals(StreamingQualityPreference.Default, settings.preference.value, "nothing chosen is Original on both")
 
         compose.onNodeWithTag("account.open").performClick()
-        compose.onNodeWithTag("account.playback").performClick()
+        compose.onNodeWithTag("account.playback").performScrollTo().performClick()
         compose.onNodeWithTag("quality.section").assertIsDisplayed()
         compose.onNodeWithTag("quality.unmetered").assertTextContains("Original")
         compose.onNodeWithTag("quality.metered").performClick()

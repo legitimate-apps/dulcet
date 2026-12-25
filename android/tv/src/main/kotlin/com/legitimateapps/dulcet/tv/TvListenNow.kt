@@ -11,6 +11,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.legitimateapps.dulcet.ui.rememberRailState
 import com.legitimateapps.dulcet.core.*
 import com.legitimateapps.dulcet.library.*
 import com.legitimateapps.dulcet.playback.*
@@ -38,8 +39,11 @@ internal fun TvListenNow(account: SearchAccount, session: LibrarySession, playba
     }
     val nothingToShow = connection.hasConnectionNotice() && ListenNowShelf.home.none(::shelfShown)
     val tile = tvShelfTile(session, account, readFailed = firstFailure != null)
+    // A song that plays needs no Resume; Now Playing on the bar leads to it.
+    val resumable = state.hasSession && !state.playWhenReady && playback != null && state.title.isNotEmpty()
+    val firstShelf = ListenNowShelf.home.firstOrNull { publications[it]?.items?.isNotEmpty() == true }
     var menu by remember { mutableStateOf(false) }
-    if (menu) TvQueueMenu("listenNow.menu", "Listen Now",
+    if (menu) TvQueueMenu("listenNow.menu", "Home",
         listOf(TvQueueChoice("Refresh", "listenNow.refresh", session::refresh)), "Cancel") { menu = false }
     TvLibraryPageFrame(
         session, account,
@@ -48,13 +52,13 @@ internal fun TvListenNow(account: SearchAccount, session: LibrarySession, playba
         LazyColumn(Modifier.fillMaxSize().testTag("listenNow.surface"), contentPadding = tvPagePadding()) {
             item {
                 Row(Modifier.fillMaxWidth().padding(bottom = TvSpacing.l).testTag("listenNow.titleRow"), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Listen Now", style = MaterialTheme.typography.displaySmall, modifier = Modifier.weight(1f))
+                    Text("Home", style = MaterialTheme.typography.displaySmall, modifier = Modifier.weight(1f))
                     IconButton(onClick = { menu = true }, modifier = Modifier.tvFocus("listenNow.more")) {
                         Icon(DulcetIcons.MoreVert, "More options")
                     }
                 }
             }
-            if (state.hasSession && playback != null) item {
+            if (resumable) item {
                 Row(Modifier.fillMaxWidth().padding(bottom = TvSpacing.xl), horizontalArrangement = Arrangement.spacedBy(TvSpacing.xl),
                     verticalAlignment = Alignment.CenterVertically) {
                     TvArtwork(account, state.artworkKey, 120, ArtworkEntity.Song)
@@ -70,7 +74,7 @@ internal fun TvListenNow(account: SearchAccount, session: LibrarySession, playba
                                     .fillMaxHeight().background(MaterialTheme.colorScheme.primary))
                             }
                         }
-                        TvAction("Resume", "listenNow.resume", icon = DulcetIcons.Play) { playback.play() }
+                        TvAction("Resume", "listenNow.resume", icon = DulcetIcons.Play, entry = true) { playback.play() }
                     }
                 }
             }
@@ -96,12 +100,13 @@ internal fun TvListenNow(account: SearchAccount, session: LibrarySession, playba
                             if (current.freshness == AndroidLibraryFreshness.Loading) {
                                 TvListStatus(current, "listenNow.${shelf.wireName}", session::retry)
                             }
-                            LazyRow(Modifier.tvBleed(TV_PAGE_GUTTER, TV_PAGE_GUTTER), horizontalArrangement = Arrangement.spacedBy(20.dp),
+                            LazyRow(Modifier.tvBleed(TV_PAGE_GUTTER, TV_PAGE_GUTTER), state = rememberRailState(current.items.firstOrNull()?.rawId), horizontalArrangement = Arrangement.spacedBy(20.dp),
                                 contentPadding = PaddingValues(start = TV_PAGE_GUTTER, top = 20.dp, end = TV_PAGE_GUTTER, bottom = 20.dp)) {
                                 itemsIndexed(current.items, key = { _, item -> item::class.simpleName + item.rawId }) { position, item ->
                                     // Keep the remote on Home's tab until the person moves down. Several
                                     // shelves can arrive together; none may steal focus from the bar.
-                                    TvContextCard(account, session, playback, item, "listenNow.${shelf.wireName}.item.$position", width = tile) {
+                                    TvContextCard(account, session, playback, item, "listenNow.${shelf.wireName}.item.$position",
+                                        entry = !resumable && shelf == firstShelf && position == 0, width = tile) {
                                         when (item) {
                                             is AndroidLibraryItem.Album -> navigator.openAlbum(item.rawId)
                                             is AndroidLibraryItem.Track -> playTracks(plays, account.providerInstanceId, shown?.items.orEmpty(), item.rawId, shelfTitle) {
