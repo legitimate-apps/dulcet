@@ -206,6 +206,8 @@ internal fun ServiceHintOnCover(account: SearchAccount, modifier: Modifier) {
     val hint = LocalServiceHint.current ?: return
     AnimatedVisibility(hint.shown, modifier, enter = slideInVertically { it / 2 } + fadeIn(), exit = slideOutVertically { it / 2 } + fadeOut()) {
         BoxWithConstraints(contentAlignment = Alignment.BottomCenter) {
+            // In a window this small the player keeps its cover to itself.
+            if (maxHeight.value < LOWEST_COVER) return@BoxWithConstraints
             val small = maxWidth < DulcetSizes.hintSmallestCover
             val density = LocalDensity.current
             // A very small cover comes from very large text, and only some of that has room on it.
@@ -323,10 +325,12 @@ private fun names(services: List<String>, most: Int): String? {
 
 /** How many covers leave the words beside them enough of [width]. */
 private fun fitting(width: Float, scale: Float, cover: Float, own: Float): Int = (3 downTo 1).firstOrNull { count ->
-    width - own - (cover + (count - 1) * (cover - DulcetSizes.hintCoverOverlap.value)) >= DulcetSizes.hintWords.value * scale
+    val ringed = cover + DulcetSizes.hintCoverRing.value * 2
+    width - own - (count * ringed - (count - 1) * DulcetSizes.hintCoverOverlap.value) >= DulcetSizes.hintWords.value * scale
 } ?: 0
 
 private const val LOW_COVER = 210f
+private const val LOWEST_COVER = 116f
 private const val CONNECT_WIDTH = 86f
 /** How wide the button's whole label is at the usual text size. */
 private const val WHOLE_LABEL = 192f

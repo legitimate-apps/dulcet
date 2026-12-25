@@ -54,7 +54,7 @@ internal object DulcetSizes {
     val hintCoverOverlap = 15.dp
     val hintCoverRing = 2.dp
     /** The hint's words beside the covers get at least this, or a cover goes. */
-    val hintWords = 110.dp
+    val hintWords = 106.dp
     val hintMaxWidth = 420.dp
     val hintClose = 48.dp
     val hintCloseDisc = 28.dp
