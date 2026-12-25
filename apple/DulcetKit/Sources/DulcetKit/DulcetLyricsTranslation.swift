@@ -35,6 +35,14 @@ final class DulcetLyricsTranslation {
     struct Request: Equatable {
         let id: Int
         let song: Song
+        let origin: Origin
+    }
+
+    enum Origin {
+        /// The listener's tap: when it comes to nothing, the button is as before it.
+        case tap
+        /// The choice made for an earlier song. It outlives a failure, which is tried once more.
+        case choice, secondTry
     }
 
     struct Song: Equatable, Sendable {
@@ -49,6 +57,9 @@ final class DulcetLyricsTranslation {
     @ObservationIgnored var movesGently = true
 
     private static let key = "dulcet.lyrics.translation"
+    /// The pairs of languages this device has translated between. Without a network, right after a start, the system
+    /// can call a pair it has "supported" only.
+    private static let knownKey = "dulcet.lyrics.translation.languages"
     @ObservationIgnored private var song: Song?
     @ObservationIgnored private var files: DulcetPageFiles?
     @ObservationIgnored private var requests = 0
@@ -95,7 +106,10 @@ final class DulcetLyricsTranslation {
         switch status {
         case .installed:
             offer = .ready(needsDownload: false)
-            if isOn { ask(for: found) }
+            if isOn { ask(for: found, .choice) }
+        case .supported where isOn && Self.known.contains(Self.pair(found)):
+            offer = .ready(needsDownload: false)
+            ask(for: found, .choice)
         // The system would ask for a download: only at the listener's tap.
         case .supported: offer = .ready(needsDownload: true)
         case .unsupported: offer = .none
@@ -109,7 +123,7 @@ final class DulcetLyricsTranslation {
             isOn = false
         } else {
             isOn = true
-            if translated == nil { ask(for: song) }
+            if translated == nil { ask(for: song, .tap) }
         }
     }
 
@@ -122,10 +136,18 @@ final class DulcetLyricsTranslation {
             withAnimation(movesGently ? Self.arrival : nil) { translated = found }
             offer = .ready(needsDownload: false)
             files?.write(translation: found, as: request.song.file)
+            Self.known.insert(Self.pair(request.song))
         } catch {
-            // Without the languages, or stopped by the listener: the button is as before the tap.
             guard song == request.song, !Task.isCancelled else { return }
-            isOn = false
+            switch request.origin {
+            // Without the languages, or stopped by the listener.
+            case .tap: isOn = false
+            case .choice:
+                try? await Task.sleep(for: .seconds(2))
+                guard song == request.song, !Task.isCancelled, self.request == request else { return }
+                if isOn { return ask(for: request.song, .secondTry) }
+            case .secondTry: Self.known.remove(Self.pair(request.song))
+            }
         }
         isTranslating = false
         // Answered: opening the lyrics again must not ask the system, or the listener, once more.
@@ -142,11 +164,18 @@ final class DulcetLyricsTranslation {
         DulcetLyricsLanguage.reading(of: document.lines.map(\.text), own: own)
     }
 
-    private func ask(for song: Song) {
+    private func ask(for song: Song, _ origin: Origin) {
         requests += 1
         isTranslating = true
-        request = Request(id: requests, song: song)
+        request = Request(id: requests, song: song, origin: origin)
     }
+
+    private static var known: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: knownKey) ?? []) }
+        set { UserDefaults.standard.set(newValue.sorted(), forKey: knownKey) }
+    }
+
+    private static func pair(_ song: Song) -> String { "\(song.reading.source.minimalIdentifier)>\(song.target.minimalIdentifier)" }
 
     private func clear() {
         song = nil
@@ -221,6 +250,8 @@ struct DulcetLyricsTranslationButton: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        // Its disc has one size, and so has the symbol in it.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .accessibilityLabel(translation.isShowing ? DulcetStrings.lyricsHideTranslation : DulcetStrings.lyricsShowTranslation)
         .accessibilityAddTraits(translation.isShowing ? .isSelected : [])
         .accessibilityIdentifier("dulcet.lyrics.translation")

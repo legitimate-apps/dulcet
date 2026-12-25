@@ -40,6 +40,7 @@ struct DulcetLyricsPanel: View {
     @State private var anchor = DulcetLyricsClockAnchor(elapsed: .zero, at: .now)
 #if !os(tvOS)
     @State private var translation = DulcetLyricsTranslation()
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 #endif
     let track: DulcetTrack
     let elapsed: Duration
@@ -62,6 +63,11 @@ struct DulcetLyricsPanel: View {
 
     var body: some View {
         content
+#if !os(tvOS)
+            // At the accessibility text sizes the sung line and its translation reach the foot of the page: the button
+            // gets a row of its own there.
+            .padding(.bottom, dynamicTypeSize.isAccessibilitySize && translation.offer != .none ? DulcetMetrics.minimumTouchTarget : 0)
+#endif
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 #if !os(tvOS)
             .overlay(alignment: .bottomLeading) {
