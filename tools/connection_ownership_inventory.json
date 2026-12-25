@@ -15,6 +15,12 @@
       "source": "request.normalizedBaseUrl"
     },
     {
+      "file": "core/src/commonMain/kotlin/com/legitimateapps/dulcet/core/DeviceAccess.kt",
+      "kind": "transport_snapshot",
+      "type": "AuthenticatedEndpointCredentials",
+      "source": "serverUrl.trimEnd('/')"
+    },
+    {
       "file": "core/src/commonMain/kotlin/com/legitimateapps/dulcet/core/DiscoverWishlistConformanceContract.kt",
       "kind": "ownership",
       "type": "CacheBinding",
@@ -328,6 +334,12 @@
     },
     {
       "file": "core/src/appleMain/kotlin/com/legitimateapps/dulcet/core/ApplePlaybackWireFacade.kt",
+      "kind": "transport_snapshot",
+      "type": "AuthenticatedEndpointCredentials",
+      "source": "account.normalizedBaseUrl"
+    },
+    {
+      "file": "core/src/appleMain/kotlin/com/legitimateapps/dulcet/core/AppleDeviceAccessFacade.kt",
       "kind": "transport_snapshot",
       "type": "AuthenticatedEndpointCredentials",
       "source": "account.normalizedBaseUrl"
