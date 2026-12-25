@@ -331,6 +331,15 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 MainActor.assumeIsolated { self?.clearFramingCutOffWaits() }
             }
         )
+        appLifecycleObservers.append(
+            NotificationCenter.default.addObserver(
+                forName: UIApplication.didEnterBackgroundNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.pauseFramingVerificationsForBackground() }
+            }
+        )
         #endif
     }
 
@@ -2454,6 +2463,17 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         }
         cancelRetry()
         if schedule { scheduleNextDownload() }
+    }
+
+    private func pauseFramingVerificationsForBackground() {
+        guard !framingVerificationSessions.isEmpty else { return }
+        let sessions = Array(framingVerificationSessions.values)
+        framingVerificationSessions = [:]
+        for transfer in sessions {
+            transfer.session.invalidateAndCancel()
+            deferDownloadAfterFramingCutOff(identifier: transfer.downloadIdentifier)
+        }
+        finishBackgroundEventsIfReady()
     }
 
     private func finishBackgroundEventsAfterFramingTimeout() {
