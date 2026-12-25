@@ -260,7 +260,7 @@ struct DulcetReaderRetryButton: View {
         .buttonStyle(.bordered)
         .controlSize(.small)
 #endif
-        .disabled(store.snapshot.accountConnection == .connecting)
+        .disabled(store.accountIsConnecting)
         .accessibilityIdentifier("dulcet.reader.retry")
     }
 }
@@ -317,8 +317,9 @@ struct DulcetReaderUnavailableView: View {
 
 extension DulcetPresentationStore {
     func readerConnectionIndicator(serverReadFailed: Bool = false) -> DulcetConnectionIndicator? {
-        if offersSignOutWhileRefused, case let .failed(failure) = snapshot.accountConnection { return .init(cause: failure.kind == .deviceRemoved ? .deviceRemoved : .signInRefused) }
-        return librarySession?.connectionIndicator(connecting: snapshot.accountConnection == .connecting,
+        // The snapshot is read only while the account has failed: read always, a change of songs would draw every page again.
+        if accountFailed, offersSignOutWhileRefused, case let .failed(failure) = snapshot.accountConnection { return .init(cause: failure.kind == .deviceRemoved ? .deviceRemoved : .signInRefused) }
+        return librarySession?.connectionIndicator(connecting: accountIsConnecting,
             serverReadFailed: serverReadFailed)
     }
 }
@@ -334,7 +335,7 @@ extension DulcetPresentationStore {
 
     /// Whether a cover that isn't on the device can come now. Covers that failed are asked for again once it can.
     var coversArrive: Bool {
-        snapshot.accountConnected && librarySession?.isOnline != false && librarySession?.serverIsAway != true
+        accountConnected && librarySession?.isOnline != false && librarySession?.serverIsAway != true
     }
 }
 
