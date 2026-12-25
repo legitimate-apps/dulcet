@@ -452,6 +452,13 @@ private struct DulcetDiscoveryPlace: View {
 
     private var isWaiting: Bool { store.librarySession?.streamingServices?.connections.isEmpty == false }
 
+    /// So that the last dot is as far from the first as from the one before it.
+    private var dotSpacing: CGFloat {
+        let side = width - DulcetMetrics.outlineDotSize, corner = DulcetRadioMetrics.cornerRadius - DulcetMetrics.outlineDotSize / 2
+        let around = 4 * (side - 2 * corner) + 2 * .pi * corner
+        return around / (around / DulcetMetrics.outlineDotSpacing).rounded() - 0.01
+    }
+
     var body: some View {
         Button { store.serviceHint.connect() } label: {
             VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
@@ -483,9 +490,9 @@ private struct DulcetDiscoveryPlace: View {
             .padding(DulcetSpacing.sm)
             .frame(width: width, height: width)
             .overlay {
-                RoundedRectangle(cornerRadius: DulcetRadioMetrics.cornerRadius, style: .continuous)
+                RoundedRectangle(cornerRadius: DulcetRadioMetrics.cornerRadius, style: .circular)
                     .inset(by: DulcetMetrics.outlineDotSize / 2)
-                    .stroke(.tint, style: StrokeStyle(lineWidth: DulcetMetrics.outlineDotSize, lineCap: .round, dash: [0.01, DulcetMetrics.outlineDotSpacing]))
+                    .stroke(.tint, style: StrokeStyle(lineWidth: DulcetMetrics.outlineDotSize, lineCap: .round, dash: [0.01, dotSpacing]))
             }
             .contentShape(Rectangle())
         }
