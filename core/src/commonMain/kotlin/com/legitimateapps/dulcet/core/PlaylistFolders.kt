@@ -47,6 +47,27 @@ public data class PlaylistFolderTree(public val folders: List<PlaylistFolder> = 
         }
     }
 
+    /** Whether [row] can apply right now without putting a folder in itself or into one not yet made. */
+    internal fun canApply(row: PendingFolderRow.Folder): Boolean {
+        val parent = row.change.parent?.ifEmpty { null } ?: return true
+        return folder(parent) != null && (row.change.made || !isWithin(parent, row.target))
+    }
+
+    /** With pending [rows] applied in an order that honours moves depending on earlier moves. */
+    internal fun afterAll(rows: List<PendingFolderRow>): PlaylistFolderTree {
+        val folders = rows.filterIsInstance<PendingFolderRow.Folder>()
+        val waiting = folders.filter { !it.change.deleted }.toMutableList()
+        var current = this
+        while (waiting.isNotEmpty()) {
+            val ready = waiting.indexOfFirst(current::canApply)
+            if (ready < 0) break
+            current = current.after(waiting.removeAt(ready))
+        }
+        current = waiting.fold(current, PlaylistFolderTree::after)
+        current = rows.filterIsInstance<PendingFolderRow.Place>().fold(current, PlaylistFolderTree::after)
+        return folders.filter { it.change.deleted }.fold(current, PlaylistFolderTree::after)
+    }
+
     /** In the order they are shown, with whatever is in a folder that isn't there at the top. */
     internal fun arranged(): PlaylistFolderTree {
         val ids = folders.mapTo(mutableSetOf()) { it.id }
@@ -128,7 +149,7 @@ internal class PlaylistFolders(private val database: DulcetDatabase, private val
     fun addRefusalListener(listener: (PlaylistFolderRefusal) -> Unit) { reader.checkConfined(); refusalListeners += listener }
 
     /** With what waits to be sent. Null where the server keeps no folders. */
-    fun tree(): PlaylistFolderTree? = cache.playlistFolders()?.let { said -> rows().fold(said, PlaylistFolderTree::after).arranged() }
+    fun tree(): PlaylistFolderTree? = cache.playlistFolders()?.let { said -> said.afterAll(rows()).arranged() }
 
     /** The new folder's id, or null where the server keeps none. */
     fun create(name: String, parent: String?): String? {
@@ -187,12 +208,19 @@ internal class PlaylistFolders(private val database: DulcetDatabase, private val
 
     // ---- What is sent, and in which order ----------------------------------------------------------
 
-    /** Folders before what goes into them, and deletions last, when nothing waits to go out of one. */
+    /** Folders before what goes into them, moves in dependency order, and deletions last. */
     private fun next(): List<PendingFolderRow>? {
-        val folders = rows().filterIsInstance<PendingFolderRow.Folder>()
+        val said = cache.playlistFolders() ?: return null
+        val rows = rows()
+        val folders = rows.filterIsInstance<PendingFolderRow.Folder>()
         val made = folders.filter { it.change.made }
-        (made.firstOrNull { row -> made.none { it.target == row.change.parent } } ?: made.firstOrNull() ?: folders.firstOrNull { !it.change.deleted })?.let { return listOf(it) }
-        val places = rows().filterIsInstance<PendingFolderRow.Place>().filterNot { waitsForItsPlaylist(it) }
+        val updates = folders.filter { !it.change.made && !it.change.deleted }
+        (made.firstOrNull(said::canApply)
+            ?: made.firstOrNull { row -> made.none { it.target == row.change.parent } }
+            ?: made.firstOrNull()
+            ?: updates.firstOrNull(said::canApply)
+            ?: updates.firstOrNull())?.let { return listOf(it) }
+        val places = rows.filterIsInstance<PendingFolderRow.Place>().filterNot { waitsForItsPlaylist(it) }
         places.firstOrNull()?.let { first -> return places.filter { it.folder == first.folder }.take(PLACES_AT_ONCE) }
         return folders.firstOrNull()?.let(::listOf)
     }
