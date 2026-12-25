@@ -5239,11 +5239,15 @@ Its rows cannot drive look-ahead or anchors. The checked page replaces the previ
    **the server is there from this answer on**: the shell and the player are told now, not after the
    steps below, and rows read as streamable;
 3. revalidate the visible screen (§16.11 rule 3) — which, for a window whose stored epoch differs,
-   is the rebase of §16.12 — and re-read, once, each list that a flush run while the reader was
-   offline changed on the server and could not re-read then, unless this step revalidated a screen
+   is the rebase of §16.12, and where the 60-second rule applies to unpaged lists and open details
+   as well as paged windows — and re-read, once, each list that a flush run while the reader was
+   offline changed on the server and could not re-read then, unless this step re-read a screen
    showing it — a screen opened while the step runs does not count, however fresh its own last read
    (a playlist created or deleted by step 1; §28 revision 104 item 33, "After the integration CI",
-   and §28, 2026-09-29 "A lost create's offer is actionable when made");
+   and §28, 2026-09-29 "A lost create's offer is actionable when made"). After a network change while
+   the phone's own screens are not in front, step 1 still flushes pending changes at once, step 3
+   re-reads only what the car shows, and the phone's own pages (Home's shelves, sidebar playlists,
+   Discover, wishes) are marked stale and revalidated when the app returns to the foreground;
 4. if the epoch changed, re-read the albums that contain downloads, at concurrency 1 (§16.11 rule 4);
 5. nothing else. There is no catch-up walk, no bulk refetch, and nothing re-read because it is old.
 

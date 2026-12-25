@@ -222,7 +222,12 @@ internal fun sortLibraryItems(items: List<LibraryItem>, sort: String, filter: St
 }
 
 /** Local collections and optional artist recommendations; never a whole-library mirror. */
-internal class LibraryDepthWindow(reader: LibraryReader, query: LibraryQuery, listener: (LibraryPublication) -> Unit) : ReaderHandle(reader, query, listener) {
+internal class LibraryDepthWindow(
+    reader: LibraryReader,
+    query: LibraryQuery,
+    listener: (LibraryPublication) -> Unit,
+    forCar: Boolean = false,
+) : ReaderHandle(reader, query, listener, forCar) {
     private val topSongsHeld = (query as? LibraryQuery.ArtistTopSongs)?.let { reader.topSongsRead[it.rawId] }
     private var serverTopSongs: List<String>? = topSongsHeld?.first
     private var readAt: Long? = topSongsHeld?.second

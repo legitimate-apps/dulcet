@@ -1163,6 +1163,14 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
         _ query: DulcetLibraryQuery,
         onPublication: @escaping @MainActor (DulcetLibraryWindow) -> Void
     ) -> any DulcetLibraryWindowSubscribing {
+        subscribeWindow(query, forCar: false, onPublication: onPublication)
+    }
+
+    func subscribeWindow(
+        _ query: DulcetLibraryQuery,
+        forCar: Bool,
+        onPublication: @escaping @MainActor (DulcetLibraryWindow) -> Void
+    ) -> any DulcetLibraryWindowSubscribing {
         let listener = DulcetCoreWindowListener { [weak self] publication in
             // Reconcile after live metadata changes; local download status publications do not
             // enqueue the whole personal library again.
@@ -1174,6 +1182,7 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
         }
         let subscription = client.subscribeLibraryWindow(
             request: Self.request(query),
+            forCar: forCar,
             listener: listener
         )
         return DulcetCoreWindowSubscription(subscription: subscription, listener: listener)
@@ -1275,7 +1284,11 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
     }
 
     func reconnect(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable {
-        let operation = client.reconnect { connection in
+        reconnect(onlyCar: false, completion: completion)
+    }
+
+    func reconnect(onlyCar: Bool, completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable {
+        let operation = client.reconnect(onlyCar: onlyCar) { connection in
             let copy = Self.copy(connection)
             MainActor.assumeIsolated { completion(copy) }
         }
@@ -1308,8 +1321,12 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
     }
 
     func networkPathRestored() {
+        networkPathRestored(onlyCar: false)
+    }
+
+    func networkPathRestored(onlyCar: Bool) {
         attemptedOfflineHydration = []
-        client.networkPathRestored()
+        client.networkPathRestored(onlyCar: onlyCar)
         myLibraryClient?.refreshLocal()
     }
 

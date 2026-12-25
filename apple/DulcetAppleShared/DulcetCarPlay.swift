@@ -556,7 +556,7 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         self.local = local
         self.folder = folder
         self.owner = owner
-        model = DulcetLibraryWindowModel(query: query)
+        model = DulcetLibraryWindowModel(query: query, forCar: true)
         template = CPListTemplate(title: title, sections: [])
         template.wait()
         observe()

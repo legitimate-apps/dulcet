@@ -294,9 +294,15 @@ public class AppleLibraryReaderClient internal constructor(
     public fun subscribeLibraryWindow(
         request: AppleLibraryWindowRequest,
         listener: AppleLibraryWindowListener,
+    ): AppleLibraryWindowSubscription = subscribeLibraryWindow(request, forCar = false, listener = listener)
+
+    public fun subscribeLibraryWindow(
+        request: AppleLibraryWindowRequest,
+        forCar: Boolean,
+        listener: AppleLibraryWindowListener,
     ): AppleLibraryWindowSubscription {
         val subscription = AppleLibraryWindowSubscription(this, listener)
-        if (!onReader { subscription.open(composition, request) }) subscription.emitClosed()
+        if (!onReader { subscription.open(composition, request, forCar) }) subscription.emitClosed()
         return subscription
     }
 
@@ -426,8 +432,14 @@ public class AppleLibraryReaderClient internal constructor(
      * this operation stops only the wait, not the reconnect.
      */
     public fun reconnect(completion: (AppleLibraryReaderConnection) -> Unit): AppleLibraryReaderOperation =
+        reconnect(onlyCar = false, completion = completion)
+
+    public fun reconnect(
+        onlyCar: Boolean,
+        completion: (AppleLibraryReaderConnection) -> Unit,
+    ): AppleLibraryReaderOperation =
         operation(completion, failed = ::failedConnection) { session ->
-            session.connection(session.reader.reconnect())
+            session.connection(session.reader.reconnect(onlyCar))
         }
 
     /**
@@ -513,7 +525,11 @@ public class AppleLibraryReaderClient internal constructor(
 
     /** A restored transport path retires a reconnect still waiting on the previous path. */
     public fun networkPathRestored() {
-        onReader { composition?.session?.reader?.setOnline(true, newPath = true) }
+        networkPathRestored(onlyCar = false)
+    }
+
+    public fun networkPathRestored(onlyCar: Boolean) {
+        onReader { composition?.session?.reader?.setOnline(true, newPath = true, onlyCar = onlyCar) }
     }
 
     /**
@@ -1182,7 +1198,7 @@ public class AppleLibraryWindowSubscription internal constructor(
 
     // ---- Reader thread ----------------------------------------------------------------------------------------
 
-    internal fun open(composition: AppleLibraryReaderComposition?, request: AppleLibraryWindowRequest) {
+    internal fun open(composition: AppleLibraryReaderComposition?, request: AppleLibraryWindowRequest, forCar: Boolean = false) {
         if (listener.load() == null) return
         client.register(this)
         if (composition == null) {
@@ -1195,7 +1211,7 @@ public class AppleLibraryWindowSubscription internal constructor(
         clock = reader.cache::now
         try {
             when (val target = request.toTarget()) {
-                is AppleLibraryWindowTarget.Screen -> handle = reader.open(target.query, ::publish)
+                is AppleLibraryWindowTarget.Screen -> handle = reader.open(target.query, ::publish, forCar = forCar)
                 is AppleLibraryWindowTarget.HomeRow -> {
                     val row = reader.openHome(listOf(target.row)) { _, publication -> publish(publication) }
                     home = row

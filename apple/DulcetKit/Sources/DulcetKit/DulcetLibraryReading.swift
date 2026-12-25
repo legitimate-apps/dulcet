@@ -81,6 +81,11 @@ public protocol DulcetLibraryReading: AnyObject {
         _ query: DulcetLibraryQuery,
         onPublication: @escaping @MainActor (DulcetLibraryWindow) -> Void
     ) -> any DulcetLibraryWindowSubscribing
+    func subscribeWindow(
+        _ query: DulcetLibraryQuery,
+        forCar: Bool,
+        onPublication: @escaping @MainActor (DulcetLibraryWindow) -> Void
+    ) -> any DulcetLibraryWindowSubscribing
     /// The next rows of a list for a queue started from it: those after the first of `after` the list still
     /// holds, else from `offset`, until `count` of them can play. No page showing the list is moved.
     /// Nil when that can't be said now, as offline with nothing further here.
@@ -114,12 +119,15 @@ public protocol DulcetLibraryReading: AnyObject {
     @discardableResult
     func reconnect(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable
     @discardableResult
+    func reconnect(onlyCar: Bool, completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable
+    @discardableResult
     func submitPendingChanges(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable
     /// Republishes local download playability without contacting the server.
     func downloadsChanged()
     func rejectServerIdentity()
     func setOnline(_ reachable: Bool)
     func networkPathRestored()
+    func networkPathRestored(onlyCar: Bool)
     /// Whether signing in to the saved account is under way: songs that would stream then read as
     /// playable, though the reader sends nothing yet.
     func expectServer(_ expected: Bool)
@@ -142,12 +150,23 @@ public protocol DulcetLibraryReading: AnyObject {
 }
 
 public extension DulcetLibraryReading {
+    func subscribeWindow(
+        _ query: DulcetLibraryQuery,
+        forCar: Bool,
+        onPublication: @escaping @MainActor (DulcetLibraryWindow) -> Void
+    ) -> any DulcetLibraryWindowSubscribing {
+        subscribeWindow(query, onPublication: onPublication)
+    }
+    func reconnect(onlyCar: Bool, completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable {
+        reconnect(completion: completion)
+    }
     func readOn(
         _ query: DulcetLibraryQuery, after: [String], offset: Int, count: Int, sort: String?, filter: String?,
         completion: @escaping @MainActor (DulcetListRun?) -> Void
     ) { completion(nil) }
     func downloadsChanged() {}
     func networkPathRestored() { setOnline(true) }
+    func networkPathRestored(onlyCar: Bool) { networkPathRestored() }
     func expectServer(_ expected: Bool) {}
     func observeServerAnswers(_ listener: @escaping @MainActor () -> Void) {}
     func songWaits(_ waits: Bool) {}
@@ -911,7 +930,8 @@ public final class DulcetLibrarySession {
         let generation = readerGeneration
         reconnectInFlightGeneration = generation
         reconnectFollowUp = false
-        observeConnection(start: reader.reconnect) { [weak self] _ in
+        let onlyCar = !foreground
+        observeConnection(start: { reader.reconnect(onlyCar: onlyCar, completion: $0) }) { [weak self] _ in
             // Only the reconnect this state belongs to clears it: an answer for a reader that was
             // replaced meanwhile is not this one's, and the new reader is not waiting on it.
             guard let self, self.reconnectInFlightGeneration == generation,
@@ -989,7 +1009,7 @@ public final class DulcetLibrarySession {
                     // that answer is dropped, as a fresh reconnect's start would have dropped it; the
                     // reconnect asked for below runs as its follow-up once it has answered.
                     if reconnectInFlightGeneration == readerGeneration { connectionAttempt += 1 }
-                    reader.networkPathRestored()
+                    reader.networkPathRestored(onlyCar: !foreground)
                     reconnect()
                 } else {
                     reader.setOnline(true)
@@ -1199,6 +1219,7 @@ public final class DulcetLibrarySession {
         // Start My Library detection on the first successful connection of each reader, and
         // refresh again on reconnect unless the server is already known to lack My Library (§29.9).
         if connection.error == nil,
+           foreground || (isInFrontInCar && !requestedInitialMyLibraryRefresh),
            !requestedInitialMyLibraryRefresh || myLibrary.availability != .unavailable,
            let library = reader as? any DulcetMyLibraryReading {
             requestedInitialMyLibraryRefresh = true
@@ -1699,6 +1720,7 @@ public struct DulcetListAnchorRequest: Sendable, Equatable {
 @Observable
 public final class DulcetLibraryWindowModel {
     public let query: DulcetLibraryQuery
+    public let forCar: Bool
     public private(set) var window: DulcetLibraryWindow?
     /// Set by each publication that asks the list to move: to a letter, or to hold its place when
     /// rows arrive above what is on screen (§16.12's rebase).
@@ -1729,8 +1751,9 @@ public final class DulcetLibraryWindowModel {
     /// Called after each publication, for a page that decides what of itself to show.
     @ObservationIgnored var onPublication: (() -> Void)?
 
-    public init(query: DulcetLibraryQuery) {
+    public init(query: DulcetLibraryQuery, forCar: Bool = false) {
         self.query = query
+        self.forCar = forCar
     }
 
     /// Opens the window on `session`'s reader, if it is not already open there.
@@ -1845,7 +1868,7 @@ public final class DulcetLibraryWindowModel {
 #if !os(tvOS)
         rowsOwner = session.account?.providerInstanceID
 #endif
-        subscription = reader.subscribeWindow(query) { [weak self] window in
+        subscription = reader.subscribeWindow(query, forCar: forCar) { [weak self] window in
             guard let self, self.subscriptionRevision == revision,
                   self.session?.readerGeneration == generation else { return }
             self.receive(window)
