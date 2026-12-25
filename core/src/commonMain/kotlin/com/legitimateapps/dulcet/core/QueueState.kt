@@ -278,7 +278,10 @@ internal class PersistentQueueStore(
         for ((index, entry) in entries) {
             // A list can hold a song twice: the second one there is the second one here.
             fun placeOf(place: Int): Int? {
-                val same = original.indices.filter { original[it].providerItemId.rawId == order[place] && original[it].sourceContext == entry.sourceContext }
+                val same = original.indices.filter {
+                    original[it].providerItemId.rawId == order[place] && original[it].sourceContext == entry.sourceContext &&
+                        original[it].addedBy == entry.addedBy
+                }
                 return same.getOrNull(order.take(place).count { it == order[place] }) ?: same.lastOrNull()
             }
             fun List<QueueEntry>.pastPlayNext(from: Int): Int = (from..lastIndex).firstOrNull { this[it].addedBy != QueueAddedBy.PlayNext } ?: size

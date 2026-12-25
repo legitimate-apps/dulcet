@@ -88,6 +88,12 @@ class PlaybackQueueEditingTest {
         fixture.controller.setShuffle(false)
         assertEquals(order, fixture.reopenedRawIds())
 
+        // A song of the list chosen to play next as well isn't its place in the list.
+        fixture.controller.replaceAndStart(request(listOf("a", "c", "e")))
+        fixture.controller.enqueue(insertion(listOf("c"), QueueInsertionMode.PlayNext).copy(sourceContext = context))
+        place("d")
+        assertEquals(listOf("a", "c", "c", "d", "e"), fixture.reopenedRawIds())
+
         // The person has put on something else meanwhile.
         fixture.controller.replaceAndStart(request(listOf("x", "y")))
         place("c")
