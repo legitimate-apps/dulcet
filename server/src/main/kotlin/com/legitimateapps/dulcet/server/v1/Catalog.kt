@@ -132,7 +132,10 @@ class ApiCatalog(private val ctx: ServerContext) {
         val next = if (rows.size > limit) codec.encode(j("query" to queryHash, "seed" to seed, "order" to CATALOG_ORDER_VERSION, "key" to listOf(JsonPrimitive(selected.last().second), JsonPrimitive(selected.last().first)))) else null
         return j("items" to selected.mapNotNull { rendered(type, it.first, p) }, "nextCursor" to next, "total" to total)
     }
-    fun page(type:String,p:Principal,requestParams:Map<String,String>,max:Int=500):JsonObject {
+    fun page(type:String,p:Principal,requestParams:Map<String,String>,max:Int=500):JsonObject = page(type,p,requestParams,max,true)
+    /** The same page by a walk through the whole catalog. Only a test asks for it, to compare. */
+    internal fun walkedPage(type:String,p:Principal,requestParams:Map<String,String>,limit:Int):JsonObject = page(type,p,requestParams+("limit" to "$limit"),limit,false)
+    private fun page(type:String,p:Principal,requestParams:Map<String,String>,max:Int,indexed:Boolean):JsonObject {
         val params=requestParams.filterKeys { it in setOf("cursor","limit","scope","sort","ids","albumId","artistId","sourceId","genreId","role","year","q") }
         val limit=params["limit"]?.let { it.toIntOrNull() ?: throw ApiProblem(400,"invalid-request","Invalid limit") } ?: if("q" in params) 20 else 100
         if(limit !in 1..max) throw ApiProblem(400,"invalid-request","Invalid limit")
@@ -159,7 +162,7 @@ class ApiCatalog(private val ctx: ServerContext) {
             params["albumId"] == null && params["artistId"] == null && params["sourceId"] == null &&
             params["genreId"] == null && params["role"] == null
         val after=(cursor?.get("key") as? JsonArray)?.map { it.jsonPrimitive }
-        if (unfiltered) {
+        if (indexed && unfiltered) {
             indexedPage(type, sort, p, limit, query, seed, after)?.let { return it }
         }
         val entries=ids(type,p,params).mapNotNull { id ->
