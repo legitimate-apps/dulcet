@@ -4809,7 +4809,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// restart then begins at zero. With no session, a finished queue replays from the start.
     private func restartPosition(of session: ApplePlaybackCoreSessionDto?) -> Duration {
         guard let session else { return .milliseconds(queueClient.selectedResumePositionMilliseconds()) }
-        guard session.phase == stoppedPhase, session.positionMilliseconds > 0 else {
+        guard session.phase == Self.stoppedPhase, session.positionMilliseconds > 0 else {
             return .zero
         }
         if session.durationMilliseconds > 0, session.positionMilliseconds >= session.durationMilliseconds {

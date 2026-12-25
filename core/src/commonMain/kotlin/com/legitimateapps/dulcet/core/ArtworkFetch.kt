@@ -163,7 +163,8 @@ internal class ArtworkFetcher private constructor(
 
 /** Tiles, saved covers and the player share the wait. Only one cover tests whether the server is ready again. */
 internal class ArtworkQueue(private val clock: TimeSource.WithComparableMarks = TimeSource.Monotonic) {
-    private val slots = Semaphore(4)
+    // A phone's screen of covers at once; more only meets a server that is already busy.
+    private val slots = Semaphore(16)
     private val trial = Mutex()
     private val until = MutableStateFlow<ComparableTimeMark?>(null)
 
