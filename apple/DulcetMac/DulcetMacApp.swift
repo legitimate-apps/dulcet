@@ -21,6 +21,8 @@ struct DulcetMacApp: App {
             NSApplication.shared.appearance = NSAppearance(named: .aqua)
         }
 #endif
+        // One main window, as in Music: without this the View menu offers "Show Tab Bar" and "Show All Tabs".
+        NSWindow.allowsAutomaticWindowTabbing = false
         let composition = DulcetMacProduction.makeComposition()
         composition.store.sidebarMemory = DulcetMacSidebarMemory()
         composition.store.playerVolume.remember(in: .standard)

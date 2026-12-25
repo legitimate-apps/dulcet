@@ -45,6 +45,8 @@ public enum DulcetAudioContainer: Sendable, Hashable, Codable {
     case flac
     case ogg
     case adtsAAC
+    /// A format with a name none of the players knows, such as WavPack: a song in it always comes converted.
+    case other
 }
 
 /// Opaque platform bridge carried by a plan. Its representation must never expose a signed URL.

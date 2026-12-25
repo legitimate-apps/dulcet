@@ -130,6 +130,8 @@ public enum DulcetLibrarySection: String, CaseIterable, Identifiable, Sendable {
 public struct DulcetReaderReturn: Equatable, Sendable {
     public let page: DulcetReaderRoute?
     public let opened: DulcetReaderRoute
+    /// The tile it was opened from, when that is known: the same album can stand in several places.
+    var tile: UUID?
 }
 
 public enum DulcetReaderRoute: Hashable, Sendable {
@@ -357,6 +359,35 @@ public final class DulcetPresentationStore {
     private var libraryRowPaths: [DulcetReaderRoute: [DulcetReaderRoute]] = [:]
     /// The place the player was opened from, while it shows.
     public private(set) var placeBehindPlayer: DulcetSidebarDestination?
+    /// Apple TV only: the player of a song that has just been started lies over the page it was started
+    /// from. Chosen on the bar, the player is a section like the others.
+    private(set) var playerCoversPage = false
+    /// Apple TV only: an album or artist opened in the player that was chosen on the bar lies on the player,
+    /// so bar and remote stay in its section. It is a page of Library's like any other; so many lie under it.
+    private var pagesUnderPlayer: Int?
+#if os(tvOS)
+    /// The section the bar shows: while the player covers a page, that page's.
+    var sectionOnBar: DulcetSidebarDestination {
+        if pagesUnderPlayer != nil { return .nowPlaying }
+        return playerCoversPage ? placeBehindPlayer ?? selectedDestination : selectedDestination
+    }
+
+    /// The pages a section's stack shows on its first one.
+    func pagesOnStack(of destination: DulcetSidebarDestination) -> [DulcetReaderRoute] {
+        // Without an account a section is the one page that asks for it.
+        guard readerOwnsLibrary else { return [] }
+        guard destination == .library || destination == .nowPlaying else { return readerPath(for: destination) }
+        let pages = readerPath(for: .library), under = pagesUnderPlayer ?? pages.count
+        return destination == .nowPlaying ? Array(pages.dropFirst(under))
+            : Array(pages.prefix(under).dropFirst(libraryRow == nil ? 0 : 1))
+    }
+
+    /// The remote's Back, or a link, changed what a section's stack shows.
+    func stackShows(_ pages: [DulcetReaderRoute], in destination: DulcetSidebarDestination) {
+        guard destination == sectionOnBar, isReaderDestination else { return }
+        receiveReaderPathFromStack(to: Array(readerPath.dropLast(pagesOnStack(of: destination).count)) + pages)
+    }
+#endif
 
     private func storedReaderPath(_ destination: DulcetSidebarDestination) -> [DulcetReaderRoute] {
         if let path = savedReaderPaths[destination] { return path }
@@ -390,6 +421,14 @@ public final class DulcetPresentationStore {
         readerArrival = nil
     }
 
+#if os(tvOS)
+    /// A row of Library's column was pressed: its page shows, and the remote goes on in it.
+    func enterLibraryRow(_ row: DulcetReaderRoute) {
+        openLibraryRow(row, atFirstPage: true)
+        readerArrival = row
+    }
+#endif
+
     /// Leaves the player for the place it was opened from, as it was left.
     func leavePlayer() {
         guard selectedDestination == .nowPlaying else { return }
@@ -415,6 +454,7 @@ public final class DulcetPresentationStore {
         myLibrarySection = .recent
         librarySection = .home
         savedReaderPaths = [:]
+        pagesUnderPlayer = nil
         libraryRowPaths = [:]
         readerPath = storedReaderPath(selectedDestination)
         readerReturn = nil
@@ -446,9 +486,8 @@ public final class DulcetPresentationStore {
     var searchScope = DulcetLibraryPlace.server
     /// Whether Search keeps its own stack of reader pages, as a phone's tab does: a result opens
     /// inside Search, Back returns to the same results, and the pages stay when the person goes
-    /// to another tab and comes back. The iPhone, the iPad and the Mac set it for good, whatever
-    /// the window's width: turning it off drops the open pages. On Apple TV it stays off and a
-    /// result opens in Library, whose stack its one column already shows.
+    /// to another tab and comes back. Every shell sets it for good, whatever the window's width:
+    /// turning it off drops the open pages.
     public var searchKeepsPages = false {
         didSet {
             guard searchKeepsPages != oldValue, !searchKeepsPages else { return }
@@ -770,13 +809,31 @@ public final class DulcetPresentationStore {
 
     /// Keeps the showing destination's pages and brings back the ones `destination` was left with.
     private func leavePlace(for destination: DulcetSidebarDestination) {
+        if destination != .nowPlaying, destination != .library { closePagesOnPlayer() }
+        // A tile for the same album in the next section isn't the one Back returned to.
+        if destination != selectedDestination { readerReturn = nil }
         if isReaderDestination { savedReaderPaths[selectedDestination] = readerPath }
         if keepsReaderPages(destination) { readerPath = storedReaderPath(destination) }
+#if os(tvOS)
+        // Only a song that starts brings the player up without the bar.
+        if destination != .nowPlaying || selectedDestination != .nowPlaying {
+            playerCoversPage = destination == .nowPlaying && isApplyingSourceSnapshot && readerOwnsLibrary
+        }
+#endif
         if destination != .nowPlaying {
             placeBehindPlayer = nil
         } else if selectedDestination != .nowPlaying {
             placeBehindPlayer = selectedDestination
         }
+    }
+
+    /// What was opened in the player goes with it. False when there is nothing.
+    @discardableResult private func closePagesOnPlayer() -> Bool {
+        guard let under = pagesUnderPlayer else { return false }
+        pagesUnderPlayer = nil
+        let pages = Array(readerPath(for: .library).prefix(under))
+        if selectedDestination == .library { readerPath = pages } else { savedReaderPaths[.library] = pages }
+        return true
     }
 
     /// Chooses a top-level destination the way a tab bar or a sidebar does. Coming back to
@@ -792,9 +849,10 @@ public final class DulcetPresentationStore {
                 newPath: String(describing: readerPath), outcome: "drop:applyingSourceSnapshot requested=\(destination)")
             return
         }
+        let wasOnPlayer = closePagesOnPlayer()
         if keepsReaderPages(destination), readerOwnsLibrary {
             // The reader's pages are the store's own; the source is told only the destination.
-            if selectedDestination == destination {
+            if selectedDestination == destination, !wasOnPlayer {
                 readerPath = Array(readerPath.prefix(firstPageCount))
                 readerReturn = nil
                 readerArrival = nil
@@ -1060,6 +1118,27 @@ public final class DulcetPresentationStore {
         }
     }
 
+#if os(tvOS)
+    /// The music of the control the remote rests on, while it rests on one that stands for some.
+    struct MusicUnderRemote {
+        let control: UUID
+        let target: DulcetPlayTarget?
+        let play: () -> Void
+    }
+    @ObservationIgnored var musicUnderRemote: MusicUnderRemote?
+
+    /// The remote's Play: starts the music under the remote; when that is what plays already, or there is
+    /// none, it pauses the song or goes on with it.
+    func remotePlayPressed() {
+        let player = snapshot.nowPlaying
+        if let music = musicUnderRemote, !playerCoversPage, music.target == nil || music.target != player?.sourceCollection {
+            music.play()
+        } else if let player {
+            sendPlaybackControl(player.isPlaying ? .pause : .play)
+        }
+    }
+#endif
+
     /// Whether this is the queue's current track, playing or paused. A listing marks its row by it.
     func isNowPlaying(_ track: DulcetTrack) -> Bool {
         nowPlayingTrackID == track.id
@@ -1110,6 +1189,12 @@ public final class DulcetPresentationStore {
         return session.mode != .none
     }
 
+    /// Nobody is signed in and nothing is saved: the Mac's window is the sign-in page alone, without a sidebar.
+    var showsOnlySignIn: Bool {
+        guard selectedDestination == .settings, !readerOwnsLibrary else { return false }
+        switch snapshot.accountConnection { case .idle, .connecting, .failed: return true; case .saved, .connected: return false }
+    }
+
     /// Opens a page from anywhere: from a destination with its own stack -- Library, and Search
     /// where it keeps pages -- it is pushed there; from elsewhere -- the player, Discover, a
     /// search result where Search keeps none -- Library comes forward showing it on top of the
@@ -1118,6 +1203,12 @@ public final class DulcetPresentationStore {
         let previousWriter = navigationWriter
         navigationWriter = "showReaderPage"
         defer { navigationWriter = previousWriter }
+#if os(tvOS)
+        if selectedDestination == .nowPlaying, !playerCoversPage {
+            selectDestination(.library)
+            pagesUnderPlayer = readerPath.count
+        }
+#endif
         if sidebarListsLibrary, selectedDestination == .nowPlaying { leavePlayer() }
         readerReturn = nil
         readerArrival = route
@@ -1133,7 +1224,7 @@ public final class DulcetPresentationStore {
         }
 #endif
         if isReaderDestination {
-            if readerPath.last != route { readerPath.append(route) }
+            if readerPath.last != route || readerPath.count == pagesUnderPlayer { readerPath.append(route) }
         } else {
             selectDestination(.library)
             readerPath = readerPath.prefix(firstPageCount) + [route]
@@ -1180,8 +1271,12 @@ public final class DulcetPresentationStore {
         zoomOrigin = isReaderDestination ? readerPath.last.map { ($0, tile) } : nil
     }
 
+    /// The tile each page was opened from, for the remote on the way back.
+    @ObservationIgnored private var tilesPressed: [DulcetReaderRoute: UUID] = [:]
+
     func pushReaderPage(_ route: DulcetReaderRoute, from tile: UUID?) {
         zoomOrigin = isReaderDestination ? tile.map { (route, $0) } : nil
+        tilesPressed[route] = tile
         let previousWriter = navigationWriter
         navigationWriter = "pushReaderPage"
         defer { navigationWriter = previousWriter }
@@ -1233,9 +1328,15 @@ public final class DulcetPresentationStore {
             openLibraryRow(.myLibrarySection(.playlists), atFirstPage: true)
             return
         }
-        readerReturn = DulcetReaderReturn(page: path.last, opened: readerPath[path.count])
+        let opened = readerPath[path.count]
+        readerReturn = DulcetReaderReturn(page: path.last, opened: opened, tile: tilesPressed[opened])
         readerArrival = nil
         readerPath = path
+        if path.count == pagesUnderPlayer {
+            readerReturn = nil
+            selectDestination(.nowPlaying)
+            pagesUnderPlayer = nil
+        }
     }
 
     /// Where Back last landed and what it came back from: the page now on top (nil for the

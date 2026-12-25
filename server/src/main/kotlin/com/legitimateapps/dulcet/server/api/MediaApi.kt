@@ -7,6 +7,9 @@ import com.legitimateapps.dulcet.server.media.OutputFormat
 import com.legitimateapps.dulcet.server.media.SourceIdentity
 import com.legitimateapps.dulcet.server.media.Mp3Cache
 import com.legitimateapps.dulcet.server.media.Mp3Layout
+import com.legitimateapps.dulcet.server.media.transcodeFile
+import com.legitimateapps.dulcet.server.media.transcodeKey
+import com.legitimateapps.dulcet.server.media.transcodeStamp
 import io.ktor.http.ContentType
 import io.ktor.http.Headers
 import io.ktor.http.HttpHeaders
@@ -68,7 +71,7 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
         return (if (call.param("rendition") == "atmos") atmos(id, call) else media(id, call)) ?: throw SubsonicError.notFound("Song")
     }
 
-    val cacheRoot = ctx.config.dataFolder.resolve("cache").resolve("transcode")
+    val cacheRoot = ctx.transcodeCache
 
     /**
      * Legacy CBR MP3 uses a sparse, range-addressable cache. Other zero-offset transcodes
@@ -88,17 +91,13 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
             return
         }
         val identity = withContext(Dispatchers.IO) { SourceIdentity.read(media.path) }
-        // The mark leaves behind the FLACs kept before their header named the song's length.
-        val made = if (format == OutputFormat.FLAC) "flac-2" else format.name
-        val stamp = "${media.path}|$identity|$made|$bitrate|${channels ?: 0}"
-        fun digest(value: String) = java.security.MessageDigest.getInstance("SHA-256").digest(value.toByteArray())
-            .take(16).joinToString("") { "%02x".format(it) }
+        val stamp = transcodeStamp(media.path, identity, format, bitrate, channels)
         if (legacy && format == OutputFormat.MP3 && channels == null && bitrate in Mp3Layout.rates &&
             media.duration > 0 && media.duration <= Int.MAX_VALUE) {
             withContext(Dispatchers.IO) {
                 val layout = Mp3Layout(bitrate, media.duration)
                 val encoder = ctx.transcoder.mp3Version(prefetch)
-                val key = digest("$stamp|$encoder")
+                val key = transcodeKey("$stamp|$encoder")
                 val tag = "cbr2-$key-${layout.length}"
                 val path = cacheRoot.resolve(key.take(2)).resolve("$tag.blocks")
                 Files.createDirectories(path.parent)
@@ -106,8 +105,7 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
             }
             return
         }
-        val key = digest(stamp)
-        val cached = cacheRoot.resolve(key.take(2)).resolve("$key.${format.suffix}")
+        val (key, cached) = transcodeFile(cacheRoot, media.path, identity, format, bitrate, channels)
         withContext(Dispatchers.IO) {
             suspend fun serveReady() = ctx.mp3Cache.serveCached(cached) { serveFile(call, ctx.openSongs, cached, type, cached = it) }
             if (serveReady()) return@withContext
@@ -115,7 +113,7 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
             if (call.ktor.request.headers[HttpHeaders.Range] != null) {
                 ctx.transcoder.convert(media.path, cached, format, bitrate, channels, prefetch)
                 if (serveReady()) return@withContext
-            }
+            } else if (ctx.transcoder.awaitMaking(cached) && serveReady()) return@withContext
             val temporary = Files.createTempFile(cached.parent, key, ".part")
             // Only ffmpeg can write a FLAC's length into the header of the file it keeps.
             val alone = format == OutputFormat.FLAC
@@ -163,7 +161,7 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
         "getCoverArt" to { call ->
             val id = call.required("id")
             val image = withContext(Dispatchers.IO) {
-                if (ctx.serviceSongs.isId(id)) ctx.serviceSongs.cover(call.user.id, id, call.intOrNull("size")) else ctx.artwork.image(id, call.intOrNull("size"), call.user)
+                if (ctx.serviceSongs.isId(id) || ctx.serviceSongs.isShown(call.user.id, id)) ctx.serviceSongs.cover(call.user.id, id, call.intOrNull("size")) else ctx.artwork.image(id, call.intOrNull("size"), call.user)
             } ?: throw SubsonicError.notFound("Artwork")
             // An artist's stand-in for a photo the Connections layer may still supply is kept briefly, not for years.
             call.ktor.response.headers.append(HttpHeaders.CacheControl, "private, max-age=${image.cacheSeconds ?: 315360000}")

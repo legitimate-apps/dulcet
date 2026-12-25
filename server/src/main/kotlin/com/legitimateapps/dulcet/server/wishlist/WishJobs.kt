@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.server.wishlist
 
+import com.legitimateapps.dulcet.server.scan.firstImportGoesOn
 import com.legitimateapps.dulcet.server.ServerContext
 import com.legitimateapps.dulcet.server.auth.PasswordVault
 import com.legitimateapps.dulcet.server.db.Db
@@ -200,7 +201,7 @@ class WishJobs(private val ctx: ServerContext, private val clock: () -> Long = S
     }
 
     /** Whether there is an album to hand out now. */
-    fun waiting(): Boolean = db.read { long("SELECT COUNT(*) FROM api_wish_job WHERE (state='waiting' AND next_attempt<=?) OR (state='working' AND alive<?)", clock(), clock() - SILENT_AFTER) } > 0
+    fun waiting(): Boolean = db.read { !firstImportGoesOn() && long("SELECT COUNT(*) FROM api_wish_job WHERE (state='waiting' AND next_attempt<=?) OR (state='working' AND alive<?)", clock(), clock() - SILENT_AFTER) > 0 }
 
     // ---- what a worker does ------------------------------------------------------------------------------------------
 
@@ -211,7 +212,7 @@ class WishJobs(private val ctx: ServerContext, private val clock: () -> Long = S
             val now = clock()
             val next = db.read {
                 val worker = asking.live(ctx)
-                if (delivery(this).to != (worker.inside ?: WORKER)) null
+                if (delivery(this).to != (worker.inside ?: WORKER) || firstImportGoesOn()) null
                 else query("SELECT * FROM api_wish_job WHERE (state='waiting' AND next_attempt<=?) OR (state='working' AND alive<?) ORDER BY created,id", now, now - SILENT_AFTER, map = ::job).firstOrNull { it.id !in passed }
             } ?: return null
             try {

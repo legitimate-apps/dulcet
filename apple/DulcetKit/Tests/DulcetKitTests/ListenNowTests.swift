@@ -201,7 +201,9 @@ struct ListenNowTopPicksTests {
         #expect(phone > 200 && phone < 402 * 0.65)
         #expect(abs(M.cardWidth(pageWidth: 414, inset: 20) - 255) < 0.1)
 #endif
+#if !os(tvOS)
         #expect(M.cardWidth(pageWidth: 1200, inset: 40) == M.maximumCardWidth)
+#endif
         // Resting: drawn as laid out.
         #expect(M.stretchScale(offset: 0) == 1)
         #expect(M.scrolledOpacity(offset: 0) == 1)

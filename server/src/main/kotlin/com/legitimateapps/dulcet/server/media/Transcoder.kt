@@ -3,6 +3,7 @@ package com.legitimateapps.dulcet.server.media
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.Base64
@@ -10,6 +11,23 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import java.util.concurrent.Semaphore
 import kotlinx.coroutines.CompletableDeferred
+
+internal data class TranscodeCacheFile(val key: String, val path: Path)
+
+internal fun transcodeStamp(source: Path, identity: SourceIdentity, format: OutputFormat, bitrateKbps: Int, channels: Int?): String {
+    // The mark leaves behind the FLACs kept before their header named the song's length.
+    val made = if (format == OutputFormat.FLAC) "flac-2" else format.name
+    return "$source|$identity|$made|$bitrateKbps|${channels ?: 0}"
+}
+
+internal fun transcodeKey(stamp: String): String =
+    MessageDigest.getInstance("SHA-256").digest(stamp.toByteArray())
+        .take(16).joinToString("") { "%02x".format(it) }
+
+internal fun transcodeFile(root: Path, source: Path, identity: SourceIdentity, format: OutputFormat, bitrateKbps: Int, channels: Int?): TranscodeCacheFile {
+    val key = transcodeKey(transcodeStamp(source, identity, format, bitrateKbps, channels))
+    return TranscodeCacheFile(key, root.resolve(key.take(2)).resolve("$key.${format.suffix}"))
+}
 
 /** One output format the server can encode to: the container, the codec and its MIME type. */
 data class OutputFormat(val name: String, val container: String, val codec: String, val contentType: String, val suffix: String) {
@@ -100,12 +118,18 @@ class Transcoder(private val ffmpeg: String) {
 
     private val making = ConcurrentHashMap<Path, CompletableDeferred<Unit>>()
 
+    /** Waits for an in-flight [convert] for [target], returning true when one was running. */
+    suspend fun awaitMaking(target: Path): Boolean = making[target]?.let { it.join(); true } ?: false
+
     /**
      * Converts a whole song into [target], once for all who ask at the same time: who comes later waits for the one
      * at work. That one keeps its thread to the end, so a listener who skips on or closes the app takes nothing from
      * the others, and the song lies ready the next time. Where it fails, the next one tries; [target] is then missing.
      */
-    suspend fun convert(source: Path, target: Path, format: OutputFormat, bitrateKbps: Int, channels: Int?, prefetch: Boolean = false) {
+    suspend fun convert(
+        source: Path, target: Path, format: OutputFormat, bitrateKbps: Int, channels: Int?,
+        prefetch: Boolean = false, nice: Boolean = false, timeoutMillis: Long = 0,
+    ) {
         val mine = CompletableDeferred<Unit>()
         while (true) {
             if (Files.exists(target)) return
@@ -116,13 +140,15 @@ class Transcoder(private val ffmpeg: String) {
             if (Files.exists(target)) return
             val part = Files.createTempFile(target.parent, target.fileName.toString().substringBefore('.'), ".part")
             try {
-                val process = start(source, format, bitrateKbps, channels, 0, prefetch, file = part, live = false)
+                val process = start(source, format, bitrateKbps, channels, 0, prefetch, file = part, live = false, nice = nice)
                 try {
-                    if (process.waitFor() == 0) Files.move(part, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+                    val ok = if (timeoutMillis > 0) process.waitFor(timeoutMillis, TimeUnit.MILLISECONDS) && process.exitValue() == 0
+                    else process.waitFor() == 0
+                    if (ok) Files.move(part, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
                 } finally { process.destroyForcibly() }
             } finally { Files.deleteIfExists(part) }
         } finally {
-            making.remove(target)
+            making.remove(target, mine)
             mine.complete(Unit)
         }
     }
@@ -132,8 +158,9 @@ class Transcoder(private val ffmpeg: String) {
      * its header, which ffmpeg can fill in at the end of a file and never in what has already been sent.
      */
     fun start(source: Path, format: OutputFormat, bitrateKbps: Int, channels: Int?, offsetSeconds: Int, prefetch: Boolean = false,
-              file: Path? = null, live: Boolean = true): Process {
+              file: Path? = null, live: Boolean = true, nice: Boolean = false): Process {
         val command = buildList {
+            if (nice) { add("nice"); add("-n"); add("19") }
             add(ffmpeg); add("-hide_banner"); add("-loglevel"); add("error"); add("-nostdin")
             if (offsetSeconds > 0) { add("-ss"); add(offsetSeconds.toString()) }
             addAll(AUDIO_INPUT_ARGS)

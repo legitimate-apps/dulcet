@@ -74,7 +74,7 @@ private struct DulcetLibraryMenuItems: View {
     }
 
     private func page(_ route: DulcetReaderRoute) -> some View {
-        item(DulcetMacSidebarContent.name(of: route).title, .page(route))
+        item(route.libraryRowName.title, .page(route))
     }
 
     private func item(_ title: String, _ row: DulcetMacSidebarRow) -> some View {

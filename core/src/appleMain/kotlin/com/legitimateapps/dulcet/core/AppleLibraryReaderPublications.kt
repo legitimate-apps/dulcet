@@ -360,6 +360,7 @@ internal fun AudioContainer.appleKind(): String = when (this) {
     AudioContainer.Flac -> "Flac"
     AudioContainer.Ogg -> "Ogg"
     AudioContainer.AdtsAac -> "AdtsAac"
+    AudioContainer.Other -> "Other"
 }
 
 internal fun LibraryPlayability.appleKind(): String = when (this) {

@@ -312,7 +312,7 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
             "getDulcetPlaylistMaker", "setDulcetPlaylistMaker", "getDulcetPlaylistRecipes", "getDulcetPlaylistRecipe", "getDulcetPlaylistIngredients",
             "saveDulcetPlaylistRecipe", "removeDulcetPlaylistRecipe", "askDulcetPlaylistQuestions", "makeDulcetPlaylist", "cancelDulcetPlaylist", "undoDulcetPlaylist",
             // Music Assistant answers these, and may take a minute.
-            "getDulcetStreaming", "orderDulcetStreaming", "disconnectDulcetStreaming", "connectDulcetStreaming", "getDulcetStreamingStep", "answerDulcetStreamingStep",
+            "getDulcetStreaming", "getDulcetStreamingFinds", "orderDulcetStreaming", "disconnectDulcetStreaming", "connectDulcetStreaming", "getDulcetStreamingStep", "answerDulcetStreamingStep",
             "cancelDulcetStreamingStep", "setDulcetStreamingTaste",
         )
         private val WRITING = setOf(

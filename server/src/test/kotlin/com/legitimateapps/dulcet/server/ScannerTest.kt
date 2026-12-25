@@ -59,6 +59,43 @@ class ScannerTest {
     }
 
     @Test
+    fun aFirstImportIsShownInParts() {
+        seed()
+        val shown = mutableListOf<Long>()
+        val scanner = com.legitimateapps.dulcet.server.scan.Scanner(ctx.db, music, com.legitimateapps.dulcet.server.scan.Probe(Fixtures.ffprobe), firstPart = 1,
+            afterCatalogCommit = { shown += ctx.db.read { long("SELECT COUNT(*) FROM track") } })
+        assertEquals(ScanResultCounts(5, 0, 0, 0), counts(scanner.scan()!!))
+        assertEquals(listOf(1L, 3L, 5L), shown)
+        assertEquals(2, ctx.db.read { long("SELECT song_count FROM album WHERE name = 'Shared Record'") }.toInt(), "an album read in two parts is one album")
+        assertEquals(ScanResultCounts(0, 0, 0, 5), counts(scanner.scan()!!))
+        Fixtures.track(music.resolve("New/01 - D.mp3"), tags = mapOf("title" to "D", "album" to "New"))
+        Fixtures.track(music.resolve("New/02 - E.mp3"), tags = mapOf("title" to "E", "album" to "New"))
+        shown.clear()
+        assertEquals(ScanResultCounts(2, 0, 0, 5), counts(scanner.scan()!!))
+        assertEquals(listOf(7L), shown, "later additions come at once")
+    }
+
+    @Test
+    fun aSongThatMovesDuringAFirstImportKeepsItsIdAndTheParts() {
+        seed()
+        val shown = mutableListOf<Long>()
+        var first: String? = null
+        val moved = music.resolve("Ensemble/Moved/01 - One.flac")
+        val scanner = com.legitimateapps.dulcet.server.scan.Scanner(ctx.db, music, com.legitimateapps.dulcet.server.scan.Probe(Fixtures.ffprobe), firstPart = 1, afterCatalogCommit = {
+            shown += ctx.db.read { long("SELECT COUNT(*) FROM track") }
+            if (first == null) {
+                first = ctx.db.read { string("SELECT id FROM track WHERE title = 'One'") }
+                Files.createDirectories(moved.parent)
+                Files.move(music.resolve("Ensemble/Shared Record/Disc 1/01 - One.flac"), moved)
+            }
+        })
+        scanner.scan()
+        assertEquals(first, ctx.db.read { string("SELECT id FROM track WHERE path = 'Ensemble/Moved/01 - One.flac'") })
+        assertEquals(3, shown.size, "the rest still comes in parts: $shown")
+        assertEquals(5L, shown.last())
+    }
+
+    @Test
     fun rescansAreIncrementalAndKeepIds() {
         seed()
         ctx.scanner.scan()
