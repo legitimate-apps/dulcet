@@ -210,6 +210,26 @@ class Mp3CacheTest {
         Unit
     }
 
+    /** ffmpeg finishes a source's piece before it stops: 0.4 s in this FLAC, up to seconds in WavPack. */
+    @Test fun aSourceInLongPiecesPlaysToItsEnd() = runBlocking {
+        val root = createTempDirectory("mp3-pieces")
+        Mp3Cache(Transcoder(Fixtures.ffmpeg)).use { cache ->
+            for (samples in listOf(16384, 65535)) {
+                val input = root.resolve("$samples.flac")
+                run("-f", "lavfi", "-i", "sine=frequency=997:sample_rate=44100:duration=10", "-ac", "2",
+                    "-frame_size", "$samples", "-strict", "-2", input.toString())
+                val bytes = cache.File(input, root.resolve("$samples.mp3"), Mp3Layout(128, 10.0)).use { read(it) }
+                val pcm = java.nio.ByteBuffer.wrap(run("-i", Files.write(root.resolve("check.mp3"), bytes).toString(), "-f", "s16le", "-"))
+                    .order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                // No gap and no jump where one block meets the next: the tone's loudest sample stays the same in every 5 ms.
+                val loudest = (1000 until 9900 step 5).map { ms -> (0 until 240).maxOf { pcm.get((ms * 48 + it) * 2).toInt() } }
+                assertTrue(loudest.min() > loudest.max() * 0.9, "$samples: ${loudest.min()} to ${loudest.max()}")
+            }
+        }
+        root.toFile().deleteRecursively()
+        Unit
+    }
+
     @Test fun damagedSourceGetsWholeSilentFramesAndLongSourceIsCut() = runBlocking {
         val root = createTempDirectory("mp3-short")
         val input = root.resolve("source.flac")

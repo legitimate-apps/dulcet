@@ -6,6 +6,7 @@ import java.nio.file.StandardOpenOption
 import java.nio.file.Files
 import java.nio.file.Path
 import java.io.IOException
+import java.io.OutputStream
 import java.nio.file.attribute.BasicFileAttributes
 import kotlin.math.ceil
 import kotlin.math.roundToLong
@@ -221,8 +222,11 @@ internal class Mp3Cache(private val transcoder: Transcoder) : AutoCloseable {
             val frames = skip + size / layout.frame + 2
             val process = transcoder.mp3Block(source, layout.rate, maxOf(0L, number * 3000 - 600), frames, foreground)
             try {
-                // Drain the priming and lookahead frames before checking the exit code.
-                val output = process.inputStream.use { it.readNBytes((frames + 8) * layout.frame + 1) }
+                // ffmpeg ends with the source's own piece, which can be seconds long, so it may bring many more
+                // frames than asked for. They follow the wanted ones; read them all, or it can't exit.
+                val output = process.inputStream.use { input ->
+                    input.readNBytes(frames * layout.frame).also { input.transferTo(OutputStream.nullOutputStream()) }
+                }
                 val start = skip * layout.frame
                 if (process.waitFor() != 0 || output.size <= start || output.size % layout.frame != 0)
                     throw IOException("Failed or empty MP3 block")
