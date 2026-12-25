@@ -388,6 +388,8 @@ public class LibrarySession internal constructor(
     public fun openSongs(sort: String = "title", filter: String = ""): LibrarySurface = openSurface("songs:$sort:$filter") { reader.openWindow(AndroidLibraryQuery.Songs(sort, filter), it) }
     public fun openShuffleSongs(): LibrarySurface = openSurface("shuffleSongs") { reader.openWindow(AndroidLibraryQuery.ShuffleSongs, it) }
     public fun openDownloaded(): LibrarySurface = openSurface("downloaded") { reader.openWindow(AndroidLibraryQuery.Downloaded, it) }
+    public fun openDownloadedAlbums(): LibrarySurface = openSurface("downloadedAlbums") { reader.openWindow(AndroidLibraryQuery.DownloadedAlbums, it) }
+    public fun openDownloadedArtists(): LibrarySurface = openSurface("downloadedArtists") { reader.openWindow(AndroidLibraryQuery.DownloadedArtists, it) }
     public fun openPinned(): LibrarySurface = openSurface("pinned") { reader.openWindow(AndroidLibraryQuery.Pinned, it) }
     public fun openArtistTopSongs(rawId: String): LibrarySurface = openSurface("artistTopSongs:$rawId") {
         reader.openWindow(AndroidLibraryQuery.ArtistTopSongs(rawId), it)
@@ -441,9 +443,11 @@ public class LibrarySession internal constructor(
     public fun openPlaylist(rawId: String): LibrarySurface =
         openSurface("playlist:$rawId") { listener -> reader.openWindow(AndroidLibraryQuery.Playlist(rawId), listener) }
 
-    /** One album's detail. The caller closes it when the screen goes. */
-    public fun openAlbum(rawId: String): LibrarySurface =
-        openSurface("album:$rawId") { listener -> reader.openWindow(AndroidLibraryQuery.Album(rawId), listener) }
+    /** One album's detail. With [downloadedOnly], only the songs downloaded on this device. The caller closes it when the screen goes. */
+    public fun openAlbum(rawId: String, downloadedOnly: Boolean = false): LibrarySurface =
+        openSurface(if (downloadedOnly) "downloadedAlbum:$rawId" else "album:$rawId") { listener ->
+            reader.openWindow(AndroidLibraryQuery.Album(rawId, downloadedOnly), listener)
+        }
 
     /** One artist's detail: the artist and their albums. The caller closes it when the screen goes. */
     public fun openArtist(rawId: String): LibrarySurface =
@@ -1055,6 +1059,8 @@ public class LibrarySurface internal constructor(
 
     public fun refresh(): Unit = window.refresh()
 
+    public fun jumpToLetter(letter: String): Unit = window.jumpToLetter(letter)
+
     public fun close() {
         window.close()
         onClose(this)
@@ -1255,6 +1261,8 @@ public fun AndroidLibraryItem.Track.toTrack(providerInstanceId: String, album: A
         artworkKey = artworkKey ?: album?.artworkKey,
         albumRawId = albumRawId ?: album?.rawId,
         artistRawId = artistRawId,
+        trackGainDb = trackGainDb,
+        trackPeak = trackPeak,
     )
 }
 

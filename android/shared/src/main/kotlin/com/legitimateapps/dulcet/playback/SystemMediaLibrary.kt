@@ -686,6 +686,7 @@ internal class SystemMediaLibrary(
         SearchResultType.Track -> AndroidLibraryItem.Track(
             item.id.rawId, item.title, item.albumRawId, item.albumTitle, item.credits.firstOrNull()?.name, null, null, null,
             item.duration?.inWholeMilliseconds, null, item.artworkKey, favourite, rating, null, playability ?: AndroidLibraryPlayability.Streamable, false,
+            item.trackGainDb, item.trackPeak,
         )
         SearchResultType.Album -> AndroidLibraryItem.Album(
             item.id.rawId, item.title, item.credits.firstOrNull()?.name, null, null, null,

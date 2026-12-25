@@ -118,4 +118,8 @@
     <string name="library_folded">Collapsed</string>
     <string name="library_unfolded">Expanded</string>
     <string name="shelf_because_you_play">Because you play %1$s</string>
+    <string name="album_show_complete">Show complete album</string>
+    <string name="album_downloaded_empty">No songs downloaded</string>
+    <string name="artist_show_all">Show all from server</string>
+    <string name="library_letter_index">Letter index</string>
 </resources>

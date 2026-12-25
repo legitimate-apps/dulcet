@@ -133,6 +133,7 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.OutlinedButton
 import androidx.tv.material3.OutlinedIconButton
 import androidx.tv.material3.Surface
+import androidx.tv.material3.Switch
 import androidx.tv.material3.Tab
 import androidx.tv.material3.TabRow
 import androidx.tv.material3.TabDefaults
@@ -216,6 +217,7 @@ import com.legitimateapps.dulcet.playback.PlaybackIntents
 import com.legitimateapps.dulcet.playback.rememberPlaybackBinding
 import com.legitimateapps.dulcet.playback.rememberPlaybackController
 import com.legitimateapps.dulcet.search.SearchAccount
+import com.legitimateapps.dulcet.playback.SoundCheckSettings
 import com.legitimateapps.dulcet.playback.StreamingQualitySettings
 import com.legitimateapps.dulcet.playback.label
 import com.legitimateapps.dulcet.shared.R as SharedR
@@ -819,8 +821,10 @@ private fun TvStreamingQuality(defaultFocus: Boolean = false) {
     val context = LocalContext.current
     val settings = remember(context) { StreamingQualitySettings.get(context) }
     val downloadSettings = remember(context) { DownloadSettings.get(context) }
+    val soundCheckSettings = remember(context) { SoundCheckSettings.get(context) }
     val preference by settings.preference.collectAsStateWithLifecycle()
     val downloadQuality by downloadSettings.quality.collectAsStateWithLifecycle()
+    val soundCheckEnabled by soundCheckSettings.enabled.collectAsStateWithLifecycle()
     var choosing by remember { mutableStateOf<String?>(null) }
     Column(Modifier.testTag("quality.section"), verticalArrangement = Arrangement.spacedBy(TvSpacing.xs)) {
         TvSettingsHeader(stringResource(R.string.tv_settings_playback))
@@ -838,6 +842,23 @@ private fun TvStreamingQuality(defaultFocus: Boolean = false) {
             stringResource(SharedR.string.download_quality_row), "quality.downloads",
             value = downloadQuality.label(context),
         ) { choosing = "downloads" }
+        ListItem(
+            scale = TvRowScale,
+            selected = false,
+            onClick = { soundCheckSettings.setEnabled(!soundCheckEnabled) },
+            modifier = Modifier.tvFocus("playback.sound_check"),
+            supportingContent = {
+                Text(
+                    stringResource(SharedR.string.playback_sound_check_description),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = tvRowLineColor(),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+            trailingContent = { Switch(checked = soundCheckEnabled, onCheckedChange = null) },
+            headlineContent = { Text(stringResource(SharedR.string.playback_sound_check), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        )
     }
     val which = choosing
     if (which == "downloads") {
@@ -2319,12 +2340,15 @@ internal fun TvTrackRow(
     leading: @Composable () -> Unit,
     supporting: String? = null,
     supportingModifier: Modifier = Modifier,
+    lyricLine: androidx.compose.ui.text.AnnotatedString? = null,
+    spokenSupporting: String? = null,
     titleMaxLines: Int = 1,
     selected: Boolean = false,
     muted: Boolean = false,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val ink = if (muted && !selected) Modifier.alpha(TV_UNAVAILABLE_TRACK_ALPHA) else Modifier
+    val hasSupporting = !supporting.isNullOrEmpty() || lyricLine != null
     ListItem(
         scale = TvRowScale,
         selected = selected,
@@ -2335,10 +2359,22 @@ internal fun TvTrackRow(
         headlineContent = {
             Text(title, ink, style = MaterialTheme.typography.titleMedium, maxLines = titleMaxLines, overflow = TextOverflow.Ellipsis)
         },
-        supportingContent = supporting?.takeIf { it.isNotEmpty() }?.let { line -> {
-            Text(line, supportingModifier.then(ink), style = MaterialTheme.typography.bodyMedium, maxLines = 1,
-                overflow = TextOverflow.Ellipsis, color = tvRowLineColor())
-        } },
+        supportingContent = if (hasSupporting) ({
+            val lineColor = tvRowLineColor()
+            Column {
+                supporting?.takeIf { it.isNotEmpty() }?.let { line ->
+                    val speech = if (spokenSupporting != null) Modifier.semantics {
+                        this.text = androidx.compose.ui.text.AnnotatedString(spokenSupporting)
+                    } else Modifier
+                    Text(line, supportingModifier.then(ink).then(speech), style = MaterialTheme.typography.bodyMedium, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, color = lineColor)
+                }
+                if (lyricLine != null) {
+                    Text(lyricLine, ink.clearAndSetSemantics {}, style = MaterialTheme.typography.bodySmall, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, color = lineColor)
+                }
+            }
+        }) else null,
         trailingContent = trailing,
     )
 }
