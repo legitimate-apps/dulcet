@@ -687,14 +687,14 @@ func aLockedPhoneInTheCarSignsInOnceTheCarShowsTheApp() throws {
     var asked = 0
     session.onSavedReconnectRequested = { asked += 1 }
     session.open(account: readerAccount, mode: .deviceOnly)
-    session.setForeground(true, on: .car)
+    session.setInFrontInCar(true)
     #expect(asked == 1)
-    #expect(factory.made.first?.events.last == "setForeground(true)")
-    // Unlocking and locking the phone changes nothing while the car shows the app.
+    // In the background nothing holds the server to be away, so songs go on being asked for on a weak line.
+    #expect(factory.made.first?.events.contains("setForeground(true)") == false)
     session.setForeground(true)
     session.setForeground(false)
-    #expect(session.isForeground)
-    session.setForeground(false, on: .car)
+    #expect(session.isForeground, "locking the phone changes nothing for the car")
+    session.setInFrontInCar(false)
     #expect(!session.isForeground)
 }
 

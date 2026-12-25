@@ -3905,8 +3905,7 @@ struct AVPlayerEngineTests {
         _ = await execute(engine, .release(commandID: .init("release")))
     }
 
-    /// A start may take as long as its verdict allows, so the file must be longer than that, and
-    /// it must be silent.
+    /// It goes round, but an ordinary start should not even need that, and it must be silent.
     @Test
     func theOpeningSilenceOutlastsTheLongestStart() throws {
         let file = try AVAudioFile(forReading: #require(DulcetOpeningSilence.file))
