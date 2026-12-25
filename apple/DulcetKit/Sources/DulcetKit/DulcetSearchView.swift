@@ -651,8 +651,8 @@ struct DulcetSearchView: View {
                             .lineLimit(1)
                     }
                     DulcetSearchLyric(result, query: searchQuery)
-                    if muted || marksOnDevice(row) {
-                        Text(muted ? DulcetStrings.readerNotAvailableOffline : DulcetStrings.readerSearchRowDevice)
+                    if muted {
+                        Text(DulcetStrings.readerNotAvailableOffline)
                             .font(.caption2.weight(.medium))
                             .dulcetForeground(.secondaryTextOnWindow)
                             .lineLimit(1)
@@ -1005,7 +1005,7 @@ struct DulcetSearchView: View {
                             activate(result.id)
                         } label: {
                             DulcetSearchResultRowLabel(
-                                result: result, readerRow: row, marksOnDevice: marksOnDevice(row), showsKind: selectedGroup == nil
+                                result: result, readerRow: row, showsKind: selectedGroup == nil
                             )
                         }
                         .dulcetRowButtonStyle()
@@ -1360,7 +1360,6 @@ private struct DulcetSearchResultRowLabel: View {
     private var metrics = DulcetSongRowMetrics()
     let result: DulcetSearchResult
     var readerRow: DulcetReaderSearchRow?
-    var marksOnDevice = false
     let showsKind: Bool
 
     private var unavailableOffline: Bool { readerRow?.isUnavailableOffline == true }
@@ -1378,24 +1377,17 @@ private struct DulcetSearchResultRowLabel: View {
             layout {
                 // The song row's artwork column, so search rows and song rows share one anatomy.
                 DulcetSearchResultCover(result: result, size: metrics.artworkSize, muted: unavailableOffline)
+                    .opacity(unavailableOffline ? DulcetMetrics.unavailableArtworkOpacity : 1)
                 VStack(alignment: .leading, spacing: 0) {
                     Text(result.displayTitle)
                         .font(DulcetSongRowMetrics.coverRowTitleFont)
-                        .dulcetForeground(.primaryTextOnWindow)
+                        .dulcetForeground(unavailableOffline ? .secondaryTextOnWindow : .primaryTextOnWindow)
                         .lineLimit(dynamicTypeSize >= .xxLarge ? nil : 1)
                     if !detail.isEmpty {
                         Text(detail)
                             .font(DulcetSongRowMetrics.coverRowDetailFont)
                             .dulcetForeground(.secondaryTextOnWindow)
                             .lineLimit(dynamicTypeSize >= .xxLarge ? nil : 1)
-                    }
-                    if unavailableOffline || marksOnDevice {
-                        Text(unavailableOffline
-                            ? DulcetStrings.readerNotAvailableOffline
-                            : DulcetStrings.readerSearchRowDevice)
-                            .font(.caption2.weight(.medium))
-                            .dulcetForeground(.secondaryTextOnWindow)
-                            .lineLimit(nil)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

@@ -37,10 +37,11 @@ struct DulcetSearchTopResultCard<MenuItems: View>: View {
                         : AnyShape(RoundedRectangle(
                             cornerRadius: DulcetMetrics.artworkCornerRadius(forSize: artworkSize),
                             style: .continuous)))
+                    .opacity(unavailableOffline ? DulcetMetrics.unavailableArtworkOpacity : 1)
                     VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
                         Text(result.displayTitle)
                             .font(.body.weight(.semibold))
-                            .dulcetForeground(.primaryTextOnWindow)
+                            .dulcetForeground(unavailableOffline ? .secondaryTextOnWindow : .primaryTextOnWindow)
                             .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                         Text(detail)
                             .font(.caption)
