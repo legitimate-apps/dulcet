@@ -30,7 +30,7 @@ public final class DulcetArtworkFetchGate {
 
     private struct Hold {
         let id: String
-        let kind: HoldKind
+        var kind: HoldKind
         let token: UUID
         let cancelDeadline: @MainActor () -> Void
     }
@@ -40,8 +40,25 @@ public final class DulcetArtworkFetchGate {
     private var activeHold: Hold?
     private var expiredOpeningID: String?
     private var waiters: [(id: UUID, proceed: @MainActor () -> Void)] = []
+    private var running: [UUID: ContinuousClock.Instant] = [:]
+    private var isDraining = false
+    private var isOpen: Bool {
+        activeHold == nil &&
+            (!sharesLink || running.values.count { $0.duration(to: .now) < Self.countsFor } < Self.besideASong)
+    }
+    /// Covers under way at once while a song on a slow link still has bytes to come. They can't be called back, so they
+    /// are few enough for the song to take the link again soon. One that takes long no longer counts: after a dead spot
+    /// its connection can hang for a minute.
+    private static let besideASong = 2, countsFor: Duration = .seconds(12)
 
     public var isHolding: Bool { activeHold != nil }
+    /// Asked when a hold has lasted ``defaultMaximumWait``: does the song it is for still get its bytes? Then the covers
+    /// wait on, or they would take the line from it.
+    public var isSongArriving: (@MainActor () -> Bool)?
+    /// The song that plays still has bytes to come on a slow link. Set again and again while it plays.
+    public var sharesLink = false {
+        didSet { drainWaiters() }
+    }
 
     public init(
         maximumWait: Duration = DulcetArtworkFetchGate.defaultMaximumWait,
@@ -60,9 +77,12 @@ public final class DulcetArtworkFetchGate {
         installHold(id: id, kind: .opening)
     }
 
-    /// Holds new cover downloads while an already-open song `id` is stalled for data.
+    /// Holds new cover downloads while an already-open song `id` is stalled for data, or soon would be.
     public func beginStall(id: String) {
-        if activeHold?.id == id { return }
+        if activeHold?.id == id {
+            activeHold?.kind = .stall
+            return
+        }
         installHold(id: id, kind: .stall)
     }
 
@@ -73,31 +93,29 @@ public final class DulcetArtworkFetchGate {
         releaseHold()
     }
 
-    /// Releases only a stall hold owned by `id` (buffering ended).
-    public func endStall(id: String) {
-        guard activeHold?.id == id && activeHold?.kind == .stall else { return }
-        releaseHold()
-    }
-
     /// Releases any active hold (stop, disconnect, pause, or binding change).
     public func endAll() {
         expiredOpeningID = nil
+        sharesLink = false
         guard activeHold != nil else { return }
         releaseHold()
     }
 
-    /// Runs `proceed` immediately when the gate is open, or once it opens. Returns a handle that
-    /// removes this waiter if it cancels before the gate opens.
-    @discardableResult
+    /// Runs `proceed` immediately when the gate is open, or once it opens. The returned handle is cancelled once the
+    /// download is over or no longer wanted: it makes room for the next one.
     public func whenOpen(_ proceed: @escaping @MainActor () -> Void) -> any DulcetArtworkFetchOperation {
-        guard activeHold != nil else {
-            proceed()
-            return DulcetArtworkWait {}
-        }
         let token = UUID()
-        waiters.append((token, proceed))
+        if isOpen {
+            running[token] = .now
+            proceed()
+        } else {
+            waiters.append((token, proceed))
+        }
         return DulcetArtworkWait { [weak self] in
-            self?.waiters.removeAll { $0.id == token }
+            guard let self else { return }
+            waiters.removeAll { $0.id == token }
+            running[token] = nil
+            drainWaiters()
         }
     }
 
@@ -119,6 +137,7 @@ public final class DulcetArtworkFetchGate {
 
     private func deadlineReached(token: UUID) {
         guard let hold = activeHold, hold.token == token else { return }
+        if isSongArriving?() == true { return installHold(id: hold.id, kind: hold.kind) }
         if hold.kind == .opening { expiredOpeningID = hold.id }
         releaseHold()
     }
@@ -131,11 +150,12 @@ public final class DulcetArtworkFetchGate {
     }
 
     private func drainWaiters() {
-        let snapshot = waiters.map(\.id)
-        for token in snapshot {
-            guard activeHold == nil else { break }
-            guard let index = waiters.firstIndex(where: { $0.id == token }) else { continue }
-            let waiter = waiters.remove(at: index)
+        guard !isDraining else { return }
+        isDraining = true
+        defer { isDraining = false }
+        while isOpen, !waiters.isEmpty {
+            let waiter = waiters.removeFirst()
+            running[waiter.id] = .now
             waiter.proceed()
         }
     }
@@ -216,7 +236,6 @@ public final class DulcetArtworkFetchCoalescer<Key: Hashable, Value: Sendable> {
         var waiters: [(id: UUID, deliver: @MainActor (Value) -> Void)] = []
         var gateWait: (any DulcetArtworkFetchOperation)?
         var stopTransfer: (@MainActor () -> Void)?
-        var started = false
         var finished = false
         var cancelledByWaiters = false
     }
@@ -250,13 +269,13 @@ public final class DulcetArtworkFetchCoalescer<Key: Hashable, Value: Sendable> {
 
         let beginTransfer: @MainActor () -> Void = { [weak self, weak entry] in
             guard let self, let entry, !entry.finished, self.inFlight[key] === entry else { return }
-            entry.gateWait = nil
-            entry.started = true
             let stop = start { [weak self, weak entry] value in
                 guard let self, let entry, !entry.finished, self.inFlight[key] === entry else { return }
                 entry.finished = true
                 self.inFlight[key] = nil
                 entry.stopTransfer = nil
+                entry.gateWait?.cancel()
+                entry.gateWait = nil
                 let snapshot = entry.waiters.map(\.id)
                 for id in snapshot {
                     guard let index = entry.waiters.firstIndex(where: { $0.id == id }) else { continue }
@@ -273,9 +292,7 @@ public final class DulcetArtworkFetchCoalescer<Key: Hashable, Value: Sendable> {
 
         if waitsForGate, let gate {
             let wait = gate.whenOpen(beginTransfer)
-            if !entry.started && !entry.finished && inFlight[key] === entry {
-                entry.gateWait = wait
-            }
+            if entry.finished { wait.cancel() } else { entry.gateWait = wait }
         } else {
             beginTransfer()
         }

@@ -89,6 +89,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     }
     private let heldPreload = OSAllocatedUnfairLock<(attemptID: DulcetPlaybackAttemptID,
         loader: DulcetAVAssetResourceLoaderDelegate)?>(initialState: nil)
+    private let room = OSAllocatedUnfairLock(initialState: DulcetPlaybackLinkRoom.all)
     #if !os(tvOS)
     // Immutable tap references cross from MainActor to the engine queue.
     // Only EQSelect's atomic store touches the renderer from this queue.
@@ -1428,7 +1429,10 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         context.readyEmitted = true
         context.duration = duration
         context.seekability = seekability
-        if current === context { noteAudible(context) }
+        if current === context {
+            noteAudible(context)
+            noteLinkRoom(context, at: 0)
+        }
         if context.rebuilding { restoreCheckpoint(context) }
         if context.previousSeekability != nil {
             // Both attempts already reported Ready before the reset.
@@ -1456,6 +1460,16 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
 
     private func noteAudible(_ context: PlayerItemContext) {
         context.loader.noteAudible(duration: context.duration, rate: Double(desiredRate))
+    }
+
+    /// What the song that plays left of the link when it was last looked at. The owner asks on its own thread.
+    public var linkRoom: DulcetPlaybackLinkRoom { room.withLock { $0 } }
+
+    private func noteLinkRoom(_ context: PlayerItemContext, at position: TimeInterval) {
+        let left = context.loader.room(inHand: context.item.loadedTimeRanges.lazy.map(\.timeRangeValue)
+            .first { $0.start.seconds <= position + 0.1 && $0.end.seconds > position }.map { $0.end.seconds - position } ?? 0)
+        guard room.withLock({ was in defer { was = left }; return was != left }) else { return }
+        Self.log.info("room on the link=\(String(describing: left), privacy: .public) position=\(position, privacy: .public)")
     }
 
     /// Current playback comes before the preload (spec §12.8), on the link too. Everything that ends
@@ -2743,6 +2757,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         context.stallSince = nil
         context.stallReasserted = false
         context.loader.notePlayed(position - context.lastSampledPosition)
+        noteLinkRoom(context, at: position)
         #if DEBUG
         if !context.progressBegan || lastProgressLog.map({
             sample.monotonicTime.uptimeNanoseconds >= $0.uptimeNanoseconds + 15_000_000_000

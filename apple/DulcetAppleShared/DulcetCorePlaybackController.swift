@@ -18,12 +18,15 @@ protocol DulcetCorePlaybackEngine: DulcetApplePlaybackEngine {
     )
     func setNowPlayingArtwork(_ imageData: Data?, for sessionID: DulcetPlaybackSessionID)
     func wakeTransportRetries(topologyChanged: Bool)
+    /// What the song that plays leaves of the link for covers.
+    var linkRoom: DulcetPlaybackLinkRoom { get }
     /// Whether the engine holds that prepared song open, so that Next can use it (`takeOverPreloaded`).
     /// An engine that can't take a prepared song over on request always says no.
     func holdsOpenPreload(_ attemptID: DulcetPlaybackAttemptID) -> Bool
 }
 
 extension DulcetCorePlaybackEngine {
+    var linkRoom: DulcetPlaybackLinkRoom { .all }
     func holdsOpenPreload(_ attemptID: DulcetPlaybackAttemptID) -> Bool { false }
     func presentPausedSelection(_ selection: DulcetSystemNowPlayingState?, attemptID: DulcetPlaybackAttemptID) -> Bool { false }
     func withdrawPausedSelection(for attemptID: DulcetPlaybackAttemptID?) {}
@@ -372,6 +375,12 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         self.artworkFetcher = artworkFetcher
         self.artworkFetchGate = artworkFetchGate
             ?? (artworkFetcher as? any DulcetArtworkGateProviding)?.artworkFetchGate
+        var arrived: UInt64 = 0
+        self.artworkFetchGate?.isSongArriving = { [weak self] in
+            let bytes = self?.currentResource?.receivedPlaybackBytes ?? 0
+            defer { arrived = bytes }
+            return bytes != 0 && bytes != arrived
+        }
         installEngineListener()
         engine.setRemoteCommandRouter(remoteBridge)
         soundCheckChanges = NotificationCenter.default.publisher(for: DulcetSoundCheckSetting.didChange)
@@ -4444,12 +4453,19 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         switch event {
         case let .ready(attemptID, _, _),
              let .playbackProgressBegan(attemptID, _, _),
-             let .failedBeforeStart(attemptID, _),
+             let .positionChanged(attemptID, _, _),
+             let .bufferingEnded(attemptID, _):
+            let id = attemptID.rawValue
+            let room = isCurrent && routePlaybackWanted && currentRemoteAttemptID == id ? engine.linkRoom : .all
+            if isCurrent { artworkFetchGate.sharesLink = room != .all }
+            if room == .none { artworkFetchGate.beginStall(id: id) } else { artworkFetchGate.end(id: id) }
+        case let .failedBeforeStart(attemptID, _),
              let .failedAfterPartial(attemptID, _, _),
              let .skipped(attemptID, _, _),
              let .endedNaturally(attemptID, _),
              let .engineTornDown(attemptID, _),
              let .paused(attemptID, _):
+            if isCurrent { artworkFetchGate.sharesLink = false }
             artworkFetchGate.end(id: attemptID.rawValue)
         case let .attemptReplaced(oldAttemptID, _),
              let .advancedToPreloaded(oldAttemptID, _):
@@ -4459,8 +4475,6 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             guard isCurrent, routePlaybackWanted, currentRemoteAttemptID == id,
                   pendingStarts[id] == nil else { return }
             artworkFetchGate.beginStall(id: id)
-        case let .bufferingEnded(attemptID, _):
-            artworkFetchGate.endStall(id: attemptID.rawValue)
         default:
             break
         }

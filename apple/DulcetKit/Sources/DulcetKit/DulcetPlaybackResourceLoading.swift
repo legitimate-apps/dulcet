@@ -2211,6 +2211,9 @@ final class DulcetPlaybackLinkPace: @unchecked Sendable {
     }
 }
 
+/// What the song that plays leaves of the link for covers.
+public enum DulcetPlaybackLinkRoom: Sendable { case all, some, none }
+
 public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelegate,
     @unchecked Sendable {
     private static let log = Logger(subsystem: "com.legitimateapps.dulcet", category: "PlaybackResource")
@@ -2333,6 +2336,15 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     /// The song has all it needs from the link for now, or the link brings one like it at least twice as fast
     /// as it plays: half a megabyte is over four seconds of an ordinary FLAC.
     var leavesRoom: Bool { !hasPendingRequests || pace.link.map { $0.seconds(for: DulcetPlaybackPieces.largest / 2) < 2 } == true }
+
+    /// What the song that plays leaves of the link for covers. None on a slow one while what the listener has in hand
+    /// wouldn't last until the next piece is here. A link nobody has seen lately counts as quick.
+    func room(inHand seconds: @autoclosure () -> TimeInterval) -> DulcetPlaybackLinkRoom {
+        guard !leavesRoom, let link = pace.link else { return .all }
+        let piece = lock.withLock { contexts.values.map(\.pieceLength).max() } ?? 0
+        return seconds() < link.seconds(for: max(DulcetPlaybackPieces.largest / 2, piece)) + DulcetPlaybackPieces.reserve
+            ? .none : .some
+    }
 
     /// The song prepared here gets the next piece of its beginning. A FLAC only: others have it in their opening
     /// range. A refusal ends the resource, so it is reported like one the player ran into.

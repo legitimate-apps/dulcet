@@ -2052,6 +2052,11 @@ is still being authorized waits too. The time it waits is no part of an outage (
 the network makes it ask anew. The wait ends when the player says so or when the song's time moves. A prepared
 song that is thrown away gives up what it waits for (§28, 2026-12-23).
 
+Covers come after the audible song too. While it opens or waits for bytes, no further cover is asked for, as long as
+bytes for it keep coming; when none came for 4 s the covers go on. On a link that needs 2 s or more for half a megabyte
+they also wait while what the listener has in hand is less than the next piece takes, half a megabyte at least, and 2 s;
+with more in hand they come two at a time until the song is complete (§28, 2026-12-24).
+
 **🚨 Preload is the single behaviour most likely to trip the server's transcode limiter, and revision 2
 made it unconditional.** Resolving *and validating* the next plan while the current one plays means
 **two concurrent transcodes per client**. Against a per-user cap of 1, gapless preload is
@@ -8846,6 +8851,13 @@ iPhone simulator at 240 kbit/s with 0.8 s a round trip: after the sign-in, pages
 the reader's reconnect took, and the app made "Can’t reach your server" of it. While a reconnect is under way and nothing
 has failed, the connection's message is "Connecting to the server…", and a page that says "offline" asks for no second
 one.
+
+**2026-12-24 — Looking around no longer stops the music on a slow line (§12.8).** OBSERVED on an iPhone simulator at
+240 kbit/s with 0.8 s a round trip: with an MP3 of 96 kbit/s playing, the artist list, an artist and the albums were
+opened, and the song ran dry 54 s in and stood still for 27 s. Covers waited for a song 4 s at most, all came at once
+then, and one picture of an artist took 7 s of the whole line. They now wait while the song gets its bytes and the
+listener has less in hand than the next piece takes, and come two at a time beside a song on a slow line. In the same
+minutes the song didn't stop, and it was complete 89 s in. The covers of the New page wait too.
 
 **2026-12-24 — A server's only address gets the time a slow line needs (Dulcet API connections).** The check of an
 address takes three round trips, OBSERVED 2.5 s at 0.8 s each, and had 3 s. It may take the whole round of 8 s when no
