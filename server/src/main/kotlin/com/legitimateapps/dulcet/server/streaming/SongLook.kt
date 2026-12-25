@@ -65,7 +65,7 @@ internal class SongLook(private val ctx: ServerContext, private val songs: Servi
     suspend fun look(userId: String, album: AskedAlbum, asked: List<AskedSong>, now: Long = System.currentTimeMillis()): Answer {
         if (services.of(userId).none { it.working }) return Answer(emptyList(), emptyList(), emptyList(), albumFound = false)
         if (albums.size > MOST) albums.entries.removeIf { it.value.work.isCompleted }
-        val key = userId to listOf(album.artist, album.title, *asked.map { it.title }.toTypedArray()).joinToString("\n")
+        val key = userId to listOf(album.artist, album.title, album.tracks?.toString().orEmpty(), *asked.map { "${it.title} ${it.seconds} ${it.isrc}" }.toTypedArray()).joinToString("\n")
         val held = albums.compute(key) { _, held ->
             held?.takeIf { now - it.began < ALBUM_MILLIS } ?: Album(now, scope.async(Dispatchers.IO) {
                 turns.computeIfAbsent(userId) { Semaphore(1) }.withPermit {
