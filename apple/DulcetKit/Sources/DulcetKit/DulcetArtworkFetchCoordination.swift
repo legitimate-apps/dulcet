@@ -2,6 +2,15 @@ import Foundation
 import ImageIO
 import os
 
+/// What the song that plays needs of the link.
+public enum DulcetSongLinkNeed: Sendable {
+    case nothing
+    /// It has enough in hand for now, and bytes to come on a slow link.
+    case stillLoads
+    /// It opens or has run dry.
+    case now
+}
+
 /// Coordinates cover-art network starts against active song openings and data stalls so the song
 /// gets the link first. Memory and disk cache hits never consult this gate. Transfers under way go on
 /// when the gate closes, except on a slow link when a song starts to open: they begin anew after it.
@@ -48,7 +57,7 @@ public final class DulcetArtworkFetchGate {
     private let maximumWait: Duration
     private let schedule: Scheduler
     private var activeHold: Hold? {
-        didSet { songNeedsLink = activeHold != nil || isShared }
+        didSet { songsNeed = activeHold != nil ? .now : isShared ? .stillLoads : .nothing }
     }
     private var expiredOpeningID: String?
     private var waiters: [Waiter] = []
@@ -63,13 +72,13 @@ public final class DulcetArtworkFetchGate {
     public nonisolated var isBusy: Bool { busyUntil.withLock { $0.map { .now < $0 } ?? false } }
     private var isDraining = false
     private var room = DulcetPlaybackLinkRoom.ample {
-        didSet { songNeedsLink = activeHold != nil || isShared }
+        didSet { songsNeed = activeHold != nil ? .now : isShared ? .stillLoads : .nothing }
     }
-    /// A song opens, runs dry, or still has bytes to come on a slow link. Downloads wait meanwhile.
-    public private(set) var songNeedsLink = false {
-        didSet { if songNeedsLink != oldValue { songNeedsLinkChanged?(songNeedsLink) } }
+    /// Downloads stand back for it.
+    public private(set) var songsNeed = DulcetSongLinkNeed.nothing {
+        didSet { if songsNeed != oldValue { songsNeedChanged?(songsNeed) } }
     }
-    public var songNeedsLinkChanged: (@MainActor (Bool) -> Void)?
+    public var songsNeedChanged: (@MainActor (DulcetSongLinkNeed) -> Void)?
     private var isShared: Bool { room != .all && room != .ample }
 
     /// When a cover's turn has come: the largest size the link is good for now, and whether it had to wait.

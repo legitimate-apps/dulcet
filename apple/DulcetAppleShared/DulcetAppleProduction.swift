@@ -233,7 +233,7 @@ enum DulcetAppleProduction {
         #if os(macOS) || os(iOS)
         if let downloads = downloads as? DulcetCoreDownloadController {
             downloads.follow(startsInFront: initialForeground)
-            artworkFetcher.artworkFetchGate.songNeedsLinkChanged = { [weak downloads] in downloads?.songNeedsLink = $0 }
+            artworkFetcher.artworkFetchGate.songsNeedChanged = { [weak downloads] in downloads?.songsNeed = $0 }
             playbackController.onPlaybackWantedChange = { [weak downloads] in downloads?.isPlaying = $0 }
             downloads.automaticDownloadDetailsChanged = { [weak librarySession] in
                 (librarySession?.reader as? DulcetCoreLibraryReader)?.warmAutomaticDownloadDetails()

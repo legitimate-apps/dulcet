@@ -107,7 +107,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     var isPlaying = false { didSet { if isPlaying != oldValue { paceChanged() } } }
     private var isAppRunning: Bool { isInFront || isPlaying }
     /// A playing song's own bytes go before every download.
-    var songNeedsLink = false { didSet { if songNeedsLink != oldValue { applyPace() } } }
+    var songsNeed = DulcetSongLinkNeed.nothing { didSet { if songsNeed != oldValue { applyPace() } } }
     #if os(iOS)
     private var handOver = UIBackgroundTaskIdentifier.invalid
     #endif
@@ -2104,6 +2104,16 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         #endif
     }
 
+    /// A server closes a connection that stands still for a minute or so. The system then goes on at the byte it had, but
+    /// only when the answer named the file's version; without that it begins anew, and what was here comes a second time.
+    private func canStopForLong(_ task: URLSessionTask) -> Bool {
+        guard task.countOfBytesReceived > 0 else { return true }
+        guard let answer = task.response as? HTTPURLResponse,
+              answer.value(forHTTPHeaderField: "Accept-Ranges")?.lowercased() != "none" else { return false }
+        return answer.value(forHTTPHeaderField: "ETag").map { !$0.hasPrefix("W/") } ?? false
+            || answer.value(forHTTPHeaderField: "Last-Modified") != nil
+    }
+
     /// Stops the downloads that have to wait and lets the others go on.
     private func applyPace() {
         guard reconciled, remoteEligible, !identityRejected else { return }
@@ -2111,13 +2121,14 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             !removedTaskIdentifiers.contains($0.key) && !completedTaskIdentifiers.contains($0.key) && $0.value.state != .completed
         }
         pacedTaskIdentifiers.formIntersection(live.keys)
-        let needsLink = isAppRunning && songNeedsLink
-        let automatic = isAppRunning && !needsLink && live.count > Self.automaticAtOnce
+        let need = isAppRunning ? songsNeed : .nothing
+        let automatic = isAppRunning && need == .nothing && live.count > Self.automaticAtOnce
             ? Set(client?.automaticDownloadIdentifiers() ?? []) : []
         var going = 0
         for (identifier, task) in live.sorted(by: { $0.key < $1.key }) {
             let comesByItself = task.taskDescription.map(automatic.contains) == true
-            let waits = needsLink || comesByItself && going >= Self.automaticAtOnce
+            let waitsLong = need == .stillLoads || comesByItself && going >= Self.automaticAtOnce
+            let waits = need == .now || waitsLong && canStopForLong(task)
             if comesByItself, !waits { going += 1 }
             if waits {
                 if task.state == .running { task.suspend(); pacedTaskIdentifiers.insert(identifier) }
