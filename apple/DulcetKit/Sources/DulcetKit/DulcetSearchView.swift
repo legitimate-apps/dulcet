@@ -1347,6 +1347,7 @@ private struct DulcetSearchResultCover: View {
             .clipShape(result.kind == .artist
                 ? AnyShape(Circle())
                 : AnyShape(RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius(forSize: size), style: .continuous)))
+            .opacity(muted ? DulcetMetrics.unavailableArtworkOpacity : 1)
     }
 }
 #endif
@@ -1377,7 +1378,6 @@ private struct DulcetSearchResultRowLabel: View {
             layout {
                 // The song row's artwork column, so search rows and song rows share one anatomy.
                 DulcetSearchResultCover(result: result, size: metrics.artworkSize, muted: unavailableOffline)
-                    .opacity(unavailableOffline ? DulcetMetrics.unavailableArtworkOpacity : 1)
                 VStack(alignment: .leading, spacing: 0) {
                     Text(result.displayTitle)
                         .font(DulcetSongRowMetrics.coverRowTitleFont)
@@ -1419,6 +1419,14 @@ private struct DulcetSearchResultIdentity: View {
         self.onActivate = onActivate
     }
 
+    private var unavailableOffline: Bool { readerRow?.isUnavailableOffline == true }
+
+    private var spoken: String {
+        let label = DulcetStrings.searchResultAccessibility(
+            title: result.displayTitle, subtitle: result.spokenSubtitle, kind: result.kind.displayTitle)
+        return unavailableOffline ? DulcetStrings.readerRowAccessibility(label, DulcetStrings.readerNotAvailableOffline) : label
+    }
+
     private var subtitle: String {
         DulcetStrings.searchResultSubtitle(kind: result.kind.displayTitle, detail: result.subtitle)
     }
@@ -1427,12 +1435,11 @@ private struct DulcetSearchResultIdentity: View {
         HStack(spacing: DulcetSpacing.xxs) {
             Button(action: onActivate) {
                 HStack(spacing: DulcetSpacing.xs) {
-                    DulcetSearchResultCover(result: result, size: metrics.artworkSize,
-                                            muted: readerRow?.isUnavailableOffline == true)
+                    DulcetSearchResultCover(result: result, size: metrics.artworkSize, muted: unavailableOffline)
                     VStack(alignment: .leading, spacing: 0) {
                         Text(result.displayTitle)
                             .font(DulcetSongRowMetrics.coverRowTitleFont)
-                            .dulcetForeground(DulcetTrackRowSurface.plate.primaryPair)
+                            .dulcetForeground(unavailableOffline ? DulcetTrackRowSurface.plate.secondaryPair : DulcetTrackRowSurface.plate.primaryPair)
                         Text(subtitle)
                             .font(DulcetSongRowMetrics.coverRowDetailFont)
                             .dulcetForeground(DulcetTrackRowSurface.plate.secondaryPair)
@@ -1443,8 +1450,7 @@ private struct DulcetSearchResultIdentity: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(DulcetStrings.searchResultAccessibility(
-                title: result.displayTitle, subtitle: result.spokenSubtitle, kind: result.kind.displayTitle))
+            .accessibilityLabel(spoken)
             .accessibilityIdentifier("dulcet.search.top.\(place)")
             DulcetSearchRestButton(result: result)
             if let addTarget { DulcetMyLibraryButton(target: addTarget, style: .inline, itemTitle: result.displayTitle) }
