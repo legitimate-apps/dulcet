@@ -369,7 +369,10 @@ internal fun TvLibraryEntry(
     // A station is made on the server as it plays: without one there is nothing to start.
     val createStation = { rawId: String, title: String, first: AndroidLibraryItem.Track? ->
         startTvStation(context, session.radio, AndroidRadioStation.ofArtist(rawId, title), plays, first?.toTrack(account.providerInstanceId))
-    }.takeIf { connected is LibraryConnectionState.Online }
+    }.takeIf {
+        connected is LibraryConnectionState.Online ||
+            (connected as? LibraryConnectionState.Failed)?.let { !it.readerOffline && it.error !is DomainError.Auth } == true
+    }
     // The library screens are lists and grids, not Surfaces: paint the background and set the content
     // colour here, or every uncoloured heading falls back to black on the dark background.
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)

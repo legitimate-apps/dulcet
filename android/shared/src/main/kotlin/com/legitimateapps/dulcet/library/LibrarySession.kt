@@ -972,6 +972,7 @@ public class LibrarySession internal constructor(
                 when (val state = connectionState.value) {
                     is LibraryConnectionState.Offline -> setConnection(LibraryConnectionState.Online(serverReportsNoEpoch))
                     is LibraryConnectionState.Failed -> if (state.readerOffline) reconnect()
+                        else setConnection(LibraryConnectionState.Online(serverReportsNoEpoch))
                     else -> Unit
                 }
             }

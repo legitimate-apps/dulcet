@@ -102,7 +102,10 @@ internal fun PhoneRadio(account: SearchAccount, session: LibrarySession, playbac
     val starting by radio.starting.collectAsState()
     val connection by session.connection.collectAsState()
     val offline = connection is LibraryConnectionState.Offline || (connection as? LibraryConnectionState.Failed)?.readerOffline == true
-    val online = connection is LibraryConnectionState.Online
+    val online = connection is LibraryConnectionState.Online ||
+        (connection as? LibraryConnectionState.Failed)?.let {
+            !it.readerOffline && it.error !is com.legitimateapps.dulcet.core.DomainError.Auth
+        } == true
     LaunchedEffect(radio, online) { radio.refresh(online) }
     var pulled by remember { mutableStateOf(false) }
     LaunchedEffect(page.loading) { if (!page.loading) pulled = false }
