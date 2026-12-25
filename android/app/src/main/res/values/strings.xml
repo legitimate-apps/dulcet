@@ -39,6 +39,8 @@
     <string name="streaming_refused">Didn\'t work</string>
     <string name="streaming_disconnect">Disconnect</string>
     <string name="streaming_sign_in">Sign in</string>
+    <string name="streaming_more">More</string>
+    <string name="streaming_untested">Untested</string>
     <string name="streaming_help">Help</string>
     <string name="library_view_home">Home</string>
     <string name="library_view_albums">Albums</string>

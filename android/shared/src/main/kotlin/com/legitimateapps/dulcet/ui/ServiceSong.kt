@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -28,8 +29,12 @@ import com.legitimateapps.dulcet.library.DiscoverWishlistSession
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 
-/** A streaming service's name as it writes it itself; an id the app doesn't know reads as words. */
-public fun streamingServiceName(id: String): String = when (id) {
+/** The names servers gave, for the songs in the player and in Up Next, which name only the service. */
+private val serverNames = mutableStateMapOf<String, String>()
+internal fun rememberStreamingServiceNames(names: Map<String, String>) { serverNames.putAll(names) }
+
+/** A streaming service's name as it writes it itself; an id nobody named reads as words. */
+public fun streamingServiceName(id: String): String = serverNames[id] ?: when (id) {
     "apple_music" -> "Apple Music"
     "spotify" -> "Spotify"
     "tidal" -> "TIDAL"

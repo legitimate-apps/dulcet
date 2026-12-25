@@ -58,6 +58,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -68,16 +69,19 @@ import com.legitimateapps.dulcet.ui.streamingServiceName
 import com.legitimateapps.dulcet.core.StreamingAnswer
 import com.legitimateapps.dulcet.core.StreamingConnection
 import com.legitimateapps.dulcet.core.StreamingField
+import com.legitimateapps.dulcet.core.StreamingServiceKind
 import com.legitimateapps.dulcet.core.StreamingStep
 import com.legitimateapps.dulcet.library.StreamingProblem
 import com.legitimateapps.dulcet.library.StreamingServicesSession
+import com.legitimateapps.dulcet.search.SearchAccount
 import com.legitimateapps.dulcet.shared.R as SharedR
 import com.legitimateapps.dulcet.ui.DulcetIcons
+import com.legitimateapps.dulcet.ui.rememberArtwork
 
 /** Account, Streaming services: what Radio plays new songs from. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun StreamingServicesPage(services: StreamingServicesSession, back: () -> Unit) {
+internal fun StreamingServicesPage(services: StreamingServicesSession, account: SearchAccount, back: () -> Unit) {
     val state by services.state.collectAsState()
     LaunchedEffect(services) { services.refresh() }
     val step = state.step
@@ -92,16 +96,25 @@ internal fun StreamingServicesPage(services: StreamingServicesSession, back: () 
     }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).navigationBarsPadding()) {
             state.connections.forEachIndexed { index, connection ->
-                ConnectedService(connection, busy = state.connecting != null, connecting = state.connecting == connection.service,
+                ConnectedService(connection, { ServiceIcon(connection.service, state.kinds[connection.service], account) }, busy = state.connecting != null, connecting = state.connecting == connection.service,
                     connect = { services.connect(connection.service) },
                     moveUp = if (index > 0) { { services.move(index, index - 1) } } else null,
                     moveDown = if (index < state.connections.lastIndex) { { services.move(index, index + 1) } } else null,
                     disconnect = if (connection.own) { { services.disconnect(connection) } } else null)
             }
             if (state.connections.isNotEmpty() && state.offered.isNotEmpty()) HorizontalDivider(Modifier.padding(vertical = DulcetSpacing.s))
-            state.offered.forEach { service ->
-                SettingRow(title = streamingServiceName(service), leading = { ServiceIcon(service) }, tag = "streaming.offered.$service",
+            val offer: @Composable (String) -> Unit = { service ->
+                val kind = state.kinds[service]
+                SettingRow(title = streamingServiceName(service),
+                    supporting = listOfNotNull(kind?.needs, if (kind?.tried == false) stringResource(R.string.streaming_untested) else null).ifEmpty { null }?.metadataLine(),
+                    leading = { ServiceIcon(service, kind, account) }, tag = "streaming.offered.$service",
                     trailing = { ConnectButton(service, stringResource(R.string.connect), state.connecting == service, state.connecting == null) { services.connect(service) } })
+            }
+            state.offered.forEach { offer(it) }
+            if (state.offeredBelow.isNotEmpty()) {
+                Text(stringResource(R.string.streaming_more), Modifier.padding(horizontal = DulcetSpacing.pageGutter, vertical = DulcetSpacing.s).semantics { heading() },
+                    style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                state.offeredBelow.forEach { offer(it) }
             }
         }
     }
@@ -126,13 +139,13 @@ private fun ConnectButton(service: String, label: String, connecting: Boolean, e
 }
 
 @Composable
-private fun ConnectedService(connection: StreamingConnection, busy: Boolean, connecting: Boolean, connect: () -> Unit,
+private fun ConnectedService(connection: StreamingConnection, icon: @Composable () -> Unit, busy: Boolean, connecting: Boolean, connect: () -> Unit,
                              moveUp: (() -> Unit)?, moveDown: (() -> Unit)?, disconnect: (() -> Unit)?) {
     var menu by remember { mutableStateOf(false) }
     val lost = connection.own && !connection.working
     SettingRow(title = streamingServiceName(connection.service),
         supporting = listOfNotNull(connection.account, if (lost) null else stringResource(R.string.streaming_connected)).metadataLine(),
-        leading = { ServiceIcon(connection.service) }, tag = "streaming.connected.${connection.service}",
+        leading = icon, tag = "streaming.connected.${connection.service}",
         trailing = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (lost) ConnectButton(connection.service, stringResource(SharedR.string.library_sign_in_again), connecting, !busy, connect)
@@ -154,9 +167,9 @@ private fun ConnectedService(connection: StreamingConnection, busy: Boolean, con
         })
 }
 
-/** The service's own mark on its own color. */
+/** The service's own mark on its own color: the one this app has, else the server's, else its first letter. */
 @Composable
-private fun ServiceIcon(service: String) {
+private fun ServiceIcon(service: String, kind: StreamingServiceKind?, account: SearchAccount) {
     val mark = when (service) {
         "apple_music" -> R.drawable.service_apple_music
         "spotify" -> R.drawable.service_spotify
@@ -167,9 +180,11 @@ private fun ServiceIcon(service: String) {
         "soundcloud" -> R.drawable.service_soundcloud
         else -> null
     }
-    Box(Modifier.size(DulcetSizes.genreTile).background(DulcetServiceColors.of(service), MaterialTheme.shapes.small), contentAlignment = Alignment.Center) {
+    val sent = rememberArtwork(account, if (mark == null) kind?.symbol else null, 96)
+    Box(Modifier.size(DulcetSizes.genreTile).background(DulcetServiceColors.of(service, kind?.color), MaterialTheme.shapes.small), contentAlignment = Alignment.Center) {
         if (mark != null) Icon(painterResource(mark), null, Modifier.size(DulcetSizes.icon), tint = Color.White)
-        else Icon(DulcetIcons.MusicNote, null, tint = Color.White)
+        else if (sent != null) Icon(sent, null, Modifier.size(DulcetSizes.icon), tint = Color.White)
+        else Text(streamingServiceName(service).take(1), color = Color.White, style = MaterialTheme.typography.titleMedium)
     }
 }
 
