@@ -31,8 +31,11 @@ internal class SystemMediaLibrary(
     constructor(context: Context, scope: CoroutineScope, playback: () -> AndroidPlaybackController?) :
         this(context, scope, playback, { true }, { false })
 
+    private class PlaylistPosition(val publication: AndroidLibraryPublication, val index: Int)
+
     private sealed interface Issued {
-        data class Item(val item: AndroidLibraryItem, val downloadedOnly: Boolean = false) : Issued
+        data class Item(val item: AndroidLibraryItem, val downloadedOnly: Boolean = false,
+            val position: PlaylistPosition? = null) : Issued
         data class PlaylistFolder(val folderId: String, val name: String) : Issued
         data class ContainerPlay(val target: Any, val downloadedOnly: Boolean, val shuffle: Boolean, val title: String) : Issued
     }
@@ -253,10 +256,13 @@ internal class SystemMediaLibrary(
         val children = mutableListOf<MediaItem>()
         if (offset == 0) children += headerActions(effectiveParent, opened, items, dl)
         val isFav = effectiveParent == FAVOURITES
-        for (item in items.drop(offset).take(PAGE_SIZE)) {
+        for ((index, item) in items.drop(offset).take(PAGE_SIZE).withIndex()) {
+            val position = if (item is AndroidLibraryItem.Track && pub != null && pub.header is AndroidLibraryItem.Playlist)
+                PlaylistPosition(pub, offset + index) else null
             val child = mediaItem(item, dl && (item is AndroidLibraryItem.Album || item is AndroidLibraryItem.Artist),
-                albumHeader, if (isFav) favouriteGroup(item) else null, if (isFav && item !is AndroidLibraryItem.Track) STYLE_LIST else null)
-            if (item is AndroidLibraryItem.Track) listed[child.mediaId] = list
+                albumHeader, if (isFav) favouriteGroup(item) else null, if (isFav && item !is AndroidLibraryItem.Track) STYLE_LIST else null,
+                position = position)
+            if (item is AndroidLibraryItem.Track && position == null) listed[child.mediaId] = list
             children += child
         }
         if (items.size > offset + PAGE_SIZE) {
@@ -382,7 +388,7 @@ internal class SystemMediaLibrary(
         reader() ?: return@libraryFuture errorResult(signInError())
         pages[mediaId]?.let { return@libraryFuture LibraryResult.ofItem(itemRow(mediaId, "More…", browsable = true), null) }
         when (val e = issued[mediaId]) {
-            is Issued.Item -> LibraryResult.ofItem(mediaItem(e.item, downloadedOnly = e.downloadedOnly), null)
+            is Issued.Item -> LibraryResult.ofItem(mediaItem(e.item, downloadedOnly = e.downloadedOnly, position = e.position), null)
             is Issued.PlaylistFolder ->
                 LibraryResult.ofItem(itemRow(mediaId, e.name, browsable = true, mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS), null)
             is Issued.ContainerPlay -> LibraryResult.ofItem(itemRow(mediaId, e.title, browsable = false), null)
@@ -447,6 +453,14 @@ internal class SystemMediaLibrary(
             playFromVoiceSearch(reader, player, requested.requestMetadata.searchQuery.orEmpty(), requested.requestMetadata.extras); return
         }
         val entry = (issued[requested.mediaId] as? Issued.Item) ?: throw CarError(badValueError())
+        entry.position?.let { position ->
+            val queue = position.publication.playlistQueue(verifiedAccountId(), position.index)
+                ?: throw CarError(if (isOnline(reader)) nothingPlayableError() else networkError())
+            player.playQueue(queue.tracks, queue.start,
+                if (queue.rawId == null) AndroidQueueSource.Library else AndroidQueueSource.Playlist,
+                queue.name, queue.rawId)
+            return
+        }
         play(reader, player, entry.item, entry.downloadedOnly, shuffle = false, mediaId = requested.mediaId)
     }
 
@@ -718,15 +732,18 @@ internal class SystemMediaLibrary(
 
     private fun mediaItem(
         item: AndroidLibraryItem, downloadedOnly: Boolean = false, albumContext: AndroidLibraryItem.Album? = null,
-        group: String? = null, singleStyle: Int? = null,
+        group: String? = null, singleStyle: Int? = null, position: PlaylistPosition? = null,
     ): MediaItem {
         val kind = when (item) {
             is AndroidLibraryItem.Track -> "song"; is AndroidLibraryItem.Album -> if (downloadedOnly) "downloaded-album" else "album"
             is AndroidLibraryItem.Artist -> if (downloadedOnly) "downloaded-artist" else "artist"
             is AndroidLibraryItem.Playlist -> "playlist"; is AndroidLibraryItem.Genre -> "genre"
         }
-        val id = Uri.Builder().scheme("dulcet").authority(accountId).appendPath(kind).appendPath(item.rawId).build().toString()
-        issued[id] = Issued.Item(item, downloadedOnly)
+        val uri = Uri.Builder().scheme("dulcet").authority(accountId).appendPath(kind).appendPath(item.rawId)
+        if (position != null) uri.appendPath("playlist").appendPath(requireNotNull(position.publication.header).rawId)
+            .appendPath(position.index.toString())
+        val id = uri.build().toString()
+        issued[id] = Issued.Item(item, downloadedOnly, position)
         val artist = when (item) {
             is AndroidLibraryItem.Track -> item.artistName?.takeIf(String::isNotBlank) ?: albumContext?.artistName?.takeIf(String::isNotBlank)
             is AndroidLibraryItem.Album -> item.artistName?.takeIf(String::isNotBlank)
