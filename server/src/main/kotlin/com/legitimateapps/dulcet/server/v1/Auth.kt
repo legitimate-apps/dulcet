@@ -49,6 +49,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
     /** Each is good for one try. */
     private val challenges = LinkedHashMap<String, Long>()
     private val verifiedBearers = ConcurrentHashMap<String, Pair<String, Long>>()
+    private val seenGrants = ConcurrentHashMap<String, Long>()
     init {
         db.write { install(this) }
         maintenance()
@@ -144,6 +145,10 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
         val due=forgetPairs.get()
         if(due<=now && forgetPairs.compareAndSet(due,Long.MAX_VALUE)) db.later("retry-pairs") {
             execute("UPDATE api_credential SET retry_pair=NULL WHERE used_at IS NOT NULL AND used_at < ? AND retry_pair IS NOT NULL",clock()-60_000)
+        }
+        if(before==null) {
+            if(seenGrants.size>=1024) seenGrants.entries.removeIf { it.value+DEVICE_REQUEST_TTL<=now }
+            seenGrants[gid]=now
         }
         if(before==null || before+3_600_000<=now) db.later("used:$gid") { execute("UPDATE api_grant SET last_used=? WHERE id=?",clock(),gid) }
     }
@@ -441,8 +446,12 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
                 if(call.configuredRoute()?.visible(user)==false) throw ApiProblem(404,"not-found")
                 // Whoever said yes may have been taken out since, because it was lost, say: then its yes is worth nothing.
                 if(r.letInBy?.let { grant(this,it) }?.let { active(this,it) }!=true) throw ApiProblem(403,"permission-denied","The request was refused.")
-                // Asked again because the answer got lost on the way: the key nobody received ends.
-                r.grantId?.let { revoke(this,it) }
+                // Asked again because the answer got lost on the way: allowed only while the first key was never used or removed.
+                r.grantId?.let { previous ->
+                    val existing=grant(this,previous)
+                    if(existing==null || existing.revoked || existing.lastUsed!=null || seenGrants.containsKey(previous)) throw ApiProblem(403,"permission-denied","The request was refused.")
+                    revoke(this,previous)
+                }
                 val (gid,key)=createDevice(this,user,r.name,r.kind,r.letInBy)
                 execute("UPDATE api_authorization SET used=1,grant_id=? WHERE id=?",gid,r.id)
                 j("key" to key,"id" to gid,"user" to j("id" to user.id,"username" to user.name))
