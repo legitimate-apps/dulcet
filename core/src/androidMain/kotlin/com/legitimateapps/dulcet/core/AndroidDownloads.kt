@@ -1123,7 +1123,8 @@ public class AndroidDownloadController internal constructor(
             val record = cache().track(rawId)?.record ?: return@withContext null
             AndroidTrack(account.providerInstanceId, rawId, record.title, record.credits.firstOrNull()?.name,
                 record.albumTitle, record.durationMilliseconds, record.artworkKey, albumRawId = record.albumRawId,
-                artistRawId = record.credits.firstNotNullOfOrNull { it.artistRawId })
+                artistRawId = record.credits.firstNotNullOfOrNull { it.artistRawId },
+                trackGainDb = record.trackGainDb, trackPeak = record.trackPeak)
         }
     }
 

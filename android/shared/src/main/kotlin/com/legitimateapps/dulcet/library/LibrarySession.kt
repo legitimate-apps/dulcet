@@ -1245,6 +1245,8 @@ public fun AndroidLibraryItem.Track.toTrack(providerInstanceId: String, album: A
         artworkKey = artworkKey ?: album?.artworkKey,
         albumRawId = albumRawId ?: album?.rawId,
         artistRawId = artistRawId,
+        trackGainDb = trackGainDb,
+        trackPeak = trackPeak,
     )
 }
 
