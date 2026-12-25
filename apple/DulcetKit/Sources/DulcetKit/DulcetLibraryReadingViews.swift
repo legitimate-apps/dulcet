@@ -946,8 +946,9 @@ extension DulcetPresentationStore {
         title: String,
         completion: @escaping @MainActor (DulcetQueueAddition?) -> Void
     ) {
+        let sameQueue = currentQueueCheck()
         librarySession?.resolveTracks(of: query) { [weak self] tracks, window in
-            guard let self else { return }
+            guard let self, sameQueue() else { return completion(nil) }
             guard !tracks.isEmpty else {
                 self.librarySession?.post(self.connectionTrouble ?? DulcetStrings.readerNothingPlayable)
                 completion(nil)

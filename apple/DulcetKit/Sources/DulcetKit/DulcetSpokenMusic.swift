@@ -474,10 +474,13 @@ extension DulcetSystemActions {
 
     /// "Play Hurt next."
     public func add(_ match: DulcetSpokenMatch, next: Bool) async throws {
+        guard let store else { throw Failure.unavailable }
+        let sameQueue = store.currentQueueCheck()
         let songs = try await songs(of: match)
         var tracks = songs.first
         if let rest = songs.rest { for await more in rest { tracks += more } }
-        guard let store, !tracks.isEmpty else { throw Failure.unavailable }
+        guard sameQueue() else { throw CancellationError() }
+        guard !tracks.isEmpty else { throw Failure.unavailable }
         let addition = DulcetQueueAddition(tracks: tracks, sourceKind: match.source, sourceID: match.sourceID, sourceDisplayName: match.title)
         store.editQueue(next ? .playNext(addition) : .playLater(addition))
     }

@@ -1496,6 +1496,17 @@ public final class DulcetPresentationStore {
         source.send(.playTracks(intent))
     }
 
+    func currentQueueCheck() -> @MainActor () -> Bool {
+        let queue = (source as? any DulcetQueueIdentifying)?.queueGeneration
+        let session = librarySession
+        let reader = session?.readerGeneration
+        return { [weak self, weak session] in
+            guard let self, let session else { return false }
+            return librarySession === session && session.readerGeneration == reader
+                && (source as? any DulcetQueueIdentifying)?.queueGeneration == queue
+        }
+    }
+
     /// Whether the playback controller can edit the live queue. Play Next and Add to Queue are
     /// offered only then -- hidden, never shown disabled.
     public var queueEditingEnabled: Bool {

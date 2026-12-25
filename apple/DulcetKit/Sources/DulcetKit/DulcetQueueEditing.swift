@@ -97,6 +97,11 @@ enum DulcetRowMoves {
 }
 
 @MainActor
+public protocol DulcetQueueIdentifying: AnyObject {
+    var queueGeneration: Int { get }
+}
+
+@MainActor
 public protocol DulcetQueueEditing: AnyObject {
     /// Applies an edit, returning whether the queue accepted it. A refused edit -- an entry that
     /// is no longer queued, a move the queue cannot place -- changes nothing, and the caller says

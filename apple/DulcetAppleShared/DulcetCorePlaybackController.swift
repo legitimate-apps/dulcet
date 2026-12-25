@@ -116,7 +116,7 @@ private struct DulcetPreloadInFlight {
 }
 
 @MainActor
-final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueueEditing, DulcetListenPlaying,
+final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueueEditing, DulcetQueueIdentifying, DulcetListenPlaying,
     DulcetSleepTimerControlling {
     private static let log = Logger(subsystem: "com.legitimateapps.dulcet", category: "PlaybackRecovery")
     /// One line per stage of a start, so a start can be timed stage by stage from the device log.
@@ -505,6 +505,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         pendingSeek = nil
         unreportedJump = nil
         atmosSwitchSession = nil
+        queueGeneration += 1
         mediaBindingGeneration &+= 1
         engine.setEventListener(nil)
         engine.setOutputLostWithoutItemHandler(nil)
@@ -1490,6 +1491,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         #endif
     }
 
+    private(set) var queueGeneration = 0
+
     func replaceQueueAndPlay(_ intent: DulcetPlaybackQueueIntent) {
         guard account != nil, !intent.tracks.isEmpty else {
             publishFailure()
@@ -1528,6 +1531,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             publishFailure()
             return
         }
+        queueGeneration += 1
         Self.startLog.notice("start stage directive")
         if let directive = transition.startDirective, directive.shouldAutoPlay {
             artworkFetchGate?.beginOpening(id: directive.attemptId)
@@ -2298,6 +2302,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             sourceRawId: nil, sourceDisplayName: name, startIndex: Int32(index), shuffle: false, station: nil
         ), allowUnavailable: permitsRemoteProbe)
         guard transition.errorKind == nil else { return publishFailure() }
+        queueGeneration += 1
         named(queueClient.snapshot().snapshot?.entries.map(\.queueEntryId) ?? [])
         if position > 0, let attempt = transition.startDirective?.attemptId { restoredStart = (attempt, position) }
         startShared(transition, plays: plays)

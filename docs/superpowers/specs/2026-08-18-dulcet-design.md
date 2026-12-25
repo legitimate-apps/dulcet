@@ -3394,7 +3394,8 @@ A later playback choice cancels the earlier Play even while both lists are loadi
 
 **Editing (revision 106).** Every edit names a `QueueEntryId`, never a track, because a track may
 be queued twice. *Play Next* inserts immediately after the current entry in the order given; *Play
-Later* appends; both start playback only when there is no queue to add to. *Move* places an entry at
+Later* appends; both start playback only when there is no queue to add to. On Apple a pending
+addition follows the queue as songs advance and expires when the queue is replaced. *Move* places an entry at
 a position in the order the listener sees — while shuffled only the playback order moves, so turning
 shuffle off still restores the original order. *Remove* refuses the **current** entry (it would
 either stop the music or silently start something; Next and Pause already say which). *Clear
