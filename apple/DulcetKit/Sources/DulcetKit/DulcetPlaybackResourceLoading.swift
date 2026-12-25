@@ -2583,7 +2583,6 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     /// How long the song is, while it is to begin in one lot (``DulcetPlaybackLot``).
     private var lotOf: TimeInterval?
     private var stepsAside = false
-    private var defersMetadataRefill = false
 
     public var latestContentInformation: DulcetPlaybackContentInformation? {
         lock.lock()
@@ -2718,16 +2717,6 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
 
     func setHeld(_ held: Bool, interrupting: Bool = false) {
         resource.holdTransfers(held, interrupting: interrupting)
-    }
-
-    func setDeferMetadataRefill(_ deferRefill: Bool) {
-        guard let song = resource as? PaddedFLAC else { return }
-        let changed = lock.withLock { () -> Bool in
-            guard defersMetadataRefill != deferRefill else { return false }
-            defersMetadataRefill = deferRefill
-            return true
-        }
-        if changed { Task { await song.setDeferMetadataRefill(deferRefill) } }
     }
 
     /// The player has asked for the song, and nothing of it is here yet.
