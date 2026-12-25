@@ -255,6 +255,7 @@ final class DulcetShelfPageModel {
 #if !os(tvOS)
         coverless = stored.coverless
         if savedSongs.isEmpty { savedSongs = stored.savedSongs }
+        if let inLibrary = stored.inLibrary { session?.libraryAsLeft = (session?.libraryAsLeft ?? []).union(inLibrary) }
         // Unread shelves were not on the page as it was last seen, so the cards don't wait for them.
         let known = outcomes.mapValues { $0 == .waiting ? .empty : $0 }
         settlePlans(outcomes: known)
@@ -372,11 +373,19 @@ final class DulcetShelfPageModel {
     private func show(_ next: DulcetShelfPageLayout<Slot>) {
         let left = layout.held.subtracting(next.held)
         let filled = left.intersection(next.shown)
+        // Two songs in the place of four leave a hole. It closes as an empty place does.
+        let short = filled.filter { isShortOfSongs($0) && (belowScreen[$0] == true || !wasTouched) }
         // At the top-first sizes nothing real stands under a place that fills.
-        if isReady, visiting, !fillsInOrder, !filled.isEmpty { filledPlaces.formUnion(filled) }
+        if isReady, visiting, !fillsInOrder, !filled.isEmpty { filledPlaces.formUnion(filled.subtracting(short)) }
         // A place that closes in sight does it gently.
-        let closesInSight = isReady && visiting && left.subtracting(filled).contains { belowScreen[$0] != true }
+        let closesInSight = isReady && visiting && left.subtracting(filled).union(short).contains { belowScreen[$0] != true }
         withAnimation(closesInSight && !reducesMotion ? .easeInOut(duration: DulcetShelfPageMetrics.closing) : nil) { layout = next }
+    }
+
+    /// Fewer songs than the column its place was held for.
+    private func isShortOfSongs(_ slot: Slot) -> Bool {
+        guard case let .shelf(shelf) = slot, shelf.isUsuallySongs, let items = drawn[shelf]?.items else { return false }
+        return items.count < DulcetStorefrontMetrics.songsPerColumn
     }
 #endif
 
@@ -807,10 +816,19 @@ final class DulcetShelfPageModel {
             known[picture.reference] = found
         }
         keptPictures = known
+        let inLibrary: [String]? = switch session.myLibrary.availability {
+        case .available:
+            Set(shelves.values.joined().filter { item in
+                item.favouriteTarget.map { session.myLibraryMembership($0, albumRawID: item.albumID?.rawID) == .added } == true
+            }.map(\.id.rawID)).sorted()
+        case .unknown: kept?.inLibrary ?? stored?.inLibrary?.sorted()
+        case .unavailable: nil
+        }
         let page = DulcetPageFiles.Page(owner: DulcetPageFiles.owner(account), shelves: shelves, artists: artists, pictures: pictures,
                                          coverless: coverless.map { .init(artworkKey: $0.artworkKey, albumID: $0.albumID, artistID: $0.artistID) }
                                              .sorted { ($0.albumID ?? "", $0.artworkKey ?? "") < ($1.albumID ?? "", $1.artworkKey ?? "") },
-                                         savedSongs: savedSongs.filter { count in shelves[DulcetListenNowShelf.hearTheRest.rawValue]?.contains { $0.id.rawID == count.key } == true })
+                                         savedSongs: savedSongs.filter { count in shelves[DulcetListenNowShelf.hearTheRest.rawValue]?.contains { $0.id.rawID == count.key } == true },
+                                         inLibrary: inLibrary)
         if page != kept {
             kept = page
             files.write(page, as: fileName)

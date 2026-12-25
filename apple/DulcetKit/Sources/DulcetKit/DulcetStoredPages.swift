@@ -14,6 +14,7 @@ public final class DulcetStoredPages: @unchecked Sendable {
     private var decoded: [DulcetStoredArtwork.Picture] = []
     private var withoutPicture: Set<DulcetArtworkReference> = []
     private var libraryCounts: [String: Int] = [:]
+    private var libraryItems: Set<String>?
 
     public init(_ queries: [DulcetLibraryQuery]) { expected = Set(queries) }
 
@@ -42,6 +43,12 @@ public final class DulcetStoredPages: @unchecked Sendable {
     var savedSongs: [String: Int] {
         get { lock.withLock { libraryCounts } }
         set { lock.withLock { libraryCounts = newValue } }
+    }
+
+    /// What of the page was in My Library, by id. Nil where the server kept none.
+    var inLibrary: Set<String>? {
+        get { lock.withLock { libraryItems } }
+        set { lock.withLock { libraryItems = newValue } }
     }
 
     func put(_ window: DulcetLibraryWindow, for query: DulcetLibraryQuery) { lock.withLock { windows[query] = window } }

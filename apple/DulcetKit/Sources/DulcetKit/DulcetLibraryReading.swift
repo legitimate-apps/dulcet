@@ -317,6 +317,8 @@ public final class DulcetLibrarySession {
     public private(set) var discoverPublication: DulcetDiscoverPublication?
     @ObservationIgnored private var discoverSubscription: (any DulcetLibraryReaderCancellable)?
     public private(set) var myLibrary = DulcetMyLibrarySnapshot()
+    /// What the saved pages show of My Library, until the library itself has answered.
+    var libraryAsLeft: Set<String>?
     @ObservationIgnored private var myLibrarySubscription: (any DulcetLibraryReaderCancellable)?
 
     private var serverIdentityRejected = false
@@ -790,6 +792,7 @@ public final class DulcetLibrarySession {
         myLibrarySubscription?.cancel()
         myLibrarySubscription = nil
         myLibrary = DulcetMyLibrarySnapshot()
+        libraryAsLeft = nil
         setupCheck?.cancel()
         setupCheck = nil
         outcomeSubscription?.cancel()
