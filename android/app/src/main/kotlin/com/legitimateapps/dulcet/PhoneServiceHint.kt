@@ -209,7 +209,9 @@ internal fun ServiceHintWatch(hint: ServiceHint, services: StreamingServicesSess
         if (arrivals > before[0]) hint.connected()
         before[0] = arrivals
     }
-    LaunchedEffect(services, foreground, online) { if (foreground && online) services.cameBack() }
+    // Only while a station plays: whoever comes back to anything else reads what they see and no more.
+    val back = foreground && online && playing != null
+    LaunchedEffect(services, back) { if (back) services.cameBack() }
 }
 
 /** Streaming services over everything, with the way back to what was there. */

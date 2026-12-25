@@ -73,7 +73,7 @@ public class StreamingServicesSession internal constructor(
     }
 
     /** The network or the app came back: a service may have been connected or given up on another device meanwhile. */
-    public fun cameBack() { if (readAt == 0L || SystemClock.elapsedRealtime() - readAt > 30_000) refresh() }
+    public fun cameBack() { if (state.value.available.isNotEmpty() && SystemClock.elapsedRealtime() - readAt > 30_000) refresh() }
 
     /** Reads them, and is back once that is done; false where it wasn't answered. */
     public suspend fun refreshed(): Boolean = suspendCancellableCoroutine { waiting ->
