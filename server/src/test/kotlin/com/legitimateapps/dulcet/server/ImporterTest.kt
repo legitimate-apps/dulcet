@@ -61,6 +61,7 @@ class ImporterTest {
                 check("\"status\":\"ok\"" in body) { "$method failed: $body" }
             }
             remote("star", "id" to ids.getValue("By Path"), "id" to ids.getValue("Only There"), "albumId" to albumId)
+            source.db.write { execute("UPDATE annotation SET play_count = 2, played = NULL WHERE item_id = ?", ids.getValue("By Path")) }
             remote("setRating", "id" to ids.getValue("By MBZ"), "rating" to "4")
             repeat(3) { remote("scrobble", "id" to ids.getValue("By Tags")) }
             remote("createPlaylist", "name" to "Mix", "songId" to ids.getValue("By Tags"), "songId" to ids.getValue("Only There"), "songId" to ids.getValue("By Path"))
@@ -84,6 +85,7 @@ class ImporterTest {
                 single("SELECT $column AS v FROM annotation WHERE user_id = ? AND item_id = ?", localUser.id, id) { it.stringOrNull("v") }
             }
             assertTrue(annotation(local.getValue("By Path"), "starred") != null, "the path-matched song is starred")
+            assertEquals("2" to null, annotation(local.getValue("By Path"), "play_count") to annotation(local.getValue("By Path"), "played"), "play count without a date never invents epoch 0")
             assertEquals("4", annotation(local.getValue("By MBZ"), "rating"))
             assertEquals("3", annotation(local.getValue("By Tags"), "play_count"))
             val localAlbum = target.db.read { string("SELECT id FROM album WHERE name = 'First'") }!!

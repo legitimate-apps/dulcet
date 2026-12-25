@@ -157,7 +157,7 @@ class OpenSubsonicSource(private val baseUrl: String, private val username: Stri
  * timestamp, play counts take the larger value, playlists replace an earlier import of the same name.
  */
 class Importer(private val ctx: ServerContext) {
-    private data class LocalSong(val id: String, val path: String, val mbz: String?, val title: String, val artist: String, val album: String, val track: Int?, val duration: Double, val albumId: String, val artistIds: List<String>)
+    private data class LocalSong(val id: String, val path: String, val mbz: String?, val title: String, val artist: String, val album: String, val track: Int?, val duration: Double, val albumId: String, val artistId: String, val artistIds: List<String>)
 
     fun run(source: ImportSource, options: ImportOptions): ImportReport {
         val report = ImportReport()
@@ -165,8 +165,8 @@ class Importer(private val ctx: ServerContext) {
         val local = ctx.db.read {
             val artists = HashMap<String, MutableList<String>>()
             query("SELECT track_id, artist_id FROM track_artist WHERE role IN ('artist','albumartist')") { artists.getOrPut(it.string("track_id")) { ArrayList() }.add(it.string("artist_id")) }
-            query("SELECT id, path, mbz_recording_id, title, artist, album, track_no, duration, album_id FROM track") {
-                LocalSong(it.string("id"), it.string("path"), it.stringOrNull("mbz_recording_id"), it.string("title"), it.string("artist"), it.string("album"), it.intOrNull("track_no"), it.double("duration"), it.string("album_id"), artists[it.string("id")].orEmpty())
+            query("SELECT id, path, mbz_recording_id, title, artist, album, track_no, duration, album_id, artist_id FROM track") {
+                LocalSong(it.string("id"), it.string("path"), it.stringOrNull("mbz_recording_id"), it.string("title"), it.string("artist"), it.string("album"), it.intOrNull("track_no"), it.double("duration"), it.string("album_id"), it.string("artist_id"), artists[it.string("id")].orEmpty())
             }
         }
         val byPathSuffix = HashMap<String, MutableList<LocalSong>>()
@@ -201,6 +201,7 @@ class Importer(private val ctx: ServerContext) {
         for (remote in remoteSongs) {
             val match = songMatch[remote.id] ?: continue
             remote.albumId?.let { albumVotes.putIfAbsent(it, match.albumId) }
+            remote.artistId?.let { artistVotes.putIfAbsent(it, match.artistId) }
         }
         val localAlbums = ctx.db.read { query("SELECT id, name, album_artist, mbz_album_id FROM album") { listOf(it.string("id"), it.string("name"), it.string("album_artist"), it.stringOrNull("mbz_album_id")) } }
         val localArtists = ctx.db.read { query("SELECT id, search, mbz_artist_id FROM artist") { Triple(it.string("id"), it.string("search"), it.stringOrNull("mbz_artist_id")) } }
@@ -232,7 +233,10 @@ class Importer(private val ctx: ServerContext) {
                 if (starred != null) { execute("UPDATE annotation SET starred = COALESCE(starred, ?) WHERE user_id = ? AND item_type = ? AND item_id = ?", starred, user, type, id); report.stars++ }
                 if (rating > 0) { execute("UPDATE annotation SET rating = CASE WHEN rating > 0 THEN rating ELSE ? END WHERE user_id = ? AND item_type = ? AND item_id = ?", rating, user, type, id); report.ratings++ }
                 if (playCount > 0) {
-                    execute("UPDATE annotation SET play_count = MAX(play_count, ?), played = MAX(COALESCE(played, 0), ?) WHERE user_id = ? AND item_type = ? AND item_id = ?", playCount, played ?: 0, user, type, id)
+                    execute(
+                        "UPDATE annotation SET play_count = MAX(play_count, ?), played = CASE WHEN ? IS NULL THEN played WHEN played IS NULL THEN ? ELSE MAX(played, ?) END WHERE user_id = ? AND item_type = ? AND item_id = ?",
+                        playCount, played, played, played, user, type, id,
+                    )
                     report.playCounts++
                 }
             }

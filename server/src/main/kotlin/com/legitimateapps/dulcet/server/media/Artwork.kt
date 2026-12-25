@@ -263,15 +263,17 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
     private val drawing = Any()
 
     private fun readIfPresent(file: Path): ByteArray? =
-        if (!Files.isRegularFile(file)) null else try { Files.readAllBytes(file) } catch (_: NoSuchFileException) { null }
+        if (!Files.isRegularFile(file)) null else try { Files.readAllBytes(file).takeIf { it.isNotEmpty() } } catch (_: NoSuchFileException) { null }
 
     private fun write(file: Path, bytes: ByteArray) {
-        Files.createDirectories(file.parent)
-        val temporary = Files.createTempFile(file.parent, "art", ".tmp")
-        try {
-            Files.write(temporary, bytes)
-            Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-        } finally { Files.deleteIfExists(temporary) }
+        runCatching {
+            Files.createDirectories(file.parent)
+            val temporary = Files.createTempFile(file.parent, "art", ".tmp")
+            try {
+                Files.write(temporary, bytes)
+                Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            } finally { runCatching { Files.deleteIfExists(temporary) } }
+        }
     }
 
     // Fixed stripes avoid an unbounded path-to-lock map and duplicate concurrent extraction.
@@ -388,20 +390,20 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         // those without it are from before 2026-12-24 and speckled.
         val small = 2 * clamped <= TILE_EDGE
         val cached = folder.resolve(if (small) "${key}_${clamped}s.jpg" else "${key}_$clamped.jpg")
-        if (Files.isRegularFile(cached)) return Image(Files.readAllBytes(cached), "image/jpeg")
+        readIfPresent(cached)?.let { return Image(it, "image/jpeg") }
         val larger = if (small) resized(source, original, TILE_EDGE) else original
         val decoded = runCatching { ImageIO.read(ByteArrayInputStream(larger.bytes)) }.getOrNull() ?: return original
         if (decoded.width <= clamped && decoded.height <= clamped) return original
         val bytes = encodeJpeg(scale(decoded, clamped))
         write(cached, bytes)
-        if (small) Files.deleteIfExists(folder.resolve("${key}_$clamped.jpg"))
+        if (small) runCatching { Files.deleteIfExists(folder.resolve("${key}_$clamped.jpg")) }
         return Image(bytes, "image/jpeg")
     }
 
     private fun placeholder(size: Int?): Image {
         val edge = (size ?: 600).coerceIn(16, 1200)
         val cached = cacheFolder.resolve("art").resolve("placeholder_$edge.png")
-        if (Files.isRegularFile(cached)) return Image(Files.readAllBytes(cached), "image/png")
+        readIfPresent(cached)?.let { return Image(it, "image/png") }
         val image = BufferedImage(edge, edge, BufferedImage.TYPE_INT_RGB)
         val g = image.createGraphics()
         g.color = Color(0x2B, 0x2D, 0x33)
@@ -417,8 +419,7 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         val out = ByteArrayOutputStream()
         ImageIO.write(image, "png", out)
         val bytes = out.toByteArray()
-        Files.createDirectories(cached.parent)
-        Files.write(cached, bytes)
+        write(cached, bytes)
         return Image(bytes, "image/png")
     }
 

@@ -69,4 +69,49 @@ class CatalogPolicySecurityTest {
         assertEquals(1,own.size)
         ctx.db.close()
     }
+
+    @Test fun singleFolderAccountCannotMutateFilterOrFetchHiddenPlaylistArtwork() = testApplication {
+        val ctx=fixture(); val reader=ctx.users.find("reader")!!
+        val admin=ctx.users.create("admin","admin-password",true)
+        Fixtures.jpeg(ctx.config.musicFolder.resolve("hidden/cover.jpg"))
+        val hiddenTrack=ctx.db.read { string("SELECT id FROM track WHERE title='Secret'")!! }
+        val hiddenAlbum=ctx.db.read { string("SELECT id FROM album WHERE name='Hidden Album'")!! }
+        val sharedAlbum=ctx.db.read { string("SELECT id FROM album WHERE name='Shared'")!! }
+        val secretGenre=ctx.db.read { string("SELECT id FROM api_group_identity WHERE type='genre' AND key='SecretGenre'")!! }
+        ctx.db.write {
+            execute("UPDATE album SET folder_art='hidden/cover.jpg' WHERE id=?",sharedAlbum)
+            // Previously saved before folder access was narrowed: must stay removable.
+            execute("INSERT INTO annotation(user_id,item_type,item_id,starred,rating) VALUES(?,'song',?,1000,4)",reader.id,hiddenTrack)
+            execute("INSERT INTO library_item(user_id,item_type,item_id,added) VALUES(?,'song',?,1000)",reader.id,hiddenTrack)
+            execute("INSERT INTO playlist(id,owner_id,name,public,created,changed) VALUES('mix-of-two',?,'Mix',1,1000,1000)",admin.id)
+            execute("INSERT INTO playlist_track(playlist_id,position,track_id) VALUES('mix-of-two',0,?)",hiddenTrack)
+        }
+        val readerToken=ctx.apiAuth.bootstrapPersonal(reader,setOf("catalog:read","user:read","user:write","user:delete","plays:write"))
+        val adminToken=ctx.apiAuth.bootstrapPersonal(admin,setOf("catalog:read","user:read"))
+        application { dulcetModule(ctx) }
+
+        // Filters by source and genre must ignore tracks in hidden folders.
+        assertTrue(Json.parseToJsonElement(client.get("/dulcet/v1/albums?sourceId=2") { bearerAuth(readerToken) }.bodyAsText()).jsonObject["items"]!!.jsonArray.isEmpty())
+        assertTrue(Json.parseToJsonElement(client.get("/dulcet/v1/albums?genreId=$secretGenre") { bearerAuth(readerToken) }.bodyAsText()).jsonObject["items"]!!.jsonArray.isEmpty())
+        assertTrue((client.rest("getAlbumList2",reader.name,"reader-password","type" to "byGenre","genre" to "SecretGenre")["albumList2"]!!.jsonObject["album"] as? JsonArray).orEmpty().isEmpty())
+
+        // Changing hidden items is refused; taking away what the user already had stays allowed.
+        assertEquals(404,client.put("/dulcet/v1/me/favorites/$hiddenAlbum") { bearerAuth(readerToken) }.status.value)
+        assertEquals(404,client.put("/dulcet/v1/me/library/$hiddenAlbum") { bearerAuth(readerToken) }.status.value)
+        assertEquals(404,client.put("/dulcet/v1/me/ratings/$hiddenAlbum") { bearerAuth(readerToken); contentType(ContentType.Application.Json); setBody("""{"rating":8}""") }.status.value)
+        assertEquals(404,client.put("/dulcet/v1/me/now-playing") { bearerAuth(readerToken); contentType(ContentType.Application.Json); setBody("""{"deviceId":"d1","trackId":"$hiddenTrack","state":"playing","positionMs":0}""") }.status.value)
+        val playStatus=Json.parseToJsonElement(client.post("/dulcet/v1/me/plays") { bearerAuth(readerToken); contentType(ContentType.Application.Json); setBody("""{"plays":[{"id":"11111111-1111-4111-8111-111111111111","trackId":"$hiddenTrack","startedAt":"2026-01-01T00:00:00Z","listenedMs":30000}]}""") }.bodyAsText()).jsonObject["results"]!!.jsonArray.single().jsonObject["status"]!!.jsonPrimitive.content
+        assertEquals("unknownTrack",playStatus)
+        assertEquals(204,client.delete("/dulcet/v1/me/favorites/$hiddenTrack") { bearerAuth(readerToken) }.status.value)
+        assertEquals(204,client.delete("/dulcet/v1/me/ratings/$hiddenTrack") { bearerAuth(readerToken) }.status.value)
+        assertEquals(204,client.delete("/dulcet/v1/me/library/$hiddenTrack") { bearerAuth(readerToken) }.status.value)
+        assertEquals(0L,ctx.db.read { long("SELECT COUNT(*) FROM library_item WHERE user_id=? AND item_id=?",reader.id,hiddenTrack) })
+
+        // Playlist artwork generated from a hidden folder's cover stays unreadable to the restricted account.
+        val adminPlaylist=Json.parseToJsonElement(client.get("/dulcet/v1/playlists/mix-of-two") { bearerAuth(adminToken) }.bodyAsText()).jsonObject
+        val artId=adminPlaylist["artwork"]!!.jsonObject["id"]!!.jsonPrimitive.content
+        assertEquals(200,client.get("/dulcet/v1/artwork/$artId") { bearerAuth(adminToken) }.status.value)
+        assertEquals(404,client.get("/dulcet/v1/artwork/$artId") { bearerAuth(readerToken) }.status.value)
+        ctx.db.close()
+    }
 }

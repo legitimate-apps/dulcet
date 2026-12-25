@@ -48,7 +48,7 @@ internal class CatalogCounts(private val db: Db, private val access: AccountAcce
     /** Each as its own list counts itself. */
     private val totalCounts = PerScan { userId, visible ->
         Totals(
-            artists = long("SELECT COUNT(*) FROM artist ar WHERE ar.album_count > 0 AND ${access.catalogPredicate(userId, "artist", "ar")}"),
+            artists = long("SELECT COUNT(*) FROM artist ar WHERE EXISTS(SELECT 1 FROM album_artist aa JOIN track t ON t.album_id=aa.album_id WHERE aa.artist_id=ar.id AND $visible) AND ${access.catalogPredicate(userId, "artist", "ar")}"),
             albums = catalog.countAlbums(userId, "1=1", emptyList()),
             songs = catalog.countSongs(userId),
             genres = long("SELECT COUNT(*) FROM (SELECT DISTINCT genre FROM track_genre) g WHERE EXISTS (SELECT 1 FROM track_genre s JOIN track t ON t.id = s.track_id WHERE s.genre = g.genre AND $visible)"),

@@ -92,13 +92,7 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
                                 context, id)
                         }
                         val isNew = with(ctx.apiUserData) { keepReportedPlay(call.user.id, id, times.getOrNull(index), client, playlist) }
-                        if (isNew) for ((type, itemId) in listOf("song" to id, "album" to track.first, "artist" to track.second)) {
-                            ensureAnnotation(call.user.id, type, itemId)
-                            execute(
-                                "UPDATE annotation SET play_count = play_count + 1, played = MAX(COALESCE(played, 0), ?) WHERE user_id = ? AND item_type = ? AND item_id = ?",
-                                at, call.user.id, type, itemId,
-                            )
-                        }
+                        if (isNew) with(ctx.apiUserData) { countPlay(call.user.id, id, at, track.first, track.second) }
                         // Optional dulcetHome context accompanies an actual submitted play. A
                         // deleted/private playlist or an unrelated queued song drops only this
                         // context, preserving ordinary REST scrobble delivery and its response.
@@ -325,13 +319,13 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
             // An age, not a time: the device's clock and this one need not agree.
             val until = call.long("removedAgo")?.let { System.currentTimeMillis() - it.coerceAtLeast(0) } ?: Long.MAX_VALUE
             db.write {
-                letPlaylistsGo(ctx, call)
+                letPlaylistsGo(ctx, call, until)
                 if (onlyPlaylists(call)) return@write
                 items.forEach { (type, id) ->
                     if (albumSongs && type == "song") removeLibrarySong(ctx.access, call.user.id, id, until)
                     else if (albumSongs && type == "album") removeLibraryAlbum(call.user.id, id, until)
-                    else if (type.isEmpty()) execute("DELETE FROM library_item WHERE user_id = ? AND item_id = ?", call.user.id, id)
-                    else execute("DELETE FROM library_item WHERE user_id = ? AND item_type = ? AND item_id = ?", call.user.id, type, id)
+                    else if (type.isEmpty()) execute("DELETE FROM library_item WHERE user_id = ? AND item_id = ? AND added <= ?", call.user.id, id, until)
+                    else execute("DELETE FROM library_item WHERE user_id = ? AND item_type = ? AND item_id = ? AND added <= ?", call.user.id, type, id, until)
                 }
                 markLibraryChanged(call.user.id, System.currentTimeMillis())
             }
@@ -443,8 +437,8 @@ private fun Db.Session.keepPlaylists(ctx: ServerContext, call: Call, now: Long) 
 }
 
 /** Takes no reading right, and says nothing about whether there is such a playlist. */
-private fun Db.Session.letPlaylistsGo(ctx: ServerContext, call: Call) = call.params("playlistId").forEach { id ->
-    if (!ctx.access.playlists.belongs(call.user.id, id)) execute("DELETE FROM library_item WHERE user_id = ? AND item_type = 'playlist' AND item_id = ?", call.user.id, id)
+private fun Db.Session.letPlaylistsGo(ctx: ServerContext, call: Call, until: Long) = call.params("playlistId").forEach { id ->
+    if (!ctx.access.playlists.belongs(call.user.id, id)) execute("DELETE FROM library_item WHERE user_id = ? AND item_type = 'playlist' AND item_id = ? AND added <= ?", call.user.id, id, until)
 }
 
 /** The triggers on `library_item` move the library clock for playlists, and only when something changed. */
