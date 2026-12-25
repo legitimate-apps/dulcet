@@ -137,6 +137,7 @@ private struct DulcetMacSongRowInteraction: ViewModifier {
     let focus: FocusState<Bool>.Binding
     let menu: () -> AnyView
     let play: () -> Void
+    @Environment(\.dulcetKeptPage) private var kept
 
     func body(content: Content) -> some View {
         content
@@ -164,7 +165,7 @@ private struct DulcetMacSongRowInteraction: ViewModifier {
             }
             .background { DulcetMacSongRowAnchor(row: row, selection: selection, onChoose: choose) }
             .onChange(of: selection.songToReveal, initial: true) { _, song in
-                if song == row.song { choose() }
+                if kept?.isShown != false, song == row.song { choose() }
             }
     }
 
@@ -180,10 +181,11 @@ struct DulcetMacSongReveal: ViewModifier {
     let proxy: ScrollViewProxy
     /// The page's songs in order, where its rows are identified by position (a playlist).
     let songOrder: [DulcetProviderItemID]
+    @Environment(\.dulcetKeptPage) private var kept
 
     func body(content: Content) -> some View {
         content.task(id: Request(song: store?.songSelection.songToReveal, rows: songOrder.count)) {
-            guard let song = store?.songSelection.songToReveal else { return }
+            guard kept?.isShown != false, let song = store?.songSelection.songToReveal else { return }
             // The page can still be building its rows when it is opened for this song.
             for _ in 0..<40 {
                 guard !Task.isCancelled, store?.songSelection.songToReveal == song else { return }

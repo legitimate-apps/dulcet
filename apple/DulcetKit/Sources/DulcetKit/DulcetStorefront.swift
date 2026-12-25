@@ -449,6 +449,12 @@ private struct DulcetStorefrontPicture: View {
     @State private var kept: Picture?
     /// A photo the server is known to have may still not be on this device, and offline it won't come.
     @State private var photoArrived = false
+#if os(macOS)
+    @Environment(\.dulcetKeptPage) private var keptPage
+    private var isShown: Bool { keptPage?.isShown ?? true }
+#else
+    private let isShown = true
+#endif
     let card: DulcetStorefrontCard
     let photo: DulcetArtistPhoto?
     let width: CGFloat
@@ -493,8 +499,11 @@ private struct DulcetStorefrontPicture: View {
         }
         .frame(width: width, height: height)
         .animation(.easeInOut(duration: DulcetStorefrontMetrics.photoFade), value: picture)
-        .onChange(of: known, initial: true) { _, known in kept = kept ?? known }
-        .task {
+        // On a page that stays open behind another, a photo that came too late takes its place unseen.
+        .onChange(of: known, initial: true) { _, known in kept = isShown ? kept ?? known : known }
+        .onChange(of: isShown) { _, isShown in if !isShown { kept = known } }
+        .task(id: isShown) {
+            guard isShown else { return }
             try? await Task.sleep(for: DulcetStorefrontMetrics.photoWait)
             if !Task.isCancelled, !photoArrived { kept = .cover }
         }

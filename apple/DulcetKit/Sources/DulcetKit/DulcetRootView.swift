@@ -1280,11 +1280,28 @@ struct DulcetDestinationStack: View {
         // retained tab must keep the navigation owner even while those children change.
         NavigationStack(path: usesReaderStack ? readerPath : snapshotPath) {
             ZStack {
+#if os(macOS)
+                if store.readerOwnsLibrary {
+                    DulcetMacStandingPages(shown: usesReader && DulcetMacStandingPages.keeps(destination) ? destination : nil) { items in
+                        if items != listenNowShown { listenNowShown = items }
+                    }
+                    // Another account's pages are its own.
+                    .id(store.librarySession?.readerGeneration)
+                }
+#endif
                 if let sidebarRow {
                     DulcetReaderRouteView(route: sidebarRow)
                         .environment(\.dulcetReaderPage, sidebarRow)
                         .id(sidebarRow)
                 } else if usesReader {
+#if os(macOS)
+                    if DulcetMacStandingPages.keeps(destination) {
+                        Color.clear.allowsHitTesting(false).accessibilityHidden(true)
+                            .dulcetNavigationTitle(destination.windowTitle).dulcetMacTitleHeadsPage()
+                    }
+                    else if destination == .radio { DulcetRadioView() }
+                    else { DulcetReaderCollectionRoot(destination: destination) }
+#else
                     if destination == .listenNow {
                         DulcetListenNowView()
                             .onPreferenceChange(DulcetListenNowShelfItems.self) { items in
@@ -1293,6 +1310,7 @@ struct DulcetDestinationStack: View {
                     }
                     else if destination == .radio { DulcetRadioView() }
                     else { DulcetReaderCollectionRoot(destination: destination) }
+#endif
                 } else if let displayed = displayedSnapshot {
                     DulcetStateSurface(store: store, libraryAsStackRoot: true,
                                        snapshotOverride: showing ? nil : displayed)
