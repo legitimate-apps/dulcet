@@ -397,11 +397,13 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         self.artworkFetcher = artworkFetcher
         self.artworkFetchGate = artworkFetchGate
             ?? (artworkFetcher as? any DulcetArtworkGateProviding)?.artworkFetchGate
-        var arrived: UInt64 = 0
+        // Two songs that come in pieces of one size have as many bytes at the same moment of their starts.
+        var arrived: (song: ObjectIdentifier?, bytes: UInt64) = (nil, 0)
         self.artworkFetchGate?.isSongArriving = { [weak self] in
-            let bytes = self?.currentResource?.receivedPlaybackBytes ?? 0
-            defer { arrived = bytes }
-            return bytes != 0 && bytes != arrived
+            let resource = self?.currentResource
+            let now = (song: resource.map(ObjectIdentifier.init), bytes: resource?.receivedPlaybackBytes ?? 0)
+            defer { arrived = now }
+            return now.bytes != 0 && now != arrived
         }
         self.artworkFetchGate?.isLinkSlow = { [weak engine] in engine?.isLinkSlow == true }
         engine.spareLink { [weak covers = self.artworkFetchGate] in covers?.isBusy == true }
