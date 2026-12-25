@@ -1,14 +1,8 @@
 name: Apple test by hand
-run-name: "Apple test by hand: ${{ inputs.device }} ${{ inputs.tests }} (${{ inputs.ref }})"
+run-name: "Build only: ${{ inputs.device }} (${{ inputs.ref }})"
 
-# Runs chosen iPhone, iPad, Mac or Apple TV tests of any pushed branch or commit on one hosted Mac,
-# and gives back the count, the failures and the pictures. The commit under test needs nothing from
-# this file: its app, simulator and server tools come from its own checkout, and the script that
-# runs the tests comes from the commit this workflow was started on.
-#
-# workflow_dispatch only: it never runs automatically, and it is an instrument, never a gate and
-# never FEATURES.yml evidence. .github/scripts/apple_test_by_hand.py holds the rules for a request
-# and for what counts as a pass; a run that executes no test fails.
+# Builds one Debug simulator (or Mac) app of any pushed commit and hands it back as an artifact, for a look
+# on a simulator elsewhere. It lives on this branch only; the inputs are those of the file on main.
 
 on:
   workflow_dispatch:
@@ -57,238 +51,56 @@ env:
   BY_HAND_SERVER: ${{ inputs.server }}
 
 jobs:
-  # On Linux, so a request that cannot run is refused in seconds instead of after a wait for a Mac.
-  check-request:
-    name: check-request
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      commit: ${{ steps.commit.outputs.sha }}
-      scheme: ${{ steps.check.outputs.scheme }}
-      core: ${{ steps.check.outputs.core }}
+  app:
+    name: app
+    runs-on: xcode-27
+    timeout-minutes: 75
+    env:
+      TZ: UTC
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          persist-credentials: false
-      - name: Refuse a request that cannot run
-        run: python3 .github/scripts/apple_test_by_hand.py check
-      - name: Check out the Apple sources of the commit to test
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
           ref: ${{ inputs.ref }}
-          path: source
-          sparse-checkout: |
-            apple
-            tools/ci
-          persist-credentials: false
-      - name: Require every named class and method to exist there
-        id: check
-        run: python3 .github/scripts/apple_test_by_hand.py check --source source
-      # A branch can move while this run waits for a Mac; the tests run on the commit checked here.
-      - name: Fix the commit
-        id: commit
-        run: |
-          set -euo pipefail
-          sha="$(git -C source rev-parse HEAD)"
-          echo "sha=$sha" | tee -a "$GITHUB_OUTPUT"
-
-  chosen-tests:
-    name: chosen-tests
-    needs: check-request
-    runs-on: xcode-27
-    # The script stops the build after 30 minutes and the tests after 60, so a slow request still
-    # reports and uploads what it has. The longest class, My Library on iPhone, takes about 28.
-    timeout-minutes: 150
-    env:
-      TZ: UTC
-      HOMEBREW_NO_AUTO_UPDATE: "1"
-    steps:
-      - name: Check out the commit to test
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.check-request.outputs.commit }}
-          persist-credentials: false
-      - name: Check out this workflow's own script
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: .by-hand
-          sparse-checkout: |
-            .github/scripts
-            tools
           persist-credentials: false
       - name: Read toolchain pins
         id: pins
-        run: |
-          python3 tools/export_toolchain.py >> "$GITHUB_OUTPUT"
-          echo "BY_HAND_WORK=$RUNNER_TEMP/by-hand" >> "$GITHUB_ENV"
-          mkdir -p "$RUNNER_TEMP/by-hand/report"
+        run: python3 tools/export_toolchain.py >> "$GITHUB_OUTPUT"
       - name: Select compatible Xcode
         env:
           XCODE: ${{ steps.pins.outputs.xcode }}
         run: sudo xcode-select -s "/Applications/Xcode_$XCODE.app/Contents/Developer"
       - name: Stop Spotlight indexing on the runner
-        run: sudo mdutil -a -i off || echo "mdutil failed; Spotlight indexing left as it was"
-      # Chosen here because the build names it, and booted only after the build. A first boot running
-      # beside the build took this runner's three cores: the iOS build took 1,126 s with it (run
-      # 51222629282) and 570 s without it (apple-conformance-iphone in run 51193313848).
-      - name: Choose the simulator
-        if: ${{ inputs.device != 'mac' }}
-        timeout-minutes: 8
-        env:
-          SCHEME: ${{ needs.check-request.outputs.scheme }}
-        run: |
-          set -euo pipefail
-          case "$BY_HAND_DEVICE" in
-            iphone) udid="$(python3 tools/ci/isolate-simulator --phase by-hand --keep-name "iPhone 18 Pro" --plan |
-                      sed -n 's/.* keep=\([0-9A-Fa-f-]\{36\}\) .*/\1/p')" ;;
-            ipad) udid="$(python3 tools/resolve-ipad-destination --scheme "$SCHEME" --print udid)" ;;
-            tv) udid="$(python3 tools/resolve-tvos-destination --scheme "$SCHEME" --print udid)" ;;
-          esac
-          test -n "$udid"
-          echo "BY_HAND_UDID=$udid" | tee -a "$GITHUB_ENV"
+        run: sudo mdutil -a -i off || true
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
-        if: ${{ needs.check-request.outputs.core == 'true' }}
         with:
           distribution: temurin
           java-version: ${{ steps.pins.outputs.jdk }}
-      # Read-only: this run may build any branch, and what it leaves must not reach main's cache.
       - uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
-        if: ${{ needs.check-request.outputs.core == 'true' }}
         timeout-minutes: 5
         with:
           cache-read-only: true
-      # The pinned Navidrome, ffmpeg cache and corpus of apple-ci's conformance legs, and the Dulcet
-      # Server its My Library and Discover legs build. A build that this commit's own tools made is
-      # saved, because main's cache holds none unless a full run on main made it; one made by tools
-      # the tested commit changed is not.
-      - name: Compute the pinned Darwin ffmpeg cache key
-        if: ${{ inputs.server != 'none' }}
-        id: ffmpeg_key
+      - name: Build
+        timeout-minutes: 60
         run: |
-          echo "key=$(tools/conformance-env/install-darwin-ffmpeg cache-key)" >> "$GITHUB_OUTPUT"
-          echo "prefix=$(tools/conformance-env/read-pin ffmpeg.darwin.prefix)" >> "$GITHUB_OUTPUT"
-          # Running a tool leaves Python's compiled copies beside it.
-          if diff -rq -x __pycache__ tools/conformance-env .by-hand/tools/conformance-env; then
-            echo "own_tools=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Restore the pinned Darwin ffmpeg build
-        if: ${{ inputs.server != 'none' }}
-        id: ffmpeg_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.ffmpeg_key.outputs.prefix }}
-          key: ${{ steps.ffmpeg_key.outputs.key }}
-      - name: Install the pinned Navidrome and build or verify the pinned Darwin ffmpeg
-        if: ${{ inputs.server != 'none' }}
-        timeout-minutes: 30
-        run: |
-          set -euo pipefail
-          root="$(tools/conformance-env/new-class-root --parent "$RUNNER_TEMP" --label by-hand)"
-          tools/conformance-env/prepare-darwin --output "$root/bin"
-          tools/conformance-env/install-darwin-ffmpeg
-          {
-            echo "BY_HAND_SERVER_ROOT=$root"
-            echo "BY_HAND_SERVER_LOG=$root/logs/navidrome.log"
-            echo "BY_HAND_FFMPEG=$(tools/conformance-env/read-pin ffmpeg.darwin.path)"
-          } >> "$GITHUB_ENV"
-      - name: Save the pinned Darwin ffmpeg build
-        # Empty when the server was not asked for.
-        if: ${{ steps.ffmpeg_key.outputs.own_tools == 'true' && steps.ffmpeg_cache.outputs.cache-hit != 'true' }}
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.ffmpeg_key.outputs.prefix }}
-          key: ${{ steps.ffmpeg_key.outputs.key }}
-      - name: Prepare the disposable server and its music
-        if: ${{ inputs.server != 'none' }}
-        timeout-minutes: 15
-        run: |
-          set -euo pipefail
-          root="$BY_HAND_SERVER_ROOT"
-          if [[ "$BY_HAND_SERVER" != navidrome ]]; then
-            tools/run-gradle-exclusive :server:installDist
-          fi
-          # The Discover fixture makes its own few songs.
-          if [[ "$BY_HAND_SERVER" != discover ]]; then
-            tools/seed-corpus --output "$root/music" --runtime native --ffmpeg "$BY_HAND_FFMPEG"
-            tools/conformance-env/render-config \
-              --output "$root/config/navidrome.toml" \
-              --music-folder "$root/music" \
-              --data-folder "$root/data" \
-              --cache-folder "$root/cache" \
-              --address 127.0.0.1 \
-              --ffmpeg-path "$BY_HAND_FFMPEG"
-          fi
-      - name: Build the app and the tests
-        run: python3 .by-hand/.github/scripts/apple_test_by_hand.py build --source .
-      - name: Stop the idle build daemons
-        if: ${{ needs.check-request.outputs.core == 'true' }}
-        timeout-minutes: 3
-        run: python3 tools/ci/stop-build-daemons
-      - name: Boot the simulator and wait for its services to hold steady
-        if: ${{ inputs.device != 'mac' }}
-        timeout-minutes: 23
-        run: >-
-          python3 tools/ci/isolate-simulator --phase by-hand --keep "$BY_HAND_UDID"
-          --settle --require-isolation
-      # docs/TRAPS.md 56. A Mac that never goes quiet still runs the tests: the person who asked
-      # reads the result, and no gate depends on it.
-      - name: Let the first boot's paging burst pass
-        if: ${{ inputs.device != 'mac' }}
-        continue-on-error: true
-        timeout-minutes: 8
-        run: python3 tools/ci/host-pressure settle --phase by-hand
-      - name: Run the chosen tests
-        run: |
-          set -euo pipefail
-          tests=(python3 .by-hand/.github/scripts/apple_test_by_hand.py test --source .)
-          if [[ "$BY_HAND_DEVICE" == mac ]]; then
-            # Tab reaches every control, as in apple-ci's Mac app proofs.
-            defaults write NSGlobalDomain AppleKeyboardUIMode -int 3
-          fi
-          case "$BY_HAND_SERVER" in
-            navidrome | my-library)
-              root="$BY_HAND_SERVER_ROOT"
-              "$root/bin/navidrome" --configfile "$root/config/navidrome.toml" > "$BY_HAND_SERVER_LOG" 2>&1 &
-              server=$!
-              python3 tools/conformance-env/lyrics-fault-proxy --port 4544 --upstream http://127.0.0.1:4533 &
-              proxy=$!
-              trap 'kill "$proxy" "$server" 2>/dev/null || true; cp "$BY_HAND_SERVER_LOG" "$BY_HAND_WORK/report/server.log" || true' EXIT
-              tools/conformance-env/health-check \
-                --base-url http://127.0.0.1:4533 \
-                --runtime darwin/arm64 \
-                --expected-server-version "$(tools/conformance-env/read-pin navidrome.version)" \
-                --expected-ffmpeg-version "$(tools/conformance-env/read-pin ffmpeg.darwin.version)" \
-                --ffmpeg-command-json "[\"$BY_HAND_FFMPEG\"]" \
-                --corpus-manifest "$root/music/corpus-manifest.json"
-              curl --fail --silent --retry 20 --retry-delay 1 --retry-connrefused \
-                http://127.0.0.1:4544/__dulcet/health >/dev/null
-              if [[ "$BY_HAND_SERVER" == my-library ]]; then
-                tests=(tools/ci/with-my-library-fixture --root "$root/my-library" --music "$root/music"
-                  --ffmpeg "$BY_HAND_FFMPEG" --ffprobe "$(dirname "$BY_HAND_FFMPEG")/ffprobe" -- "${tests[@]}")
-              fi
-              ;;
-            discover)
-              tests=(tools/ci/with-discover-wishlist-fixture --evidence "$BY_HAND_WORK/report/discover"
-                --navidrome "$BY_HAND_SERVER_ROOT/bin/navidrome" --ffmpeg "$BY_HAND_FFMPEG" -- "${tests[@]}")
-              ;;
+          mkdir -p out
+          case "$BY_HAND_DEVICE" in
+            tv) scheme=DulcetTV; place="generic/platform=tvOS Simulator"; products=Debug-appletvsimulator ;;
+            mac) scheme=DulcetMac; place="platform=macOS,arch=arm64"; products=Debug ;;
+            *) scheme=DulcetiOS; place="generic/platform=iOS Simulator"; products=Debug-iphonesimulator ;;
           esac
-          "${tests[@]}"
-      - name: Upload the result, the logs and the pictures
+          status=0
+          xcodebuild build -project apple/Dulcet.xcodeproj -scheme "$scheme" -configuration Debug -destination "$place" \
+            -derivedDataPath "$RUNNER_TEMP/dd" DEBUG_INFORMATION_FORMAT=dwarf ARCHS=arm64 CODE_SIGNING_ALLOWED=NO \
+            > out/build.log 2>&1 || status=$?
+          grep -E "error:|^e: |BUILD (SUCCEEDED|FAILED)" out/build.log | sort -u | head -60 | tee out/result.txt
+          if [ "$status" = 0 ]; then
+            cd "$RUNNER_TEMP/dd/Build/Products/$products" && tar czf "$GITHUB_WORKSPACE/out/app.tgz" -- *.app
+          fi
+          exit "$status"
+      - name: Hand the app back
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: apple-test-report-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/by-hand/report
-          if-no-files-found: warn
-          retention-days: 5
-      - name: Upload the result bundles
-        if: ${{ always() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: apple-test-xcresult-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/by-hand/results
-          if-no-files-found: ignore
-          # The bundles are already compressed.
-          compression-level: 0
-          retention-days: 5
+          name: app
+          path: out
+          retention-days: 1
