@@ -186,6 +186,12 @@ class ApiIntegrationTest {
         val image=client.get(a1.substringAfter("localhost"));assertTrue(image.headers["Content-Type"]!!.startsWith("image/"));assertTrue(image.headers["Cache-Control"]!!.contains("immutable"))
         val imageRange=client.get(a1.substringAfter("localhost")) { header("Range","bytes=0-7") };assertEquals(HttpStatusCode.PartialContent,imageRange.status);assertEquals(8,imageRange.readRawBytes().size)
         assertEquals(0,ctx.db.read { long("SELECT COALESCE(SUM(play_count),0) FROM annotation WHERE user_id=?",u.id) })
+        // Narrowing the parent grant's scopes stops signed URLs whose scope was removed.
+        ctx.db.write { execute("UPDATE api_grant SET scopes='account catalog:read' WHERE id=?",p.tokenId) }
+        assertEquals(HttpStatusCode.Forbidden,client.get(path).status)
+        assertEquals(HttpStatusCode.OK,client.get(a1.substringAfter("localhost")).status)
+        ctx.db.write { execute("UPDATE api_grant SET scopes='account' WHERE id=?",p.tokenId) }
+        assertEquals(HttpStatusCode.Forbidden,client.get(a1.substringAfter("localhost")).status)
         assertEquals(HttpStatusCode.NoContent,client.delete("/dulcet/v1/me/tokens/${p.tokenId}") { bearerAuth(token) }.status)
         assertEquals(HttpStatusCode.Forbidden,client.get(path).status)
         assertEquals(HttpStatusCode.Forbidden,client.get(a1.substringAfter("localhost")).status)

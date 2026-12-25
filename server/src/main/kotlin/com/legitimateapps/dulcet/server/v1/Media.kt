@@ -172,12 +172,15 @@ class ApiMedia(private val ctx:ServerContext) {
         val encoded=Base64.getUrlEncoder().withoutPadding().encodeToString(payload.toString().toByteArray())
         return "$encoded.${Base64.getUrlEncoder().withoutPadding().encodeToString(sign(encoded.toByteArray()))}" to expires
     }
+    private fun requiredScope(kind:String)=when(kind) {"artwork"->"catalog:read";"original"->"media:read";else->throw ApiProblem(403,"media-grant-expired")}
+    private fun activeGrant(parent:String,kind:String):Boolean=requiredScope(kind) in (ctx.apiAuth.currentScopes(parent) ?: emptySet())
     private fun decode(grant:String):JsonObject {
         try {
             val parts=grant.split('.')
             if(parts.size!=2 || !MessageDigest.isEqual(sign(parts[0].toByteArray()),Base64.getUrlDecoder().decode(parts[1]))) throw ApiProblem(403,"media-grant-expired")
             val value=Json.parseToJsonElement(Base64.getUrlDecoder().decode(parts[0]).decodeToString()).jsonObject
-            if(value["instance"]!!.jsonPrimitive.content!=ctx.journal.instanceId || value["expires"]!!.jsonPrimitive.long<=System.currentTimeMillis() || !ctx.apiAuth.isActive(value["parent"]!!.jsonPrimitive.content)) throw ApiProblem(403,"media-grant-expired")
+            val kind=value["kind"]!!.jsonPrimitive.content;val parent=value["parent"]!!.jsonPrimitive.content
+            if(value["instance"]!!.jsonPrimitive.content!=ctx.journal.instanceId || value["expires"]!!.jsonPrimitive.long<=System.currentTimeMillis() || !activeGrant(parent,kind)) throw ApiProblem(403,"media-grant-expired")
             return value
         } catch(e:ApiProblem) {throw e} catch(_:Exception) {throw ApiProblem(403,"media-grant-expired")}
     }
@@ -247,7 +250,9 @@ class ApiMedia(private val ctx:ServerContext) {
             val value=decode(call.parameters["grant"]!!);val id=value["id"]!!.jsonPrimitive.content;val user=value["user"]!!.jsonPrimitive.content
             value to if(value["kind"]!!.jsonPrimitive.content=="artwork") artwork(user,id) to null else null to source(id,user)
         } }
-        file.second?.let { ctx.wholeSongs.read(it.path);serveFile(call,it.path,ContentType.parse(it.mime),songs=ctx.openSongs) } ?: serveArt(call,value["id"]!!.jsonPrimitive.content,value["size"]!!.jsonPrimitive.int,file.first!!)
+        val parent=value["parent"]!!.jsonPrimitive.content;val kind=value["kind"]!!.jsonPrimitive.content;val expires=value["expires"]!!.jsonPrimitive.long
+        val stillIn={ expires>System.currentTimeMillis() && activeGrant(parent,kind) }
+        file.second?.let { ctx.wholeSongs.read(it.path);serveFile(call,it.path,ContentType.parse(it.mime),songs=ctx.openSongs,stillIn=stillIn) } ?: serveArt(call,value["id"]!!.jsonPrimitive.content,value["size"]!!.jsonPrimitive.int,file.first!!)
     }
     /** The folders that the covers are from which [userId] is shown on this playlist. */
     private fun Db.Session.playlistFolders(playlistId:String,userId:String):String {
@@ -321,7 +326,7 @@ class ApiMedia(private val ctx:ServerContext) {
         }
     }
 }
-private suspend fun serveFile(call:ApplicationCall,path:Path,type:ContentType,cache:String="private, no-store",songs:com.legitimateapps.dulcet.server.media.OpenSongs?=null,bytes:ByteArray?=null) {
+private suspend fun serveFile(call:ApplicationCall,path:Path,type:ContentType,cache:String="private, no-store",songs:com.legitimateapps.dulcet.server.media.OpenSongs?=null,bytes:ByteArray?=null,stillIn:()->Boolean={ true }) {
     // By a song's mark a download that was cut off goes on where it stopped, and starts anew when the file has changed since.
     val identity=songs?.let { com.legitimateapps.dulcet.server.media.SourceIdentity.read(path) }
     val length=bytes?.size?.toLong() ?: identity?.size ?: Files.size(path)
@@ -352,8 +357,12 @@ private suspend fun serveFile(call:ApplicationCall,path:Path,type:ContentType,ca
         override suspend fun writeTo(channel:ByteWriteChannel) = withContext(Dispatchers.IO) {
             if(bytes!=null) { channel.writeFully(bytes,start.toInt(),(start+count).toInt()); return@withContext }
             suspend fun copy(readAt:(ByteBuffer,Long)->Int) {
-                var left=count;val buffer=ByteArray(65536)
-                while(left>0) {val n=readAt(ByteBuffer.wrap(buffer,0,minOf(left,buffer.size.toLong()).toInt()),start+count-left);if(n<0)break;channel.writeFully(buffer,0,n);left-=n}
+                var left=count;val buffer=ByteArray(65536);var checked=System.nanoTime()
+                while(left>0) {
+                    val now=System.nanoTime()
+                    if(now-checked>=2_000_000_000L) { checked=now; if(!stillIn()) throw java.io.IOException("Signed out while this was being sent") }
+                    val n=readAt(ByteBuffer.wrap(buffer,0,minOf(left,buffer.size.toLong()).toInt()),start+count-left);if(n<0)break;channel.writeFully(buffer,0,n);left-=n
+                }
             }
             if(songs!=null) songs.open(path).use { copy(it::read) } else FileChannel.open(path).use { copy(it::read) }
         }
