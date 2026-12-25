@@ -30,6 +30,9 @@ import kotlin.coroutines.coroutineContext
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
+/** An album, an artist or a playlist that music was played from. */
+public data class AndroidPlayingSource(val kind: AndroidQueueSource, val rawId: String)
+
 public data class AndroidPlaybackState(
     val title: String = "",
     val phase: String = "Stopped",
@@ -86,6 +89,8 @@ public data class AndroidPlaybackState(
     val station: AndroidPlayingStation? = null,
     /** What the current song was chosen from: an album, a playlist, a list. */
     val sourceName: String? = null,
+    /** The page the current song was played from, or null for a song played from none. */
+    val source: AndroidPlayingSource? = null,
 ) {
     val hasSession: Boolean get() = playbackSessionId != null
 }
@@ -1905,7 +1910,16 @@ public class AndroidPlaybackController internal constructor(
             queueConfirmation = queueConfirmation,
             station = snapshot.station?.let { AndroidPlayingStation(AndroidStationKey(it.source.storageValue, it.id), it.title) },
             // AutoPlay's songs were chosen from nothing: the player names their album.
-            sourceName = snapshot.currentIndex?.let(snapshot.entries::getOrNull)?.takeUnless { it.isAutoplay }?.sourceDisplayName)
+            sourceName = snapshot.currentIndex?.let(snapshot.entries::getOrNull)?.takeUnless { it.isAutoplay }?.sourceDisplayName,
+            source = snapshot.currentIndex?.let(snapshot.entries::getOrNull)?.takeUnless { it.isAutoplay }?.let { entry ->
+                val kind = when (entry.sourceKind) {
+                    QueueSourceKind.Album -> AndroidQueueSource.Album
+                    QueueSourceKind.Artist -> AndroidQueueSource.Artist
+                    QueueSourceKind.Playlist -> AndroidQueueSource.Playlist
+                    else -> null
+                }
+                kind?.let { entry.sourceRawId?.let { id -> AndroidPlayingSource(kind, id) } }
+            })
         engine.setCrossfade(snapshot.crossfadeIntoNext.inWholeMilliseconds)
         if (snapshot.crossfadeIntoNext.inWholeMilliseconds == 0L) {
             // An intentional zero boundary (Off or a sleep stop point) cancels this choice.

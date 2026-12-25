@@ -104,6 +104,8 @@ import com.legitimateapps.dulcet.core.AndroidLibraryPlayability
 import com.legitimateapps.dulcet.core.AndroidLibraryPublication
 import com.legitimateapps.dulcet.core.AndroidLibraryUnavailableReason
 import com.legitimateapps.dulcet.core.AndroidQueueInsertion
+import com.legitimateapps.dulcet.core.AndroidPlayingSource
+import com.legitimateapps.dulcet.core.AndroidQueueSource
 import com.legitimateapps.dulcet.library.ArtistPlayResult
 import com.legitimateapps.dulcet.library.LibraryHomeRowSurface
 import com.legitimateapps.dulcet.library.LibraryObservation
@@ -838,7 +840,7 @@ internal fun AlbumScreen(
                             PlayShuffleButtons(
                                 onPlay = { actions.playAlbum(current, 0, false) },
                                 onShuffle = { actions.playAlbum(current, 0, true) },
-                                enabled = anyPlayable, tagPrefix = "album")
+                                enabled = anyPlayable, tagPrefix = "album", page = AndroidPlayingSource(AndroidQueueSource.Album, album.rawId))
                         }
                     }
                 }
@@ -988,7 +990,8 @@ internal fun ArtistScreen(account: SearchAccount, session: LibrarySession, rawId
                             // Whether anything can play is the tracks' playability, known once each album is
                             // open; if nothing can, the tap says so.
                             PlayShuffleButtons(onPlay = { if (albums.isNotEmpty()) play(current, false) else actions.playTracksFrom(topSongs?.items.orEmpty(), null, artist.name, false) }, onShuffle = { if (albums.isNotEmpty()) play(current, true) else actions.playTracksFrom(topSongs?.items.orEmpty(), null, artist.name, true) },
-                                enabled = collecting == null && (albums.isNotEmpty() || topSongs?.items.orEmpty().any { it is AndroidLibraryItem.Track && it.canBeQueued() }), tagPrefix = "artist")
+                                enabled = collecting == null && (albums.isNotEmpty() || topSongs?.items.orEmpty().any { it is AndroidLibraryItem.Track && it.canBeQueued() }), tagPrefix = "artist",
+                                page = AndroidPlayingSource(AndroidQueueSource.Artist, artist.rawId))
                         }
                         note?.let { StatementText(it, "artist.note") }
                         OutcomeLines(outcomeLines, target, "artist.outcome")
@@ -1303,9 +1306,12 @@ internal fun TrackRow(
 }
 
 @Composable
-internal fun PlayShuffleButtons(onPlay: () -> Unit, onShuffle: () -> Unit, enabled: Boolean, tagPrefix: String) {
+internal fun PlayShuffleButtons(onPlay: () -> Unit, onShuffle: () -> Unit, enabled: Boolean, tagPrefix: String,
+                                page: AndroidPlayingSource? = null) {
+    val playing = LocalPlayingPage.current?.takeIf { it.source == page }
     DetailActionButtons(
-        DetailAction(R.string.action_play, DulcetIcons.Play, "$tagPrefix.play", enabled, onPlay),
+        if (playing != null) DetailAction(R.string.action_pause, DulcetIcons.Pause, "$tagPrefix.play", true, playing.pause)
+        else DetailAction(R.string.action_play, DulcetIcons.Play, "$tagPrefix.play", enabled, onPlay),
         DetailAction(R.string.action_shuffle, DulcetIcons.Shuffle, "$tagPrefix.shuffle", enabled, onShuffle),
     )
 }

@@ -39,6 +39,7 @@ import com.legitimateapps.dulcet.library.toTrack
 import com.legitimateapps.dulcet.core.AndroidRadioStation
 import com.legitimateapps.dulcet.core.AndroidPlaybackController
 import com.legitimateapps.dulcet.core.AndroidPlaybackState
+import com.legitimateapps.dulcet.core.AndroidPlayingSource
 import com.legitimateapps.dulcet.core.AndroidLibraryItem
 import com.legitimateapps.dulcet.core.AndroidLibraryPublication
 import com.legitimateapps.dulcet.core.AndroidLibraryPlayability
@@ -324,7 +325,10 @@ internal fun PhoneApp(
         // over it, so Back from a playlist returns to the playlists, not to the home rows.
         val saved = rememberSaveableStateHolder()
         CompositionLocalProvider(LocalOpenAccount provides { routes += "account" }, LocalPlaylistEditing provides { playlistEditing = it },
-            LocalCreateStation provides createStation) {
+            LocalCreateStation provides createStation,
+            LocalPlayingPage provides playbackState.source?.takeIf { playbackState.playWhenReady }?.let { from ->
+                playback?.let { PlayingPage(from, it::pause) }
+            }) {
         when {
             route in LibraryRouteIds -> saved.SaveableStateProvider(route!!) {
                 LibraryRoutePage(route, account, library, actions, playingRawId, myLibrarySession.takeIf { split })
@@ -482,6 +486,11 @@ internal class StationMaker(val provider: String, private val start: (String, St
 
 /** Null without a connection: a station is made on the server as it plays. */
 internal val LocalCreateStation = androidx.compose.runtime.staticCompositionLocalOf<StationMaker?> { null }
+
+/** The page whose music is playing now, and how its Play button, which reads Pause meanwhile, stops it. */
+internal class PlayingPage(val source: AndroidPlayingSource, val pause: () -> Unit)
+
+internal val LocalPlayingPage = androidx.compose.runtime.compositionLocalOf<PlayingPage?> { null }
 
 internal val NoPhoneRoute: (String) -> Unit = {}
 
