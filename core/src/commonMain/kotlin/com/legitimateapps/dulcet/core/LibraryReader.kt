@@ -308,10 +308,14 @@ internal class LibraryReader(
     }
 
     private val probeNow = Channel<Unit>(Channel.CONFLATED)
+    private var askedOnOpen: ComparableTimeMark? = null
 
-    /** A page served from cache has no request of its own to notice the server is back. */
+    /** A page served from cache has no request of its own to notice the server is back. Many shelves open at once ask once. */
     internal fun checkServerOnCachedOpen() {
-        if (online && foreground && serverUnreachable) probeNow.trySend(Unit)
+        if (!online || !foreground || !serverUnreachable) return
+        if (askedOnOpen?.let { it.elapsedNow() < 1.seconds } == true) return
+        askedOnOpen = config.monotonic.markNow()
+        probeNow.trySend(Unit)
     }
 
     private fun keepAsking() {
@@ -881,7 +885,8 @@ internal class LibraryReader(
                 is ReaderConnectionOutcome.Read -> {
                     val hadDeferredPhonePages = phonePagesDeferred
                     val open = visibleHandles()
-                    open.forEach { it.deferredForCar = onlyCar && !it.forCar }
+                    // Shuffle has no page: it plays what this list brings, for the car as well.
+                    open.forEach { it.deferredForCar = onlyCar && !it.forCar && it.query != LibraryQuery.ShuffleSongs }
                     val revalidated = open.filterNot { it.deferredForCar }
                     phonePagesDeferred = onlyCar
                     if (!online) {
@@ -893,6 +898,7 @@ internal class LibraryReader(
                         // until the sequence has run every step.
                         revalidated.forEach(ReaderHandle::prepareForReconnect)
                     }
+                    if (onlyCar) localCollectionsChanged?.invoke()
                     // The screens this step revalidates, taken once: a screen opened while it runs was
                     // not revalidated by it, however fresh its own read made it (§16.14 step 3).
                     if (!onlyCar || revalidated.isNotEmpty()) listenNow.invalidate()
@@ -908,7 +914,7 @@ internal class LibraryReader(
                     coroutineScope {
                         revalidated.forEach { handle ->
                             val owed = handle.query.serverList in owedNow
-                            if (owed || handle.readsOnReconnect()) readByStep3 += handle.query.serverList
+                            if (owed || handle.willReadOnReconnect()) readByStep3 += handle.query.serverList
                             launch {
                                 lanes.withPermit {
                                     handle.revalidate(if (owed) RevalidateCause.Refresh else RevalidateCause.Reconnect)
@@ -921,7 +927,6 @@ internal class LibraryReader(
                         makeOwedListRereads(readByStep3)
                     } else {
                         owedListRereads -= readByStep3
-                        localCollectionsChanged?.invoke()
                     }
                     if (baseline.epochKey == null || baseline.epochKey != reading.epoch.key) recheckDownloadedAlbums()
                     completedSequence = CompletedSequence(reading.epoch.key)
