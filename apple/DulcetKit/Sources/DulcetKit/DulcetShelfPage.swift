@@ -221,6 +221,9 @@ final class DulcetShelfPageModel {
     var statusFloats: Bool {
 #if os(tvOS)
         false
+#elseif os(iOS)
+        // A page with nothing to show says it in its middle.
+        true
 #else
         !layout.isComplete || !layout.shown.isEmpty || showsServerMusic
 #endif

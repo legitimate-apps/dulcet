@@ -49,6 +49,7 @@ struct DulcetNowPlayingView: View {
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 #if os(iOS)
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.dulcetPlayerTransition) private var playerTransition
     /// The cover is on its way between its place on the player and the small one over lyrics and Up Next.
     @State private var coverTravels = false
@@ -104,7 +105,9 @@ struct DulcetNowPlayingView: View {
         GeometryReader { geometry in
             let width = geometry.size.width
             let padding = horizontalPadding(for: width)
-            if sideBySide(geometry.size) {
+            if liesOnItsSide(geometry.size) {
+                sidewaysPage(geometry.size, padding: padding)
+            } else if sideBySide(geometry.size) {
                 let showsSideColumn = showingLyrics || !hidingSideColumn
                 let artworkSize = Self.fittedArtworkSize(
                     // Half the room at most, or a narrow window squeezes the queue beside the cover.
@@ -497,13 +500,57 @@ struct DulcetNowPlayingView: View {
         min(windowHeight, playerHeight ?? windowHeight)
     }
 
+    /// A phone held sideways: too short for a cover, a name and controls under one another.
+    private func liesOnItsSide(_ size: CGSize) -> Bool {
+#if os(iOS)
+        presentation != .destination && verticalSizeClass == .compact && size.width > size.height
+#else
+        false
+#endif
+    }
+
+    /// The cover, the lyrics or Up Next in one half, the name and the controls in the other, where
+    /// they stay while the first half changes.
+    @ViewBuilder
+    private func sidewaysPage(_ size: CGSize, padding: CGFloat) -> some View {
+#if os(iOS)
+        let half = max(0, (size.width - 2 * padding - Self.playerToQueueSpacing) / 2)
+        HStack(spacing: Self.playerToQueueSpacing) {
+            Group {
+                if showingLyrics {
+                    lyricsPanel
+                } else if showingQueue {
+                    queueColumn
+                } else {
+                    playerCover(size: max(Self.stackedMinimumArtwork, min(half, size.height - DulcetSpacing.md)).rounded(.down))
+                }
+            }
+            .frame(width: half)
+            .frame(maxHeight: .infinity)
+            ScrollView {
+                VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
+                    if showsPanel { compactIdentity } else {
+                        // Like the small header, it stops growing where Play would leave the screen.
+                        trackIdentity(alignment: .leading).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    }
+                    oneColumnControls
+                }
+                .frame(minHeight: size.height, alignment: .center)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(width: half)
+        }
+        .padding(.horizontal, padding)
+        .frame(maxWidth: .infinity)
+#endif
+    }
+
     private func sideBySide(_ size: CGSize) -> Bool {
 #if os(tvOS)
         false
 #else
-        // A phone's sheet stays one column however wide a landscape phone is: its queue is one
-        // tap away, and a split sheet leaves both halves too short to use.
-        presentation != .sheet
+        // A phone has its own page when it is held sideways (`sidewaysPage`).
+        presentation != .sheet && !liesOnItsSide(size)
             && !(fillsPage && size.height > size.width)
             && Self.usesSideBySideLayout(
                 width: size.width,
