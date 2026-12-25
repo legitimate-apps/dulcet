@@ -42,7 +42,6 @@ sealed interface DeviceKey {
 
 class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = System::currentTimeMillis) {
     private val db = ctx.db
-    private val random = SecureRandom()
     private val vault = PasswordVault.fromDataFolder(ctx.config.dataFolder)
     private val identities = ClientIdentities { ctx.testing.trustedClient(it) }
     private val cursorCodec by lazy { CursorCodec(ctx) }
@@ -74,8 +73,6 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
         execute("UPDATE api_credential SET retry_pair=NULL WHERE used_at IS NOT NULL AND used_at<=? AND retry_pair IS NOT NULL",clock()-60_000)
         execute("DELETE FROM api_authorization WHERE expires<=?",clock())
     } }
-    private fun id() = UUID.randomUUID().toString()
-    private fun entropy(): String = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32).also(random::nextBytes))
     private fun sha(value: String) = Base64.getUrlEncoder().withoutPadding().encodeToString(MessageDigest.getInstance("SHA-256").digest(value.toByteArray()))
     private fun ts(value: Long?) = value?.let(::iso)
     private fun scopes(value: String) = value.split(' ').filter { it.isNotBlank() }.toSet()
@@ -83,7 +80,6 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
     private fun clientScopes(client:ClientIdentity,value:String):Set<String> = parseScopes(value).let { requested ->
         (if(client.verified) requested else requested-setOf("account","devices")-ADMIN_SCOPES).also { if(it.isEmpty()) throw OAuthFailure("invalid_scope") }
     }
-    private fun allowed(user: User, requested: Set<String>) = requested.all { it !in ADMIN_SCOPES || user.isAdmin }
     private fun grant(session: Db.Session, id: String): Grant? = session.single("SELECT * FROM api_grant WHERE id=?", id) {
         Grant(it.string("id"),it.string("user_id"),it.string("kind"),it.string("name"),it.stringOrNull("client_id"),it.bool("verified"),scopes(it.string("scopes")),it.stringOrNull("parent_id"),it.long("created"),it.longOrNull("last_used"),it.longOrNull("expires"),it.bool("revoked"),it.string("password_stamp"),it.long("auth_time"),it.string("hint"),it.stringOrNull("ended"),it.stringOrNull("device_kind"),it.stringOrNull("let_in_by"))
     }
@@ -215,21 +211,12 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             } finally { verifiedBearers.clear() }
         }
     }
-    fun bootstrapPersonal(user: User, scopes: Set<String> = SCOPES): String {
-        require(SCOPES.containsAll(scopes) && allowed(user,scopes))
-        return db.write { createPersonal(this,user,scopes,"Local administrator token",clock()+365L*DAY,null).second }
-    }
-    private fun createGrant(s:Db.Session,user:User,scope:Set<String>,kind:String,name:String,clientId:String?,verified:Boolean,parent:String?,expires:Long?):String {
-        val id = id()
-        s.execute("INSERT INTO api_grant(id,user_id,kind,name,client_id,verified,scopes,parent_id,created,expires,password_stamp,auth_time) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",id,user.id,kind,name,clientId,verified,scope.sorted().joinToString(" "),parent,clock(),expires,s.string("SELECT password_hash FROM user WHERE id=?",user.id)!!,clock())
-        return id
-    }
-    private fun credential(s:Db.Session,gid:String,kind:String,prefix:String,expires:Long):String {
-        val cid=id(); val secret="dulcet_${prefix}_${cid}.${entropy()}"
-        s.execute("INSERT INTO api_credential(id,grant_id,kind,secret_hash,expires) VALUES(?,?,?,?,?)",cid,gid,kind,SlowHash.hash(secret),expires)
-        s.execute("UPDATE api_grant SET hint=? WHERE id=?",secret.take(14),gid)
-        return secret
-    }
+    fun bootstrapPersonal(user: User, scopes: Set<String> = SCOPES): String =
+        createPersonalToken(db, user, scopes, clock)
+    private fun createGrant(s:Db.Session,user:User,scope:Set<String>,kind:String,name:String,clientId:String?,verified:Boolean,parent:String?,expires:Long?):String =
+        createGrant(s,user,scope,kind,name,clientId,verified,parent,expires,clock())
+    private fun credential(s:Db.Session,gid:String,kind:String,prefix:String,expires:Long):String =
+        credential(s,gid,kind,prefix,expires,id(),null,null)
     private fun matches(secret:String,stored:String)=if(stored.startsWith(FAST)) MessageDigest.isEqual((FAST+sha(secret)).toByteArray(),stored.toByteArray()) else SlowHash.verify(secret,stored)
     /** No child of the device that let it in: taking out an old phone must not sign the TV out. */
     private fun createDevice(s:Db.Session,user:User,name:String,kind:String,letInBy:String?):Pair<String,String> {
@@ -732,5 +719,26 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
         private const val DEVICE_UNUSED=365L*DAY
         private const val CHALLENGE_TTL=60_000L
         private const val REFRESH_TTL=90L*DAY
+        private val random = SecureRandom()
+        private fun id() = UUID.randomUUID().toString()
+        private fun entropy(): String = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32).also(random::nextBytes))
+        private fun allowed(user: User, requested: Set<String>) = requested.all { it !in ADMIN_SCOPES || user.isAdmin }
+        private fun createGrant(s:Db.Session,user:User,scope:Set<String>,kind:String,name:String,clientId:String?,verified:Boolean,parent:String?,expires:Long?,now:Long):String =
+            id().also { gid -> s.execute("INSERT INTO api_grant(id,user_id,kind,name,client_id,verified,scopes,parent_id,created,expires,password_stamp,auth_time) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",gid,user.id,kind,name,clientId,verified,scope.sorted().joinToString(" "),parent,now,expires,s.string("SELECT password_hash FROM user WHERE id=?",user.id)!!,now) }
+        private fun credential(s:Db.Session,gid:String,kind:String,prefix:String,expires:Long,cid:String,preSecret:String?,preHash:String?):String {
+            val secret = preSecret ?: "dulcet_${prefix}_${cid}.${entropy()}"
+            s.execute("INSERT INTO api_credential(id,grant_id,kind,secret_hash,expires) VALUES(?,?,?,?,?)",cid,gid,kind,preHash ?: SlowHash.hash(secret),expires)
+            s.execute("UPDATE api_grant SET hint=? WHERE id=?",secret.take(14),gid)
+            return secret
+        }
+        internal fun createPersonalToken(db: Db, user: User, scopes: Set<String>, clock: () -> Long = System::currentTimeMillis): String {
+            require(scopes.isNotEmpty() && SCOPES.containsAll(scopes) && allowed(user, scopes))
+            val cid = id(); val secret = "dulcet_pat_${cid}.${entropy()}"; val hash = SlowHash.hash(secret)
+            val now = clock(); val expires = now + 365L * DAY
+            return db.write {
+                val gid = createGrant(this, user, scopes, "personal", "Local administrator token", null, true, null, expires, now)
+                credential(this, gid, "personal", "pat", expires, cid, secret, hash)
+            }
+        }
     }
 }
