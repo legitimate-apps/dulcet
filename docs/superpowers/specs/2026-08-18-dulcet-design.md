@@ -1296,7 +1296,8 @@ is "active" for playback at a time.** A queue may not mix items from different `
 begun there (another server, another password) never takes the open account's place: covers, downloads and play from
 outside go by the open account while somebody types, and closing the page drops the form and leaves the account as it
 was. A sign-in already on its way goes on, and the page comes back only to say that it failed; a server
-other than the open one is never tried again by itself. On iPhone and
+other than the open one is never tried again by itself, except right after the person has allowed the local network
+access it was waiting for. Play from outside takes the place of a form that was begun. On iPhone and
 iPad the keyboard's Return goes on to the first field still empty, and signs in once all three are filled in. Switching
 the active account stops playback, finalizes the current scrobble session, and restores its saved queue
 and resume position; each account keeps its own library and downloads. This

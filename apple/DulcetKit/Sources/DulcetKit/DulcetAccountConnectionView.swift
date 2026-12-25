@@ -175,6 +175,10 @@ struct DulcetAccountConnectionView: View {
         if case let .connected(account) = store.snapshot.accountConnection {
             return DulcetStrings.signOutConfirmationTitle(DulcetServerAddressDisplay.text(account.normalizedServerURL))
         }
+        // It is about the account that is open here, whatever address stands in the form.
+        if let open = store.savedServers.first(where: \.isActive) {
+            return DulcetStrings.signOutConfirmationTitle(DulcetServerAddressDisplay.text(open.serverURL))
+        }
         return DulcetStrings.signOutConfirmationTitle
     }
 
