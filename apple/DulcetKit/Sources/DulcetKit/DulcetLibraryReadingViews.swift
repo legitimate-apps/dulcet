@@ -3282,6 +3282,7 @@ struct DulcetReaderTrackListPage: View {
 #if os(macOS)
     /// What was typed into Find in Album.
     @State private var typed = ""
+    @State private var songList = DulcetMacSongList()
 #endif
 
     var body: some View {
@@ -3354,9 +3355,7 @@ struct DulcetReaderTrackListPage: View {
         .modifier(DulcetMacFindInAlbum(typed: $typed, isAlbum: kind == .album))
         // A song that Find leaves out is not one the Song menu may still act on.
         .onChange(of: typed) {
-            guard let selected = store.songSelection.selected, let window = model.window,
-                  !rows(of: window).contains(where: { $0.item.id == selected.song }) else { return }
-            store.songSelection.clear()
+            if let window = model.window { store.songSelection.keep(only: Set(rows(of: window).map(\.item.id))) }
         }
 #endif
     }
@@ -3729,6 +3728,17 @@ struct DulcetReaderTrackListPage: View {
         let discs = Set(window.items.compactMap(\.discNumber))
         let albumArtists = window.header?.artistName.map { [$0] } ?? []
         let rows = rows(of: window)
+        // Downloaded's view leaves songs out, so each keeps its own number on the album.
+        let number = { (row: SongRow) in
+            showCompleteAlbum != nil ? (row.item.trackNumber ?? row.index + 1) : window.leadingOffset + row.index + 1
+        }
+        let play = { (track: DulcetTrack) in
+            store.playReaderTracks(playable, startingAt: track, sourceKind: sourceKind, sourceID: id, sourceName: title(window))
+        }
+#if os(macOS)
+        let _ = songList.show(rows.map { (number($0), $0.item) }, in: store, sourceName: title(window),
+                              sourceKind: sourceKind, sourceID: id, play: play)
+#endif
         ForEach(rows, id: \.item.id) { row in
             let (index, item) = (row.index, row.item)
             let startsDisc = kind == .album && discs.count > 1
@@ -3743,18 +3753,16 @@ struct DulcetReaderTrackListPage: View {
             }
             DulcetReaderTrackRow(
                 item: item,
-                // Downloaded's view leaves songs out, so each keeps its own number on the album.
-                index: showCompleteAlbum != nil ? (item.trackNumber ?? index + 1) : window.leadingOffset + index + 1,
+                index: number(row),
                 showsIndex: Self.numbersTracks(kind),
                 showsAlbum: kind != .album,
                 showsArtwork: kind != .album,
                 showsDuration: Self.showsTrackDuration(kind),
                 albumArtists: albumArtists,
                 showsLibraryQuickAction: Self.showsLibraryQuickAction(kind),
-                libraryQuickActionOnlyAdds: kind == .album
-            ) { track in
-                store.playReaderTracks(playable, startingAt: track, sourceKind: sourceKind, sourceID: id, sourceName: title(window))
-            }
+                libraryQuickActionOnlyAdds: kind == .album,
+                onPlay: play
+            )
             .dulcetReaderRow(index, in: model)
             // Between rows only: none above the first row, and none right below a disc's title.
             .dulcetSongRowSeparator(
@@ -3762,6 +3770,9 @@ struct DulcetReaderTrackListPage: View {
                 songRowShowingIndex: Self.numbersTracks(kind),
                 artwork: kind != .album
             )
+#if os(macOS)
+            .environment(\.dulcetMacSongList, songList)
+#endif
         }
 #if os(macOS)
         if rows.isEmpty, !window.items.isEmpty {
