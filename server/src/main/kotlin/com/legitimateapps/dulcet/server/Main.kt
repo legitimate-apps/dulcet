@@ -73,6 +73,8 @@ data class Config(
     val loudnessWorkers: Int = 1,
     /** Read covers before anybody opens the page that shows them. */
     val coversAhead: Boolean = true,
+    /** Convert rare-format songs to FLAC ahead of time. */
+    val flacsAhead: Boolean = true,
     /** How many playlists one account may ask for in a day: each costs the owner of the maker a run of a model. */
     val playlistsPerDay: Int = 30,
     val atmosFolder: Path? = null,
@@ -99,6 +101,7 @@ data class Config(
                 port = value("port", "4533")!!.toInt(),
                 bind = value("bind", "0.0.0.0")!!,
                 coversAhead = value("covers-ahead", "on")!!.also { require(it in setOf("on", "off")) } == "on",
+                flacsAhead = value("flacs-ahead", "on")!!.also { require(it in setOf("on", "off")) } == "on",
                 playlistsPerDay = value("playlists-per-day", "30")!!.toInt().also { require(it >= 0) },
                 loudnessWorkers = value("loudness-workers", "1")!!.toInt().also { require(it in 0..4) },
                 ffmpeg = value("ffmpeg", "ffmpeg")!!,
@@ -203,10 +206,11 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     val playlistMaker = com.legitimateapps.dulcet.server.playlists.PlaylistMaker(this)
     val playlistFolders = com.legitimateapps.dulcet.server.playlists.PlaylistFolders(this)
     val smartPlaylists = com.legitimateapps.dulcet.server.playlists.SmartPlaylists(this)
-    val scanner = Scanner(db, config.musicFolder, Probe(config.ffprobe), atmosFolder = config.atmosFolder, afterLyricsScan = { lyricsSearch.request(); coversAhead?.request() }, afterCatalogCommit={ delta -> loudness?.request(); wishFulfilment.enqueue(delta); artistPopularity.refreshLibrary(); firstReleases.refresh(); home.prepare(); radio.prepare(); songOrders.prepare() })
-    override fun close() { serviceSongs.close(); playlistMaker.close(); smartPlaylists.close(); mp3Cache.close(); lyricsSearch.close(); loudness?.close(); firstYears?.close(); coversAhead?.close(); discover.close(); charts.close(); discoverCache.close(); integrations.close();wishFulfilment.close();wishJobs.close();lidarrWishes.close();artistPopularity.close();similarArtists.close();firstReleases.close();discoverHttp.close() }
+    val scanner = Scanner(db, config.musicFolder, Probe(config.ffprobe), atmosFolder = config.atmosFolder, afterLyricsScan = { lyricsSearch.request(); coversAhead?.request(); flacsAhead?.request() }, afterCatalogCommit={ delta -> loudness?.request(); wishFulfilment.enqueue(delta); artistPopularity.refreshLibrary(); firstReleases.refresh(); home.prepare(); radio.prepare(); songOrders.prepare() })
+    override fun close() { serviceSongs.close(); playlistMaker.close(); smartPlaylists.close(); mp3Cache.close(); lyricsSearch.close(); loudness?.close(); firstYears?.close(); coversAhead?.close(); flacsAhead?.close(); discover.close(); charts.close(); discoverCache.close(); integrations.close();wishFulfilment.close();wishJobs.close();lidarrWishes.close();artistPopularity.close();similarArtists.close();firstReleases.close();discoverHttp.close() }
     val artwork = Artwork(db, config.musicFolder, config.dataFolder.resolve("cache"), config.ffmpeg, access, playlistPictures::covers, integrations.takeIf { it.configured }, apiMedia.pictureFolder).also { it.kept = apiMedia::picture }
     val transcoder = Transcoder(config.ffmpeg)
+    internal val transcodeCache: Path = config.dataFolder.resolve("cache").resolve("transcode")
     internal val openSongs = com.legitimateapps.dulcet.server.media.OpenSongs()
     internal val wholeSongs = com.legitimateapps.dulcet.server.media.WholeSongs(openSongs)
     internal val mp3Cache = com.legitimateapps.dulcet.server.media.Mp3Cache(transcoder)
@@ -227,6 +231,12 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
         if (!config.coversAhead) return
         coversAhead = com.legitimateapps.dulcet.server.v1.CoversAhead(this) { scanner.isScanning || transcoder.active || waiting.any() }
         coversAhead?.request()
+    }
+    private var flacsAhead: com.legitimateapps.dulcet.server.media.FlacsAhead? = null
+    fun startFlacsAhead() {
+        if (!config.flacsAhead) return
+        flacsAhead = com.legitimateapps.dulcet.server.media.FlacsAhead(this) { scanner.isScanning || transcoder.active || waiting.any() }
+        flacsAhead?.request()
     }
     /** Songs from streaming services, played through Music Assistant where one is configured. */
     internal val streamingSecret: String = java.security.MessageDigest.getInstance("SHA-256").digest(key + "streamingPlayers".toByteArray()).take(16).joinToString("") { "%02x".format(it) }
@@ -370,7 +380,7 @@ private fun serve(ctx: ServerContext) {
     }
     if (ctx.users.count() == 0L) log.warn("no users yet: run `dulcet-server user add <name> <password> --admin` or set DULCET_ADMIN_USER and DULCET_ADMIN_PASSWORD")
     fun sweepTranscodes() {
-        runCatching { ctx.mp3Cache.sweep(ctx.config.dataFolder.resolve("cache/transcode")) }
+        runCatching { ctx.mp3Cache.sweep(ctx.transcodeCache) }
             .onFailure { log.warn("transcode sweep failed: {}", it.toString()) }
     }
     sweepTranscodes()
@@ -380,6 +390,7 @@ private fun serve(ctx: ServerContext) {
     ctx.startLoudness()
     ctx.startFirstYears()
     ctx.startCoversAhead()
+    ctx.startFlacsAhead()
     ctx.playlistMaker.start()
     ctx.smartPlaylists.start()
     // Fills the song popularity tables from answers already stored, without waiting for a scan to finish.
@@ -390,8 +401,8 @@ private fun serve(ctx: ServerContext) {
         Thread({
             while (true) {
                 Thread.sleep(ctx.config.watchSeconds * 1000)
-                runCatching { ctx.scanner.scan(force = false) }.onFailure { log.warn("periodic scan failed: {}", it.toString()) }
                 sweepTranscodes()
+                runCatching { ctx.scanner.scan(force = false) }.onFailure { log.warn("periodic scan failed: {}", it.toString()) }
             }
         }, "rescan").apply { isDaemon = true }.start()
     }
