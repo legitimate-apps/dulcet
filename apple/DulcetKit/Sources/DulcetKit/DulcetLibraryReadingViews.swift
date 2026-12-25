@@ -2607,6 +2607,8 @@ struct DulcetReaderPage<Content: View>: View {
                 .modifier(DulcetSystemScrollChrome())
 #if os(tvOS)
                 .modifier(DulcetTVScrolledAwayReader(scrolled: $tvContentScrolled))
+#else
+                .modifier(DulcetTakesLateParts(topIsShown: !titleAboveViewport))
 #endif
                 .coordinateSpace(name: "dulcet.detail.scroll")
                 .onPreferenceChange(DulcetDetailTitleBottom.self) { bottom in
@@ -3776,6 +3778,28 @@ struct DulcetReaderArtistPage: View {
 #endif
     }
 
+#if !os(tvOS)
+    private func isAnswered(_ topSongs: DulcetLibraryWindowModel) -> Bool {
+        topSongs.window.map { $0.freshness != .loading && $0.itemsState != .loading } ?? false
+    }
+
+    private func songsOverAlbums(
+        _ window: DulcetLibraryWindow, model: DulcetLibraryWindowModel, topSongs: DulcetLibraryWindowModel, width: CGFloat
+    ) -> some View {
+        DulcetArrivesTogether(isReady: isAnswered(topSongs)) {
+            DulcetJoinsLate(hasCome: DulcetArtistTopSongs.showsSection(topSongs.window)) {
+                DulcetArtistTopSongsSection(id: id, model: topSongs)
+                    .accessibilityIdentifier("dulcet.artist.topSongs")
+            } rest: {
+                DulcetArtistPlaylistRow(id: id).padding(.bottom, DulcetSpacing.md)
+                DulcetReaderListBody(model: model, subject: window.header == nil ? .list : .albumTracks) { _ in
+                    DulcetArtistDiscography(items: window.items, width: width)
+                }
+            }
+        }
+    }
+#endif
+
 #if os(macOS)
     private func photoPage(model: DulcetLibraryWindowModel, topSongs: DulcetLibraryWindowModel) -> some View {
         DulcetMacArtistPhotoPage(title: model.window?.header?.displayTitle ?? "") { height, barBottom in
@@ -3807,7 +3831,7 @@ struct DulcetReaderArtistPage: View {
             if let header = model.window?.header { DulcetReaderItemMenuItems(item: header) }
         } content: { width in
             if let window = model.window {
-                DulcetMacArrivesTogether(isReady: topSongs.window.map { $0.freshness != .loading && $0.itemsState != .loading } ?? false) {
+                DulcetArrivesTogether(isReady: isAnswered(topSongs)) {
                     DulcetMacArtistTop(id: id, model: topSongs, width: width)
                     DulcetReaderListBody(model: model, subject: window.header == nil ? .list : .albumTracks) { _ in
                         DulcetMacArtistShelves(id: id, items: window.items, width: width)
@@ -3866,12 +3890,7 @@ struct DulcetReaderArtistPage: View {
             }
         } content: { width in
             if let window = model.window {
-                DulcetArtistTopSongsSection(id: id, model: topSongs)
-                    .accessibilityIdentifier("dulcet.artist.topSongs")
-                DulcetArtistPlaylistRow(id: id).padding(.bottom, DulcetSpacing.md)
-                DulcetReaderListBody(model: model, subject: window.header == nil ? .list : .albumTracks) { _ in
-                    DulcetArtistDiscography(items: window.items, width: width)
-                }
+                songsOverAlbums(window, model: model, topSongs: topSongs, width: width)
             } else {
                 ProgressView().frame(maxWidth: .infinity, minHeight: 120) // design-token: allow the shared artist page's loading placeholder
             }
@@ -3897,14 +3916,15 @@ struct DulcetReaderArtistPage: View {
                         .focusSection()
 #endif
                     }
+#if os(tvOS)
                     DulcetArtistTopSongsSection(id: id, model: topSongs)
                         .accessibilityIdentifier("dulcet.artist.topSongs")
-#if !os(tvOS)
-                    DulcetArtistPlaylistRow(id: id).padding(.bottom, DulcetSpacing.md)
-#endif
                     DulcetReaderListBody(model: model, subject: window.header == nil ? .list : .albumTracks) { _ in
                         DulcetArtistDiscography(items: window.items, width: width)
                     }
+#else
+                    songsOverAlbums(window, model: model, topSongs: topSongs, width: width)
+#endif
                 } else {
                     ProgressView().frame(maxWidth: .infinity, minHeight: 120)
                 }
