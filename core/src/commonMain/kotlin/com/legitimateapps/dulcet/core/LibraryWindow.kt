@@ -64,8 +64,11 @@ internal abstract class ReaderHandle(
 
     /** Set when the reader itself threw while serving this screen; cleared by the next success. */
     private var internalFailure = false
+    // The first cache access can fail while the phone is locked. Give it one more try without polling a broken store.
+    private var retryFirstListRead = this is ListWindow
 
     protected fun readSucceeded() {
+        retryFirstListRead = false
         internalFailure = false
         deferredForCar = false
     }
@@ -104,7 +107,13 @@ internal abstract class ReaderHandle(
      * is issued and before any loading state is published (CONF-76).
      */
     fun start() {
-        revalidationPending = reader.online && needsRevalidation()
+        revalidationPending = reader.online && try {
+            needsRevalidation()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            true
+        }
         emitSnapshot()
         if (revalidationPending) {
             launchRead {
@@ -174,7 +183,12 @@ internal abstract class ReaderHandle(
     protected val hasUnansweredRead: Boolean get() = failure?.automaticRetryFloorMillis() != null
 
     /** The floor under the wait before this screen is read again by itself; null when nothing failed, or only a person can help. */
-    private val retryFloorMillis: Long? get() = (failure ?: owedFailure())?.automaticRetryFloorMillis()
+    private val retryFloorMillis: Long?
+        get() {
+            val error = failure ?: owedFailure()
+            if (error != null) return error.automaticRetryFloorMillis()
+            return if (readOwed || (internalFailure && retryFirstListRead)) 0L else null
+        }
 
     /** During [readFailedAgain] the screen goes on saying what failed until there is an answer, so its line doesn't come and go. */
     private var readsFailedAgain = false
@@ -185,7 +199,11 @@ internal abstract class ReaderHandle(
             if (!closed && retryFloorMillis != null) {
                 readsFailedAgain = true
                 try {
-                    performRevalidate(RevalidateCause.Open)
+                    if (internalFailure && retryFirstListRead) {
+                        retryFirstListRead = false
+                        readOwed = true
+                    }
+                    performRevalidate(takeOwed(RevalidateCause.Open))
                 } finally {
                     readsFailedAgain = false
                 }
