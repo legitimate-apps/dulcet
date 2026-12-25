@@ -25,6 +25,25 @@ public data class StreamingServicesPage(
     public val service: List<StreamingConnection> = emptyList(),
     /** Empty where the server plays from no service. */
     public val available: List<String> = emptyList(),
+    /** What else can be connected, for a place below those. */
+    public val more: List<String> = emptyList(),
+    /** How each service is shown; empty on a server that leaves that to the app. */
+    public val about: List<StreamingServiceKind> = emptyList(),
+)
+
+/** A streaming service as the server describes it, so that one this app has never heard of can be connected too. */
+@Serializable
+public data class StreamingServiceKind(
+    public val service: String,
+    public val name: String,
+    /** `#RRGGBB`, behind the symbol. */
+    public val color: String? = null,
+    /** What somebody needs there, in a few words. */
+    public val needs: String? = null,
+    /** False until a song of it has been heard. */
+    public val tried: Boolean = true,
+    /** For `getCoverArt`: a white symbol on nothing. */
+    public val symbol: String? = null,
 )
 
 @Serializable

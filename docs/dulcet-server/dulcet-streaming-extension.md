@@ -9,6 +9,7 @@ follow [Discover](dulcet-discover-extension.md).
 |---|---|---|
 | `getDulcetStreaming` | none | `dulcetStreaming` |
 | `getDulcetStreamingFinds` | `station` | `dulcetStreamingFinds` |
+| `findDulcetStreamingSongs` | `songs` | `dulcetStreamingSongs` |
 | `orderDulcetStreaming` | repeated `id`, the first one asked first | the same |
 | `disconnectDulcetStreaming` | `id` | the same |
 | `connectDulcetStreaming` | `service` | `dulcetStreamingStep` |
@@ -22,8 +23,12 @@ can be connected: `apple_music`, `spotify`, `tidal`, `deezer`, `qobuz`, `soundcl
 `service`, `account` where it says whose it is, `own`, and `working`. One with `own` false is shared with the person
 and not theirs to end.
 
-**Connecting** goes in steps. Each has the connection's `id`, `service` and a `type`; `title` and `text` are the
-service's own words.
+`more[]` is what can be connected beyond those, which nobody has tried yet. `about[]` says how each service is shown, so that
+one a server learns needs no new app: `service`, `name`, `color` (`#RRGGBB`), `needs`, a few words on what a person must
+have there, `tried`, false until a song of it was heard, and `symbol`, a white picture on nothing for `getCoverArt`.
+
+**Connecting** goes in steps. Each has the connection's `id`, `service` and a `type`; `title` and `text` say
+what to do, and are left out where the page or the form does.
 
 | `type` | What it is |
 |---|---|
@@ -44,6 +49,13 @@ there is also a `developerToken`: an app that can sign in with it on the device 
 songs the library lacks that this station would play beside its own, found in the open catalogue; they can be shown and
 not played. Once a service is connected the same songs are looked for there first, and the call answers as soon as one can play,
 within eight seconds. A new `session` of that station then opens with it.
+
+**One particular song.** `findDulcetStreamingSongs` takes `songs`, in the body of a POST, a JSON array of up to 25 the library
+lacks, in the order they would play: `key`, the app's own to know the song again, `artist`, `title`, and where known `seconds` and
+`isrc`. It answers as soon as the first of them is settled, within eight seconds: `found[]` with `key` and the `song`, which plays
+like one of Radio's; `waiting[]`, the keys still being looked for, to be asked for again; and `missing[]`, those no connected
+service has. What was found is remembered until the person's services change, what wasn't for an hour. The artist and title of
+such a song go to Deezer's open catalogue and to the person's own service.
 
 **What somebody plays elsewhere.** `setDulcetStreamingTaste` takes `artists`, a JSON object of up to 200 artist names
 with a weight above 0, as an app counted them in the music library on the device; `{}` forgets them. They decide whom

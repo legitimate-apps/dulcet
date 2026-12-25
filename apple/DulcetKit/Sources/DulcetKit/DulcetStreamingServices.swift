@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 
 /// A streaming service Radio plays new songs from.
 public struct DulcetStreamingConnection: Identifiable, Hashable, Sendable {
@@ -19,8 +20,42 @@ public struct DulcetStreamingPage: Hashable, Sendable {
     /// The first one is asked first.
     public let connections: [DulcetStreamingConnection]
     public let available: [String]
+    /// What else can be connected, for a place below those.
+    public let more: [String]
+    /// How each service is shown.
+    public let kinds: [DulcetStreamingKind]
 
-    public init(connections: [DulcetStreamingConnection], available: [String]) { self.connections = connections; self.available = available }
+    public init(connections: [DulcetStreamingConnection], available: [String], more: [String] = [], kinds: [DulcetStreamingKind] = []) {
+        self.connections = connections; self.available = available; self.more = more; self.kinds = kinds
+    }
+}
+
+/// A streaming service as the server describes it, so that one this app has never heard of can be connected too.
+public struct DulcetStreamingKind: Hashable, Sendable {
+    public let service: String
+    public let name: String
+    /// `#RRGGBB`, behind the symbol.
+    public let color: String?
+    /// What somebody needs there, in a few words.
+    public let needs: String?
+    /// False until a song of it has been heard.
+    public let isTried: Bool
+    public let symbolID: String?
+
+    public init(service: String, name: String, color: String?, needs: String?, isTried: Bool, symbolID: String?) {
+        self.service = service; self.name = name; self.color = color; self.needs = needs; self.isTried = isTried; self.symbolID = symbolID
+    }
+
+    /// Red, green and blue from 0 to 1.
+    var rgb: (Double, Double, Double)? {
+        guard let color, color.count == 7, color.hasPrefix("#"), let value = Int(color.dropFirst(), radix: 16) else { return nil }
+        return (Double(value >> 16 & 255) / 255, Double(value >> 8 & 255) / 255, Double(value & 255) / 255)
+    }
+
+    /// The names servers gave, for the songs in the player and in Up Next, which name only the service.
+    private static let names = OSAllocatedUnfairLock<[String: String]>(initialState: [:])
+    static func remember(_ kinds: [DulcetStreamingKind]) { names.withLock { held in for kind in kinds { held[kind.service] = kind.name } } }
+    static func name(of service: String) -> String? { names.withLock { $0[service] } }
 }
 
 /// One step of connecting a service, in the service's own words.
@@ -131,6 +166,8 @@ public final class DulcetStreamingServices {
 
     public private(set) var connections: [DulcetStreamingConnection] = []
     public private(set) var available: [String] = []
+    private var more: [String] = []
+    private(set) var kinds: [String: DulcetStreamingKind] = [:]
     /// The service being connected, from the tap to its end.
     public private(set) var connecting: String?
     public private(set) var step: DulcetStreamingStep?
@@ -149,7 +186,10 @@ public final class DulcetStreamingServices {
     /// Empty where the server plays from no service: nothing about them is shown then.
     public var isOffered: Bool { !available.isEmpty }
     /// Those not connected yet.
-    public var offered: [String] { available.filter { service in !connections.contains { $0.isOwn && $0.service == service } } }
+    public var offered: [String] { unconnected(available) }
+    /// Those nobody has tried yet, for a place of their own.
+    var offeredBelow: [String] { unconnected(more) }
+    private func unconnected(_ services: [String]) -> [String] { services.filter { service in !connections.contains { $0.isOwn && $0.service == service } } }
 
     public func refresh() async {
         take(await server.readStreamingServices())
@@ -218,6 +258,9 @@ public final class DulcetStreamingServices {
         guard let page else { return }
         if connections != page.connections { connections = page.connections }
         if available != page.available { available = page.available }
+        if more != page.more { more = page.more }
+        let known = Dictionary(page.kinds.map { ($0.service, $0) }) { first, _ in first }
+        if kinds != known { kinds = known; DulcetStreamingKind.remember(page.kinds) }
     }
 
     private func run(_ call: DulcetStreamingCall) {

@@ -142,7 +142,8 @@ MusicBrainz only; with `discover=off` they go nowhere.
 **New songs in Radio.** With streaming services set up on the server, a station also looks for songs the library doesn't
 have. The server asks Deezer (`api.deezer.com`) for **the names of artists like the ones somebody plays**, for the artists
 near them and their best-known songs, also before that person has connected a service: the app shows them what one would
-bring. Nothing says whose artists they are.
+bring. Nothing says whose artists they are. A song somebody wants to play that the library lacks is looked
+for there too, by its artist and title, and at the services that person connected.
 
 **Which songs an artist is known for.** With a ListenBrainz token set up (`listenbrainz-token`) and `discover` on, the
 server sends the names of the artists in the library to Deezer (`api.deezer.com`), each about once a month, to lead with

@@ -48,7 +48,8 @@ extension DulcetCoreLibraryReader: DulcetStreamingConnecting {
         await withCheckedContinuation { continuation in
             _ = ask { outcome in
                 continuation.resume(returning: outcome.page.map { page in
-                    DulcetStreamingPage(connections: page.service.map { .init(id: $0.id, service: $0.service, account: $0.account, isOwn: $0.own, isWorking: $0.working) }, available: page.available)
+                    DulcetStreamingPage(connections: page.service.map { .init(id: $0.id, service: $0.service, account: $0.account, isOwn: $0.own, isWorking: $0.working) }, available: page.available, more: page.more,
+                                        kinds: page.about.map { .init(service: $0.service, name: $0.name, color: $0.color, needs: $0.needs, isTried: $0.tried, symbolID: $0.symbol) })
                 })
             }
         }
