@@ -51,7 +51,10 @@ public data class AndroidDownloadStatus(
     val playsOffline: Boolean get() = state == AndroidDownloadState.Downloaded || state == AndroidDownloadState.Stale
 }
 
-/** A track to download: its opaque id and the container the server said it is stored in. */
+/**
+ * A track to download: its opaque id and the container the server said it is stored in, [AudioContainer.Other]
+ * for a song the server converts first.
+ */
 public data class AndroidDownloadItem(
     val rawId: String,
     val sourceContainer: AudioContainer,
@@ -1188,7 +1191,9 @@ public class AndroidDownloadController internal constructor(
         withContext(database) {
             ensureServerNotRejected(authorization)
             if (closed || !engine.isMediaBindingCurrent()) throw CancellationException("download controller closed")
-            engine.recordTransferQuality(row.downloadId, effectiveQuality, sourceContainer)
+            // A song in a format no player knows arrives as another file.
+            engine.recordTransferQuality(row.downloadId, effectiveQuality,
+                if (sourceContainer == AudioContainer.Other) plan.expectedContainer else sourceContainer)
             if (!supportsByteRanges) engine.clearResumeData(row.downloadId)
         }
         if (row.downloadId.value in pausedForWiFi) throw PauseForWiFiException()
@@ -1210,6 +1215,8 @@ public class AndroidDownloadController internal constructor(
             val resumeAt = resumable?.takeIf { partial in 1 until it }?.let { partial }
             ensureServerNotRejected(authorization)
             if (row.downloadId.value in pausedForWiFi) throw PauseForWiFiException()
+            // A range makes the server convert the song to its end first, so that the FLAC names its length.
+            if (resumeAt == null && plan.isKeptWhole()) resource.open(0L, 1L).close()
             var response = resource.open(resumeAt ?: 0L, -1)
             var continuing = false
             if (resumeAt != null) {
@@ -1674,7 +1681,7 @@ public class AndroidDownloadController internal constructor(
         }
 
         private val DOWNLOAD_PROFILE = PlaybackDeviceProfile("Dulcet download", "Android", 1_411_200, 320_000,
-            listOf(DirectPlayAudioProfile(AudioContainer.entries, listOf("mp3", "aac", "flac", "opus", "vorbis", "pcm"), maxAudioChannels = 8)),
+            listOf(DirectPlayAudioProfile(PLAYABLE_CONTAINERS, listOf("mp3", "aac", "flac", "opus", "vorbis", "pcm"), maxAudioChannels = 8)),
             listOf(TranscodingAudioProfile(AudioContainer.Mp3, "mp3", maxAudioChannels = 2)))
     }
 }

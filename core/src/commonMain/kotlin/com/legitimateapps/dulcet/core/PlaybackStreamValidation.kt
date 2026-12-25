@@ -9,6 +9,33 @@ public enum class AudioContainer {
     Flac,
     Ogg,
     AdtsAac,
+
+    /** A format with a name none of the players knows, such as WavPack: a song in it always comes converted. */
+    Other,
+}
+
+/** What a player can be handed. */
+internal val PLAYABLE_CONTAINERS: List<AudioContainer> = AudioContainer.entries - AudioContainer.Other
+
+/** The format a server names for a song by its file's suffix or its content type. Null where it names none. */
+internal fun audioContainerOf(suffix: String?, contentType: String?): AudioContainer? {
+    when (suffix?.lowercase()) {
+        "mp3" -> return AudioContainer.Mp3
+        "mp4", "m4a" -> return AudioContainer.Mp4
+        "wav", "wave" -> return AudioContainer.Wav
+        "flac" -> return AudioContainer.Flac
+        "ogg", "oga", "opus" -> return AudioContainer.Ogg
+        "aac", "adts" -> return AudioContainer.AdtsAac
+    }
+    return when (contentType?.substringBefore(';')?.trim()?.lowercase()) {
+        "audio/mpeg", "audio/mp3" -> AudioContainer.Mp3
+        "audio/mp4", "audio/x-m4a", "audio/m4a" -> AudioContainer.Mp4
+        "audio/wav", "audio/wave", "audio/x-wav" -> AudioContainer.Wav
+        "audio/flac", "audio/x-flac" -> AudioContainer.Flac
+        "audio/ogg", "application/ogg" -> AudioContainer.Ogg
+        "audio/aac", "audio/aacp" -> AudioContainer.AdtsAac
+        else -> AudioContainer.Other.takeUnless { suffix.isNullOrBlank() && contentType.isNullOrBlank() }
+    }
 }
 
 public enum class ObservedPlaybackContentType {

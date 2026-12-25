@@ -75,6 +75,7 @@ public class ApplePreparedDownloadDto internal constructor(
     public val isTranscoded: Boolean = false,
     public val allowsResume: Boolean = true,
     public val authorization: String? = null,
+    public val rangeHeader: String? = null,
 ) {
     override fun toString(): String = "ApplePreparedDownloadDto(<redacted>)"
 }
@@ -1394,7 +1395,7 @@ public class AppleDownloadClient(
             requireReconciled()
             val ids = rawIds.toSet()
             val protectedStreamIdentities = rawIds.flatMap { rawId ->
-                AudioContainer.entries.flatMap { container ->
+                PLAYABLE_CONTAINERS.flatMap { container ->
                     listOf(DownloadIdentity(account.providerInstanceId, rawId, "stream:${container.name}")) +
                         StreamingQuality.entries.map { quality ->
                             DownloadIdentity(account.providerInstanceId, rawId, streamCacheProfile(container, quality))
@@ -1687,7 +1688,7 @@ public class AppleDownloadClient(
             1 in discovered?.get("dulcetMp3Ranges").orEmpty()
         }
         val policy = requireNotNull(engine)
-        policy.recordTransferQuality(row.downloadId, effectiveQuality, sourceContainer)
+        policy.recordTransferQuality(row.downloadId, effectiveQuality, plan.expectedContainer)
         if (!supportsByteRanges) {
             policy.clearResumeData(row.downloadId)
         }
@@ -1710,6 +1711,8 @@ public class AppleDownloadClient(
                 isTranscoded = isTranscoded,
                 allowsResume = supportsByteRanges,
                 authorization = prepared.authorization,
+                // A range makes the server convert the song to its end first, so that the FLAC names its length.
+                rangeHeader = "bytes=0-".takeIf { plan.isKeptWhole() },
             ),
             terminalState = null,
             errorKind = null,
@@ -1818,7 +1821,7 @@ private fun downloadDeviceProfile(): PlaybackDeviceProfile = PlaybackDeviceProfi
     maxTranscodingAudioBitrate = 320_000,
     directPlayProfiles = listOf(
         DirectPlayAudioProfile(
-            containers = AudioContainer.entries,
+            containers = PLAYABLE_CONTAINERS,
             // E-AC-3 is a Dolby Atmos mix's codec (§29.4): listed so no decision turns one into MP3.
             audioCodecs = listOf("mp3", "aac", "flac", "vorbis", "pcm", "eac3"),
             maxAudioChannels = 8,

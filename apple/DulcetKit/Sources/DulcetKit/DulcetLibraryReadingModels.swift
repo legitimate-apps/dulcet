@@ -1064,6 +1064,7 @@ public extension DulcetAudioContainer {
         case "Flac": self = .flac
         case "Ogg": self = .ogg
         case "AdtsAac": self = .adtsAAC
+        case "Other": self = .other
         default: return nil
         }
     }
