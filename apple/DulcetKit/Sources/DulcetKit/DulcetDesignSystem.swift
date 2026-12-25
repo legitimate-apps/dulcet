@@ -42,6 +42,11 @@ enum DulcetMetrics {
     /// The height of a page whose list cannot tell its message.
     static let stateMessagePageHeight: CGFloat = 600
     static let macArtistListMinWidth: CGFloat = 180
+    /// Artists on iPad: the column of names, and the narrowest page that has room for an artist beside it.
+    static let padArtistListWidth: CGFloat = 320
+    static let padArtistColumnsMinWidth: CGFloat = 700
+    /// The artist's round picture beside the names.
+    static let padArtistBesideArtworkSize: CGFloat = 160
     /// The width a page's covers are kept near. Music's: four across in a window 1,180 points wide, five
     /// at 1,518, and three in the smallest.
     static let macCoverWidth: CGFloat = 220
