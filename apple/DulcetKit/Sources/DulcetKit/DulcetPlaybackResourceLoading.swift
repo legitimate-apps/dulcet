@@ -797,9 +797,31 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
             guard let look = retrying.look(for: silence, asks: asks) else { return }
             if let beside = look.beside {
                 Self.rangeGuardLogger.notice("Playback byte-range read is silent; asking beside it")
-                ask(request, progressive: progressive, retrying: retrying, generation: beside, isRetryAttempt: true)
+                let prefix = progressive == nil && !request.requiresAudioSignature
+                    ? retrying.currentTaskIdentifier.flatMap { receivedPrefix(for: $0, matching: request.range) }
+                    : nil
+                ask(request, progressive: progressive, retrying: retrying, generation: beside, isRetryAttempt: true, prefix: prefix)
             }
             watch(request, progressive: progressive, retrying: retrying, silence: silence, after: look.wait)
+        }
+    }
+
+    private func receivedPrefix(
+        for taskIdentifier: Int,
+        matching range: DulcetPlaybackByteRange
+    ) -> (data: Data, totalLength: Int64)? {
+        lock.withLock {
+            guard let transfer = transfersByTask[taskIdentifier],
+                  let http = transfer.response as? HTTPURLResponse,
+                  http.statusCode == 206,
+                  let total = Self.resourceTotalLength(in: http),
+                  let contentRange = http.value(forHTTPHeaderField: "Content-Range"),
+                  contentRange.lowercased().hasPrefix("bytes \(range.start)-"),
+                  !transfer.body.isEmpty,
+                  Int64(transfer.body.count) < range.length else { return nil }
+            let type = http.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
+            guard !type.contains("json") && !type.contains("xml") && !type.hasPrefix("text/") else { return nil }
+            return (transfer.body, total)
         }
     }
 
@@ -845,17 +867,24 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
     }
 
     private func ask(_ request: DulcetPlaybackResourceLoadRequest, progressive: ProgressivePlaybackBuffer?,
-                     retrying: RetryingPlaybackLoadOperation, generation: UInt64, isRetryAttempt: Bool) {
+                     retrying: RetryingPlaybackLoadOperation, generation: UInt64, isRetryAttempt: Bool,
+                     prefix: (data: Data, totalLength: Int64)? = nil) {
+        let wireRequest = prefix.map {
+            DulcetPlaybackResourceLoadRequest(
+                range: .init(start: request.range.start + Int64($0.data.count), endInclusive: request.range.endInclusive),
+                requiresAudioSignature: false
+            )
+        } ?? request
         let inner = loadOnce(
-            request,
+            wireRequest,
             progressive: progressive,
             busy: { [weak retrying, transportRetry] delay in
                 retrying?.waitForCapacity(after: delay, budget: transportRetry.budget, generation: generation)
             },
             isRetryAttempt: isRetryAttempt,
             isCurrent: { [weak retrying] in retrying?.isCurrent(generation: generation) == true },
-            onProgress: { [weak retrying] in
-                retrying?.noteProgress(generation: generation)
+            onProgress: { [weak retrying] receivedBytes in
+                retrying?.noteProgress(generation: generation, receivedBytes: receivedBytes)
             },
             waited: { [weak retrying] in retrying?.excuse($0) },
             networkLoss: { [weak self, weak retrying] in
@@ -885,7 +914,15 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                 }
             },
             completion: { [weak retrying] outcome, admitted in
-                retrying?.completeAttempt(outcome, admitted: admitted, generation: generation)
+                let resolved: DulcetPlaybackResourceLoadOutcome
+                if let prefix, case let .loaded(tail, information) = outcome {
+                    resolved = information.contentLength == prefix.totalLength
+                        ? .loaded(data: prefix.data + tail, contentInformation: information)
+                        : .failed(error: .transport, refreshReason: nil)
+                } else {
+                    resolved = outcome
+                }
+                retrying?.completeAttempt(resolved, admitted: admitted, generation: generation)
             }
         )
         retrying.install(inner, generation: generation)
@@ -897,7 +934,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         busy: (@Sendable (TimeInterval) -> Void)? = nil,
         isRetryAttempt: Bool = false,
         isCurrent: @escaping @Sendable () -> Bool = { true },
-        onProgress: (@Sendable () -> Void)? = nil,
+        onProgress: (@Sendable (Bool) -> Void)? = nil,
         waited: (@Sendable (TimeInterval) -> Void)? = nil,
         networkLoss: (@Sendable () -> Bool)?,
         completion resultHandler: @escaping PlaybackLoadCompletion
@@ -935,7 +972,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         isRetryAttempt: Bool,
         skipIfRange: Bool = false,
         isCurrent: @escaping @Sendable () -> Bool,
-        onProgress: (@Sendable () -> Void)?,
+        onProgress: (@Sendable (Bool) -> Void)?,
         waited: (@Sendable (TimeInterval) -> Void)?,
         networkLoss: (@Sendable () -> Bool)?,
         operation: CompositePlaybackLoadOperation,
@@ -1271,7 +1308,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         abortWholeResponse: Bool = false,
         receive: (@Sendable (Data, URLResponse?) -> Void)? = nil,
         bodySnapshot: (@Sendable () -> Data)? = nil,
-        progress: (@Sendable () -> Void)? = nil,
+        progress: (@Sendable (Bool) -> Void)? = nil,
         cancellation: @escaping @Sendable () -> Void,
         _ completion: @escaping PlaybackTransfer.Completion
     ) {
@@ -1294,7 +1331,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         let abort = transfersByTask[taskIdentifier]?.abortWholeResponse == true &&
             (response as? HTTPURLResponse).map(Self.isWholeAudioFallback) == true
         lock.unlock()
-        progress?()
+        progress?(false)
         return !abort
     }
 
@@ -1334,7 +1371,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         if let sample, let http = response as? HTTPURLResponse, [200, 206].contains(http.statusCode) {
             throughputSample?(sample, Self.resourceTotalLength(in: http) ?? 0)
         }
-        progress?()
+        if !data.isEmpty { progress?(true) }
         receive?(data, response)
     }
 
@@ -1381,7 +1418,7 @@ struct PlaybackTransfer {
     let cancellation: @Sendable () -> Void
     let receive: (@Sendable (Data, URLResponse?) -> Void)?
     let bodySnapshot: (@Sendable () -> Data)?
-    let progress: (@Sendable () -> Void)?
+    let progress: (@Sendable (Bool) -> Void)?
     private let startedAt: ContinuousClock.Instant
     var answeredAt: ContinuousClock.Instant?
     /// False once a pause or another network fell into it, and when it began during a pause: the app can
@@ -1400,7 +1437,7 @@ struct PlaybackTransfer {
         cancellation: @escaping @Sendable () -> Void,
         receive: (@Sendable (Data, URLResponse?) -> Void)?,
         bodySnapshot: (@Sendable () -> Data)? = nil,
-        progress: (@Sendable () -> Void)? = nil,
+        progress: (@Sendable (Bool) -> Void)? = nil,
         startedAt: ContinuousClock.Instant = .now) {
         self.startedAt = startedAt
         self.completion = completion; self.cancellation = cancellation
@@ -1776,10 +1813,21 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
         }
     }
 
-    func noteProgress(generation: UInt64) {
+    var currentTaskIdentifier: Int? {
+        lock.withLock { (inner as? CompositePlaybackLoadOperation)?.taskIdentifier }
+    }
+
+    func noteProgress(generation: UInt64, receivedBytes: Bool) {
         lock.lock()
         let overtakes = generation == beside?.generation
         guard !cancelled, completion != nil, overtakes || generation == attemptGeneration else { lock.unlock(); return }
+        if overtakes {
+            guard receivedBytes else { lock.unlock(); return }
+        } else if !receivedBytes {
+            lastSign = ProcessInfo.processInfo.systemUptime
+            lock.unlock()
+            return
+        }
         let slower = overtakes ? inner : beside?.operation
         var waiting: DispatchWorkItem?
         if overtakes {
@@ -1913,7 +1961,7 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
             DispatchQueue.global(qos: .userInitiated).async(execute: work)
             return
         }
-        if cancelInFlight, busyDeadline == nil, let oldInner = inner, let work = restartWork, losses > 0 || !receivedProgress {
+        if cancelInFlight, busyDeadline == nil, let oldInner = inner, let work = restartWork, !receivedProgress {
             self.inner = nil
             self.attemptGeneration = nextGeneration()
             let beside = self.beside?.operation

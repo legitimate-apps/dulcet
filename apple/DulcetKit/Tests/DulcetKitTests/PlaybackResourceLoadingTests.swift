@@ -573,6 +573,58 @@ extension PlaybackResourceLoadingTests {
     }
 
     @Test
+    func besideHedgeAsksOnlyForMissingTailWaitsForBytesAndWakeKeepsFlowingRead() async throws {
+        let log = ScriptedRequestLog()
+        let prefix = Data(repeating: 0xAA, count: 40)
+        let tail = Data(repeating: 0xBB, count: 56)
+        let resource = ridingResource(policy: .init(delays: [0.01], budget: 5, silence: 0.05), log: log) { number in
+            switch number {
+            case 2:
+                .stalled(headers: [
+                    "Content-Type": "audio/mpeg", "Content-Length": "96", "Content-Range": "bytes 100-195/960",
+                ], body: prefix)
+            case 3:
+                // Headers only from the hedge must not cancel request 2 or lose its 40-byte prefix.
+                .stalled(headers: [
+                    "Content-Type": "audio/mpeg", "Content-Length": "56", "Content-Range": "bytes 140-195/960",
+                ], body: Data())
+            default:
+                .response(status: 206, headers: [
+                    "Content-Type": "audio/mpeg", "Content-Length": "56", "Content-Range": "bytes 140-195/960",
+                ], body: tail)
+            }
+        }
+        guard case .loaded = await load(resource) else { Issue.record("the first read did not load"); return }
+
+        let outcome = await load(resource, range: .init(start: 100, endInclusive: 195))
+        guard case let .loaded(data, _) = outcome else {
+            Issue.record("the stitched tail hedge did not load: \(outcome)")
+            return
+        }
+        #expect(data == prefix + tail)
+        #expect(log.observed == ["bytes=0-2", "bytes=100-195", "bytes=140-195", "bytes=140-195"])
+
+        // A retry that is already bringing bytes survives a topology wake even after an earlier loss.
+        let wakeLog = ScriptedRequestLog()
+        let wakeResource = ridingResource(policy: .init(delays: [0.01], budget: 5), log: wakeLog) { number in
+            number == 2
+                ? .failure(.networkConnectionLost)
+                : .stalled(headers: [
+                    "Content-Type": "audio/mpeg", "Content-Length": "96", "Content-Range": "bytes 200-295/960",
+                ], body: prefix)
+        }
+        guard case .loaded = await load(wakeResource) else { Issue.record("opening failed"); return }
+        async let flowing = load(wakeResource, range: .init(start: 200, endInclusive: 295))
+        for _ in 0..<200 where wakeLog.observed.count < 3 { try await Task.sleep(for: .milliseconds(10)) }
+        try await Task.sleep(for: .milliseconds(50))
+        wakeResource.wakeTransportRetries(topologyChanged: true)
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(wakeLog.observed.count == 3)
+        wakeResource.cancelPlayback()
+        _ = await flowing
+    }
+
+    @Test
     func aResourceThatHasNeverAnsweredReportsALossAtOnce() async throws {
         // A server that is simply down is reported without a wait; only playing audio rides out.
         let log = ScriptedRequestLog()
