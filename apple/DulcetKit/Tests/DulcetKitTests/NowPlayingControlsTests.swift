@@ -251,11 +251,13 @@ func tvScrubberStopsHoldingWhenFocusLeaves() {
     #expect(started?.value == 40)
     #expect(hold.isHolding)
 
-    #expect(hold.focusLost())
+    let goesThere = hold.focusLost()
+    #expect(goesThere)
     #expect(!hold.isHolding)
     #expect(hold.aim == nil)
-    #expect(hold.stepHold(value: 40, duration: 200, isSeekable: true) == nil)
-    #expect(!hold.releaseHold())
+    let next = hold.stepHold(value: 40, duration: 200, isSeekable: true), stillWaits = hold.releaseHold()
+    #expect(next == nil)
+    #expect(!stillWaits)
 }
 
 @Test @MainActor
