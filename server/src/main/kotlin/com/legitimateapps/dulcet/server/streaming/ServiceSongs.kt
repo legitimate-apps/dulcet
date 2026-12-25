@@ -240,8 +240,9 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         val songs = order(key)
         return synchronized(songs) {
             if (songs.size < offset + size) {
-                val found = if (quiet(userId)) emptyList() else finder.picks(userId, pool)
-                val end = offset + if (found.size < size && finder.searching(userId, pool)) minOf(size, if (offset == 0 || found.isNotEmpty()) FIRST else 1) else size
+                val quiet = quiet(userId)
+                val found = if (quiet) emptyList() else finder.picks(userId, pool)
+                val end = offset + if (!quiet && found.size < size && finder.searching(userId, pool)) minOf(size, if (offset == 0 || found.isNotEmpty()) FIRST else 1) else size
                 val by = found.associate { it.id to it.artist }
                 val given = songs.filterTo(HashSet(), ::isId)
                 val lately = songs.takeLast(8).mapNotNullTo(HashSet(), by::get)
