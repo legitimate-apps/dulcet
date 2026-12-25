@@ -234,6 +234,7 @@ public final class DulcetPresentationStore {
         return (source as? any DulcetSavedServerManaging)?.quietReconnectServerName
     }
     public func addServer() { (source as? any DulcetSavedServerManaging)?.addServer() }
+    func accountPageClosed() { (source as? any DulcetSavedServerManaging)?.accountPageClosed() }
     func besideSaved(_ joined: DulcetAccountConnectRequest) async -> DulcetJoinedAccount {
         await (source as? any DulcetSavedServerManaging)?.besideSaved(joined) ?? .init(joined)
     }
@@ -817,10 +818,19 @@ public final class DulcetPresentationStore {
                 newPath: String(describing: readerPath), outcome: "drop:applyingSourceSnapshot requested=\(destination)")
             return
         }
+#if os(tvOS)
+        let leavesAccountPage = selectedDestination == .settings && destination != .settings
+#elseif os(macOS)
+        let leavesAccountPage = selectedDestination == .settings && destination != .settings && !settingsWindowOpen
+#endif
         leavePlace(for: destination)
         requestedBrowse = destination == .browse
         selectedDestination = destination
         source.send(.selectDestination(destination == .browse ? .library : destination))
+#if !os(iOS)
+        // There it is a sheet over the section.
+        if leavesAccountPage { accountPageClosed() }
+#endif
     }
 
     /// Keeps the showing destination's pages and brings back the ones `destination` was left with.

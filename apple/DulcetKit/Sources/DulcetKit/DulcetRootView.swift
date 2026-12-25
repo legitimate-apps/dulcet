@@ -130,7 +130,7 @@ public struct DulcetRootView: View {
         .environment(\.dulcetOpenAccount, { accountPresented = true })
         .onChange(of: accountPresented) { _, shows in if !shows { store.joining?.accountClosed() } }
         .modifier(DulcetJoinNotice(model: store.joining, shows: !accountPresented))
-        .sheet(isPresented: $accountPresented) {
+        .sheet(isPresented: $accountPresented, onDismiss: { store.accountPageClosed() }) {
             NavigationStack {
                 DulcetAccountConnectionView(store: store)
             }

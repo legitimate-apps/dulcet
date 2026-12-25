@@ -1292,7 +1292,10 @@ Every cached row is keyed by `server_id` (§9.2). Two accounts on one physical s
 `server_id`s.
 
 **Decision (resolves what revision 1 left open):** **queues are per-account, and exactly one account
-is "active" for playback at a time.** A queue may not mix items from different `server_id`s. Account UI lists saved servers directly, with Add Server alongside them. Switching
+is "active" for playback at a time.** A queue may not mix items from different `server_id`s. Account UI lists saved servers directly, with Add Server alongside them. A form
+begun there (another server, another password) never takes the open account's place: covers, downloads and play from
+outside go by the open account while somebody types, and closing the page drops the form and leaves the account as it
+was. A sign-in already on its way goes on, and the page comes back only to say that it failed. Switching
 the active account stops playback, finalizes the current scrobble session, and restores its saved queue
 and resume position; each account keeps its own library and downloads. This
 is chosen because a mixed queue would require per-item credential and capability switching mid-playback
