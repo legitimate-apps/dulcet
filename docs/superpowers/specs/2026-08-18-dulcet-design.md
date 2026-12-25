@@ -3403,7 +3403,9 @@ starts or stops anything except Jump.
 sounds: the entry a skip reaches plays when playback was going as the person skipped, and starts
 paused when it was paused, from any surface -- the in-app buttons, the mini-player and cover swipes,
 the lock screen, Control Center and a headset. Play is the way to start listening. The owner passes
-the play state it shows into the core's `next`/`previous` (`shouldAutoPlay`); a paused skip is a
+the play state it shows into the core's `next`/`previous` (`shouldAutoPlay`). On Apple, Skip on
+a failure keeps the intent at failure unless a pause or lost output has since withdrawn it.
+A paused skip is a
 paused start, so a skip past that entry's own failure stays paused too (§12.12) until the person
 presses Play. Android's controller already kept its play intent across a skip. Jump (tapping a queue
 row) still plays: it is a choice of what to hear now. On iOS every Up Next row carries a reorder

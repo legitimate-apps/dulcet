@@ -228,6 +228,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
     private var serverOffsetAttempt: (id: String, milliseconds: Int64)?
     private var routePlaybackWanted = false
+    /// Recovery can expire without the listener having asked for silence.
+    private var failedWhilePlaying: String?
     var wantsPlaybackConnectionRecovery: Bool { routePlaybackWanted && wireClient != nil && hasIdentityAuthority }
     var onPlaybackTransportRecovery: (@MainActor () -> Void)?
     /// Playback gave up on the server while the device has a network. Nothing else would ask again:
@@ -498,6 +500,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         automaticPreloadFailuresByItem = [:]
         retryLimitReachedForCurrentTrack = false
         routePlaybackWanted = false
+        failedWhilePlaying = nil
         currentSoundCheck = nil
         pendingSeek = nil
         unreportedJump = nil
@@ -1810,6 +1813,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             }
             publishBeforeFirstProgress(session)
         case .pause:
+            failedWhilePlaying = nil
             setPlaybackPaused(true)
             invalidateMeasurements()
             artworkFetchGate?.end(id: session.attemptId)
@@ -1851,7 +1855,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         case .next:
             clearCurrentEntryRecoveryBudget()
             let transition = queueClient.nextForSession(playbackSessionId: sessionID,
-                shouldAutoPlay: skipKeepsPlaying, takesOverPreloaded: canTakeOverPreload)
+                shouldAutoPlay: session.phase == Self.failedPhase ? failedWhilePlaying == session.attemptId : skipKeepsPlaying,
+                takesOverPreloaded: canTakeOverPreload)
             if let next = preload, next.attemptID == transition.takeOverAttemptId { takeOver(next, transition) }
             else { startOrStop(transition, asksServer: true) }
         case .previous:
@@ -3070,6 +3075,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             canRecoverRoute(attemptID: event.attemptID.rawValue, error: $0, afterProgress: failedAfterProgress)
         } == true
         if let recoveryError {
+            failedWhilePlaying = routePlaybackWanted ? event.attemptID.rawValue : nil
             Self.log.notice("engine failure kind=\(recoveryError.coreName, privacy: .public) recovering=\(recovering, privacy: .public) wanted=\(self.routePlaybackWanted, privacy: .public) afterProgress=\(failedAfterProgress, privacy: .public)")
         }
         let transition = record(event, awaitingRouteRecovery: recovering)
@@ -4317,6 +4323,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// start sounding when the network returns. True when a recovery that was waiting has been
     /// presented as the failure instead, with Try Again.
     private func withdrawPlayForSystemPause(_ engineAttempt: DulcetPlaybackAttemptID?) -> Bool {
+        failedWhilePlaying = nil
         routePlaybackWanted = false
         setPlaybackPaused(true)
         invalidateMeasurements()
@@ -4897,6 +4904,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// The recursion through `start` is bounded by the core's chain guard.
     private func recordStartFailure(attemptId: String, errorKind: String) {
         defer { settleAtmosSwitchNext() }
+        failedWhilePlaying = routePlaybackWanted ? attemptId : nil
         artworkFetchGate?.end(id: attemptId)
         Self.log.notice("start failed kind=\(Self.closedFailureKind(errorKind), privacy: .public)")
         if errorKind == "transport" || errorKind == "timeout" { noteOpeningTransportFailure(attemptId) }
