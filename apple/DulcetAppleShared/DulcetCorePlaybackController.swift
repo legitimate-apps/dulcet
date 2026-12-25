@@ -219,6 +219,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         try await Task.sleep(for: .milliseconds(milliseconds))
     }
     private var serverOffsetAttempt: (id: String, milliseconds: Int64)?
+    /// The failure on the screen came while a song was playing or starting: Skip beside it plays the next one.
+    private var playedUntilFailure = false
     private var routePlaybackWanted = false
     var wantsPlaybackConnectionRecovery: Bool { routePlaybackWanted && wireClient != nil && hasIdentityAuthority }
     var onPlaybackTransportRecovery: (@MainActor () -> Void)?
@@ -1832,7 +1834,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// from the mini-player, Now Playing, the lock screen or Control Center -- every one of which
     /// arrives at `send` -- agrees with the button the person sees. A skip while the previous
     /// skip's entry still opens reads the intent that start carries (`publishPreparing`).
-    private var skipKeepsPlaying: Bool { currentPresentation.nowPlaying?.isPlaying == true }
+    private var skipKeepsPlaying: Bool {
+        currentPresentation.status == .failed ? playedUntilFailure : currentPresentation.nowPlaying?.isPlaying == true
+    }
 
     /// Whether Next has an entry to go to: one follows the current entry, or repeat-all wraps to
     /// the first. The same predicate decides the presentation's `canGoNext` without a session.
@@ -4726,6 +4730,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // A coalesced position sample returns the last core position. An identical account
         // snapshot is a general refresh, so stop that playback echo before it reaches the source.
         guard presentation != currentPresentation else { return }
+        if presentation.status == .failed, currentPresentation.status != .failed {
+            playedUntilFailure = currentPresentation.nowPlaying?.isPlaying ?? true
+        }
         currentPresentation = presentation
         presentationHandler?(presentation)
     }
@@ -5153,6 +5160,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         emitPresentation(.init(status: .failed, nowPlaying: nil, failure: DulcetFailedPlayback(
             track: catalog[DulcetProviderItemID(providerInstanceID: entry.providerInstanceId, rawID: entry.rawId)],
             canSkip: snapshot.canSkipPastCurrent, canRetry: true, queueEntryID: entry.queueEntryId)))
+        playedUntilFailure = true
     }
 
     private func handleRemoteCommand(_ command: DulcetRemotePlaybackCommand) -> Bool {

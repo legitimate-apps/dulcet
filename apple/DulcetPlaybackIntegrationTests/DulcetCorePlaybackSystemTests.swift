@@ -3991,6 +3991,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         fixture.controller.send(.next)
         let lastAttempt = try await fixture.waitForPrepare(rawID: "b", after: preparesBeforeSkip)
         XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentIndex, 1)
+        XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.isPlaying, true, "the music goes on with the next song")
 
         // The last entry failing has nowhere to skip to, and says so -- even as the track's own
         // failure, which would otherwise move the queue on (spec §12.12).
