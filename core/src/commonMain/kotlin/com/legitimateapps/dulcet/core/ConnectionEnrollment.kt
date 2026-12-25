@@ -7,6 +7,7 @@ import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.HttpHeaders
 import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.*
 import kotlin.time.Clock
 
@@ -354,16 +355,27 @@ internal class ConnectionEnrollmentService(
             if (connected.normalizedBaseUrl != base || connected.canonicalUsername != anchor.username ||
                 connected.serverIdentity != anchor.serverIdentity || 1 !in connected.capabilities.extensions["dulcetRoutes"].orEmpty()
             ) throw ConnectionEnrollmentFailure(DomainError.Protocol.ServerIdentityChanged)
-            checkCurrent()
-            val response = fetch?.invoke(request.bootstrap.copy(serverUrl = base, allowLocalHttp = false)) ?: run {
+            suspend fun directoryResponse(): AuthenticatedEndpointResponse {
+                checkCurrent()
+                fetch?.let { return it(request.bootstrap.copy(serverUrl = base, allowLocalHttp = false)) }
                 val client = AuthenticatedEndpointClient(AuthenticatedEndpointCredentials(base, request.bootstrap.username,
                     request.bootstrap.password, false), "account.connections", useEnrolledRoute = false)
-                try {
+                return try {
                     client.requestRepeated("getDulcetConnections", emptyList(), formPost = true,
                         options = AuthenticatedEndpointRequestOptions(maxBodyBytes = ConnectionDirectoryParser.MAX_BYTES, rejectRedirects = true))
                 } finally { client.close() }
             }
+            var response = directoryResponse()
             checkCurrent()
+            if (response.statusCode == 429 || response.statusCode in 500..599) {
+                // Add and Verify await this operation. Give the same source one more try, never another address.
+                val wait = parseRetryAfterSeconds(response.headers.retryAfter) ?: LIBRARY_BUSY_FLOOR
+                delay(wait.coerceIn(LIBRARY_BUSY_FLOOR, LIBRARY_BUSY_CAP))
+                response = directoryResponse()
+                checkCurrent()
+                if (response.statusCode in 500..599)
+                    throw ConnectionEnrollmentFailure(DomainError.Server.HttpStatus(response.statusCode))
+            }
             LibraryEndpointResponse(response.statusCode, response.body.decodeToString(), response.redactedUrl,
                 retryAfter = response.headers.retryAfter).okPayload()
             if (response.statusCode !in 200..299) throw ConnectionEnrollmentFailure(DomainError.Server.HttpStatus(response.statusCode))
