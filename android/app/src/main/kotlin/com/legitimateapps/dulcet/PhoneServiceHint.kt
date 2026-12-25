@@ -91,6 +91,9 @@ internal class ServiceHint(private val services: StreamingServicesSession, priva
     /** How many of its songs were on since the station began. */
     private var heard = 0
     private var brings = false
+    /** The second song has been on for its moment, or a third came: what is found now can be shown at once. */
+    private var time = false
+    private var answered = false
     private var looking: Job? = null
     private var waiting: Job? = null
     private var renewing: Job? = null
@@ -101,23 +104,29 @@ internal class ServiceHint(private val services: StreamingServicesSession, priva
         if (playing == null || now == null || now == entry) return
         entry = now
         heard += 1
+        look()
         waiting?.cancel()
         if (shown || heard < 2) return
         // With the second song, once it has been on for a moment; whoever has already gone past two looks for something else.
-        waiting = scope?.launch { if (heard == 2) delay(5_000); show() }
+        waiting = scope?.launch { if (heard == 2) delay(5_000); time = true; show() }
     }
 
     private fun begin(playing: AndroidStationKey?) {
         looking?.cancel(); waiting?.cancel(); renewing?.cancel()
-        station = playing; entry = null; heard = 0; songs = emptyList(); brings = false; shown = false
-        if (playing == null || !due()) return
+        station = playing; entry = null; heard = 0; songs = emptyList(); brings = false; shown = false; time = false
+        looking = null; answered = false
+    }
+
+    /** With every song until there is an answer: a weak line may leave the first one out, and the station of the last use is there before its account. */
+    private fun look() {
+        val playing = station ?: return
+        if (looking?.isActive == true || answered || !due()) return
         looking = scope?.launch {
             services.refreshed()
             if (!wanted()) return@launch
             val finds = services.finds(playing.id) ?: return@launch
-            brings = finds.brings; songs = finds.song
-            // The third song was on before the server had answered.
-            if (heard > 2) show()
+            answered = true; brings = finds.brings; songs = finds.song
+            if (time) show()
         }
     }
 
@@ -132,8 +141,9 @@ internal class ServiceHint(private val services: StreamingServicesSession, priva
     /** Songs passed while the app was away: whoever comes back to the station sees it then. */
     fun cameToFront() {
         if (station == null || shown || heard < 2) return
+        look()
         waiting?.cancel()
-        waiting = scope?.launch { delay(2_000); show() }
+        waiting = scope?.launch { delay(2_000); time = true; show() }
     }
 
     /** Closed by hand: it rests for two weeks, and after the second time for good. */

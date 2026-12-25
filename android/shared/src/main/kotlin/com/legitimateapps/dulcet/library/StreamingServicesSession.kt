@@ -60,9 +60,12 @@ public class StreamingServicesSession internal constructor(
         private fun unconnected(services: List<String>) = services.filter { service -> connections.none { it.own && it.service == service } }
     }
 
-    public fun refresh(): Unit = services.page { take(it.page) }
+    /** Read once more, and again, where the answer is lost on a weak line. */
+    public fun refresh() {
+        scope.launch { for (wait in listOf(0L, 2_000L, 6_000L)) { delay(wait); if (refreshed()) return@launch } }
+    }
 
-    /** [refresh], and back once it was read; false where it wasn't. */
+    /** Reads them, and is back once that is done; false where it wasn't answered. */
     public suspend fun refreshed(): Boolean = suspendCancellableCoroutine { waiting ->
         services.page { take(it.page); if (waiting.isActive) waiting.resume(it.page != null) }
     }
