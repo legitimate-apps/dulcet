@@ -681,6 +681,9 @@ struct DulcetPlaybackSettingsPage: View {
             DulcetDolbyAtmosSection(store: store, inForm: true)
             DulcetSoundCheckSection()
             DulcetCrossfadeSection(store: store, inForm: true)
+#if os(iOS)
+            Section { DulcetSiriRow() }
+#endif
         }
 #if os(macOS)
         .formStyle(.grouped)
