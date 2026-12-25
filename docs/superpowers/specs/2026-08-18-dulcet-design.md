@@ -8928,7 +8928,7 @@ argue against the recorded rationale — not as filling in a blank.
 ## 28. Revision record
 
 **2026-12-25 — Dulcet Server reads a started song whole (§12.5, §30).** OBSERVED on an iPhone 11 Pro Max in CarPlay at 780 kbit/s
-while a backup wrote to the disks the music lies on: four pieces of one song got no first byte for 3 s and more, on new connections
+while other jobs read the disks the music lies on: four pieces of one song got no first byte for 3 s and more, on new connections
 too, and it stood still six times. The app asks for a song piece by piece over minutes, and each piece waited for the disks anew.
 The first request for a song now has the server read all of it (up to 200 MB) into the system's file cache.
 
