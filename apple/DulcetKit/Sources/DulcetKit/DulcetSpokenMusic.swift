@@ -255,6 +255,19 @@ enum DulcetSpokenMatching {
                 if rank > (best?.rank ?? 0) { best = (match, near, rank) }
             }
         }
+        // A performer on compilations alone can be missing from the album artist index.
+        if best == nil {
+            let names = Set(requests.filter { $0.artist == nil && ($0.kind == .artist || $0.kind == nil) }.map(\.name))
+            if !names.isEmpty {
+                for match in matches {
+                    guard let track = match.track else { continue }
+                    for credit in track.credits where credit.role == .artist {
+                        guard let id = credit.id, names.contains(plain(credit.name)) else { continue }
+                        return (.init(kind: .artist, id: id, title: credit.name, isOwn: match.isOwn), 1)
+                    }
+                }
+            }
+        }
         return best.map { ($0.match, $0.closeness) }
     }
 }
