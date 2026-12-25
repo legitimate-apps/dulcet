@@ -97,7 +97,7 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
     fun brings(userId: String) = finder != null && connected(userId)
 
     /** Looks for songs somebody has in front of them at the services they connected. */
-    suspend fun look(userId: String, asked: List<AskedSong>, album: AskedAlbum? = null): SongLook.Answer =
+    internal suspend fun look(userId: String, asked: List<AskedSong>, album: AskedAlbum? = null): SongLook.Answer =
         lookup?.let { if (album != null) it.look(userId, album, asked) else it.look(userId, asked) } ?: SongLook.Answer(emptyList(), emptyList(), asked.map { it.key })
     /** Whether a single account uses what belongs to nobody at Music Assistant, so that what was played there was played by them. */
     internal val onlyOne = settings?.users?.size == 1
