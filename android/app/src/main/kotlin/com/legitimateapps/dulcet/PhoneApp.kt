@@ -35,6 +35,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.legitimateapps.dulcet.library.toTrack
+import com.legitimateapps.dulcet.core.AndroidRadioStation
 import com.legitimateapps.dulcet.core.AndroidPlaybackController
 import com.legitimateapps.dulcet.core.AndroidPlaybackState
 import com.legitimateapps.dulcet.core.AndroidLibraryItem
@@ -314,7 +316,13 @@ internal fun PhoneApp(
         // The library's own state — which view, how far scrolled — is kept while a page is pushed
         // over it, so Back from a playlist returns to the playlists, not to the home rows.
         val saved = rememberSaveableStateHolder()
-        CompositionLocalProvider(LocalOpenAccount provides { routes += "account" }, LocalPlaylistEditing provides { playlistEditing = it }) {
+        val connected by library.connection.collectAsState()
+        // A station is made on the server as it plays: without one there is nothing to start.
+        val createStation = { rawId: String, title: String, first: AndroidLibraryItem.Track? ->
+            startStation(context, library.radio, AndroidRadioStation.ofArtist(rawId, title), plays, first?.toTrack(provider))
+        }.takeIf { connected is LibraryConnectionState.Online }
+        CompositionLocalProvider(LocalOpenAccount provides { routes += "account" }, LocalPlaylistEditing provides { playlistEditing = it },
+            LocalCreateStation provides createStation) {
         when {
             route in LibraryRouteIds -> saved.SaveableStateProvider(route!!) {
                 LibraryRoutePage(route, account, library, actions, playingRawId, myLibrarySession.takeIf { split })
@@ -463,6 +471,9 @@ private fun saveTab(preferences: android.content.SharedPreferences?, tab: PhoneT
 }
 
 internal val LocalPlaylistEditing = androidx.compose.runtime.staticCompositionLocalOf<(Boolean) -> Unit> { {} }
+
+/** Starts the station of an artist, by the artist's id and the station's name; a song given with it plays first. */
+internal val LocalCreateStation = androidx.compose.runtime.staticCompositionLocalOf<((String, String, AndroidLibraryItem.Track?) -> Unit)?> { null }
 
 internal val NoPhoneRoute: (String) -> Unit = {}
 

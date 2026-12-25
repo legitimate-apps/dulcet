@@ -2,6 +2,7 @@ package com.legitimateapps.dulcet
 
 import android.widget.Toast
 import androidx.compose.ui.platform.LocalContext
+import com.legitimateapps.dulcet.ui.WatchSongRequests
 import com.legitimateapps.dulcet.core.AndroidLibraryEntity
 import com.legitimateapps.dulcet.core.AndroidLibraryEntityKind
 import com.legitimateapps.dulcet.core.AndroidQueueEntry
@@ -1140,25 +1141,10 @@ private fun QueueDragHandle(id: String, position: Int, drag: UpNextDragState, ac
 @Composable
 internal fun NowPlayingIndicator(playing: Boolean, color: Color = MaterialTheme.colorScheme.primary) {
     val playingLabel = stringResource(R.string.up_next_playing)
-    val levels = if (playing) {
-        val transition = rememberInfiniteTransition(label = "eq")
-        List(3) { i ->
-            transition.animateFloat(0.25f, 1f,
-                infiniteRepeatable(tween(420 + i * 130, easing = LinearEasing), RepeatMode.Reverse),
-                label = "eq$i")
-        }
-    } else null
     // The bars grow with the text into the gap on their left, and keep the width they take at default size: more would
     // wrap the title beside them and raise the sheet.
-    Row(Modifier.width(13.dp).wrapContentWidth(Alignment.End, unbounded = true)
-        .height(com.legitimateapps.dulcet.ui.textScaledIconSize(14.dp)).semantics { contentDescription = playingLabel },
-        horizontalArrangement = Arrangement.spacedBy(com.legitimateapps.dulcet.ui.textScaledIconSize(2.dp)), verticalAlignment = Alignment.Bottom) {
-        for (i in 0..2) {
-            val level = levels?.get(i)?.value ?: (0.3f + i * 0.15f)
-            Box(Modifier.width(com.legitimateapps.dulcet.ui.textScaledIconSize(3.dp)).fillMaxHeight(level)
-                .background(color, RoundedCornerShape(1.dp)))
-        }
-    }
+    com.legitimateapps.dulcet.ui.PlayingBars(playing, color, Modifier.width(13.dp).wrapContentWidth(Alignment.End, unbounded = true)
+        .semantics { contentDescription = playingLabel })
 }
 
 /** An Up Next entry's menu: Move up and Move down where the entry can go that way, and Remove. */

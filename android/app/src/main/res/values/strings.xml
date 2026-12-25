@@ -33,10 +33,6 @@
     <string name="tab_search">Search</string>
     <string name="tab_new">New</string>
     <string name="tab_radio">Radio</string>
-    <string name="radio_none">No Stations Yet</string>
-    <string name="radio_paused">Paused</string>
-    <string name="radio_nothing">%1$s has nothing to play right now.</string>
-    <string name="radio_failed">Couldn\'t start %1$s.</string>
     <string name="streaming_services">Streaming services</string>
     <string name="streaming_connected">Connected</string>
     <string name="streaming_not_connected">Not connected</string>

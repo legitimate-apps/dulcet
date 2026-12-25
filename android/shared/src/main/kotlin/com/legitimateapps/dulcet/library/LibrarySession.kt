@@ -291,7 +291,7 @@ public class LibrarySession internal constructor(
 
     /** The person's streaming services (spec §29.11). Closed with this session. */
     public val streamingServices: StreamingServicesSession
-        get() = streamingSession ?: StreamingServicesSession(reader).also { streamingSession = it }
+        get() = streamingSession ?: StreamingServicesSession(reader) { radioSession?.refresh(online = true) }.also { streamingSession = it }
 
     internal val isClosed: Boolean get() = closed
 

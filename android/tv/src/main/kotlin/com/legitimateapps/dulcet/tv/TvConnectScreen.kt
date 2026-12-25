@@ -54,6 +54,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -355,11 +356,10 @@ private fun TvConnectCancel(tag: String, modifier: Modifier, onClick: () -> Unit
 private const val TV_CONNECT_DISABLED_INK_ALPHA = 0.72f
 
 @Composable
-private fun TvConnectProgress() {
+internal fun TvConnectProgress(color: Color = MaterialTheme.colorScheme.primary) {
     val transition = rememberInfiniteTransition(label = "connect progress")
     val angle by transition.animateFloat(0f, 360f,
         infiniteRepeatable(tween(1000, easing = LinearEasing)), label = "connect progress rotation")
-    val color = MaterialTheme.colorScheme.primary
     Canvas(Modifier.size(TV_CONTROL_ICON).semantics {
         progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate
     }) {

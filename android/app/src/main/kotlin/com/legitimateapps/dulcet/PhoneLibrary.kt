@@ -309,7 +309,7 @@ private fun ReportViewport(surface: LibrarySurface, publication: AndroidLibraryP
 private const val PAGE_AHEAD = 12
 
 @Composable
-internal fun ArtistsList(session: LibrarySession, actions: PhoneActions, myLibrary: MyLibrarySession? = null) {
+internal fun ArtistsList(account: SearchAccount, session: LibrarySession, actions: PhoneActions, myLibrary: MyLibrarySession? = null) {
     val controls = rememberLibraryCategory(session, "artists")
     val surface = rememberSurface(session, "artists") { openArtists() }
     val publication by surface.state.collectAsState()
@@ -330,7 +330,7 @@ internal fun ArtistsList(session: LibrarySession, actions: PhoneActions, myLibra
         itemsIndexed(current?.items.orEmpty(), key = { _, item -> item.rawId }) { position, item ->
             if (item is AndroidLibraryItem.Artist) {
                 val tag = "library.artists.item.$position"
-                ArtistRow(item, Modifier.testTag(tag), library = libraryAction(myLibrary, item, tag),
+                ArtistRow(account, item, Modifier.testTag(tag), library = libraryAction(myLibrary, item, tag),
                     onFavourite = { session.toggleFavourite(AndroidLibraryEntity(AndroidLibraryEntityKind.Artist, item.rawId)) },
                     favouriteTag = "$tag.favourite") {
                     actions.openArtist(item.rawId)
@@ -442,7 +442,7 @@ internal fun FavouritesList(account: SearchAccount, session: LibrarySession, act
         if (artists.isNotEmpty()) {
             item { SectionHeading(SharedR.string.library_favourites_artists, "library.favourites.artists") }
             itemsIndexed(artists, key = { _, artist -> "artist:" + artist.rawId }) { position, artist ->
-                ArtistRow(artist, Modifier.testTag("library.favourites.artist.$position"),
+                ArtistRow(account, artist, Modifier.testTag("library.favourites.artist.$position"),
                     onFavourite = { session.toggleFavourite(AndroidLibraryEntity(AndroidLibraryEntityKind.Artist, artist.rawId)) },
                     favouriteTag = "library.favourites.artist.$position.favourite") { actions.openArtist(artist.rawId) }
             }
@@ -958,6 +958,7 @@ internal fun ArtistScreen(account: SearchAccount, session: LibrarySession, rawId
                     Box {
                         IconButton(onClick = { more = true }, modifier = Modifier.testTag("artist.menu")) { Icon(DulcetIcons.MoreVert, stringResource(R.string.playlist_track_menu)) }
                         DropdownMenu(more, { more = false }) {
+                            LocalCreateStation.current?.let { create -> CreateStationItem("artist", { more = false }) { create(rawId, artist.name, null) } }
                             PhoneMenuItem(text = { Text(stringResource(if (session.isPinned(artist)) SharedR.string.library_unpin else SharedR.string.library_pin)) },
                                 leadingIcon = { Icon(LibraryRowIcons.PushPin, null) }, onClick = { more = false; session.togglePin(artist) }, modifier = Modifier.testTag("artist.pin"))
                         }
@@ -979,7 +980,7 @@ internal fun ArtistScreen(account: SearchAccount, session: LibrarySession, rawId
                             title = artist.name,
                             titleTag = "artist.title",
                             heroTitle = heroTitle,
-                            artwork = { Monogram(artist.name, modifier = Modifier.detailHeroArt()) },
+                            artwork = { ArtistPicture(account, artist.artworkKey, artist.name, modifier = Modifier.detailHeroArt()) },
                             metadata = albumCount,
                             artworkSpacing = DulcetSpacing.l,
                         ) {
@@ -1193,6 +1194,7 @@ internal fun AlbumCard(
 
 @Composable
 internal fun ArtistRow(
+    account: SearchAccount,
     item: AndroidLibraryItem.Artist,
     modifier: Modifier,
     onFavourite: (() -> Unit)? = null,
@@ -1210,7 +1212,7 @@ internal fun ArtistRow(
                 Text(if (count != null && count > 0) pluralStringResource(R.plurals.library_album_count, count, count)
                     else stringResource(R.string.library_artist_kind))
             },
-            leadingContent = { CentredSlot { Monogram(item.name, DulcetSizes.rowArt) } },
+            leadingContent = { CentredSlot { ArtistPicture(account, item.artworkKey, item.name, DulcetSizes.rowArt) } },
             trailingContent = if (hasMenu) ({ TrailingSlot { IconButton({ menuOpen = true }, Modifier.testTag((library?.tag ?: favouriteTag?.removeSuffix(".favourite") ?: "artist") + ".menu")) {
                 Icon(DulcetIcons.MoreVert, stringResource(R.string.playlist_track_menu))
             } } }) else null,
@@ -1269,6 +1271,7 @@ internal fun TrackRow(
     onClick: () -> Unit,
 ) {
     val unavailable = track.playability == AndroidLibraryPlayability.UnavailableOffline
+    val createStation = LocalCreateStation.current
     val resources = libraryResources()
     val rowTag = rowTagOverride ?: favouriteTag?.removeSuffix(".favourite")
     val status = download?.status
@@ -1291,7 +1294,8 @@ internal fun TrackRow(
         trailing = if (onFavourite != null || onAddToPlaylist != null || download != null || queue != null || onRate != null || library != null || pin != null) ({
             TrackMenu(rowTag, onAddToPlaylist, download, queue.takeIf { !unavailable }, onRate?.let { TrackRating(track.rating, it) }, library,
                 onFavourite = onFavourite, favorite = track.favourite == true, favoriteTag = favouriteTag, pin = pin,
-                onOpenAlbum = onOpenAlbum, onOpenArtist = onOpenArtist)
+                onOpenAlbum = onOpenAlbum, onOpenArtist = onOpenArtist,
+                onStation = createStation?.let { create -> track.artistRawId?.takeIf { !unavailable }?.let { id -> { create(id, track.title.orEmpty(), track) } } })
         }) else null,
         onClick = { if (unavailable) onUnavailable() else onClick() },
     )
@@ -1311,6 +1315,14 @@ internal fun Artwork(account: SearchAccount, key: String?, title: String, size: 
                      entity: ArtworkEntity = ArtworkEntity.Album) {
     val pixels = size?.let { (it.value * 3).toInt() } ?: 512
     ArtworkFrame(rememberArtwork(account, key, pixels), stringResource(R.string.artwork_description, title), size, modifier, entity)
+}
+
+/** An artist's photo, over the first letter of their name while it loads or where there is none. */
+@Composable
+internal fun ArtistPicture(account: SearchAccount, key: String?, name: String, size: Dp? = null, modifier: Modifier = Modifier) {
+    val photo = rememberArtwork(account, key, size?.let { (it.value * 3).toInt() } ?: 512)
+    if (photo == null) Monogram(name, size, modifier)
+    else ArtworkFrame(photo, stringResource(R.string.artwork_description, name), size, modifier, ArtworkEntity.Artist)
 }
 
 @Composable
@@ -1387,7 +1399,7 @@ internal class TrackPin(val pinned: Boolean, val tag: String, val toggle: () -> 
 private fun TrackMenu(tag: String?, onAddToPlaylist: (() -> Unit)?, download: TrackDownload? = null, queue: TrackQueue? = null,
                       rating: TrackRating? = null, library: TrackLibrary? = null,
                       onFavourite: (() -> Unit)? = null, favorite: Boolean = false, favoriteTag: String? = null, pin: TrackPin? = null,
-                      onOpenAlbum: (() -> Unit)? = null, onOpenArtist: (() -> Unit)? = null) {
+                      onOpenAlbum: (() -> Unit)? = null, onOpenArtist: (() -> Unit)? = null, onStation: (() -> Unit)? = null) {
     var open by remember { mutableStateOf(false) }
     var rateOpen by remember { mutableStateOf(false) }
     if (rateOpen && rating != null) RatingDialog(tag ?: "track", rating) { rateOpen = false }
@@ -1399,7 +1411,8 @@ private fun TrackMenu(tag: String?, onAddToPlaylist: (() -> Unit)?, download: Tr
             if (queue != null) QueueInsertionItems(tag ?: "track", { open = false }, queue.onPlayNext, queue.onAddToQueue)
             val hasLibraryOrNavigationActions = onFavourite != null || pin != null || library != null ||
                 onAddToPlaylist != null || rating != null || onOpenAlbum != null || onOpenArtist != null
-            if (queue != null && hasLibraryOrNavigationActions) HorizontalDivider()
+            if (onStation != null) CreateStationItem(tag ?: "track", { open = false }, onStation)
+            if ((queue != null || onStation != null) && hasLibraryOrNavigationActions) HorizontalDivider()
             if (onFavourite != null) PhoneMenuItem(
                 text = { Text(stringResource(if (favorite) R.string.library_favorite_remove else R.string.library_favorite_add)) },
                 leadingIcon = { Icon(if (favorite) DulcetIcons.Favourite else DulcetIcons.FavouriteBorder, null) },
@@ -1481,6 +1494,15 @@ private fun RatingDialog(tag: String, rating: TrackRating, close: () -> Unit) {
         },
     )
 }
+
+/** Create Station (spec §18.5) as a menu item, tagged `<tag>.menu.station`. */
+@Composable
+internal fun CreateStationItem(tag: String, close: () -> Unit, onStation: () -> Unit) = PhoneMenuItem(
+    text = { Text(stringResource(SharedR.string.station_create)) },
+    leadingIcon = { Icon(DulcetIcons.Radio, null) },
+    onClick = { close(); onStation() },
+    modifier = Modifier.testTag("$tag.menu.station"),
+)
 
 /** Play Next and Add to Queue as menu items, tagged `<tag>.menu.playNext` and `<tag>.menu.addToQueue`. */
 @Composable

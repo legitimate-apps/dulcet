@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet
 
+import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -40,33 +41,26 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.legitimateapps.dulcet.core.AndroidPlaybackController
 import com.legitimateapps.dulcet.core.AndroidPlaybackState
 import com.legitimateapps.dulcet.core.AndroidRadioSection
 import com.legitimateapps.dulcet.core.AndroidRadioStation
+import com.legitimateapps.dulcet.core.AndroidTrack
 import com.legitimateapps.dulcet.library.LibraryConnectionState
 import com.legitimateapps.dulcet.library.LibrarySession
 import com.legitimateapps.dulcet.library.LibrarySubject
+import com.legitimateapps.dulcet.library.RadioSession
 import com.legitimateapps.dulcet.library.RadioStartFailure
 import com.legitimateapps.dulcet.library.unavailableLine
 import com.legitimateapps.dulcet.library.connectionLine
@@ -76,13 +70,25 @@ import com.legitimateapps.dulcet.search.SearchAccount
 import com.legitimateapps.dulcet.shared.R as SharedR
 import com.legitimateapps.dulcet.ui.DulcetIcons
 import com.legitimateapps.dulcet.library.libraryResources
+import com.legitimateapps.dulcet.ui.StationLook
 import com.legitimateapps.dulcet.ui.rememberArtwork
+import com.legitimateapps.dulcet.ui.stationNameStyle
 
 /** The section drawn as rows below the shelves. */
 private const val MORE_GENRES = "moreGenres"
 
 /** What a station's tile and row show and do. */
 private class StationActions(val playing: Boolean?, val starting: Boolean, val tap: () -> Unit)
+
+/** Starts [station], and says so where that came to nothing. */
+internal fun startStation(context: Context, radio: RadioSession, station: AndroidRadioStation, plays: PlaybackBinding, first: AndroidTrack? = null) =
+    radio.start(station, plays, first) { failure ->
+        val line = when (failure) {
+            RadioStartFailure.Unread -> SharedR.string.radio_failed
+            RadioStartFailure.Empty -> SharedR.string.radio_nothing
+        }
+        Toast.makeText(context, context.getString(line, station.queueTitle), Toast.LENGTH_LONG).show()
+    }
 
 /** Radio (spec §29.4): the server's stations, by section. A tap starts one; tapping it again pauses or plays. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -105,13 +111,7 @@ internal fun PhoneRadio(account: SearchAccount, session: LibrarySession, playbac
         val playing = playbackState.playWhenReady.takeIf { playbackState.hasSession && playbackState.station?.key == station.key }
         return StationActions(playing, starting == station.key) {
             if (playing != null && playback != null) { if (playing) playback.pause() else playback.play() }
-            else radio.start(station, plays) { failure ->
-                val line = when (failure) {
-                    RadioStartFailure.Unread -> R.string.radio_failed
-                    RadioStartFailure.Empty -> R.string.radio_nothing
-                }
-                Toast.makeText(context, context.getString(line, station.queueTitle), Toast.LENGTH_LONG).show()
-            }
+            else startStation(context, radio, station, plays)
         }
     }
 
@@ -143,7 +143,7 @@ internal fun PhoneRadio(account: SearchAccount, session: LibrarySession, playbac
                     }
                     sections == null -> items(2) { RowPlaceholder(Modifier.testTag("radio.loading"), cardWidth = railTileWidthDp()) }
                     sections.isEmpty() -> item("none") {
-                        EmptyState(DulcetIcons.Radio, stringResource(R.string.radio_none), Modifier.testTag("radio.none"), fillsPage = true)
+                        EmptyState(DulcetIcons.Radio, stringResource(SharedR.string.radio_none), Modifier.testTag("radio.none"), fillsPage = true)
                     }
                     else -> sections.forEach { section ->
                         if (section.id == MORE_GENRES) {
@@ -177,7 +177,7 @@ private fun Modifier.stationTap(station: AndroidRadioStation, actions: StationAc
     val state = when {
         actions.starting -> stringResource(R.string.now_playing_loading)
         actions.playing == true -> stringResource(R.string.up_next_playing)
-        actions.playing == false -> stringResource(R.string.radio_paused)
+        actions.playing == false -> stringResource(SharedR.string.radio_paused)
         else -> null
     }
     val action = stringResource(if (actions.playing == true) R.string.action_pause else R.string.action_play)
@@ -192,12 +192,12 @@ private fun Modifier.stationTap(station: AndroidRadioStation, actions: StationAc
 private fun StationTile(account: SearchAccount, station: AndroidRadioStation, actions: StationActions, modifier: Modifier) {
     val photo = rememberArtwork(account, station.artworkKey.takeIf { station.kind == "artist" }, TILE_PIXELS)
     Column(modifier.clip(MaterialTheme.shapes.medium).stationTap(station, actions)) {
-        Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(MaterialTheme.shapes.medium).background(stationBrush(station))) {
+        Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(MaterialTheme.shapes.medium).background(StationLook.brush(station))) {
             if (photo != null) {
                 Image(photo, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                Box(Modifier.fillMaxSize().background(PHOTO_SHADE))
+                Box(Modifier.fillMaxSize().background(StationLook.photoShade))
             } else {
-                Icon(stationGlyph(station.kind), null, Modifier.align(Alignment.TopEnd).padding(DulcetSpacing.m), tint = Color.White.copy(alpha = .9f))
+                Icon(StationLook.glyph(station.kind), null, Modifier.align(Alignment.TopEnd).padding(DulcetSpacing.m), tint = Color.White.copy(alpha = .9f))
             }
             StationName(station.title, Modifier.align(Alignment.BottomStart).padding(DulcetSpacing.m))
             StationBadge(actions, Modifier.align(Alignment.TopStart).padding(DulcetSpacing.s))
@@ -211,23 +211,7 @@ private fun StationTile(account: SearchAccount, station: AndroidRadioStation, ac
 /** On two lines at most, as large as its longest word allows. */
 @Composable
 private fun StationName(name: String, modifier: Modifier) = BoxWithConstraints(modifier.clearAndSetSemantics {}) {
-    val measurer = rememberTextMeasurer()
-    val style = MaterialTheme.typography.titleLarge.merge(TextStyle(color = Color.White, fontWeight = FontWeight.Bold,
-        shadow = Shadow(Color.Black.copy(alpha = .25f), Offset(0f, 1f), 4f)))
-    val width = constraints.maxWidth
-    val density = LocalDensity.current
-    val size = remember(name, style, width, density) {
-        val words = name.split(' ')
-        var size = style.fontSize.value
-        fun fits(): Boolean {
-            val sized = style.copy(fontSize = size.sp, lineHeight = (size * NAME_LINE_HEIGHT).sp)
-            return words.all { measurer.measure(it, sized, maxLines = 1, softWrap = false).size.width <= width } &&
-                !measurer.measure(name, sized, maxLines = 2, constraints = androidx.compose.ui.unit.Constraints(maxWidth = width)).hasVisualOverflow
-        }
-        while (size > style.fontSize.value / 2 && !fits()) size -= 1f
-        size
-    }
-    Text(name, style = style.copy(fontSize = size.sp, lineHeight = (size * NAME_LINE_HEIGHT).sp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+    Text(name, style = stationNameStyle(name, MaterialTheme.typography.titleLarge, constraints.maxWidth), maxLines = 2, overflow = TextOverflow.Ellipsis)
 }
 
 @Composable
@@ -260,31 +244,4 @@ private fun StationRow(station: AndroidRadioStation, actions: StationActions, mo
     )
 }
 
-private fun stationGlyph(kind: String) = when (kind) {
-    "you" -> DulcetIcons.Favourite
-    "discovery", "unheard" -> DulcetIcons.Sparkles
-    "rest" -> DulcetIcons.ArrowCircle
-    else -> DulcetIcons.Radio
-}
-
-private fun stationBrush(station: AndroidRadioStation): Brush {
-    val hue = stationHue(station.kind, station.title)
-    return Brush.linearGradient(listOf(Color.hsv(hue * 360, .62f, .86f), Color.hsv((hue + .06f) % 1f * 360, .78f, .52f)))
-}
-
-/** From 0 to 1. A name keeps its color on every device, so this draws the same number as the Apple apps. */
-internal fun stationHue(kind: String, title: String): Float = when (kind) {
-    "you" -> .97f
-    "discovery" -> .61f
-    "unheard" -> .72f
-    "rest" -> .08f
-    else -> {
-        var hash = 2166136261u
-        for (byte in title.lowercase().encodeToByteArray()) hash = (hash xor byte.toUByte().toUInt()) * 16777619u
-        (hash % 360u).toInt() / 360f
-    }
-}
-
-private val PHOTO_SHADE = Brush.verticalGradient(.5f to Color.Transparent, 1f to Color.Black.copy(alpha = .55f))
 private const val TILE_PIXELS = 512
-private const val NAME_LINE_HEIGHT = 1.2f

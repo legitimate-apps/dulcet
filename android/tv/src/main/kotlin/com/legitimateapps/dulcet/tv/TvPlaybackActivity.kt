@@ -92,6 +92,7 @@ import com.legitimateapps.dulcet.core.AndroidPlaybackState
 import com.legitimateapps.dulcet.playback.PlayRequest
 import com.legitimateapps.dulcet.playback.PlaybackIntents
 import com.legitimateapps.dulcet.ui.DroppedAdditionsNotice
+import com.legitimateapps.dulcet.ui.WatchSongRequests
 import com.legitimateapps.dulcet.playback.rememberPlaybackController
 import com.legitimateapps.dulcet.search.ProductionSearchHostDependencies
 import com.legitimateapps.dulcet.search.SearchAccount
@@ -211,7 +212,11 @@ internal fun TvNowPlaying(account: SearchAccount?, state: AndroidPlaybackState, 
         account?.let { runCatching { LibrarySession(context, it, foreground, restoredAccount = true) }.getOrNull() }
     }
     library?.let { com.legitimateapps.dulcet.library.LibraryLifecycle(it) }
-    val rawId = state.queue.getOrNull(state.currentIndex ?: -1)?.track?.rawId
+    val current = state.queue.getOrNull(state.currentIndex ?: -1)?.track
+    val wishlist = library?.discoverWishlist
+    WatchSongRequests(wishlist, state.queue.map { it.track })
+    // A streaming service's song is no library song: it has its request where the heart is, and no rating.
+    val rawId = current?.takeIf { it.service == null }?.rawId
     val target = remember(rawId) { rawId?.let { AndroidLibraryEntity(AndroidLibraryEntityKind.Track, it) } }
     val favourite = if (library != null && target != null) {
         val value = rememberWatchedFavourite(library, target)
@@ -236,7 +241,8 @@ internal fun TvNowPlaying(account: SearchAccount?, state: AndroidPlaybackState, 
     }
     TvNowPlayingScreen(account, state, remember(playback) { playback?.let(::ControllerActions) }, favourite, lyrics, saved,
         listening = playback?.let { controller -> { TvListeningSessionButton(state, controller::setAutoplay,
-            controller::setSleepTimer, controller::setCrossfade, rating) } })
+            controller::setSleepTimer, controller::setCrossfade, rating) } },
+        request = current?.takeIf { it.service != null }?.let { track -> { TvSongRequest(wishlist, track) } })
 }
 
 /** The upcoming entries: what follows the playing track; the queue panel lists exactly these. */
@@ -253,6 +259,8 @@ internal fun TvNowPlayingScreen(
     lyrics: (@Composable () -> Unit)? = null,
     saved: TvPlayerSaved? = null,
     listening: (@Composable () -> Unit)? = null,
+    /** Stands where the heart is for a song a streaming service plays. */
+    request: (@Composable () -> Unit)? = null,
 ) {
     val playFocus = remember { FocusRequester() }
     val queueFocus = remember { FocusRequester() }
@@ -360,7 +368,7 @@ internal fun TvNowPlayingScreen(
                             TvTransport(state, playback, playFocus, queueFocus = null) { queueOpen = true }
                             Spacer(Modifier.height(TvSpacing.m))
                             TvPlayerSecondary(favourite, lyricsOn = if (canShowLyrics) showLyrics else null,
-                                toggleLyrics = { showLyrics = !showLyrics }, listening = listening,
+                                toggleLyrics = { showLyrics = !showLyrics }, listening = listening, request = request,
                                 queueFocus = if (playback != null && hasUpcoming) queueFocus else null, openQueue = { queueOpen = true })
                         }
                         // The reserved preview height is the same in both modes, so switching lyrics
@@ -500,9 +508,10 @@ private fun TvTransport(state: AndroidPlaybackState, playback: TvPlayerActions?,
 @Composable
 private fun TvPlayerSecondary(favourite: TvPlayerFavourite?, lyricsOn: Boolean?, toggleLyrics: () -> Unit,
                               listening: (@Composable () -> Unit)?, queueFocus: FocusRequester? = null,
-                              openQueue: () -> Unit = {}) {
-    if (favourite == null && lyricsOn == null && listening == null && queueFocus == null) return
+                              openQueue: () -> Unit = {}, request: (@Composable () -> Unit)? = null) {
+    if (request == null && favourite == null && lyricsOn == null && listening == null && queueFocus == null) return
     Row(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.CenterVertically) {
+        request?.invoke()
         if (favourite != null) {
             val latest by rememberUpdatedState(favourite)
             IconButton(onClick = { latest.toggle() },
@@ -607,7 +616,9 @@ private fun TvScrubber(state: AndroidPlaybackState, playback: TvPlayerActions?) 
             Text(clock(shown), style = MaterialTheme.typography.bodyMedium,
                 color = if (focused) MaterialTheme.colorScheme.primary else Color.Unspecified,
                 modifier = Modifier.testTag("tv.player.position"))
-            Spacer(Modifier.weight(1f))
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                state.queue.getOrNull(state.currentIndex ?: -1)?.track?.service?.let { TvServiceMark(it) }
+            }
             Text(duration?.let(::clock).orEmpty(), style = MaterialTheme.typography.bodyMedium)
         }
     }

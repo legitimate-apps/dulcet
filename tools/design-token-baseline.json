@@ -40,7 +40,7 @@
       "dp": 2
     },
     "android/app/src/main/kotlin/com/legitimateapps/dulcet/PhoneNowPlaying.kt": {
-      "dp": 20,
+      "dp": 17,
       "font-scale": 1
     },
     "android/app/src/main/kotlin/com/legitimateapps/dulcet/PhoneOfflineStorage.kt": {
@@ -83,7 +83,7 @@
       "dp": 2
     },
     "android/tv/src/main/kotlin/com/legitimateapps/dulcet/tv/TvLibrary.kt": {
-      "dp": 42
+      "dp": 40
     },
     "android/tv/src/main/kotlin/com/legitimateapps/dulcet/tv/TvLibraryDepth.kt": {
       "dp": 17

@@ -78,6 +78,9 @@ import com.legitimateapps.dulcet.ui.DulcetIcons
  * the page header and two-pane root in TvPageLayout.kt. Tags passed in by callers are load-bearing for the design tours.
  */
 
+/** Behind the arrow that asks for a song the server does not have, as on the phone. */
+internal val TV_REQUEST_FILL = androidx.compose.ui.graphics.Color(0xFF3357C7)
+
 private val TV_SECONDARY_TEXT = androidx.compose.ui.graphics.Color(0xFFDDD8E3)
 
 /**
