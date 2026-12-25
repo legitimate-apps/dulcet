@@ -130,6 +130,15 @@ internal fun PhoneApp(
     val playbackState by remember(playback) { playback?.state ?: MutableStateFlow(AndroidPlaybackState()) }
         .collectAsStateWithLifecycle()
     val foreground = hostInForeground()
+    LaunchedEffect(foreground, account.providerInstanceId) {
+        if (foreground) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                com.legitimateapps.dulcet.downloads.AndroidDownloads.controller(context)?.verifyStoredFiles()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) { }
+        }
+    }
     val library = remember(account) { LibrarySession(context, account, foreground, restoredAccount) }
     // My Library (spec §29.4): with `dulcetLibrary` advertised, Library is the account's own library
     // over the server's; without it, Library is the server's one list.

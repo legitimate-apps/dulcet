@@ -106,6 +106,13 @@ public fun interface AndroidLocalPlaybackSource {
         }
     }
 
+    /** Quality-aware local lookup; default delegates for test fakes that ignore stream-cache quality. */
+    public suspend fun acquireLocalPlan(
+        rawId: String,
+        requestedQuality: StreamingQuality,
+        allowLowerQualityFallback: Boolean,
+    ): AndroidLocalPlaybackLease? = acquireLocalPlan(rawId)
+
     /**
      * The downloaded song's own metadata, kept with its download (spec §16.13), or null. Read from
      * the device alone: a restored or offline entry that is downloaded is named with no request.
@@ -1645,37 +1652,59 @@ public class AndroidPlaybackController internal constructor(
                 return false
             }
             var pendingLease: AndroidLocalPlaybackLease? = null
+            val requestedQuality = streamingQuality.currentQuality.takeUnless { it == StreamingQuality.Automatic }
+                ?: StreamingQuality.Original
+            val allowLowerQuality = !networkAvailable || !serverAvailable || !contactOpen()
+            suspend fun startLocal(lease: AndroidLocalPlaybackLease): Boolean {
+                if (generation != requestGeneration || queue.snapshot().currentSession?.playbackSessionId != session || closed) {
+                    lease.close()
+                    return false
+                }
+                if (metadata[directive.itemId]?.title.isNullOrBlank()) {
+                    localTrack(directive.itemId.rawId)?.let(::remember)
+                    if (generation != requestGeneration || queue.snapshot().currentSession?.playbackSessionId != session || closed) {
+                        lease.close()
+                        return false
+                    }
+                }
+                command(PlaybackCommand.Stop(id()))
+                needsReconnect = false
+                heldQueueAuthorization = null
+                val plan = AndroidLocalPlaybackPlan(session, directive.attemptId, directive.itemId, lease.plan)
+                activePlan = plan
+                localLeases.put(directive.attemptId, lease)?.close()
+                if (pendingLease === lease) pendingLease = null
+                pendingResume = directive.resumePosition?.inWholeMilliseconds
+                command(PlaybackCommand.Prepare(id(), plan.attemptId, plan))
+                command(if (wantsPlay) PlaybackCommand.Play(id()) else PlaybackCommand.Pause(id()))
+                loadArtwork(plan)
+                return true
+            }
+            suspend fun tryOfflineCacheFallback(error: DomainError): Boolean {
+                if (allowLowerQuality || error !is DomainError.Transport || error == DomainError.Transport.Cancelled) return false
+                val fallback = localPlans?.let { source ->
+                    try { withContext(NonCancellable) { source.acquireLocalPlan(directive.itemId.rawId, requestedQuality, true) } }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { null }
+                } ?: return false
+                pendingLease = fallback
+                return startLocal(fallback)
+            }
             try {
                 // A downloaded song plays from its file, and nothing is asked of the server first:
                 // offline, the song's own read would fail before the file was ever tried.
                 pendingLease = localPlans?.let { source ->
-                    try { withContext(NonCancellable) { source.acquireLocalPlan(directive.itemId.rawId) } }
+                    try { withContext(NonCancellable) { source.acquireLocalPlan(directive.itemId.rawId, requestedQuality, allowLowerQuality) } }
                     catch (cancelled: CancellationException) { throw cancelled }
                     catch (_: Exception) { null }
                 }
                 coroutineContext.ensureActive()
-                val local = pendingLease?.plan
-                if (generation != requestGeneration || queue.snapshot().currentSession?.playbackSessionId != session || closed) return@launch
-                if (local != null) {
-                    // A restored or untitled entry takes its title from what the download kept,
-                    // before the media item is built from it.
-                    if (metadata[directive.itemId]?.title.isNullOrBlank()) {
-                        localTrack(directive.itemId.rawId)?.let(::remember)
-                        if (generation != requestGeneration || queue.snapshot().currentSession?.playbackSessionId != session || closed) return@launch
-                    }
-                    command(PlaybackCommand.Stop(id()))
-                    needsReconnect = false
-                    heldQueueAuthorization = null
-                    val plan = AndroidLocalPlaybackPlan(session, directive.attemptId, directive.itemId, local)
-                    activePlan = plan
-                    localLeases.put(directive.attemptId, checkNotNull(pendingLease))?.close()
-                    pendingLease = null
-                    pendingResume = directive.resumePosition?.inWholeMilliseconds
-                    command(PlaybackCommand.Prepare(id(), plan.attemptId, plan))
-                    command(if (wantsPlay) PlaybackCommand.Play(id()) else PlaybackCommand.Pause(id()))
-                    loadArtwork(plan)
+                val lease = pendingLease
+                if (lease != null) {
+                    startLocal(lease)
                     return@launch
                 }
+                if (generation != requestGeneration || queue.snapshot().currentSession?.playbackSessionId != session || closed) return@launch
                 if (!authorized()) return@launch
                 // Availability is deliberately cheap; a file may disappear between queue
                 // selection and validation. Only an authorized explicit retry may probe past an
@@ -1701,7 +1730,7 @@ public class AndroidPlaybackController internal constructor(
                 if (generation != requestGeneration || queue.snapshot().currentSession?.playbackSessionId != session || closed) return@launch
                 if (!authorized()) return@launch
                 when (result) {
-                    is PlaybackResolutionResult.Failed -> failBeforeStart(directive, result.error)
+                    is PlaybackResolutionResult.Failed -> if (!tryOfflineCacheFallback(result.error)) failBeforeStart(directive, result.error)
                     is PlaybackResolutionResult.Resolved -> {
                         command(PlaybackCommand.Stop(id()))
                         activePlan = result.plan
@@ -1724,8 +1753,12 @@ public class AndroidPlaybackController internal constructor(
                 }
                 throw cancelled
             }
-            catch (error: AndroidPlaybackIOException) { failBeforeStart(directive, error.error, generation) }
-            catch (_: Exception) { failBeforeStart(directive, DomainError.Transport.Unreachable, generation) }
+            catch (error: AndroidPlaybackIOException) {
+                if (!tryOfflineCacheFallback(error.error)) failBeforeStart(directive, error.error, generation)
+            }
+            catch (_: Exception) {
+                if (!tryOfflineCacheFallback(DomainError.Transport.Unreachable)) failBeforeStart(directive, DomainError.Transport.Unreachable, generation)
+            }
             finally { pendingLease?.close() }
         }.also { job -> cpuHold?.let { hold -> job.invokeOnCompletion { startWakeLock.release(hold) } } }
     }
@@ -1959,7 +1992,10 @@ public class AndroidPlaybackController internal constructor(
         preloadJob = scope.launch {
             var pendingLease: AndroidLocalPlaybackLease? = null
             try {
-                pendingLease = withContext(NonCancellable) { localPlans?.acquireLocalPlan(directive.itemId.rawId) }
+                val requestedQuality = streamingQuality.currentQuality.takeUnless { it == StreamingQuality.Automatic }
+                    ?: StreamingQuality.Original
+                val allowLowerQuality = !networkAvailable || !serverAvailable || !contactOpen()
+                pendingLease = withContext(NonCancellable) { localPlans?.acquireLocalPlan(directive.itemId.rawId, requestedQuality, allowLowerQuality) }
                 coroutineContext.ensureActive()
                 val local = pendingLease?.plan
                 val plan = if (local != null) AndroidLocalPlaybackPlan(directive.playbackSessionId,

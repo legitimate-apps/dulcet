@@ -3531,8 +3531,8 @@ and reconciliation against a changed server item. The platform owns the **execut
   clears stale resume data. Whatever quality a song was downloaded at, it counts as downloaded
   everywhere, plays on every network (online and offline), and Now Playing reports what is on disk
   (for example, `MP3 256 kbps`, not `FLAC`). Changing the setting leaves finished downloads untouched
-  and applies to queued transfers that start afterwards. Apple and Android share the core policy;
-  Android download quality UI and executor wiring are not yet built.
+  and applies to queued transfers that start afterwards. Apple and Android share the core policy,
+  settings UI and executor wiring.
 - **Partial files** keep platform-supplied resume data; resume data older than 7 days, or rejected by
   the platform, causes a restart from zero rather than a stuck row.
 - **Apple network policy.** With Download Over Cellular off, explicit and automatic downloads
@@ -11128,10 +11128,11 @@ boundaries are recorded in [connections](../../dulcet-api/connections.md).
 OBSERVED evidence is limited to focused common/JVM tests during this implementation stage;
 per-platform native cut-listener proofs and FEATURES promotion remain pending. Existing
 network-cost permission, reconnect scheduling, endpoint breakers and 429 floors remain the
-consumer's admission constraints. DECIDED 2026-11-02: keep Android WorkManager CONNECTED and
-Apple URLSession cellular, expensive and constrained flags across recovery. Source inspection
-finds no Wi-Fi-only preference; adding one is outside phase 2 advanced preference UI. Recovery
-cannot bypass a platform permission that denied the original work. Automatic selection does not retry ambiguous writes.
+consumer's admission constraints. DECIDED 2026-11-02 (updated for Wi-Fi-only downloads):
+Android WorkManager uses UNMETERED by default (CONNECTED when Download over mobile data is on or
+Download now is chosen) and Apple URLSession keeps cellular, expensive and constrained flags across
+recovery. Recovery cannot bypass a platform permission that denied the original work. Automatic
+selection does not retry ambiguous writes.
 Validated HTTP 401/403/429 headers remain semantic refusals if their body is lost, including
 429's Retry-After. The Apple strict source ends those refusals without needing media bytes,
 and the resource validator retains the status rather than reporting an alias transport failure.

@@ -174,6 +174,13 @@ class PlaybackService : MediaLibraryService() {
                     ?: AndroidDownloads.controller(service)?.takeIf { it.matchesAccount(endpoint) }?.also { heldDownloads = it; it.setProtectedRawIds(protectedItems) }
                 override suspend fun localPlan(rawId: String) = withContext(Dispatchers.IO) { downloads()?.localPlan(rawId) }
                 override suspend fun acquireLocalPlan(rawId: String) = withContext(Dispatchers.IO) { downloads()?.acquireLocalPlan(rawId) }
+                override suspend fun acquireLocalPlan(
+                    rawId: String,
+                    requestedQuality: com.legitimateapps.dulcet.core.StreamingQuality,
+                    allowLowerQualityFallback: Boolean,
+                ) = withContext(Dispatchers.IO) {
+                    downloads()?.acquireLocalPlan(rawId, requestedQuality, allowLowerQualityFallback)
+                }
                 // A downloaded song's title, artist and album, kept with its download (§16.13).
                 override suspend fun localTrack(rawId: String) = withContext(Dispatchers.IO) { downloads()?.localTrack(rawId) }
                 override fun setProtectedRawIds(rawIds: Set<String>) { protectedItems = rawIds.toSet(); heldDownloads?.setProtectedRawIds(rawIds) }

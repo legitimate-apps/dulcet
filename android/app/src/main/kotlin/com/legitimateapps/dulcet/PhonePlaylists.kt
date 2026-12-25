@@ -71,6 +71,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.legitimateapps.dulcet.core.AndroidDownloadStatus
 import com.legitimateapps.dulcet.core.AndroidLibraryEntity
 import com.legitimateapps.dulcet.core.AndroidLibraryEntityKind
 import com.legitimateapps.dulcet.core.AndroidLibraryFreshness
@@ -79,6 +80,12 @@ import com.legitimateapps.dulcet.core.AndroidLibraryItemsState
 import com.legitimateapps.dulcet.core.AndroidLibraryPlayability
 import com.legitimateapps.dulcet.core.AndroidPlaylistEditRecord
 import com.legitimateapps.dulcet.core.AndroidPlaylistEditResult
+import com.legitimateapps.dulcet.downloads.AccountDownloadRequests
+import com.legitimateapps.dulcet.downloads.DownloadRequests
+import com.legitimateapps.dulcet.downloads.downloadItem
+import com.legitimateapps.dulcet.downloads.playlistDownloadLine
+import com.legitimateapps.dulcet.downloads.rememberDownloadStatuses
+import com.legitimateapps.dulcet.downloads.rememberPlaylistDownload
 import com.legitimateapps.dulcet.library.LibraryObservation
 import com.legitimateapps.dulcet.library.PlaylistQuestion
 import com.legitimateapps.dulcet.library.PlaylistQuestions
@@ -315,11 +322,16 @@ internal fun PlaylistScreen(
     playingRawId: String?,
     actions: PhoneActions,
     myLibrary: MyLibrarySession? = null,
+    downloadRequests: DownloadRequests? = null,
 ) {
+    val context = LocalContext.current
+    val requests = downloadRequests ?: remember(context) { AccountDownloadRequests.of(context) }
+    val downloads = rememberDownloadStatuses(requests)
     val created by session.createdPlaylists.collectAsState()
     LaunchedEffect(created[rawId]) { created[rawId]?.let { actions.followPlaylist(rawId, it) } }
     val surface = rememberSurface(session, "playlist:$rawId") { openPlaylist(rawId) }
     val publication by surface.state.collectAsState()
+    val playlistDownload = rememberPlaylistDownload(rawId, key = publication?.sequence, requests = requests)
     val observation by session.observation.collectAsState()
     val outcomes by session.playlistOutcomes.collectAsState()
     val questions by session.playlistQuestions.asking.collectAsState()
@@ -387,12 +399,23 @@ internal fun PlaylistScreen(
                     }
                 }
                 if (playlist?.keepable == true && myLibrary != null) KeepPlaylistButton(playlist, myLibrary)
-                if (playlist != null && (playlist.mayRename || playlist.mayPublish || playlist.mayDelete || (playlist.keepable && playlist.inMyLibrary))) {
+                if (playlist != null) {
                     Box {
                         IconButton(onClick = { menu = true }, modifier = Modifier.testTag("playlist.menu")) {
                             Icon(DulcetIcons.MoreVert, stringResource(R.string.playlist_track_menu))
                         }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            val wanted = playlistDownload?.wanted == true
+                            if (!wanted) PhoneMenuItem(
+                                text = { Text(stringResource(SharedR.string.download_album)) },
+                                leadingIcon = { Icon(DulcetIcons.Download, null) },
+                                onClick = { menu = false; requests.setPlaylistDownload(rawId, true) },
+                                modifier = Modifier.testTag("playlist.download"))
+                            if (wanted && (playlistDownload?.waitingForWiFiCount ?: 0) > 0) PhoneMenuItem(
+                                text = { Text(stringResource(SharedR.string.download_now)) },
+                                leadingIcon = { Icon(DulcetIcons.Download, null) },
+                                onClick = { menu = false; requests.downloadPlaylistNow(rawId) },
+                                modifier = Modifier.testTag("playlist.downloadNow"))
                             if (playlist.mayRename) PhoneMenuItem(text = { Text(stringResource(R.string.playlist_rename)) },
                                 leadingIcon = { Icon(DulcetIcons.Edit, null) },
                                 onClick = { menu = false; renaming = true }, modifier = Modifier.testTag("playlist.rename"))
@@ -409,7 +432,12 @@ internal fun PlaylistScreen(
                                 leadingIcon = { Icon(if (playlist.inServerLibrary) DulcetIcons.Close else DulcetIcons.Add, null) },
                                 onClick = { menu = false; session.playlists.setInServerLibrary(rawId, !playlist.inServerLibrary, ::answered) },
                                 modifier = Modifier.testTag("playlist.publish"))
-                            if (playlist.mayDelete && (playlist.mayRename || playlist.mayPublish || !playlist.local)) HorizontalDivider()
+                            if (wanted || playlist.mayDelete) HorizontalDivider()
+                            if (wanted) PhoneMenuItem(
+                                text = { Text(stringResource(SharedR.string.download_album_remove)) },
+                                leadingIcon = { Icon(DulcetIcons.Delete, null) },
+                                onClick = { menu = false; requests.setPlaylistDownload(rawId, false) },
+                                modifier = Modifier.testTag("playlist.download.remove"))
                             if (playlist.mayDelete) PhoneMenuItem(text = { Text(stringResource(R.string.playlist_delete), color = MaterialTheme.colorScheme.error) },
                                 leadingIcon = { Icon(DulcetIcons.Delete, null, tint = MaterialTheme.colorScheme.error) },
                                 onClick = { menu = false; deleting = true }, modifier = Modifier.testTag("playlist.delete"))
@@ -469,6 +497,9 @@ internal fun PlaylistScreen(
                     Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         val ownerLine = resources.playlistOwnerLine(playlist)
                         val pendingLine = resources.playlistPendingLine(playlist)
+                        val downloadStatus = resources.playlistDownloadLine(playlistDownload)
+                        val playlistWaitingWiFi = playlistDownload != null && playlistDownload.wanted &&
+                            playlistDownload.waitingForWiFiCount > 0 && playlistDownload.waitingForWiFiCount == playlistDownload.pendingCount
                         LibraryDetailHeader(
                             title = playlist.name,
                             titleTag = "playlist.title",
@@ -484,21 +515,33 @@ internal fun PlaylistScreen(
                                     ?.let { pluralStringResource(R.plurals.album_song_count, it, it) },
                                 playlist.durationMilliseconds?.takeIf { it > 0 }?.let { longDuration(it) },
                             ).metadataLine(),
-                            status = if (ownerLine == null && pendingLine == null) null else {
+                            statusLine = downloadStatus,
+                            statusLineTag = downloadStatus?.let { "playlist.download.status" },
+                            status = if (ownerLine == null && pendingLine == null && !playlistWaitingWiFi) null else {
                                 {
-                                    // One ownership/pending line, never both: a local playlist's owner line
-                                    // already says it is not on the server.
-                                    val line = ownerLine ?: pendingLine!!
-                                    Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        if (pendingLine != null || playlist.local) {
-                                            Icon(DulcetCloudOff, null, Modifier.size(16.dp),
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            Spacer(Modifier.size(6.dp))
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        if (ownerLine != null || pendingLine != null) {
+                                            // One ownership/pending line, never both: a local playlist's owner line
+                                            // already says it is not on the server.
+                                            val line = ownerLine ?: pendingLine!!
+                                            Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                if (pendingLine != null || playlist.local) {
+                                                    Icon(DulcetCloudOff, null, Modifier.size(16.dp),
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                    Spacer(Modifier.size(6.dp))
+                                                }
+                                                Text(line, style = MaterialTheme.typography.bodyMedium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                                    modifier = Modifier.weight(1f, fill = false).testTag(if (ownerLine != null) "playlist.owner" else "playlist.pending"))
+                                            }
                                         }
-                                        Text(line, style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                                            modifier = Modifier.weight(1f, fill = false).testTag(if (ownerLine != null) "playlist.owner" else "playlist.pending"))
+                                        if (playlistWaitingWiFi) {
+                                            TextButton(
+                                                onClick = { requests.downloadPlaylistNow(rawId) },
+                                                modifier = Modifier.testTag("playlist.downloadNow.inline"),
+                                            ) { Text(stringResource(SharedR.string.download_now)) }
+                                        }
                                     }
                                 }
                             },
@@ -540,6 +583,10 @@ internal fun PlaylistScreen(
                                     onFavourite = { session.toggleFavourite(AndroidLibraryEntity(AndroidLibraryEntityKind.Track, track.rawId)) },
                                     favouriteTag = "playlist.entry.$position.favourite",
                                     onAddToPlaylist = { actions.addToPlaylist(PlaylistAddition.Songs(listOf(track.rawId), track.title.orEmpty(), track.artworkKey)) },
+                                    download = TrackDownload(downloads[track.rawId],
+                                        onDownload = { requests.download(listOf(track)) }.takeIf { track.downloadItem() != null },
+                                        onRemove = { requests.remove(listOf(track.rawId)) },
+                                        onDownloadNow = { requests.downloadNow(listOf(track)) }.takeIf { track.downloadItem() != null }),
                                     queue = actions.playlistTrackQueue(track, playlist),
                                     onRate = { session.setRating(AndroidLibraryEntity(AndroidLibraryEntityKind.Track, track.rawId), it) }) {
                                     note = null
@@ -588,13 +635,14 @@ private fun PlaylistEntryRow(
     onFavourite: (() -> Unit)?,
     favouriteTag: String?,
     onAddToPlaylist: (() -> Unit)?,
+    download: TrackDownload?,
     queue: TrackQueue?,
     onRate: ((Int) -> Unit)?,
     onClick: () -> Unit,
 ) {
     TrackRow(track, 0, playing, modifier, onUnavailable,
         onFavourite = onFavourite, favouriteTag = favouriteTag,
-        onAddToPlaylist = onAddToPlaylist, queue = queue, onRate = onRate,
+        onAddToPlaylist = onAddToPlaylist, download = download, queue = queue, onRate = onRate,
         artwork = { Artwork(account, track.artworkKey, track.title.orEmpty(), DulcetSizes.rowArt, entity = ArtworkEntity.Song) }, onClick = onClick)
 }
 
