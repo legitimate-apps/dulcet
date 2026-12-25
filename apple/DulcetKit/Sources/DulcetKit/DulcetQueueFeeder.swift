@@ -275,7 +275,7 @@ final class DulcetQueueFeeder {
     }
 }
 
-private extension DulcetLibraryQuery {
+extension DulcetLibraryQuery {
     /// The page whose sort and filter this list follows.
     var category: String? {
         switch request.kind {
