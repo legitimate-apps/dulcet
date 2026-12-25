@@ -35,6 +35,12 @@ fun streamingHandlers(ctx: ServerContext): Map<String, Handler> {
     }
     return mapOf(
         "getDulcetStreaming" to handler { c -> answer(c) },
+        "getDulcetStreamingFinds" to handler { c ->
+            extensionReply("dulcetStreamingFinds", j(
+                "brings" to ctx.radio.brings(c.required("station")),
+                "song" to ctx.radio.shown(c.user.id, c.required("station")).map { j("id" to it.id, "title" to it.title, "artist" to it.artist, "coverArt" to it.id, "playable" to ctx.serviceSongs.isId(it.id)) },
+            ))
+        },
         "orderDulcetStreaming" to handler { c -> services.order(c.user.id, c.params("id")); answer(c) },
         "disconnectDulcetStreaming" to handler { c -> services.disconnect(c.user.id, c.required("id")); answer(c) },
         "connectDulcetStreaming" to handler { c ->

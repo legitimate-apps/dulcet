@@ -613,11 +613,18 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         var similar = 0L
         fun mine(count: Int) = station.play(pinned, count).also { similar = it.second }.first
         // Unheard, Keep Going and the decades are the library's own; the others also bring songs from the services, to those who have them.
-        val songs = if (station.id.substringBefore(':') !in MIXED) mine(offset + size).drop(offset)
+        val songs = if (!brings(station.id)) mine(offset + size).drop(offset)
             else ctx.serviceSongs.station(user, station.id, "${pinned.random}~${pinned.since}", pinned.seed(station.id, -2), offset, size, { leading(library, station.id) }, ::mine)
         ctx.radioSkips.given(user, station.id, pinned.random, offset, songs)
         return Page(station.id, station.title, pinned.text(pinned.similar ?: similar), songs)
     }
+
+    /** Whether a station with this [id] also plays songs of streaming services, to those who have one. */
+    fun brings(id: String) = id.substringBefore(':') in MIXED
+
+    /** Songs the library doesn't have that this station plays with a streaming service, or would play; none where a station is the library's own. */
+    suspend fun shown(user: String, id: String): List<com.legitimateapps.dulcet.server.streaming.ServiceSongs.Shown> =
+        if (!brings(id)) emptyList() else ctx.serviceSongs.shown(user, id) { leading(library(user), id) }
 
     /** The artists an artist's or a genre's station is about, strongest first. */
     private fun leading(library: RadioLibrary, station: String): List<TasteArtist> {

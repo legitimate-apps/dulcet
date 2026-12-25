@@ -8,6 +8,7 @@ follow [Discover](dulcet-discover-extension.md).
 | Method | Parameters | Response child |
 |---|---|---|
 | `getDulcetStreaming` | none | `dulcetStreaming` |
+| `getDulcetStreamingFinds` | `station` | `dulcetStreamingFinds` |
 | `orderDulcetStreaming` | repeated `id`, the first one asked first | the same |
 | `disconnectDulcetStreaming` | `id` | the same |
 | `connectDulcetStreaming` | `service` | `dulcetStreamingStep` |
@@ -36,6 +37,13 @@ Read the step again every two seconds during `open` and `wait`. `until` is when 
 `values`, a JSON object of field keys; send them as a form POST, never in an address. At Apple Music's `open` step
 there is also a `developerToken`: an app that can sign in with it on the device answers with
 `{"music-user-token": "…"}` and needs no page.
+
+**What a service would bring.** `getDulcetStreamingFinds` answers for a `station` of [Radio](dulcet-radio-extension.md) with
+`brings`, whether that station plays songs of streaming services at all, and up to three `song[]`, each with `id`, `title`,
+`artist`, `playable` and a `coverArt` for `getCoverArt`. To somebody without a service they are
+songs the library lacks that this station would play beside its own, found in the open catalogue; they can be shown and
+not played. Once a service is connected the same songs are looked for there first, and the call answers as soon as one can play,
+within eight seconds. A new `session` of that station then opens with it.
 
 **What somebody plays elsewhere.** `setDulcetStreamingTaste` takes `artists`, a JSON object of up to 200 artist names
 with a weight above 0, as an app counted them in the music library on the device; `{}` forgets them. They decide whom
