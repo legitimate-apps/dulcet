@@ -72,6 +72,8 @@ public struct DulcetPlaybackPlan: Sendable, CustomStringConvertible, CustomDebug
     public let expectedContainer: DulcetAudioContainer
     public let resource: any DulcetPlaybackResource
     public let metadata: DulcetNowPlayingMetadata
+    /// A server can send just the remainder. The decoder starts at zero within it.
+    public var mediaTimeOffset: TimeInterval = 0
     /// By the catalogue, before the song is open.
     public var duration: TimeInterval?
     /// The cover the owner already holds for this track, so the system's first Now Playing entry

@@ -692,7 +692,9 @@ extension DulcetPresentationStore {
     /// An album's or a playlist's tracks, read from the reader, then played or queued.
     func resolveAndPlay(_ item: DulcetReaderItem, shuffle: Bool) {
         guard let query = item.trackListQuery else { return }
+        let stillWanted = beginReaderPlay()
         librarySession?.resolveTracks(of: query) { [weak self] tracks, window in
+            guard stillWanted() else { return }
             self?.playReaderTracks(
                 tracks,
                 shuffle: shuffle,
@@ -751,7 +753,9 @@ extension DulcetPresentationStore {
                 first: song, store: self)
             return
         }
+        let stillWanted = beginReaderPlay()
         resolveStation(seed: seed) { [weak self] tracks, _ in
+            guard stillWanted() else { return }
             guard let self, self.librarySession?.account?.providerInstanceID == seed.providerInstanceID else { return }
             DulcetUIProofMarkers.record("station-play:" + tracks.map { $0.id.rawID }.joined(separator: ","))
             self.playReaderTracks(
@@ -771,7 +775,9 @@ extension DulcetPresentationStore {
         sourceID: DulcetProviderItemID,
         sourceName: String
     ) {
+        let stillWanted = beginReaderPlay()
         func read(_ remaining: ArraySlice<DulcetLibraryQuery>, into collected: [DulcetTrack]) {
+            guard stillWanted() else { return }
             guard let query = remaining.first else {
                 return playReaderTracks(collected, shuffle: shuffle, sourceKind: .artist, sourceID: sourceID, sourceName: sourceName)
             }
@@ -788,8 +794,10 @@ extension DulcetPresentationStore {
     /// The albums of a list one after another, from its first, wherever the list has been moved to.
     func playAlbums(from model: DulcetLibraryWindowModel, sourceName: String) {
         guard let window = model.window else { return }
+        let stillWanted = beginReaderPlay()
         readTop(of: model.query, shown: window, count: Self.playedAlbumsLimit) { [weak self] top in
-            self?.playAlbums(top, of: model.query, sourceName: sourceName)
+            guard stillWanted() else { return }
+            self?.playAlbums(top, of: model.query, sourceName: sourceName, stillWanted: stillWanted)
         }
     }
 
@@ -804,13 +812,14 @@ extension DulcetPresentationStore {
         reader.readOn(list, after: [], offset: 0, count: count, sort: place.sort, filter: place.filter) { completion($0 ?? here) }
     }
 
-    private func playAlbums(_ top: DulcetListRun, of list: DulcetLibraryQuery, sourceName: String) {
+    private func playAlbums(_ top: DulcetListRun, of list: DulcetLibraryQuery, sourceName: String,
+                            stillWanted: @escaping @MainActor () -> Bool) {
         let queries = top.items.compactMap(\.trackListQuery)
         var read: [Int: [DulcetTrack]] = [:]
         for (position, query) in queries.enumerated() {
             librarySession?.resolveTracks(of: query) { [weak self] tracks, _ in
                 read[position] = tracks
-                guard read.count == queries.count, let self else { return }
+                guard read.count == queries.count, stillWanted(), let self else { return }
                 let queued = queries.indices.flatMap { read[$0] ?? [] }
                 self.playReaderTracks(queued, sourceKind: .library, sourceID: nil, sourceName: sourceName)
                 guard let session = self.librarySession else { return }
@@ -823,7 +832,9 @@ extension DulcetPresentationStore {
     /// Songs from its first, wherever the list has been moved to.
     func playSongs(from model: DulcetLibraryWindowModel, sourceName: String) {
         guard let window = model.window else { return }
+        let stillWanted = beginReaderPlay()
         readTop(of: model.query, shown: window, count: 500) { [weak self] top in
+            guard stillWanted() else { return }
             let tracks = top.items.compactMap(\.playableTrack).filter { $0.availability == .playable }
             guard let first = tracks.first else { return }
             self?.playSong(first, inSongs: tracks, from: .songs(model.query), sourceName: sourceName) { _ in (top.passed, top.nextOffset) }
@@ -935,8 +946,9 @@ extension DulcetPresentationStore {
         title: String,
         completion: @escaping @MainActor (DulcetQueueAddition?) -> Void
     ) {
+        let sameQueue = currentQueueCheck()
         librarySession?.resolveTracks(of: query) { [weak self] tracks, window in
-            guard let self else { return }
+            guard let self, sameQueue() else { return completion(nil) }
             guard !tracks.isEmpty else {
                 self.librarySession?.post(self.connectionTrouble ?? DulcetStrings.readerNothingPlayable)
                 completion(nil)
@@ -1035,7 +1047,9 @@ extension DulcetPresentationStore {
     }
 
     private func resolveAndPlayAlbumRow(_ row: DulcetReaderSearchRow) {
+        let stillWanted = beginReaderPlay()
         librarySession?.resolveTracks(of: .album(rawID: row.id.rawID)) { [weak self] tracks, window in
+            guard stillWanted() else { return }
             self?.playReaderTracks(
                 tracks, sourceKind: .album, sourceID: row.id,
                 sourceName: window.header?.displayTitle ?? row.result.displayTitle
@@ -4483,7 +4497,9 @@ extension DulcetPresentationStore {
     func playDiscoverAlbum(_ album: DulcetDiscoverLibraryRef, title: String, from song: DulcetDiscoverLibraryRef? = nil, shuffle: Bool = false) {
         guard let session = librarySession, album.providerInstanceId == session.account?.providerInstanceID else { return }
         let id = DulcetProviderItemID(providerInstanceID: album.providerInstanceId, rawID: album.id)
+        let stillWanted = beginReaderPlay()
         session.resolveTracks(of: .album(rawID: album.id)) { [weak self] tracks, window in
+            guard stillWanted() else { return }
             let start = song.flatMap { song in tracks.first { $0.id.rawID == song.id } }
             // A copy of the song from another album.
             if let song, start == nil { self?.openDiscoverLibrary(song); return }

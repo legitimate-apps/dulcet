@@ -822,6 +822,15 @@ public class ApplePlaybackQueueClient private constructor(
         controllerOrThrow().startCurrent()
     }
 
+    public fun selectedResumePositionMilliseconds(): Long = try {
+        ensureOpen()
+        val snapshot = controllerOrThrow().snapshot()
+        val selected = snapshot.currentIndex?.let { snapshot.entries.getOrNull(it) }
+        selected?.let { resumePositions?.restore(it.itemId)?.inWholeMilliseconds } ?: 0L
+    } catch (_: Throwable) {
+        0L
+    }
+
     /**
      * Previous with no session: the selected entry again from the top, as a new session, clearing
      * its saved position (§15.5) -- a restart, not the resumption Play makes ([startCurrent]).

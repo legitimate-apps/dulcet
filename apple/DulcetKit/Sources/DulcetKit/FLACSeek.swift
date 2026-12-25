@@ -87,7 +87,7 @@ struct FLACIndex: Sendable {
         guard assignment <= 10, (assignment >= 8 ? 2 : assignment+1) == channels,
               depth == 0 || Self.depths[depth] == bits,
               r < Self.rates.count, r == 0 || Self.rates[r] == rate,
-              Self.blocks[size] == block || size == 6 || size == 7 else { return nil }
+              size != 0 else { return nil }
         let first = b[i+4], n = (~first).leadingZeroBitCount
         guard n != 1, n <= 6, i+4+max(n,1) < b.count else { return nil }
         var frame = Int(first & (127 >> n))
@@ -103,7 +103,7 @@ struct FLACIndex: Sendable {
             frameSamples = size == 6 ? Int(b[j])+1 : Int(b[j])*256+Int(b[j+1])+1
             j += size == 6 ? 1 : 2
         }
-        guard frameSamples == block || frame * block + frameSamples == samples else { return nil }
+        guard frameSamples == min(block, samples - frame * block) else { return nil }
         guard frame >= [0,0,128,2048,65536,2097152,67108864][n], frame*block < samples,
               Self.crc(b[i..<j], width: 8, polynomial: 7) == b[j] else { return nil }
         return frame
@@ -629,6 +629,12 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
                    bytes[(end-32)...].starts(with: "APETAGEX".utf8) { end -= 32 }
             }
         }
-        return min(end, bytes.count)
+        // A tag signature can be part of the samples. Keep a complete frame, and trim only
+        // when the proposed boundary itself ends a frame with a valid checksum.
+        guard end < bytes.count, end - start >= 10,
+              FLACIndex.crc(bytes[start..<end], width: 16, polynomial: 0x8005) == 0,
+              footer != nil || FLACIndex.crc(bytes[start...], width: 16, polynomial: 0x8005) != 0
+        else { return bytes.count }
+        return end
     }
 }

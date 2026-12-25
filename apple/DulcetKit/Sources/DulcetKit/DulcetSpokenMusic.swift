@@ -480,7 +480,7 @@ extension DulcetSystemActions {
     public func play(_ match: DulcetSpokenMatch, shuffle: Bool = false, repeats: DulcetRepeatMode? = nil) async throws {
         // Asking for an artist every morning shouldn't start with the same song every morning.
         let shuffle = shuffle || match.kind == .artist || match.kind == .genre
-        let choice = store?.playbackChoice
+        let choice = store?.notePlaybackChoice()
         var songs = try await songs(of: match, startingQueue: true)
         Self.log.notice("start stage spoken songs \(songs.first.count, privacy: .public)")
         try enqueue(songs.first, kind: match.source, name: match.title, id: match.sourceID, shuffle: shuffle, after: choice)
@@ -517,10 +517,12 @@ extension DulcetSystemActions {
 
     /// "Play Hurt next."
     public func add(_ match: DulcetSpokenMatch, next: Bool) async throws {
+        guard let store else { throw Failure.unavailable }
+        let sameQueue = store.currentQueueCheck()
         let songs = try await songs(of: match)
         var tracks = songs.first
         if let rest = songs.rest { for await more in rest { tracks += more } }
-        try enqueue(tracks, kind: match.source, name: match.title, id: match.sourceID, next: next)
+        try enqueue(tracks, kind: match.source, name: match.title, id: match.sourceID, next: next, into: sameQueue)
     }
 
     /// What can start now, and what comes behind it.
@@ -611,8 +613,10 @@ extension DulcetSystemActions {
         _ = try await readySession()
         guard let store else { throw Failure.connect }
         guard let track = store.snapshot.nowPlaying?.current else { throw Failure.nothingPlaying }
+        let choice = next == nil ? store.notePlaybackChoice() : nil, sameQueue = store.currentQueueCheck()
         let songs = try await window(.listenNowStation(track.id)).playableTracks
-        try enqueue(songs, kind: DulcetPlaybackSource.station.kind, name: DulcetStrings.stationName(track.title), id: DulcetPlaybackSource.station.id, next: next)
+        try enqueue(songs, kind: DulcetPlaybackSource.station.kind, name: DulcetStrings.stationName(track.title), id: DulcetPlaybackSource.station.id,
+                    after: choice, next: next, into: sameQueue)
     }
 }
 

@@ -139,6 +139,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private var mediaBindingWillChangeHandler: (@MainActor (DulcetPlaybackAccount) -> Void)?
     private var mediaBindingWillBeReplacedHandler: (@MainActor () -> Void)?
     private var pendingTracks: [(track: DulcetTrack, downloadNow: Bool)] = []
+    private var pendingRemovals: Set<DulcetProviderItemID> = []
     private var networkReachable = true
     private var scheduleAfterPreparation = false
     // Tests can retain a completed core prepare while a secured delivery wins the race.
@@ -646,6 +647,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         pendingMissingNoticeRawIDs = []
         updatePlaybackProtection()
         pendingTracks = []
+        pendingRemovals = []
         queuePrepareOperation?.cancel()
         queuePrepareOperation = nil
         cancelRetry()
@@ -725,6 +727,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             pendingAutomaticDownloadsEnabled = nil
             protectedPlayback = [:]
             pendingTracks = []
+            pendingRemovals = []
             missingFileRawIDs = []
             pendingMissingNoticeRawIDs = []
             removedTaskIdentifiers.formUnion(knownTasks.keys)
@@ -779,6 +782,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private func requestDownload(_ track: DulcetTrack, downloadNow: Bool) {
         guard downloadsEnabled, track.availability == .playable, !identityRejected,
               let account, track.id.providerInstanceID == account.providerInstanceID else { return }
+        pendingRemovals.remove(track.id)
         missingFileRawIDs.remove(track.id.rawID)
         pendingMissingNoticeRawIDs.remove(track.id.rawID)
         stoppedNoticeRawIDs.remove(track.id.rawID)
@@ -816,7 +820,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
 
     @discardableResult
     func removeDownloads(_ ids: [DulcetProviderItemID]) -> DulcetDownloadRemovalOutcome {
-        guard reconciled, let account, let client else { return .init() }
+        guard let account else { return .init() }
         let matching = ids.filter { $0.providerInstanceID == account.providerInstanceID }
         let rawIDs = Array(Set(matching.map(\.rawID)))
         guard !rawIDs.isEmpty else { return .init() }
@@ -824,7 +828,14 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             missingFileRawIDs.remove(itemID.rawID)
             pendingMissingNoticeRawIDs.remove(itemID.rawID)
         }
-        pendingTracks.removeAll { rawIDs.contains($0.track.id.rawID) && $0.track.id.providerInstanceID == account.providerInstanceID }
+        let removing = Set(matching)
+        pendingTracks.removeAll { removing.contains($0.track.id) }
+        guard reconciled, let client else {
+            pendingRemovals.formUnion(removing)
+            for id in removing { publish(status(for: id), for: id) }
+            notifyDownloadStateChanged()
+            return .init()
+        }
         let outcome = client.removeDownloads(rawIds: rawIDs)
         guard outcome.errorKind == nil else { return .init() }
         let cancelled = Set(outcome.taskIdentifiersToCancel)
@@ -1836,6 +1847,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         missingFileRawIDs = []
         pendingMissingNoticeRawIDs = []
         pendingTracks = []
+        pendingRemovals = []
         queuePrepareOperation?.cancel()
         queuePrepareOperation = nil
         cancelRetry()
@@ -1875,6 +1887,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         missingFileRawIDs = []
         pendingMissingNoticeRawIDs = []
         pendingTracks = []
+        pendingRemovals = []
         queuePrepareOperation?.cancel()
         queuePrepareOperation = nil
         cancelRetry()
@@ -1981,6 +1994,11 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         reconciledWithEnrolledConnections = client.connectionsEnrolled
         excludeDownloadRootFromBackup()
         updatePlaybackProtection()
+        if !pendingRemovals.isEmpty {
+            let removals = pendingRemovals
+            pendingRemovals = []
+            removeDownloads(Array(removals))
+        }
         releaseLocalMediaWaiters()
         let missingOnReconcile = Set(outcome.missingFileRawIds)
         let newlyMissingOnReconcile = missingOnReconcile.subtracting(missingFileRawIDs)

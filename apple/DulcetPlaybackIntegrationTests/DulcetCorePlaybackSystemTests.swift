@@ -17,6 +17,19 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
     /// process, so a fixed provider would let one test's queue decide what another test sees.
     private let provider = "system-provider-\(UUID().uuidString)"
 
+    func testPendingAdditionBelongsToTheQueueAcrossNextButNotReplacement() async throws {
+        let fixture = makeFixture(tracks: ["a", "b"])
+        let intent = fixture.intent(startIndex: 0)
+        fixture.controller.replaceQueueAndPlay(intent)
+        _ = try await fixture.waitForPrepare(rawID: "a")
+        let queue = fixture.controller.queueGeneration
+        fixture.controller.send(.next)
+        _ = try await fixture.waitForPrepare(rawID: "b", after: 1)
+        XCTAssertEqual(fixture.controller.queueGeneration, queue)
+        fixture.controller.replaceQueueAndPlay(intent)
+        XCTAssertNotEqual(fixture.controller.queueGeneration, queue)
+    }
+
     func testRemotePreviousUsesThePendingScrubPosition() async throws {
         let fixture = try await previousFixture(index: 1, position: 1)
         fixture.engine.holdSeekCompletions = true

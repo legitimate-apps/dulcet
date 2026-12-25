@@ -3807,7 +3807,11 @@ extension DulcetAccountDataSource: DulcetDownloadStateReading {
     }
 }
 
-extension DulcetAccountDataSource: DulcetLibraryNavigating {
+extension DulcetAccountDataSource: DulcetLibraryNavigating, DulcetQueueIdentifying {
+    public var queueGeneration: Int {
+        (playbackController as? any DulcetQueueIdentifying)?.queueGeneration ?? 0
+    }
+
     /// Resolves against the library read that is held, never against the network: a link is
     /// offered only for an artist the library already lists, so following it cannot start a read
     /// that ends on an error page.

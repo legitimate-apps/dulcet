@@ -80,6 +80,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     private weak var remoteCommandRouter: (any DulcetRemotePlaybackCommandRouting)?
     private var remoteCommandCapabilities: DulcetRemoteCommandCapabilities
     private var listener: DulcetPlaybackEventHandler?
+    private var outputLostWithoutItem: (@Sendable () -> Void)?
     private var current: PlayerItemContext? {
         didSet {
             if current !== oldValue {
@@ -489,6 +490,10 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         old.removeAllItems()
         observePlayer()
         group?.join(player)
+    }
+
+    public func setOutputLostWithoutItemHandler(_ handler: (@Sendable () -> Void)?) {
+        performOnQueueSynchronously { self.outputLostWithoutItem = handler }
     }
 
     public func setEventListener(_ listener: DulcetPlaybackEventHandler?) {
@@ -949,8 +954,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             )
             publishNowPlaying(
                 plan: plan,
-                duration: current.duration,
-                position: currentPosition(for: current),
+                duration: current.systemDuration,
+                position: current.plan.mediaTimeOffset + currentPosition(for: current),
                 seekability: current.seekability,
                 isPlaying: current.playRequested
             )
@@ -1326,7 +1331,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
                 // An immediate replacement or withdrawal has no need to write the old entry again.
                 systemMediaControls.updateTransport(
                     sessionID: current.plan.playbackSessionID,
-                    position: position,
+                    position: current.plan.mediaTimeOffset + position,
                     rate: 0,
                     isPlaying: false
                 )
@@ -1905,7 +1910,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         fresh.recoveredReset = true
         fresh.lastSampledPosition = checkpoint
         fresh.pendingSeek = pending
-        fresh.systemDurationHint = old.duration
+        fresh.systemDurationHint = old.systemDuration
         fresh.progressStartWallClock = old.progressStartWallClock
         fresh.progressBegan = old.progressBegan
         fresh.pausedAfterProgress = old.pausedAfterProgress
@@ -2885,6 +2890,9 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         default: break
         }
         guard let current else {
+            if case .routeChanged(_, _, becomingNoisy: true) = event {
+                outputLostWithoutItem?()
+            }
             if case .externalPlaybackBegan = event, pendingPausedSelection != nil {
                 stop(reason: .user, withdrawsSystemEntry: .immediately)
             }
@@ -2980,8 +2988,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     private func publishNowPlaying(_ context: PlayerItemContext) {
         publishNowPlaying(
             plan: context.plan,
-            duration: context.duration ?? context.systemDurationHint,
-            position: context.seekTarget ?? currentPosition(for: context),
+            duration: context.systemDuration,
+            position: context.plan.mediaTimeOffset + (context.seekTarget ?? currentPosition(for: context)),
             seekability: context.seekability,
             isPlaying: context.playRequested && !context.endEmitted
         )
@@ -3024,8 +3032,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             guard current === context else { return }
             publishNowPlaying(
                 plan: context.plan,
-                duration: context.duration ?? context.systemDurationHint,
-                position: context.seekTarget ?? currentPosition(for: context),
+                duration: context.systemDuration,
+                position: context.plan.mediaTimeOffset + (context.seekTarget ?? currentPosition(for: context)),
                 seekability: context.seekability,
                 isPlaying: isPlaying
             )
@@ -3033,7 +3041,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         }
         systemMediaControls.updateTransport(
             sessionID: context.plan.playbackSessionID,
-            position: context.seekTarget ?? currentPosition(for: context),
+            position: context.plan.mediaTimeOffset + (context.seekTarget ?? currentPosition(for: context)),
             rate: rateOverride ?? systemRate(for: context),
             isPlaying: isPlaying
         )
@@ -3457,6 +3465,9 @@ private final class PlayerItemContext: @unchecked Sendable {
     var lastSampleMonotonic: DulcetMonotonicInstant?
     var duration: TimeInterval?
     var systemDurationHint: TimeInterval?
+    var systemDuration: TimeInterval? {
+        duration.map { $0 + plan.mediaTimeOffset } ?? systemDurationHint ?? (plan.mediaTimeOffset > 0 ? plan.duration : nil)
+    }
     var seekability: DulcetPlaybackSeekability = .unknown
     // Ready can precede duration. Byte ranges allow restoration before the
     // scrubber has a duration, even if one never arrives.

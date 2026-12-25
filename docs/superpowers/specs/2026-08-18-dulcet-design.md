@@ -1966,7 +1966,9 @@ default. The preference is:
   User-initiated server-offset seeking remains unavailable. Phase-2 automatic route recovery
   resumes Automatic MP3 by range. Explicit caps may use advertised legacy
   `transcodeOffset:1` to resolve a new remainder at the confirmed position. That remainder
-  does not support interactive seeking. A source already within the cap is not transcoded
+  does not support interactive seeking. The system player and the app show elapsed time and duration
+  from the start of the whole song. Only the decoder counts from the start of the remainder.
+  A source already within the cap is not transcoded
   (above), so the cost falls only on songs a cap actually shrinks.
 - **A cap makes preloads transcoded.** A preload under a cap is a transcode, and it counts against
   the §12.8 budget. The first `Server.Busy` attributable to a preload stops transcoded preloads, and
@@ -2048,7 +2050,9 @@ Format, frame number and both CRCs are a boundary heuristic. Deliberately
 constructed subframe data can imitate a boundary. On damage, retain real
 bytes up to the slot limit and search for the next valid frame. Never change
 representations or synthesize audio. A decoder can still stop on bad data.
-Exclude trailing ID3v1 and APE tags. Limit source blocks to 8 MiB per reader.
+The last frame may use any valid block size code for the exact remaining samples. Exclude trailing
+ID3v1 and APE tags only at a verified frame end. Keep the frame when in doubt. Limit source blocks
+to 8 MiB per reader.
 
 Both server protocols, downloads and whole-cache hits share this path.
 Reset the repeated-range allowance for every accepted FLAC seek. Only the
@@ -2286,6 +2290,8 @@ Listing route and interruption events is not a policy. The normative policy:
   `setAudioAttributes(attrs, handleAudioFocus = true)` so Media3 owns focus. Transient loss ducks or
   pauses per the system's request; **permanent loss pauses and does not auto-resume.**
 - **Becoming noisy** (headphones unplugged, Bluetooth disconnect) pauses on every platform.
+  On Apple this withdraws Play even before the first item opens and while a station waits for more
+  songs. An answer or a reconnect alone cannot start the queue again.
 - **tvOS/HDMI route changes** are treated as route changes, not interruptions.
 - **Another controller starting playback** (a system media control, another app's session) is handled
   by pausing and finalizing the current session.
@@ -2314,8 +2320,9 @@ after an end, Try Again, a song that waited for the sign-in (2026-12-22), and on
 that route recovery makes by itself (2026-12-24). On tvOS that restart opens paused and is played at Ready:
 nothing shows the song that waits there, and each of many tries would read as a song playing.
 
-**A song that waits for its server keeps the display (iOS and macOS, 2026-12-24).** When the song before it has ended
-or fallen silent and nothing of the next one is here, the system entry is the next song at once: title, cover, playing,
+**A song that waits for its server keeps the display (iOS and macOS, 2026-12-24).** A prepared song
+takes over directly. Otherwise a skip silences the outgoing song and gives the new selection the
+system controls as soon as the queue accepts it. Its entry shows the title and cover when known, playing,
 rate 0. The audio session stays active past the grace period without a queue (§12.9), and the opening silence below
 runs, so the app stays in the background and the song starts by itself when the line is back. Each try of route
 recovery takes over from that entry as playing. Pause, a call and a lost output turn it into a paused one; when
@@ -2473,7 +2480,8 @@ and the next entry gets a new session and attempt. It records no play for the fa
 what §15.2 already evaluated at its failure, and it does not touch the Try Again rules. A restore
 starts no sound; once the person plays, the queue plays on past a failed entry. So a queue restored
 paused moves past an entry that fails before the person plays still paused, and hands that on to
-the next entry; the person's Play ends it, and from then on a skip plays the next entry. The shell
+the next entry. On Apple a manual or system pause holds across failures even after playback has
+begun. Play or a resumption allowed by the system releases that hold. The shell
 reports that Play to the core as the person presses it (`recordPlayRequested`), whatever the
 engine's readiness: a Play pressed while the entry is still preparing reaches the engine only, which
 reports no `Resumed` before Ready, and a failure can come before Ready. The engine's `Resumed` and
@@ -2705,7 +2713,8 @@ It now keeps the whole contract, as the Apple shell does:
   never a seek or replay target: Previous moves to a prior entry, or does nothing if there is none,
   as Android does after clearing its active plan. Apple publishes that core decision to both the
   button and the retained system Now Playing capabilities; a remote Previous with no action is
-  refused. On Apple with no session, Previous still replays the selected entry from zero. While an Apple
+  refused. On Apple with no session, the selected entry shows the position Play will resume from.
+  Previous returns it to zero and keeps it paused. While an Apple
   restart seek is pending, a second press uses the intended zero position to move back when a prior
   entry exists, without
   changing the observed core position until SeekCompleted. Rejection or SeekFailed clears the
@@ -3386,9 +3395,13 @@ list plays all it shows: an album, a playlist, an artist, a genre, Favorites, Do
 is a server sample of 500 songs, or offline every downloaded song. In CarPlay the 500-song limit
 also applies to a tap in any list, counting the songs before the selection toward that limit.
 
+On Apple a Play that needs a list of songs belongs to the reader and the choice that asked for it.
+A later playback choice cancels the earlier Play even while both lists are loading.
+
 **Editing (revision 106).** Every edit names a `QueueEntryId`, never a track, because a track may
 be queued twice. *Play Next* inserts immediately after the current entry in the order given; *Play
-Later* appends; both start playback only when there is no queue to add to. *Move* places an entry at
+Later* appends; both start playback only when there is no queue to add to. On Apple a pending
+addition follows the queue as songs advance and expires when the queue is replaced. *Move* places an entry at
 a position in the order the listener sees — while shuffled only the playback order moves, so turning
 shuffle off still restores the original order. *Remove* refuses the **current** entry (it would
 either stop the music or silently start something; Next and Pause already say which). *Clear
@@ -3400,7 +3413,9 @@ starts or stops anything except Jump.
 sounds: the entry a skip reaches plays when playback was going as the person skipped, and starts
 paused when it was paused, from any surface -- the in-app buttons, the mini-player and cover swipes,
 the lock screen, Control Center and a headset. Play is the way to start listening. The owner passes
-the play state it shows into the core's `next`/`previous` (`shouldAutoPlay`); a paused skip is a
+the play state it shows into the core's `next`/`previous` (`shouldAutoPlay`). On Apple, Skip on
+a failure keeps the intent at failure unless a pause or lost output has since withdrawn it.
+A paused skip is a
 paused start, so a skip past that entry's own failure stays paused too (§12.12) until the person
 presses Play. Android's controller already kept its play intent across a skip. Jump (tapping a queue
 row) still plays: it is a choice of what to hear now. On iOS every Up Next row carries a reorder
@@ -3680,7 +3695,8 @@ recent library addition, with explicit download requests ahead of automatic work
 Explicit and automatic retention are independent reasons on the same `(server_id, raw_id,
 transcode_profile)` identity. Existing downloads retain explicit ownership. An explicit Download
 also upgrades an automatic or cached file. Where a shell offers Remove Download, it releases explicit
-ownership and retains a file still owned automatically. Removing library membership, or switching Automatic
+ownership and retains a file still owned automatically. On Apple removal cancels in-memory requests
+immediately and releases stored ownership once the download store opens. Removing library membership, or switching Automatic
 Downloads off, releases only automatic ownership; explicit files remain. The current and preloaded
 items remain protected until their playback ownership ends. A removal result names the exact task
 identities the executor cancels; it never authorizes a directory-wide delete.
@@ -3899,7 +3915,8 @@ the switch.
   once. A cancelled or transiently failed operation releases it with `releaseAutoplayRequest`;
   a retry receives a fresh key after the shell's quiet period. The shell answers it with `appendAutoplay(key, items)`; an empty answer is valid, and the
   same key is not asked again until the queue changes at its end. An answer to a key the queue has
-  moved past changes nothing. If the queue finished while a request was outstanding, the answer's
+  moved past changes nothing. Previous leaves the answer valid while the tail and generation stay
+  the same. If the queue finished while a request was outstanding and Play still stands, the answer's
   first entry starts on arrival; a request made after the queue finished only appends.
 - **Candidates, on OpenSubsonic (`/rest`)**, are tried in turn until enough new tracks are found:
   `getSimilarSongs2` for the seed's artist and `getSimilarSongs` for the seed, `getTopSongs` for the
