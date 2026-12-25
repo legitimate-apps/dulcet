@@ -100,7 +100,7 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
                             ensureAnnotation(call.user.id, "playlist", playlist)
                             // MAX makes ranking stable on durable retries, without claiming a
                             // playlist play count or changing track scrobble deduplication.
-                            execute("UPDATE annotation SET played=MAX(COALESCE(played,0),?) WHERE user_id=? AND item_type='playlist' AND item_id=?",
+                            execute("UPDATE annotation SET played=NULLIF(MAX(COALESCE(played,0),?),0) WHERE user_id=? AND item_type='playlist' AND item_id=?",
                                 at, call.user.id, playlist)
                         }
                     } else {

@@ -326,7 +326,7 @@ class ApiUserData(private val ctx: ServerContext) {
         val parent=if(albumId!=null && artistId!=null) albumId to artistId else single("SELECT album_id,artist_id FROM track WHERE id=?",trackId) { it.string("album_id") to it.string("artist_id") }
         for((type,itemId) in listOfNotNull("song" to trackId,parent?.let { "album" to it.first },parent?.let { "artist" to it.second })) {
             execute("INSERT OR IGNORE INTO annotation(user_id,item_type,item_id) VALUES (?,?,?)",userId,type,itemId)
-            execute("UPDATE annotation SET play_count=play_count+1,played=MAX(COALESCE(played,0),?) WHERE user_id=? AND item_type=? AND item_id=?",at,userId,type,itemId)
+            execute("UPDATE annotation SET play_count=play_count+1,played=NULLIF(MAX(COALESCE(played,0),?),0) WHERE user_id=? AND item_type=? AND item_id=?",at,userId,type,itemId)
         }
     }
 
@@ -377,7 +377,7 @@ class ApiUserData(private val ctx: ServerContext) {
             if(library) query("SELECT item_type,item_id,added AS at FROM library_item WHERE user_id=? ORDER BY added DESC,item_id",p.user.id) { Triple(apiType(it.string("item_type")),it.string("item_id"),it.long("at")) }
             else query("SELECT item_type,item_id,starred AS at FROM annotation WHERE user_id=? AND starred IS NOT NULL ORDER BY starred DESC,item_id",p.user.id) { Triple(apiType(it.string("item_type")),it.string("item_id"),it.long("at")) }
         }
-        val items=rows.filter { types==null || it.first in types }.mapNotNull { (type,id,at) ->
+        val visible=(if(library || types==null) rows else rows.filter { it.first in types }).mapNotNull { (type,id,at) ->
             val name=when {
                 type=="playlist" -> string("SELECT name FROM playlist p WHERE id=? AND ${ctx.access.playlists.readable(p.user.id,"p")}",id)
                 !ctx.access.canReadCatalog(p.user.id,type,id) -> null
@@ -385,10 +385,11 @@ class ApiUserData(private val ctx: ServerContext) {
                 type=="artist" || type=="album" -> string("SELECT name FROM $type WHERE id=?",id)
                 else -> null
             }
-            name?.let { j("item" to j("id" to id,"type" to type,"name" to it),(if(library) "libraryAddedAt" else "favoritedAt") to stamp(at)) }
+            name?.let { type to j("item" to j("id" to id,"type" to type,"name" to it),(if(library) "libraryAddedAt" else "favoritedAt") to stamp(at)) }
         }
+        val items=visible.filter { types==null || it.first in types }.map { it.second }
         val result=page(p,if(library) "library" else "favorites",items,params=params)
-        if(library) JsonObject(result+mapOf("counts" to j("artist" to rows.count { it.first=="artist" },"album" to rows.count { it.first=="album" },"track" to rows.count { it.first=="track" },"playlist" to rows.count { it.first=="playlist" }))) else result
+        if(library) JsonObject(result+mapOf("counts" to j("artist" to visible.count { it.first=="artist" },"album" to visible.count { it.first=="album" },"track" to visible.count { it.first=="track" },"playlist" to visible.count { it.first=="playlist" }))) else result
     }
 
     /** Sharing takes the owner's wish and their permission to, both as they are now. */
@@ -462,7 +463,7 @@ class ApiUserData(private val ctx: ServerContext) {
                 val top=(args["top"]?.jsonPrimitive?.int ?: 10).coerceAtLeast(0)
                 val (totals,trackCounts,artists)=db.read {
                     val predicate=ctx.access.catalogPredicate(p.user.id,"track","t")
-                    val totals=single("SELECT COUNT(*) AS plays,COALESCE(SUM(CAST(json_extract(payload,'$.listenedMs') AS INTEGER)),0) AS ms FROM api_play WHERE user_id=? AND payload IS NOT NULL AND (? IS NULL OR started_at>=?)",p.user.id,from,from) { it.long("plays") to it.long("ms") } ?: (0L to 0L)
+                    val totals=single("SELECT COUNT(*) AS plays,COALESCE(SUM(CAST(json_extract(ap.payload,'$.listenedMs') AS INTEGER)),0) AS ms FROM api_play ap LEFT JOIN track t ON t.id=ap.track_id WHERE ap.user_id=? AND ap.payload IS NOT NULL AND (? IS NULL OR ap.started_at>=?) AND (t.id IS NULL OR $predicate)",p.user.id,from,from) { it.long("plays") to it.long("ms") } ?: (0L to 0L)
                     val trackCounts=query("SELECT ap.track_id,COUNT(*) AS plays FROM api_play ap JOIN track t ON t.id=ap.track_id WHERE ap.user_id=? AND ap.payload IS NOT NULL AND (? IS NULL OR ap.started_at>=?) AND $predicate GROUP BY ap.track_id ORDER BY plays DESC,ap.track_id LIMIT ?",p.user.id,from,from,top) { it.string("track_id") to it.int("plays") }
                     val artists=query("SELECT ta.artist_id,ta.name,COUNT(*) AS plays FROM api_play ap JOIN track t ON t.id=ap.track_id JOIN (SELECT DISTINCT track_id,artist_id,name FROM track_artist WHERE role='artist') ta ON ta.track_id=ap.track_id WHERE ap.user_id=? AND ap.payload IS NOT NULL AND (? IS NULL OR ap.started_at>=?) AND $predicate GROUP BY ta.artist_id,ta.name ORDER BY plays DESC,ta.artist_id LIMIT ?",p.user.id,from,from,top) { j("id" to it.string("artist_id"),"name" to it.string("name"),"plays" to it.int("plays")) }
                     Triple(totals,trackCounts,artists)

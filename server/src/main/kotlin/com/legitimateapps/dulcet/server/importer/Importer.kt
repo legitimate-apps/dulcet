@@ -234,7 +234,7 @@ class Importer(private val ctx: ServerContext) {
                 if (rating > 0) { execute("UPDATE annotation SET rating = CASE WHEN rating > 0 THEN rating ELSE ? END WHERE user_id = ? AND item_type = ? AND item_id = ?", rating, user, type, id); report.ratings++ }
                 if (playCount > 0) {
                     execute(
-                        "UPDATE annotation SET play_count = MAX(play_count, ?), played = CASE WHEN ? IS NULL THEN played WHEN played IS NULL THEN ? ELSE MAX(played, ?) END WHERE user_id = ? AND item_type = ? AND item_id = ?",
+                        "UPDATE annotation SET play_count = MAX(play_count, ?), played = CASE WHEN NULLIF(?, 0) IS NULL THEN NULLIF(played, 0) WHEN NULLIF(played, 0) IS NULL THEN NULLIF(?, 0) ELSE MAX(played, ?) END WHERE user_id = ? AND item_type = ? AND item_id = ?",
                         playCount, played, played, played, user, type, id,
                     )
                     report.playCounts++
