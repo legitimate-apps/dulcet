@@ -183,6 +183,34 @@ public class AccountRemovalJournal(private val preferences: SharedPreferences) {
     }
 }
 
+/** What each sign-out dialog button does. */
+public class SignOutCallbacks(
+    val send: (() -> Unit)?,
+    val signOut: () -> Unit,
+    val signOutAnyway: () -> Unit,
+    val stay: () -> Unit,
+    val retry: () -> Unit,
+    val dismissFailure: () -> Unit,
+)
+
+public fun AccountSignOut.callbacks() = SignOutCallbacks(
+    send = ::send,
+    signOut = ::signOut,
+    signOutAnyway = ::signOutAnyway,
+    stay = ::stay,
+    retry = ::request,
+    dismissFailure = ::dismissFailure,
+)
+
+/** A read that fails is unknown, never zero. */
+internal suspend fun readPendingChanges(block: suspend () -> PendingChanges?): PendingChanges? = try {
+    block()
+} catch (failure: CancellationException) {
+    throw failure
+} catch (_: Exception) {
+    null
+}
+
 /** Where a sign-out stands. The account stays on screen unless [hidesAccount]. */
 public sealed interface SignOutState {
     public val hidesAccount: Boolean get() = false
@@ -289,7 +317,7 @@ public class AccountSignOut(
         target = chosen
         mutableState.value = SignOutState.Checking
         job = scope.launch {
-            val pending = stored?.let { account -> read { accountData.pendingChanges(account) } }
+            val pending = stored?.let { account -> readPendingChanges { accountData.pendingChanges(account) } }
             offered = pending
             mutableState.value = when {
                 stored == null || pending == null -> SignOutState.Unknown(hidesAccount = false)
@@ -315,7 +343,7 @@ public class AccountSignOut(
         mutableState.value = SignOutState.Sending
         job = scope.launch {
             if (!playback.release()) return@launch reset(SignOutState.Failed)
-            val remaining = read { accountData.send(stored, changes) }
+            val remaining = readPendingChanges { accountData.send(stored, changes) }
             offered = remaining
             when {
                 remaining == null -> mutableState.value = SignOutState.Unknown(hidesAccount = true)
@@ -334,7 +362,7 @@ public class AccountSignOut(
         mutableState.value = SignOutState.Removing
         job = scope.launch {
             if (!playback.release()) return@launch reset(SignOutState.Failed)
-            val now = read { accountData.pendingChanges(stored) }
+            val now = readPendingChanges { accountData.pendingChanges(stored) }
             val seen = offered ?: PendingChanges(emptySet(), 0)
             when {
                 now == null -> mutableState.value = SignOutState.Unknown(hidesAccount = true)
@@ -463,15 +491,6 @@ public class AccountSignOut(
         } catch (_: Exception) {
             // The credential is already gone; the entry stays, so a later launch finishes this.
         }
-    }
-
-    /** A read that fails is unknown, never zero. */
-    private suspend fun read(block: suspend () -> PendingChanges?): PendingChanges? = try {
-        block()
-    } catch (failure: CancellationException) {
-        throw failure
-    } catch (_: Exception) {
-        null
     }
 
     private fun reset(next: SignOutState) {

@@ -124,7 +124,11 @@ internal fun AccountConnectScreen(
     val signOut by viewModel.signOut.state.collectAsStateWithLifecycle()
     val adding by viewModel.adding.collectAsStateWithLifecycle()
     val replacement by viewModel.replacement.offer.collectAsStateWithLifecycle()
-    replacement?.let { offer ->
+    replacement?.let showOffer@{ offer ->
+        offer.warning?.let { warning ->
+            SignOutDialogs(warning, viewModel.replacement.callbacks(offer))
+            return@showOffer
+        }
         androidx.compose.material3.AlertDialog(onDismissRequest = { viewModel.replacement.answer(false) },
             modifier = Modifier.testTag("account.replacement"),
             title = { Text(stringResource(SharedR.string.account_replacement_title)) },

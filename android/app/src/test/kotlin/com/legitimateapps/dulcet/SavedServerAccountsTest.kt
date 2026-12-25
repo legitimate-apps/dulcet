@@ -100,12 +100,34 @@ class SavedServerAccountsTest {
         assertTrue(log.isEmpty(), "Cancelling preserves playback and every local store")
     }
 
+    @Test fun replacementAsksAboutAPlayRecordedDuringConfirmation() = runBlocking {
+        val original = store.saveAdditional(record("https://music.invalid", "alice"))
+        var pending = PendingChanges(emptySet(), 0)
+        val data = object : AccountDataGateway by CoreAccountDataGateway(context) {
+            override suspend fun pendingChanges(account: StoredAccount) = pending
+            override suspend fun removeAccountData(serverId: String) = error("Discard was declined")
+        }
+        val replacement = AndroidAccountReplacement(context, store, PlaybackRelease {
+            pending = PendingChanges(setOf("last"), 0)
+            true
+        }, data) { 0 }
+        val attempt = async { replacement.confirmAndRemove(original) { true } }
+        yield()
+        replacement.answer(true)
+        yield()
+        val offer = assertNotNull(replacement.offer.value)
+        assertEquals(pending, assertIs<SignOutState.Offer>(offer.warning).pending)
+        replacement.callbacks(offer).stay()
+        assertFalse(attempt.await())
+        assertEquals(original, store.load())
+    }
+
     private fun swap(oldType: String, newType: String) = runBlocking {
         val original = store.saveAdditional(record("https://music.invalid", "alice").copy(
             serverName = oldType, serverIdentity = ServerIdentityPolicy.identity(oldType)))
         val log = mutableListOf<String>()
         val data = object : AccountDataGateway {
-            override suspend fun pendingChanges(account: StoredAccount): PendingChanges? = null
+            override suspend fun pendingChanges(account: StoredAccount) = PendingChanges(emptySet(), 0)
             override suspend fun send(account: StoredAccount, changes: Boolean): PendingChanges? = null
             override suspend fun removeAccountData(serverId: String) { log += "remove:$serverId"; assertNull(store.load()) }
             override suspend fun sweep(activeAccountId: () -> String?): Set<String> = emptySet()

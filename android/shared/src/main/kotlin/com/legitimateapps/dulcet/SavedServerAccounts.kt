@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /** A requested, authenticated replacement; no state changes before the person confirms. */
-public data class AccountReplacementOffer(val serverName: String, val downloadCount: Int)
+public data class AccountReplacementOffer(val serverName: String, val downloadCount: Int, val warning: SignOutState? = null)
 
 public interface AccountReplacement {
     public suspend fun retirePlayback(): Boolean = true
@@ -29,19 +29,45 @@ public class AndroidAccountReplacement(
     private var answer: CompletableDeferred<Boolean>? = null
     private val journal = AccountRemovalJournal(context)
 
-    public fun answer(confirmed: Boolean) { answer?.complete(confirmed) }
+    public fun answer(confirmed: Boolean) {
+        if (mutableOffer.value?.warning == null) answer?.complete(confirmed)
+    }
+
+    // The address now belongs to a different library. Never send the old library's edits there.
+    public fun callbacks(offer: AccountReplacementOffer): SignOutCallbacks {
+        fun reply(confirmed: Boolean) { if (mutableOffer.value === offer) answer?.complete(confirmed) }
+        return SignOutCallbacks(null, { reply(true) }, { reply(true) }, { reply(false) }, {}, {})
+    }
+
+    private suspend fun ask(offer: AccountReplacementOffer): Boolean {
+        val pending = CompletableDeferred<Boolean>()
+        answer = pending
+        mutableOffer.value = offer
+        return try { pending.await() } finally {
+            if (answer === pending) { mutableOffer.value = null; answer = null }
+        }
+    }
     override suspend fun retirePlayback(): Boolean = playback.release()
 
     override suspend fun confirmAndRemove(account: StoredAccount, stillWanted: () -> Boolean): Boolean {
         val count = try { countDownloads(account.id) }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) { throw CredentialStoreException(CredentialStoreException.Reason.PersistenceFailed, failure) }
-        val pending = CompletableDeferred<Boolean>()
-        answer = pending
-        mutableOffer.value = AccountReplacementOffer(account.serverName, count)
-        val accepted = try { pending.await() } finally { mutableOffer.value = null; answer = null }
-        if (!accepted || !stillWanted()) return false
+        val offer = AccountReplacementOffer(account.serverName, count)
+        if (!ask(offer) || !stillWanted()) return false
+        suspend fun warn(pending: PendingChanges?, released: Boolean): Boolean {
+            val warning = when {
+                pending == null -> SignOutState.Unknown(released)
+                pending.total == 0L -> return true
+                else -> SignOutState.Offer(pending, afterSend = false, hidesAccount = released)
+            }
+            return ask(offer.copy(warning = warning))
+        }
+        val seen = readPendingChanges { data.pendingChanges(account) }
+        if (!warn(seen, false) || !stillWanted()) return false
         if (!playback.release()) throw CredentialStoreException(CredentialStoreException.Reason.PersistenceFailed)
+        val now = readPendingChanges { data.pendingChanges(account) }
+        if ((now == null && seen != null || now != null && (seen == null || now.exceeds(seen))) && !warn(now, true)) return false
         if (!stillWanted() || account !in credentials.savedAccounts()) return false
         if (!journal.begin(account.id)) throw CredentialStoreException(CredentialStoreException.Reason.PersistenceFailed)
         if (!journal.keyLeft(account.id)) {

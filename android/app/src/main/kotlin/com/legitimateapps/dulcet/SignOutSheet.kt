@@ -70,25 +70,6 @@ internal fun AccountAvatarAction() {
     }
 }
 
-/** What each sign-out dialog button does. */
-internal class SignOutCallbacks(
-    val send: () -> Unit,
-    val signOut: () -> Unit,
-    val signOutAnyway: () -> Unit,
-    val stay: () -> Unit,
-    val retry: () -> Unit,
-    val dismissFailure: () -> Unit,
-)
-
-internal fun AccountSignOut.callbacks() = SignOutCallbacks(
-    send = ::send,
-    signOut = ::signOut,
-    signOutAnyway = ::signOutAnyway,
-    stay = ::stay,
-    retry = ::request,
-    dismissFailure = ::dismissFailure,
-)
-
 /**
  * The dialog for each step of §14.7 that needs an answer. Dismissing any of them outside its
  * buttons means Stay signed in: the removal never proceeds without an explicit choice.
@@ -120,7 +101,8 @@ internal fun SignOutDialogs(state: SignOutState, callbacks: SignOutCallbacks) {
             modifier = Modifier.testTag("signout.offer"),
             title = {
                 Text(stringResource(
-                    if (state.afterSend) R.string.account_signout_offer_after_send_title
+                    if (callbacks.send == null) R.string.account_replacement_title
+                    else if (state.afterSend) R.string.account_signout_offer_after_send_title
                     else R.string.account_signout_offer_title,
                 ))
             },
@@ -146,7 +128,7 @@ internal fun SignOutDialogs(state: SignOutState, callbacks: SignOutCallbacks) {
             confirmButton = {
                 Column(horizontalAlignment = Alignment.End) {
                     // Plays go through the scrobble outbox, changes through the library reader's flush.
-                    if (state.pending.total > 0) TextButton(onClick = callbacks.send, modifier = Modifier.testTag("signout.send")) {
+                    if (callbacks.send != null && state.pending.total > 0) TextButton(onClick = { callbacks.send?.invoke() }, modifier = Modifier.testTag("signout.send")) {
                         Text(stringResource(
                             if (state.afterSend) R.string.account_signout_retry_send else R.string.account_signout_send,
                         ))
