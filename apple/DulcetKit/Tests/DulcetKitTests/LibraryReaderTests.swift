@@ -4394,7 +4394,7 @@ func theIndicatorSeparatesADeviceWithNoNetworkFromAServerThatDoesNotAnswer() {
     #expect(choose(.connected, failure: .timeout) == unreachable)
     #expect(choose(.connected, serverReadFailed: true) == unreachable)
     #expect(choose(.connected, offline: true, serverReadFailed: true) == offline)
-    #expect(choose(.connected, offline: true, failure: .serverIdentityChanged)?.cause == .connectionFailed)
+    #expect(choose(.connected, offline: true, failure: .serverIdentityChanged)?.cause == .differentServer)
     #expect(DulcetReaderSearchScope.deviceOffline(nil).isConnectionFailure)
     #expect(DulcetReaderSearchScope.deviceServerFailed(.timeout, nil).isConnectionFailure)
     #expect(!DulcetReaderSearchScope.deviceWhileServerPending.isConnectionFailure)
@@ -4853,7 +4853,7 @@ func aSatisfiedPathHandoffMutesFailuresForFiveSecondsAndKeepsIdentityErrorsVisib
     #expect(!discover.showsRefreshStatus(isSettlingConnection: session.isSettlingConnection))
     #expect(discover.showsRefreshStatus(isSettlingConnection: false))
     session.rejectServerIdentity()
-    #expect(session.connectionIndicator()?.cause == .connectionFailed)
+    #expect(session.connectionIndicator()?.cause == .differentServer)
     delays.advance(by: .milliseconds(1))
     #expect(!session.isSettlingConnection)
 }
