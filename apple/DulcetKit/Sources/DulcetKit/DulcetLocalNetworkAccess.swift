@@ -45,18 +45,22 @@ public final class DulcetNetworkLocalNetworkAccessProbe: DulcetLocalNetworkAcces
         onChange: @escaping @MainActor (DulcetLocalNetworkAccess) -> Void
     ) -> any DulcetLocalNetworkAccessWatch {
         let watch = Watch(onChange: onChange)
-        guard let components = URLComponents(string: serverURL),
-              let host = components.host, !host.isEmpty else {
-            watch.report(.notDenied)
-            return watch
-        }
-        let defaultPort = components.scheme?.lowercased() == "https" ? 443 : 80
-        guard let port = NWEndpoint.Port(rawValue: UInt16(components.port ?? defaultPort)) else {
+        guard let (host, port) = Self.endpoint(of: serverURL) else {
             watch.report(.notDenied)
             return watch
         }
         watch.start(host: host, port: port, timeout: firstAnswerTimeout)
         return watch
+    }
+
+    /// Where a typed address leads. Without a scheme HTTPS is tried first, as the connector does.
+    static func endpoint(of serverURL: String) -> (host: String, port: NWEndpoint.Port)? {
+        let typed = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let components = URLComponents(string: typed.contains("://") ? typed : "https://" + typed),
+              let host = components.host, !host.isEmpty,
+              let number = UInt16(exactly: components.port ?? (components.scheme?.lowercased() == "https" ? 443 : 80)),
+              let port = NWEndpoint.Port(rawValue: number) else { return nil }
+        return (host, port)
     }
 
     @MainActor
