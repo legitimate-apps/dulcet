@@ -2,6 +2,7 @@ package com.legitimateapps.dulcet.core
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -38,7 +39,15 @@ public class AppleNewDeviceClient public constructor(serverUrl: String, instance
     public fun finish(username: String, completion: (AppleDeviceAccessOutcome<AppleNewDeviceAccountDto>) -> Unit): Unit =
         scope.answer(completion) { access.finish(username).let { AppleNewDeviceAccountDto(it.serverUrl, it.username, it.secret) } }
 
-    public fun close() { scope.cancel(); access.close() }
+    /** A sign-in that is cut short gets a moment to end the key it may have been given; nobody else can. */
+    public fun close() {
+        val waits = scope.coroutineContext[Job]
+        scope.cancel()
+        MainScope().launch {
+            withTimeoutOrNull(5_000L) { waits?.join() }
+            access.close()
+        }
+    }
 }
 
 /** What a signed-in device can do about the others ([DeviceAccess]). Every completion arrives on the main thread, exactly once. */
