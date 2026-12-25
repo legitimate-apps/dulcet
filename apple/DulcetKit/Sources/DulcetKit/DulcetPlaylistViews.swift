@@ -35,7 +35,6 @@ struct DulcetReaderItemArtwork: View {
     }
 }
 
-#if !os(tvOS)
 /// Play and Shuffle for a library track collection that has a name but no server playlist ID.
 struct DulcetTrackCollectionActions: View {
     @Environment(DulcetPresentationStore.self) private var store
@@ -53,7 +52,15 @@ struct DulcetTrackCollectionActions: View {
     }
 
     var body: some View {
-#if os(iOS)
+#if os(tvOS)
+        Button(action: playOrPause) { DulcetPlayLabel(isPlaying: isPlaying) }
+            .disabled(tracks.isEmpty)
+            .dulcetTakesFocusOnArrival(isEnabled: !tracks.isEmpty)
+            .accessibilityIdentifier("\(identifier).play")
+        Button { play(shuffle: true) } label: { Label(DulcetStrings.shuffle, systemImage: "shuffle") }
+            .disabled(tracks.isEmpty)
+            .accessibilityIdentifier("\(identifier).shuffle")
+#elseif os(iOS)
         if isOverList {
             DulcetListPlayActions(identifier: identifier, shuffleName: "shuffle", isEnabled: !tracks.isEmpty, isPlaying: isPlaying,
                                   play: playOrPause) { play(shuffle: true) }
@@ -65,6 +72,7 @@ struct DulcetTrackCollectionActions: View {
 #endif
     }
 
+#if !os(tvOS)
     private var underCover: some View {
         DulcetCollectionActions {
             DulcetHeaderPlayAction(isEnabled: !tracks.isEmpty, isCollectionAction: true, isPlaying: isPlaying, action: playOrPause)
@@ -74,6 +82,7 @@ struct DulcetTrackCollectionActions: View {
             .accessibilityIdentifier("\(identifier).shuffle")
         }
     }
+#endif
 
     private func playOrPause() {
         if isPlaying { store.sendPlaybackControl(.pause) } else { play(shuffle: false) }
@@ -83,7 +92,6 @@ struct DulcetTrackCollectionActions: View {
         store.playReaderTracks(tracks, shuffle: shuffle, sourceKind: .library, sourceID: nil, sourceName: sourceName)
     }
 }
-#endif
 
 // MARK: - The Playlists section
 

@@ -151,6 +151,8 @@ public enum DulcetReaderRoute: Hashable, Sendable {
     /// One album list in one order: a home row's "See All".
     case albumList(DulcetAlbumListType)
     case listenNowShelf(DulcetListenNowShelf)
+    /// The songs of such a shelf as the mix its card on Home names.
+    case mix(DulcetListenNowShelf)
     case songs
     case downloaded
     /// One of the lists Downloaded opens on iPhone and iPad.

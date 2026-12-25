@@ -3165,6 +3165,7 @@ struct DulcetReaderRouteView: View {
         case .downloaded, .downloadedSection: DulcetDownloadedPage()
 #endif
         case let .listenNowShelf(shelf): DulcetListenNowShelfPage(shelf: shelf)
+        case let .mix(shelf): DulcetListenNowShelfPage(shelf: shelf, isMix: true)
         case let .section(section): DulcetReaderSectionView(section: section)
         case let .album(id): DulcetReaderTrackListPage(query: .album(rawID: id.rawID), kind: .album, id: id)
         case let .downloadedAlbum(id): DulcetDownloadedAlbumPage(id: id)
