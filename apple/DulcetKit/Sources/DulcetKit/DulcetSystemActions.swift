@@ -1,5 +1,23 @@
 import Foundation
 
+/// A playlist can contain the same song more than once.
+public struct DulcetListPosition {
+    private let id: DulcetProviderItemID
+    private let kind: DulcetReaderItemKind
+    private let occurrence: Int
+
+    public init(at index: Int, in items: [DulcetReaderItem]) {
+        let row = items[index]
+        id = row.id
+        kind = row.kind
+        occurrence = items[..<index].lazy.filter { $0.id == row.id && $0.kind == row.kind }.count
+    }
+
+    public func index(in items: [DulcetReaderItem]) -> Int? {
+        items.indices.lazy.filter { items[$0].id == id && items[$0].kind == kind }.dropFirst(occurrence).first
+    }
+}
+
 /// All external playback surfaces enter the existing store; the queue and reader keep ownership.
 @MainActor
 public final class DulcetSystemActions {
@@ -119,19 +137,20 @@ public final class DulcetSystemActions {
     /// album or playlist follows. `header` is the album, artist or playlist the list belongs to.
     public func play(_ item: DulcetReaderItem, at index: Int? = nil, among items: [DulcetReaderItem], of header: DulcetReaderItem?, named name: String, inSongs: Bool = false, in window: DulcetLibraryWindow? = nil, query: DulcetLibraryQuery? = nil) throws {
         guard let track = item.playableTrack, !item.isUnavailableOffline else { throw Failure.unavailable }
+        if let index, !items.indices.contains(index) || items[index].id != item.id { throw Failure.unavailable }
         if inSongs, let window, let query {
             try Task.checkCancellation()
             guard let store, !window.playableTracks.isEmpty else { throw Failure.unavailable }
             guard track.id.providerInstanceID == store.librarySession?.account?.providerInstanceID else { throw Failure.changedAccount }
-            store.playSong(track, in: window, of: query, sourceName: header?.displayTitle ?? name, at: index)
+            store.playSong(track, in: window, of: query, sourceName: header?.displayTitle ?? name, at: index, limit: 500)
             return
         }
         let picked = index.map { items.playableStarting(at: $0) }
         var tracks = picked?.tracks ?? items.compactMap(\.playableTrack).filter { $0.availability == .playable }
         var resolved = picked?.startIndex ?? tracks.firstIndex(where: { $0.id == track.id })
-        if inSongs, let position = resolved {
+        if let position = resolved {
             let run = tracks.songsRun(aroundIndex: position)
-            tracks = run.tracks
+            tracks = Array(run.tracks.prefix(500))
             resolved = run.startIndex
         }
         guard let start = resolved else { throw Failure.unavailable }

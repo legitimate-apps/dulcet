@@ -3666,6 +3666,27 @@ func aSongTappedInAListPlaysTheListFromThere() throws {
 }
 
 @Test @MainActor
+func aTapUsesTheNewPlaylistEvenWhenOnlyTheNextPageChanged() throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    session.open(account: readerAccount, mode: .connected)
+    let source = SystemActionTestSource(session)
+    let store = DulcetPresentationStore(source: source)
+    let actions = DulcetSystemActions(store: store)
+    let shown = (0..<150).map { item("track", "t\($0)") }
+    let tap = DulcetListPosition(at: 98, in: shown)
+    var latest = shown
+    latest.swapAt(100, 149)
+    let index = try #require(tap.index(in: latest))
+    try actions.play(latest[index], at: index, among: latest, of: item("playlist", "mix"), named: "Mix")
+    let played = try #require(source.queues.last)
+    #expect(played.startIndex == 98)
+    #expect(played.tracks[100].id == shown[149].id)
+    latest.remove(at: index)
+    #expect(tap.index(in: latest) == nil)
+}
+
+@Test @MainActor
 func tappingTheSecondCopyOfASongInAPlaylistStartsAtThatPosition() throws {
     let factory = RecordingReaderFactory()
     let session = DulcetLibrarySession(factory: factory)

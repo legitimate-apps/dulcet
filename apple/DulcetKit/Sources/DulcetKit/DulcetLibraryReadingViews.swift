@@ -654,12 +654,12 @@ extension DulcetPresentationStore {
     /// never the whole list (spec §14.1).
     /// The songs after those follow as the queue runs low.
     func playSong(_ track: DulcetTrack, in window: DulcetLibraryWindow, of list: DulcetLibraryQuery,
-                  sourceName: String, at index: Int? = nil) {
+                  sourceName: String, at index: Int? = nil, limit: Int = .max) {
         let rows = window.items.map(\.id.rawID)
         let picked = index.map { window.items.playableStarting(at: $0) }
         let songs = picked?.tracks ?? window.playableTracks
         let start = picked?.startIndex ?? songs.firstIndex { $0.id == track.id }
-        playSong(track, inSongs: songs, startIndex: start, from: .songs(list), sourceName: sourceName) { last in
+        playSong(track, inSongs: songs, startIndex: start, from: .songs(list), sourceName: sourceName, limit: limit) { last in
             let end = rows.lastIndex(of: last.id.rawID).map { $0 + 1 } ?? rows.count
             return (Array(rows[..<end]), window.leadingOffset + end)
         }
@@ -674,13 +674,13 @@ extension DulcetPresentationStore {
     }
 
     private func playSong(_ track: DulcetTrack, inSongs songs: [DulcetTrack], startIndex: Int? = nil,
-                          from source: DulcetQueueFeeder.Source, sourceName: String,
+                          from source: DulcetQueueFeeder.Source, sourceName: String, limit: Int = .max,
                           endingAt place: (DulcetTrack) -> (passed: [String], offset: Int)) {
         let picked: (tracks: [DulcetTrack], startIndex: Int?) = startIndex.map {
             let run = songs.songsRun(aroundIndex: $0)
             return (run.tracks, run.startIndex)
         } ?? (songs.songsRun(around: track), nil)
-        let run = picked.tracks
+        let run = Array(picked.tracks.prefix(limit))
         playReaderTracks(run, startingAt: track, startIndex: picked.startIndex, sourceKind: .library, sourceID: nil, sourceName: sourceName)
         guard let session = librarySession, let last = run.last else { return }
         let (passed, offset) = place(last)

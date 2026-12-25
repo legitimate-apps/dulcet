@@ -600,6 +600,7 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
     private var answeredLetter = 0
     private var letter: String?
     private var shown: Shown?
+    private var latest: (items: [DulcetReaderItem], window: DulcetLibraryWindow?)?
     private let patience = DulcetCarPlayPatience()
     /// The picture of the row that opened this list, for the time its own can't be had.
     private var cover: DulcetArtwork?
@@ -628,6 +629,7 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         model.close()
         model = DulcetLibraryWindowModel(query: model.query, forCar: true)
         cover = nil
+        latest = nil
         shown = nil
         firstID = nil
         wantedFirst = nil
@@ -707,6 +709,8 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
               !(window?.items.isEmpty == true && window?.itemsState == .loading) else { return patience.wait(template, online: session.isOnline) }
         patience.end()
         guard !items.isEmpty else {
+            if shown != nil, let reason = window?.itemsUnavailable, reason != .gone { return }
+            latest = nil
             shown = nil
             if window?.itemsUnavailable != nil { return template.sayUnreachable() }
             return template.say("Nothing here yet")
@@ -714,6 +718,7 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         // Genres come all at once, so a letter is found among them here, as in the person's own lists.
         let whole = own != nil || model.query == .genres
         if model.query == .genres { items = Self.byName(items) }
+        latest = (items, window)
         if let request = model.anchorRequest, request.isChosen, request.sequence != answeredLetter, own == nil {
             answeredLetter = request.sequence
             firstID = request.id
@@ -726,12 +731,12 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         let next = Shown(items: page, header: window?.header, first: first, more: more)
         guard next != shown else { return }
         shown = next
-        show(next, of: items, window: window, whole: whole, playing: store.snapshot.nowPlaying?.current.id)
+        show(next, of: items, whole: whole, playing: store.snapshot.nowPlaying?.current.id)
         // The reader reads no further than a page behind what is on screen.
         if !whole, folder == nil { model.showsRows(first ..< first + page.count) }
     }
 
-    private func show(_ page: Shown, of items: [DulcetReaderItem], window: DulcetLibraryWindow?, whole: Bool, playing: DulcetProviderItemID?) {
+    private func show(_ page: Shown, of items: [DulcetReaderItem], whole: Bool, playing: DulcetProviderItemID?) {
         guard let owner else { return }
         tracks = [:]
         pictures = []
@@ -755,10 +760,18 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
                     guard let self, self.model === model, let owner = self.owner else { return }
                     guard row.kind == .track else { return owner.open(row, downloaded: self.model.query.isDownloaded) }
                     do {
-                        try await owner.startPlaying {
-                            guard self.model === model else { throw CancellationError() }
-                            try $0.play(row, at: page.first + offset, among: items, of: page.header, named: self.title,
-                                        inSongs: self.model.query == .songs, in: window, query: whole ? nil : self.model.query)
+                        let position = DulcetListPosition(at: page.first + offset, in: items)
+                        try await owner.startPlaying { actions in
+                            guard self.model === model, !self.closed, let store = actions.store else { throw CancellationError() }
+                            // A publication can arrive before its observation runs.
+                            self.render(store)
+                            guard let latest = self.latest, let index = position.index(in: latest.items) else {
+                                self.shown = nil
+                                self.observe()
+                                throw CancellationError()
+                            }
+                            try actions.play(latest.items[index], at: index, among: latest.items, of: latest.window?.header, named: self.title,
+                                             inSongs: self.model.query == .songs, in: latest.window, query: self.model.query)
                         }
                     }
                     catch { owner.show(error) }

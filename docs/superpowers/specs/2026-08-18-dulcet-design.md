@@ -3383,7 +3383,8 @@ the queue is the same, every snapshot carries the same list of entries, and Appl
 up to 100 before it and 499 after, of those that can play now. Songs may hold 10,000, and a queue is
 written whole. It is the same in Songs of a picked library. Every other
 list plays all it shows: an album, a playlist, an artist, a genre, Favorites, Downloaded. Shuffle All
-is a server sample of 500 songs, or offline every downloaded song.
+is a server sample of 500 songs, or offline every downloaded song. In CarPlay the 500-song limit
+also applies to a tap in any list, counting the songs before the selection toward that limit.
 
 **Editing (revision 106).** Every edit names a `QueueEntryId`, never a track, because a track may
 be queued twice. *Play Next* inserts immediately after the current entry in the order given; *Play
@@ -9974,8 +9975,9 @@ Recently Added shelf of a Library that shows everything, and its pages are the s
 a Library that holds what the person added keeps pages of its own.
 
 **2026-12-22 — CarPlay plays the list a song was tapped in, and shows the same lists the phone does.**
-A song tapped in an album, playlist, artist, Favorites or Songs starts that list at the song (it used to play alone,
-followed by AutoPlay). Lists read the app's own reader windows, so they update in place and say what they are doing:
+A tap starts the selected occurrence in the latest list, including changes beyond the page on screen.
+If it has gone, the list refreshes without starting another song. CarPlay queues at most 500 playable songs
+around the selection, up to 100 before it and up to 499 after it. Lists read the app's own reader windows, so they update in place and say what they are doing:
 a spinner while reading, "Can't reach your server" when it does not answer, and "Connect your music server" only with
 no account. The Library tab shows what the phone's Library shows, added music or all of it. Rows carry covers (artists
 round), loaded a few at a time and only for a list on screen. An album, artist or playlist opens with its cover, Play and
