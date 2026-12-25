@@ -305,6 +305,9 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         var isPlaying = false
     }
 
+    /// While a song that waited is handed over: it goes on counting as playing while it opens, or the car
+    /// would offer Play for a moment at each try, and iOS could suspend the app in a pocket.
+    private var keepsOpeningSilence = false
     private var pendingPausedSelection: PendingPausedSelection?
     /// Validated artwork bytes per session: pruned to the current one at each advance and emptied
     /// whenever the engine lets go of its items.
@@ -824,7 +827,9 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
                 completion(.rejected(commandID: commandID, reason: .invalidState))
                 return
             }
+            keepsOpeningSilence = playing && pendingPausedSelection.map { $0.waits && $0.isPlaying } == true
             stop(reason: .user, withdrawsSystemEntry: .handOver)
+            keepsOpeningSilence = false
             prepare(plan, replacing: false, playing: playing, commandID: commandID, completion: completion)
         case let .play(commandID):
             guard let current else {
@@ -1289,7 +1294,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             silencePlayer()
         } else {
             cancelScheduledStart()
-            openingSilence?.end()
+            if !keepsOpeningSilence { openingSilence?.end() }
         }
         if let current {
             let position = currentPosition(for: current)
@@ -2222,7 +2227,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
 
     private func pausePlayer() {
         cancelScheduledStart()
-        openingSilence?.end()
+        if !keepsOpeningSilence { openingSilence?.end() }
         player.pause()
     }
 

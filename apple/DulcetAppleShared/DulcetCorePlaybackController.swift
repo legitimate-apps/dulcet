@@ -2243,12 +2243,14 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // it can, so the system never sees the old entry paused, nor the new one paused for as
         // long as it opens. For attenuation the engine loads tracks
         // and installs the audio mix on the main actor before attaching the item.
-        // Only from the top: a resumed start must not sound its first moments before the seek. And
-        // not a restart that route recovery makes by itself: it may be one of many against a server
-        // that is away, and the system must not show each of them as a song playing. A Play or Try
-        // Again in the middle of a recovery is a person's own.
-        let handOverPlaying = shouldAutoPlay && startPosition(directive) <= 0
-            && attemptStartedByRecovery != directive.attemptId
+        // Only from the top: a resumed start must not sound its first moments before the seek.
+        // A restart that route recovery makes by itself takes the place of the waiting song, which
+        // the system already shows as playing (`presentWaitingEntry`). On Apple TV nothing shows it,
+        // so there each of many restarts would read as a song playing, and they open paused.
+        var handOverPlaying = shouldAutoPlay && startPosition(directive) <= 0
+#if os(tvOS)
+        if attemptStartedByRecovery == directive.attemptId { handOverPlaying = false }
+#endif
         routePlaybackWanted = shouldAutoPlay
         let staged = presentsPausedSelection && !shouldAutoPlay && presentPausedSelection(track, directive: directive)
         if staged {

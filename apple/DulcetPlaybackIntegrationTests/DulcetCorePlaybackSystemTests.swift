@@ -1448,9 +1448,8 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
                 let retry = try await fixture.waitForPrepare(rawID: successor.id.rawID, after: 2)
                 XCTAssertNotEqual(retry, attempt)
                 XCTAssertEqual(delays.last, 0)
-                // Recovery may ask many times while the server is away: none of its restarts opens
-                // as playing, or the system would show a song playing at each.
-                XCTAssertEqual(Array(fixture.engine.handOvers.dropFirst(handOvers)), [])
+                // The waiting song was shown as playing all along, and goes on so while it opens.
+                XCTAssertEqual(Array(fixture.engine.handOvers.dropFirst(handOvers)), [true])
                 XCTAssertEqual(fixture.session(ofPrepare: retry), session.playbackSessionId)
                 XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.queueEntryId, session.queueEntryId)
                 XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.positionMilliseconds, session.positionMilliseconds)

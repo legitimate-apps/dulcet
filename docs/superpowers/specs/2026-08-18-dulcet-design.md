@@ -2136,6 +2136,11 @@ transcoded plan exists), and **no preload is attempted again before the server's
 (minimum one second; five when the server named none, which is what the reference server sends).
 The boundary after a failed preload is an ordinary fresh start.
 
+**On Apple a preload lost while the server is away is asked for again before its turn**: no answer, or a 5xx, says
+nothing about the song. It doesn't count toward the limit of failed preloads for one song, and is prepared again after
+2, 4, 8, 16 and then every 30 s as long as the song before it plays, or at once when the network or the server is back.
+No other occasion shortens that wait.
+
 Gapless *output* is not a toolkit checkbox: `AVQueuePlayer` and ExoPlayer concatenation remove application-level replacement latency, but
 seamless boundaries also depend on encoder delay/padding metadata, decoder behavior, container, and
 whether a transcoder produced a clean boundary. Gapless is therefore an **empirically measured,
@@ -2197,7 +2202,8 @@ Listing route and interruption events is not a policy. The normative policy:
   is asked again for the same range after 0.5, 1, 2 and 4 s, every 5 s for about two minutes, every
   15 s through 10 minutes, then every 60 s until 30 minutes have passed since the first loss on the
   monotonic clock (never persisted; a try already under way can still run to the request timeout).
-  Finding none of the server's addresses ready is such a loss too. A returning network
+  Finding none of the server's addresses ready is such a loss too, and so is a gateway that could not reach
+  the server (502–504, 520–524, 530) unless its body is JSON or XML: the song keeps what it has. A returning network
   or path/topology change wakes any waiting or in-flight read immediately so the same item
   resumes without pausing `AVPlayer` (avoiding background suspension on a locked iPhone);
   meanwhile the engine shows buffering once buffered audio runs out. A refusal, rejected
@@ -2266,9 +2272,18 @@ follows within the 2 s handover (§12.9), so the next start replaces the entry i
 "Not Playing". Every start asked to play from the beginning is one engine command, `handOver`, that
 stops and prepares in a single step, asks the new item to play at once and never marks the outgoing
 entry paused: a skip while playing, Play on a new queue, a song chosen in Up Next, the next song
-after an end, Try Again, and a song that waited for the sign-in (2026-12-22). A restart that route
-recovery makes by itself is not one of them: against a server that is away it may be one of many, and
-each would read as a song playing. It opens paused and is played at Ready. A Pause and then Play while
+after an end, Try Again, a song that waited for the sign-in (2026-12-22), and on iOS and macOS a restart
+that route recovery makes by itself (2026-12-24). On tvOS that restart opens paused and is played at Ready:
+nothing shows the song that waits there, and each of many tries would read as a song playing.
+
+**A song that waits for its server keeps the display (iOS and macOS, 2026-12-24).** When the song before it has ended
+or fallen silent and nothing of the next one is here, the system entry is the next song at once: title, cover, playing,
+rate 0. The audio session stays active past the grace period without a queue (§12.9), and the opening silence below
+runs, so the app stays in the background and the song starts by itself when the line is back. Each try of route
+recovery takes over from that entry as playing. Pause, a call and a lost output turn it into a paused one; when
+recovery gives up, the entry and the session go. CarPlay's Now Playing has no place for the reason of the wait.
+
+A Pause and then Play while
 such a start opens asks the engine at once, not at Ready. Transport samples restore an evicted system dictionary from retained
 metadata. Commands arriving for a stale session are rejected, not applied to the current one.
 
@@ -8877,6 +8892,10 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-24 — The next song survives a short server fault, and a song that waits keeps the display (§12.8, §12.9,
+§12.10).** OBSERVED on an iPhone 11 Pro Max in CarPlay: a 502 from the proxy 35 s before a song's turn threw the
+prepared song away, nothing asked for it again, and silence followed the song before it. In a dead spot of 178 s the
+app gave up the audio session 10 s after a song had ended and emptied the car's display until the next one could play.
 **2026-12-24 — Genre stations look for new songs by the artists at home in the genre (§29.4.2).** The
 rule before asked that 0.4 of an artist's tags be the genre. Songs carry many tags, so OBSERVED on a copy of a 44,051-song
 library 183 of 263 genre stations had no artist to look by, Dance-Pop, Disco and Synth-Pop among them, and brought no new

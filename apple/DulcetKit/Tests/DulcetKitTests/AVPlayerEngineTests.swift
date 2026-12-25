@@ -4103,6 +4103,12 @@ struct AVPlayerEngineTests {
         #expect(controls.publications.last?.sessionID == next.playbackSessionID)
         #expect(controls.publications.last?.isPlaying == true)
         #expect(controls.publications.last?.rate == 0)
+        let begins = silence.begins
+        _ = await execute(engine, .handOver(commandID: .init("try"), plan: next, playing: true))
+        #expect(controls.publications.last?.isPlaying == true && silence.isPlaying && silence.begins == begins,
+            "a try goes on as playing")
+        engine.presentWaitingSelection(waiting, attemptID: next.attemptID, silencing: true)
+        _ = await engine.probeQueueLivenessForTesting()
         #expect(!clock.fireScheduledDeadline(), "no deadline empties the display")
 
         audioSession.publish(.interruptionBegan)
