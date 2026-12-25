@@ -1442,6 +1442,7 @@ public final class DulcetLibrarySession {
             post(DulcetStrings.readerChangeNotSaved(DulcetStrings.readerErrorPhrase(error)))
         case let .held(error):
             heldRatings[key] = error
+            if error.isRefusedSignIn { onSignInRefused?() }
             post(error == .serverBusy
                 ? DulcetStrings.readerChangeHeldBusy
                 : DulcetStrings.readerChangeHeldRefused(DulcetStrings.readerHeldPhrase(error)))
@@ -1461,7 +1462,9 @@ public final class DulcetLibrarySession {
             switch outcome.kind {
             case .saved: break
             case let .notSaved(error): post(DulcetStrings.readerChangeNotSaved(DulcetStrings.readerErrorPhrase(error)))
-            case let .held(error): post(error == .serverBusy ? DulcetStrings.readerChangeHeldBusy : DulcetStrings.readerChangeHeldRefused(DulcetStrings.readerHeldPhrase(error)))
+            case let .held(error):
+                if error.isRefusedSignIn { onSignInRefused?() }
+                post(error == .serverBusy ? DulcetStrings.readerChangeHeldBusy : DulcetStrings.readerChangeHeldRefused(DulcetStrings.readerHeldPhrase(error)))
             case .superseded: post(DulcetStrings.readerChangeSuperseded)
             case .notRecorded: post(DulcetStrings.readerChangeNotRecorded)
             }
@@ -1503,6 +1506,7 @@ public final class DulcetLibrarySession {
             post(DulcetStrings.readerChangeNotSaved(DulcetStrings.readerErrorPhrase(error)))
         case let .held(error):
             heldFavourites[key] = error
+            if error.isRefusedSignIn { onSignInRefused?() }
             post(error == .serverBusy
                 ? DulcetStrings.readerChangeHeldBusy
                 : DulcetStrings.readerChangeHeldRefused(DulcetStrings.readerHeldPhrase(error)))
