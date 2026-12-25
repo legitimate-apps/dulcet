@@ -1924,7 +1924,26 @@ private struct DulcetStateSurface: View {
         section ?? (snapshotOverride == nil ? store.selectedDestination : snapshot.selectedDestination)
     }
 
+    /// Nobody has signed in to a server here, and this section has nothing to show before that.
+    private var asksForServer: Bool {
+        guard store.librarySession?.mode == DulcetLibraryReaderMode.none else { return false }
+#if os(tvOS)
+        return [.listenNow, .browse, .radio, .search].contains(shown)
+#else
+        return [.listenNow, .browse, .radio].contains(shown)
+#endif
+    }
+
     var body: some View {
+        if asksForServer {
+            DulcetEmptyLibraryView(onConnect: openAccount)
+                .dulcetNavigationTitle(shown.windowTitle, keepsTVNavigationBar: true)
+        } else {
+            surface
+        }
+    }
+
+    @ViewBuilder private var surface: some View {
         switch shown {
         case .settings:
             DulcetAccountConnectionView(

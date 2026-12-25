@@ -965,8 +965,7 @@ final class DulcetTVDesignTourUITests: XCTestCase {
         }
         step("first-run-search", app) {
             self.selectSection(app, "search")
-                && app.searchFields.firstMatch.waitForExistence(timeout: 15)
-                && self.settle(1)
+                && app.staticTexts["No Server Connected"].firstMatch.waitForExistence(timeout: 15)
         }
         step("now-playing-empty", app) {
             self.selectSection(app, "nowPlaying") && self.settle(1)
