@@ -61,6 +61,32 @@ public class AndroidArtworkRepository internal constructor(
         }
     }
 
+    /** Validated cover file on disk (fetches when absent and ![cachedOnly]), or nearest other cached size. */
+    public suspend fun loadFile(artworkKey: String, sizePixels: Int, cachedOnly: Boolean = false): File? {
+        if (artworkKey.isBlank()) return null
+        val bucket = bucketFor(sizePixels)
+        val name = fileName(artworkKey, bucket)
+        if (name in unavailable) return null
+        val file = File(root, name)
+        if (withContext(Dispatchers.IO) { file.isFile }) {
+            withContext(Dispatchers.IO) { runCatching { file.setLastModified(System.currentTimeMillis()) } }
+            return file
+        }
+        if (!cachedOnly && load(artworkKey, sizePixels, cachedOnly = false) != null && withContext(Dispatchers.IO) { file.isFile }) return file
+        return keptAtAnotherSizeFile(artworkKey, sizePixels)
+    }
+
+    /** Nearest cached validated cover file at another size on disk, without touching the network. */
+    public suspend fun keptAtAnotherSizeFile(artworkKey: String, sizePixels: Int): File? = withContext(Dispatchers.IO) {
+        if (artworkKey.isBlank()) return@withContext null
+        val wanted = bucketFor(sizePixels)
+        val buckets = ArtworkSizeBucket.entries.filter { it.pixels > wanted.pixels } +
+            ArtworkSizeBucket.entries.filter { it.pixels < wanted.pixels }.reversed()
+        buckets.firstNotNullOfOrNull { bucket ->
+            File(root, fileName(artworkKey, bucket)).takeIf(File::isFile)?.also { runCatching { it.setLastModified(System.currentTimeMillis()) } }
+        }
+    }
+
     /** True when the server said it has no cover for [artworkKey] at this size, earlier in this process. */
     public fun isKnownMissing(artworkKey: String, sizePixels: Int): Boolean =
         artworkKey.isNotBlank() && fileName(artworkKey, bucketFor(sizePixels)) in unavailable
@@ -69,14 +95,8 @@ public class AndroidArtworkRepository internal constructor(
      * The nearest copy of this cover the device kept at another size, the next larger first. Reads the
      * disk only, so it answers for an account awaiting Reconnect and for a server that has gone away.
      */
-    public suspend fun keptAtAnotherSize(artworkKey: String, sizePixels: Int): ByteArray? {
-        if (artworkKey.isBlank()) return null
-        val wanted = bucketFor(sizePixels)
-        val larger = ArtworkSizeBucket.entries.filter { it.pixels > wanted.pixels }
-        val smaller = ArtworkSizeBucket.entries.filter { it.pixels < wanted.pixels }.reversed()
-        for (bucket in larger + smaller) readCached(File(root, fileName(artworkKey, bucket)))?.let { return it }
-        return null
-    }
+    public suspend fun keptAtAnotherSize(artworkKey: String, sizePixels: Int): ByteArray? =
+        keptAtAnotherSizeFile(artworkKey, sizePixels)?.let { readCached(it) }
 
     /**
      * The presentation layer could not decode what [load] returned. The copy is dropped so the next try

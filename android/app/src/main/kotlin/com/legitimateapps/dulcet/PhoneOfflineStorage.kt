@@ -96,10 +96,10 @@ private fun DownloadsStorageContent(storage: OfflineStoragePresentation, modifie
     val context = LocalContext.current
     val freeBytes = remember { runCatching { StatFs(context.filesDir.absolutePath).availableBytes }.getOrDefault(0L) }
     var budgetOpen by remember { mutableStateOf(false) }
+    var confirmClear by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    val cacheBytes = storage.stats.totalCacheBytes
     Box(modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).testTag("offline.storage")) {
         MetadataText(listOf(stringResource(R.string.settings_usage_free), formatStorageSize(freeBytes)).metadataLine(),
@@ -108,11 +108,19 @@ private fun DownloadsStorageContent(storage: OfflineStoragePresentation, modifie
         StorageSectionTitle(stringResource(R.string.restyle_downloads_section))
         val queued = storage.stats.queuedAutomaticCount
         val automaticTotal = storage.stats.completedAutomaticCount + queued
+        val waitingWiFi = storage.stats.waitingForWiFiAutomaticCount
         SettingRow(
             title = stringResource(R.string.settings_automatic_downloads),
-            supporting = if (storage.settings.automaticDownloadsEnabled)
-                stringResource(com.legitimateapps.dulcet.shared.R.string.offline_automatic_progress, storage.stats.completedAutomaticCount, automaticTotal)
-            else stringResource(R.string.settings_automatic_downloads_hint),
+            supporting = if (storage.settings.automaticDownloadsEnabled) {
+                when {
+                    waitingWiFi > 0 && storage.stats.completedAutomaticCount > 0 ->
+                        stringResource(com.legitimateapps.dulcet.shared.R.string.offline_automatic_waiting_for_wifi, storage.stats.completedAutomaticCount, waitingWiFi)
+                    waitingWiFi > 0 ->
+                        stringResource(com.legitimateapps.dulcet.shared.R.string.offline_automatic_waiting_for_wifi_only, waitingWiFi)
+                    else ->
+                        stringResource(com.legitimateapps.dulcet.shared.R.string.offline_automatic_progress, storage.stats.completedAutomaticCount, automaticTotal)
+                }
+            } else null,
             supportingTag = if (storage.settings.automaticDownloadsEnabled) "offline.automatic.progress" else null,
             trailing = {
                 Switch(
@@ -124,16 +132,33 @@ private fun DownloadsStorageContent(storage: OfflineStoragePresentation, modifie
             onClick = { storage.actions.automatic(!storage.settings.automaticDownloadsEnabled) },
         )
         SettingRow(
-            title = stringResource(R.string.settings_downloaded_music),
+            title = stringResource(com.legitimateapps.dulcet.shared.R.string.offline_download_over_mobile_data),
+            trailing = {
+                Switch(
+                    storage.allowMobileData,
+                    storage.actions::allowMobileData,
+                    Modifier.testTag("offline.cellular"),
+                )
+            },
+            onClick = { storage.actions.allowMobileData(!storage.allowMobileData) },
+        )
+        StorageSectionTitle(stringResource(R.string.settings_storage_section))
+        SettingRow(
+            title = stringResource(com.legitimateapps.dulcet.shared.R.string.offline_downloads),
             trailing = { StorageValue(formatStorageSize(storage.stats.downloadBytes)) },
             tag = "offline.download.usage",
         )
-        StorageSectionTitle(stringResource(R.string.restyle_cache_section))
         SettingRow(
-            title = stringResource(R.string.settings_streaming_cache),
-            trailing = { StorageValue(formatStorageSize(cacheBytes)) },
+            title = stringResource(com.legitimateapps.dulcet.shared.R.string.offline_streaming_cache),
+            trailing = { StorageValue(formatStorageSize(storage.stats.cacheBytes)) },
             tag = "offline.cache.usage",
         )
+        SettingRow(
+            title = stringResource(com.legitimateapps.dulcet.shared.R.string.offline_artwork_cache),
+            trailing = { StorageValue(formatStorageSize(storage.stats.artworkBytes)) },
+            tag = "offline.artwork.usage",
+        )
+        StorageSectionTitle(stringResource(R.string.restyle_cache_section))
         SettingRow(
             title = stringResource(R.string.settings_cache_limit),
             supporting = cacheBudgetLabel(storage.settings.cacheBudgetBytes),
@@ -141,25 +166,46 @@ private fun DownloadsStorageContent(storage: OfflineStoragePresentation, modifie
             onClick = { budgetOpen = true },
         )
         ClearCacheRow(storage.stats) {
-            if (!clearing) {
-                clearing = true
-                storage.actions.clearCache(
-                    onFailure = {
-                        clearing = false
-                        scope.launch { snackbar.showSnackbar(context.getString(com.legitimateapps.dulcet.shared.R.string.offline_cache_clear_failed)) }
-                    },
-                    onComplete = {
-                        clearing = false
-                        scope.launch { snackbar.showSnackbar(context.getString(com.legitimateapps.dulcet.shared.R.string.offline_cache_cleared)) }
-                    },
-                )
-            }
+            if (!clearing) confirmClear = true
         }
     }
     SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(16.dp).testTag("offline.cache.cleared"))
     }
+    if (confirmClear) {
+        val clearable = storage.stats.clearableCacheBytes
+        DulcetDialog(
+            title = stringResource(com.legitimateapps.dulcet.shared.R.string.offline_clear_cache_title),
+            onDismiss = { confirmClear = false },
+            confirmLabel = stringResource(R.string.settings_clear_cache),
+            dismissLabel = stringResource(R.string.cancel),
+            confirmTag = "offline.cache.clear.confirm",
+            dismissTag = "offline.cache.clear.cancel",
+            destructive = true,
+            onConfirm = {
+                confirmClear = false
+                if (!clearing) {
+                    clearing = true
+                    storage.actions.clearCache(
+                        onFailure = {
+                            clearing = false
+                            scope.launch { snackbar.showSnackbar(context.getString(com.legitimateapps.dulcet.shared.R.string.offline_cache_clear_failed)) }
+                        },
+                        onComplete = {
+                            clearing = false
+                            scope.launch { snackbar.showSnackbar(context.getString(com.legitimateapps.dulcet.shared.R.string.offline_cache_cleared)) }
+                        },
+                    )
+                }
+            },
+        ) {
+            Text(
+                if (clearable > 0) stringResource(com.legitimateapps.dulcet.shared.R.string.offline_clear_cache_body, formatStorageSize(clearable))
+                else stringResource(com.legitimateapps.dulcet.shared.R.string.offline_clear_cache_body_generic),
+            )
+        }
+    }
     if (budgetOpen) {
-        val budgets = listOf(0L, 256L * 1024 * 1024, 1024L * 1024 * 1024)
+        val budgets = listOf(0L, 256L * 1024 * 1024, 512L * 1024 * 1024, 1024L * 1024 * 1024, 2L * 1024 * 1024 * 1024)
         ChoiceDialog(
             title = stringResource(R.string.settings_cache_limit),
             choices = budgets.map { SettingChoice("offline.cache.budget.$it", cacheBudgetLabel(it)) },
@@ -178,9 +224,11 @@ private fun StorageValue(value: String) {
 /** The budget choices' human labels; the stored setting keeps its real byte value. */
 @Composable
 private fun cacheBudgetLabel(bytes: Long): String = when (bytes) {
-    0L -> stringResource(R.string.restyle_no_cache)
+    0L -> stringResource(R.string.settings_cache_limit_off)
     256L * 1024 * 1024 -> stringResource(R.string.settings_cache_limit_256mb)
+    512L * 1024 * 1024 -> stringResource(com.legitimateapps.dulcet.shared.R.string.offline_cache_512mb)
     1024L * 1024 * 1024 -> stringResource(R.string.settings_cache_limit_1gb)
+    2L * 1024 * 1024 * 1024 -> stringResource(com.legitimateapps.dulcet.shared.R.string.offline_cache_2gb)
     else -> formatStorageSize(bytes)
 }
 

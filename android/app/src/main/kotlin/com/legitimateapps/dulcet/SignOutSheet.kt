@@ -37,6 +37,8 @@ internal class AccountActions(
     val savedServers: List<StoredAccount> = emptyList(),
     val selectServer: (String) -> Unit = {},
     val addServer: (() -> Unit)? = null,
+    /** The sign-in page for this very account, whose saved sign-in the server refuses. What it holds stays. */
+    val signInAgain: (() -> Unit)? = null,
     val requestSignOut: () -> Unit,
 )
 

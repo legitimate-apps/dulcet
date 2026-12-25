@@ -11,6 +11,10 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -18,7 +22,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.delay
 
@@ -33,24 +39,35 @@ internal data class ServiceCookie(val field: String, val name: String, val requi
 internal fun ServiceSignIn(url: String, cookies: List<ServiceCookie>, modifier: Modifier = Modifier, finished: (Map<String, String>) -> Unit) {
     val done by rememberUpdatedState(finished)
     var page by remember(url) { mutableStateOf<ServiceSignInView?>(null) }
+    // Where a link on the page led, its terms for one, Back comes from; only from the page itself does it leave.
+    var inside by remember(url) { mutableStateOf(false) }
+    // Signed in: what the service shows next, its home page or an advertisement, is nothing anybody came for.
+    var signedIn by remember(url) { mutableStateOf(false) }
+    BackHandler(enabled = inside && !signedIn) { page?.goBack() }
     LaunchedEffect(url, page) {
         val view = page ?: return@LaunchedEffect
         fun whole(found: Map<String, String>) = cookies.all { !it.required || it.field in found }
         while (true) {
             delay(COOKIE_READ_MILLIS)
             if (!whole(view.values(cookies))) continue
+            signedIn = true
             // The ones it can do without come with the next answer, if at all.
             delay(COOKIE_REST_MILLIS)
             val found = view.values(cookies)
             if (whole(found)) { done(found); return@LaunchedEffect }
+            signedIn = false
         }
     }
-    AndroidView(factory = { context -> ServiceSignInView(context, url).also { page = it } }, modifier = modifier,
-        onRelease = { it.forget() })
+    Box(modifier, contentAlignment = Alignment.Center) {
+        AndroidView(factory = { context -> ServiceSignInView(context, url) { inside = it }.also { page = it } },
+            modifier = Modifier.fillMaxSize().alpha(if (signedIn) 0f else 1f), onRelease = { it.forget() })
+        if (signedIn) CircularProgressIndicator()
+    }
 }
 
 @SuppressLint("SetJavaScriptEnabled", "ViewConstructor")
-internal class ServiceSignInView(context: Context, private val start: String) : FrameLayout(context) {
+internal class ServiceSignInView(context: Context, private val start: String,
+                                 private val placeChanged: (canGoBack: Boolean) -> Unit) : FrameLayout(context) {
     private val windows = mutableListOf<WebView>()
     private var forgotten = false
 
@@ -71,6 +88,7 @@ internal class ServiceSignInView(context: Context, private val start: String) : 
             // A page that would open another app stays where it is.
             override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest) =
                 request.url.scheme != "https" && request.url.scheme != "http"
+            override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) = tellPlace()
         }
         view.webChromeClient = object : WebChromeClient() {
             // Signing in with Apple or another account opens a window of its own.
@@ -83,9 +101,18 @@ internal class ServiceSignInView(context: Context, private val start: String) : 
         }
         addView(view, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         windows += view
+        tellPlace()
     }
 
-    private fun close(window: WebView) { windows -= window; removeView(window); window.destroy() }
+    private fun close(window: WebView) { windows -= window; removeView(window); window.destroy(); tellPlace() }
+
+    private fun tellPlace() { if (!forgotten) placeChanged(windows.size > 1 || windows.lastOrNull()?.canGoBack() == true) }
+
+    /** One page back; out of a window that has none, to the page that opened it. */
+    fun goBack() {
+        val window = windows.lastOrNull() ?: return
+        if (window.canGoBack()) window.goBack() else if (windows.size > 1) close(window)
+    }
 
     /** By field, what the site's cookies hold now. */
     fun values(cookies: List<ServiceCookie>): Map<String, String> {

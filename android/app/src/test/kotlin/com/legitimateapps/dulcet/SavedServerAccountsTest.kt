@@ -131,6 +131,43 @@ class SavedServerAccountsTest {
         assertEquals(1, store.savedAccountIds().size)
     }
 
+    /** A key nobody holds would stand in the list of devices, and work. */
+    @Test fun aDeviceKeyThatIsNotKeptOrWasReplacedEnds() = runBlocking {
+        val ended = mutableListOf<String>()
+        suspend fun attempt(password: String, wanted: () -> Boolean = { true }, result: AccountConnectionResult = connected("alice", "Navidrome", "1")) =
+            connectAndSaveAccount(AccountConnectionRequest("https://music.invalid", "alice", password, false), { result }, store,
+                stillWanted = wanted, endKey = { ended += it.password })
+        attempt("dulcet_dk_1", result = AccountConnectionResult.Failed(com.legitimateapps.dulcet.core.DomainError.Transport.Timeout))
+        assertEquals(emptyList(), ended, "The server is only out of reach: the same key is tried again")
+        attempt("dulcet_dk_1", wanted = { false })
+        attempt("dulcet_dk_2", result = AccountConnectionResult.Failed(com.legitimateapps.dulcet.core.DomainError.Auth.InvalidCredentials))
+        assertEquals(listOf("dulcet_dk_1", "dulcet_dk_2"), ended)
+        assertIs<AccountConnectOutcome.Connected>(attempt("dulcet_dk_3"))
+        assertEquals(2, ended.size, "The one that is kept goes on")
+        assertIs<AccountConnectOutcome.Connected>(attempt("dulcet_dk_4"))
+        assertEquals("dulcet_dk_3", ended.last(), "The next one took its place")
+        attempt("a password")
+        assertEquals(listOf("dulcet_dk_1", "dulcet_dk_2", "dulcet_dk_3", "dulcet_dk_4"), ended)
+        val given = AccountConnectionRequest("http://192.0.2.5:4533", "alice", "dulcet_dk_5", true)
+        connectAndSaveAccount(AccountConnectionRequest("https://music.invalid", "alice", "dulcet_dk_5", false),
+            { AccountConnectionResult.Failed(com.legitimateapps.dulcet.core.DomainError.Protocol.ServerIdentityChanged) }, store,
+            joined = given, endKey = { ended += it.serverUrl })
+        assertEquals(given.serverUrl, ended.last(), "Another machine stands at the saved address: the key ends where it was given")
+    }
+
+    /** An account that can't be read for a moment is still somebody's. */
+    @Test fun anAccountThatCannotBeReadKeepsItsKey() = runBlocking {
+        val other = store.saveAdditional(record("https://other.invalid", "alice").copy(password = "dulcet_dk_1"))
+        var unreadable = false
+        val flaky = object : AccountCredentialStore by store {
+            override fun savedAccounts() = store.savedAccounts().filterNot { unreadable && it.id == other.id }
+        }
+        val ended = mutableListOf<String>()
+        assertIs<AccountConnectOutcome.Connected>(connectAndSaveAccount(AccountConnectionRequest("https://music.invalid", "alice", "dulcet_dk_2", false),
+            { unreadable = true; connected("alice", "Navidrome", "1") }, flaky, endKey = { ended += it.password }))
+        assertEquals(emptyList(), ended)
+    }
+
     private fun record(url: String, username: String) = StoredAccount("new", "Navidrome", url, username, "secret", false,
         ServerIdentityPolicy.identity("Navidrome"))
     private fun connected(username: String, type: String, version: String) = AccountConnectionResult.Connected(

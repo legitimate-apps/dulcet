@@ -56,6 +56,15 @@ class DownloadExecutorTest {
     private lateinit var account: StoredAccount
 
     @Before fun setUp() {
+        val connectivity = context.getSystemService(android.net.ConnectivityManager::class.java)
+        val shadow = shadowOf(connectivity)
+        @Suppress("DEPRECATION")
+        shadow.setActiveNetworkInfo(org.robolectric.shadows.ShadowNetworkInfo.newInstance(
+            android.net.NetworkInfo.DetailedState.CONNECTED, android.net.ConnectivityManager.TYPE_WIFI, 0, true, android.net.NetworkInfo.State.CONNECTED))
+        val wifi = org.robolectric.shadows.ShadowNetworkCapabilities.newInstance()
+        shadowOf(wifi).addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+        shadowOf(wifi).addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        shadow.setNetworkCapabilities(connectivity.activeNetwork, wifi)
         WorkManagerTestInitHelper.initializeTestWorkManager(context,
             Configuration.Builder().setExecutor(SynchronousExecutor()).build())
         account = AndroidAccountCredentialStore(context).save("Server", server.url, "user", "password", true)
@@ -149,8 +158,8 @@ class DownloadExecutorTest {
         val restarted = downloadTasks().filter { !it.state.isFinished }
         assertEquals(1, restarted.size, "the interrupted row is given a new task: ${downloadTasks().map { it.state }}")
         assertTrue(restarted.single().id != held.id)
-        assertEquals(NetworkType.CONNECTED, restarted.single().constraints.requiredNetworkType,
-            "Recovery preserves the production connected-network permission")
+        assertEquals(NetworkType.UNMETERED, restarted.single().constraints.requiredNetworkType,
+            "Recovery preserves the production unmetered-network permission")
         // A replacement has fresh WorkManager constraints. Prior eligibility is not a grant
         // for a lost task, nor may repeated recovery scheduling run the HTTP executor itself.
         repeat(3) { again.scheduleNext() }

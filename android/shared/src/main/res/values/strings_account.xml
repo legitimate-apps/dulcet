@@ -11,7 +11,7 @@
     <string name="account_signout_checking">Checking for plays and changes that haven’t been sent…</string>
 
     <string name="account_signout_confirm_title">Sign out of %1$s?</string>
-    <string name="account_signout_confirm_body">Playback stops, and Dulcet deletes this account’s saved password and its cached library, queue and artwork from this device.</string>
+    <string name="account_signout_confirm_body">Playback stops, and Dulcet deletes this account’s saved sign-in and its cached library, queue and artwork from this device.</string>
 
     <string name="account_signout_offer_title">Send what hasn’t reached your server?</string>
     <string name="account_signout_offer_after_send_title">Some of it couldn’t be sent</string>

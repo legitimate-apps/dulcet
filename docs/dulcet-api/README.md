@@ -165,7 +165,8 @@ and without `u`, `t`, `s`, `p` or `apiKey` (error 43). It may do there what the 
 somebody else by name in `getUser` and `getPlaylists`; nothing there changes a password or an account. It never stands in an address. A key that is no good
 answers error 44 with a `reason`:
 
-- `device-removed`: somebody took this device out, and the server has that on record. The app may forget what it holds.
+- `device-removed`: somebody took this device out, and the server has that on record. The app says so, keeps what it holds, and offers
+  signing in again or signing out.
 - `sign-in-again`: ended another way, or never seen, as after a restore from an older backup. The app asks for signing in
   and deletes nothing. A bare `401` means no more than this either: any proxy can send one.
 

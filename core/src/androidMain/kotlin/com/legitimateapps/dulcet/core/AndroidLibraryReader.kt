@@ -148,6 +148,8 @@ public class AndroidLibraryReader internal constructor(
     // What the platform last reported, applied again to a session built after a failed setup.
     @Volatile internal var serverAvailableForPlayback = true
         private set
+    /** False once the reader observed the server unreachable; true otherwise. */
+    public val isServerReachable: Boolean get() = serverAvailableForPlayback
     @Volatile internal var automaticDownloadsMayStart = false
         private set
     private var reportedReachable: Boolean? = null
@@ -538,6 +540,7 @@ public class AndroidLibraryReader internal constructor(
                             durationMilliseconds = record.durationMilliseconds,
                             artworkKey = record.artworkKey,
                             albumRawId = record.albumRawId,
+                            artistRawId = record.credits.firstNotNullOfOrNull { it.artistRawId },
                         )
                     }
                 }
@@ -831,12 +834,17 @@ public class AndroidLibraryReader internal constructor(
 
     /** Reader thread: the playlist editor's listener. */
     private fun fanOutPlaylistOutcome(outcome: PlaylistEditOutcome) {
+        notifyDownloadsMembershipChanged()
         val converted = try {
             outcome.toAndroid()
         } catch (_: Throwable) {
             return
         }
         playlistOutcomeListeners.toList().forEach { it.emit(converted) }
+    }
+
+    internal fun notifyDownloadsMembershipChanged() {
+        account?.providerInstanceId?.let(AndroidDownloadController::notifyMyLibraryChanged)
     }
 
     /**
@@ -1391,6 +1399,11 @@ public class AndroidLibraryWindow internal constructor(
     }
 
     private fun publish(publication: LibraryPublication) {
+        if (publication.freshness == LibraryFreshness.Live &&
+            (publication.query is LibraryQuery.Playlist || publication.query is LibraryQuery.PlaylistList)
+        ) {
+            owner.notifyDownloadsMembershipChanged()
+        }
         val converted = try {
             publication.toAndroid(sequence + 1)
         } catch (_: Throwable) {

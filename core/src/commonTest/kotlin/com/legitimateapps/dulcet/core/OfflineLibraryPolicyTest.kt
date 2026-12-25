@@ -676,6 +676,35 @@ class OfflineLibraryPolicyTest {
         )
     }
 
+    @Test fun legacyUntaggedStreamCachePlaysOnlyOfflineWhenUnknown() = fixture { engine, policy ->
+        val legacy = DownloadRequest(
+            DownloadIdentity("a", "legacy-song", "stream:Mp3"),
+            AudioContainer.Mp3,
+            PlaybackContentLength.Exact(AUDIO.size.toLong()),
+            DownloadServerSnapshot(1000, AUDIO.size.toLong()),
+            1,
+            1,
+        )
+        val write = assertNotNull(policy.beginCacheWrite(legacy, 200))
+        assertTrue(policy.appendCacheWrite(write.writeId, AUDIO, 0))
+        assertIs<DownloadPromotionResult.Promoted>(policy.finishCacheWrite(write.writeId, metadata(), 2))
+
+        // With unknown legacy quality (Android), never substitute online; still play offline.
+        assertIs<OfflinePlaybackPlanResult.NotDownloaded>(
+            policy.offlinePlaybackPlan("a", "legacy-song", 3, StreamingQuality.Original, allowLowerQualityFallback = false, legacyCacheQualityUnknown = true),
+        )
+        assertIs<OfflinePlaybackPlanResult.NotDownloaded>(
+            policy.offlinePlaybackPlan("a", "legacy-song", 4, StreamingQuality.Kbps96, allowLowerQualityFallback = false, legacyCacheQualityUnknown = true),
+        )
+        assertIs<OfflinePlaybackPlanResult.Available>(
+            policy.offlinePlaybackPlan("a", "legacy-song", 5, StreamingQuality.Original, allowLowerQualityFallback = true, legacyCacheQualityUnknown = true),
+        )
+        // Default (Apple) preserves existing behaviour.
+        assertIs<OfflinePlaybackPlanResult.Available>(
+            policy.offlinePlaybackPlan("a", "legacy-song", 6, StreamingQuality.Original, allowLowerQualityFallback = false),
+        )
+    }
+
     @Test fun offlinePlaybackPlanRepairsVanishedRetainedDownloadAndReportsMissingFile() = fixture { engine, policy ->
         val req = request("gone-file", AUDIO.size.toLong())
         val row = engine.enqueue(req)

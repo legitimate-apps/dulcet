@@ -8,6 +8,7 @@
     <string name="streaming_quality_metered_hint">Also used on networks your device treats as metered.</string>
     <string name="streaming_quality_original">Original</string>
     <string name="streaming_quality_kbps">%1$d kbps</string>
+    <string name="download_quality_row">Downloads</string>
     <!-- Spoken for one quality choice on TV: the network, then the choice. -->
     <string name="streaming_quality_choice">%1$s: %2$s</string>
     <string name="streaming_quality_choice_selected">%1$s: %2$s, selected</string>

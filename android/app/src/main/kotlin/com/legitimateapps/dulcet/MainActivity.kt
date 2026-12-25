@@ -1,5 +1,8 @@
 package com.legitimateapps.dulcet
 
+import com.legitimateapps.dulcet.join.joinWorks
+import com.legitimateapps.dulcet.join.here
+import androidx.compose.runtime.saveable.rememberSaveable
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.enableEdgeToEdge
@@ -76,15 +79,20 @@ class MainActivity : ComponentActivity() {
             ?: ProductionSearchHostDependencies
     }
     private val requests = PhonePlaybackRequests()
+    private val joining: JoinViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         // A recreated activity has already acted on its launch intent; only a fresh one reads it.
-        if (savedInstanceState == null) requests.accept(intent)
+        if (savedInstanceState == null) {
+            requests.accept(intent)
+        }
         setContent {
             DulcetTheme {
-                AccountConnectScreen(viewModel, searchDependencies, requests)
+                CompositionLocalProvider(LocalJoining provides joining) {
+                    AccountConnectScreen(viewModel, searchDependencies, requests)
+                }
             }
         }
     }
@@ -123,6 +131,8 @@ internal fun AccountConnectScreen(
         runCatching { searchDependencies.loadAccount(context) }.getOrNull()
     }
     SignOutDialogs(signOut, signOutCallbacks)
+    val joining = LocalJoining.current
+    JoinNotices(joining, viewModel)
     if (signOut.hidesAccount) {
         SigningOutSurface(signOut, signOutCallbacks)
         return
@@ -136,6 +146,7 @@ internal fun AccountConnectScreen(
                 requestSignOut = viewModel.signOut::request,
                 savedServers = viewModel.savedAccounts(), selectServer = viewModel::switchServer,
                 addServer = viewModel::addServer,
+                signInAgain = viewModel::signInAgain,
             )
         }
         CompositionLocalProvider(LocalAccountActions provides actions) {
@@ -145,6 +156,16 @@ internal fun AccountConnectScreen(
         }
         return
     }
+    var joinOpen by rememberSaveable { mutableStateOf(false) }
+    if (joinOpen && joining != null) {
+        JoinPage(joining,
+            onSignedIn = { viewModel.signInWith(it.request, submit = true, staysAt = it.staysAt, joined = it.joined) },
+            onPassword = { viewModel.signInWith(it, submit = false) },
+            back = { joinOpen = false })
+        return
+    }
+    // Back to the account that is still here, as Cancel does.
+    androidx.activity.compose.BackHandler(enabled = adding, onBack = viewModel::cancelAdding)
     // A saved account whose record cannot be read never reaches the app, so it is signed out from here.
     val unreadable = remember(state.status, signOut) { viewModel.signOut.unreadableAccountId() != null }
     AccountConnectContent(
@@ -161,8 +182,30 @@ internal fun AccountConnectScreen(
         },
         onSignOutUnreadable = if (unreadable) signOutCallbacks.retry else null,
         onCancelAdding = if (adding) viewModel::cancelAdding else null,
+        onJoin = if (joining != null && joinWorks) ({ joinOpen = true }) else null,
     )
 }
+
+/** What has to be said over whichever page is there: how letting somebody in ended after its page was left, and where the music stayed. */
+@Composable
+private fun JoinNotices(joining: JoinViewModel?, account: AccountConnectViewModel) {
+    if (joining == null) return
+    val staysAt by account.musicStaysAt.collectAsStateWithLifecycle()
+    staysAt?.let { address ->
+        val here = joining.helping.me.kind.here(androidx.compose.ui.platform.LocalContext.current)
+        JoinNotice(stringResource(SharedR.string.join_stays_at, here, address)) { account.musicStaysAt.value = null }
+    }
+    val notice by joining.notice.collectAsStateWithLifecycle()
+    notice?.let { JoinNotice(it) { joining.notice.value = null } }
+}
+
+@Composable
+private fun JoinNotice(text: String, onClose: () -> Unit) = androidx.compose.material3.AlertDialog(
+    onDismissRequest = onClose,
+    modifier = Modifier.testTag("join.notice"),
+    text = { Text(text) },
+    confirmButton = { androidx.compose.material3.TextButton(onClose, Modifier.testTag("join.notice.close")) { Text(stringResource(SharedR.string.account_signout_close)) } },
+)
 
 @Composable
 private fun AccountConnectContent(
@@ -175,6 +218,7 @@ private fun AccountConnectContent(
     onCancelConnect: () -> Unit,
     onSignOutUnreadable: (() -> Unit)? = null,
     onCancelAdding: (() -> Unit)? = null,
+    onJoin: (() -> Unit)? = null,
 ) {
     val connecting = state.status == AccountConnectStatus.Connecting
     val statusLocation = remember { BringIntoViewRequester() }
@@ -210,6 +254,7 @@ private fun AccountConnectContent(
             verticalArrangement = Arrangement.spacedBy(DulcetSpacing.l),
         ) {
             Text(stringResource(R.string.account_connect_title), style = MaterialTheme.typography.headlineMedium)
+            if (onJoin != null) JoinEntry(enabled = !connecting, onOpen = onJoin)
 
             Column(
                 modifier = if (addressError != null) Modifier.bringIntoViewRequester(statusLocation) else Modifier,

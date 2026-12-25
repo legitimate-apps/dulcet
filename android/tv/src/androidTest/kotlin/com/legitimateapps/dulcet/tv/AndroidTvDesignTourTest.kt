@@ -489,7 +489,7 @@ class AndroidTvDesignTourTest {
                 field("tv.connect.username", DisposableServerProbe.USER)
                 field("tv.connect.password", DisposableServerProbe.PASSWORD)
                 shots.step("connection-empty", "filled") { shots.settle() }
-                shots.step("connection-error-input", "security") { select("tv.connect.submit") && failure(com.legitimateapps.dulcet.shared.R.string.error_security_title) }
+                shots.step("connection-error-input", "security") { select("tv.connect.submit") && failure(com.legitimateapps.dulcet.shared.R.string.error_not_encrypted_title) }
                 select("tv.connect.allow-local-http")
                 field("tv.connect.password", "incorrect-disposable-password")
                 shots.step("connection-error-input", "auth") { select("tv.connect.submit") && failure(com.legitimateapps.dulcet.shared.R.string.error_auth_title) }
