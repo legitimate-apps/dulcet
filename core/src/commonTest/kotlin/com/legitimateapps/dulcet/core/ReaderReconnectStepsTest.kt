@@ -724,4 +724,21 @@ class ReaderReconnectStepsTest {
         val atFresh = env.server.endpoints().drop(beforeFresh)
         assertEquals(listOf("getScanStatus", "getMusicFolders"), atFresh, "60s rule spares fresh unpaged lists and details")
     }
+
+    @Test
+    fun aWindowOpenedAfterACarReconnectIsLive() = sessionTest { env ->
+        val session = primed(env)
+        val existing = Recorder<LibraryPublication>(env.server)
+        val window = session.reader.open(grid, existing)
+        advanceUntilIdle()
+        assertIs<ReaderConnectionOutcome.Read>(session.reader.reconnect(onlyCar = true))
+        val opened = Recorder<LibraryPublication>(env.server)
+        session.reader.open(LibraryQuery.Playlists, opened)
+        advanceUntilIdle()
+        assertEquals(LibraryFreshness.Live, opened.last.freshness)
+        assertEquals("cached(Stale)", existing.last.freshness.label())
+        window.refresh()
+        advanceUntilIdle()
+        assertEquals(LibraryFreshness.Live, existing.last.freshness)
+    }
 }

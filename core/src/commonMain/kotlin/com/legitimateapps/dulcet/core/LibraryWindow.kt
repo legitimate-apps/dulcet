@@ -63,7 +63,12 @@ internal abstract class ReaderHandle(
     protected var failure: DomainError? = null
 
     /** Set when the reader itself threw while serving this screen; cleared by the next success. */
-    protected var internalFailure = false
+    private var internalFailure = false
+
+    protected fun readSucceeded() {
+        internalFailure = false
+        deferredForCar = false
+    }
 
     /**
      * Set when a read of this screen was not sent because the reader went offline while it waited
@@ -86,6 +91,7 @@ internal abstract class ReaderHandle(
      * person scrolls, or pages), it says `revalidating` from then on, and the flag is cleared.
      */
     private var quietUntilReconnectEnds = false
+    internal var deferredForCar = false
 
     /** The last publication's items, which [setViewport] indexes into. */
     protected var published: List<LibraryItem> = emptyList()
@@ -380,7 +386,7 @@ internal abstract class ReaderHandle(
             // A screen does not say `live` while a read it owes is still to be made (§16.14,
             // round-6 decision 3), whatever route left it owed (round-9 review, S9-1).
             liveUnderCurrentEpoch && owesMore() -> LibraryFreshness.Cached(asOfWall, LibraryCachedReason.Owed)
-            liveUnderCurrentEpoch && !(reader.phonePagesDeferred && !forCar) -> LibraryFreshness.Live
+            liveUnderCurrentEpoch && !deferredForCar -> LibraryFreshness.Live
             else -> LibraryFreshness.Cached(asOfWall, LibraryCachedReason.Stale)
         }
     }
@@ -1641,7 +1647,7 @@ internal class ListWindow(
      */
     private fun madeBy(write: () -> Unit): ExtendResult {
         write()
-        internalFailure = false
+        readSucceeded()
         return ExtendResult.Made
     }
 
@@ -1951,7 +1957,7 @@ internal class ListWindow(
 
     private fun markLive(spec: ListRequestSpec = this.spec) {
         failure = null
-        internalFailure = false
+        readSucceeded()
         if (spec === this.spec) readAnew = false
         reader.liveListReads[spec.listKey] = cache.now()
     }
@@ -2511,18 +2517,18 @@ internal class AlbumDetailWindow(
         when (result) {
             DetailReadResult.Read -> {
                 failure = null
-                internalFailure = false
+                readSucceeded()
                 gone = false
             }
             is DetailReadResult.Replaced -> {
                 failure = null
-                internalFailure = false
+                readSucceeded()
                 gone = false
                 album = album.copy(rawId = result.rawId)
             }
             DetailReadResult.Gone -> {
                 failure = null
-                internalFailure = false
+                readSucceeded()
                 gone = true
             }
             is DetailReadResult.Failed -> failure = result.error
@@ -2771,7 +2777,7 @@ internal class CollectionDetailWindow(
                     reader.readPlaylistDetail(rawId, epoch) { seq = it }
                 }
                 failure = null
-                internalFailure = false
+                readSucceeded()
                 gone = false
                 reader.liveListReads[listKey] = cache.now()
             } catch (cancelled: CancellationException) {

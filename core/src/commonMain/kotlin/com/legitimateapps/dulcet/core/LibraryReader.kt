@@ -533,8 +533,7 @@ internal class LibraryReader(
      * A network change ran while the phone's own screens were not in front, so only what the car
      * shows was re-read; phone pages stay marked old until the app returns to the foreground.
      */
-    internal var phonePagesDeferred: Boolean = false
-        private set
+    private var phonePagesDeferred = false
 
     /**
      * The retry a TRANSIENT failure of a reconnect's epoch read scheduled while the app is in the
@@ -874,7 +873,9 @@ internal class LibraryReader(
             when (val reading = readEpochReporting(reconnectEpochReader)) {
                 is ReaderConnectionOutcome.Read -> {
                     val hadDeferredPhonePages = phonePagesDeferred
-                    val revalidated = if (onlyCar) visibleHandles().filter { it.forCar } else visibleHandles()
+                    val open = visibleHandles()
+                    open.forEach { it.deferredForCar = onlyCar && !it.forCar }
+                    val revalidated = open.filterNot { it.deferredForCar }
                     phonePagesDeferred = onlyCar
                     if (!online) {
                         changeOnline(true)

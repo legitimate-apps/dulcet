@@ -260,7 +260,7 @@ internal class LibraryDepthWindow(
                 readAt = cache.now()
                 serverTopSongs?.let { reader.topSongsRead[current.rawId] = it to cache.now() } ?: reader.topSongsRead.remove(current.rawId)
                 failure = null
-                internalFailure = false
+                readSucceeded()
             }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (thrown: Throwable) { readFailed(thrown) }
