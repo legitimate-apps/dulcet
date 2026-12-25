@@ -572,7 +572,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         /** Those somebody can connect from an app. */
         val OFFERED = listOf(APPLE, "spotify", "tidal", "deezer", "qobuz", "soundcloud")
         /** Offered below those where this Music Assistant has them: nobody here has an account to try them with. */
-        private val FURTHER = SERVICES - OFFERED.toSet()
+        private val FURTHER = SERVICES - OFFERED.toSet() - ServiceKind.TECHNICAL
         private val NOTES = setOf("alert", "label", "divider", "icon", "image", "url", "action", "unknown")
         private const val PATH = "/streaming"
         private const val TOKEN = "music_assistant_token"

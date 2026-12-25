@@ -28,6 +28,9 @@ class ServiceKind(val id: String, val name: String, val color: String, val needs
             ServiceKind("zvuk_music", "Zvuk", "#141414", PAID),
         ).associateBy { it.id }
 
+        /** They ask for something only somebody who runs programs of their own has: connected at Music Assistant, not from an app. */
+        val TECHNICAL = setOf("neteasecloudmusic", "zvuk_music")
+
         fun name(id: String) = ALL[id]?.name ?: id.replace('_', ' ').replaceFirstChar(Char::uppercase)
         fun isSymbol(id: String) = id.startsWith(PREFIX) && id.removePrefix(PREFIX) in ALL
         fun symbol(id: String): ByteArray? = if (isSymbol(id)) ServiceKind::class.java.getResourceAsStream("/streaming/${id.removePrefix(PREFIX)}.png")?.use { it.readBytes() } else null
@@ -41,13 +44,13 @@ class ServiceKind(val id: String, val name: String, val color: String, val needs
 internal object ServiceWords {
     fun title(service: String, step: String?, said: String?, isSignIn: Boolean) = when {
         step == "soloist_api_key" -> "Your Spotify Key"
-        isSignIn || service == "apple_music" && step != "app_token" || step == "device_login" || said == null -> "Sign In to ${ServiceKind.name(service)}"
+        isSignIn || service == "apple_music" && step != "app_token" || step == "device_login" || step == "authenticate" || said == null -> "Sign In to ${ServiceKind.name(service)}"
         else -> plain(said)
     }
 
     /** Nothing where the page or the form itself says what to do. */
     fun text(service: String, step: String?, said: String?, isSignIn: Boolean) = when {
-        isSignIn || service == "apple_music" && step != "app_token" -> null
+        isSignIn || service == "apple_music" && step != "app_token" || step == "authenticate" -> null
         step == "soloist_api_key" -> "Spotify gives everyone with Premium a key of their own. Choose Generate API Key on its page, copy the key and paste it here. By connecting you accept Spotify's terms for it."
         step == "device_login" -> "Check that ${ServiceKind.name(service)} shows this code"
         else -> plain(said)
