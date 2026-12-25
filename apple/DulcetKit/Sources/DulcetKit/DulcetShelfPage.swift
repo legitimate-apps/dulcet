@@ -323,6 +323,15 @@ final class DulcetShelfPageModel {
         visiting = !isCovered && !isInBackground
     }
 
+#if os(macOS)
+    /// Everything held back while the page was looked at takes its place now that another page stands before it.
+    func settleUnseen() {
+        guard visits == 0 else { return }
+        beginVisit()
+        visiting = false
+    }
+#endif
+
     /// The listener is leaving the app. From the app switcher it can end without another word.
     func leaving() {
 #if !os(tvOS)
@@ -911,13 +920,31 @@ private struct DulcetShelfPageLifecycle: ViewModifier {
     let page: DulcetShelfPageModel?
     let savedSongs: [String: Int]?
     @State private var opened: DulcetShelfPageModel?
+#if os(macOS)
+    @Environment(\.dulcetKeptPage) private var kept
+    /// Asked for in closures only: drawn from, it would hand every view of the page a new environment.
+    private var isShown: Bool { kept?.isShown ?? true }
+#else
+    private let isShown = true
+#endif
 
     func body(content: Content) -> some View {
         content
-            .onAppear { open(page) }
+            .onAppear { if isShown { open(page) } }
             .onDisappear { open(nil) }
+#if os(macOS)
+            .background {
+                if let kept {
+                    DulcetKeptPageVisits(kept: kept) { shown in
+                        guard shown != (opened != nil) else { return }
+                        open(shown ? page : nil)
+                        if !shown { page?.settleUnseen() }
+                    }
+                }
+            }
+#endif
             // Another account's reader has pages of its own.
-            .onChange(of: page.map(ObjectIdentifier.init)) { _, _ in if opened != nil || page != nil { open(page) } }
+            .onChange(of: page.map(ObjectIdentifier.init)) { _, _ in if isShown, opened != nil || page != nil { open(page) } }
             .onChange(of: reduceMotion, initial: true) { _, reduces in page?.reducesMotion = reduces }
             .onChange(of: textSize.isAccessibilitySize, initial: true) { _, isLarge in page?.fillsInOrder = isLarge }
             .environment(\.dulcetScrollTouched) { page?.wasTouched = true }
@@ -939,6 +966,22 @@ private struct DulcetShelfPageLifecycle: ViewModifier {
         next?.appear()
     }
 }
+
+#if os(macOS)
+/// Says when a kept page comes and goes. It stands as it was left: what it reads anew must not hold up its first frame.
+private struct DulcetKeptPageVisits: View {
+    let kept: DulcetMacKeptPage
+    let change: (Bool) -> Void
+
+    var body: some View {
+        Color.clear.accessibilityHidden(true)
+            .task(id: kept.isShown) {
+                try? await Task.sleep(for: DulcetShelfPageMetrics.betweenParts)
+                if !Task.isCancelled { change(kept.isShown) }
+            }
+    }
+}
+#endif
 
 /// Room at the end of the page for the account's status, which floats there when there is one. Always
 /// kept: nothing moves when the status comes or goes, and the last row can be read above it.

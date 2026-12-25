@@ -2503,6 +2503,9 @@ struct DulcetReaderPage<Content: View>: View {
 #if os(tvOS)
     @State private var tvContentScrolled = false
 #endif
+#if os(macOS)
+    @Environment(\.dulcetKeptPage) private var kept
+#endif
     @ViewBuilder let content: (CGFloat) -> Content
 
     var body: some View {
@@ -2580,7 +2583,12 @@ struct DulcetReaderPage<Content: View>: View {
         if titleInHeader {
             page.dulcetDetailNavigationTitle(title, visible: titleAboveViewport, enabled: namesBar)
         } else if titleHeadsPage {
+#if os(macOS)
+            // The window's title is that of the page showing, and a kept page may stand behind it.
+            if kept != nil { page } else { page.dulcetNavigationTitle(title).dulcetMacTitleHeadsPage() }
+#else
             page.dulcetNavigationTitle(title).dulcetMacTitleHeadsPage()
+#endif
         } else {
             page.modifier(DulcetLargePageTitle(title: title, keepsTVNavigationBar: keepsTVNavigationBar,
                                                scrolledAway: titleAboveViewport))
