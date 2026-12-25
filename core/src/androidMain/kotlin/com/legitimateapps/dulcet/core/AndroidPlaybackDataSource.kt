@@ -96,51 +96,13 @@ internal class AndroidPlaybackDataSourceFactory(
             response = loaded
             loaded.authorizeRead()
             spec = dataSpec
-            val buffer = ByteArrayOutputStream()
-            val scratch = ByteArray(8192)
-            // Read the actual engine response, never a separate preflight. Large ID3 tags are
-            // bounded; unsupported enormous metadata fails closed before any bytes escape.
-            var validated = false
-            while (buffer.size() < MAX_PREFIX && !validated) {
-                // InputStream may return a short read at any byte boundary, including inside RIFF.
-                // Accumulate a prefix before classifying it; a socket read is not a payload boundary.
-                var count = 0
-                // Geometric growth bounds copying when an unknown document spans many chunks.
-                val target = minOf(maxOf(scratch.size, buffer.size() * 2), MAX_PREFIX)
-                while (buffer.size() < target) {
-                    count = loaded.input.read(scratch, 0, minOf(scratch.size, target - buffer.size()))
-                    if (count < 0) break
-                    if (count == 0) throw AndroidPlaybackIOException(DomainError.Protocol.UnexpectedBinary)
-                    buffer.write(scratch, 0, count)
-                }
-                prefix = buffer.toByteArray()
-                val needsSignature = dataSpec.position == 0L
-                if (!needsSignature && !signatureValidated)
-                    throw AndroidPlaybackIOException(DomainError.Protocol.UnexpectedBinary)
-                // Whitespace and incomplete documents remain unknown across socket chunks. A
-                // prior audio witness cannot turn an unknown response into a validated range.
-                val inspection = prefix.inspectSubsonicBinaryEnvelope()
-                if (inspection == SubsonicBinaryEnvelopeInspection.Unknown) {
-                    if (count < 0) throw AndroidPlaybackIOException(DomainError.Protocol.UnexpectedBinary)
-                    continue
-                }
-                val candidates = arrivedContainer?.let(::listOf) ?: acceptedContainers
-                val validation = validateAndroidPlaybackPrefix(candidates, loaded, prefix, needsSignature)
-                when (validation) {
-                    is PlaybackStreamValidationResult.Audio -> {
-                        validated = true
-                        if (needsSignature) arrivedContainer = validation.container
-                    }
-                    is PlaybackStreamValidationResult.Failure -> {
-                        if (validation.error != DomainError.Protocol.UnexpectedBinary || count < 0 ||
-                            !needsSignature || AudioContainer.Flac !in candidates ||
-                            !prefix.take(3).toByteArray().contentEquals("ID3".toByteArray()))
-                            throw AndroidPlaybackIOException(validation.error)
-                    }
-                }
-                if (count < 0) break
-            }
-            if (!validated) throw AndroidPlaybackIOException(DomainError.Protocol.UnexpectedBinary)
+            val needsSignature = dataSpec.position == 0L
+            if (!needsSignature && !signatureValidated)
+                throw AndroidPlaybackIOException(DomainError.Protocol.UnexpectedBinary)
+            val candidates = arrivedContainer?.let(::listOf) ?: acceptedContainers
+            val validatedPrefix = readAndValidatePlaybackPrefix(candidates, loaded, needsSignature)
+            prefix = validatedPrefix.bytes
+            if (needsSignature) arrivedContainer = validatedPrefix.container
             if (boundedOriginalRecovery && loaded.status != 206)
                 throw AndroidPlaybackIOException(DomainError.Protocol.UnexpectedBinary)
             val total = validateRange(loaded, dataSpec.position, requestedLength)
@@ -219,9 +181,51 @@ internal class AndroidPlaybackDataSourceFactory(
     }
 
     private companion object {
-        const val MAX_PREFIX = 16 * 1024 * 1024
         const val RECOVERY_CHUNK = 262144L
     }
+}
+
+internal class ValidatedPlaybackPrefix(val bytes: ByteArray, val container: AudioContainer, val hitEof: Boolean)
+
+private const val MAX_PREFIX = 16 * 1024 * 1024
+
+/** Reads and validates the response's leading bytes before any audio escapes to Media3. */
+internal fun readAndValidatePlaybackPrefix(
+    candidates: List<AudioContainer>,
+    loaded: AndroidPlaybackResponse,
+    requiresSignature: Boolean,
+): ValidatedPlaybackPrefix {
+    val buffer = ByteArrayOutputStream()
+    val scratch = ByteArray(8192)
+    var prefix = byteArrayOf()
+    var arrived: AudioContainer? = null
+    var hitEof = false
+    while (buffer.size() < MAX_PREFIX && arrived == null) {
+        val target = minOf(maxOf(scratch.size, buffer.size() * 2), MAX_PREFIX)
+        while (buffer.size() < target) {
+            val count = loaded.input.read(scratch, 0, minOf(scratch.size, target - buffer.size()))
+            if (count < 0) { hitEof = true; break }
+            if (count == 0) throw AndroidPlaybackIOException(DomainError.Protocol.UnexpectedBinary)
+            buffer.write(scratch, 0, count)
+        }
+        prefix = buffer.toByteArray()
+        if (prefix.inspectSubsonicBinaryEnvelope() == SubsonicBinaryEnvelopeInspection.Unknown) {
+            if (hitEof) {
+                if (loaded.status in 200..299) throw AndroidPlaybackIOException(DomainError.Protocol.UnexpectedBinary)
+            } else continue
+        }
+        when (val validation = validateAndroidPlaybackPrefix(candidates, loaded, prefix, requiresSignature)) {
+            is PlaybackStreamValidationResult.Audio -> arrived = validation.container
+            is PlaybackStreamValidationResult.Failure -> {
+                if (validation.error != DomainError.Protocol.UnexpectedBinary || hitEof ||
+                    !requiresSignature || AudioContainer.Flac !in candidates ||
+                    !prefix.take(3).toByteArray().contentEquals("ID3".toByteArray()))
+                    throw AndroidPlaybackIOException(validation.error)
+            }
+        }
+        if (hitEof) break
+    }
+    return ValidatedPlaybackPrefix(prefix, arrived ?: throw AndroidPlaybackIOException(DomainError.Protocol.UnexpectedBinary), hitEof)
 }
 
 internal fun validateAndroidPlaybackPrefix(

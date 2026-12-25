@@ -12,6 +12,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
@@ -251,7 +252,7 @@ public class AndroidPlaybackController internal constructor(
     private var networkAvailable = true
     private val queue = PlaybackQueueController(PersistentQueueStore(store.database), resumes,
         PlaybackIdentitySource { "$it:${UUID.randomUUID()}" }, canPlayItem = { item ->
-            playsFromServer() || localPlans?.isLocallyPlayable(item.rawId) == true
+            playsFromServer() || localPlans?.isLocallyPlayable(item.rawId) == true || item == preloadPlan?.androidItemId
         }, deviceSongs = CachedDeviceAutoplaySource(store.database))
 
     /** Whether the queue may count on the server; without it, only what is on this device plays. */
@@ -358,12 +359,24 @@ public class AndroidPlaybackController internal constructor(
     public val state: StateFlow<AndroidPlaybackState> = mutableState
     private val playbackContext = context.applicationContext
     private val startWakeLock = AndroidPlaybackStartWakeLock(playbackContext)
+    private val prefetchDir = File(playbackContext.cacheDir, "dulcet-prefetch")
     private var preloadJob: Job? = null
+    private var preloadPumpJob: Job? = null
+    private var activePumpJob: Job? = null
     private var preloadAttempt: AttemptId? = null
+    private var preloadPlan: PlaybackPlan? = null
+    private var preloadModeIsOverlap = false
     private var preloadTriedBoundary: String? = null
     private var progressedAttempt: AttemptId? = null
     private var preloadBlockedUntilMillis = 0L
+    private var preloadRetryAtMillis = 0L
+    private var preloadRetryAttempts = 0
+    private var preloadRetryRawId: String? = null
+    private val settlePreloadRunnable = Runnable { if (!closed) settlePreload() }
     private val initialPlayer: Player = boundaries?.player ?: newPlayer()
+    private fun Player.asRealExoPlayer(): ExoPlayer? =
+        (this as? ExoPlayer)?.takeUnless { java.lang.reflect.Proxy.isProxyClass(it.javaClass) }
+    private val supportsGapless: Boolean = boundaries?.player == null || initialPlayer.asRealExoPlayer() != null
     private fun newPlayer(handleFocus: Boolean = true): Player = ExoPlayer.Builder(playbackContext).build().apply {
         setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), handleFocus)
@@ -372,55 +385,89 @@ public class AndroidPlaybackController internal constructor(
     }
     private val sessionBridge = if (boundaries?.player == null) AndroidSwitchingSessionPlayer(initialPlayer) else null
     private val exo: Player get() = engine.player
+    private fun activeReadAheadBytes(): Long = when {
+        !wantsPlay -> 0L
+        isAndroidDataSaverActive(playbackContext) -> BEGINNING_PREFETCH_BYTES
+        else -> MAX_WHOLE_PREFETCH_BYTES
+    }
+    private fun promotePreloadPlan(plan: PlaybackPlan) {
+        activePlan = plan
+        consumed = preloadConsumed ?: AtomicLong()
+        preloadConsumed = null; preloadAttempt = null; preloadPlan = null; preloadModeIsOverlap = false
+        activePumpJob?.cancel()
+        val old = preloadPumpJob; preloadPumpJob = null
+        val resource = plan.androidAttemptId?.let(prefetchResources::get) ?: return
+        val limit = activeReadAheadBytes()
+        resource.markPromoted(limit)
+        if (limit > 0L && !resource.isComplete) {
+            activePumpJob = scope.launch(Dispatchers.IO) { old?.join(); resource.pump() }
+        }
+    }
     private val engine: AndroidMedia3Engine = AndroidMedia3Engine(initialPlayer, onSystemPlayWhenReady = { wanted ->
         if (!closed) { wantsPlay = wanted; publish() }
     }, prepareSource = { plan -> preparePlaybackSource(plan, exo) },
         createOverlapPlayer = if (boundaries?.player == null) { { newPlayer(handleFocus = false) } } else boundaries.overlapPlayer,
         prepareOverlapSource = { plan, player -> preparePlaybackSource(plan, player) },
-        onPlayerChanged = { player, plan ->
-            activePlan = plan
-            consumed = preloadConsumed ?: AtomicLong()
-            preloadConsumed = null
-            preloadAttempt = null
-            sessionBridge?.switchTo(player)
-        },
+        onPlayerChanged = { player, plan -> promotePreloadPlan(plan); sessionBridge?.switchTo(player) },
         onPreloadFailed = { attempt, plan, error ->
             if (plan is RemotePlaybackWirePlan) notePreloadFailure(plan, error)
-            discardOverlap(attempt)
-        })
+            discardPreload(attempt)
+        },
+        prepareGaplessSource = if (supportsGapless) { { plan -> preparePlaybackSource(plan, exo, append = true) } } else null,
+        removeGaplessNext = if (supportsGapless) { {
+            exo.asRealExoPlayer()?.let { p ->
+                val next = p.currentMediaItemIndex + 1
+                if (next in 1 until p.mediaItemCount) p.removeMediaItems(next, p.mediaItemCount)
+            }
+        } } else null,
+        removeCompletedGapless = if (supportsGapless) { {
+            exo.asRealExoPlayer()?.let { p -> if (p.currentMediaItemIndex > 0) p.removeMediaItems(0, p.currentMediaItemIndex) }
+        } } else null,
+        onGaplessAdvanced = { plan ->
+            promotePreloadPlan(plan)
+            exo.asRealExoPlayer()?.setWakeMode(androidPlaybackWakeMode(plan, Build.VERSION.SDK_INT))
+            replaceCurrentMediaItem(plan)
+            sessionBridge?.refresh()
+        },
+        onPlaybackActivityChanged = { if (!closed) settlePreload() })
 
     private val streamResources = mutableMapOf<AttemptId, AndroidCachingPlaybackResource>()
+    private val prefetchResources = mutableMapOf<AttemptId, AndroidPrefetchPlaybackResource>()
     private val preparedRawIds = mutableMapOf<AttemptId, String>()
     private val localLeases = mutableMapOf<AttemptId, AndroidLocalPlaybackLease>()
 
     /** Where [item] may be kept while it streams: nowhere for a streaming service's song (spec §29.11). */
     internal fun streamCache(item: ProviderItemId): AndroidLocalPlaybackSource? = localPlans.takeIf { metadata[item]?.service == null }
 
-    private fun preparePlaybackSource(plan: PlaybackPlan, player: Player) {
-        (player as? ExoPlayer)?.setWakeMode(androidPlaybackWakeMode(plan, Build.VERSION.SDK_INT))
+    private fun preparePlaybackSource(plan: PlaybackPlan, player: Player, append: Boolean = false) {
+        if (!append) (player as? ExoPlayer)?.setWakeMode(androidPlaybackWakeMode(plan, Build.VERSION.SDK_INT))
         preparedRawIds[checkNotNull(plan.androidAttemptId)] = checkNotNull(plan.androidItemId).rawId
         localPlans?.setProtectedRawIds(setOfNotNull(activePlan?.androidItemId?.rawId,
             preloadAttempt?.let(preparedRawIds::get), plan.androidItemId?.rawId))
+        val isPreload = append || player !== engine.player
         val attemptConsumed = AtomicLong()
-        if (player === engine.player) consumed = attemptConsumed else preloadConsumed = attemptConsumed
+        if (!isPreload) consumed = attemptConsumed else preloadConsumed = attemptConsumed
         val count: (Long) -> Unit = { bytes -> attemptConsumed.addAndGet(bytes) }
         val item = mediaItem(plan)
+        fun install(source: MediaSource, startPosition: Long? = null) {
+            val target = player as ExoPlayer
+            when {
+                append -> target.addMediaSource(source)
+                startPosition != null -> { pendingResume = null; target.setMediaSource(source, startPosition) }
+                else -> target.setMediaSource(source)
+            }
+        }
         when (plan) {
             is AndroidLocalPlaybackPlan -> if (boundaries?.prepareLocalSource != null) boundaries.prepareLocalSource.invoke(plan)
-                else (player as ExoPlayer).setMediaSource(ProgressiveMediaSource.Factory(AndroidPlaybackDataSourceFactory(
-                    plan.local.container,
-                    AndroidLocalFilePlaybackResource(File(plan.local.absolutePath), plan.local.exactByteLength), count,
-                )).createMediaSource(item))
+                else install(ProgressiveMediaSource.Factory(AndroidPlaybackDataSourceFactory(plan.local.container,
+                    AndroidLocalFilePlaybackResource(File(plan.local.absolutePath), plan.local.exactByteLength), count)).createMediaSource(item))
             is RemotePlaybackWirePlan -> if (boundaries?.prepareSource != null) boundaries.prepareSource.invoke(plan)
                 else {
-                    val source = ProgressiveMediaSource.Factory(
-                        AndroidPlaybackDataSourceFactory(plan, AndroidCachingPlaybackResource(
-                            httpPlaybackResource(plan), plan,
-                            streamCache(plan.itemId),
-                        ).also { streamResources.put(plan.attemptId, it)?.close() }, count,
-                            boundedOriginalRecovery = pendingResume?.let { it > 0 && !plan.isTranscoded() } == true,
-                        ),
-                    ).apply {
+                    val resource: AndroidPlaybackResource = (if (isPreload) prefetchResources[plan.attemptId] else null)
+                        ?: AndroidCachingPlaybackResource(httpPlaybackResource(plan), plan, streamCache(plan.itemId))
+                            .also { streamResources.put(plan.attemptId, it)?.close() }
+                    val source = ProgressiveMediaSource.Factory(AndroidPlaybackDataSourceFactory(plan, resource, count,
+                        boundedOriginalRecovery = !isPreload && pendingResume?.let { it > 0 && !plan.isTranscoded() } == true)).apply {
                         if (ConnectionRouteRegistry.isEnrolled(account.normalizedBaseUrl, account.username)) {
                             // The queue owns bounded route recovery, listen identity and offset
                             // re-resolution. A loader retry would silently reuse this attempt/plan.
@@ -431,11 +478,7 @@ public class AndroidPlaybackController internal constructor(
                     }.createMediaSource(item)
                     // Give the extractor the original-file seek before it starts loading. Seeking
                     // only after Ready can download the whole alternate body before the seek exists.
-                    val startPosition = pendingResume?.takeIf { !plan.isTranscoded() && it > 0 }
-                    if (startPosition != null) {
-                        pendingResume = null
-                        (player as ExoPlayer).setMediaSource(source, startPosition)
-                    } else (player as ExoPlayer).setMediaSource(source)
+                    install(source, if (isPreload) null else pendingResume?.takeIf { !plan.isTranscoded() && it > 0 })
                 }
             else -> error("unsupported plan")
         }
@@ -495,6 +538,7 @@ public class AndroidPlaybackController internal constructor(
     init {
         check(Looper.myLooper() == Looper.getMainLooper())
         instances += this
+        scope.launch(Dispatchers.IO) { pruneStalePrefetchFiles(prefetchDir) }
         queue.selectAccount(account.providerInstanceId)
         if (ownsActiveQueue() || queue.activeServerId() == null) {
             queue.setAutoplay(preferences.getBoolean("autoplay", true))
@@ -509,7 +553,7 @@ public class AndroidPlaybackController internal constructor(
                 // attempt's intent, pending seek or resource. A failed old engine cannot stop B.
                 capture(queue.recordPlaybackEvent(event).effects)
                 if ((event is PlaybackEngineEvent.FailedBeforeStart || event is PlaybackEngineEvent.FailedAfterPartial) &&
-                    event.attemptId == preloadAttempt) discardOverlap(event.attemptId)
+                    event.attemptId == preloadAttempt) discardPreload(event.attemptId)
                 return@setEventListener
             }
             if (event is PlaybackEngineEvent.PlaybackProgressBegan) {
@@ -520,6 +564,7 @@ public class AndroidPlaybackController internal constructor(
                 // actual progress establishes recovery, never an outgoing/preloaded attempt.
                 val remote = activePlan as? RemotePlaybackWirePlan
                 if (networkAvailable && contactOpen() && remote?.attemptId == event.attemptId &&
+                    event.attemptId !in prefetchResources &&
                     queue.snapshot().currentSession?.currentAttempt?.attemptId == event.attemptId) serverAvailable = true
             }
             if (event is PlaybackEngineEvent.FailedBeforeStart) failure = event.error
@@ -530,8 +575,9 @@ public class AndroidPlaybackController internal constructor(
                 else -> null
             }
             if (failedAttempt != null && failedAttempt == queue.snapshot().currentSession?.currentAttempt?.attemptId) serverAvailable = false
-            if (event is PlaybackEngineEvent.EndedNaturally && !engine.isAdvancingOverlap)
-                preloadAttempt?.let(::discardOverlap)
+            if ((event is PlaybackEngineEvent.EndedNaturally && !engine.isAdvancingOverlap) ||
+                event is PlaybackEngineEvent.FailedBeforeStart || event is PlaybackEngineEvent.FailedAfterPartial)
+                preloadAttempt?.let(::discardPreload)
             val routeError = when (event) {
                 is PlaybackEngineEvent.FailedBeforeStart -> event.error
                 is PlaybackEngineEvent.FailedAfterPartial -> event.error
@@ -544,7 +590,7 @@ public class AndroidPlaybackController internal constructor(
                 wantsPlay = false
                 clearSleepTimer()
             }
-            transition.discardedPreloadAttemptId?.let(::discardOverlap)
+            transition.discardedPreloadAttemptId?.let(::discardPreload)
             noteSkippedAfterFailure(transition)
             // The engine's attempt is over once it ends, fails, or the core moves on from it, and
             // the controller drops its plan. Nothing then seeks or restarts that attempt: seeks
@@ -554,7 +600,8 @@ public class AndroidPlaybackController internal constructor(
             // report begins the pass (spec §12.12 rule 3); Pause still reaches the engine, so it
             // stops asking to play.
             val failed = event is PlaybackEngineEvent.FailedBeforeStart || event is PlaybackEngineEvent.FailedAfterPartial
-            if (event is PlaybackEngineEvent.EndedNaturally || failed || transition.startDirective != null) activePlan = null
+            if ((event is PlaybackEngineEvent.EndedNaturally && !engine.isAdvancingOverlap) ||
+                failed || transition.startDirective != null) activePlan = null
             // A failure the core stops on -- a connection failure, not the track's own -- leaves
             // the entry selected and not playing, so the app and the system offer Play, and Play
             // begins a new attempt for it (a retry) instead of addressing the failed one.
@@ -646,11 +693,16 @@ public class AndroidPlaybackController internal constructor(
         }
         if (added) {
             // Media3 keeps its own metadata snapshot; replacing the same item preserves transport.
-            activePlan?.let { plan ->
-                val player = exo as? ExoPlayer
-                if (player?.mediaItemCount == 1) player.replaceMediaItem(0, mediaItem(plan))
-            }
+            activePlan?.let(::replaceCurrentMediaItem)
             publish()
+        }
+    }
+
+    private fun replaceCurrentMediaItem(plan: PlaybackPlan) {
+        val player = exo.asRealExoPlayer() ?: return
+        val id = plan.androidAttemptId?.value ?: return
+        for (index in 0 until player.mediaItemCount) {
+            if (player.getMediaItemAt(index).mediaId == id) { player.replaceMediaItem(index, mediaItem(plan)); break }
         }
     }
 
@@ -659,27 +711,43 @@ public class AndroidPlaybackController internal constructor(
      * playing is never restarted for it (spec §12.5). A download is never capped.
      */
     public fun setStreamingQuality(preference: StreamingQualityPreference) {
-        streamingQuality.setPreference(preference)
+        val before = streamingQuality.currentQuality; streamingQuality.setPreference(preference)
+        if (streamingQuality.currentQuality != before) invalidatePreloadForQualityChange(keepIfComplete = false)
     }
 
     /** The quality the next item is resolved at: the choice for the network last reported. */
     public val nextStreamingQuality: StreamingQuality get() = streamingQuality.currentQuality
 
-    /** What the current network costs, as the service reads it from the OS. */
     /** Platform reachability for the shared queue's offline continuation policy. */
     public fun setNetworkAvailable(available: Boolean) {
         // Connectivity callbacks arrive off-main; serialize capability generations with delivery.
         scope.launch {
             if (closed) return@launch
-            if (available) sender.invalidateCapabilities()
+            if (available) { sender.invalidateCapabilities(); preloadRetryAtMillis = 0L; preloadRetryAttempts = 0; preloadTriedBoundary = null }
             networkAvailable = available
             queue.deviceSongsChanged()
             answerAutoplay()
+            if (available) settlePreload()
         }
     }
 
     public fun setNetworkCostClass(network: NetworkCostClass) {
-        streamingQuality.setNetwork(network)
+        val before = streamingQuality.currentQuality; streamingQuality.setNetwork(network)
+        if (streamingQuality.currentQuality != before) invalidatePreloadForQualityChange(keepIfComplete = true)
+    }
+
+    private fun invalidatePreloadForQualityChange(keepIfComplete: Boolean) {
+        val apply = {
+            if (!closed) {
+                val attempt = preloadAttempt
+                val keep = keepIfComplete && attempt != null && prefetchResources[attempt]?.isComplete == true
+                if (!keep) {
+                    preloadTriedBoundary = null
+                    if (attempt != null && preloadPlan !is AndroidLocalPlaybackPlan) discardPreload(attempt) else settlePreload()
+                }
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) apply() else scope.launch { apply() }
     }
 
     /** Resolves an opaque selected song id using this service's saved account, never intent credentials. */
@@ -1013,7 +1081,25 @@ public class AndroidPlaybackController internal constructor(
     /** Moves to the next entry. At the end of the queue without repeat-all it does nothing. */
     public fun next() {
         if (!live() || refuseForeignQueue() || !queueHasNext()) return
-        transition(queue.next())
+        val canTakeOver = wantsPlay && preloadAttempt != null && engine.holdsGaplessPreload(preloadAttempt!!)
+        val result = queue.next(shouldAutoPlay = wantsPlay, takesOverPreloaded = canTakeOver)
+        val takeOver = result.takeOverAttemptId
+        if (takeOver != null) {
+            resetRouteRecovery()
+            requestGeneration++; resolution?.cancel(); startJob?.cancel()
+            dropHeldAdditions()
+            capture(result.effects)
+            if (engine.takeOverGaplessPreload(takeOver)) {
+                sessionBridge?.refresh()
+                activePlan?.let(::loadArtwork)
+                publish()
+                fillQueueMetadata()
+                return
+            }
+            transition(queue.replayCurrent(ServerId(account.providerInstanceId), shouldAutoPlay = wantsPlay))
+            return
+        }
+        transition(result)
     }
 
     /**
@@ -1022,7 +1108,7 @@ public class AndroidPlaybackController internal constructor(
      */
     public fun previous() {
         if (!live() || refuseForeignQueue()) return
-        if (queueHasPrevious()) transition(queue.previous()) else restartCurrentSong()
+        if (queueHasPrevious()) transition(queue.previous(shouldAutoPlay = wantsPlay)) else restartCurrentSong()
     }
 
     /** Restarts the current song once it has played a few seconds, as a music player's back button does. */
@@ -1216,7 +1302,7 @@ public class AndroidPlaybackController internal constructor(
     private inline fun edit(change: () -> PlaybackQueueTransition): Boolean {
         val result = try { change() } catch (_: IllegalArgumentException) { return false }
         if (result.startDirective != null) { transition(result); return true }
-        result.discardedPreloadAttemptId?.let(::discardOverlap)
+        result.discardedPreloadAttemptId?.let { preloadTriedBoundary = null; discardPreload(it) }
         capture(result.effects)
         publish()
         fillQueueMetadata()
@@ -1236,7 +1322,7 @@ public class AndroidPlaybackController internal constructor(
             wantsPlay = false
             clearSleepTimer()
         }
-        result.discardedPreloadAttemptId?.let(::discardOverlap)
+        result.discardedPreloadAttemptId?.let { preloadTriedBoundary = null; discardPreload(it) }
         capture(result.effects)
         result.startDirective?.let(::start)
     }
@@ -1265,6 +1351,7 @@ public class AndroidPlaybackController internal constructor(
             SleepTimerChoice.EndOfQueue -> PlaybackStopPoint.EndOfQueue
             else -> null
         }
+        preloadTriedBoundary = null
         captureEdit(queue.setStopPoint(stopPoint))
         choice?.let { SleepTimerCountdown.lengthMilliseconds(it) }?.let {
             sleepCountdown.start(it, SystemClock.elapsedRealtime())
@@ -1277,6 +1364,7 @@ public class AndroidPlaybackController internal constructor(
         sleepTimer = null
         sleepCountdown.cancel()
         timerHandler.removeCallbacks(timerTick)
+        preloadTriedBoundary = null
         if (ownsActiveQueue() || queue.activeServerId() == null) captureEdit(queue.setStopPoint(null))
         engine.setSleepGain(1.0)
     }
@@ -1401,12 +1489,12 @@ public class AndroidPlaybackController internal constructor(
 
     public fun setShuffle(enabled: Boolean) {
         if (!live() || refuseForeignQueue()) return
-        captureEdit(queue.setShuffle(enabled)); publish()
+        preloadTriedBoundary = null; captureEdit(queue.setShuffle(enabled)); publish()
     }
 
     public fun cycleRepeatMode() {
         if (!live() || refuseForeignQueue()) return
-        captureEdit(queue.cycleRepeatMode()); publish()
+        preloadTriedBoundary = null; captureEdit(queue.cycleRepeatMode()); publish()
     }
 
     private fun queueHasNext(): Boolean {
@@ -1534,8 +1622,7 @@ public class AndroidPlaybackController internal constructor(
             if (closed || activePlan?.androidAttemptId != plan.androidAttemptId ||
                 (!cachedOnly && !authorizesRemoteReply(authorization))) return@launch
             artworkBytes = key to bytes
-            val player = exo as? ExoPlayer ?: return@launch
-            if (player.mediaItemCount == 1) player.replaceMediaItem(0, mediaItem(plan))
+            replaceCurrentMediaItem(plan)
         }
     }
 
@@ -1832,8 +1919,11 @@ public class AndroidPlaybackController internal constructor(
         checkMain()
         if (command is PlaybackCommand.Stop || command is PlaybackCommand.Release) {
             preloadJob?.cancel(); preloadJob = null
+            preloadPumpJob?.cancel(); preloadPumpJob = null
+            activePumpJob?.cancel(); activePumpJob = null
+            prefetchResources.values.forEach { it.close() }; prefetchResources.clear()
             preloadAttempt?.let { queue.discardPreload(it) }
-            preloadAttempt = null
+            preloadAttempt = null; preloadPlan = null; preloadModeIsOverlap = false; preloadConsumed = null
             activePlan = null; pendingResume = null
         }
         val outcome = engine.executeOnPlayerThread(command)
@@ -1858,6 +1948,7 @@ public class AndroidPlaybackController internal constructor(
         val snapshot = queue.snapshot()
         val session = snapshot.currentSession
         val retainedAttempts = setOfNotNull(activePlan?.androidAttemptId, preloadAttempt)
+        prefetchResources.keys.filterNot { it in retainedAttempts }.forEach { prefetchResources.remove(it)?.close() }
         streamResources.keys.filterNot { it in retainedAttempts }.forEach { streamResources.remove(it)?.close() }
         preparedRawIds.keys.retainAll(retainedAttempts)
         localLeases.keys.filterNot { it in retainedAttempts }.forEach { localLeases.remove(it)?.close() }
@@ -1904,14 +1995,14 @@ public class AndroidPlaybackController internal constructor(
             station = snapshot.station?.let { AndroidPlayingStation(AndroidStationKey(it.source.storageValue, it.id), it.title) },
             // AutoPlay's songs were chosen from nothing: the player names their album.
             sourceName = snapshot.currentIndex?.let(snapshot.entries::getOrNull)?.takeUnless { it.isAutoplay }?.sourceDisplayName)
-        engine.setCrossfade(snapshot.crossfadeIntoNext.inWholeMilliseconds)
-        if (snapshot.crossfadeIntoNext.inWholeMilliseconds == 0L) {
-            // An intentional zero boundary (Off or a sleep stop point) cancels this choice.
-            // Turning it back on may preload again; a failure at an unchanged boundary may not.
+        val overlapMs = snapshot.crossfadeIntoNext.inWholeMilliseconds
+        engine.setCrossfade(overlapMs)
+        val wantsOverlap = overlapMs > 0L
+        if (preloadAttempt != null && preloadModeIsOverlap != wantsOverlap) {
             preloadTriedBoundary = null
-            preloadAttempt?.let(::discardOverlap)
+            preloadAttempt?.let(::discardPreload)
         }
-        else prepareOverlap()
+        settlePreload()
         answerAutoplay()
     }
 
@@ -1920,16 +2011,31 @@ public class AndroidPlaybackController internal constructor(
 
     private fun notePreloadResolutionFailure(error: DomainError, isTranscoded: Boolean) {
         wire.transcodeBudget.observeFailure(PlaybackWireRequestPurpose.Preload, isTranscoded, error)
-        if (error is DomainError.Server.Busy) preloadBlockedUntilMillis = SystemClock.elapsedRealtime() +
-            (error.retryAfter?.inWholeMilliseconds ?: 5_000L).coerceAtLeast(1_000L)
+        if (error is DomainError.Server.Busy) {
+            val delayMs = (error.retryAfter?.inWholeMilliseconds ?: 5_000L).coerceAtLeast(1_000L)
+            preloadBlockedUntilMillis = SystemClock.elapsedRealtime() + delayMs
+            preloadTriedBoundary = null
+            timerHandler.removeCallbacks(settlePreloadRunnable)
+            timerHandler.postDelayed(settlePreloadRunnable, delayMs)
+        }
     }
 
-    private fun discardOverlap(attempt: AttemptId) {
+    private fun schedulePreloadRetry(rawId: String) {
+        val attempts = if (preloadRetryRawId == rawId) (preloadRetryAttempts + 1).coerceAtMost(5) else 1
+        preloadRetryRawId = rawId; preloadRetryAttempts = attempts
+        val delayMs = minOf(30_000L, 1_000L shl attempts)
+        preloadRetryAtMillis = SystemClock.elapsedRealtime() + delayMs; preloadTriedBoundary = null
+        timerHandler.removeCallbacks(settlePreloadRunnable); timerHandler.postDelayed(settlePreloadRunnable, delayMs)
+    }
+
+    private fun discardPreload(attempt: AttemptId) {
+        prefetchResources.remove(attempt)?.close()
         localLeases.remove(attempt)?.close()
         streamResources.remove(attempt)?.close()
         preparedRawIds.remove(attempt)
         if (preloadAttempt == attempt) {
-            preloadJob?.cancel(); preloadJob = null; preloadAttempt = null; preloadConsumed = null
+            preloadJob?.cancel(); preloadJob = null; preloadPumpJob?.cancel(); preloadPumpJob = null
+            preloadAttempt = null; preloadPlan = null; preloadModeIsOverlap = false; preloadConsumed = null
         }
         engine.executeOnPlayerThread(PlaybackCommand.DiscardPreloaded(id(), attempt))
         val result = queue.discardPreload(attempt)
@@ -1940,21 +2046,70 @@ public class AndroidPlaybackController internal constructor(
         publish()
     }
 
-    /** Resolve only core-approved overlap boundaries; a zero boundary keeps the existing path. */
-    private fun prepareOverlap() {
-        if (closed || !ownsActiveQueue() || preloadAttempt != null || activePlan == null || engine.isOverlapping ||
-            SystemClock.elapsedRealtime() < preloadBlockedUntilMillis) return
-        if (boundaries?.player != null && boundaries.overlapPlayer == null) return
+    /** Computed strictly on the main thread and pushed into the prefetch resource as one byte limit. */
+    private fun preloadReadLimitBytes(): Long {
+        val plan = activePlan ?: return 0L
+        if (!wantsPlay) return 0L
+        val real = exo.asRealExoPlayer()
+        val complete = plan is AndroidLocalPlaybackPlan ||
+            plan.androidAttemptId?.let { prefetchResources[it]?.isComplete } == true ||
+            (real != null && real.duration != C.TIME_UNSET && real.duration > 0 && real.bufferedPosition >= real.duration - 500L)
+        if (!complete) {
+            val session = queue.snapshot().currentSession ?: return 0L
+            if (progressedAttempt != session.currentAttempt.attemptId || exo.playbackState != Player.STATE_READY) return 0L
+            if (real != null && (real.bufferedPosition - real.currentPosition).coerceAtLeast(0L) < PRELOAD_MIN_HEADROOM_MS) return 0L
+        }
+        return when {
+            isAndroidDataSaverActive(playbackContext) -> DATA_SAVER_BEGINNING_BYTES
+            complete || (preloadPlan as? RemotePlaybackWirePlan)?.isTranscoded() == true -> MAX_WHOLE_PREFETCH_BYTES
+            else -> BEGINNING_PREFETCH_BYTES
+        }
+    }
+
+    private fun settlePreload() {
+        if (closed || !ownsActiveQueue() || activePlan == null) return
+        activePlan?.androidAttemptId?.let(prefetchResources::get)?.let { active ->
+            val activeLimit = activeReadAheadBytes()
+            active.setReadLimit(activeLimit)
+            if (activeLimit > 0L && !active.isComplete && activePumpJob?.isActive != true) {
+                val prev = activePumpJob
+                activePumpJob = scope.launch(Dispatchers.IO) { prev?.join(); active.pump() }
+            }
+        }
+        val limit = preloadReadLimitBytes()
+        val activePreload = preloadAttempt ?: run { preparePreload(limit); return }
+        val resource = prefetchResources[activePreload] ?: return
+        resource.setReadLimit(limit)
+        if (limit > 0L && !resource.isComplete && preloadPumpJob?.isActive != true) {
+            val prev = preloadPumpJob
+            preloadPumpJob = scope.launch(Dispatchers.IO) { prev?.join(); resource.pump() }
+        }
+    }
+
+    /** Prepares the next song for either single-player gapless (overlap == 0) or crossfade (overlap > 0). */
+    private fun preparePreload(initialLimit: Long) {
+        if (closed || !ownsActiveQueue() || preloadAttempt != null || activePlan == null || engine.isOverlapping) return
+        val now = SystemClock.elapsedRealtime()
+        if (now < preloadBlockedUntilMillis || now < preloadRetryAtMillis) return
         val snapshot = queue.snapshot()
+        val overlapMs = snapshot.crossfadeIntoNext.inWholeMilliseconds
+        val wantsOverlap = overlapMs > 0L
+        if (if (wantsOverlap) boundaries?.player != null && boundaries.overlapPlayer == null else !supportsGapless) return
         val session = snapshot.currentSession ?: return
         if (progressedAttempt != session.currentAttempt.attemptId) return
-        val next = snapshot.entries.getOrNull((snapshot.currentIndex ?: -1) + 1)
-            ?: snapshot.entries.firstOrNull()
-        val boundary = "${session.currentAttempt.attemptId}:${next?.queueEntryId}:${snapshot.crossfadeIntoNext}"
+        val currentIdx = snapshot.currentIndex ?: return
+        val next = snapshot.entries.getOrNull(currentIdx + 1)
+            ?: (if (snapshot.repeatMode == QueueRepeatMode.All) snapshot.entries.firstOrNull() else null) ?: return
+        val realExo = exo.asRealExoPlayer()
+        val canBeginRemote = realExo == null || boundaries?.prepareSource != null || initialLimit > 0L ||
+            (realExo.playbackState == Player.STATE_READY && realExo.duration != C.TIME_UNSET && realExo.duration > 0 &&
+                (realExo.duration - realExo.currentPosition) <= PRELOAD_LATE_WINDOW_MS)
+        if (localPlans?.isLocallyPlayable(next.itemId.rawId) != true && !canBeginRemote) return
+        val boundary = "${session.currentAttempt.attemptId}:${next.queueEntryId}:$overlapMs:${streamingQuality.currentQuality}"
         if (preloadTriedBoundary == boundary) return
-        preloadTriedBoundary = boundary
         val directive = queue.preloadNext(session.playbackSessionId).preloadDirective ?: return
-        preloadAttempt = directive.attemptId
+        preloadTriedBoundary = boundary
+        preloadAttempt = directive.attemptId; preloadModeIsOverlap = wantsOverlap
         val authorization = AndroidServerIdentity.authorizationEpoch(account.providerInstanceId)
         preloadJob = scope.launch {
             var pendingLease: AndroidLocalPlaybackLease? = null
@@ -1965,10 +2120,10 @@ public class AndroidPlaybackController internal constructor(
                 val plan = if (local != null) AndroidLocalPlaybackPlan(directive.playbackSessionId,
                     directive.attemptId, directive.itemId, local)
                 else {
-                    if (!authorizesRemoteReply(authorization)) { discardOverlap(directive.attemptId); return@launch }
+                    if (!authorizesRemoteReply(authorization)) { discardPreload(directive.attemptId); return@launch }
                     val song = loadSong(directive.itemId.rawId)
                     if (closed || preloadAttempt != directive.attemptId) return@launch
-                    if (!authorizesRemoteReply(authorization)) { discardOverlap(directive.attemptId); return@launch }
+                    if (!authorizesRemoteReply(authorization)) { discardPreload(directive.attemptId); return@launch }
                     val target = ANDROID_PROFILE.transcodingProfiles.first().container
                     val request = PlaybackResolveRequest(directive.playbackSessionId, directive.attemptId,
                         directive.itemId, song.container ?: target, false, ANDROID_PROFILE,
@@ -1976,28 +2131,62 @@ public class AndroidPlaybackController internal constructor(
                         .withStreamingQuality(streamingQuality.currentQuality)
                     val result = boundaries?.resolve?.invoke(request) ?: wire.resolve(request)
                     if (closed || preloadAttempt != directive.attemptId) return@launch
-                    if (!authorizesRemoteReply(authorization)) { discardOverlap(directive.attemptId); return@launch }
+                    if (!authorizesRemoteReply(authorization)) { discardPreload(directive.attemptId); return@launch }
                     when (result) {
                         is PlaybackResolutionResult.Resolved -> result.plan
                         is PlaybackResolutionResult.Failed -> {
                             notePreloadResolutionFailure(result.error, song.container == null || streamingQuality.currentQuality.maxBitRateKbps != null)
-                            discardOverlap(directive.attemptId); return@launch
+                            if (result.error is DomainError.Transport) schedulePreloadRetry(directive.itemId.rawId)
+                            discardPreload(directive.attemptId); return@launch
                         }
                     }
                 }
                 if (closed || preloadAttempt != directive.attemptId) return@launch
-                if (plan is RemotePlaybackWirePlan && !authorizesRemoteReply(authorization)) { discardOverlap(directive.attemptId); return@launch }
+                if (plan is RemotePlaybackWirePlan && !authorizesRemoteReply(authorization)) { discardPreload(directive.attemptId); return@launch }
                 if (plan is RemotePlaybackWirePlan && !wire.transcodeBudget.maySchedule(
                     PlaybackWireRequestPurpose.Preload, plan.isTranscoded(),
                     ActiveTranscodeCounts(currentPlayback = if ((activePlan as? RemotePlaybackWirePlan)?.isTranscoded() == true) 1 else 0))) {
-                    discardOverlap(directive.attemptId); return@launch
+                    discardPreload(directive.attemptId); return@launch
                 }
+                if (plan is AndroidLocalPlaybackPlan && realExo != null && boundaries?.prepareLocalSource == null) {
+                    val validLocal = withContext(Dispatchers.IO) { verifyLocalPlaybackPrefix(plan) }
+                    if (closed || preloadAttempt != directive.attemptId) return@launch
+                    if (!validLocal) { discardPreload(directive.attemptId); return@launch }
+                }
+                if (plan is RemotePlaybackWirePlan && realExo != null && boundaries?.prepareSource == null) {
+                    val freeSpace = withContext(Dispatchers.IO) { prefetchDir.mkdirs(); prefetchDir.usableSpace }
+                    if (closed || preloadAttempt != directive.attemptId) return@launch
+                    if (freeSpace < AndroidDownloadController.DISK_FREE_FLOOR_BYTES) { discardPreload(directive.attemptId); return@launch }
+                    val caching = AndroidCachingPlaybackResource(httpPlaybackResource(plan), plan, streamCache(plan.itemId))
+                        .also { streamResources.put(plan.attemptId, it)?.close() }
+                    val prefetch = AndroidPrefetchPlaybackResource(caching, plan.acceptedContainers(), plan.isTranscoded(), prefetchDir, { error ->
+                        timerHandler.post {
+                            if (!closed && preloadAttempt == directive.attemptId) {
+                                notePreloadFailure(plan, error)
+                                if (error is DomainError.Transport) schedulePreloadRetry(directive.itemId.rawId)
+                                discardPreload(directive.attemptId)
+                            }
+                        }
+                    }, { busy -> timerHandler.post { if (!closed) notePreloadFailure(plan, busy) } })
+                        .also { prefetchResources.put(plan.attemptId, it)?.close() }
+                    val openingError = withContext(Dispatchers.IO) { prefetch.prefetchOpening() }
+                    if (closed || preloadAttempt != directive.attemptId) return@launch
+                    if (openingError != null) {
+                        notePreloadFailure(plan, openingError)
+                        if (openingError is DomainError.Transport) schedulePreloadRetry(directive.itemId.rawId)
+                        discardPreload(directive.attemptId); return@launch
+                    }
+                }
+                preloadPlan = plan; preloadRetryAttempts = 0; preloadRetryRawId = null; preloadRetryAtMillis = 0L
                 pendingLease?.let { localLeases.put(directive.attemptId, it)?.close(); pendingLease = null }
                 val outcome = engine.executeOnPlayerThread(PlaybackCommand.PreloadNext(id(), directive.attemptId, plan))
-                if (outcome is PlaybackCommandOutcome.CommandRejected) discardOverlap(directive.attemptId)
+                if (outcome is PlaybackCommandOutcome.CommandRejected) discardPreload(directive.attemptId) else settlePreload()
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { discardOverlap(directive.attemptId) }
-            finally { pendingLease?.close() }
+            catch (_: Exception) {
+                if (!closed && preloadAttempt == directive.attemptId) {
+                    schedulePreloadRetry(directive.itemId.rawId); discardPreload(directive.attemptId)
+                }
+            } finally { pendingLease?.close() }
         }
     }
 
@@ -2055,6 +2244,8 @@ public class AndroidPlaybackController internal constructor(
         resolution?.cancel(); startJob?.cancel(); retryDelivery.cancel(); artworkJob?.cancel(); metadataFill?.cancel()
         timerHandler.removeCallbacks(timerTick)
         timerHandler.removeCallbacks(autoplayRetry)
+        timerHandler.removeCallbacks(settlePreloadRunnable)
+        streamResources.values.forEach { it.close() }; streamResources.clear()
         autoplayJob?.cancel(); autoplayJob = null
         deliveries.close(); scope.cancel()
         autoplayTransport?.close()
@@ -2104,6 +2295,8 @@ public class AndroidPlaybackController internal constructor(
 private const val RESTART_THRESHOLD_MILLISECONDS = 3_000L
 private const val SESSION_ARTWORK_PIXELS = 512
 private const val METADATA_FILL_LIMIT = 25
+private const val PRELOAD_MIN_HEADROOM_MS = 15_000L
+private const val PRELOAD_LATE_WINDOW_MS = 20_000L
 
 private val ANDROID_PROFILE = PlaybackDeviceProfile("Dulcet", "Android", 1_411_200, 320_000,
     listOf(DirectPlayAudioProfile(AudioContainer.entries, listOf("mp3", "aac", "flac", "opus", "vorbis", "pcm"), maxAudioChannels = 2)),
