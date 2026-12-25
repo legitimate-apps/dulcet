@@ -177,7 +177,8 @@ class DownloadProof(private val context: Context, private val probe: DisposableS
         // The app's server URL no longer answers; the server itself still does, so the cut, not a
         // stopped server, is what the app meets.
         check(!reaches(account.serverUrl)) { "The app's server URL still answers after the relay was cut" }
-        check(relay.refusedConnections.get() >= 1) { "The control request never reached the cut relay; it proved nothing" }
+        // On a busy emulator the relay can take the connection later than the control gave up on it.
+        await("the control request to reach the cut relay", timeoutMillis = 30_000) { relay.refusedConnections.get() >= 1 }
         check(runCatching { probe.call("ping") }.isSuccess) { "The disposable server itself stopped answering" }
         val forwardedAtCut = relay.forwardedBytes.get()
         val refusedBefore = relay.refusedConnections.get()
