@@ -8873,8 +8873,8 @@ argue against the recorded rationale — not as filling in a blank.
 **2026-12-24 — Genre stations look for new songs by the artists at home in the genre (§29.4.2).** The
 rule before asked that 0.4 of an artist's tags be the genre. Songs carry many tags, so OBSERVED on a copy of a 44,051-song
 library 183 of 263 genre stations had no artist to look by, Dance-Pop, Disco and Synth-Pop among them, and brought no new
-song. An artist is now measured against its own strongest other genre; 206 of the 263 have artists. The other 57, mostly
-small, stay with the library's songs.
+song. An artist is now measured against its own strongest other genre, and a genre nobody is at home in goes by those
+who carry it often; 230 of the 263 have artists. The other 33 stay with the library's songs.
 
 **2026-12-24 — After a dead spot the music goes on within seconds (§12.9, Dulcet API connections).** OBSERVED on an
 iPhone simulator with an HTTPS server at LTE speed and FLAC of 1.1 Mbit/s: a read that hung in a gap of 40 s was asked
@@ -18254,7 +18254,9 @@ its genre tagging is that genre or a narrower kind of it, so a pop act whose son
 The songs a streaming service brings to a genre station are looked for by the artists at home in that genre: those with at
 least four songs in it whose share of it, narrower kinds included, is at least 0.6 of their share of any other genre that
 is not a wider name for it. Where fewer than four are, the nearest above 0.3 fill up to four. An artist hardly anyone
-listens to is left out while a known one has four songs there. A
+listens to counts only where no known one is found that way. A genre nobody is at home in, because it is only ever a second
+name beside a broader one, as Jazz Rap is beside Hip Hop, goes by two to four artists who carry it on at least 0.3 of their
+songs; one alone is too often tagged wrong, and Christmas genres stay without. A
 decade goes by the year the song first came out: the MusicBrainz release group's first date for its album where known, no
 year from a compilation or from an album named as an anniversary, remastered or expanded edition with no known date, and
 otherwise the earliest tagged year among its copies; a year before 1900 is no year.
