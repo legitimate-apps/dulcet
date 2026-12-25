@@ -9,13 +9,18 @@ import java.awt.image.BufferedImage
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.FileTime
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import javax.imageio.IIOImage
 import javax.imageio.ImageIO
 import javax.imageio.ImageWriteParam
+import org.slf4j.LoggerFactory
 
 /** [cacheSeconds] is how long a client may keep the bytes for a stable id; null means indefinitely. */
 class Image(val bytes: ByteArray, val contentType: String, val cacheSeconds: Long? = null) {
@@ -41,7 +46,9 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
               /** What the picture of a playlist is put together from for a user, as cover art ids. */
               private val playlistCovers: (playlistId: String, userId: String) -> List<String>,
               /** An artist photo from the Connections layer, asked only after the library's own files. */
-              private val artistImages: com.legitimateapps.dulcet.server.integrations.Integrations? = null) {
+              private val artistImages: com.legitimateapps.dulcet.server.integrations.Integrations? = null,
+              /** Where one copy is kept for all songs with the same picture. */
+              private val sharedPictures: Path? = null) {
 
     private sealed interface Source {
         data class FolderFile(val path: Path) : Source
@@ -88,7 +95,7 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         return Original(if (embedded) "embedded|$stamp" else stamp, {
             onPictureRead?.invoke()
             com.legitimateapps.dulcet.server.musicFile(musicFolder, file)?.let { found ->
-                val bytes = if (!embedded) Files.readAllBytes(found) else cachedPicture(stamp).takeIf { Files.isRegularFile(it) }?.let(Files::readAllBytes) ?: extractAhead(found)
+                val bytes = if (!embedded) Files.readAllBytes(found) else readIfPresent(cachedPicture(stamp)) ?: extractAhead(found)
                 bytes?.let { Image(it, sniff(it)) }
             }
         }, { placeholder(null) })
@@ -238,23 +245,25 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
     private fun together(source: Source.Several): Image? {
         val covers = source.covers.mapNotNull { cover -> key(cover)?.let { it to cover } }
         val drawn = cacheFolder.resolve("art/playlists").resolve(hash(covers.joinToString("\n") { it.first }) + ".jpg")
-        if (!Files.isRegularFile(drawn)) {
-            val images = covers.map { (key, cover) -> cover to ((if (cover is Source.Embedded) alreadyRead(key.removePrefix("embedded|")) else load(cover)) ?: return null) }
-            // One at a time: a list of playlists asks for all of them at once. And from the copies the apps ask for, since
-            // reading four whole covers can take a second.
-            synchronized(drawing) {
-                if (!Files.isRegularFile(drawn)) {
-                    val pictures = (images zip places(images.size, TOGETHER_EDGE)).mapNotNull { (image, place) ->
-                        runCatching { ImageIO.read(ByteArrayInputStream(resized(image.first, image.second, maxOf(place.width, place.height)).bytes)) }.getOrNull()
-                    }
-                    if (pictures.isEmpty()) return null
-                    write(drawn, encodeJpeg(square(pictures, TOGETHER_EDGE)))
+        readIfPresent(drawn)?.let { shown(drawn); return Image(it, "image/jpeg") }
+        val images = covers.map { (key, cover) -> cover to ((if (cover is Source.Embedded) alreadyRead(key.removePrefix("embedded|")) else load(cover)) ?: return null) }
+        // One at a time: a list of playlists asks for all of them at once. And from the copies the apps ask for, since
+        // reading four whole covers can take a second.
+        val bytes = synchronized(drawing) {
+            readIfPresent(drawn)?.also { shown(drawn) } ?: run {
+                val pictures = (images zip places(images.size, TOGETHER_EDGE)).mapNotNull { (image, place) ->
+                    runCatching { ImageIO.read(ByteArrayInputStream(resized(image.first, image.second, maxOf(place.width, place.height)).bytes)) }.getOrNull()
                 }
+                if (pictures.isEmpty()) return null
+                encodeJpeg(square(pictures, TOGETHER_EDGE)).also { write(drawn, it) }
             }
         }
-        return Image(Files.readAllBytes(drawn), "image/jpeg")
+        return Image(bytes, "image/jpeg")
     }
     private val drawing = Any()
+
+    private fun readIfPresent(file: Path): ByteArray? =
+        if (!Files.isRegularFile(file)) null else try { Files.readAllBytes(file) } catch (_: NoSuchFileException) { null }
 
     private fun write(file: Path, bytes: ByteArray) {
         Files.createDirectories(file.parent)
@@ -282,7 +291,64 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
 
     /** The picture of a song file that somebody asked for earlier or that was read ahead; that one is shared by all songs that hold the same picture. */
     private fun alreadyRead(stamp: String): Image? =
-        cachedPicture(stamp).takeIf { Files.isRegularFile(it) }?.let(Files::readAllBytes)?.let { Image(it, sniff(it)) } ?: keptImage("embedded|$stamp")
+        readIfPresent(cachedPicture(stamp))?.let { Image(it, sniff(it)) } ?: keptImage("embedded|$stamp")
+
+    /** Deletes the copies of pictures inside song files that no song has any more or that are there as a shared copy, and drawn pictures of playlists nobody saw for a month. */
+    fun sweep(now: Long = System.currentTimeMillis()) {
+        val (identities, shared, staleNone) = db.read {
+            val ids = query("SELECT identity FROM track_file_identity_v2") { it.string("identity") }.toHashSet()
+            val sources = query("SELECT key,artwork_id FROM api_artwork_source WHERE key>='embedded|' AND key<'embedded}'") { it.string("key").removePrefix("embedded|") to it.string("artwork_id") }.toMap()
+            val none = query("SELECT key FROM api_artwork_none WHERE key>='embedded|' AND key<'embedded}'") { it.string("key") }.filter { it.removePrefix("embedded|") !in ids }
+            Triple(ids, sources, none)
+        }
+        // An empty table looks the same as an unmounted library.
+        if (identities.isEmpty()) return
+
+        var files = 0
+        var bytes = 0L
+        val art = cacheFolder.resolve("art")
+        if (Files.isDirectory(art, LinkOption.NOFOLLOW_LINKS)) {
+            val embedded = art.resolve("embedded")
+            if (Files.isDirectory(embedded, LinkOption.NOFOLLOW_LINKS)) {
+                runCatching { Files.newDirectoryStream(embedded) }.getOrNull()?.use { buckets ->
+                    for (bucket in buckets) {
+                        val prefix = bucket.fileName.toString()
+                        if (!isHex(prefix, 2) || !Files.isDirectory(bucket, LinkOption.NOFOLLOW_LINKS)) continue
+                        runCatching { Files.newDirectoryStream(bucket) }.getOrNull()?.use { entries ->
+                            for (entry in entries) {
+                                val name = entry.fileName.toString()
+                                if (!isHex(name, 64) || !name.startsWith(prefix)) continue
+                                val attrs = runCatching { Files.readAttributes(entry, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) }.getOrNull() ?: continue
+                                if (!attrs.isRegularFile || now - attrs.lastModifiedTime().toMillis() <= EMBEDDED_KEEP_MILLIS) continue
+                                if (name !in identities || shared[name]?.let { sharedExists(sharedPictures, it) } == true) {
+                                    if (runCatching { Files.deleteIfExists(entry) }.getOrDefault(false)) { files++; bytes += attrs.size() }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            val playlists = art.resolve("playlists")
+            if (Files.isDirectory(playlists, LinkOption.NOFOLLOW_LINKS)) {
+                runCatching { Files.newDirectoryStream(playlists) }.getOrNull()?.use { entries ->
+                    for (entry in entries) {
+                        val name = entry.fileName.toString()
+                        if (name.length != 68 || !name.endsWith(".jpg") || !isHex(name.substring(0, 64), 64)) continue
+                        val attrs = runCatching { Files.readAttributes(entry, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) }.getOrNull() ?: continue
+                        if (!attrs.isRegularFile || now - attrs.lastModifiedTime().toMillis() < PLAYLIST_KEEP_MILLIS) continue
+                        if (runCatching { Files.deleteIfExists(entry) }.getOrDefault(false)) { files++; bytes += attrs.size() }
+                    }
+                }
+            }
+        }
+        for (chunk in staleNone.chunked(SWEEP_DELETE_BATCH)) {
+            db.write { batch("DELETE FROM api_artwork_none WHERE key = ?", chunk.map { listOf(it) }) }
+        }
+        log.info("artwork cache swept: {} files, {} bytes", files, bytes)
+    }
+
+    private fun sharedExists(root: Path?, artwork: String): Boolean =
+        root != null && runCatching { Files.size(root.resolve(artwork)) > 0 }.getOrDefault(false)
 
     /** Null only when ffmpeg went through the file and found none; not when it could not start or had to be stopped. */
     private fun extractAhead(file: Path): ByteArray? {
@@ -357,11 +423,28 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
     }
 
     companion object {
+        private val log = LoggerFactory.getLogger(Artwork::class.java)
         const val REMOTE_CACHE_SECONDS = 86_400L
         const val STAND_IN_CACHE_SECONDS = 300L
+        private const val DAY_MILLIS = 86_400_000L
+        private const val EMBEDDED_KEEP_MILLIS = 7 * DAY_MILLIS
+        private const val PLAYLIST_KEEP_MILLIS = 30 * DAY_MILLIS
+        private const val SWEEP_DELETE_BATCH = 500
         /** The size the apps ask for in a grid of albums. */
         private const val TILE_EDGE = 512
         private const val TOGETHER_EDGE = 2 * TILE_EDGE
+
+        /** Marks a drawn playlist picture as shown, writing its timestamp at most once a day. */
+        fun shown(file: Path, now: Long = System.currentTimeMillis()) {
+            runCatching {
+                val attrs = Files.readAttributes(file, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+                if (attrs.isRegularFile && now - attrs.lastModifiedTime().toMillis() >= DAY_MILLIS)
+                    Files.setLastModifiedTime(file, FileTime.fromMillis(now))
+            }
+        }
+
+        private fun isHex(text: String, length: Int): Boolean =
+            text.length == length && text.all { it in '0'..'9' || it in 'a'..'f' }
         /** Artist pictures in an artist folder, in preference order, matched in any letter case. Only `artist`: in a
          * multi-disc layout (Artist/Album/CD1) the folder above the tracks is the album, whose `folder`, `cover`,
          * `poster` or `thumb` picture is the album's own. */

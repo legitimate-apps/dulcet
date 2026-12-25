@@ -68,6 +68,7 @@ public fun playbackFailureOwner(error: DomainError): PlaybackFailureOwner = when
     DomainError.Auth.InvalidCredentials -> PlaybackFailureOwner.Connection
     DomainError.Auth.TokenAuthUnsupported -> PlaybackFailureOwner.Connection
     DomainError.Auth.Forbidden -> PlaybackFailureOwner.Connection
+    DomainError.Auth.DeviceRemoved -> PlaybackFailureOwner.Connection
     DomainError.Auth.UnsupportedAuthenticationChallenge -> PlaybackFailureOwner.Connection
     is DomainError.Auth.CrossOriginRedirectRejected -> PlaybackFailureOwner.Connection
 

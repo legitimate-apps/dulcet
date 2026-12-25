@@ -506,11 +506,24 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
     }
 
     func close() { closed = true; covers.cancel(); patience.end(); model.close() }
-    func appeared() { visible = true; loadPictures() }
+    func appeared() {
+        if !visible { readAgain() }
+        visible = true
+        loadPictures()
+    }
     func disappeared() { visible = false; covers.cancel() }
     func mark(playing: DulcetNowPlaying?) { for (id, item) in tracks where item.isPlaying != (id == playing?.current.id) { item.isPlaying = id == playing?.current.id } }
 
     private func loadPictures() { if visible { covers.load(pictures, scale: owner?.controller?.carTraitCollection.displayScale) } }
+
+    /// A list looked at again may have changed: a new playlist, a song added. Its rows stand until the
+    /// answer is there. One that was paged through or left at a letter keeps its place instead.
+    private func readAgain() {
+        guard !closed, let session = DulcetSystemActions.shared.store?.librarySession, session.account != nil, localItems(session) == nil,
+              model.window?.leadingOffset == 0, shown == nil || shown?.first == 0 else { return }
+        model.close()
+        model.open(in: session)
+    }
 
     private func observe() {
         guard !closed else { return }

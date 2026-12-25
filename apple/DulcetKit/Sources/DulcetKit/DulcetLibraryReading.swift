@@ -448,7 +448,10 @@ public final class DulcetLibrarySession {
               album.providerInstanceID == account?.providerInstanceID else { return }
         if playedAlbums.heard(song.id, of: album, at: playing.elapsed, length: playing.duration, item: {
             knownAlbum(album) ?? .album(of: song)
-        }) { homePage?.showPlayed(playedAlbums) }
+        }) {
+            homePage?.showPlayed(playedAlbums)
+            windows.allObjects.forEach { $0.showPlayed(playedAlbums) }
+        }
     }
 
     /// The album as an open screen or a shelf has it, which says more than one of its songs does.
@@ -1656,9 +1659,12 @@ public final class DulcetLibraryWindowModel {
         showPlayed(session.playedAlbums)
     }
 
+    /// Home's list, and the long one in the car.
+    private var listsRecentlyPlayed: Bool { query == .listenNow(.recent) || query == .albums(.recent) }
+
     /// Puts what was just played here first in Recently Played.
     func showPlayed(_ played: DulcetPlayedAlbums) {
-        guard query == .listenNow(.recent), let said else { return }
+        guard listsRecentlyPlayed, let said else { return }
         let next = said.showing(played.leading(said.items))
         guard next != window else { return }
         window = next
@@ -1782,7 +1788,7 @@ public final class DulcetLibraryWindowModel {
         }
         session?.observe(window.items)
         if case .playlistsIn(.myLibrary, _) = query, window.freshness != .loading { session?.playlistFolders?.listed(window.playlistFolders) }
-        if query == .listenNow(.recent) {
+        if listsRecentlyPlayed {
             said = window
             session?.recentlyPlayedAnswered(window)
             if let session { window = window.showing(session.playedAlbums.leading(window.items)) }

@@ -74,6 +74,7 @@ public class ApplePreparedDownloadDto internal constructor(
     public val isExplicit: Boolean = true,
     public val isTranscoded: Boolean = false,
     public val allowsResume: Boolean = true,
+    public val authorization: String? = null,
 ) {
     override fun toString(): String = "ApplePreparedDownloadDto(<redacted>)"
 }
@@ -1127,7 +1128,8 @@ public class AppleDownloadClient(
                     requireReconciled()
                     if (identityRejected) null else ApplePreparedDownloadDto(
                         "", rawId, request.url, request.hostHeader, "", request.routeBaseUrl,
-                        request.routeGeneration ?: -1, request.routeAttemptGeneration ?: -1, false)
+                        request.routeGeneration ?: -1, request.routeAttemptGeneration ?: -1, false,
+                        authorization = request.authorization)
                 }
             } catch (_: Throwable) { null }
             completion(result)
@@ -1668,6 +1670,7 @@ public class AppleDownloadClient(
                 isExplicit = isManual,
                 isTranscoded = isTranscoded,
                 allowsResume = supportsByteRanges,
+                authorization = prepared.authorization,
             ),
             terminalState = null,
             errorKind = null,

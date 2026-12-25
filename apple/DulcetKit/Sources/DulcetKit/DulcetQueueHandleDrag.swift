@@ -139,6 +139,13 @@ struct DulcetQueueHandleDrag: Equatable {
     /// scroll that carried its place away beneath the finger.
     var liftedOffset: CGFloat { translation + scroll }
 
+    /// Where a lifted row dropped now comes to rest, as its translation from where it was lifted.
+    var landing: CGFloat {
+        let target = target
+        if target == source { return -scroll }
+        return (target > source ? slots[target].maxY - slots[source].maxY : slots[target].minY - slots[source].minY) - scroll
+    }
+
     /// The `onMove` destination for this drop -- `DulcetUpNextModel.moveIntent` reads it -- or nil
     /// when the row would land where it started.
     var moveDestination: Int? {
@@ -211,6 +218,8 @@ struct DulcetQueueHandleCallbacks {
     let isActive: () -> Bool
     let remove: () -> Void
     let finished: (DulcetQueueCarryCompletion) -> Void
+    /// A grabber: held still, it lifts its row too.
+    var carries = true
 
     /// Callbacks for a row that supports flick-to-remove without reordering: vertical drags fail at
     /// once so the list scrolls, while horizontal flicks commit `remove`.
@@ -220,7 +229,8 @@ struct DulcetQueueHandleCallbacks {
             changed: { _ in },
             isActive: { false },
             remove: remove,
-            finished: { _ in }
+            finished: { _ in },
+            carries: false
         )
     }
 }
@@ -353,6 +363,8 @@ final class DulcetQueueCarryRecognizer: UIGestureRecognizer {
     /// How long the finger rests in an edge zone before the list starts to move, so a drop on the
     /// last row in view does not scroll it away.
     static let edgeDwell: CFTimeInterval = 0.45
+    /// How long a finger rests on a grabber before the row lifts, sooner than a row's menu opens.
+    static let holdToLift: TimeInterval = 0.2
     /// The fastest the list scrolls, in points a second, with the finger at or past the edge.
     static let maximumSpeed: CGFloat = 900 // design-token: allow scroll speed, not layout
 
@@ -375,6 +387,7 @@ final class DulcetQueueCarryRecognizer: UIGestureRecognizer {
     private var displayLink: CADisplayLink?
     private var lastTick: CFTimeInterval?
     private var zoneEntered: CFTimeInterval?
+    private var hold: DispatchWorkItem?
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         if touch != nil {
@@ -401,6 +414,29 @@ final class DulcetQueueCarryRecognizer: UIGestureRecognizer {
         DulcetUIProofMarkers.record("queue-carry:touch")
         startX = first.location(in: nil).x
         startY = first.location(in: nil).y
+        guard callbacks.carries else { return }
+        let hold = DispatchWorkItem { [weak self] in
+            guard let self, state == .possible, !horizontal, self.touch != nil else { return }
+            lift()
+        }
+        self.hold = hold
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.holdToLift, execute: hold)
+    }
+
+    /// Takes the touch for the row, whose grabber it began on; false when the row can't be carried.
+    @discardableResult
+    private func lift() -> Bool {
+        hold?.cancel()
+        guard callbacks?.began() == true else {
+            callbacks = nil
+            state = .failed
+            return false
+        }
+        state = .began
+        let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+        return true
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
@@ -419,15 +455,7 @@ final class DulcetQueueCarryRecognizer: UIGestureRecognizer {
                 return
             case .vertical:
                 DulcetUIProofMarkers.record("queue-carry:vertical")
-                guard callbacks?.began() == true else {
-                    callbacks = nil
-                    state = .failed
-                    return
-                }
-                state = .began
-                let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
-                link.add(to: .main, forMode: .common)
-                displayLink = link
+                guard lift() else { return }
             }
         }
         callbacks?.changed(translation.height)
@@ -466,6 +494,8 @@ final class DulcetQueueCarryRecognizer: UIGestureRecognizer {
 
     override func reset() {
         super.reset()
+        hold?.cancel()
+        hold = nil
         finish(.cancelled)
         touch = nil
         horizontal = false

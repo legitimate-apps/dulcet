@@ -607,7 +607,10 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
             store.songSelection.clear()
             return
         }
-        store.songSelection.select(.init(song: song.id, index: first)) { [weak self] in self?.playSelection() }
+        store.songSelection.select(.init(song: song.id, index: first), menu: { [weak self] in
+            // Read when asked for: a song's row can have changed since the click.
+            AnyView(self?.menu(for: self?.table?.selectedRowIndexes.compactMap { self?.item(at: $0) } ?? [], at: first))
+        }) { [weak self] in self?.playSelection() }
     }
 
     func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
@@ -672,6 +675,14 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
 
     // MARK: The menu
 
+    @ViewBuilder private func menu(for songs: [DulcetReaderItem], at row: Int) -> some View {
+        if let song = songs.first, songs.count == 1 {
+            DulcetMacSongMenu(song: song, onPlay: { [weak self] in self?.play(row) })
+        } else {
+            DulcetMacSongsMenu(songs: songs, sourceName: sourceName)
+        }
+    }
+
     /// The menu of every selected song when the click is on one of them, else of the song clicked.
     private func menu(forRow row: Int, event: NSEvent) -> NSMenu? {
         guard let table, let scroll, item(at: row) != nil else { return nil }
@@ -680,13 +691,7 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
         let songs = table.selectedRowIndexes.compactMap(item(at:))
         menuHost.rootView = AnyView(
             Color.clear.contentShape(Rectangle())
-                .contextMenu {
-                    if let song = songs.first, songs.count == 1 {
-                        DulcetMacSongMenu(song: song, onPlay: { [weak self] in self?.play(row) })
-                    } else {
-                        DulcetMacSongsMenu(songs: songs, sourceName: self.sourceName)
-                    }
-                }
+                .contextMenu { menu(for: songs, at: row) }
                 .dulcetSongShareHost(area: menuHost.convert(table.rect(ofRow: row), from: table))
                 .environment(store)
                 .dynamicTypeSize(dynamicTypeSize)

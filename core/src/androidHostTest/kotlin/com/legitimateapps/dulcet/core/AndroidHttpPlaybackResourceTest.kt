@@ -84,6 +84,19 @@ class AndroidHttpPlaybackResourceTest {
         }
     }
 
+    @Test fun aDevicesOwnKeyStaysWithItsServerAndOutOfEveryAddress() {
+        val key = "dulcet_dk_0a1b2c3d-0000-4000-8000-000000000000." + "k".repeat(43)
+        WireServer { WireReply.audio() }.use { elsewhere ->
+            WireServer { request -> if (request.path == "/rest/stream.view") WireReply.redirect("/moved?${request.rawQuery}")
+                else WireReply.redirect("${elsewhere.url}/audio?${request.rawQuery}") }.use { home ->
+                consume(home.url, password = "$key@home")
+                assertEquals(listOf<String?>("Bearer $key", "Bearer $key"), home.requests.map { it.authorization })
+            }
+            assertNull(elsewhere.requests.single().authorization)
+            assertEquals(setOf("v", "c", "f", "id"), elsewhere.requests.single().query.keys)
+        }
+    }
+
     @ConscryptMode(ConscryptMode.Mode.OFF)
     @Test fun httpsSameOriginRedirectPreservesExactlyOneSignedQuery() = withTls { tls ->
         WireServer(tls) { request ->
@@ -206,9 +219,9 @@ class AndroidHttpPlaybackResourceTest {
         }
     }
 
-    private fun consume(baseUrl: String, fixtureRequestOrigin: String? = null) {
-        val account = PlaybackEndpointAccount("provider:opaque", baseUrl, USER, PASSWORD, true)
-        val authorizer = AuthenticatedEndpointClient(AuthenticatedEndpointCredentials(baseUrl, USER, PASSWORD, true),
+    private fun consume(baseUrl: String, fixtureRequestOrigin: String? = null, password: String = PASSWORD) {
+        val account = PlaybackEndpointAccount("provider:opaque", baseUrl, USER, password, true)
+        val authorizer = AuthenticatedEndpointClient(AuthenticatedEndpointCredentials(baseUrl, USER, password, true),
             "playback-resource-test", SaltSource { SALT })
         val plan = playbackPlan()
         val resource = AndroidHttpPlaybackResource(account, plan, authorizer, fixtureRequestOrigin = fixtureRequestOrigin)
@@ -259,7 +272,7 @@ class AndroidHttpPlaybackResourceTest {
         }
     }
 
-    private data class WireRequest(val target: String, val host: String?, val fixtureOrigin: String?) {
+    private data class WireRequest(val target: String, val host: String?, val fixtureOrigin: String?, val authorization: String?) {
         private val uri get() = URI(target)
         val path get() = uri.path
         val rawQuery get() = uri.rawQuery.orEmpty()
@@ -296,7 +309,8 @@ class AndroidHttpPlaybackResourceTest {
             val line = checkNotNull(reader.readLine())
             val headers = generateSequence { reader.readLine()?.takeIf { it.isNotEmpty() } }.toList()
             val request = WireRequest(line.split(' ')[1], headers.firstOrNull { it.startsWith("Host:", true) }?.substringAfter(':')?.trim(),
-                headers.firstOrNull { it.startsWith("X-Dulcet-Playback-Origin:", true) }?.substringAfter(':')?.trim())
+                headers.firstOrNull { it.startsWith("X-Dulcet-Playback-Origin:", true) }?.substringAfter(':')?.trim(),
+                headers.firstOrNull { it.startsWith("Authorization:", true) }?.substringAfter(':')?.trim())
             requests += request
             val reply = respond(request)
             val header = "HTTP/1.1 ${reply.code} Fixture\r\nContent-Type: ${reply.contentType}\r\nContent-Length: ${reply.declaredLength}\r\nConnection: close\r\n" +

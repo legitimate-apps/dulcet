@@ -20,16 +20,22 @@ final class DulcetMacSongSelection {
     /// Whether the Songs table is on screen and has read this song.
     @ObservationIgnored var tableHolds: ((DulcetProviderItemID) -> Bool)?
     @ObservationIgnored private var play: (() -> Void)?
+    /// What the selected songs' own context menu holds, for the menu bar's Song menu.
+    private(set) var menu: (() -> AnyView)?
+    /// Where Share Song in the menu bar opens its window.
+    @ObservationIgnored var shareHost: Namespace.ID?
     @ObservationIgnored private let anchors = NSHashTable<DulcetMacSongRowAnchorView>.weakObjects()
 
-    func select(_ row: Row, play: @escaping () -> Void) {
+    func select(_ row: Row, menu: @escaping () -> AnyView, play: @escaping () -> Void) {
         self.play = play
+        self.menu = menu
         if songToReveal != nil { songToReveal = nil }
         if selected != row { selected = row }
     }
 
     func clear() {
         play = nil
+        if menu != nil { menu = nil }
         if songToReveal != nil { songToReveal = nil }
         if selected != nil { selected = nil }
     }
@@ -115,17 +121,21 @@ extension View {
     func dulcetMacSongRow(
         _ row: DulcetMacSongSelection.Row,
         in selection: DulcetMacSongSelection,
+        track: DulcetTrack,
         focus: FocusState<Bool>.Binding,
+        menu: @escaping () -> AnyView,
         play: @escaping () -> Void
     ) -> some View {
-        modifier(DulcetMacSongRowInteraction(row: row, selection: selection, focus: focus, play: play))
+        modifier(DulcetMacSongRowInteraction(row: row, selection: selection, track: track, focus: focus, menu: menu, play: play))
     }
 }
 
 private struct DulcetMacSongRowInteraction: ViewModifier {
     let row: DulcetMacSongSelection.Row
     let selection: DulcetMacSongSelection
+    let track: DulcetTrack
     let focus: FocusState<Bool>.Binding
+    let menu: () -> AnyView
     let play: () -> Void
 
     func body(content: Content) -> some View {
@@ -139,8 +149,10 @@ private struct DulcetMacSongRowInteraction: ViewModifier {
             // The selection's own fill shows where the keyboard is.
             .focusEffectDisabled()
             .onChange(of: focus.wrappedValue) { _, focused in
-                if focused { selection.select(row, play: play) }
+                if focused { selection.select(row, menu: menu, play: play) }
             }
+            // Downloaded or changed since the click: the menu bar offers what the row's own menu does now.
+            .onChange(of: track) { _, _ in if selection.selected == row { selection.select(row, menu: menu, play: play) } }
             .onKeyPress(.return, phases: .down) { _ in
                 play()
                 return .handled
@@ -158,7 +170,7 @@ private struct DulcetMacSongRowInteraction: ViewModifier {
 
     private func choose() {
         focus.wrappedValue = true
-        selection.select(row, play: play)
+        selection.select(row, menu: menu, play: play)
     }
 }
 

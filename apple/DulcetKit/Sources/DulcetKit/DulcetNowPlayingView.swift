@@ -1497,9 +1497,6 @@ struct DulcetNowPlayingMoreMenu: View, Equatable {
                 onDownload: store.downloadAction(for: track), onNavigate: onNavigate, nowPlaying: true
             )
             Section {
-#if os(iOS) || os(macOS)
-                DulcetListenTogetherMenuItem(track: track)
-#endif
                 DulcetNowPlayingSleepTimerMenu(timer: sleepTimer)
             }
         } label: {

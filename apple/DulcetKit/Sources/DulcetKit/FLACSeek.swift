@@ -211,6 +211,9 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
     private var metadataStarted = false
     /// Metadata the start skipped over, read later so that a complete listen can keep the file.
     private var skipped: [Range<Int>] = []
+    /// The head of most files. It holds a whole window of ``PlaybackTransfer/measure(_:now:)`` as well: on a link nobody
+    /// knows, that window decides whether the original comes in time.
+    static let firstRead = 40960
     /// Room for the block headers behind a cover and the usual 8 KB of padding. More of either costs a
     /// trip of its own.
     private static let metadataBehindCover = 32768
@@ -356,7 +359,7 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
         // but let a complete sequential listen promote an original file.
         // A tail probe or a jump over a hole must never start a refill.
         if start <= max(idx.audio, contiguousEnd) { contiguousEnd = max(contiguousEnd, end) }
-        if contiguousEnd >= min(idx.length, idx.audio + 524288), idx.audio > 8192, !metadataStarted,
+        if contiguousEnd >= min(idx.length, idx.audio + 524288), idx.audio > Self.firstRead, !metadataStarted,
            source is DulcetCachingPlaybackResource {
             metadataStarted = true
             refill(skipped)
@@ -415,7 +418,7 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
     }
 
     private func decide() async throws -> FLACIndex? {
-        let (data, info) = try await fetch(0, 8192)
+        let (data, info) = try await fetch(0, Self.firstRead)
         head = .loaded(data: data, contentInformation: info)
         let raw = Array(data)
         // Reject unsupported STREAMINFO before following any metadata.
@@ -425,7 +428,7 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
         guard let format = FLACIndex(stream, length: Int(info.contentLength)),
               format.pitch <= 262144, format.frames <= 2_000_000 else { return nil }
         var extra = [Int:[UInt8]]()
-        // A block that ends behind the first 8 KB is a cover, and what follows it is small: the
+        // A block that ends behind the first read is a cover, and what follows it is small: the
         // remaining headers and the first audio come with one read. It takes one read for each such
         // block, and the audio in the last of them isn't asked for again.
         var behind = [(start: Int, bytes: [UInt8])]()
@@ -456,7 +459,7 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
         guard let idx = FLACIndex(raw, length: Int(info.contentLength), extra: extra) else { return nil }
         blocks = [(0, raw)] + behind
         skipped = []
-        var known = 8192
+        var known = raw.count
         for (start, bytes) in behind {
             if start > known { skipped.append(known..<start) }
             known = max(known, start + bytes.count)

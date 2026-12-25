@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import SwiftUI
 import Testing
 @testable import DulcetKit
 
@@ -13,7 +14,7 @@ struct MacSongRowTests {
         let store = DulcetPresentationStore(source: DulcetDeterministicDataSource())
         let song = DulcetProviderItemID(providerInstanceID: "fixture", rawID: "song")
         var played = 0
-        store.songSelection.select(.init(song: song, index: 1)) { played += 1 }
+        store.songSelection.select(.init(song: song, index: 1), menu: { AnyView(EmptyView()) }) { played += 1 }
         #expect(played == 0, "Selecting a song must not play it")
         #expect(store.songSelection.canPlaySelected)
         store.songSelection.playSelected()

@@ -348,6 +348,8 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
     private let sessionConfiguration: URLSessionConfiguration
     private let streamsWholeResponses: Bool
     private let automaticMP3: Bool
+    /// Its first read.
+    private let openingLength: Int64
     private var isPrefetch: Bool
     private let throughputSample: (@Sendable (Double, Int64) -> Void)?
     private let delivery: DulcetPlaybackDelivery?
@@ -431,6 +433,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         sessionConfiguration: URLSessionConfiguration = .ephemeral,
         streamsWholeResponses: Bool = false,
         automaticMP3: Bool = false,
+        openingLength: Int64 = 32 * 1024,
         isPrefetch: Bool = false,
         throughputSample: (@Sendable (Double, Int64) -> Void)? = nil,
         delivery: DulcetPlaybackDelivery? = nil,
@@ -444,6 +447,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         self.sessionConfiguration = sessionConfiguration
         self.streamsWholeResponses = streamsWholeResponses
         self.automaticMP3 = automaticMP3
+        self.openingLength = openingLength
         self.isPrefetch = isPrefetch
         self.throughputSample = throughputSample
         self.delivery = delivery
@@ -574,7 +578,8 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         _ = loadProgressively(.init(range: .init(start: 0, endInclusive: 1), requiresAudioSignature: true),
                               receive: { _, _ in }) { [weak self] outcome in
             guard case let .loaded(_, information) = outcome else { return ended() }
-            self?.readPieceAhead(from: max(offset, 32 * 1024), of: information.contentLength, ended: ended)
+            guard let self else { return }
+            readPieceAhead(from: max(offset, openingLength), of: information.contentLength, ended: ended)
         }
     }
 
@@ -671,7 +676,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         if startsTransfer {
             let probe = request.requiresAudioSignature && request.range.start == 0
                 ? DulcetPlaybackResourceLoadRequest(range: .init(start: 0,
-                    endInclusive: automaticMP3 ? 32 * 1024 - 1 :
+                    endInclusive: automaticMP3 ? openingLength - 1 :
                         max(request.range.endInclusive, DulcetAVAssetResourceLoaderDelegate.initialChunkLength - 1)),
                     requiresAudioSignature: true) : request
             let primary = load(probe, progressive: buffer) { [weak self] outcome, _ in
@@ -1498,7 +1503,7 @@ extension DulcetURLSessionPlaybackResource: URLSessionDataDelegate {
         switch decision {
         case .followPreservingRequest:
             setRedirectCount(redirects + 1, taskIdentifier: task.taskIdentifier)
-            completionHandler(request)
+            completionHandler(request.keepingAuthorization(of: task.originalRequest))
         case let .followStrippingQueryItems(names):
             guard let sanitized = request.removingQueryItems(named: names) else {
                 task.cancel()
@@ -1506,7 +1511,7 @@ extension DulcetURLSessionPlaybackResource: URLSessionDataDelegate {
                 return
             }
             setRedirectCount(redirects + 1, taskIdentifier: task.taskIdentifier)
-            completionHandler(sanitized)
+            completionHandler(sanitized.keepingAuthorization(of: task.originalRequest))
         case .reject:
             // nil alone asks URLSession for the redirect body. A refused media URL is
             // terminal; the source strict protocol has already handed off and retired.
@@ -1527,6 +1532,25 @@ extension DulcetURLSessionPlaybackResource: URLSessionDataDelegate {
             completionHandler(.cancelAuthenticationChallenge, nil)
         }
     }
+}
+
+public extension URLRequest {
+    /// For the request a redirect leads to. URLSession takes `Authorization` off all of them. On the same server a device's own key
+    /// belongs there, or it refuses; at any other it must never arrive, whoever built the request and whatever redirects came before.
+    func keepingAuthorization(of original: URLRequest?) -> URLRequest {
+        var copy = self
+        copy.setValue(nil, forHTTPHeaderField: "Authorization")
+        guard let key = original?.value(forHTTPHeaderField: "Authorization"), let from = original?.url, let to = url,
+              let host = from.host?.lowercased(), host == to.host?.lowercased(),
+              from.portUnlessUsual == to.portUnlessUsual,
+              from.scheme?.lowercased() == to.scheme?.lowercased() || to.scheme?.lowercased() == "https" else { return copy }
+        copy.setValue(key, forHTTPHeaderField: "Authorization")
+        return copy
+    }
+}
+
+private extension URL {
+    var portUnlessUsual: Int? { port == (scheme?.lowercased() == "https" ? 443 : 80) ? nil : port }
 }
 
 private extension URLRequest {
@@ -2215,6 +2239,15 @@ struct DulcetPlaybackPieces: Equatable, Sendable {
     }
 }
 
+/// How a song begins when its sound goes to CarPlay or an AirPlay speaker (spec §12.5). That output takes music in by
+/// blocks of two seconds. It starts at once when it finds three of them. With fewer it swallows each one as it comes, and
+/// starts only when it has fourteen seconds. So the player gets enough to open the song, and then nothing until three
+/// blocks are here.
+public enum DulcetPlaybackLot {
+    static let block: TimeInterval = 2, opening: TimeInterval = 1
+    public static let whole: TimeInterval = 6.5
+}
+
 /// What is known of the one who listens to a song.
 struct DulcetPlaybackListening: Equatable, Sendable {
     /// It is the song to be heard, not one being prepared.
@@ -2334,6 +2367,9 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     private var readsOn = false, readingOn: Task<Void, Never>?
     /// There is nothing more to do for it.
     private var hasBeginning = false, hasWhole = false
+    /// How long the song is, while it is to begin in one lot (``DulcetPlaybackLot``).
+    private var lotOf: TimeInterval?
+    private var stepsAside = false
 
     public var latestContentInformation: DulcetPlaybackContentInformation? {
         lock.lock()
@@ -2420,9 +2456,63 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     /// The listener goes to another place, which may lie in what was handed over already.
     func noteJump() { lock.withLock { listening.jumps += 1 } }
 
+    /// Nil: the song runs, or plays elsewhere, and the player gets everything as it comes.
+    func beginInOneLot(of duration: TimeInterval?) {
+        guard lock.withLock({ defer { lotOf = duration }; return lotOf != nil }), duration == nil else { return }
+        replies.withLock { lock.withLock { Array(contexts.values) }.forEach { handOver($0) } }
+    }
+
+    /// What the player may have of a request while its lot is on the way, and where that ends. Nil: everything.
+    private func lot(_ context: LoadingContext) -> (opening: Int64, end: Int64)? {
+        let (duration, length) = lock.withLock { (lotOf, contentInformation?.contentLength) }
+        guard let duration, duration > 0, let length, length > 0 else { return nil }
+        let perSecond = Double(length) / duration, start = context.startOffset + context.tagLength
+        guard Double(context.handedOffset - start) < DulcetPlaybackLot.block * perSecond else { return nil }
+        let end = min(length, start + Int64(DulcetPlaybackLot.whole * perSecond))
+        return context.nextOffset < end ? (start + Int64(DulcetPlaybackLot.opening * perSecond), end) : nil
+    }
+
+    private func hand(_ data: Data, to context: LoadingContext) {
+        if context.nextOffset == 0 { context.tagLength = Self.tagLength(data) }
+        context.gathered.append(data)
+        context.nextOffset += Int64(data.count)
+        context.requiresAudioSignature = false
+        handOver(context, upTo: lot(context)?.opening)
+    }
+
+    private func handOver(_ context: LoadingContext, upTo end: Int64? = nil) {
+        let count = min(context.gathered.count, max(0, Int((end ?? .max) - context.handedOffset)))
+        guard count > 0 else { return }
+        let data = context.gathered.prefix(count)
+        context.gathered = Data(context.gathered.dropFirst(count))
+        context.loadingRequest.dataRequest?.respond(with: data)
+        traceHandler?(.responded(requestID: context.requestID, byteCount: count))
+    }
+
+    /// An MP3's tag, with its cover, comes before the music.
+    static func tagLength(_ data: Data) -> Int64 {
+        let head = Array(data.prefix(10))
+        guard head.count == 10, head.starts(with: "ID3".utf8) else { return 0 }
+        return 10 + head[6...].reduce(0) { $0 << 7 | Int64($1 & 127) }
+    }
+
     /// The audible song comes first (spec §12.8): while it waits for bytes, the song prepared behind it
     /// starts no further transfer. The one under way is left to finish, and nothing is thrown away.
     func setHeld(_ held: Bool) { resource.holdTransfers(held) }
+
+    /// The player has asked for the song, and nothing of it is here yet.
+    var awaitsFirstBytes: Bool { hasPendingRequests && lock.withLock { contentInformation == nil } }
+
+    /// The beginning of the song behind it gets the link for itself, and this one asks for no further piece as long.
+    /// Not `setHeld`: that one belongs to whoever reads this song ahead.
+    func stepAside(_ aside: Bool) {
+        let waiting = lock.withLock { () -> [LoadingContext] in
+            stepsAside = aside
+            guard !aside else { return [] }
+            return contexts.values.filter { context in defer { context.isAside = false }; return context.isAside }
+        }
+        for context in waiting { replies.withLock { if owns(context) { loadNextChunk(context) } } }
+    }
 
     /// The song has all it needs from the link for now, or the link brings one like it at least twice as fast
     /// as it plays: half a megabyte is over four seconds of an ordinary FLAC.
@@ -2439,6 +2529,17 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
         let spare = seconds() - DulcetPlaybackPieces.reserve
         if spare >= link.seconds(for: max(DulcetPlaybackPieces.largest / 2, piece)) { return .some }
         return spare >= link.seconds(for: piece) + link.seconds(for: Self.coverLength) ? .little : .none
+    }
+
+    /// The player asks for a song's first bytes only 0.2 to 0.5 s after it was given the song. They are on their way by
+    /// then, and it joins that read.
+    func begin() {
+        let request = DulcetPlaybackResourceLoadRequest(range: .init(start: 0, endInclusive: 1), requiresAudioSignature: true)
+        if resource is PaddedFLAC {
+            _ = resource.load(request) { _ in }
+        } else if let song = resource as? any DulcetProgressivePlaybackResourceLoading, song.loadsWholeRepresentationProgressively {
+            _ = song.loadProgressively(request, receive: { _, _ in }, completion: { _ in })
+        }
     }
 
     /// The song prepared here gets the next piece of its beginning, and once that is here of the rest, if the link is
@@ -2458,11 +2559,22 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
                 guard ended != nil, !Task.isCancelled else { return }
                 if whole { hasWhole = true } else { hasBeginning = true }
             }
+            if whole, ended != nil { Self.log.notice("next song read ahead, memory=\(Self.megabytes, privacy: .public) MB") }
             // A refusal ends the resource, so it is reported like one the player ran into. With its beginning here the
             // song can start: whether the rest was refused for good, its own read finds out.
             if !whole, case let .failed(error, reason) = ended { failureHandler(attemptID, error, reason) }
         }
         lock.withLock { if readsOn { readingOn = reading } }
+    }
+
+    /// What the app holds, as the system counts it against its limit.
+    private static var megabytes: Int {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
+        }
+        return result == KERN_SUCCESS ? Int(info.phys_footprint >> 20) : 0
     }
 
     // Only after detach. Old replies no longer own a context. Answers whether a read was refused
@@ -2585,7 +2697,7 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     }
 
     private func loadNextChunk(_ context: LoadingContext) {
-        guard !context.isCancelled else { return }
+        guard !context.isCancelled, !lock.withLock({ context.isAside = stepsAside; return stepsAside }) else { return }
         if sizesPieces { size(context) }
         guard let range = Self.nextRange(
             offset: context.nextOffset,
@@ -2593,7 +2705,7 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
             requestsToEnd: context.requestsToEnd,
             requiresAudioSignature: context.requiresAudioSignature,
             contentLength: context.contentInformation?.contentLength,
-            pieceLength: context.pieceLength
+            pieceLength: (context.requiresAudioSignature ? nil : lot(context)).map { min($0.end - context.nextOffset, Self.maximumChunkLength) } ?? context.pieceLength
         ) else {
             complete(context)
             return
@@ -2659,14 +2771,7 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
                         data.count,
                         Int(context.requestedEndExclusive - context.nextOffset)
                     )
-                let responseData = data.prefix(responseLength)
-                context.loadingRequest.dataRequest?.respond(with: responseData)
-                self.traceHandler?(.responded(
-                    requestID: context.requestID,
-                    byteCount: responseData.count
-                ))
-                context.nextOffset += Int64(responseData.count)
-                context.requiresAudioSignature = false
+                self.hand(data.prefix(responseLength), to: context)
                 if context.nextOffset >= information.contentLength ||
                     (!context.requestsToEnd && context.nextOffset >= context.requestedEndExclusive) {
                     self.complete(context)
@@ -2701,12 +2806,7 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
                 }
                 let count = context.requestsToEnd ? data.count : min(data.count,
                     max(0, Int(context.requestedEndExclusive - context.nextOffset)))
-                if count > 0 {
-                    context.loadingRequest.dataRequest?.respond(with: data.prefix(count))
-                    context.nextOffset += Int64(count)
-                    context.requiresAudioSignature = false
-                    self.traceHandler?(.responded(requestID: context.requestID, byteCount: count))
-                }
+                if count > 0 { self.hand(data.prefix(count), to: context) }
                 if !context.requestsToEnd && context.nextOffset >= context.requestedEndExclusive {
                     self.complete(context)
                 }
@@ -2785,6 +2885,7 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
 
     private func complete(_ context: LoadingContext) {
         guard removeContext(for: context.loadingRequest) != nil else { return }
+        handOver(context)
         context.loadingRequest.finishLoading()
         traceHandler?(.finished(requestID: context.requestID))
     }
@@ -2796,6 +2897,7 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     ) {
         let context = removeContext(for: loadingRequest)
         context?.cancel()
+        if let context { handOver(context) }
         failureHandler(attemptID, failure, refreshReason)
         loadingRequest.finishLoading(with: failure.resourceLoaderError)
         if let context {
@@ -2832,11 +2934,18 @@ private final class LoadingContext: @unchecked Sendable {
     let requestsToEnd: Bool
     let startOffset: Int64
     var nextOffset: Int64
+    /// Here, but not with the player yet: the last of what lies before `nextOffset`.
+    var gathered = Data()
+    var handedOffset: Int64 { nextOffset - Int64(gathered.count) }
+    /// What comes before the music.
+    var tagLength: Int64 = 0
     var requiresAudioSignature: Bool
     /// Written on one read of this request at a time, like `nextOffset`.
     var pieceLength = DulcetPlaybackPieces.largest
     var lead = DulcetPlaybackLead()
     var contentInformation: DulcetPlaybackContentInformation?
+    /// Its next piece waits. Under the loader's own lock.
+    var isAside = false
 
     private let lock = NSLock()
     private var operation: (any DulcetPlaybackResourceLoadOperation)?

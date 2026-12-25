@@ -64,12 +64,12 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 }
                 redirects += 1
                 switch decision.kind {
-                case "preserve": completion.value(request)
+                case "preserve": completion.value(request.keepingAuthorization(of: task.originalRequest))
                 case "strip":
                     guard let sanitized = request.removingDownloadQueryItems(named: Set(decision.queryItemNamesToStrip)) else {
                         task.cancel(); completion.value(nil); return
                     }
-                    completion.value(sanitized)
+                    completion.value(sanitized.keepingAuthorization(of: task.originalRequest))
                 default: task.cancel(); completion.value(nil)
                 }
             }
@@ -1067,10 +1067,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 let destination = URL(fileURLWithPath: row.stereoPath + ".atmos.m4a")
                 let files = FileManager.default
                 guard files.fileExists(atPath: row.stereoPath), !files.fileExists(atPath: destination.path) else { continue }
-                let prepared: (url: String, hostHeader: String?, routeBaseUrl: String, routeGeneration: Int64)? =
+                let prepared: (url: String, hostHeader: String?, authorization: String?, routeBaseUrl: String, routeGeneration: Int64)? =
                     await withCheckedContinuation { continuation in
                         _ = client.prepareMix(rawId: row.rawId) { plan in
-                            continuation.resume(returning: plan.map { ($0.url, $0.hostHeader, $0.routeBaseUrl, $0.routeGeneration) })
+                            continuation.resume(returning: plan.map { ($0.url, $0.hostHeader, $0.authorization, $0.routeBaseUrl, $0.routeGeneration) })
                         }
                     }
                 guard canFill, generation == mixGeneration,
@@ -1085,6 +1085,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 else { continue }
                 var request = URLRequest(url: url)
                 request.setValue(prepared.hostHeader, forHTTPHeaderField: "Host")
+                request.setValue(prepared.authorization, forHTTPHeaderField: "Authorization")
                 request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
                 request.allowsCellularAccess = automaticDownloadsOnCellular
                 request.allowsExpensiveNetworkAccess = automaticDownloadsOnCellular
@@ -1944,6 +1945,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             var request = URLRequest(url: url)
             request.cachePolicy = .reloadIgnoringLocalCacheData
             prepared.hostHeader.map { request.setValue($0, forHTTPHeaderField: "Host") }
+            prepared.authorization.map { request.setValue($0, forHTTPHeaderField: "Authorization") }
             startTask(
                 prepared: prepared,
                 itemID: DulcetProviderItemID(
@@ -2784,7 +2786,7 @@ extension DulcetCoreDownloadController: URLSessionDownloadDelegate, URLSessionTa
             switch decision.kind {
             case "preserve":
                 redirectsByTaskIdentifier[task.taskIdentifier] = redirects + 1
-                completion.value(request)
+                completion.value(request.keepingAuthorization(of: task.originalRequest))
             case "strip":
                 let names = Set(decision.queryItemNamesToStrip)
                 guard let sanitized = request.removingDownloadQueryItems(named: names) else {
@@ -2792,7 +2794,7 @@ extension DulcetCoreDownloadController: URLSessionDownloadDelegate, URLSessionTa
                     return
                 }
                 redirectsByTaskIdentifier[task.taskIdentifier] = redirects + 1
-                completion.value(sanitized)
+                completion.value(sanitized.keepingAuthorization(of: task.originalRequest))
             default:
                 completion.value(nil)
             }

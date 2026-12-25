@@ -1880,8 +1880,12 @@ default. The preference is:
   the opening decision. A request with no bytes retains normal recovery. Keep the
   median of the last three current-item windows for 30 seconds, forgetting it on a path change. The choice for a
   song about to open may use one of the last five minutes: a complete song measures nothing more.
-  Compare against the source's exact byte length divided by catalog duration. With no estimate
-  or no known source rate, open the original. With less than 1.3 times its bitrate available, request MP3 at
+  Before the first song the pages' own answers tell, while they are still coming: the pace since one's first piece, once
+  32 KiB and 200 ms have passed, with the other pages and covers that come beside it. It holds for five minutes on the same
+  network path, and only when it is under 1,170 kb/s and no song has said anything in that time: beside a song or a download a
+  page gets only a part of the link. An answer that was all here before it was read proves only a faster link than was known.
+  Compare against the source's exact byte length divided by catalog duration. A FLAC whose rate nobody has said yet
+  counts as 900 kb/s. With no estimate or no known source rate, open the original. With less than 1.3 times its bitrate available, request MP3 at
   the highest of 256, 192, 128 and 96 kb/s that is below the source's bitrate and that the link carries 1.6 times (its
   pieces are small, and each is a trip of its own), else at the lowest one below the source's, using the ordinary
   legacy hints. Opening the original adds no
@@ -2018,14 +2022,14 @@ changes neither the slot size nor the number of virtual frames.
 Clear the minimum frame size and MD5. Fill spare slot bytes with zeros.
 All opening requests share one decision based on STREAMINFO and the first
 frame. Unsupported or unseekable inputs use original bytes throughout.
-The header is read with the file's first 8 KiB. A metadata block that ends
+The header is read with the file's first 40 KiB, enough for one speed window (§12.5). A metadata block that ends
 beyond them, usually a cover, is skipped. The read behind it takes the first
 audio, 128 KiB or two of the longest frames, and 32 KiB for the remaining
 block headers. More padding than fits there costs one more read, and so does
 every further block that ends beyond what was read. After four such reads,
 only the next header is read each time. A file with an ID3 tag in front of
 `fLaC` is not covered: it uses its original bytes, or is refused when the tag
-is longer than the first 8 KiB.
+is longer than the first 40 KiB.
 
 Continue sequential reads from the previous frame. For jumps and tail reads,
 verify seek-table hints or narrow the byte interval by frame number.
@@ -2046,8 +2050,10 @@ a replacement after detach. Native buffering, retries and restoration apply.
 ### 12.8 Gapless and preload
 
 On Apple, an Automatic stream with less than three times its playing bitrate available
-defers the next preload until the current item asks for nothing more, or until 18 seconds remain. That allows six
-seconds of preparation before the longest crossfade. Use the current item's position so a seek can bring the
+defers the next preload until 14 seconds of the current item are in hand, it asks for nothing more, or 18 seconds
+remain. That allows six seconds of preparation before the longest crossfade. On any link the prepared song reads
+nothing more once fewer than 8 seconds of the current one are in hand, and goes on at 14 (§28, 2026-12-25). While its first
+bytes are on the way the current one asks for no further piece, as long as it has those 8 seconds. Use the current item's position so a seek can bring the
 boundary forward. Low task priority alone let two active decoders split the link and
 stall a 900 kb/s original at 1,500 kb/s. Discard a competing automatic preload on buffering.
 For a remote successor with unknown bitrate, ask getSong in the background before opening
@@ -2062,13 +2068,22 @@ is still being authorized waits too. The time it waits is no part of an outage (
 the network makes it ask anew. The wait ends when the player says so or when the song's time moves. A prepared
 song that is thrown away gives up what it waits for (§28, 2026-12-23).
 
+**CarPlay and AirPlay speakers get a song's beginning in one lot.** Their output starts at once when it finds six
+seconds of music, and else takes in twelve to fourteen first. While the sound goes there, the player gets at most one
+second at a song's opening or after a jump, enough to open it, then nothing until six and a half are here, and then all
+of them together; what comes later goes to it as it arrives. A light version's first read brings them. The song
+prepared behind the current one is kept at one second the same way, until its turn or until the current one has less
+than 20 seconds left, since the two then run into each other. Once a song is heard, or the sound goes elsewhere, nothing
+is kept back (§28, 2026-12-25).
+
 Covers come after the audible song too. While it opens or waits for bytes, no further cover is asked for, as long as
-bytes for it keep coming; when none came for 4 s the covers go on, or for 12 s where a song opens on a slow link. That
+bytes for it keep coming; when none came for 4 s the covers go on two at a time, or for 12 s where a song opens on a slow link. That
 is a link that needs 2 s or more for half a megabyte. There they also wait while what the listener has in hand is less
 than the next piece takes, half a megabyte at least, and 2 s; with more in hand they come two at a time until the song
 is complete. The playing song's own cover goes before all others, and as soon as the next piece, 64 KB and 2 s are in
 hand. Beside a song on a slow link a page gets 512 pixels where it asked for 1024, and one picture is fetched in one size
-at a time, so that the others can use it (§28, 2026-12-24).
+at a time, so that the others can use it (§28, 2026-12-24). When a song starts to open there, the covers under way are
+called back and are the first to go on after it (§28, 2026-12-25).
 
 **🚨 Preload is the single behaviour most likely to trip the server's transcode limiter, and revision 2
 made it unconditional.** Resolving *and validating* the next plan while the current one plays means
@@ -6964,7 +6979,7 @@ A sealed hierarchy in the core, mapped from the wire in exactly one place:
   mapping, while CONF-06 tests transport reachability and that an unknown code round-trips**, because
   one server instance cannot establish a closed universe of codes and other compatible servers may
   return others.
-- `Auth.InvalidCredentials | TokenAuthUnsupported | Forbidden | UnsupportedAuthenticationChallenge |
+- `Auth.InvalidCredentials | DeviceRemoved | TokenAuthUnsupported | Forbidden | UnsupportedAuthenticationChallenge |
   CrossOriginRedirectRejected`
 - `Capability.Unsupported(featureId)` — carries a closed feature-id enum so the UI can say which
   capability is missing.
@@ -7942,9 +7957,10 @@ because the median is above 75 minutes. Either reading adopts the split.
    test each leg's result for `success` in an unconditional step. It must make exactly one direct
    evidence-verification call, in an unconditional, blocking step that runs after every download,
    and those downloads may not be optional either. No leg may verify evidence, and no Apple job may
-   set `continue-on-error`. There may be at most twelve concurrent macOS slots, counting each matrix
-   member as one (three jobs until 2026-10-03, ten from 2026-11-15, twelve since 2026-12-08, when the
-   three platform legs run in parallel). Runners must use standard labels only. Every job needs a timeout,
+   set `continue-on-error`. There may be at most thirteen concurrent macOS slots, counting each matrix
+   member as one (three jobs until 2026-10-03, ten from 2026-11-15, twelve since 2026-12-08 when the
+   three platform legs run in parallel, thirteen since 2026-12-25 when Release compilation split into
+   macOS and iOS/tvOS jobs). Runners must use standard labels only. Every job needs a timeout,
    and every workflow needs `cancel-in-progress` concurrency. *Amended by §21.6:* a leg the plan may
    skip is checked against the plan instead of against `success` alone, and the downloads and the
    verification call run only on a run that planned every leg. No JUnit directory may be written by
@@ -8031,8 +8047,10 @@ The merge gate is `core-ci` (`core-build`, `conformance-env-linux`, and the phon
 playback legs), `parity-gate`, and `apple-ci`'s merge-gate legs: `apple-platform` (every Apple app
 built in Debug, the Kit tests on macOS, iPhone and tvOS, the macOS design captures and four iPhone UI
 tests: full display, credential entry clearing the action dock, the first-run library title, and the
-compact shell opening Now Playing), `apple-release-compile` in parallel (unsigned Release-configuration
-builds of all five app schemes `release.yml` archives), and `apple-core-native-test` in parallel when
+compact shell opening Now Playing), `apple-release-compile-macos` and
+`apple-release-compile-ios-tvos` in parallel (unsigned Release-configuration
+builds of all five app schemes `release.yml` archives; split from one `apple-release-compile` job on
+2026-12-25), and `apple-core-native-test` in parallel when
 core or Gradle build inputs change (`:core:macosArm64Test` against the native SQLite driver).
 `apple-platform`'s iPadOS steps and its two support-page steps (§18.13, on iPhone and iPad against a
 local `.storekit` file), the conformance and connections jobs and
@@ -8044,7 +8062,8 @@ the event name, so a merge cannot cancel a release's full dispatch.
 
 1. **`apple-plan` decides the legs**, on `ubuntu-latest`, with `tools/ci/plan-apple-legs`.
    **Amended 2026-11-15 and 2026-12-07:** a pull request and a push
-   to `main` are both merge-gate events. Each plans `apple-platform` and `apple-release-compile`
+   to `main` are both merge-gate events. Each plans `apple-platform`, `apple-platform-macos`,
+   `apple-platform-tvos`, `apple-release-compile-macos` and `apple-release-compile-ios-tvos`
    (`platform=true`) when its change has an Apple input, plans `apple-core-native-test`
    (`core_native=true`) when its change touches shared Kotlin core or Gradle build inputs, and never
    plans the conformance or Discover jobs. A push reads its own diff from the checkout: exactly
@@ -8065,12 +8084,13 @@ the event name, so a merge cannot cancel a release's full dispatch.
    Plain manual `workflow_dispatch` runs plan every leg (`platform`, `core_native`, `conformance`,
    `discover`). Neither `apple-ci.yml` nor `apple-design-tour.yml` declares a `schedule` trigger.
    The boolean dispatch input `conformance_only` defaults to `false`; setting it to `true` plans all
-   conformance jobs (and `discover`) and skips `apple-platform` and `apple-release-compile`. It
+   conformance jobs and skips the platform and `apple-release-compile-*` legs. It
    affects only `workflow_dispatch`, never push or pull requests.
    A merge-gate run never plans the
    conformance jobs (`apple-conformance-core`, `apple-conformance-connections`, its three native device jobs and
    `apple-conformance-ipad-iphone`, which share one
-   `conformance` plan output since 2026-10-03), and plans `apple-platform` and `apple-release-compile`
+   `conformance` plan output since 2026-10-03), and plans the platform legs and both
+   `apple-release-compile-*` jobs
    when its change has an Apple input. Apple inputs are
    defined by exclusion: every path counts except documentation, `FEATURES.yml`, Android sources, the
    other workflows and repository metadata, the Kotlin source sets no Apple target compiles
@@ -8099,12 +8119,14 @@ the event name, so a merge cannot cancel a release's full dispatch.
    for PROD only"). `release.yml` runs `tools/release_plan.py full-run-gate` with the plan's
    channel before any step reads a secret. **DEV** needs the merge gate on the exact commit: every
    required check green, and one `apple-ci` check suite in which `apple-ci`, all three platform legs
-   (`apple-platform`, `apple-platform-macos`, `apple-platform-tvos`) and `apple-release-compile`
+   (`apple-platform`, `apple-platform-macos`, `apple-platform-tvos`) and both Release compile legs
+   (`apple-release-compile-macos`, `apple-release-compile-ios-tvos`)
    succeeded (the push to `main` provides it; a plain dispatch suite
    qualifies too). When that push reused its pull request's run (item 1), `release_plan.py` finds the
    pull request and compares the trees itself, and requires that same suite on the pull request's
    head. A push that skipped a platform leg for any other reason does not qualify. **PROD** needs the full
-   run: every required check and the three platform legs, `apple-release-compile`, `apple-conformance-core`,
+   run: every required check and the three platform legs, both `apple-release-compile-*` legs,
+   `apple-conformance-core`,
    `apple-conformance-ipad`, `apple-conformance-iphone`, `apple-conformance-connections` and its
    three native device jobs all concluded `success` on the exact commit, all in the latest
    `apple-ci` aggregator's check suite; results from separate runs cannot be combined. Check IDs
@@ -8897,6 +8919,57 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-25 — In the car a song starts as soon as six and a half seconds of it are here (§12.5, §12.8).** OBSERVED on an iPhone 11
+Pro Max with iOS 27.2 in CarPlay, with a small player of its own at 650 kbit/s: the output takes music in by blocks of
+two seconds. It starts at once when it finds three of them; else its audio chain starts and swallows each block as it
+comes, until twelve to fourteen seconds are through. A song that reached the player in pieces of 64 KB therefore stood at
+0:00 for 6.5 to 7 s although it was ready. With one second handed over first and the rest up to 6.4 s in one go, ten of
+ten starts had a running clock 0.35 to 0.5 s after those bytes were here, half of them after a Next. 3.1 s first and more
+later, or 4.3 s in all, were as slow as before, and so was a new player for each song. In the middle of a song nothing
+of this is needed: after a stall the music is back with the first piece. The phone's own speaker starts with two to three
+seconds, so there nothing is kept back.
+The next song is read as soon as 14 seconds of the playing one are in hand, and its beginning has the link to itself, so
+that a Next finds those seconds; until now it waited until the playing one was complete, which on a slow link is most of
+the song.
+
+**2026-12-25 — A slow link is known before the first song (§12.5, §12.7).** At 780 kbit/s the first tap spent 4 of its 6 s to
+a ready song on finding out that the original wouldn't do. The pages and covers read just before tell it now, so the light
+version is asked for straight away. Where they say nothing, the song's own first read goes out at once (the player asks for
+it 0.2 to 0.5 s after it was given the song, and joins that read) and brings 40 KiB of a FLAC instead of 8, enough for one
+speed window, which so far came a trip later. The address of a song's read is made off the main thread: at a new song that one was
+busy with the screen for 0.65 s in a debug build, and the first read stood behind it.
+
+**2026-12-25 — The link's pace is known while an answer is still coming, and covers step back for a song (§12.5, §12.8).**
+OBSERVED on an iPhone 11 Pro Max in CarPlay at 780 kbit/s: at the first tap the album's cover of 146 KB had been coming for 2 s,
+but only a finished answer told its pace. So the original was tried for 4.3 s, and the cover went on beside the song for another
+3.4 s. Another time a cover of 72 KB that had waited in the app while the phone was locked counted as 511 Mbit/s.
+
+**2026-12-25 — Covers go on two at a time when an opening song brings nothing (§12.8).** They wait for a song that is opening, and
+go on when nothing came for it for 4 s. OBSERVED on an iPhone 11 Pro Max at 780 kbit/s: seven of them at once then kept its first
+bytes away for 22 s.
+
+**2026-12-25 — Faster Apple pull-request checks (§21.5, §21.6).** In run 51718198971 `apple-platform` took 58 minutes and
+`apple-release-compile` 43. The framework was linked twice, because a link from the command line doesn't count inside Xcode's
+`embedAndSignAppleFrameworkForXcode` phase; 726 s went into waiting for a quiet machine before a 16-minute build made it busy again;
+and three short UI proofs each started `xcodebuild` anew.
+
+- The iOS and tvOS legs do one thing at a time on their 7 GB runners: compile the shared core, build in Xcode, which links the
+  framework once, stop the Gradle and Kotlin daemons, boot and settle the simulator, test. A simulator booted beside the build
+  made that build four minutes slower on the iPhone, and the Apple TV's runner stopped answering (run 51734055061).
+- The three short UI proofs run in one `xcodebuild`, checked by `tools/verify-xcode-test-execution`. The isolation and settle
+  before the compact-shell launch run only where the iPadOS steps ran before them.
+- `apple-release-compile` is two parallel jobs, `apple-release-compile-macos` and `apple-release-compile-ios-tvos`. A full run
+  may use thirteen macOS slots instead of twelve; a pull request that changes only Swift uses five.
+
+**2026-12-24 — Dulcet Server gives each device a key of its own (Dulcet API section 3, capability `dulcet.deviceKeys`).** Until now
+every device kept the account's password and signed `/rest` with it, so none could be taken out alone. A device that is in can let in a new
+one; its key rides in the `Authorization` header on `/rest` and in Dulcet API, never in an address, and holds neither `account` nor `admin`. Taking
+a device out works with its next request, and the server stops sending it a song within 2 seconds. OBSERVED at 1 MB/s: what was on its way by then, some 12 MB, still arrived. `/rest` says "removed" (44, `device-removed`) only when
+the server has that on record; a changed password, a year without use and a key it has never seen are `sign-in-again`, and nothing may
+be deleted for those. Failures with such a key don't lock an address. Name and password work as before. Three columns came to `api_grant` and three to
+`api_authorization`; the schema stays 16. OBSERVED: the server before this one and this one took turns on the same data, and a key the older one ended is `sign-in-again` here. OBSERVED on macOS 15.8.1: a
+background download sends the header and keeps it when it resumes, and URLSession drops it on every redirect, to the same host too. No app uses it yet.
 
 **2026-12-24 — The next song survives a short server fault, and a song that waits keeps the display (§12.8, §12.9,
 §12.10).** OBSERVED on an iPhone 11 Pro Max in CarPlay: a 502 from the proxy 35 s before a song's turn threw the

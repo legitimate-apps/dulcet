@@ -35,7 +35,8 @@ the PR's checks were green (`tools/proved_tree.py`; amended 2026-12-24); in ever
 runs the gate again: `core-ci` (`core-build`, `conformance-env-linux` and the phone/TV
 `android-emulator` playback legs), `parity-gate`, and
 `apple-ci`'s parallel merge-gate legs — the three platform legs (`apple-platform` for iOS,
-`apple-platform-macos`, `apple-platform-tvos`) and `apple-release-compile` when Apple inputs
+`apple-platform-macos`, `apple-platform-tvos`) and the two Release compile legs
+(`apple-release-compile-macos`, `apple-release-compile-ios-tvos`) when Apple inputs
 change (every Apple app built in Debug and unsigned Release covering every scheme
 `release.yml` archives, the Kit tests and a UI smoke), plus `apple-core-native-test`
 (`:core:macosArm64Test`) when shared Kotlin core or Gradle build inputs change. Darwin conformance,
@@ -48,8 +49,8 @@ gh workflow run apple-ci.yml --ref <pr-branch> -f conformance_only=true
 ```
 
 Check that the dispatched run's head SHA equals the PR head and that every conformance job and the
-`apple-ci` aggregator concluded `success`; the three platform legs and `apple-release-compile`
-are `skipped` in this mode. That dispatch is reviewer evidence, not a merge gate. Omitting the input
+`apple-ci` aggregator concluded `success`; the three platform legs and both
+`apple-release-compile-*` legs are `skipped` in this mode. That dispatch is reviewer evidence, not a merge gate. Omitting the input
 runs every leg.
 
 **Before a release** (maintainer, 2026-11-16: "Full suite for PROD only"): a DEV commit needs

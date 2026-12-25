@@ -1932,6 +1932,26 @@ struct ProgressivePlaybackResourceTests {
         withExtendedLifetime(delegate) {}
     }
 
+    /// What is kept back for CarPlay's output reaches the player, in one lot or as soon as that isn't wanted any more.
+    @Test(arguments: [false, true]) @MainActor
+    func aSongsBeginningIsHandedOverInOneLot(calledOff: Bool) async throws {
+        let body = try Self.nativeMP3Body(), duration = 235.363, second = Int(Double(body.count) / duration)
+        let source = GatedMediaResource(body, until: 3 * 65_536), handed = HandedOver()
+        let delegate = DulcetAVAssetResourceLoaderDelegate(resource: source, attemptID: .init("lot"),
+            expectedContainer: .mp3, traceHandler: { handed.note($0) }, failureHandler: { _, _, _ in })
+        delegate.beginInOneLot(of: duration)
+        let asset = AVURLAsset(url: URL(string: "dulcet-stream://lot/track.mp3")!)
+        asset.resourceLoader.setDelegate(delegate, queue: DispatchQueue(label: "dulcet.tests.lot"))
+        let player = AVPlayer(playerItem: AVPlayerItem(asset: asset)); player.isMuted = true
+        defer { player.pause(); player.replaceCurrentItem(with: nil); asset.cancelLoading(); asset.resourceLoader.setDelegate(nil, queue: nil) }
+        player.play()
+        try #require(await waitFor { source.isWaiting })
+        let before = handed.all
+        if calledOff { delegate.beginInOneLot(of: nil) } else { source.open() }
+        #expect(await waitFor { handed.all >= before + 3 * second && handed.largest >= (calledOff ? 3 : 5) * second })
+        withExtendedLifetime(delegate) {}
+    }
+
     private static func nativeMP3Body() throws -> Data {
         #if SWIFT_PACKAGE
         let fixture = Bundle.module.url(forResource: "navidrome-reference", withExtension: "mp3", subdirectory: "Fixtures")
@@ -1960,6 +1980,41 @@ struct ProgressivePlaybackResourceTests {
         }
         return predicate()
     }
+}
+
+/// Serves a song from memory in short pieces, and nothing behind a place until it is opened.
+private final class GatedMediaResource: DulcetPlaybackResourceLoading, @unchecked Sendable {
+    private final class Operation: DulcetPlaybackResourceLoadOperation { func cancel() {} }
+    private let lock = NSLock(), body: Data
+    private var until: Int64, waiting: [@Sendable () -> Void] = []
+    var description: String { "GatedMediaResource" }
+    var isWaiting: Bool { lock.withLock { !waiting.isEmpty } }
+    init(_ body: Data, until: Int64) { (self.body, self.until) = (body, until) }
+    func load(_ request: DulcetPlaybackResourceLoadRequest,
+              completion: @escaping @Sendable (DulcetPlaybackResourceLoadOutcome) -> Void) -> any DulcetPlaybackResourceLoadOperation {
+        let start = request.range.start, end = min(request.range.endInclusive + 1, start + 65_536, Int64(body.count))
+        let answer: @Sendable () -> Void = { [body] in
+            completion(.loaded(data: Data(body[Int(start)..<Int(end)]), contentInformation: .init(contentLength: Int64(body.count), supportsByteRanges: true)))
+        }
+        let isOpen = lock.withLock { () -> Bool in
+            if end > until { waiting.append(answer) }
+            return end <= until
+        }
+        if isOpen { DispatchQueue.global().async(execute: answer) }
+        return Operation()
+    }
+    func open() { lock.withLock { until = .max; defer { waiting = [] }; return waiting }.forEach { $0() } }
+}
+
+private final class HandedOver: @unchecked Sendable {
+    private let lock = NSLock()
+    private var bytes = 0, largestAtOnce = 0
+    func note(_ event: DulcetPlaybackResourceLoaderTraceEvent) {
+        guard case let .responded(_, count) = event else { return }
+        lock.withLock { bytes += count; largestAtOnce = max(largestAtOnce, count) }
+    }
+    var all: Int { lock.withLock { bytes } }
+    var largest: Int { lock.withLock { largestAtOnce } }
 }
 
 private final class ProgressiveCapture: @unchecked Sendable {

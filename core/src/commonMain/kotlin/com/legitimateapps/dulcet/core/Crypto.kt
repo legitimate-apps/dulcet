@@ -2,6 +2,8 @@ package com.legitimateapps.dulcet.core
 
 internal expect fun secureRandomBytes(count: Int): ByteArray
 
+internal expect fun hmacSha256(key: ByteArray, data: ByteArray): ByteArray
+
 internal fun md5Hex(value: String): String = md5(value.encodeToByteArray()).toLowerHex()
 
 internal fun ByteArray.toLowerHex(): String = buildString(size * 2) {

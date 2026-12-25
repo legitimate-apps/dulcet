@@ -288,6 +288,9 @@ final class DulcetShelfPageModel {
     func appear() {
         visits += 1
         guard visits == 1, let session else { return }
+#if os(macOS)
+        bringPicturesBack()
+#endif
         beginVisit()
         for shelf in Self.reads(kind) { windows[shelf]?.open(in: session) }
 #if !os(tvOS)
@@ -684,7 +687,12 @@ final class DulcetShelfPageModel {
     func showStored(store: DulcetPresentationStore, width: CGFloat, scale: CGFloat, accessibilityText: Bool) {
         guard width > 0 else { return }
         drawing = Drawing(store: store, width: width, scale: scale, accessibilityText: accessibilityText)
-        guard !isReady else { return }
+        guard !isReady else {
+#if os(macOS)
+            if visits == 0 { bringPicturesBack() }
+#endif
+            return
+        }
         fillsInOrder = accessibilityText
         if kind == .home { session?.playerCover?.bring(to: store) }
         takeStored()
@@ -703,6 +711,17 @@ final class DulcetShelfPageModel {
                                  within: stored?.pictures.isEmpty == false ? .zero : DulcetShelfPageMetrics.firstPicturesLimit)
         show(store: store, width: width, scale: scale)
     }
+
+#if os(macOS)
+    /// The pictures of the first screen for a page that comes back, before its first frame. By then memory has
+    /// often given them up: a Mac keeps few, and none once another app came forward. Not on iPhone and iPad, where
+    /// the way back starts under a finger and must not wait for a disk.
+    private func bringPicturesBack() {
+        guard isReady, let drawing, let store = drawing.store else { return }
+        store.bringStoredArtwork(pictures(width: drawing.width, scale: drawing.scale, accessibilityText: drawing.accessibilityText),
+                                 within: DulcetShelfPageMetrics.firstPicturesLimit)
+    }
+#endif
 
     /// The same for a page that is not on screen, without holding anything up.
     func prepare(store: DulcetPresentationStore, width: CGFloat, scale: CGFloat, accessibilityText: Bool) async {

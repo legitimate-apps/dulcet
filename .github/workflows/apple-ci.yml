@@ -25,12 +25,12 @@ concurrency:
 jobs:
   # spec §21.6: which legs this run needs. The merge gate -- a pull request and a push to main --
   # runs apple-platform (every Apple app built, the Kit tests and the UI smoke) and
-  # apple-release-compile (unsigned Release builds of every scheme release.yml archives) only when
-  # its diff changes something an Apple build reads, runs apple-core-native-test when core or build
-  # inputs change, and never runs the conformance jobs. A plain dispatch runs every leg
-  # (`conformance=true` plans all of them and the platform leg's full-run steps); a PROD release
-  # needs such a run green on its exact commit.
-  # conformance_only=true skips apple-platform, apple-release-compile and apple-core-native-test.
+  # apple-release-compile-macos / apple-release-compile-ios-tvos (unsigned Release builds of every
+  # scheme release.yml archives) only when its diff changes something an Apple build reads, runs
+  # apple-core-native-test when core or build inputs change, and never runs the conformance jobs. A
+  # plain dispatch runs every leg (`conformance=true` plans all of them and the platform leg's
+  # full-run steps); a PROD release needs such a run green on its exact commit.
+  # conformance_only=true skips apple-platform, apple-release-compile-* and apple-core-native-test.
   # The legs are skipped by a job condition, never by a workflow `paths:` filter:
   # a workflow that does not run leaves its required check pending forever, while a job skipped by
   # a condition reports, and the required apple-ci job below always runs and decides. Anything the
@@ -73,7 +73,7 @@ jobs:
         timeout-minutes: 2
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          PLATFORM_LEGS: ${{ steps.plan.outputs.platform == 'true' && 'apple-platform apple-platform-macos apple-platform-tvos apple-release-compile' || '' }}
+          PLATFORM_LEGS: ${{ steps.plan.outputs.platform == 'true' && 'apple-platform apple-platform-macos apple-platform-tvos apple-release-compile-macos apple-release-compile-ios-tvos' || '' }}
           CORE_NATIVE_LEG: ${{ steps.plan.outputs.core_native == 'true' && 'apple-core-native-test' || '' }}
         run: python3 tools/proved_tree.py apple-ci "$PLATFORM_LEGS" "$CORE_NATIVE_LEG" >> "$GITHUB_OUTPUT"
 
@@ -175,16 +175,34 @@ jobs:
           java-version: ${{ steps.pins.outputs.jdk }}
       - uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
         timeout-minutes: 5
-      # Jobs share no files, so each platform leg links its own one framework. `Build all Apple
-      # frameworks` -- the two device links and `:core:macosArm64Test` -- runs once, in
-      # apple-conformance-core. The single platform job linked all three here in 6.65 minutes (run
-      # 47907526441) under a fifteen-minute cap it needed once: run 40024093810 reached all three
-      # links but hit the ten-minute cold-build cap, with zero swap and load1 at most 28.7.
-      - name: Link the iOS-simulator framework this leg reads
-        timeout-minutes: 15
-        run: >-
-          ./gradlew --no-daemon --max-workers=2
-          :core:linkDebugFrameworkIosSimulatorArm64
+      # The runner has 7 GB and three cores, so one thing runs at a time: the shared Kotlin core, then
+      # Xcode (whose `Compile Kotlin Framework` phase finds the core compiled and links the framework,
+      # once), and the simulator boots when both are done and their daemons gone. With the simulator
+      # booted beside the build, run 51734055061 took four minutes longer to build for the iPhone, and
+      # the Apple TV's machine stopped answering.
+      - name: Compile the shared Kotlin core
+        timeout-minutes: 10
+        run: ./gradlew --no-daemon --max-workers=2 :core:compileKotlinIosSimulatorArm64
+      - name: Build iOS shell and test targets
+        # Builds DulcetiOS, DulcetKitIOSTests, DulcetKeychainIOSTests and DulcetiOSUITests once,
+        # linking DulcetCore once through Xcode's Compile Kotlin Framework phase.
+        timeout-minutes: 30
+        run: |
+          set -o pipefail
+          python3 tools/ci/host-pressure mark "$DULCET_HOST_PRESSURE_LOG" platform-ios-build
+          xcodebuild build-for-testing \
+            -project apple/Dulcet.xcodeproj \
+            -scheme DulcetiOS \
+            -configuration Debug \
+            -destination 'platform=iOS Simulator,name=iPhone 18 Pro,OS=latest' \
+            -derivedDataPath "$RUNNER_TEMP/DulcetiOSDerivedData" \
+            -parallel-testing-enabled NO 2>&1 | \
+          tee "$RUNNER_TEMP/dulcet-ios-build.log"
+      - name: Stop Gradle and Kotlin build daemons before settling the iPhone
+        # spec §21.5 rule 3: free the Gradle/Kotlin JVMs started by Xcode's Compile Kotlin
+        # Framework phase before settling host pressure and running tests on the 7 GB runner.
+        timeout-minutes: 2
+        run: python3 tools/ci/stop-build-daemons
       # The first short real-media fixture can otherwise run inside the simulator's bootstrap
       # burst. Run 39071372229 missed its entire two-second overlap: the first position was
       # 8.04 s on a six-second item, with load1 155--195 on three CPUs and growing swap.
@@ -225,21 +243,21 @@ jobs:
       - name: Settle iPhone host pressure before the first platform test
         # 15 minutes in the gate plus two for shell/process startup. Run 40083176763 spent
         # 63 seconds starting a post-boot shell; the gate must get time to log its own result.
+        # Placed after the build and daemon shutdown so tests get a genuinely quiet host.
         timeout-minutes: 17
         run: |
           python3 tools/ci/host-pressure settle --phase platform-native-iphone \
             --output "$DULCET_HOST_PRESSURE_LOG"
-      - name: Build iOS shell and test DulcetKit plus stored Keychain attributes on iPhone
-        # OBSERVED: 375-600 s on four passing runs; run 41948364438 needed 13 minutes for the build
-        # alone and ran out at 17 minutes, seconds after its last test passed. PR #640 needed 1173 s of
-        # 24 minutes, so 30 = ceil(1.5 x 19.6 / 5) x 5 (§21.5 rule 5).
-        timeout-minutes: 30
+      - name: Test DulcetKit plus stored Keychain attributes on iPhone
+        # Test execution only (build ran above). OBSERVED on run 51718198971: 316 s DulcetKitIOSTests
+        # plus 44 s DulcetKeychainIOSTests (~6.2 min total); 15 leaves 2.4x headroom.
+        timeout-minutes: 15
         env:
           IPHONE_UDID: ${{ steps.platform_iphone_destination.outputs.udid }}
         run: |
           set -o pipefail
           python3 tools/ci/host-pressure mark "$DULCET_HOST_PRESSURE_LOG" platform-native-iphone
-          xcodebuild test \
+          xcodebuild test-without-building \
             -project apple/Dulcet.xcodeproj \
             -scheme DulcetiOS \
             -configuration Debug \
@@ -271,15 +289,12 @@ jobs:
             "$RUNNER_TEMP/dulcet-ios-keychain-attributes.xcresult" \
             "$RUNNER_TEMP/dulcet-ios-keychain-attributes-junit/TEST-DulcetKeychainIOSTests.xml" \
             DulcetKeychainIOSTests
-      - name: Verify iPhone uses the full display
-        # 12, not 5. Measured across seven CI runs this step takes 165-290s, so the slowest
-        # SUCCESSFUL run sat at 97% of a 300s cap and one run was killed at 322s. The cap was
-        # sized from a local measurement and never matched CI. Peer simulator steps in this file
-        # use 6, 17, 18 and 23 minutes for comparable launch-and-test work, and xcodebuild is
-        # known to idle in "Finalize test log" for minutes after a test has already finished.
-        # This is not a stall being hidden: the step's observed working range simply exceeded
-        # its own ceiling.
-        timeout-minutes: 12
+      - name: Verify iPhone full display, credential dock and first-run Library title
+        # Runs the three short pre-iPadOS UI smoke proofs in one xcodebuild invocation to avoid
+        # paying XCTest runner startup and result-bundle finalization three separate times.
+        # OBSERVED on run 51718198971: 37 + 115 + 83 = 235 s of test bodies plus one runner launch;
+        # 18 minutes leaves generous headroom for slow CI runner launches and finalization.
+        timeout-minutes: 18
         env:
           IPHONE_UDID: ${{ steps.platform_iphone_destination.outputs.udid }}
         run: |
@@ -290,55 +305,17 @@ jobs:
             -configuration Debug \
             -destination "id=$IPHONE_UDID" \
             -derivedDataPath "$RUNNER_TEMP/DulcetiOSDerivedData" \
-            -resultBundlePath "$RUNNER_TEMP/dulcet-ios-full-display.xcresult" \
+            -resultBundlePath "$RUNNER_TEMP/dulcet-ios-ui-smoke.xcresult" \
             -parallel-testing-enabled NO \
-            -only-testing:DulcetiOSUITests/DulcetiOSUITests/testIPhoneWindowUsesFullDisplay 2>&1 | \
-          tee "$RUNNER_TEMP/dulcet-ios-full-display.log"
-          python3 tools/verify-xcode-test-execution \
-            "$RUNNER_TEMP/dulcet-ios-full-display.xcresult" \
-            DulcetiOSUITests.DulcetiOSUITests \
-            testIPhoneWindowUsesFullDisplay
-      - name: Verify native credential entry above the persistent action dock
-        timeout-minutes: 12
-        env:
-          IPHONE_UDID: ${{ steps.platform_iphone_destination.outputs.udid }}
-        run: |
-          set -o pipefail
-          xcodebuild test-without-building \
-            -project apple/Dulcet.xcodeproj \
-            -scheme DulcetiOS \
-            -configuration Debug \
-            -destination "id=$IPHONE_UDID" \
-            -derivedDataPath "$RUNNER_TEMP/DulcetiOSDerivedData" \
-            -resultBundlePath "$RUNNER_TEMP/dulcet-ios-credential-dock.xcresult" \
-            -parallel-testing-enabled NO \
-            -only-testing:DulcetiOSUITests/DulcetAccountConnectStatesUITests/testCredentialEntryClearsThePersistentActionDockOnIPhone 2>&1 | \
-          tee "$RUNNER_TEMP/dulcet-ios-credential-dock.log"
-          python3 tools/verify-xcode-test-execution \
-            "$RUNNER_TEMP/dulcet-ios-credential-dock.xcresult" \
-            DulcetiOSUITests.DulcetAccountConnectStatesUITests \
-            testCredentialEntryClearsThePersistentActionDockOnIPhone
-      - name: Verify the first-run Library has one native title on iPhone
-        # Same launch-and-test shape and cap as the full-display step above.
-        timeout-minutes: 12
-        env:
-          IPHONE_UDID: ${{ steps.platform_iphone_destination.outputs.udid }}
-        run: |
-          set -o pipefail
-          xcodebuild test-without-building \
-            -project apple/Dulcet.xcodeproj \
-            -scheme DulcetiOS \
-            -configuration Debug \
-            -destination "id=$IPHONE_UDID" \
-            -derivedDataPath "$RUNNER_TEMP/DulcetiOSDerivedData" \
-            -resultBundlePath "$RUNNER_TEMP/dulcet-ios-first-run-title.xcresult" \
-            -parallel-testing-enabled NO \
+            -only-testing:DulcetiOSUITests/DulcetiOSUITests/testIPhoneWindowUsesFullDisplay \
+            -only-testing:DulcetiOSUITests/DulcetAccountConnectStatesUITests/testCredentialEntryClearsThePersistentActionDockOnIPhone \
             -only-testing:DulcetiOSUITests/DulcetiOSUITests/testTheFirstRunLibraryUsesOneVisibleNativeTitleOnIPhone 2>&1 | \
-          tee "$RUNNER_TEMP/dulcet-ios-first-run-title.log"
+          tee "$RUNNER_TEMP/dulcet-ios-ui-smoke.log"
           python3 tools/verify-xcode-test-execution \
-            "$RUNNER_TEMP/dulcet-ios-first-run-title.xcresult" \
-            DulcetiOSUITests.DulcetiOSUITests \
-            testTheFirstRunLibraryUsesOneVisibleNativeTitleOnIPhone
+            "$RUNNER_TEMP/dulcet-ios-ui-smoke.xcresult" \
+            DulcetiOSUITests.DulcetiOSUITests/testIPhoneWindowUsesFullDisplay \
+            DulcetiOSUITests.DulcetAccountConnectStatesUITests/testCredentialEntryClearsThePersistentActionDockOnIPhone \
+            DulcetiOSUITests.DulcetiOSUITests/testTheFirstRunLibraryUsesOneVisibleNativeTitleOnIPhone
       # The iPadOS layout and Kit proofs are full-run steps (spec §21.6): they run with conformance,
       # on a release's full dispatch, never in the merge gate. The universal iOS app the
       # iPhone steps above built is the iPad app, so the gate still builds it. Every other step in
@@ -523,28 +500,19 @@ jobs:
             "$RUNNER_TEMP/dulcet-ipados-support-junit/TEST-DulcetiOSUITests.xml" \
             DulcetiOSUITests
       - name: Leave only the iPhone booted before the compact-shell launch
-        # Not measured -- the tool's own bounds: 120 s per `simctl shutdown` and for the boot, 300 s
-        # for `bootstatus -b`, so 13 minutes with the iPad the iPadOS steps above boot and do not
-        # shut down. A cap here reports a hang as this step instead of as the launch after it.
+        # Full runs only: on a full run the iPadOS block above boots the iPad and leaves it booted,
+        # so this shuts the iPad down and reboots the iPhone. On a pull request the iPadOS block is
+        # skipped and the settled iPhone booted above stays the sole booted simulator.
+        if: ${{ needs.apple-plan.outputs.conformance == 'true' }}
         timeout-minutes: 15
-        # On a full run the iPadOS steps above boot the iPad and nothing shuts it down, and this is
-        # the first simulator launch after it. On a merge gate no step shut the iPhone this job
-        # booted down, so isolation finds the requested device already booted and does not reboot
-        # it -- that second boot of the same iPhone, after the Apple TV, is what the 2026-12-08
-        # split removed (spec §28). spec 21.5 rule 2 is scoped to phases that talk to the loopback
-        # fixtures; this one does not, but the launch it precedes ran on a starved host (see the
-        # next step), and isolation is the mechanism the host-contention finding supports. It
-        # prints `SIMULATOR ISOLATION ... isolated=true|false` and marks the host-pressure record
-        # with the phase.
-        run: python3 tools/ci/isolate-simulator --phase compact-iphone --keep-name "iPhone 18 Pro"
+        env:
+          IPHONE_UDID: ${{ steps.platform_iphone_destination.outputs.udid }}
+        run: python3 tools/ci/isolate-simulator --phase compact-iphone --keep "$IPHONE_UDID"
       - name: Settle iPhone host pressure before the compact-shell launch
-        # Isolation can reboot the iPhone after the iPadOS block, and on a full run it does. In
-        # 41114131492 attempt 2 the compact phase reached load1 489 on three CPUs; the UI query
-        # then timed out. The tvOS device that also shared that host is a separate job since
-        # 2026-12-08, but the reboot this guards is still reachable here, and this is the merge
-        # gate's flakiest launch (see the proof's own comment), so the admission stays.
-        # Require the same quiet window as the earlier platform phases before XCTest.
-        # Keep the gate's existing 15-minute bound plus two for process startup.
+        # Full runs only: settles the post-reboot burst after the iPadOS block above reboots the
+        # iPhone. On a pull request the iPhone was never rebooted and host pressure was already
+        # settled after the build and daemon shutdown.
+        if: ${{ needs.apple-plan.outputs.conformance == 'true' }}
         timeout-minutes: 17
         run: |
           python3 tools/ci/host-pressure settle --phase compact-iphone \
@@ -567,6 +535,8 @@ jobs:
         # the job-level comment applies to its measured steps; the input is one observation of
         # this workload, so re-measure once the step has its own history.
         timeout-minutes: 25
+        env:
+          IPHONE_UDID: ${{ steps.platform_iphone_destination.outputs.udid }}
         run: |
           set -o pipefail
           python3 tools/ci/host-pressure mark "$DULCET_HOST_PRESSURE_LOG" compact-iphone
@@ -582,7 +552,7 @@ jobs:
             -project apple/Dulcet.xcodeproj \
             -scheme DulcetiOS \
             -configuration Debug \
-            -destination 'platform=iOS Simulator,name=iPhone 18 Pro,OS=latest' \
+            -destination "id=$IPHONE_UDID" \
             -derivedDataPath "$RUNNER_TEMP/DulcetiOSDerivedData" \
             -resultBundlePath "$RUNNER_TEMP/dulcet-ios-compact-nav.xcresult" \
             -parallel-testing-enabled NO \
@@ -613,13 +583,15 @@ jobs:
         # (iPad): 216 s in the three tests, before runner launches. 20 leaves room for those.
         if: ${{ needs.apple-plan.outputs.conformance == 'true' }}
         timeout-minutes: 20
+        env:
+          IPHONE_UDID: ${{ steps.platform_iphone_destination.outputs.udid }}
         run: |
           set -o pipefail
           xcodebuild test-without-building \
             -project apple/Dulcet.xcodeproj \
             -scheme DulcetiOS \
             -configuration Debug \
-            -destination 'platform=iOS Simulator,name=iPhone 18 Pro,OS=latest' \
+            -destination "id=$IPHONE_UDID" \
             -derivedDataPath "$RUNNER_TEMP/DulcetiOSDerivedData" \
             -resultBundlePath "$RUNNER_TEMP/dulcet-ios-support.xcresult" \
             -parallel-testing-enabled NO \
@@ -770,18 +742,13 @@ jobs:
           java-version: ${{ steps.pins.outputs.jdk }}
       - uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
         timeout-minutes: 5
-      # Jobs share no files, so each platform leg links its own one framework. `Build all Apple
-      # frameworks` -- the two device links and `:core:macosArm64Test` -- runs once, in
-      # apple-conformance-core. The single platform job linked all three here in 6.65 minutes (run
-      # 47907526441) under a fifteen-minute cap it needed once: run 40024093810 reached all three
-      # links but hit the ten-minute cold-build cap, with zero swap and load1 at most 28.7.
-      - name: Link the macOS framework this leg reads
-        timeout-minutes: 15
-        run: >-
-          ./gradlew --no-daemon --max-workers=2
-          :core:linkDebugFrameworkMacosArm64
+      # Xcode's `Compile Kotlin Framework` phase (`:core:embedAndSignAppleFrameworkForXcode`)
+      # compiles and links `:core:linkDebugFrameworkMacosArm64` into
+      # `core/build/bin/macosArm64/debugFramework/` for `check-playback-restoration.py` and
+      # `verify_os_floors.py` below. A standalone pre-link step duplicated that link because Xcode
+      # invokes Gradle with Xcode-mode task inputs.
       - name: Build macOS shell
-        timeout-minutes: 10
+        timeout-minutes: 15
         run: >-
           xcodebuild build
           -project apple/Dulcet.xcodeproj
@@ -790,6 +757,9 @@ jobs:
           -destination 'generic/platform=macOS'
           -derivedDataPath "$RUNNER_TEMP/DulcetMacDerivedData"
           CODE_SIGNING_ALLOWED=NO
+      - name: Stop Gradle and Kotlin build daemons before macOS tests
+        timeout-minutes: 2
+        run: python3 tools/ci/stop-build-daemons
       - name: Require direct custom foreground modifiers to use the contrast registry
         run: python3 tools/verify_contrast_foreground_policy.py
       - name: Build the native macOS package tests
@@ -1131,16 +1101,6 @@ jobs:
           java-version: ${{ steps.pins.outputs.jdk }}
       - uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
         timeout-minutes: 5
-      # Jobs share no files, so each platform leg links its own one framework. `Build all Apple
-      # frameworks` -- the two device links and `:core:macosArm64Test` -- runs once, in
-      # apple-conformance-core. The single platform job linked all three here in 6.65 minutes (run
-      # 47907526441) under a fifteen-minute cap it needed once: run 40024093810 reached all three
-      # links but hit the ten-minute cold-build cap, with zero swap and load1 at most 28.7.
-      - name: Link the tvOS-simulator framework this leg reads
-        timeout-minutes: 15
-        run: >-
-          ./gradlew --no-daemon --max-workers=2
-          :core:linkDebugFrameworkTvosSimulatorArm64
       - name: Resolve the Apple TV simulator this job uses
         timeout-minutes: 6
         run: |
@@ -1148,6 +1108,30 @@ jobs:
           DULCET_TV_UDID="$(python3 tools/resolve-tvos-destination --print udid)"
           echo "Apple TV destination: udid=$DULCET_TV_UDID"
           echo "DULCET_TV_UDID=$DULCET_TV_UDID" >> "$GITHUB_ENV"
+      # The runner has 7 GB and three cores, so one thing runs at a time: the shared Kotlin core, then
+      # Xcode (whose `Compile Kotlin Framework` phase finds the core compiled and links the framework,
+      # once), and the simulator boots when both are done and their daemons gone. With the simulator
+      # booted beside the build, run 51734055061 took four minutes longer to build for the iPhone, and
+      # the Apple TV's machine stopped answering.
+      - name: Compile the shared Kotlin core
+        timeout-minutes: 10
+        run: ./gradlew --no-daemon --max-workers=2 :core:compileKotlinTvosSimulatorArm64
+      - name: Build DulcetTV and test targets
+        timeout-minutes: 25
+        run: |
+          set -o pipefail
+          python3 tools/ci/host-pressure mark "$DULCET_HOST_PRESSURE_LOG" platform-tvos-build
+          xcodebuild build-for-testing \
+            -project apple/Dulcet.xcodeproj \
+            -scheme DulcetTV \
+            -configuration Debug \
+            -destination "platform=tvOS Simulator,id=$DULCET_TV_UDID" \
+            -derivedDataPath "$RUNNER_TEMP/DulcetTVDerivedData" \
+            -parallel-testing-enabled NO 2>&1 | \
+          tee "$RUNNER_TEMP/dulcet-tvos-build.log"
+      - name: Stop Gradle and Kotlin build daemons before tvOS tests
+        timeout-minutes: 2
+        run: python3 tools/ci/stop-build-daemons
       - name: Leave only the Apple TV booted before playback conformance
         # The single platform job ran this after the iPhone and iPadOS proofs, where shutting those
         # devices down was half its work. This leg's fresh runner has nothing else booted, so the
@@ -1157,14 +1141,12 @@ jobs:
         run: |
           python3 tools/ci/isolate-simulator --phase platform-tvos-isolation \
             --keep "$DULCET_TV_UDID" --require-isolation
-      - name: Build DulcetTV and test DulcetKit plus stored Keychain attributes on tvOS
-        # Passing runs take 14.2–16.6 minutes; the 18-minute cap expired in
-        # runs 39131842852 and 39160676413. Preserve the individual test bounds.
-        timeout-minutes: 30
+      - name: Test DulcetKit plus stored Keychain attributes on tvOS
+        timeout-minutes: 15
         run: |
           set -o pipefail
           python3 tools/ci/host-pressure mark "$DULCET_HOST_PRESSURE_LOG" platform-native-tvos
-          xcodebuild test \
+          xcodebuild test-without-building \
             -project apple/Dulcet.xcodeproj \
             -scheme DulcetTV \
             -configuration Debug \
@@ -1283,14 +1265,16 @@ jobs:
   # Release-configuration compile gate (spec §21.6): every app scheme release.yml archives must
   # compile in Release for every shipped platform (macOS, iOS, tvOS) without signing, in parallel
   # with apple-platform so #if DEBUG-only references fail on the PR rather than at TestFlight
-  # archive time without lengthening PR wall time. Kotlin/Native Release frameworks build through
-  # Xcode's own `Compile Kotlin Framework` phase (`tools/run-gradle-exclusive`).
-  apple-release-compile:
-    name: apple-release-compile
+  # archive time without lengthening PR wall time. Split into two balanced parallel jobs on
+  # 2026-12-25 (run 51718198971 took 43 min serial: macOS 1347 s, iOS 680 s, tvOS 490 s) so Swift-only
+  # PRs stay at five concurrent macOS jobs and Release compilation finishes in ~22-24 minutes.
+  # Kotlin/Native Release frameworks build through Xcode's own `Compile Kotlin Framework` phase.
+  apple-release-compile-macos:
+    name: apple-release-compile-macos
     needs: [apple-plan]
     if: ${{ needs.apple-plan.outputs.platform == 'true' }}
     runs-on: xcode-27
-    timeout-minutes: 85
+    timeout-minutes: 45
     env:
       TZ: UTC
       HOMEBREW_NO_AUTO_UPDATE: "1"
@@ -1335,6 +1319,31 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             PROVISIONING_PROFILE_SPECIFIER=""
+
+  apple-release-compile-ios-tvos:
+    name: apple-release-compile-ios-tvos
+    needs: [apple-plan]
+    if: ${{ needs.apple-plan.outputs.platform == 'true' }}
+    runs-on: xcode-27
+    timeout-minutes: 50
+    env:
+      TZ: UTC
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Read toolchain pins
+        id: pins
+        run: python3 tools/export_toolchain.py >> "$GITHUB_OUTPUT"
+      - name: Select compatible Xcode
+        run: sudo xcode-select -s "/Applications/Xcode_${{ steps.pins.outputs.xcode }}.app/Contents/Developer"
+      - name: Stop Spotlight indexing on the runner
+        run: sudo mdutil -a -i off || echo "mdutil failed; Spotlight indexing left as it was"
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: ${{ steps.pins.outputs.jdk }}
+      - uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
+        timeout-minutes: 5
       - name: Compile iOS Release apps (DEV and PROD)
         timeout-minutes: 25
         run: |
@@ -4096,7 +4105,7 @@ jobs:
   apple-ci:
     name: apple-ci
     if: ${{ always() }}
-    needs: [apple-plan, apple-platform, apple-platform-macos, apple-platform-tvos, apple-release-compile, apple-core-native-test, apple-conformance-core, apple-conformance-ipad-iphone, apple-conformance-connections, apple-conformance-connections-iphone, apple-conformance-connections-ipad, apple-conformance-connections-tvos]
+    needs: [apple-plan, apple-platform, apple-platform-macos, apple-platform-tvos, apple-release-compile-macos, apple-release-compile-ios-tvos, apple-core-native-test, apple-conformance-core, apple-conformance-ipad-iphone, apple-conformance-connections, apple-conformance-connections-iphone, apple-conformance-connections-ipad, apple-conformance-connections-tvos]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -4108,7 +4117,8 @@ jobs:
       APPLE_PLATFORM_RESULT: ${{ needs.apple-platform.result }}
       APPLE_PLATFORM_MACOS_RESULT: ${{ needs.apple-platform-macos.result }}
       APPLE_PLATFORM_TVOS_RESULT: ${{ needs.apple-platform-tvos.result }}
-      APPLE_RELEASE_COMPILE_RESULT: ${{ needs.apple-release-compile.result }}
+      APPLE_RELEASE_COMPILE_MACOS_RESULT: ${{ needs.apple-release-compile-macos.result }}
+      APPLE_RELEASE_COMPILE_IOS_TVOS_RESULT: ${{ needs.apple-release-compile-ios-tvos.result }}
       APPLE_CORE_NATIVE_TEST_RESULT: ${{ needs.apple-core-native-test.result }}
       APPLE_CONNECTIONS_IPHONE_RESULT: ${{ needs.apple-conformance-connections-iphone.result }}
       APPLE_CONNECTIONS_IPAD_RESULT: ${{ needs.apple-conformance-connections-ipad.result }}
@@ -4126,7 +4136,8 @@ jobs:
           echo "apple-platform=$APPLE_PLATFORM_RESULT"
           echo "apple-platform-macos=$APPLE_PLATFORM_MACOS_RESULT"
           echo "apple-platform-tvos=$APPLE_PLATFORM_TVOS_RESULT"
-          echo "apple-release-compile=$APPLE_RELEASE_COMPILE_RESULT"
+          echo "apple-release-compile-macos=$APPLE_RELEASE_COMPILE_MACOS_RESULT"
+          echo "apple-release-compile-ios-tvos=$APPLE_RELEASE_COMPILE_IOS_TVOS_RESULT"
           echo "apple-core-native-test=$APPLE_CORE_NATIVE_TEST_RESULT"
           echo "apple-conformance-connections=$APPLE_CONFORMANCE_CONNECTIONS_RESULT"
           echo "apple-conformance-core=$APPLE_CONFORMANCE_CORE_RESULT"
@@ -4141,12 +4152,13 @@ jobs:
           python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_PLATFORM" "$APPLE_PLATFORM_RESULT"
           python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_PLATFORM" "$APPLE_PLATFORM_MACOS_RESULT"
           python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_PLATFORM" "$APPLE_PLATFORM_TVOS_RESULT"
-          python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_PLATFORM" "$APPLE_RELEASE_COMPILE_RESULT"
+          python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_PLATFORM" "$APPLE_RELEASE_COMPILE_MACOS_RESULT"
+          python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_PLATFORM" "$APPLE_RELEASE_COMPILE_IOS_TVOS_RESULT"
           python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_CORE_NATIVE" "$APPLE_CORE_NATIVE_TEST_RESULT"
           python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_CONFORMANCE" "$APPLE_CONFORMANCE_CONNECTIONS_RESULT"
           python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_CONFORMANCE" "$APPLE_CONFORMANCE_CORE_RESULT"
           python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_CONFORMANCE" "$APPLE_CONFORMANCE_IPAD_IPHONE_RESULT"
-          echo "APPLE CI LEGS PASS apple-platform=$APPLE_PLATFORM_RESULT apple-platform-macos=$APPLE_PLATFORM_MACOS_RESULT apple-platform-tvos=$APPLE_PLATFORM_TVOS_RESULT apple-release-compile=$APPLE_RELEASE_COMPILE_RESULT apple-core-native-test=$APPLE_CORE_NATIVE_TEST_RESULT apple-conformance-connections=$APPLE_CONFORMANCE_CONNECTIONS_RESULT apple-conformance-core=$APPLE_CONFORMANCE_CORE_RESULT apple-conformance-ipad-iphone=$APPLE_CONFORMANCE_IPAD_IPHONE_RESULT"
+          echo "APPLE CI LEGS PASS apple-platform=$APPLE_PLATFORM_RESULT apple-platform-macos=$APPLE_PLATFORM_MACOS_RESULT apple-platform-tvos=$APPLE_PLATFORM_TVOS_RESULT apple-release-compile-macos=$APPLE_RELEASE_COMPILE_MACOS_RESULT apple-release-compile-ios-tvos=$APPLE_RELEASE_COMPILE_IOS_TVOS_RESULT apple-core-native-test=$APPLE_CORE_NATIVE_TEST_RESULT apple-conformance-connections=$APPLE_CONFORMANCE_CONNECTIONS_RESULT apple-conformance-core=$APPLE_CONFORMANCE_CORE_RESULT apple-conformance-ipad-iphone=$APPLE_CONFORMANCE_IPAD_IPHONE_RESULT"
       - name: Say which pull request head a reused result rests on
         if: ${{ needs.apple-plan.outputs.reused != '' }}
         run: echo "APPLE CI REUSED the green apple-ci of pull request head $REUSED_HEAD, whose tree is this commit's; no leg ran here" | tee -a "$GITHUB_STEP_SUMMARY"

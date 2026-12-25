@@ -90,6 +90,8 @@ internal data class AuthenticatedEndpointPreparedRequest(
     val routeBaseUrl: String = "",
     val routeGeneration: Long? = null,
     val routeAttemptGeneration: Long? = null,
+    /** The `Authorization` header of a device's own key. It goes to this address, never on to another host. */
+    val authorization: String? = null,
 ) {
     override fun toString(): String = "AuthenticatedEndpointPreparedRequest(<redacted>)"
 }
@@ -110,6 +112,7 @@ internal class AuthenticatedEndpointClient(
     private val useEnrolledRoute: Boolean = true,
 ) {
     private val saltSource = saltSource ?: AccountConnectionContract.secureSaltSource()
+    private val deviceKey = DeviceKey.of(credentials.password)
     private val localHttpPolicy = LocalHttpConnectionPolicy(hostResolver)
     private val client = endpointClient(strictMediaFraming = false)
     private val mediaClient = lazy { endpointClient(strictMediaFraming = true) }
@@ -188,7 +191,7 @@ internal class AuthenticatedEndpointClient(
             common.forEach { (name, value) -> this.parameters.append(name, value) }
         }.buildString()
         requireCurrent(scope)
-        return AuthenticatedEndpointPreparedRequest(url, target.hostHeader, options.range, routeBase, scope.lease?.generation, scope.lease?.attemptGeneration)
+        return AuthenticatedEndpointPreparedRequest(url, target.hostHeader, options.range, routeBase, scope.lease?.generation, scope.lease?.attemptGeneration, deviceKey?.authorization)
     }
 
     private suspend fun execute(
@@ -219,6 +222,7 @@ internal class AuthenticatedEndpointClient(
                 val statement = if (formPost) client.preparePost(target.url) {
                     attributes.put(ROUTE_SCOPE_ATTRIBUTE, scope)
                     target.hostHeader?.let { header(HttpHeaders.Host, it) }
+                    deviceKey?.let { header(HttpHeaders.Authorization, it.authorization) }
                     setBody(FormDataContent(Parameters.build {
                         common.forEach { (name, value) -> append(name, value) }
                         repeated.forEach { (name, value) -> append(name, value) }
@@ -232,11 +236,12 @@ internal class AuthenticatedEndpointClient(
                     contentType(ContentType.Application.Json)
                     setBody(jsonBody)
                 }
+                val answer = ConnectionNetworkEvents.pace.Answer()
                 statement.execute { response ->
                     ConnectionNetworkEvents.heard()
                     if (response.status.value in setOf(401, 403, 429))
                         validatedRefusal = response.toSnapshot(ByteArray(0))
-                    response.toSnapshot(response.bodyInPieces(options.maxBodyBytes))
+                    response.toSnapshot(response.bodyInPieces(options.maxBodyBytes, answer))
                 }
             } catch (failure: Throwable) {
                 if (clientTransport.challengeTracker.consumeUnsupported()) {
@@ -360,11 +365,13 @@ internal class AuthenticatedEndpointClient(
      * into its own buffer until the cancellation reaches the task, so several megabytes more cross
      * the network before the refusal (§18.4 residual 1 has the measurements).
      */
-    private suspend fun io.ktor.client.statement.HttpResponse.bodyInPieces(limit: Int?): ByteArray {
+    private suspend fun io.ktor.client.statement.HttpResponse.bodyInPieces(limit: Int?, pace: LinePace.Answer): ByteArray {
         val refusal = bodyBeyondLimit(status.value, headers[HttpHeaders.RetryAfter])
         val declared = headers[HttpHeaders.ContentLength]?.toLongOrNull()
         if (limit != null && declared != null && declared > limit) throw AuthenticatedEndpointFailure(refusal)
         val channel = bodyAsChannel()
+        // One that the system unpacked has no length left, and more bytes than the line carried.
+        val answer = pace.takeIf { declared != null }
         val chunks = mutableListOf<ByteArray>()
         var total = 0L
         val scratch = ByteArray(16 * 1024)
@@ -373,6 +380,7 @@ internal class AuthenticatedEndpointClient(
             if (count < 0) break
             if (count == 0) continue
             ConnectionNetworkEvents.heard()
+            answer?.piece(count)
             total += count
             if (limit != null && total > limit) throw AuthenticatedEndpointFailure(refusal)
             chunks += scratch.copyOf(count)
@@ -382,6 +390,7 @@ internal class AuthenticatedEndpointClient(
         // An encoded body's declared length isn't the one read here.
         if (declared != null && declared > 0 && headers[HttpHeaders.ContentEncoding] == null)
             check(total == declared) { "The body ended after $total of $declared bytes" }
+        answer?.ended()
         return concatenate(chunks, total.toInt())
     }
 
@@ -394,16 +403,17 @@ internal class AuthenticatedEndpointClient(
     }
 
     private fun authenticatedParameters(parameters: Map<String, String>): Map<String, String> {
+        val common = linkedMapOf(
+            "v" to AccountConnectionContract.protocolVersion,
+            "c" to CLIENT_NAME,
+            "f" to "json",
+        ).apply { putAll(parameters) }
+        if (deviceKey != null) return common
         val salt = saltSource.nextSalt()
         require(SALT_PATTERN.matches(salt)) {
             "SaltSource must return exactly 16 bytes as lowercase hex"
         }
-        return linkedMapOf(
-            "v" to AccountConnectionContract.protocolVersion,
-            "c" to CLIENT_NAME,
-            "f" to "json",
-        ).apply {
-            putAll(parameters)
+        return common.apply {
             put("u", credentials.username)
             put("t", AccountConnectionContract.saltedToken(credentials.password, salt))
             put("s", salt)
@@ -417,6 +427,7 @@ internal class AuthenticatedEndpointClient(
         repeated: List<Pair<String, String>> = emptyList(),
     ) {
         hostHeader?.let { header(HttpHeaders.Host, it) }
+        deviceKey?.let { header(HttpHeaders.Authorization, it.authorization) }
         parameters.forEach { (key, value) -> parameter(key, value) }
         repeated.forEach { (key, value) -> parameter(key, value) }
         options.range?.let { header(HttpHeaders.Range, it) }

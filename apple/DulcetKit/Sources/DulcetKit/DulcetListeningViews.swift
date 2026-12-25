@@ -40,7 +40,7 @@ struct DulcetListeningLine: View {
                     VStack(alignment: .leading, spacing: 0) {
                         Text(DulcetStrings.listenMissing(title))
                         // At the largest text it would push Play off a small screen.
-                        if !dynamicTypeSize.isAccessibilitySize { Text(DulcetStrings.listenRejoins) }
+                        if listening.rejoinsWithNext, !dynamicTypeSize.isAccessibilitySize { Text(DulcetStrings.listenRejoins) }
                     }
                 } else {
                     Menu {

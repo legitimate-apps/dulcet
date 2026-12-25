@@ -258,6 +258,8 @@ internal class ServerAdministration(
     }
 
     private suspend fun openSession(password: String, typed: Boolean): String {
+        // A device's own key never gets this far: administration takes the password, typed once.
+        if (DeviceKey.isKey(password)) throw ServerAdminFailure(ServerAdminFailureKind.PasswordNeeded)
         val answer = exchange.send(ServerAdminRequest(HttpMethod.Post, "$API/session", json = buildJsonObject {
             put("username", username); put("password", password); put("clientId", CLIENT_ID); put("name", deviceName)
             // Without `offline_access` the server gives no refresh token, and the page would ask for the password again.
@@ -301,10 +303,10 @@ internal class ServerAdministration(
         qualityProfile?.let { put("qualityProfile", it) }; metadataProfile?.let { put("metadataProfile", it) }
     }
 
-    private companion object {
-        const val API = "/dulcet/v1"
+    companion object {
+        private const val API = "/dulcet/v1"
         const val CLIENT_ID = "dulcet-app"
-        const val MAX_PAGES = 20
+        private const val MAX_PAGES = 20
         fun JsonObject.text(name: String) = (get(name) as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
         fun JsonObject.flag(name: String) = (get(name) as? JsonPrimitive)?.booleanOrNull
         fun JsonObject.int(name: String) = (get(name) as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull

@@ -116,5 +116,6 @@ enum DulcetMacProduction {
     static func makeRootView(store: DulcetPresentationStore) -> some View {
         DulcetRootView(store: store)
             .frame(minWidth: 900, minHeight: 600)
+            .dulcetMenuBarShareHost(store: store)
     }
 }

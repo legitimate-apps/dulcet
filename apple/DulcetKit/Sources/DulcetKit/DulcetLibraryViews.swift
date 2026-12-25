@@ -429,11 +429,16 @@ extension View {
                 navigationTitle(title)
             }
 #elseif os(iOS)
-            navigationTitle(visible ? title : "")
-                .toolbarTitleDisplayMode(.inline)
-                .toolbarBackground(visible ? Color.dulcetWindow : .clear, for: .navigationBar)
-                .toolbarBackground(visible ? .visible : (showsArtworkUnderBar ? .hidden : .automatic), for: .navigationBar)
-                .modifier(DulcetDetailBarColorScheme(visible: visible))
+            if #available(iOS 26.0, *) {
+                // The system's soft edge veils what passes under the name; a filled bar would cut the page's color.
+                navigationTitle(visible ? title : "").toolbarTitleDisplayMode(.inline)
+            } else {
+                navigationTitle(visible ? title : "")
+                    .toolbarTitleDisplayMode(.inline)
+                    .toolbarBackground(visible ? Color.dulcetWindow : .clear, for: .navigationBar)
+                    .toolbarBackground(visible ? .visible : (showsArtworkUnderBar ? .hidden : .automatic), for: .navigationBar)
+                    .modifier(DulcetDetailBarColorScheme(visible: visible))
+            }
 #else
             self
 #endif
@@ -1265,7 +1270,7 @@ struct DulcetTrackRow<Trailing: View>: View {
     @ViewBuilder
     private var playableMacRow: some View {
         let row = rowContent
-            .dulcetMacSongRow(macRow, in: store.songSelection, focus: $rowFocused, play: performActivation)
+            .dulcetMacSongRow(macRow, in: store.songSelection, track: track, focus: $rowFocused, menu: { AnyView(trackMenuItems) }, play: performActivation)
         if macList != nil {
             rowContent.modifier(macRowAccessibility)
         } else if allowsTrackDrag {
@@ -2428,6 +2433,8 @@ struct DulcetTrackMenuItems: View {
             DulcetAddTrackToPlaylistMenuItem(track: track)
 #if !os(tvOS)
             DulcetShareSongMenuItem(track: track)
+            // Further down it would be out of sight: the player's menu is longer than an iPhone shows.
+            if nowPlaying { DulcetListenTogetherMenuItem(track: track) }
 #endif
         }
         Section {

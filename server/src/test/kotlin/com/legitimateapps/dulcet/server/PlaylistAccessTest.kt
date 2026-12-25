@@ -167,7 +167,7 @@ class PlaylistAccessTest {
             "getDulcetDiscoverAlbumTracks", "getDulcetCompleteAlbum", "searchDulcetDiscoverPlaylists", "getDulcetDiscoverPlaylist", "getDulcetDiscoverCoverArt", "getDulcetWishlist", "getDulcetWish",
             "getDulcetPlaylistMaker", "getDulcetPlaylistRecipes", "getDulcetPlaylistRecipe", "getDulcetPlaylistPeople", "getDulcetSmartPlaylist")
         val quietApi = setOf("/capabilities", "/me/wishes", "/me/wishes/{wishId}", "/admin/wishes", "/discover/search", "/discover/shelves/{shelfId}", "/discover/artists/{mbid}",
-            "/discover/artists/{mbid}/albums", "/discover/albums/{mbid}", "/discover/albums/{mbid}/tracks", "/discover/playlists", "/discover/playlists/{mbid}", "/discover/artwork/{artworkId}", "/openapi.yaml", "/me", "/me/tokens", "/me/plays", "/me/devices", "/me/queue", "/me/queue/entries", "/me/queue/playback",
+            "/discover/artists/{mbid}/albums", "/discover/albums/{mbid}", "/discover/albums/{mbid}/tracks", "/discover/playlists", "/discover/playlists/{mbid}", "/discover/artwork/{artworkId}", "/openapi.yaml", "/me", "/me/tokens", "/me/device-requests/{code}", "/me/plays", "/me/devices", "/me/queue", "/me/queue/entries", "/me/queue/playback",
             "/now-playing", "/users", "/users/{userId}", "/artists", "/artists/{id}", "/artists/{id}/albums", "/albums", "/albums/{id}", "/tracks", "/tracks/{id}",
             "/tracks/{id}/lyrics", "/genres", "/sources", "/webhooks", "/webhooks/{webhookId}", "/admin/scans", "/admin/scans/{scanId}", "/mcp",
             "/me/playlist-maker", "/me/playlist-recipes", "/me/playlist-recipes/{recipeId}", "/me/playlist-recipes/{recipeId}/ingredients", "/me/playlist-folders", "/me/smart-playlists/{playlistId}", "/playlist-jobs/{jobId}/mcp", "/wish-jobs", "/wish-jobs/{jobId}", "/admin/wish-delivery", "/admin/connections/lidarr").map { "GET $it" }.toSet()
@@ -296,7 +296,7 @@ class PlaylistAccessTest {
             "PUT /me/playlist-folders/{folderId}/playlists/{playlistId}", "DELETE /me/playlist-folders/{folderId}/playlists/{playlistId}",
             // Rules are their maker's alone; who else may see or change what is in SmartPlaylistsTest.
             "createDulcetSmartPlaylist", "updateDulcetSmartPlaylist", "previewDulcetSmartPlaylist", "POST /me/smart-playlists", "POST /me/smart-playlists/preview", "PUT /me/smart-playlists/{playlistId}",
-            "POST /session", "POST /playlist-jobs/claim", "POST /playlist-jobs/{jobId}/alive", "POST /playlist-jobs/{jobId}/finish", "POST /playlist-jobs/{jobId}/mcp", "DELETE /playlist-jobs/{jobId}/mcp",
+            "POST /session", "POST /session/challenge", "POST /device-requests", "POST /device-requests/claim", "POST /me/device-requests/{code}", "POST /playlist-jobs/claim", "POST /playlist-jobs/{jobId}/alive", "POST /playlist-jobs/{jobId}/finish", "POST /playlist-jobs/{jobId}/mcp", "DELETE /playlist-jobs/{jobId}/mcp",
             "POST /wish-jobs/claim", "PATCH /wish-jobs/{jobId}", "POST /wish-jobs/{jobId}/alive", "POST /wish-jobs/{jobId}/finish", "claim_wish_job", "update_wish_job", "finish_wish_job", "list_wish_jobs",
             "PUT /admin/wish-delivery", "POST /admin/wishes/{wishId}/approve", "PUT /admin/connections/lidarr", "DELETE /admin/connections/lidarr", "POST /admin/connections/lidarr/test")
         val paths = ways.map { it.path }.toSet()

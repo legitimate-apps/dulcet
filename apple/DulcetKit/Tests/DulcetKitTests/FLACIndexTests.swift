@@ -94,7 +94,7 @@ struct FLACOpeningTests {
         .init(testDescription: "cover before the comments", blocks: [cover, comments, padding], reads: 2),
         .init(testDescription: "cover last", blocks: [comments, cover], reads: 2),
         .init(testDescription: "two covers", blocks: [comments, cover, cover, padding], reads: 3),
-        .init(testDescription: "long lyrics, then a cover", blocks: [(4, 12_000), cover, padding], reads: 3),
+        .init(testDescription: "long lyrics, then a cover", blocks: [(4, 50_000), cover, padding], reads: 3),
         .init(testDescription: "cover above 8 MB", blocks: [(6, 9_000_000), comments, padding], reads: 2),
         // More of them than are read ahead for: behind the fifth only the header, and then the audio.
         .init(testDescription: "six covers", blocks: Array(repeating: cover, count: 6), reads: 7, headers: 1),
@@ -124,7 +124,7 @@ struct FLACOpeningTests {
     func aServerWithoutRangesHandsOutTheFileItself() async throws {
         let file = Self.file([Self.comments, Self.cover, Self.padding]), view = PaddedFLAC(Source(file, .wholeAfterTheFirst))
         guard case let .loaded(data, info) = await Self.read(view, 0, 262_144) else { Issue.record("no answer"); return }
-        #expect(data == file.prefix(8192))
+        #expect(data == file.prefix(PaddedFLAC.firstRead))
         #expect(info.contentLength == Int64(file.count))
     }
 

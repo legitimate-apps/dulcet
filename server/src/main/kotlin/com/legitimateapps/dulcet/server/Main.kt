@@ -204,7 +204,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     val smartPlaylists = com.legitimateapps.dulcet.server.playlists.SmartPlaylists(this)
     val scanner = Scanner(db, config.musicFolder, Probe(config.ffprobe), atmosFolder = config.atmosFolder, afterLyricsScan = { lyricsSearch.request(); coversAhead?.request() }, afterCatalogCommit={ delta -> loudness?.request(); wishFulfilment.enqueue(delta); artistPopularity.refreshLibrary(); firstReleases.refresh(); home.prepare(); radio.prepare(); songOrders.prepare() })
     override fun close() { serviceSongs.close(); playlistMaker.close(); smartPlaylists.close(); mp3Cache.close(); lyricsSearch.close(); loudness?.close(); firstYears?.close(); coversAhead?.close(); discover.close(); charts.close(); discoverCache.close(); integrations.close();wishFulfilment.close();wishJobs.close();lidarrWishes.close();artistPopularity.close();similarArtists.close();firstReleases.close();discoverHttp.close() }
-    val artwork = Artwork(db, config.musicFolder, config.dataFolder.resolve("cache"), config.ffmpeg, access, playlistPictures::covers, integrations.takeIf { it.configured }).also { it.kept = apiMedia::picture }
+    val artwork = Artwork(db, config.musicFolder, config.dataFolder.resolve("cache"), config.ffmpeg, access, playlistPictures::covers, integrations.takeIf { it.configured }, apiMedia.pictureFolder).also { it.kept = apiMedia::picture }
     val transcoder = Transcoder(config.ffmpeg)
     internal val mp3Cache = com.legitimateapps.dulcet.server.media.Mp3Cache(transcoder)
     private var loudness: com.legitimateapps.dulcet.server.media.Loudness? = null
@@ -260,7 +260,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
         { call -> com.legitimateapps.dulcet.server.api.authorizeRest(this, call); handler(call) }
     }
 
-    fun restApi() = RestApi(users, handlers(), open = setOf("getOpenSubsonicExtensions"), db = db, clientAddresses = config.clientAddresses)
+    fun restApi() = RestApi(users, handlers(), open = setOf("getOpenSubsonicExtensions"), db = db, clientAddresses = config.clientAddresses, auth = apiAuth)
 }
 
 fun Application.dulcetModule(ctx: ServerContext) {
@@ -391,8 +391,18 @@ private fun serve(ctx: ServerContext) {
             }
         }, "rescan").apply { isDaemon = true }.start()
     }
+    val artworkSweep = Thread({
+        try {
+            Thread.sleep(5 * 60_000L)
+            while (!Thread.currentThread().isInterrupted) {
+                runCatching { ctx.artwork.sweep() }.onFailure { log.warn("artwork sweep failed: {}", it.toString()) }
+                Thread.sleep(86_400_000L)
+            }
+        } catch (_: InterruptedException) {}
+    }, "artwork-sweep").apply { isDaemon = true; priority = Thread.MIN_PRIORITY; start() }
     log.info("Dulcet Server {} on {}:{}, music {}", SERVER_VERSION, ctx.config.bind, ctx.config.port, ctx.config.musicFolder.fileName)
-    embeddedServer(CIO, port = ctx.config.port, host = ctx.config.bind) { dulcetModule(ctx) }.start(wait = true)
+    try { embeddedServer(CIO, port = ctx.config.port, host = ctx.config.bind) { dulcetModule(ctx) }.start(wait = true) }
+    finally { artworkSweep.interrupt() }
 }
 
 private fun userCommand(ctx: ServerContext, args: List<String>, options: Map<String, String>) {
