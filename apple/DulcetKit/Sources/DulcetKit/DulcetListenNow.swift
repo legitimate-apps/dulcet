@@ -106,15 +106,7 @@ struct DulcetListenNowView: View {
         DulcetShelfPagePictures(page: page, next: store.librarySession?.newPage, width: width)
         // Apple TV keeps its shelves first: its remote arrives on the first shelf's first tile.
         DulcetShelfPagePart(page: page, slot: .cards, width: width) { DulcetListenNowHero(page: page, width: width) }
-        DulcetShelfPageState(page: page, shelves: DulcetListenNowShelf.home) {
-            DulcetStateMessage(
-                symbol: "music.note.house",
-                title: DulcetStrings.homeEmptyTitle,
-                action: DulcetStateAction(DulcetStrings.findMusic, isDefaultAction: false,
-                    accessibilityIdentifier: "dulcet.listenNow.findMusic") { store.navigate(to: .browse) }
-            )
-            .embeddedInScrollingPage()
-        }
+        DulcetShelfPageState(page: page, shelves: DulcetListenNowShelf.home) { DulcetHomeStart(width: width) }
 #endif
         ForEach(DulcetListenNowShelf.home) { shelf in
             DulcetListenNowShelfView(page: page, shelf: shelf, width: width,
@@ -192,6 +184,55 @@ enum DulcetShelfOutcome: Hashable, Sendable {
 }
 
 #if !os(tvOS)
+/// The Home of somebody who hasn't played anything: music of the server's to begin with, until they have
+/// shelves of their own. Only a server without music leaves the message.
+private struct DulcetHomeStart: View {
+    @Environment(DulcetPresentationStore.self) private var store
+    @State private var newest = DulcetLibraryWindowModel(query: .listenNow(.newest))
+    @State private var random = DulcetLibraryWindowModel(query: .listenNow(.random))
+    let width: CGFloat
+
+    private func isEmpty(_ model: DulcetLibraryWindowModel) -> Bool {
+        guard let window = model.window, !window.hasContent else { return false }
+        return window.freshness != .loading
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DulcetSpacing.xl) {
+            if isEmpty(newest), isEmpty(random) {
+                DulcetStateMessage(
+                    symbol: "music.note.house",
+                    title: DulcetStrings.homeEmptyTitle,
+                    action: DulcetStateAction(DulcetStrings.findMusic, isDefaultAction: false,
+                        accessibilityIdentifier: "dulcet.listenNow.findMusic") { store.navigate(to: .browse) }
+                )
+                .embeddedInScrollingPage()
+            }
+            shelf(random, .random, title: DulcetStrings.homeRandom, all: .listenNowShelf(.random))
+            shelf(newest, .newest, title: DulcetStrings.newOnServer, all: .serverSection(.recent))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onAppear(perform: open)
+        .onDisappear { newest.close(); random.close() }
+        .onChange(of: store.librarySession?.readerGeneration) { _, _ in open() }
+    }
+
+    @ViewBuilder private func shelf(_ model: DulcetLibraryWindowModel, _ kind: DulcetListenNowShelf, title: String,
+                                    all: DulcetReaderRoute) -> some View {
+        if let window = model.window, window.hasContent {
+            VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
+                DulcetLibraryShelf(title: title, identifier: "dulcet.listenNow.start.\(kind.rawValue).all", items: window.items,
+                    width: width, limit: 6, offersAdd: true, subtitle: kind.tileSubtitle) { store.pushReaderPage(all) }
+            }
+        }
+    }
+
+    private func open() {
+        guard let session = store.librarySession else { return }
+        newest.open(in: session); random.open(in: session)
+    }
+}
+
 /// What a page of shelves says when every one has answered and none has anything: why, or `empty`.
 struct DulcetShelfPageState<Empty: View>: View {
     let page: DulcetShelfPageModel
