@@ -1082,9 +1082,10 @@ def check_twins(errors: list[str], objects: dict, name: str, prod: dict, prod_se
                 carplay = plistlib.loads(carplay_path.read_bytes())
                 group = "group.com.legitimateapps.dulcet" + (".dev" if channel == "dev" else "")
                 app = {"com.apple.security.application-groups": [group], "com.apple.developer.group-session": True,
+                       "com.apple.developer.siri": True,
                        "com.apple.developer.associated-domains": ["applinks:getdulcet.com"]}
                 if base != app or carplay != dict(base, **{"com.apple.developer.carplay-audio": True}):
-                    errors.append(f"{carplay_path}: CarPlay entitlements must equal the channel App Group, group-session and getdulcet.com's links plus only carplay-audio=true")
+                    errors.append(f"{carplay_path}: CarPlay entitlements must equal the channel App Group, group-session, Siri and getdulcet.com's links plus only carplay-audio=true")
             except (OSError, plistlib.InvalidFileException) as error:
                 errors.append(f"{carplay_path}: unreadable entitlements: {error}")
 
