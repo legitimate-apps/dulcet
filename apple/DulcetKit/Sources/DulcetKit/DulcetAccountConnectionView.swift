@@ -915,6 +915,26 @@ struct DulcetAccountConnectionView: View {
         }
     }
 
+    private func failureSection(_ failure: DulcetAccountFailurePresentation) -> some View {
+        Section {
+            Label {
+                Text(failure.title)
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .dulcetForeground(.dangerIconOnTint)
+            }
+            .id(Self.failureRowID)
+            if failure.kind == .tlsUntrusted {
+                Link(DulcetStrings.openCertificateHelp, destination: DulcetLinks.certificateInstallationGuide)
+            }
+            if failure.kind == .localNetworkAccessDenied,
+               let settings = DulcetLinks.localNetworkSettings {
+                Link(DulcetStrings.openLocalNetworkSettings, destination: settings)
+                    .accessibilityIdentifier("dulcet.account-connect.local-network-settings")
+            }
+        } footer: { Text(failure.recovery) }
+    }
+
     private static let failureRowID = "dulcet.account-connect.failure"
     private static let progressRowID = "dulcet.account-connect.progress"
 
@@ -1009,6 +1029,8 @@ struct DulcetAccountConnectionView: View {
                         DulcetSettingNote(DulcetStrings.savedAccountReconnectBody)
                     }
                 }
+                // Whoever was removed reads that first, not under the fields.
+                if case let .failed(failure) = store.snapshot.accountConnection, failure.kind == .deviceRemoved { failureSection(failure) }
                 if isSignedOut { DulcetJoinRow(store: store) }
                 savedServerSection
                 connectionsFormSection
@@ -1029,24 +1051,8 @@ struct DulcetAccountConnectionView: View {
                     }
                 }
                 if case let .failed(failure) = store.snapshot.accountConnection,
-                   failure.kind != .invalidServerURL && failure.kind != .invalidCredentials {
-                    Section {
-                        Label {
-                            Text(failure.title)
-                        } icon: {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .dulcetForeground(.dangerIconOnTint)
-                        }
-                        .id(Self.failureRowID)
-                        if failure.kind == .tlsUntrusted {
-                            Link(DulcetStrings.openCertificateHelp, destination: DulcetLinks.certificateInstallationGuide)
-                        }
-                        if failure.kind == .localNetworkAccessDenied,
-                           let settings = DulcetLinks.localNetworkSettings {
-                            Link(DulcetStrings.openLocalNetworkSettings, destination: settings)
-                                .accessibilityIdentifier("dulcet.account-connect.local-network-settings")
-                        }
-                    } footer: { Text(failure.recovery) }
+                   failure.kind != .invalidServerURL && failure.kind != .invalidCredentials && failure.kind != .deviceRemoved {
+                    failureSection(failure)
                 }
                 if isConnecting { ProgressView(DulcetStrings.connecting).id(Self.progressRowID) }
             }
@@ -1539,7 +1545,7 @@ struct DulcetAccountConnectionView: View {
                 Button {
                     store.submitAccountConnection()
                 } label: {
-                    Text(failure.kind == .invalidCredentials ? DulcetStrings.signInAgain : DulcetStrings.tryAgain)
+                    Text(failure.kind == .invalidCredentials || failure.kind == .deviceRemoved ? DulcetStrings.signInAgain : DulcetStrings.tryAgain)
 #if os(macOS)
                         .frame(minWidth: 96)
 #else

@@ -1039,21 +1039,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                 self.playbackController?.setNetworkAvailable(reachable)
             }
         }
-        playbackController?.setAuthenticationFailureHandler { [weak self] in
-            guard let self, pendingConnection == nil, currentSnapshot.accountConnection != .connecting else { return }
-            cancelReconnectRetry()
-            // Signing in once more tells whether this device was removed or only has to sign in again.
-            // Not while another server is being picked or typed in: there it would be taken for that one.
-            if switchingToServerID == nil, !addingServer, let saved = try? credentialStore?.load(), saved.holdsDeviceKey, keyChecked.map({ $0.duration(to: .now) > .seconds(60) }) ?? true {
-                keyChecked = .now
-                submit(saved, inPlace: true)
-                return
-            }
-            let failure = DulcetAccountErrorPresenter.presentation(for: .init(
-                kind: .invalidCredentials, serverName: savedServerName ?? "",
-                hasOwnKey: (try? credentialStore?.load())?.holdsDeviceKey == true))
-            publishInPlace(status: .failed(failure), form: currentSnapshot.accountForm)
-        }
+        playbackController?.setAuthenticationFailureHandler { [weak self] in self?.signInRefused() }
+        librarySession?.onSignInRefused = { [weak self] in self?.signInRefused(readingLibrary: true) }
         librarySession?.onServerIdentityChanged = { [weak self] in self?.handleServerIdentityChanged() }
         downloadController?.setServerIdentityChangedHandler { [weak self] in self?.handleServerIdentityChanged() }
         librarySession?.onServerConnectionChanged = { [weak self] available in
@@ -1455,6 +1442,28 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     public var quietReconnectServerName: String? {
         guard reconnectRetryRunsQuietly, currentSnapshot.accountConnection == .connecting else { return nil }
         return savedServerName
+    }
+
+    /// The server didn't take this account's sign-in. A page can be refused by something in front of the server too, so for one of
+    /// those the saved sign-in is tried once more, once a minute at most, and what that finds counts.
+    private func signInRefused(readingLibrary: Bool = false) {
+        guard pendingConnection == nil, currentSnapshot.accountConnection != .connecting, !activeAccountIsRefused else { return }
+        let saved = try? credentialStore?.load()
+        let hasOwnKey = saved?.holdsDeviceKey == true
+        let checkedLately = keyChecked.map { $0.duration(to: .now) <= .seconds(60) } ?? false
+        // Not while another server is being picked or typed in: there it would be taken for that one.
+        let canCheck = saved != nil && (hasOwnKey || readingLibrary) && !checkedLately && switchingToServerID == nil && !addingServer
+        if readingLibrary, !canCheck { return }
+        cancelReconnectRetry()
+        // Signing in once more tells whether this device was removed or only has to sign in again.
+        if canCheck, let saved {
+            keyChecked = .now
+            submit(saved, inPlace: true)
+            return
+        }
+        let failure = DulcetAccountErrorPresenter.presentation(for: .init(
+            kind: .invalidCredentials, serverName: savedServerName ?? "", hasOwnKey: hasOwnKey))
+        publishInPlace(status: .failed(failure), form: currentSnapshot.accountForm)
     }
 
     /// Not when the refusal was about another server, on the way to it.

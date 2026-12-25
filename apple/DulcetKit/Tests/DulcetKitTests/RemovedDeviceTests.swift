@@ -38,6 +38,27 @@ struct RemovedDeviceTests {
         #expect((try? credentials.load()) == nil)
     }
 
+    /// Removed while the app is open: a page or the connection hears it first, and one look at the server says why.
+    @Test(arguments: [DulcetAccountFailureKind.deviceRemoved, .invalidCredentials])
+    func aRefusedPageTellsWhatHasToBeDone(_ answer: DulcetAccountFailureKind) throws {
+        let credentials = SavedServerMemoryCredentials()
+        let saved = answer == .deviceRemoved ? self.saved : DulcetAccountConnectRequest(serverURL: self.saved.serverURL, username: "sam", password: "old", allowLocalHTTP: false)
+        try credentials.save(saved, providerInstanceID: "here", serverIdentity: "")
+        let session = DulcetLibrarySession(factory: nil)
+        let store = DulcetPresentationStore(source: DulcetAccountDataSource(
+            connector: connector, credentialStore: credentials, downloadController: downloads, librarySession: session))
+        if connector.requests.isEmpty { store.submitAccountConnection() }
+        fail(.transportUnreachable)
+        let before = connector.requests.count
+        session.onSignInRefused?()
+        session.onSignInRefused?()
+        #expect(connector.requests.count == before + 1 && connector.requests.last == saved)
+        fail(answer)
+        session.onSignInRefused?()
+        #expect(connector.requests.count == before + 1)
+        #expect(store.readerConnectionIndicator()?.cause == (answer == .deviceRemoved ? .deviceRemoved : .signInRefused))
+    }
+
     /// Refused on the way to another server, whoever signs out would lose the one in use.
     @Test func aRefusalElsewhereOffersNoSignOutHere() async throws {
         let credentials = SavedServerMemoryCredentials()

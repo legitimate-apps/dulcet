@@ -840,6 +840,8 @@ enum DulcetStrings {
     static func readerRefreshFailed(_ reason: String) -> String {
         formatted("reader.page.refreshFailed", "Couldn\u{2019}t refresh \u{00B7} %@", reason)
     }
+    static let readerPageSignInRefused = text("reader.page.signInRefused", "Your sign-in wasn\u{2019}t accepted")
+    static let readerPageDeviceRemoved = text("reader.page.deviceRemoved", "This device was removed")
     static let readerPageServerUnreachable = text("reader.page.serverUnreachable", "Can\u{2019}t reach your server")
     static let readerErrorUnreachable = text("reader.error.unreachable", "couldn\u{2019}t reach your server")
     static let readerErrorTimeout = text("reader.error.timeout", "your server didn\u{2019}t answer in time")
