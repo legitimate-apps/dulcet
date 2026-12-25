@@ -70,7 +70,7 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
     /** Which services each person has connected; null where Music Assistant is not set up. */
     val services = settings?.let { StreamingServices(ctx, it, assistant!!, scope) }
     private val finder = services?.let { NewSongs(ctx, this, it, scope) }
-    internal val players = settings?.let { Players(assistant!!, it, ctx.streamingSecret, PLAYERS, scope) }
+    internal val players = settings?.let { Players(assistant!!, it, ctx.streamingSecret, PLAYERS, scope, ctx.config.port) }
 
     /** A song in use, from the moment somebody asks for it. */
     private class Playing(val song: ServiceSong, val player: Players.Player) {

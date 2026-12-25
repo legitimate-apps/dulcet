@@ -18,6 +18,8 @@ server/build/install/dulcet-server/bin/dulcet-server serve --music=DIR --data=DI
 
 ### Docker
 
+[`compose.yml`](../../compose.yml) starts the published image together with Music Assistant; it says what to fill in. From source:
+
 ```sh
 ./gradlew :server:installDist
 docker build -f server/Dockerfile -t dulcet-server server/build/install/dulcet-server
@@ -76,7 +78,7 @@ the server's administrator and serve every user, because their answers are share
 Radio can mix in songs the server doesn't have. A [Music Assistant](https://www.music-assistant.io) beside the
 server plays them from streaming services; Dulcet Server signs on to it as eight UPnP players and passes each song on
 while it plays. A song is held in memory only, belongs to the person it was found for and can't be downloaded. Off
-until its address and the server's own are set.
+until its address is set; [`compose.yml`](../../compose.yml) has both.
 
 Each person connects their own services in the app, and puts the one to ask first on top. Dulcet Server makes a user
 for them at Music Assistant, so nobody plays from somebody else's account. Apple Music has been tried, and SoundCloud
@@ -87,15 +89,14 @@ nobody here has tried them yet: please say how it went. YouTube Music needs a to
 |---|---|---|
 | `integration-music-assistant-url` | absent | Where Music Assistant runs. A new one is set up by Dulcet Server itself: start both together, and nobody has to open it. |
 | `integration-music-assistant-api-key` | absent | An administrator's token, for a Music Assistant that is already in use. |
-| `integration-music-assistant-player-url` | absent | This server's own address as Music Assistant reaches it, best a fixed IP address: `http://192.0.2.10:4533`. |
+| `integration-music-assistant-player-url` | found out by itself | Only where the two reach each other through something that translates addresses: this server's own address as Music Assistant reaches it, best a fixed IP address: `http://192.0.2.10:4533`. |
 | `integration-music-assistant-users` | nobody | Names of accounts, separated by commas, that may also use what was connected in Music Assistant itself and belongs to nobody there. With one name, what was played lately on such a service also counts for that person's stations, whoever played it. |
 
 ```sh
 docker network create dulcet
 docker run -d --name music-assistant --network dulcet -v music-assistant:/data ghcr.io/music-assistant/server:2.11.1
 docker run -d --name dulcet --network dulcet -p 4533:4533 -v /path/to/music:/music:ro -v dulcet-data:/data \
-  -e DULCET_INTEGRATION_MUSIC_ASSISTANT_URL=http://music-assistant:8095 \
-  -e DULCET_INTEGRATION_MUSIC_ASSISTANT_PLAYER_URL=http://192.0.2.10:4533 dulcet-server
+  -e DULCET_INTEGRATION_MUSIC_ASSISTANT_URL=http://music-assistant:8095 dulcet-server
 ```
 
 Dulcet Server turns off Music Assistant's copying of a connected account's library right after it is connected. A
