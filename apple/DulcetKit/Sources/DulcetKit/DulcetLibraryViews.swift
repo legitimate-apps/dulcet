@@ -1636,7 +1636,7 @@ struct DulcetTrackRow<Trailing: View>: View {
 
     private func performActivation() {
 #if os(iOS)
-        DulcetOpenSwipe.close()
+        if DulcetOpenSwipe.close() { return }
 #endif
         guard !unavailableOffline || searchPresentation != nil else { return }
         onActivate?()
