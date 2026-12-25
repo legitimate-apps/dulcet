@@ -520,6 +520,25 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         }
     }
 
+    /** Cover addresses that just failed, kept briefly so repeat requests do not hammer them. */
+    private val failedCovers = object {
+        private val until = LinkedHashMap<String, Long>(32, 0.75f, true)
+        @Synchronized fun active(url: String, now: Long = System.nanoTime()): Boolean {
+            val expires = until[url] ?: return false
+            if (expires > now) return true
+            until.remove(url)
+            return false
+        }
+        @Synchronized fun mark(url: String, now: Long = System.nanoTime()) {
+            until[url] = now + COVER_RETRY_NANOS
+            if (until.size > MAX_FAILED_COVERS) {
+                until.values.removeIf { it <= now }
+                val eldest = until.entries.iterator()
+                while (until.size > MAX_FAILED_COVERS && eldest.hasNext()) { eldest.next(); eldest.remove() }
+            }
+        }
+    }
+
     /** Whether [id] is a song that was only shown to [userId], never to be played. */
     fun isShown(userId: String, id: String) = id.startsWith(NewSongs.FIND) && finder?.cover(userId, id) != null
 
@@ -539,20 +558,22 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
 
     internal suspend fun fetchCover(url: String): Image? {
         covers[url]?.let { return it }
-        val uri = runCatching { URI(url) }.getOrNull() ?: return null
+        if (failedCovers.active(url)) return null
+        fun fail(): Image? { failedCovers.mark(url); return null }
+        val uri = runCatching { URI(url) }.getOrNull() ?: return fail()
         if (!uri.scheme.equals("https", true) || uri.host == null || uri.rawUserInfo != null || uri.rawFragment != null ||
-            (uri.port != -1 && uri.port != 443) || url.length > 8192) return null
+            (uri.port != -1 && uri.port != 443) || url.length > 8192) return fail()
         val addresses = withContext(Dispatchers.IO) {
             try { CompletableFuture.supplyAsync { InetAddress.getAllByName(uri.host) }.get(5, TimeUnit.SECONDS) }
             catch (e: CancellationException) { throw e }
             catch (_: Exception) { null }
-        } ?: return null
-        if (addresses.isEmpty() || addresses.any { !CoverArtClient.publicAddress(it) }) return null
+        } ?: return fail()
+        if (addresses.isEmpty() || addresses.any { !CoverArtClient.publicAddress(it) }) return fail()
         val response = try {
             PinnedImageHttp.get(uri, addresses.first(), MAX_COVER, USER_AGENT, 15_000L)
-        } catch (e: CancellationException) { throw e } catch (_: Exception) { return null }
-        if (response.status != 200) return null
-        val contentType = runCatching { CoverArtClient.imageType(response.body) }.getOrNull() ?: return null
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { return fail() }
+        if (response.status != 200) return fail()
+        val contentType = runCatching { CoverArtClient.imageType(response.body) }.getOrNull() ?: return fail()
         return covers.put(url, Image(response.body, contentType))
     }
 
@@ -566,6 +587,8 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         private const val BYTES_PER_SECOND = 40_000
         private const val MAX_COVER = 10_000_000
         private const val COVERS = 40_000_000
+        private const val COVER_RETRY_NANOS = 60_000_000_000L
+        private const val MAX_FAILED_COVERS = 1024
         /** How many songs of a station's order are stored; one that plays longer than a day is ordered anew after a restart. */
         private const val ORDER = 400
         private const val MAX_BYTES = 200_000_000L
