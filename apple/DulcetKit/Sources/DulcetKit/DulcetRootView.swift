@@ -61,8 +61,16 @@ public struct DulcetRootView: View {
     }
 
 #if os(macOS)
+    /// The person's own choice. The window remembers how it stood at the end, which is without a sidebar when the player was open.
+    @AppStorage("dulcet.sidebar.hidden") private var hidesSidebar = false
+    private var playerFillsWindow: Bool { store.selectedDestination == .nowPlaying }
+
     private var macColumns: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: Binding(
+            // The player takes the whole window, as Music's does; the sidebar is back as it was when it closes.
+            get: { playerFillsWindow || hidesSidebar ? .detailOnly : .all },
+            set: { if !playerFillsWindow { hidesSidebar = $0 == .detailOnly } }
+        )) {
             DulcetMacSidebar(store: store)
         } detail: {
             // The Mac's now-playing bar floats over the detail column as glass, and
@@ -94,7 +102,9 @@ public struct DulcetRootView: View {
                 }
             }
         }
-        .modifier(DulcetLibrarySessionChrome(store: store, scenePhase: scenePhase, showsLibraryPresentations: songLink == nil))
+        .modifier(DulcetLibrarySessionChrome(store: store, scenePhase: scenePhase,
+                                             showsLibraryPresentations: songLink == nil,
+                                             showsAccountAlerts: !store.settingsWindowOpen && songLink == nil))
         .dulcetServiceHintSheet(store: store)
         .modifier(DulcetServiceHintWatch(store: store, scenePhase: scenePhase))
         .dulcetSongLinkSheet($songLink, store: store)
@@ -126,6 +136,7 @@ public struct DulcetRootView: View {
             NavigationStack {
                 DulcetAccountConnectionView(store: store)
             }
+            .dulcetAccountAlerts(store: store)
             .environment(\.dulcetCloseAccount, { accountPresented = false })
             .environment(store)
             .presentationDetents([.large])
@@ -139,7 +150,7 @@ public struct DulcetRootView: View {
             }
         }
         .modifier(DulcetLibrarySessionChrome(store: store, scenePhase: scenePhase,
-                                             showsLibraryPresentations: !playerTransition.isPresented && songLink == nil))
+                                             showsLibraryPresentations: !playerTransition.isPresented && songLink == nil && !accountPresented))
         // The player shows it itself while it is up.
         .dulcetSongLinkSheet($songLink, store: store, isActive: !playerTransition.isPresented && !accountPresented)
         .dulcetServiceHintSheet(store: store, isActive: !playerTransition.isPresented && !accountPresented)
@@ -186,6 +197,7 @@ private struct DulcetLibrarySessionChrome: ViewModifier {
     @Bindable var store: DulcetPresentationStore
     let scenePhase: ScenePhase
     var showsLibraryPresentations = true
+    var showsAccountAlerts: Bool? = nil
 
     func body(content: Content) -> some View {
         content
@@ -193,19 +205,8 @@ private struct DulcetLibrarySessionChrome: ViewModifier {
             // The Mac draws them above the player bar, where they cover no title.
             .dulcetLibraryNotices(store: store, isActive: showsLibraryPresentations)
 #endif
-            .dulcetSignOutOffer(store: store)
+            .dulcetAccountAlerts(store: store, isActive: showsAccountAlerts ?? showsLibraryPresentations)
             .dulcetPlaylistSheets(store: store, isActive: showsLibraryPresentations)
-            .alert(DulcetStrings.serverReplacementTitle, isPresented: Binding(
-                get: { store.pendingDownloadRemovalCount != nil },
-                set: { if !$0 { store.cancelServerReplacement() } }
-            )) {
-                Button(DulcetStrings.serverReplacementAction, role: .destructive) { store.confirmServerReplacement() }
-                    .accessibilityIdentifier("dulcet.account.confirm-replacement")
-                Button(DulcetStrings.cancel, role: .cancel) { store.cancelServerReplacement() }
-                    .accessibilityIdentifier("dulcet.account.cancel-replacement")
-            } message: {
-                Text(DulcetStrings.serverReplacementBody(downloadCount: store.pendingDownloadRemovalCount ?? 0))
-            }
             .onChange(of: store.librarySession?.readerGeneration) { _, _ in store.resetReaderNavigation() }
             // Foreground is "not in the background": an inactive app -- another window in
             // front, a system sheet -- still shows its library and keeps it current (§16.14).
@@ -535,6 +536,15 @@ private struct DulcetTVSectionNavigation: View {
 private struct DulcetTVPlayerCover: View {
     let store: DulcetPresentationStore
     @State private var arrivalFocus = DulcetArrivalFocus()
+    /// The UI tests wait on the player without touching the remote, and look for its controls afterwards.
+    private var growsCalm: Bool {
+#if DEBUG
+        !ProcessInfo.processInfo.arguments.contains("-dulcet-debug-scrobble-delivery-marker") && !DulcetUIProofMarkers.isEnabled
+            || ProcessInfo.processInfo.arguments.contains("-dulcet-debug-calm-player")
+#else
+        true
+#endif
+    }
 
     var body: some View {
         ZStack {
@@ -549,7 +559,7 @@ private struct DulcetTVPlayerCover: View {
             default:
                 // Also while it leaves, when the page behind is the one showing again.
                 if let player = store.snapshot.nowPlaying {
-                    DulcetNowPlayingView(player: player, onControl: store.sendPlaybackControl, onEdit: store.editQueue)
+                    DulcetNowPlayingView(player: player, growsCalm: growsCalm, onControl: store.sendPlaybackControl, onEdit: store.editQueue)
                 }
             }
         }
@@ -560,9 +570,62 @@ private struct DulcetTVPlayerCover: View {
         // What the root draws and asks lies under this.
         .dulcetPlaybackFeedback(store: store, drawsNotices: true)
         .dulcetLibraryNotices(store: store)
+        .dulcetAccountAlerts(store: store)
         .dulcetPlaylistSheets(store: store)
         .modifier(DulcetJoinNotice(model: store.joining))
         .environment(arrivalFocus)
+    }
+}
+
+/// Tells whether the focus is on something in this view's own page, not in a menu over it, and of every press and touch of the
+/// remote there.
+struct DulcetTVRemoteWatch: UIViewRepresentable {
+    let focusMoved: (_ isInside: Bool) -> Void
+    let used: () -> Void
+    func makeUIView(context: Context) -> Watcher { Watcher(self) }
+    func updateUIView(_ view: Watcher, context: Context) { view.watch = self }
+
+    final class Watcher: UIView {
+        var watch: DulcetTVRemoteWatch
+        private let uses = Uses()
+        init(_ watch: DulcetTVRemoteWatch) {
+            self.watch = watch
+            super.init(frame: .zero)
+            isUserInteractionEnabled = false
+            uses.used = { [weak self] in self?.watch.used() }
+            NotificationCenter.default.addObserver(self, selector: #selector(focusMoved(_:)), name: UIFocusSystem.didUpdateNotification, object: nil)
+        }
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+        isolated deinit { NotificationCenter.default.removeObserver(self) }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            uses.view?.removeGestureRecognizer(uses)
+            if window != nil { page?.view.addGestureRecognizer(uses) }
+        }
+
+        private var page: UIViewController? {
+            var responder: UIResponder? = self
+            while let next = responder, !(next is UIViewController) { responder = next.next }
+            return responder as? UIViewController
+        }
+
+        @objc private func focusMoved(_ notification: Notification) {
+            guard let update = notification.userInfo?[UIFocusSystem.focusUpdateContextUserInfoKey] as? UIFocusUpdateContext else { return }
+            watch.focusMoved(page.flatMap { page in update.nextFocusedView.map { $0.isDescendant(of: page.view) } } ?? true)
+        }
+    }
+
+    /// Sees each press and touch begin, and leaves it to whatever it is meant for.
+    private final class Uses: UIGestureRecognizer {
+        var used: () -> Void = {}
+        init() {
+            super.init(target: nil, action: nil)
+            allowedPressTypes = [UIPress.PressType.upArrow, .downArrow, .leftArrow, .rightArrow, .select, .playPause].map { NSNumber(value: $0.rawValue) }
+            cancelsTouchesInView = false
+        }
+        override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent) { used(); state = .failed }
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) { used(); state = .failed }
     }
 }
 
@@ -697,6 +760,7 @@ private struct DulcetIOSShell: View {
                 content: {
                     AnyView(DulcetNowPlayingSheet(store: store, presentation: compact ? .sheet : .fullScreen, onClose: closePlayer)
                         .dulcetLibraryNotices(store: store)
+                        .dulcetAccountAlerts(store: store, isActive: songLink == nil)
                         .dulcetPlaylistSheets(store: store, isActive: songLink == nil)
                         .dulcetSongLinkSheet($songLink, store: store, isActive: playerTransition.isPresented, onNavigate: closePlayer)
                         .dulcetServiceHintSheet(store: store, isActive: playerTransition.isPresented)
@@ -1419,7 +1483,7 @@ struct DulcetDestinationStack: View {
             .modifier(DulcetAccountToolbar(isEnabled: showsRoot && !rootDrawsAccount))
 #if os(macOS)
             .modifier(DulcetMacShowsPageBar())
-            .modifier(DulcetMacPlayerBackButton(store: store))
+            .modifier(DulcetMacPlayerWindowButtons(store: store))
 #endif
             // Also without an account: a bar whose title changes its kind while it is up leaves the title small.
             .modifier(DulcetRootTitle(isEnabled: showsLibraryPages))

@@ -151,6 +151,8 @@ public enum DulcetReaderRoute: Hashable, Sendable {
     /// One album list in one order: a home row's "See All".
     case albumList(DulcetAlbumListType)
     case listenNowShelf(DulcetListenNowShelf)
+    /// The songs of such a shelf as the mix its card on Home names.
+    case mix(DulcetListenNowShelf)
     case songs
     case downloaded
     /// One of the lists Downloaded opens on iPhone and iPad.
@@ -194,6 +196,10 @@ public final class DulcetPresentationStore {
     @ObservationIgnored private let source: any DulcetDataSource
     public var connectionsManager: (any DulcetAccountConnectionsManaging)?
     @ObservationIgnored private var isApplyingSourceSnapshot = false
+#if os(macOS)
+    /// Whether the Settings window is open, so account alerts present there instead of the main window.
+    var settingsWindowOpen = false
+#endif
 
     /// Reading the snapshot keeps account chrome invalidated by source publications.
     public var savedServers: [DulcetSavedServer] {

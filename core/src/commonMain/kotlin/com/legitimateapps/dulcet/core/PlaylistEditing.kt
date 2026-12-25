@@ -173,8 +173,8 @@ import kotlinx.serialization.json.longOrNull
  * too late to undo ([PlaylistEditRecord.AlreadySent]); a change whose sends were all answered so is
  * [PlaylistEditRecord.CompactedAway], edited here while a send was out or not — save a list change
  * so edited, which keeps the list it was sent onto and stays [PlaylistEditRecord.AlreadySent]. A
- * failure of the device's own database stops the flush too,
- * reported as local.
+ * change that fails on this device itself is passed over like one that fails on its own, and reported
+ * as local; while the device's database can't be written at all, the flush stops and counts nothing.
  *
  * **Storage.** Rows live in `mutation_outbox` (protected, §11.4) under `field = playlist.<kind>`
  * and the playlist id; the favourites outbox ignores them, and the §16.10 username rebinding
@@ -495,8 +495,8 @@ internal data class PlaylistFlushReport(
     val stoppedBy: DomainError?,
     val stillPending: Int,
     /**
-     * The device's own database failed during the flush. Nothing was lost: every change is kept as
-     * it was, and the next flush retries. [stillPending] is -1 when it could not be counted.
+     * Something failed on this device itself during the flush. The change is tried again with the next
+     * flush, and told when it is given up. [stillPending] is -1 when it could not be counted.
      */
     val interruptedLocally: Boolean = false,
 )
@@ -697,9 +697,10 @@ private fun JsonElement?.strings(): List<String>? =
 internal class PlaylistEditor(
     private val database: DulcetDatabase,
     private val readerProvider: () -> LibraryReader,
-    private val formPost: Boolean,
+    private val formPostOverride: Boolean? = null,
 ) : LibraryPlaylistOverlay {
     private val reader: LibraryReader get() = readerProvider()
+    private val formPost: Boolean get() = formPostOverride ?: reader.rememberedFormPost()
     private val cache: BoundSeenCache get() = reader.cache
     private val outbox by lazy { PlaylistOutbox(database, cache) }
     private val lock = Mutex()
@@ -1324,8 +1325,9 @@ internal class PlaylistEditor(
      * applying — or refused access alone, while a ping is answered — stays pending and the flush moves
      * on, until [MAX_FAILURES]; a server that cannot be reached stops the flush with every change kept,
      * and one that refuses the account or asks to wait stops it and is told (the class comment's
-     * "Failures"). A failure of the device's own database stops it too — reported
-     * ([PlaylistFlushReport.interruptedLocally]), never thrown, with every change kept as it was.
+     * "Failures"). A change that throws on this device is passed over and counted the same way, so it never
+     * holds up another playlist's. Counting needs the device's database: one that can't be written stops
+     * the flush — reported ([PlaylistFlushReport.interruptedLocally]), never thrown, with every change kept.
      */
     suspend fun flush(): PlaylistFlushReport {
         reader.checkConfined()
@@ -1358,13 +1360,30 @@ internal class PlaylistEditor(
             if (tally.stoppedBy != null) break
             // A create waiting for the person's choice is passed over, never sent on a guess.
             val row = outbox.all().firstOrNull { it.key !in tally.deferred && !(it is PendingPlaylistRow.Create && it.awaitsChoice) } ?: break
-            // Only a failure of a request is the server's to classify; anything else — the device's
-            // own database — propagates to [flush], which reports it as local.
+            if (formPostOverride == null) reader.resolveFormPost()
             val thrown = try {
                 deliver(row, tally)
                 null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (failure: LibraryRequestFailure) {
                 failure
+            } catch (_: Throwable) {
+                // The row's own fault: the next rows go on. A database that can't be written throws again
+                // here and ends the flush, so a full device never uses up a change's tries.
+                tally.interruptedLocally = true
+                val current = outbox.current(row)
+                val failures = (current?.failures ?: row.failures) + 1
+                if (current != null && failures >= MAX_FAILURES) {
+                    outbox.removeIfUnchanged(current)
+                    guarded(Unit) { changed(setOf(row.playlistId)) }
+                    tally.refused += 1
+                    emit(PlaylistEditOutcome.NotRecorded(row.playlistId))
+                } else {
+                    current?.let { outbox.rewrite(it.withFailures(failures)) }
+                    tally.deferred += row.key
+                }
+                continue
             }
             if (thrown == null) continue
             // A send of a create the person deleted while it was out, refused: nothing to tell them.
@@ -1427,7 +1446,7 @@ internal class PlaylistEditor(
         busyRun.flushed(tally.met429, tally.sent, pending)
         return PlaylistFlushReport(
             tally.sent, tally.saved, tally.refused, tally.changedElsewhere, tally.diverged, tally.deferred.size,
-            tally.stoppedBy, pending,
+            tally.stoppedBy, pending, interruptedLocally = tally.interruptedLocally,
         )
     }
 
@@ -1476,6 +1495,9 @@ internal class PlaylistEditor(
 
         /** This flush met a 429 of its own: the run of them goes on. */
         var met429 = false
+
+        /** At least one row threw locally while delivering; other playlists were still tried. */
+        var interruptedLocally = false
     }
 
     /** Delivers one row; a failure it cannot conclude itself is thrown for [flush] to classify. */
@@ -1537,12 +1559,15 @@ internal class PlaylistEditor(
         // An append in doubt that never arrived — the server still holds the list it was sent onto —
         // leaves nothing to resolve: what remains is the row's own edit, and one that only adds is
         // an append, however it was reshaped here, never a whole list (§18.6).
-        val neverArrived = inDoubt != null && sent != null && server == sent.subList(0, sent.size - inDoubt.size)
-        // An append in doubt whose songs no longer head the songs still to add was reshaped here —
+        val neverArrived = inDoubt != null && sent != null && sent.size >= inDoubt.size &&
+            server == sent.subList(0, sent.size - inDoubt.size)
+        // An append in doubt whose songs no longer head the songs still to add was reshaped here:
         // one of its songs removed or moved. If it landed, those songs are on the server, so what
-        // remains is positional against that list, not an append.
-        val inDoubtStillHeads = inDoubt == null || neverArrived || row.added.drop(row.appended).take(inDoubt.size) == inDoubt
-        if (row.base == null || (row.appendOnly && inDoubtStillHeads)) return sendAppend(row, read, send)
+        // remains is positional against that list, not an append. Only check row.added when
+        // row.appendOnly holds, since a row that shrank has target.size < base.size.
+        if (row.base == null || (row.appendOnly && (inDoubt == null || neverArrived || row.added.drop(row.appended).take(inDoubt.size) == inDoubt))) {
+            return sendAppend(row, read, send)
+        }
         val rowBase = row.base
         var base = rowBase
         // The list an append in doubt was sent onto must be the one this edit was made on: one sent
@@ -1586,7 +1611,7 @@ internal class PlaylistEditor(
         for ((index, batch) in batches.withIndex()) {
             val positions = batch.toSet()
             val after = expected.filterIndexed { position, _ -> position !in positions }
-            current = mark(current) { it.copy(attempted = true, sent = after) } ?: return EntriesEnd.Replaced
+            current = mark(current) { it.copy(base = expected, attempted = true, sent = after, sentAdded = null) } ?: return EntriesEnd.Replaced
             send.tally.sent += 1
             send.writeAfterRead(current, "updatePlaylist", listOf("playlistId" to row.playlistId) + batch.map { "songIndexToRemove" to it.toString() })
             val readBack = send.read(row.playlistId).ids
@@ -1617,7 +1642,7 @@ internal class PlaylistEditor(
             val refusal = DomainError.CapabilityUnsupported(CapabilityFeature.PlaylistWholeListWrite)
             return EntriesEnd.Finish(row, PlaylistEditOutcome.NotSaved(row.playlistId, PlaylistRowKind.Entries, refusal))
         }
-        val attempted = mark(row) { it.copy(attempted = true, sent = target) } ?: return EntriesEnd.Replaced
+        val attempted = mark(row) { it.copy(base = before.ids, attempted = true, sent = target, sentAdded = null) } ?: return EntriesEnd.Replaced
         send.tally.sent += 1
         send.writeAfterRead(attempted, "createPlaylist", parameters)
         val after = send.read(row.playlistId)

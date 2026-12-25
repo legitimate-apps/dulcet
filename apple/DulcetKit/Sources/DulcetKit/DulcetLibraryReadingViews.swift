@@ -2681,36 +2681,6 @@ extension DulcetLibrarySection {
     }
 }
 
-extension DulcetHomeRow {
-    var title: String {
-        switch self {
-        case .recentlyAdded: DulcetStrings.readerRecentlyAdded
-        case .recentlyPlayed: DulcetStrings.readerRecentlyPlayed
-        case .mostPlayed: DulcetStrings.readerMostPlayed
-        case .favourites: DulcetStrings.readerFavorites
-        }
-    }
-
-    var symbolName: String {
-        switch self {
-        case .recentlyAdded: "clock"
-        case .recentlyPlayed: "clock.arrow.circlepath"
-        case .mostPlayed: "chart.bar"
-        case .favourites: "heart"
-        }
-    }
-
-    /// Where "See All" goes.
-    var fullList: DulcetReaderRoute {
-        switch self {
-        case .recentlyAdded: .albumList(.newest)
-        case .recentlyPlayed: .albumList(.recent)
-        case .mostPlayed: .albumList(.frequent)
-        case .favourites: .section(.favourites)
-        }
-    }
-}
-
 extension DulcetAlbumListType {
     var title: String {
         switch self {
@@ -2739,7 +2709,7 @@ struct DulcetReaderSectionView: View {
 
     var body: some View {
         switch section {
-        case .home: DulcetReaderHomeView()
+        case .home: DulcetStorefrontView()
         case .albums: DulcetReaderAlbumsView()
         case .artists:
 #if os(tvOS)
@@ -2752,55 +2722,6 @@ struct DulcetReaderSectionView: View {
         case .favourites: DulcetReaderFavouritesView()
         }
     }
-}
-
-/// Home: the account's state, the sections (on a compact width, where there is no sidebar), and
-/// the four shelves.
-struct DulcetReaderHomeView: View {
-    @Environment(DulcetPresentationStore.self) private var store
-    @State private var serverReadFailed = false
-#if os(iOS)
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-#endif
-
-    private var listsSections: Bool {
-#if os(iOS)
-        horizontalSizeClass == .compact
-#else
-        false
-#endif
-    }
-
-    var body: some View {
-        GeometryReader { geometry in
-            List {
-                Section {
-                    ForEach(DulcetLibrarySection.allCases.filter { $0 != .home && $0 != .favourites && $0 != .playlists }) { section in
-                        DulcetReaderNavigationLink(title: section.title, symbol: section.symbolName,
-                            route: .section(section), identifier: "dulcet.reader.section.\(section.rawValue)")
-                    }
-                    DulcetReaderNavigationLink(title: DulcetStrings.librarySongs, symbol: "music.note",
-                        route: .songs, identifier: "dulcet.library.songs")
-                }
-                ForEach([DulcetHomeRow.recentlyAdded, .mostPlayed]) { row in
-                    DulcetReaderShelf(row: row, width: geometry.size.width)
-                        .dulcetHideListRowSeparator()
-                }
-            }
-            .listStyle(.plain)
-            .modifier(DulcetSystemScrollChrome())
-#if os(macOS)
-            .environment(\.defaultMinListRowHeight, 36)
-#endif
-        }
-        .onPreferenceChange(DulcetReaderServerFailure.self) { serverReadFailed = $0 }
-        .dulcetPageStatus { DulcetReaderAccountBanner(style: .page, serverReadFailed: serverReadFailed) }
-        .dulcetNavigationTitle(DulcetStrings.browseSection, keepsTVNavigationBar: true)
-#if !os(tvOS)
-        .dulcetRefreshable(store) { store.librarySession?.reconnect() }
-#endif
-    }
-
 }
 
 /// One row of a phone's Library list.
@@ -2847,87 +2768,6 @@ struct DulcetReaderHomeLink: View {
     /// A label with no word boundary is kept on one line rather than hyphenated.
     nonisolated static func keepsWhole(_ title: String) -> Bool {
         !title.contains(where: \.isWhitespace)
-    }
-}
-
-/// Recently added albums as a grid below a phone's Library list, extended as it scrolls.
-struct DulcetReaderRecentlyAddedGrid: View {
-    let width: CGFloat
-
-    var body: some View {
-        DulcetReaderScreen(query: .homeRow(.recentlyAdded)) { model in
-            VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
-                Text(DulcetHomeRow.recentlyAdded.title)
-                    .font(.title2.weight(.semibold))
-                    .accessibilityAddTraits(.isHeader)
-                    .padding(.top, DulcetSpacing.sm)
-                DulcetReaderListBody(model: model) { _ in
-                    DulcetReaderGrid(model: model, width: width)
-                }
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("dulcet.reader.home.recentlyAdded")
-        }
-    }
-}
-
-struct DulcetReaderShelf: View {
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(DulcetPresentationStore.self) private var store
-    let row: DulcetHomeRow
-    let width: CGFloat
-
-    var body: some View {
-        DulcetReaderScreen(query: .homeRow(row)) { model in
-            VStack(alignment: .leading, spacing: 0) {
-            if let window = model.window, window.hasContent {
-                VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
-                    DulcetShelfHeader(title: row.title,
-                        identifier: "dulcet.reader.home.\(row.rawValue).all") {
-                        store.pushReaderPage(row.fullList)
-                    }
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(alignment: .top, spacing: DulcetLibraryMetrics.shelfTileSpacing) {
-                            ForEach(Array(window.items.enumerated()), id: \.element.id) { index, item in
-                                DulcetReaderTile(item: item, width: tileWidth,
-                                    rank: row == .mostPlayed ? index + 1 : nil)
-                                    .dulcetReaderRow(index, in: model)
-                            }
-                        }
-#if os(tvOS)
-                        .padding(.vertical, DulcetSpacing.sm)
-#endif
-                    }
-                    // The list row holds the shelf to its inset; tiles scroll on past it to the
-                    // screen's edges instead of being cut there.
-                    .scrollClipDisabled()
-#if os(tvOS)
-                    .focusSection()
-#endif
-                    if window.freshness == .loading, !window.hasContent {
-                        ProgressView().frame(maxWidth: .infinity)
-                    }
-                }
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("dulcet.reader.home.\(row.rawValue)")
-                .dulcetReaderFreshness(window.freshness)
-            } else if model.window == nil {
-                ProgressView()
-                    .frame(maxWidth: .infinity, minHeight: 60)
-            }
-            }
-            .preference(key: DulcetReaderServerFailure.self, value: model.window?.freshness.isConnectionFailure == true)
-        }
-    }
-
-    private var tileWidth: CGFloat {
-#if os(tvOS)
-        240
-#else
-        // The accessibility floor is wider than the words a tile's title carries: a narrower tile
-        // wrapped them inside the word.
-        dynamicTypeSize.isAccessibilitySize ? 260 : (width < DulcetLibraryMetrics.compactWidthThreshold ? 140 : 170)
-#endif
     }
 }
 
@@ -3325,6 +3165,7 @@ struct DulcetReaderRouteView: View {
         case .downloaded, .downloadedSection: DulcetDownloadedPage()
 #endif
         case let .listenNowShelf(shelf): DulcetListenNowShelfPage(shelf: shelf)
+        case let .mix(shelf): DulcetListenNowShelfPage(shelf: shelf, isMix: true)
         case let .section(section): DulcetReaderSectionView(section: section)
         case let .album(id): DulcetReaderTrackListPage(query: .album(rawID: id.rawID), kind: .album, id: id)
         case let .downloadedAlbum(id): DulcetDownloadedAlbumPage(id: id)
@@ -4254,6 +4095,7 @@ struct DulcetReaderSearchScreen: View {
     @State private var showsServerInstead = false
     /// The words it does that for. While they stand it stays, so adding the first song doesn't take the others away.
     @State private var serverInsteadFor: String?
+    @State private var visible = false
 
 #if os(iOS) || os(macOS)
     private var offersScopes: Bool { store.myLibraryAvailable }
@@ -4276,8 +4118,8 @@ struct DulcetReaderSearchScreen: View {
 
     var body: some View {
         page
-            .onAppear(perform: open)
-            .onDisappear { server.close(); mine.close() }
+            .onAppear { visible = true; open() }
+            .onDisappear { visible = false; server.close(); mine.close() }
             .onChange(of: store.searchQuery) { _, query in
                 chosen.updateQuery(query)
                 if showsServerInstead { server.updateQuery(query) }
@@ -4298,9 +4140,15 @@ struct DulcetReaderSearchScreen: View {
                 showsServerInstead = false
                 serverInsteadFor = nil
                 (scope == .myLibrary ? server : mine).close()
-                open()
+                if visible { open() }
             }
-            .onChange(of: store.librarySession?.readerGeneration) { _, _ in open() }
+            .onChange(of: store.librarySession?.readerGeneration) { _, _ in
+                showsServerInstead = false
+                serverInsteadFor = nil
+                server.close()
+                mine.close()
+                if visible { open() }
+            }
     }
 
     @ViewBuilder private var page: some View {
@@ -4471,21 +4319,48 @@ private struct DulcetLibraryNoticeOverlay: ViewModifier {
 // MARK: - Sign-out
 
 extension View {
+    /// Account-wide alerts (sign-out with unsent changes, server replacement) on whichever surface is in front.
+    func dulcetAccountAlerts(store: DulcetPresentationStore, isActive: Bool = true) -> some View {
+        modifier(DulcetAccountAlerts(store: store, isActive: isActive))
+    }
+
     /// The offer for changes that have not reached the server (§14.7 step 2).
-    func dulcetSignOutOffer(store: DulcetPresentationStore) -> some View {
-        modifier(DulcetSignOutOfferDialog(store: store))
+    func dulcetSignOutOffer(store: DulcetPresentationStore, isActive: Bool = true) -> some View {
+        modifier(DulcetSignOutOfferDialog(store: store, isActive: isActive))
+    }
+}
+
+private struct DulcetAccountAlerts: ViewModifier {
+    @Bindable var store: DulcetPresentationStore
+    let isActive: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .dulcetSignOutOffer(store: store, isActive: isActive)
+            .alert(DulcetStrings.serverReplacementTitle, isPresented: Binding(
+                get: { isActive && store.pendingDownloadRemovalCount != nil },
+                set: { if !$0, isActive { store.cancelServerReplacement() } }
+            )) {
+                Button(DulcetStrings.serverReplacementAction, role: .destructive) { store.confirmServerReplacement() }
+                    .accessibilityIdentifier("dulcet.account.confirm-replacement")
+                Button(DulcetStrings.cancel, role: .cancel) { store.cancelServerReplacement() }
+                    .accessibilityIdentifier("dulcet.account.cancel-replacement")
+            } message: {
+                Text(DulcetStrings.serverReplacementBody(downloadCount: store.pendingDownloadRemovalCount ?? 0))
+            }
     }
 }
 
 private struct DulcetSignOutOfferDialog: ViewModifier {
     @Bindable var store: DulcetPresentationStore
+    let isActive: Bool
 
     func body(content: Content) -> some View {
         content.alert(
             title,
             isPresented: Binding(
-                get: { store.signOutOffer != nil },
-                set: { presented in if !presented, store.signOutOffer?.phase != .sending { store.dismissSignOutOffer() } }
+                get: { isActive && store.signOutOffer != nil },
+                set: { presented in if !presented, isActive, store.signOutOffer?.phase != .sending { store.dismissSignOutOffer() } }
             ),
             presenting: store.signOutOffer
         ) { offer in

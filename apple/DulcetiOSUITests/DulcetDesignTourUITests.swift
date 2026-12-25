@@ -2049,8 +2049,8 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         }
         step("library", app) {
             guard destination("Library", "dulcet.sidebar.library") else { return false }
-            return app.buttons[nativeAccount ? "dulcet.reader.section.favourites" : "dulcet.reader.home.recentlyAdded.all"].firstMatch
-                .waitForExistence(timeout: 20) || (!nativeAccount && app.buttons["dulcet.reader.section.albums"].firstMatch.exists)
+            return app.buttons[nativeAccount ? "dulcet.reader.section.favourites" : "dulcet.myLibrary.section.albums"].firstMatch
+                .waitForExistence(timeout: 20)
         }
         if nativeAccount {
             step("browse", app) {

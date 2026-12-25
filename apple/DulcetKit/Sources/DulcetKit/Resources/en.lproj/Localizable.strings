@@ -401,9 +401,6 @@
 "reader.section.playlists" = "Playlists";
 "reader.section.favorites" = "Favorites";
 "reader.section.songs" = "Songs";
-"reader.home.recentlyAdded" = "Recently Added";
-"reader.home.recentlyPlayed" = "Recently Played";
-"reader.home.mostPlayed" = "Most Played";
 "reader.sort" = "Sort By";
 "reader.sort.title" = "Title";
 "songs.column.time" = "Time";
@@ -497,6 +494,9 @@
 
 "action.library.add" = "Add to My Library";
 "action.library.remove" = "Remove from My Library";
+"action.remove" = "Remove";
+"library.remove.song.question" = "Remove “%@” from My Library?";
+"menu.help" = "Dulcet Help";
 "action.library.removeAlbum" = "Remove Album from My Library";
 "myLibrary.songs" = "Songs";
 "myLibrary.title" = "My Library";
@@ -527,6 +527,7 @@
 "sidebar.home" = "Home";
 "sidebar.new" = "New";
 "home.empty.title" = "Nothing Played Yet";
+"home.scanning.title" = "Your Server Is Adding Music";
 "home.hearTheRest" = "Hear the Rest";
 "home.because" = "Because You Play";
 "home.becauseArtist" = "Because You Play %@";
@@ -607,6 +608,7 @@
 "settings.crossfade.title" = "Crossfade";
 "settings.crossfade.off" = "Off";
 "settings.equalizer" = "EQ";
+"settings.siri" = "Siri";
 "settings.soundCheck" = "Sound Check";
 "settings.soundCheckFootnote" = "Evens out volume between songs.";
 "settings.dolbyAtmos.title" = "Dolby Atmos";
@@ -803,7 +805,7 @@
 "account.error.localPersistenceFailed.recovery" = "Quit and reopen Dulcet, then try again. If it keeps happening, update Dulcet.";
 
 "reader.page.offline" = "You’re offline";
-"reader.page.signInRefused" = "Your sign-in wasn’t accepted";
+"reader.page.signInRefused" = "Sign-in wasn’t accepted";
 "reader.page.deviceRemoved" = "This device was removed";
 "reader.page.serverUnreachable" = "Can’t reach your server";
 "reader.page.refreshFailed" = "Couldn’t refresh · %@";

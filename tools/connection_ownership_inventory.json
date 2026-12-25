@@ -327,6 +327,12 @@
       "source": "account.normalizedBaseUrl"
     },
     {
+      "file": "core/src/appleMain/kotlin/com/legitimateapps/dulcet/core/AppleLibraryReaderFacade.kt",
+      "kind": "ownership",
+      "type": "PlaybackEndpointAccount",
+      "source": "account.normalizedBaseUrl"
+    },
+    {
       "file": "core/src/appleMain/kotlin/com/legitimateapps/dulcet/core/ApplePlaybackQueueFacade.kt",
       "kind": "ownership",
       "type": "CacheBinding",

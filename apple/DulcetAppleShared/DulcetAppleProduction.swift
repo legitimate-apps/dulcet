@@ -175,6 +175,7 @@ enum DulcetAppleProduction {
         playbackController.dolbyAtmos = dolbyAtmos
         let connections = DulcetCoreConnectionsManager(databaseName: databaseName, credentialStore: credentialStore)
         _ = connections.restore()
+        connections.restoreOtherSavedLater()
         let reachability = DulcetNetworkReachability()
         let librarySession = DulcetLibrarySession(
             factory: DulcetCoreLibraryReaderFactory(
@@ -369,6 +370,9 @@ enum DulcetAppleProduction {
                     .appendingPathComponent("Dulcet/Downloads", isDirectory: true)
                 return AppleMediaBindingClient.shared.removeAccountData(databaseName: databaseName,
                     downloadRootPath: root.path, providerInstanceId: id)
+            },
+            prepareSavedServerRoutes: { id in
+                connections.restoreSavedServerIfNeeded(id)
             }
         )
         playbackController.loadSystemArtwork = { [weak accountSource] request, completion in
@@ -1278,6 +1282,14 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
         return DulcetCoreReaderCancellable(listener: nil) { operation.cancel() }
     }
 
+    func submitPendingChanges(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable {
+        let operation = client.submitPendingChanges { connection in
+            let copy = Self.copy(connection)
+            MainActor.assumeIsolated { completion(copy) }
+        }
+        return DulcetCoreReaderCancellable(listener: nil) { operation.cancel() }
+    }
+
     func downloadsChanged() {
         // The reader's own `downloadsChanged()` already tells My Library its local set changed
         // (§16.14, round 18): a second publish here made every download event rebuild the
@@ -1759,6 +1771,8 @@ final class DulcetCoreConnectionsManager: DulcetAccountConnectionsManaging {
     private var operation: (any ApplePlaybackWireOperation)?
     private let localAccess = DulcetConnectionAccessPresentation()
     private var selectionObserver: (id: UUID, changed: @MainActor () -> Void)?
+    private var restoredServerIDs: Set<String> = []
+    private var backgroundRestoreTask: Task<Void, Never>?
     init(databaseName: String, credentialStore: any DulcetProviderInstanceCredentialStoring) {
         self.databaseName = databaseName; self.credentialStore = credentialStore
         client = AppleConnectionsClient(databaseName: databaseName)
@@ -1790,8 +1804,34 @@ final class DulcetCoreConnectionsManager: DulcetAccountConnectionsManaging {
     }
     func restore() -> DulcetConnectionsState? {
         guard let (id, request, identity) = saved() else { return nil }
+        restoredServerIDs.insert(id)
         return state(client.restore(accountId: id, anchorUrl: request.serverURL, username: request.username,
             serverIdentity: identity), ownership: ownership((id, request, identity)), request: request)
+    }
+    func restoreSavedServerIfNeeded(_ id: String) {
+        guard !restoredServerIDs.contains(id),
+              let multi = credentialStore as? any DulcetSavedServerCredentialStoring else { return }
+        let principal: (serverURL: String, username: String)? = (try? multi.load(providerInstanceID: id)).map { ($0.serverURL, $0.username) }
+            ?? AppleMediaBindingClient.shared.savedPrincipal(databaseName: databaseName, providerInstanceId: id).map { ($0.serverUrl, $0.username) }
+        guard let principal else { return }
+        restoredServerIDs.insert(id)
+        let identity = AppleMediaBindingClient.shared.acceptedServerIdentity(databaseName: databaseName, providerInstanceId: id)
+            ?? (try? multi.serverIdentity(providerInstanceID: id)) ?? ""
+        _ = client.restore(accountId: id, anchorUrl: principal.serverURL, username: principal.username, serverIdentity: identity)
+    }
+    func restoreOtherSavedLater() {
+        guard let multi = credentialStore as? any DulcetSavedServerCredentialStoring else { return }
+        let otherIDs = multi.savedProviderInstanceIDs.filter { !restoredServerIDs.contains($0) }
+        guard !otherIDs.isEmpty else { return }
+        backgroundRestoreTask?.cancel()
+        backgroundRestoreTask = Task(priority: .utility) { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(100))
+            for id in otherIDs {
+                guard let self, !Task.isCancelled else { return }
+                await Task.yield()
+                self.restoreSavedServerIfNeeded(id)
+            }
+        }
     }
     func observeSelection(_ changed: @escaping @MainActor () -> Void) -> (any DulcetAccountConnectOperation)? {
         let id = UUID()

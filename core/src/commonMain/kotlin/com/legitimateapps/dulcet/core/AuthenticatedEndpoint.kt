@@ -16,6 +16,7 @@ import io.ktor.http.URLBuilder
 import io.ktor.http.contentType
 import io.ktor.utils.io.readAvailable
 import io.ktor.util.AttributeKey
+import kotlin.concurrent.Volatile
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -121,24 +122,26 @@ internal class AuthenticatedEndpointClient(
     private val deviceKey = DeviceKey.of(credentials.password)
     private val localHttpPolicy = LocalHttpConnectionPolicy(hostResolver)
     /**
-     * The client of the ordinary requests, a new one after every [ConnectionNetworkEvents] change of topology. An old one
+     * The client of the ordinary requests, a new one whenever [ConnectionNetworkEvents.connections] moves. An old one
      * can't be told to leave its connections: over HTTP/2 every request shares a single one, and neither
      * `URLSession.flush` nor `reset` gives it up (OBSERVED 2026-12-25), nor does OkHttp while a request is still on it.
      */
-    private class Ordinary(val client: HttpClient, val topology: Long) { var requests = 0; var isRetired = false }
+    private class Ordinary(val client: HttpClient, val connections: Long) { var requests = 0; var isRetired = false }
     private val ordinaryLock = Mutex()
-    private var ordinary = Ordinary(endpointClient(strictMediaFraming = false), ConnectionNetworkEvents.generation())
-    private var isClosed = false
+    private var ordinary = Ordinary(endpointClient(strictMediaFraming = false), ConnectionNetworkEvents.connections())
+    @Volatile private var isClosed = false
 
     /** Runs [request] on the present client; a retired one closes after its last request. */
     private suspend fun <T> onOrdinary(request: suspend (HttpClient) -> T): T {
         val held = ordinaryLock.withLock {
-            val now = ConnectionNetworkEvents.generation()
-            if (ordinary.topology < now && !isClosed) {
+            val now = ConnectionNetworkEvents.connections()
+            if (ordinary.connections < now && !isClosed) {
                 val old = ordinary
                 ordinary = Ordinary(endpointClient(strictMediaFraming = false), now)
                 old.isRetired = true
                 if (old.requests == 0) old.client.close()
+                // Closed meanwhile, outside this lock.
+                if (isClosed) ordinary.client.close()
             }
             ordinary.also { it.requests += 1 }
         }

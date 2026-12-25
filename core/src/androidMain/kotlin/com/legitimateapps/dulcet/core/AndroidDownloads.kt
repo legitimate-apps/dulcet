@@ -809,6 +809,7 @@ public class AndroidDownloadController internal constructor(
         val transferJob = Job(currentCoroutineContext()[Job])
         val active = ActiveTransfer(downloadId, transferJob, allowMetered)
         activeTransfers[downloadId] = active
+        val bytesBefore = temporary.length()
         val outcome = try {
             if (!allowDownloadsOnCurrentNetwork && !active.allowMetered) throw PauseForWiFiException()
             val transferred = withContext(transferJob) {
@@ -860,7 +861,8 @@ public class AndroidDownloadController internal constructor(
                     if (closed || authorization == null || authorization != AndroidServerIdentity.authorizationEpoch(account.providerInstanceId) || !engine.isMediaBindingCurrent())
                         return@withContext AndroidDownloadRunOutcome.NotRunnable
                     if (!failure.keepsPartialFile()) temporary.delete()
-                    if (recordFailureLocked(id, error, wall(), serverAnswered)) AndroidDownloadRunOutcome.WillRetry
+                    val gotFurther = temporary.length() > bytesBefore
+                    if (recordFailureLocked(id, error, wall(), serverAnswered, gotFurther)) AndroidDownloadRunOutcome.WillRetry
                     else AndroidDownloadRunOutcome.NotRunnable
                 }
             }
@@ -891,7 +893,7 @@ public class AndroidDownloadController internal constructor(
         return AndroidDownloadRunOutcome.PausedForWiFi
     }
 
-    private fun recordFailureLocked(id: DownloadId, error: DomainError, now: Long, serverAnswered: Boolean): Boolean {
+    private fun recordFailureLocked(id: DownloadId, error: DomainError, now: Long, serverAnswered: Boolean, gotFurther: Boolean = false): Boolean {
         val row = engine.record(id) ?: return false
         if (row.state == DownloadState.Complete || row.state == DownloadState.Stale) return false
         if (!serverAnswered && error is DomainError.Transport) {
@@ -900,7 +902,7 @@ public class AndroidDownloadController internal constructor(
         serverAwayUntil = null
         unreachableAttempts = 0
         unreachableDeferredIds.remove(id.value)
-        return engine.recordFailure(id, error, now) != null
+        return engine.recordFailure(id, error, now, gotFurther) != null
     }
 
     /**

@@ -75,6 +75,11 @@ struct DulcetNowPlayingView: View {
     /// choosing it -- a search result activated, the control that held focus gone with Search.
     @FocusState private var playPauseFocused: Bool
     @Environment(DulcetArrivalFocus.self) private var arrivalFocus: DulcetArrivalFocus?
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverRuns
+    /// Nobody has touched the remote for a while: the cover and the title are all there is.
+    @State private var isCalm = false
+    @State private var remoteUses = 0
+    @State private var remoteIsElsewhere = false
 #endif
     /// The side-by-side player's own height, cover to footer, once laid out.
     @State private var sideBySidePlayerHeight: CGFloat?
@@ -86,6 +91,10 @@ struct DulcetNowPlayingView: View {
     var lyricsPresentation: DulcetLyricsPanelState? = nil
     /// Opens with Up Next showing, as `lyricsPresentation` opens with lyrics.
     var opensQueue = false
+#if os(tvOS)
+    /// Whether the controls step aside while nobody touches the remote, as in Music on Apple TV.
+    var growsCalm = false
+#endif
     var presentation: Presentation = .destination
     var onControl: (DulcetPlaybackControlIntent) -> Void = { _ in }
     /// Queue edits from Up Next: jump, reorder, remove, clear.
@@ -225,11 +234,16 @@ struct DulcetNowPlayingView: View {
                 ScrollView {
                     HStack(alignment: .center, spacing: DulcetSpacing.xxl) {
                         playerCover(size: Self.televisionArtworkSize(height: geometry.size.height))
+                            .scaleEffect(isCalm ? 1.1 : 1)
                         VStack(alignment: .leading, spacing: Self.coverToTitleSpacing) {
-                            trackIdentity(alignment: .leading)
-                            playbackProgress
-                            transportControls
-                            footer(alignment: .leading, showsQueueToggle: true)
+                            if isCalm {
+                                identityText
+                            } else {
+                                trackIdentity(alignment: .leading)
+                                playbackProgress
+                                transportControls
+                                footer(alignment: .leading, showsQueueToggle: true)
+                            }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -244,6 +258,7 @@ struct DulcetNowPlayingView: View {
                 // It all fits but for the largest text. OBSERVED on tvOS 27.0: after a few presses of Up the page
                 // stood 615 points past its end, the heart that had the focus above the screen.
                 .scrollDisabled(!dynamicTypeSize.isAccessibilitySize)
+                .overlay { if isCalm { calmRemote } }
 #else
                 let verticalPadding = presentation == .sheet ? Self.sheetVerticalPadding : DulcetSpacing.xl
                 let bottomPadding = oneColumnBottomPadding
@@ -310,6 +325,16 @@ struct DulcetNowPlayingView: View {
         .onChange(of: playPauseFocused) { _, focused in
             if focused { arrivalFocus?.sectionControlFocused() }
         }
+        .background {
+            if growsCalm {
+                DulcetTVRemoteWatch { remoteIsElsewhere = !$0 } used: { remoteUses += 1 }
+            }
+        }
+        .task(id: calmWait) {
+            guard calmWait.canCome else { return showControls(focused: !remoteIsElsewhere) }
+            guard !isCalm, (try? await Task.sleep(for: Self.calmAfter)) != nil else { return }
+            withAnimation(.easeInOut(duration: 0.6)) { isCalm = true }
+        }
 #endif
     }
 
@@ -330,6 +355,40 @@ struct DulcetNowPlayingView: View {
     }
 
 #if os(tvOS)
+    private static let calmAfter: Duration = .seconds(12)
+
+    /// What the calm waits for: 12 s without any of it changing.
+    private struct CalmWait: Equatable {
+        let canCome: Bool, uses: Int, song: DulcetProviderItemID?
+    }
+
+    private var calmWait: CalmWait {
+        CalmWait(canCome: growsCalm && player.isPlaying && scrubPreview?.selection != ScrubSelection(player)
+                     && !showingLyrics && !showingQueue && !remoteIsElsewhere && !voiceOverRuns && !dynamicTypeSize.isAccessibilitySize,
+                 // A song that ends by itself leaves the calm alone.
+                 uses: remoteUses, song: isCalm ? nil : player.current.id)
+    }
+
+    /// As Apple's guide has it for Music: right is the next song, left the song's beginning or the one before, the middle pauses, and
+    /// anything else brings the controls back. They come with a pause too, and Back leaves the player.
+    private var calmRemote: some View {
+        DulcetTVCalmRemote { press in
+            switch press {
+            case .right where player.canGoNext: onControl(.next)
+            case .left where player.canGoPrevious: onControl(.previous)
+            case .middle: onControl(.pause)
+            default: showControls(focused: true)
+            }
+        }
+    }
+
+    private func showControls(focused: Bool) {
+        guard isCalm else { return }
+        withAnimation(.easeOut(duration: 0.25)) { isCalm = false }
+        guard focused else { return }
+        Task { await dulcetHoldFocus($playPauseFocused, unlessMoved: arrivalFocus, while: { !isCalm }) }
+    }
+
     private func claimArrivalFocus() {
         guard let arrivalFocus, arrivalFocus.pending, !showingLyrics, !showingQueue else { return }
         playPauseFocused = true
@@ -420,11 +479,7 @@ struct DulcetNowPlayingView: View {
 
     /// Mode switches stay available independently of server-side track actions.
     static func footerControls(offersFavourite: Bool, showsQueueToggle: Bool) -> [FooterControl] {
-#if os(tvOS)
-        [.lyrics] + (showsQueueToggle ? [.upNext] : [])
-#else
         [.lyrics, .airPlay] + (showsQueueToggle ? [.upNext] : [])
-#endif
     }
 
     static func footerRows(_ controls: [FooterControl]) -> [[FooterControl]] { [controls] }
@@ -822,9 +877,7 @@ struct DulcetNowPlayingView: View {
         case .lyrics: lyricsToggle
         case .upNext: upNextToggle
         case .airPlay:
-#if os(tvOS)
-            EmptyView()
-#elseif os(macOS)
+#if os(macOS)
             DulcetPlayerRoutePicker().frame(width: 44, height: 44)
 #else
             DulcetAirPlayRoutePicker(tint: .primary)
@@ -1019,6 +1072,10 @@ struct DulcetNowPlayingView: View {
 
     private var identityText: some View {
         VStack(alignment: .leading, spacing: 4) {
+#if os(iOS)
+            DulcetGlidingTitle(title: player.current.title)
+                .accessibilityIdentifier("dulcet.now-playing.title")
+#else
             Text(player.current.title)
                 .font(.title2.weight(.bold))
 #if os(macOS)
@@ -1027,6 +1084,7 @@ struct DulcetNowPlayingView: View {
 #endif
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("dulcet.now-playing.title")
+#endif
             DulcetPlayerArtistLink(
                 credits: player.current.credits.filter { $0.role == .artist },
                 font: .title3,
@@ -1034,6 +1092,8 @@ struct DulcetNowPlayingView: View {
             )
 #if os(macOS)
             .lineLimit(1)
+#elseif os(iOS)
+            .lineLimit(2)
 #endif
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1059,6 +1119,8 @@ struct DulcetNowPlayingView: View {
         var menu = DulcetNowPlayingMoreMenu(player: player, onNavigate: onNavigate)
 #if os(iOS) || os(macOS)
         menu.isListening = store.listenTogether?.isOn == true
+#else
+        if player.current.hasAtmosMix, store.dolbyAtmos != nil { menu.playsMix = player.audioFormat.isDolbyAtmos }
 #endif
         return menu.equatable()
     }
@@ -1332,6 +1394,13 @@ struct DulcetNowPlayingView: View {
         .dulcetBufferingCue(for: player, shown: $bufferingCueShown)
     }
 
+    private var losslessMark: some View {
+        Text(DulcetStrings.lossless)
+            .font(.caption.weight(.semibold))
+            .lineLimit(1)
+            .accessibilityIdentifier("dulcet.now-playing.lossless")
+    }
+
     /// The progress line and the times at `seconds`, the live or scrubbed position.
     @ViewBuilder
     private func progressRows(seconds: Double, cueShown: Bool) -> some View {
@@ -1355,8 +1424,12 @@ struct DulcetNowPlayingView: View {
                         Spacer()
                     }
 #if os(tvOS)
+                    // Nothing between the times takes the remote: the choice of the two is in More.
                     if player.audioFormat.isDolbyAtmos {
                         DulcetDolbyAtmosMark(pair: .primaryTextOnWindow)
+                        Spacer()
+                    } else if player.audioFormat.isLossless {
+                        losslessMark
                         Spacer()
                     }
 #else
@@ -1366,10 +1439,7 @@ struct DulcetNowPlayingView: View {
                         DulcetDolbyAtmosSwitch(playsMix: player.audioFormat.isDolbyAtmos)
                         Spacer()
                     } else if player.audioFormat.isLossless {
-                        Text(DulcetStrings.lossless)
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1)
-                            .accessibilityIdentifier("dulcet.now-playing.lossless")
+                        losslessMark
                         Spacer()
                     }
 #endif
@@ -1544,6 +1614,8 @@ struct DulcetNowPlayingMoreMenu: View, Equatable {
     let onNavigate: () -> Void
     /// Read here, not only in the item, so that an open menu is rebuilt when a session begins or ends.
     var isListening = false
+    /// On Apple TV the song's choice between Dolby Atmos and stereo is here; nil for a song without a mix.
+    var playsMix: Bool?
 
     init(player: DulcetNowPlaying, onNavigate: @escaping () -> Void) {
         track = player.current
@@ -1553,6 +1625,7 @@ struct DulcetNowPlayingMoreMenu: View, Equatable {
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.track == rhs.track && lhs.sleepTimer == rhs.sleepTimer && lhs.isListening == rhs.isListening
+            && lhs.playsMix == rhs.playsMix
     }
 
     var body: some View {
@@ -1563,6 +1636,12 @@ struct DulcetNowPlayingMoreMenu: View, Equatable {
                 onDownload: store.downloadAction(for: track), onNavigate: onNavigate, nowPlaying: true
             )
             Section {
+                if let playsMix {
+                    Menu(DulcetStrings.dolbyAtmos, systemImage: "hifispeaker.2") {
+                        DulcetDolbyAtmosChoice(playsMix: playsMix)
+                    }
+                    .accessibilityIdentifier("dulcet.now-playing.dolby-atmos")
+                }
                 DulcetNowPlayingSleepTimerMenu(timer: sleepTimer)
             }
         } label: {
