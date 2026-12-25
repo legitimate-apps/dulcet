@@ -3652,7 +3652,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     private func requestPreloadIfNeeded() {
-        guard preload == nil, let wireClient, account != nil else { return }
+        guard preload == nil, account != nil else { return }
         if let until = preloadSuppressedUntil, routeRecoveryNow() < until { return }
         guard let snapshot = queueClient.snapshot().snapshot,
               let session = snapshot.currentSession,
@@ -3683,7 +3683,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             // Do this while the current item holds the audio assertion. Leaving the core
             // preload registered without an engine item would hold an end we cannot hand over.
             _ = queueClient.discardPreload(attemptId: directive.attemptId)
-            guard preloadingTrackLookup?.trackID != trackID else { return }
+            guard networkAvailable, serverAvailable, wireClient != nil,
+                  preloadingTrackLookup?.trackID != trackID else { return }
             // A song that starts sounding has the fill ask for the rows after it first.
             if queueMetadataFillLookups.values.contains(where: { $0.trackID == trackID }) {
                 preloadLookupRetry = nil
@@ -3744,12 +3745,12 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             return
         }
         preloadRetry?.at = nil
-        prepareSuccessor(directive, track: track, sourceContainer: sourceContainer, wireClient: wireClient,
+        prepareSuccessor(directive, track: track, sourceContainer: sourceContainer,
             session: session.playbackSessionId, checkedRate: false)
     }
 
     private func prepareSuccessor(_ directive: ApplePlaybackStartDirectiveDto, track: DulcetTrack,
-        sourceContainer: AudioContainer, wireClient: ApplePlaybackWireClient, session: String, checkedRate: Bool) {
+        sourceContainer: AudioContainer, session: String, checkedRate: Bool) {
         var inFlight = DulcetPreloadInFlight(
             attemptID: directive.attemptId,
             sessionID: directive.playbackSessionId,
@@ -3777,16 +3778,17 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
         stereoOnceItems.remove(track.id)
         inFlight.asksForAtmos = atmos
+        let remote = networkAvailable && serverAvailable ? wireClient : nil
         let offline = downloadController?.offlinePlaybackAsset(
             for: track,
             preferredQualityWireName: requestedQuality.wireName,
-            allowLowerQualityFallback: !networkAvailable || !serverAvailable, asksForAtmos: atmos
+            allowLowerQualityFallback: remote == nil, asksForAtmos: atmos
         )
-        inFlight.heldCache = atmos && networkAvailable && serverAvailable && offline?.isStreamCache == true
+        inFlight.heldCache = atmos && remote != nil && offline?.isStreamCache == true
         // A prefetch cannot measure its own link. Resolve a missing source rate
         // before opening a remote successor, without delaying the playing song.
         if automatic, offline == nil, !checkedRate, sourceRates[track.id] == nil,
-           networkAvailable, serverAvailable {
+           let wireClient = remote {
             inFlight.resolve = wireClient.startSourceBitRate(rawId: track.id.rawID) { [weak self] value in
                 let rate = value.int32Value
                 Task { @MainActor [weak self] in
@@ -3795,7 +3797,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                     if pending.endHeld { discardPreload(pending, reason: "metadata-at-end"); return }
                     noteSourceRate(rate, for: track.id)
                     prepareSuccessor(directive, track: track, sourceContainer: sourceContainer,
-                        wireClient: wireClient, session: session, checkedRate: true)
+                        session: session, checkedRate: true)
                 }
             }
             preload = inFlight
@@ -3821,6 +3823,12 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 resource: offline.resource,
                 metadata: metadata
             ))
+            return
+        }
+        guard let wireClient = remote else {
+            preload = nil
+            _ = queueClient.discardPreload(attemptId: directive.attemptId)
+            preloadLog.append("declined-server-away")
             return
         }
         let request = PlaybackResolveRequest(
