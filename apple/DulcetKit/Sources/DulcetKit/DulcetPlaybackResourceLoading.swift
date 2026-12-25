@@ -1371,7 +1371,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         if let sample, let http = response as? HTTPURLResponse, [200, 206].contains(http.statusCode) {
             throughputSample?(sample, Self.resourceTotalLength(in: http) ?? 0)
         }
-        if !data.isEmpty { progress?(true) }
+        if !data.isEmpty, http?.statusCode == 200 || http?.statusCode == 206 { progress?(true) }
         receive?(data, response)
     }
 

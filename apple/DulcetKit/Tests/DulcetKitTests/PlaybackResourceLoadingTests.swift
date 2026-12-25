@@ -573,6 +573,32 @@ extension PlaybackResourceLoadingTests {
     }
 
     @Test
+    func aBusyReplyWithABodyCannotReplaceAPartlyLoadedRead() async {
+        let log = ScriptedRequestLog()
+        let prefix = Data(repeating: 1, count: 40)
+        let tail = Data(repeating: 2, count: 56)
+        let resource = ridingResource(policy: .init(delays: [0.01], budget: 0.5, silence: 0.05), log: log) { number in
+            switch number {
+            case 2:
+                .stalled(headers: ["Content-Type": "audio/mpeg", "Content-Range": "bytes 100-195/960",
+                                   "Content-Length": "96"], body: prefix)
+            case 3:
+                .response(status: 429, headers: [:], body: Data("busy".utf8))
+            default:
+                .response(status: 206, headers: ["Content-Type": "audio/mpeg", "Content-Range": "bytes 140-195/960",
+                                                 "Content-Length": "56"], body: tail)
+            }
+        }
+        guard case .loaded = await load(resource) else { Issue.record("opening failed"); return }
+        guard case let .loaded(data, _) = await load(resource, range: .init(start: 100, endInclusive: 195)) else {
+            Issue.record("the busy reply displaced the original read")
+            return
+        }
+        #expect(data == prefix + tail)
+        #expect(log.observed == ["bytes=0-2", "bytes=100-195", "bytes=140-195", "bytes=140-195"])
+    }
+
+    @Test
     func besideHedgeAsksOnlyForMissingTailWaitsForBytesAndWakeKeepsFlowingRead() async throws {
         let log = ScriptedRequestLog()
         let prefix = Data(repeating: 0xAA, count: 40)
