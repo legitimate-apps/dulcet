@@ -245,7 +245,9 @@ private final class DulcetCorePlaybackResource: DulcetProgressivePlaybackResourc
     func observeTransfers(_ observer: @escaping @Sendable (DulcetPlaybackTransferTiming) -> Void) -> Bool {
         sessionResource.observeTransfers(observer)
     }
-    func holdTransfers(_ held: Bool) { sessionResource.holdTransfers(held) }
+    func holdTransfers(_ held: Bool, interrupting: Bool) {
+        sessionResource.holdTransfers(held, interrupting: interrupting)
+    }
 
     func wakeTransportRetries(topologyChanged: Bool) {
         sessionResource.wakeTransportRetries(topologyChanged: topologyChanged)

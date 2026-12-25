@@ -237,7 +237,9 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
         source.observeTransfers(observer)
     }
     /// Its own reads and the refill go through the source too, so they wait there.
-    nonisolated func holdTransfers(_ held: Bool) { source.holdTransfers(held) }
+    nonisolated func holdTransfers(_ held: Bool, interrupting: Bool) {
+        source.holdTransfers(held, interrupting: interrupting)
+    }
 
     private final class Read: DulcetPlaybackResourceLoadOperation {
         let task: Task<Void, Never>

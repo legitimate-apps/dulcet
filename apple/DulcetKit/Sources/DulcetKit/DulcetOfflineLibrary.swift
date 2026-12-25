@@ -183,7 +183,9 @@ public final class DulcetCachingPlaybackResource: DulcetProgressivePlaybackResou
     public func observeTransfers(_ observer: @escaping @Sendable (DulcetPlaybackTransferTiming) -> Void) -> Bool {
         source.observeTransfers(observer)
     }
-    public func holdTransfers(_ held: Bool) { source.holdTransfers(held) }
+    public func holdTransfers(_ held: Bool, interrupting: Bool) {
+        source.holdTransfers(held, interrupting: interrupting)
+    }
     public func wakeTransportRetries(topologyChanged: Bool) {
         source.wakeTransportRetries(topologyChanged: topologyChanged)
     }

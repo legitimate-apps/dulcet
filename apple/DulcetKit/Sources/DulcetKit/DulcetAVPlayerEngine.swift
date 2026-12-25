@@ -1729,7 +1729,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             $0.playRequested && !$0.endEmitted && !$0.failureEmitted &&
                 ($0.isSeeking || !$0.readyEmitted || $0.buffering || needsWholeLink)
         } ?? false
-        preloaded.loader.setHeld(waits)
+        preloaded.loader.setHeld(waits, interrupting: current?.buffering == true)
         // Its beginning has the link to itself, so that a Next finds it soon. The playing song has enough for that long.
         if let current {
             current.loader.stepAside(!waits && current.playRequested && current.progressBegan && preloaded.loader.awaitsFirstBytes
