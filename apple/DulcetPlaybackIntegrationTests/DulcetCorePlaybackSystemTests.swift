@@ -5723,7 +5723,9 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         defer { controller.disconnect(); queue.close() }
         controller.configureOffline(account: account(provider))
         controller.restorePersistedQueue(with: seed.tracks, catalogCoverage: .wholeLibrary)
-        XCTAssertEqual(controller.currentPresentation.nowPlaying?.current.id.rawID, "a", "control: the song is selected")
+        let selected = try XCTUnwrap(queue.snapshot().snapshot)
+        XCTAssertEqual(selected.entries[Int(selected.currentIndex)].rawId, "a", "control: the song is selected")
+        XCTAssertNil(selected.currentSession, "control: and hasn't begun")
 
         controller.send(.play)
         XCTAssertEqual(controller.currentPresentation.status, .failed)
