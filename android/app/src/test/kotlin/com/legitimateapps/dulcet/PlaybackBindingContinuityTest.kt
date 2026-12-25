@@ -71,6 +71,8 @@ class PlaybackBindingContinuityTest {
                 settle("download owner created before password refresh") { pending.isCompleted }
                 val downloads = assertNotNull(pending.await())
                 assertTrue(downloads.awaitReconciled())
+                // Robolectric's network is a phone's: without this the download would wait for Wi-Fi.
+                downloads.setAllowMobileData(true)
                 val refreshedPassword = "new-password"
                 SwitchableAccountStore.current = original.copy(password = refreshedPassword)
                 assertSame(playback, service.ensurePlayback())
