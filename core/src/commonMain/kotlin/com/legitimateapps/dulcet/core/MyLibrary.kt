@@ -680,6 +680,7 @@ internal class MyLibrary(
 
     init {
         favourites.membershipDelivery = this
+        favourites.onUserStateChanged = { changedSoon() }
         reader.playlistLibraries = { guarded(null) { store.playlistLibraries() } }
         if (availability() == MyLibraryAvailability.Available) installSink()
         // Outcomes, not change listeners: the session's change-listener count stays the searches'
@@ -1367,28 +1368,44 @@ internal class MyLibrary(
             MyLibraryArtist(record, id in members[CacheItemKind.Artist].orEmpty(), id in artistPending, rank, addedAt = addedAt(rank))
         }
 
+        val pendingUser = reader.overlay.pending(
+            cache.serverId,
+            buildSet {
+                songs.forEach { add(CacheListMember(CacheItemKind.Track, it.record.rawId)) }
+                albums.forEach { add(CacheListMember(CacheItemKind.Album, it.record.rawId)) }
+                artists.forEach { add(CacheListMember(CacheItemKind.Artist, it.record.rawId)) }
+            },
+        )
+        fun CacheUserState.overlaid(kind: CacheItemKind, rawId: String): CacheUserState {
+            val pending = pendingUser[CacheListMember(kind, rawId)] ?: return this
+            return copy(starred = pending.starred ?: starred, userRating = pending.userRating ?: userRating)
+        }
+        val overlaidSongs = if (pendingUser.isEmpty()) songs else songs.map { it.copy(record = it.record.copy(userState = it.record.userState.overlaid(CacheItemKind.Track, it.record.rawId))) }
+        val overlaidAlbums = if (pendingUser.isEmpty()) albums else albums.map { it.copy(record = it.record.copy(userState = it.record.userState.overlaid(CacheItemKind.Album, it.record.rawId))) }
+        val overlaidArtists = if (pendingUser.isEmpty()) artists else artists.map { it.copy(record = it.record.copy(userState = it.record.userState.overlaid(CacheItemKind.Artist, it.record.rawId))) }
+
         val syncState = syncState(state)
         return MyLibrarySnapshot(
             availability = availability,
             syncState = syncState,
             lastError = if (syncState == MyLibrarySyncState.Offline) null else lastError,
             lastReadAtWall = state?.readAtWall,
-            albums = ordered(sort, albums, "myLibrary.albums", { it.record.title }, stripArticles = true, { it.record.rawId }, { it.rank }) { entry ->
+            albums = ordered(sort, overlaidAlbums, "myLibrary.albums", { it.record.title }, stripArticles = true, { it.record.rawId }, { it.rank }) { entry ->
                 val r = entry.record
                 LibraryItem.Album(r.rawId, r.title, r.credits.firstOrNull()?.name, r.credits.firstOrNull()?.artistRawId, r.year, r.genre, r.durationMilliseconds, r.songCount, r.artworkKey, r.userState.starred, r.userState.userRating, r.userState.playCount, false, r.releaseTypes, r.originalReleaseDate, discographyGroup(r.releaseTypes), r.releaseDate)
             },
-            artists = ordered(sort, artists, "myLibrary.artists", { it.record.name }, stripArticles = true, { it.record.rawId }, { it.rank }) { entry ->
+            artists = ordered(sort, overlaidArtists, "myLibrary.artists", { it.record.name }, stripArticles = true, { it.record.rawId }, { it.rank }) { entry ->
                 val r = entry.record
                 LibraryItem.Artist(r.rawId, r.name, r.albumCount, r.artworkKey, r.userState.starred, r.userState.userRating)
             },
-            songs = ordered(sort, songs, "myLibrary.songs", { it.record.title }, stripArticles = false, { it.record.rawId }, { it.rank }) { entry ->
+            songs = ordered(sort, overlaidSongs, "myLibrary.songs", { it.record.title }, stripArticles = false, { it.record.rawId }, { it.rank }) { entry ->
                 val r = entry.record
                 LibraryItem.Track(r.rawId, r.title, r.albumRawId, r.albumTitle, r.credits.firstOrNull()?.name, r.credits.firstOrNull()?.artistRawId, r.discNumber, r.trackNumber, r.durationMilliseconds, r.sourceContainer, r.artworkKey, r.userState.starred, r.userState.userRating, r.userState.playCount, reader.trackPlayability(r.rawId, downloads.local), false, atmos = r.atmos,
                 trackGainDb = r.trackGainDb, trackPeak = r.trackPeak, genre = r.genre, played = r.userState.played)
             },
             memberIds = members,
             albumsWithMemberSongs = memberTrackAlbums,
-            wholeAlbums = albums.mapNotNullTo(mutableSetOf()) { album ->
+            wholeAlbums = overlaidAlbums.mapNotNullTo(mutableSetOf()) { album ->
                 album.record.rawId.takeIf { !album.explicitlyAdded && album.memberSongCount > 0 && album.record.songCount?.let { album.memberSongCount >= it } == true }
             },
             tracksOfMemberAlbums = tracksOfMemberAlbums,
@@ -1400,9 +1417,9 @@ internal class MyLibrary(
             albumSongs = albumSongs,
             takenOutSongs = library.takenOut,
             serverTotals = serverTotals.takeIf { availability == MyLibraryAvailability.Available },
-            allAlbums = albums,
-            allArtists = artists,
-            allSongs = songs,
+            allAlbums = overlaidAlbums,
+            allArtists = overlaidArtists,
+            allSongs = overlaidSongs,
         )
     }
 

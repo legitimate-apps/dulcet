@@ -642,7 +642,7 @@ internal class LibraryFavourites(
         }
         if (withdrawn == null) return MutationRecord.Unchanged
         endRunIfIdle()
-        changed(setOf(target.rawId))
+        changed(setOf(target.rawId), field)
         return if (withdrawn.attemptedValues.isEmpty()) MutationRecord.CompactedAway else MutationRecord.AlreadySent
     }
 
@@ -659,7 +659,7 @@ internal class LibraryFavourites(
         if (record == MutationRecord.Pending || record == MutationRecord.CompactedAway) {
             if (record == MutationRecord.CompactedAway) endRunIfIdle()
             // Synchronously, before any send is launched: the tap's publication carries the change.
-            changed(setOf(target.rawId))
+            changed(setOf(target.rawId), field)
             if (record == MutationRecord.CompactedAway) {
                 emit(MutationOutcome.Saved(target, field, value))
             } else if (reader.canSend) {
@@ -694,9 +694,12 @@ internal class LibraryFavourites(
         }
     }
 
-    private fun changed(rawIds: Set<String>) {
+    internal var onUserStateChanged: (() -> Unit)? = null
+
+    private fun changed(rawIds: Set<String>, field: MutationField) {
         guarded(Unit) { reader.republishPendingChanges(rawIds) }
         changeListeners.toList().forEach { listener -> guarded(Unit) { listener(rawIds) } }
+        if (field != MutationField.InLibrary) guarded(Unit) { onUserStateChanged?.invoke() }
     }
 
     /**
@@ -763,7 +766,7 @@ internal class LibraryFavourites(
                     MyLibraryAvailability.Unavailable -> {
                         outbox.removeIfUnchanged(change)
                         refused += 1
-                        changed(setOf(change.target.rawId))
+                        changed(setOf(change.target.rawId), change.field)
                         emit(MutationOutcome.NotSaved(change.target, change.field, DomainError.CapabilityUnsupported(CapabilityFeature.MyLibrary)))
                         continue
                     }
@@ -776,13 +779,13 @@ internal class LibraryFavourites(
                 DeliveryDecision.AlreadyApplied -> {
                     outbox.removeIfUnchanged(change)
                     adopted += 1
-                    changed(setOf(change.target.rawId))
+                    changed(setOf(change.target.rawId), change.field)
                     emit(MutationOutcome.Saved(change.target, change.field, change.value))
                 }
                 is DeliveryDecision.ServerWins -> {
                     outbox.removeIfUnchanged(change)
                     superseded += 1
-                    changed(setOf(change.target.rawId))
+                    changed(setOf(change.target.rawId), change.field)
                     emit(MutationOutcome.Superseded(change.target, change.field, decision.serverValue))
                 }
                 DeliveryDecision.Send -> {
@@ -813,7 +816,7 @@ internal class LibraryFavourites(
                     if (failure == null) {
                         outbox.acknowledge(attempted, reader.cache.issue())
                         saved += 1
-                        changed(setOf(change.target.rawId))
+                        changed(setOf(change.target.rawId), change.field)
                         emit(MutationOutcome.Saved(change.target, change.field, change.value))
                         continue
                     }
@@ -836,7 +839,7 @@ internal class LibraryFavourites(
                         FailureClass.Refused -> {
                             outbox.removeIfUnchanged(attempted)
                             refused += 1
-                            changed(setOf(change.target.rawId))
+                            changed(setOf(change.target.rawId), change.field)
                             emit(MutationOutcome.NotSaved(change.target, change.field, error))
                         }
                         FailureClass.ThisChange -> {
@@ -844,7 +847,7 @@ internal class LibraryFavourites(
                             if (failures != null && failures >= MAX_FAILURES) {
                                 outbox.removeIfUnchanged(attempted)
                                 refused += 1
-                                changed(setOf(change.target.rawId))
+                                changed(setOf(change.target.rawId), change.field)
                                 emit(MutationOutcome.NotSaved(change.target, change.field, error))
                             } else {
                                 deferred += "${change.target.rawId}|${change.key}"

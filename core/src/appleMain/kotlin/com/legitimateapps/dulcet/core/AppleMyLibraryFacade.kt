@@ -281,6 +281,9 @@ public class AppleMyLibraryAlbum internal constructor(
     public val playability: String?,
     /** When it, or the newest song of it here, was added; null where the server gives no times (`dulcetLibrary` before version 3). */
     public val addedAtEpochMillis: Long?,
+    public val starred: Boolean? = null,
+    /** -1 when unknown. */
+    public val userRating: Int = -1,
 )
 
 public class AppleMyLibraryArtist internal constructor(
@@ -293,6 +296,9 @@ public class AppleMyLibraryArtist internal constructor(
     public val pending: Boolean,
     /** When the newest of what shows them was added: the artist, an album or a song. Null as for an album. */
     public val addedAtEpochMillis: Long?,
+    public val starred: Boolean? = null,
+    /** -1 when unknown. */
+    public val userRating: Int = -1,
 )
 
 public class AppleMyLibrarySong internal constructor(
@@ -318,6 +324,13 @@ public class AppleMyLibrarySong internal constructor(
     public val playCount: Long = -1L,
     /** When this account last played it. */
     public val playedAtEpochMillis: Long? = null,
+    /** -1 when unknown. */
+    public val discNumber: Int = -1,
+    /** -1 when unknown. */
+    public val trackNumber: Int = -1,
+    public val starred: Boolean? = null,
+    /** -1 when unknown. */
+    public val userRating: Int = -1,
 )
 
 /**
@@ -367,10 +380,12 @@ internal fun MyLibrarySnapshot.toApple(sequence: Int, reader: LibraryReader? = n
             album.record.rawId, album.record.title, credit?.name, credit?.artistRawId, album.record.year ?: 0,
             album.record.artworkKey, album.record.songCount ?: -1, album.explicitlyAdded, album.memberSongCount, album.pending,
             reader?.let { albumPlayability(album.record.rawId in downloadedAlbums, it.songsCanStream).appleKind() }, album.addedAt,
+            starred = album.record.userState.starred, userRating = album.record.userState.userRating ?: -1,
         )
     }
     fun mapArtist(artist: MyLibraryArtist): AppleMyLibraryArtist =
-        AppleMyLibraryArtist(artist.record.rawId, artist.record.name, artist.record.artworkKey, albumCountFor(artist) ?: -1, artist.explicitlyAdded, artist.pending, artist.addedAt)
+        AppleMyLibraryArtist(artist.record.rawId, artist.record.name, artist.record.artworkKey, albumCountFor(artist) ?: -1, artist.explicitlyAdded, artist.pending, artist.addedAt,
+            starred = artist.record.userState.starred, userRating = artist.record.userState.userRating ?: -1)
     fun mapSong(song: MyLibrarySong): AppleMyLibrarySong {
         val credit = song.record.credits.firstOrNull()
         return AppleMyLibrarySong(
@@ -380,6 +395,8 @@ internal fun MyLibrarySnapshot.toApple(sequence: Int, reader: LibraryReader? = n
             trackGainDb = song.record.trackGainDb, trackPeak = song.record.trackPeak, addedAtEpochMillis = song.addedAt,
             genre = song.record.genre, playCount = song.record.userState.playCount ?: -1L,
             playedAtEpochMillis = song.record.userState.played?.let(::parseIsoInstantMillis),
+            discNumber = song.record.discNumber ?: -1, trackNumber = song.record.trackNumber ?: -1,
+            starred = song.record.userState.starred, userRating = song.record.userState.userRating ?: -1,
         )
     }
     val available = availability != MyLibraryAvailability.Unavailable

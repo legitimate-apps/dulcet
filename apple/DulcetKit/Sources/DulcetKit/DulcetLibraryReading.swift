@@ -657,6 +657,9 @@ public final class DulcetLibrarySession {
             myLibrarySubscription = library.subscribeMyLibrary { [weak self] publication in
                 guard let self, self.readerGeneration == generation else { return }
                 self.myLibrary = publication
+                self.observeUserState(publication.unfilteredAlbums)
+                self.observeUserState(publication.unfilteredArtists)
+                self.observeUserState(publication.unfilteredSongs)
             }
         }
         setupCheck = made.setupFailed { [weak self] failed in
@@ -1268,6 +1271,15 @@ public final class DulcetLibrarySession {
             knownFavourites[item.id] = favourite
         }
         if !tracks.isEmpty { onTracksSeen?(tracks) }
+    }
+
+    private func observeUserState(_ items: [DulcetReaderItem]) {
+        for item in items {
+            recordPublishedRating(item.rating, for: item.id)
+            if let favourite = item.isFavourite, knownFavourites[item.id] != favourite {
+                knownFavourites[item.id] = favourite
+            }
+        }
     }
 
     func observe(_ rows: [DulcetReaderSearchRow]) {
