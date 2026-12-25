@@ -628,14 +628,11 @@ internal class PlaybackQueueController(
     }
 
     /**
-     * Whether [key] is the outstanding request and still describes what this queue wants. A
-     * station's page is wanted for its place in the order whether or not the listener has since
-     * moved back from the low-water mark: turning it away would leave the request taken and never
-     * asked again.
+     * Moving back from the low-water mark leaves the same request outstanding for this tail.
      */
     private fun QueueState.awaitsAnswer(key: String): Boolean =
         key == takenAutoplayKey && key != retryableAutoplayKey && answeredAutoplayKey != key &&
-            (if (station != null) stationRequestKey() else autoplayKey()) == key
+            autoplayKey(forAnswer = true) == key
 
     /** Starts the entry after the one the queue finished on, when that finish was waiting for it. */
     private fun startAwaitedEntry(serverId: ServerId, awaited: Boolean): PlaybackQueueTransition? {
@@ -676,15 +673,15 @@ internal class PlaybackQueueController(
             shuffleState == QueueShuffleState.Disabled
 
     /** The key of the AutoPlay request or station page this queue wants, or null when it wants none. */
-    private fun QueueState.autoplayKey(): String? {
+    private fun QueueState.autoplayKey(forAnswer: Boolean = false): String? {
         if (stopPoint == PlaybackStopPoint.EndOfQueue) return null
         val current = currentIndex ?: return null
         if (station != null) {
-            if (entries.size - 1 - current >= STATION_LOW_WATER) return null
+            if (!forAnswer && entries.size - 1 - current >= STATION_LOW_WATER) return null
             return stationRequestKey()
         }
         if (!autoplayIsActive()) return null
-        if (entries.size - 1 - current >= AUTOPLAY_LOW_WATER) return null
+        if (!forAnswer && entries.size - 1 - current >= AUTOPLAY_LOW_WATER) return null
         return "$autoplayGeneration:${entries.last().queueEntryId.value}"
     }
 

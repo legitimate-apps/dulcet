@@ -3909,7 +3909,8 @@ the switch.
   once. A cancelled or transiently failed operation releases it with `releaseAutoplayRequest`;
   a retry receives a fresh key after the shell's quiet period. The shell answers it with `appendAutoplay(key, items)`; an empty answer is valid, and the
   same key is not asked again until the queue changes at its end. An answer to a key the queue has
-  moved past changes nothing. If the queue finished while a request was outstanding, the answer's
+  moved past changes nothing. Previous leaves the answer valid while the tail and generation stay
+  the same. If the queue finished while a request was outstanding and Play still stands, the answer's
   first entry starts on arrival; a request made after the queue finished only appends.
 - **Candidates, on OpenSubsonic (`/rest`)**, are tried in turn until enough new tracks are found:
   `getSimilarSongs2` for the seed's artist and `getSimilarSongs` for the seed, `getTopSongs` for the
