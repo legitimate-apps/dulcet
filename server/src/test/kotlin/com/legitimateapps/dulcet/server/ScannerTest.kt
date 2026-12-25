@@ -480,6 +480,52 @@ class ScannerTest {
         assertEquals(0L, ctx.db.read { long("SELECT COUNT(*) FROM api_identity WHERE id = ? AND (reason IS NOT NULL OR deleted_at IS NOT NULL)", id) })
     }
 
+    @Test fun playlistsCountAsChangedWhenASongDisappearsOrReturns() = testApplication {
+        putAnother()
+        put("A/02.mp3", 2.0)
+        ctx.scanner.scan()
+        val id = idAt("A/02.mp3")!!
+        val user = ctx.users.create("reader", "pw", false)
+        ctx.db.write {
+            execute("INSERT INTO playlist VALUES ('pl',?,'Mine','',0,1,1)", user.id)
+            execute("INSERT INTO playlist_track VALUES ('pl',0,?)", id)
+            execute("INSERT INTO api_queue_entry(user_id,id,item_id,position) VALUES(?,'entry',?,0)", user.id, id)
+        }
+        val token = ctx.apiAuth.bootstrapPersonal(user, setOf("catalog:read", "user:read"))
+        application { dulcetModule(ctx) }
+        suspend fun playlistSet() = client.rest("getDulcetLibrary", user.name, "pw")["dulcetLibrary"]!!.jsonObject.getValue("playlistSet").jsonPrimitive.content
+        suspend fun playlistEtag(path: String, match: String? = null) = client.get("/dulcet/v1/$path") {
+            bearerAuth(token)
+            if (match != null) header(HttpHeaders.IfNoneMatch, match)
+        }
+
+        val initialSet = playlistSet()
+        val initialPlTag = playlistEtag("playlists/pl").headers[HttpHeaders.ETag]!!
+        val initialItemsTag = playlistEtag("playlists/pl/items").headers[HttpHeaders.ETag]!!
+        val cursorBefore = Json.parseToJsonElement(client.get("/dulcet/v1/sync/changes?types=playlist,queue&start=now") { bearerAuth(token) }.bodyAsText()).jsonObject.getValue("nextCursor").jsonPrimitive.content
+
+        drop("A/02.mp3")
+        ctx.scanner.scan()
+        val goneSet = playlistSet()
+        assertTrue(goneSet != initialSet, "playlistSet must change when a song disappears")
+        assertEquals(0, client.rest("getPlaylists", user.name, "pw")["playlists"]!!.jsonObject["playlist"]!!.jsonArray.single().jsonObject["songCount"]!!.jsonPrimitive.int)
+        val gonePl = playlistEtag("playlists/pl", initialPlTag)
+        val goneItems = playlistEtag("playlists/pl/items", initialItemsTag)
+        assertEquals(HttpStatusCode.OK, gonePl.status, "v1 playlist ETag must not stay 304 after disappearance")
+        assertEquals(HttpStatusCode.OK, goneItems.status, "v1 playlist items ETag must not stay 304 after disappearance")
+        val goneFeed = Json.parseToJsonElement(client.get("/dulcet/v1/sync/changes?types=playlist,queue&cursor=$cursorBefore") { bearerAuth(token) }.bodyAsText()).jsonObject
+        val goneIds = goneFeed.getValue("changes").jsonArray.map { it.jsonObject.getValue("id").jsonPrimitive.content }.toSet()
+        assertTrue("pl" in goneIds && "queue" in goneIds, "disappearance must journal playlist and queue: $goneIds")
+
+        put("A/02.flac", 2.0)
+        ctx.scanner.scan()
+        val backSet = playlistSet()
+        assertTrue(backSet != goneSet, "playlistSet must change when a song returns")
+        assertEquals(1, client.rest("getPlaylists", user.name, "pw")["playlists"]!!.jsonObject["playlist"]!!.jsonArray.single().jsonObject["songCount"]!!.jsonPrimitive.int)
+        assertEquals(HttpStatusCode.OK, playlistEtag("playlists/pl", gonePl.headers[HttpHeaders.ETag]).status)
+        assertEquals(HttpStatusCode.OK, playlistEtag("playlists/pl/items", goneItems.headers[HttpHeaders.ETag]).status)
+    }
+
     @Test fun aRememberedSongWithTwoArrivalsGoesToNeitherNorToALaterOne() {
         val id = vanished()
         put("B/02.flac", 1.1)

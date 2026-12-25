@@ -413,7 +413,8 @@ class Scanner(
                 track.profile?.let { execute("INSERT INTO track_profile VALUES(?,?)", id, it) }
                 execute("INSERT INTO track_identity VALUES (?,?,?) ON CONFLICT(path) DO UPDATE SET track_id = excluded.track_id, fingerprint = excluded.fingerprint", track.path, id, fingerprint)
             }
-            rememberVanished((gone + overwritten).filter { it.id !in claimed && it.id !in replacements.settled }, replacements.settled, now)
+            val availabilityChanged = ((existingIds - claimed.keys) + (claimed.keys - existingIds)).toList()
+            rememberVanished((gone + overwritten).filter { it.id !in claimed && it.id !in replacements.settled }, replacements.settled, availabilityChanged, now)
             // A full retag keeps the album identity. Many-to-one changes merge onto a
             // deterministic survivor; a split gets separate random successors.
             // A song that came back stands for the album it left, unless that album was merged or split since.
@@ -788,20 +789,32 @@ class Scanner(
      * copy of it, of the same length, already. An entry goes when its id is back, when a new file could have been it
      * (the next one would be no more certain) and after [REMEMBER_VANISHED_MILLIS].
      */
-    private fun Db.Session.rememberVanished(vanished: List<KnownSong>, settled: Set<String>, now: Long) {
+    private fun Db.Session.rememberVanished(vanished: List<KnownSong>, settled: Set<String>, availabilityChanged: List<String>, now: Long) {
         for ((folder, songs) in vanished.groupBy { it.path.folder() }) {
             val here = songsIn(folder).filter { it.key != null }
             batch("INSERT OR REPLACE INTO track_vanished_v1($SONG_COLUMNS,gone) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", songs.filter { song -> here.none { it.key == song.key && it.lasts(song.duration) } }.map {
                 listOf(it.id, it.path, it.title, it.artist, it.album, it.albumId, it.release, it.trackNo, it.discNo, it.duration, it.created, now)
             })
         }
-        // The song's own return is journalled by the catalog. A playlist or queue read while it was away
-        // listed the row without a song, under a revision that would still be current.
-        live {
-        execute(com.legitimateapps.dulcet.server.db.Schema.playlistChanged("p.id IN (SELECT playlist_id FROM playlist_track WHERE track_id IN (SELECT id FROM track_vanished_v1 WHERE id IN (SELECT id FROM track)))", "$now"))
-        if (long("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='api_queue_entry'") > 0)
-            execute("""INSERT INTO api_journal(type,id,user_id,op,at) SELECT DISTINCT 'queue','queue',user_id,'upsert',? FROM api_queue_entry
-                WHERE item_id IN (SELECT id FROM track_vanished_v1 WHERE id IN (SELECT id FROM track))""", now)
+        // A song disappearing or coming back changes playlist counts, durations, ETags, and queues.
+        if (availabilityChanged.isNotEmpty()) live {
+            val hasPlaylists = long("SELECT EXISTS(SELECT 1 FROM playlist_track)") > 0
+            val hasQueue = long("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='api_queue_entry'") > 0 &&
+                long("SELECT EXISTS(SELECT 1 FROM api_queue_entry)") > 0
+            if (hasPlaylists || hasQueue) {
+                val playlists = LinkedHashSet<String>()
+                val queueUsers = LinkedHashSet<String>()
+                availabilityChanged.chunked(500).forEach { chunk ->
+                    val marks = chunk.joinToString(",") { "?" }
+                    val args = chunk.toTypedArray()
+                    if (hasPlaylists) query("SELECT DISTINCT playlist_id FROM playlist_track WHERE track_id IN ($marks)", *args) { playlists.add(it.string("playlist_id")) }
+                    if (hasQueue) query("SELECT DISTINCT user_id FROM api_queue_entry WHERE item_id IN ($marks)", *args) { queueUsers.add(it.string("user_id")) }
+                }
+                playlists.chunked(500).forEach { chunk ->
+                    execute("UPDATE playlist SET changed = MAX(changed + 1, ?) WHERE id IN (${chunk.joinToString(",") { "?" }})", now, *chunk.toTypedArray())
+                }
+                queueUsers.forEach { user -> execute("INSERT INTO api_journal(type,id,user_id,op,at) VALUES('queue','queue',?,'upsert',?)", user, now) }
+            }
         }
         batch("DELETE FROM track_vanished_v1 WHERE id=?", settled.map { listOf(it) })
         execute("DELETE FROM track_vanished_v1 WHERE gone < ? OR id IN (SELECT id FROM track)", now - REMEMBER_VANISHED_MILLIS)
