@@ -5023,6 +5023,15 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             allowedByEpisodeCap
     }
 
+    private func expireRouteRecovery(attemptID: String) {
+        routePlaybackWanted = false
+        routeRecoveryBegan = nil; routeRecoveryDelayMilliseconds = 2_000
+        routeRecoveryError = .transport
+        askWhetherServerAnswers()
+        engine.withdrawPausedSelection(for: .init(attemptID))
+        publishFailure()
+    }
+
     private func scheduleRouteRecovery(
         attemptID: String,
         error: DulcetPlaybackFailure,
@@ -5087,15 +5096,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             delay = min(candidate, remaining)
         }
         Self.log.notice("retry schedule delay_ms=\(delay, privacy: .public) elapsed_ms=\(elapsed, privacy: .public) remaining_ms=\(remaining, privacy: .public) network=\(self.networkAvailable, privacy: .public) server=\(self.serverAvailable, privacy: .public)")
-        guard delay >= 0 else {
-            routePlaybackWanted = false
-            routeRecoveryBegan = nil; routeRecoveryDelayMilliseconds = 2_000
-            routeRecoveryError = .transport
-            askWhetherServerAnswers()
-            engine.withdrawPausedSelection(for: .init(attemptID))
-            publishFailure()
-            return
-        }
+        guard delay >= 0, remaining > 0 else { return expireRouteRecovery(attemptID: attemptID) }
         routeRecoveryDelayMilliseconds = min(30_000, routeRecoveryDelayMilliseconds * 2)
         let binding = mediaBindingGeneration
         routeRecoveryTask = Task { @MainActor [weak self] in
@@ -5106,6 +5107,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                   queueClient.snapshot().snapshot?.currentSession?.attemptId == attemptID else {
                 engine.withdrawPausedSelection(for: .init(attemptID))
                 return
+            }
+            guard routeRecoveryElapsedMilliseconds() < effectiveRouteRecoveryBudgetMilliseconds(for: error) else {
+                return expireRouteRecovery(attemptID: attemptID)
             }
             guard networkAvailable else {
                 scheduleRouteRecovery(attemptID: attemptID, error: error, countingAttempt: false)
