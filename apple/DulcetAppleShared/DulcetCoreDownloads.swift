@@ -142,6 +142,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     // Only tasks started here after accepted identity carry this process-local proof.
     private var authorizedTaskGenerations: [Int: Int] = [:]
     private var resumedTaskIdentifiers: Set<Int> = []
+    /// Transfers the system ended before the rows were read, as it reports at the next start after the app was swiped away.
+    private var earlyEnds: [(task: URLSessionTask, error: Error?)] = []
     private var removedTaskIdentifiers: Set<Int> = []
     // Includes restored tasks before any membership change can schedule cancellation.
     private var knownTasks: [Int: URLSessionTask] = [:]
@@ -399,11 +401,12 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         pauseDownloadForWiFi(identifier: identifier)
     }
 
-    private func pauseDownloadForWiFi(identifier: String, resumeData: Data? = nil) {
+    private func pauseDownloadForWiFi(identifier: String, resumeData: Data? = nil, receivedBytes: Int64 = 0) {
         guard let client else { return }
         let outcome = client.pauseForUnmeteredNetwork(
             downloadIdentifier: identifier,
             resumeData: resumeData,
+            receivedBytes: receivedBytes,
             wallClockMilliseconds: Date().downloadWallClockMilliseconds
         )
         if outcome.state == "queued",
@@ -1821,6 +1824,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
 
     private func finishReconciliation(tasks: [URLSessionTask]) {
         guard let client else { return }
+        let ends = earlyEnds, endedTaskIdentifiers = Set(ends.map(\.task.taskIdentifier))
+        let tasks = tasks.filter { !endedTaskIdentifiers.contains($0.taskIdentifier) }
         // Restored tasks may predate preserving HTTPS enrollment. Cancel their
         // old HTTP requests before reconciliation and restart the same intent.
         let rejected = tasks.filter { task in
@@ -1845,7 +1850,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         }
         let identifiers = admittedTasks.compactMap(\.taskDescription)
         let outcome = client.reconcile(
-            outstandingTaskIdentifiers: identifiers,
+            outstandingTaskIdentifiers: identifiers + ends.compactMap(\.task.taskDescription),
             credentialGeneration: credentialGeneration
         )
         guard outcome.errorKind == nil else {
@@ -1862,6 +1867,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         }
         removedTaskIdentifiers.formUnion(removed.map(\.taskIdentifier))
         removed.forEach { $0.cancel() }
+        earlyEnds = []
         reconciled = true
         reconciledWithEnrolledConnections = client.connectionsEnrolled
         excludeDownloadRootFromBackup()
@@ -1886,6 +1892,11 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         refreshArtworkBudget()
         // Remove orphaned secured deliveries before new membership can enqueue work.
         processSecuredDownloads()
+        // A song that is here, or asked for with another sign-in by now, has no use for what its transfer left.
+        let settled = cancel.union(outcome.recoveredDownloadIdentifiers)
+        for end in ends where end.task.taskDescription.map(settled.contains) == false {
+            finishInterruptedTask(task: end.task, error: end.error)
+        }
         reconcileMyLibrary()
         probe("reconciled outstanding=\(identifiers.isEmpty ? "none" : identifiers.joined(separator: ",")) cancelled=\(cancel.count)")
         notifyDownloadStateChanged()
@@ -2551,6 +2562,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             drainPendingRouteStarts()
             return
         }
+        guard reconciled else {
+            earlyEnds.append((task, error))
+            return
+        }
         if let error, Self.isRouteTransportFailure(error), let client,
            let capturedBase, let capturedGeneration, let capturedAttempt, capturedAttempt >= 0 {
             let generation = reconciliationGeneration
@@ -2611,7 +2626,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
            let reason = urlError.networkUnavailableReason,
            reason == .cellular || reason == .expensive || reason == .constrained,
            requiresWiFi(downloadIdentifier) {
-            pauseDownloadForWiFi(identifier: downloadIdentifier, resumeData: resumeData)
+            pauseDownloadForWiFi(identifier: downloadIdentifier, resumeData: resumeData, receivedBytes: task.countOfBytesReceived)
             refreshDownloadNetworkPath?()
             // A task can be refused while the monitor still reports usable Wi-Fi. Retry after
             // a delay in that case so a stale reading cannot spin or permanently hold the row.
@@ -2634,6 +2649,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             let outcome = client.recordResumeData(
                 downloadIdentifier: downloadIdentifier,
                 data: resumeData,
+                receivedBytes: task.countOfBytesReceived,
                 wallClockMilliseconds: Date().downloadWallClockMilliseconds
             )
             publish(outcome.retryExhausted ? .failed : .interrupted, for: itemID)

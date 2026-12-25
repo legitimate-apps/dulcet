@@ -164,6 +164,7 @@ enum DulcetMediaTransport {
     }
     func scheduleRetry(at: Int64) { scheduledRetry = true }
     func routePolicyFailure(_ error: Error?, downloadIdentifier: String, resumeData: Data? = nil) {
+        let task = (countOfBytesReceived: Int64(1), taskIdentifier: 1)
 __REFUSAL__
     }
     var missingFileRawIDs: Set<String> = []
@@ -180,7 +181,7 @@ __REFUSAL__
     var framingVerificationSessions: [UUID: FramingVerification] = [:]
     init(_ configuration: URLSessionConfiguration) { sessionConfiguration = configuration }
     func requiresWiFi(_ identifier: String) -> Bool { wifiOnly }
-    func pauseDownloadForWiFi(identifier: String, resumeData: Data? = nil) { pausedForWiFi = true; keptData = resumeData }
+    func pauseDownloadForWiFi(identifier: String, resumeData: Data? = nil, receivedBytes: Int64 = 0) { pausedForWiFi = true; keptData = resumeData }
     func status(for item: DulcetProviderItemID) -> DulcetDownloadState { .downloading }
     func publish(_ state: DulcetDownloadState, for item: DulcetProviderItemID) {}
     func scheduleNextDownload() { scheduledNext = true }

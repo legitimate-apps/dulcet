@@ -3,6 +3,7 @@ package com.legitimateapps.dulcet.core
 import com.legitimateapps.dulcet.database.DulcetDatabase
 import okio.Buffer
 import okio.FileSystem
+import okio.IOException
 import okio.Path
 import okio.Path.Companion.toPath
 import kotlin.math.max
@@ -371,11 +372,12 @@ internal class DownloadPolicyEngine(
      * before reconciliation, with no destination file and no credential change. A row still
      * `Downloading` with no task died mid-write, so its file is never offered for resumption. The
      * default keeps none, which is Apple's behaviour: its resumable state is the OS's resume data,
-     * not a file of ours.
+     * not a file of ours. What of that is too old at [wallClockMilliseconds] goes, since it holds a sign-in.
      */
     fun reconcile(
         outstandingTasks: List<OutstandingDownloadTask>,
         currentCredentialGenerations: Map<String, Long>,
+        wallClockMilliseconds: Long? = null,
         resumesTemporaryFile: (DownloadRecord) -> Boolean = { false },
     ): DownloadReconciliationResult {
         check(!reconciled) { "download reconciliation may run only once per subsystem launch" }
@@ -393,9 +395,11 @@ internal class DownloadPolicyEngine(
         if (keepsResumeDataInFiles) {
             val kept = files.resumeDataIds()
             val marked = allRows.filter { it.platformResumeData != null }
-            // A mark without its file, or the data itself, which versions before this one kept in the database.
-            marked.filter { it.downloadId !in kept || !it.platformResumeData.contentEquals(RESUME_DATA_IN_FILE) }
-                .forEach { forgetResumeData(it.downloadId) }
+            // A mark without its file or past its age, or the data itself, which versions before this one kept in the database.
+            marked.filter {
+                it.downloadId !in kept || it.receivedBytesKept == null ||
+                    (wallClockMilliseconds != null && it.resumeDataIsTooOld(wallClockMilliseconds))
+            }.forEach { forgetResumeData(it.downloadId) }
             (kept - marked.mapTo(mutableSetOf(), DownloadRecord::downloadId)).forEach(files::deleteResumeData)
         }
         val activeTaskIds = outstandingTasks.map(OutstandingDownloadTask::downloadId).toSet()
@@ -424,8 +428,8 @@ internal class DownloadPolicyEngine(
                     return@forEach
                 }
                 if (row.downloadId in activeTaskIds) cancel += row.downloadId
-                store.requeueForCredentialChange(row, currentCredentialGeneration)
                 forgetResumeData(row.downloadId) // It would ask with the old sign-in.
+                store.requeueForCredentialChange(row, currentCredentialGeneration)
                 interrupted += row.downloadId
                 return@forEach
             }
@@ -899,24 +903,26 @@ internal class DownloadPolicyEngine(
                 ?: OfflinePlaybackLoadResult.MissingFile
         }
 
+    /** [gotFurther]: the try left more of the song on the device than there was before, so it doesn't count as a failed one. */
     fun recordFailure(
         downloadId: DownloadId,
         error: DomainError,
         wallClockMilliseconds: Long,
+        gotFurther: Boolean = false,
     ): DownloadRetryDecision? {
         requireReconciled()
         val row = ownedRecord(downloadId) ?: return null
-        val nextAttempt = row.retryAttempt + 1
+        val nextAttempt = if (gotFurther) row.retryAttempt else row.retryAttempt + 1
         val exhausted = nextAttempt >= MAX_AUTOMATIC_RETRY_ATTEMPTS
         val retryDelay = when {
             exhausted -> Long.MAX_VALUE
             error == DomainError.Auth.InvalidCredentials || error == DomainError.Auth.DeviceRemoved ||
                 error == DomainError.Auth.Forbidden -> Long.MAX_VALUE
             error is DomainError.Server.Busy -> max(
-                retryBackoffMilliseconds(nextAttempt),
+                retryBackoffMilliseconds(nextAttempt.coerceAtLeast(1)),
                 error.retryAfter?.inWholeMilliseconds ?: 0,
             )
-            else -> retryBackoffMilliseconds(nextAttempt)
+            else -> retryBackoffMilliseconds(nextAttempt.coerceAtLeast(1))
         }
         val retryAt = if (retryDelay == Long.MAX_VALUE) {
             Long.MAX_VALUE
@@ -928,17 +934,45 @@ internal class DownloadPolicyEngine(
         return DownloadRetryDecision(nextAttempt, retryAt, exhausted = exhausted)
     }
 
-    fun recordResumeData(downloadId: DownloadId, data: ByteArray, wallClockMilliseconds: Long) {
+    /**
+     * Keeps what a cut transfer left, [receivedBytes] of the song so far, for [resumeDecision]. True when that is more
+     * than what was kept before.
+     */
+    fun recordResumeData(
+        downloadId: DownloadId,
+        data: ByteArray,
+        wallClockMilliseconds: Long,
+        receivedBytes: Long = 0,
+    ): Boolean {
         requireReconciled()
         require(data.isNotEmpty())
-        ownedRecord(downloadId) ?: return
-        keepResumeData(downloadId, data, wallClockMilliseconds)
+        val before = (ownedRecord(downloadId) ?: return false).receivedBytesKept ?: 0
+        return keepResumeData(downloadId, data, wallClockMilliseconds, receivedBytes) && receivedBytes > before
     }
 
-    private fun keepResumeData(downloadId: DownloadId, data: ByteArray, wallClockMilliseconds: Long) {
-        if (keepsResumeDataInFiles) files.writeResumeData(downloadId, data)
-        store.updateResumeData(downloadId, if (keepsResumeDataInFiles) RESUME_DATA_IN_FILE else data, wallClockMilliseconds)
+    /** False where the file can't be written, as on a full disk: the song begins anew then. */
+    private fun keepResumeData(downloadId: DownloadId, data: ByteArray, wallClockMilliseconds: Long, receivedBytes: Long): Boolean {
+        if (!keepsResumeDataInFiles) {
+            store.updateResumeData(downloadId, data, wallClockMilliseconds)
+            return true
+        }
+        try {
+            files.writeResumeData(downloadId, data)
+        } catch (_: IOException) {
+            forgetResumeData(downloadId)
+            return false
+        }
+        store.updateResumeData(downloadId, "$RESUME_DATA_IN_FILE$receivedBytes".encodeToByteArray(), wallClockMilliseconds)
+        return true
     }
+
+    /** How much of the song had arrived when its resume data went into a file, or null where the row names no such file. */
+    private val DownloadRecord.receivedBytesKept: Long?
+        get() = platformResumeData?.decodeToString()?.takeIf { it.startsWith(RESUME_DATA_IN_FILE) }
+            ?.removePrefix(RESUME_DATA_IN_FILE)?.toLongOrNull()
+
+    private fun DownloadRecord.resumeDataIsTooOld(now: Long): Boolean =
+        resumeDataCreatedAtWallClock?.let { now - it > RESUME_DATA_MAX_AGE.inWholeMilliseconds } ?: true
 
     private fun forgetResumeData(downloadId: DownloadId) {
         store.clearResumeData(downloadId)
@@ -954,12 +988,13 @@ internal class DownloadPolicyEngine(
         downloadId: DownloadId,
         resumeData: ByteArray?,
         wallClockMilliseconds: Long,
+        receivedBytes: Long = 0,
     ): DownloadRecord? {
         requireReconciled()
         val row = ownedRecord(downloadId) ?: return null
         if (row.state == DownloadState.Complete || row.state == DownloadState.Stale) return row
         if (resumeData != null && resumeData.isNotEmpty()) {
-            keepResumeData(downloadId, resumeData, wallClockMilliseconds)
+            keepResumeData(downloadId, resumeData, wallClockMilliseconds, receivedBytes)
         }
         store.markQueued(downloadId)
         return ownedRecord(downloadId)
@@ -969,12 +1004,7 @@ internal class DownloadPolicyEngine(
         requireReconciled()
         val row = ownedRecord(downloadId) ?: return DownloadResumeDecision.RestartFromZero
         val data = row.platformResumeData?.let { if (keepsResumeDataInFiles) files.readResumeData(downloadId) else it }
-        val created = row.resumeDataCreatedAtWallClock
-        if (
-            data == null ||
-            created == null ||
-            wallClockMilliseconds - created > RESUME_DATA_MAX_AGE.inWholeMilliseconds
-        ) {
+        if (data == null || row.resumeDataIsTooOld(wallClockMilliseconds)) {
             forgetResumeData(downloadId)
             return DownloadResumeDecision.RestartFromZero
         }
@@ -1315,7 +1345,7 @@ internal class DownloadPolicyEngine(
 
     private companion object {
         val RESUME_DATA_MAX_AGE = 7.days
-        val RESUME_DATA_IN_FILE = byteArrayOf(1)
+        const val RESUME_DATA_IN_FILE = "file:"
         val ABANDONED_PARTIAL_MAX_AGE = 30.days
     }
 }

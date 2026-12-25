@@ -496,6 +496,7 @@ public class AppleDownloadClient(
             currentCredentialGenerations = mapOf(
                 account.providerInstanceId to credentialGeneration,
             ),
+            wallClockMilliseconds = wallClockNow(),
         )
         reconciled = true
         AppleDownloadReconciliationOutcomeDto(
@@ -803,6 +804,13 @@ public class AppleDownloadClient(
             )
         }
         if (statusCode !in 200..299) {
+            // What a cut left asks with the sign-in it began with. Its refusal says nothing about today's.
+            if ((statusCode == 401 || statusCode == 403) && policy.record(downloadId)?.platformResumeData != null) {
+                val exhausted = policy.rejectResumeData(downloadId, wallClockMilliseconds)?.exhausted == true
+                return AppleDownloadPromotionOutcomeDto(
+                    if (exhausted) "failed" else "queued", -1, "resumeDataRefused", retryExhausted = exhausted,
+                )
+            }
             val failure = when (statusCode) {
                 401 -> DomainError.Auth.InvalidCredentials
                 403 -> DomainError.Auth.Forbidden
@@ -864,10 +872,12 @@ public class AppleDownloadClient(
         AppleDownloadStatusOutcomeDto("interrupted", "persistence", null)
     }
 
+    /** [receivedBytes]: all of the song that has arrived, with what an earlier try brought. */
     @OptIn(ExperimentalForeignApi::class)
     public fun recordResumeData(
         downloadIdentifier: String,
         data: NSData,
+        receivedBytes: Long,
         wallClockMilliseconds: Long,
     ): AppleDownloadStatusOutcomeDto = try {
         requireReconciled()
@@ -876,12 +886,17 @@ public class AppleDownloadClient(
         val row = policy.record(downloadId)
         val transcodedWithoutRanges = row?.transferQuality?.let(DownloadQuality::fromWireName)?.maxBitRateKbps != null &&
             !mp3RangesSupported()
-        if (connectionsEnrolled || transcodedWithoutRanges) policy.clearResumeData(downloadId)
-        else policy.recordResumeData(downloadId, data.toDownloadByteArray(), wallClockMilliseconds)
+        val gotFurther = if (connectionsEnrolled || transcodedWithoutRanges) {
+            policy.clearResumeData(downloadId)
+            false
+        } else {
+            policy.recordResumeData(downloadId, data.toDownloadByteArray(), wallClockMilliseconds, receivedBytes)
+        }
         val retry = policy.recordFailure(
             downloadId,
             DomainError.Transport.Unreachable,
             wallClockMilliseconds,
+            gotFurther,
         )
         val exhausted = retry?.exhausted == true
         AppleDownloadStatusOutcomeDto(
@@ -898,6 +913,7 @@ public class AppleDownloadClient(
     public fun pauseForUnmeteredNetwork(
         downloadIdentifier: String,
         resumeData: NSData?,
+        receivedBytes: Long,
         wallClockMilliseconds: Long,
     ): AppleDownloadStatusOutcomeDto = try {
         requireReconciled()
@@ -909,7 +925,7 @@ public class AppleDownloadClient(
         } else {
             resumeData.toDownloadByteArray().takeIf { it.isNotEmpty() }
         }
-        val row = policy.pauseForUnmeteredNetwork(downloadId, bytes, wallClockMilliseconds)
+        val row = policy.pauseForUnmeteredNetwork(downloadId, bytes, wallClockMilliseconds, receivedBytes)
         AppleDownloadStatusOutcomeDto(row?.state.appleState(), null, null)
     } catch (_: Throwable) {
         AppleDownloadStatusOutcomeDto("queued", "persistence", null)
@@ -958,10 +974,11 @@ public class AppleDownloadClient(
         AppleDownloadResumeOutcomeDto(null, restartFromZero = true, errorKind = "persistence")
     }
 
+    private fun wallClockNow(): Long = (platform.Foundation.NSDate().timeIntervalSince1970 * 1000).toLong()
+
     public fun rejectResumeData(downloadIdentifier: String): AppleDownloadStatusOutcomeDto = try {
         requireReconciled()
-        val now = (platform.Foundation.NSDate().timeIntervalSince1970 * 1000).toLong()
-        val retry = requireNotNull(engine).rejectResumeData(DownloadId(downloadIdentifier), now)
+        val retry = requireNotNull(engine).rejectResumeData(DownloadId(downloadIdentifier), wallClockNow())
         val exhausted = retry?.exhausted == true
         AppleDownloadStatusOutcomeDto(
             if (exhausted) "failed" else "queued",
@@ -1210,7 +1227,7 @@ public class AppleDownloadClient(
             val result = requireNotNull(offline).offlinePlaybackPlan(
                 serverId = account.providerInstanceId,
                 rawId = rawId,
-                wallClockMilliseconds = (platform.Foundation.NSDate().timeIntervalSince1970 * 1000).toLong(),
+                wallClockMilliseconds = wallClockNow(),
                 requestedQuality = quality,
                 allowLowerQualityFallback = allowLowerQualityFallback,
             )
@@ -1609,9 +1626,7 @@ public class AppleDownloadClient(
             // Downloads can reconcile before the asynchronously opened reader. Establish its
             // metadata binding now, so automatic projection cannot consume the previous user's
             // My Library. The independently acquired media epoch survives this cache purge.
-            SeenCacheStore(opened, SeenCacheWallClock {
-                (platform.Foundation.NSDate().timeIntervalSince1970 * 1000).toLong()
-            }).bind(CacheBinding(account.providerInstanceId, account.normalizedBaseUrl, account.username))
+            SeenCacheStore(opened, SeenCacheWallClock { wallClockNow() }).bind(CacheBinding(account.providerInstanceId, account.normalizedBaseUrl, account.username))
             engine = it
             offline = OfflineLibraryPolicy(opened.database, it)
         }

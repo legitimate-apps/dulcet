@@ -3570,7 +3570,11 @@ and reconciliation against a changed server item. The platform owns the **execut
   the platform, causes a restart from zero rather than a stuck row. So does every delivery that isn't
   kept (a refused sign-in, a busy server, a damaged song) and a new sign-in, since the data repeats the
   request it was cut from. On Apple it holds that request whole, credentials included (OBSERVED on
-  macOS 27): it lies as a file in the download directory, which no backup takes, and the row has a mark.
+  macOS 27): it lies as a file in the download directory, which no backup takes, the row has a mark with the
+  bytes received so far, and each start deletes the files no row asks for and those past their age. A 401 or 403
+  to such a request says nothing about today's sign-in, so the song is asked for once more from zero.
+- **Five failed tries** stop a song until it is asked for again. A try that left more of the song on the device
+  than there was before isn't counted.
 - **Apple network policy.** With Download Over Cellular off, explicit and automatic downloads
   wait for unmetered Wi-Fi or Ethernet with Low Data Mode off. Download Now allows cellular
   and Low Data Mode for the selected pending transfer, or for the pending songs in the selected
@@ -9019,7 +9023,10 @@ the system's background download service goes on by itself after 1, 2 and 4 s, a
 simulator: two cuts in one song, the file whole). The app has to go on itself only where the system ended the download for good, as
 it does when the app is swiped away (Apple's words, not tried yet). There it dropped what was loaded: with every download limited to
 Wi-Fi, which is the setting it comes with, and after a second cut. It keeps both now, until a delivery is refused or the sign-in
-changes. An account with several addresses still begins anew, because the kept request names the old one.
+changes. The system reports such an end at the next start before the app has read its rows, and there it was lost: it waits for
+them now. Five ends stopped a song even when each had brought more of it; only those that brought nothing count now. A resumed
+task counts the bytes that were there before as received too (OBSERVED on macOS 27), so the app compares with what it had kept.
+An account with several addresses still begins anew, because the kept request names the old one.
 
 **2026-12-25 — A song in a format the players don't know comes as FLAC (§12.5, §14.5).** OBSERVED in the Apple TV app
 against Dulcet Server: none of an album's WavPack songs played. The app knew no container for them and asked for

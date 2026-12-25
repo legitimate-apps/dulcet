@@ -1484,11 +1484,12 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         XCTAssertTrue(0 < first && first <= audio.count / 2 && first < second, "\(first), \(second)")
     }
 
-    /// What is left of a cut download holds the sign-in it began with. Refused once, it may not be sent again after a new one.
+    /// What is left of a cut download holds the sign-in it began with. Refused, the song is asked for once from its start, and
+    /// refused again it waits for a new sign-in.
     func testADownloadRefusedWhereItWasCutBeginsAnewAfterSigningInAgain() async throws {
         let audio = try Data(contentsOf: XCTUnwrap(Bundle(for: Self.self).url(forResource: "navidrome-reference", withExtension: "mp3")))
         let server = try ProductionPathLoopbackServer(audio: audio, answersIdentity: true)
-        server.breakOff(answers: 1, thenRefuse: 1)
+        server.breakOff(answers: 1, thenRefuse: 2)
         defer { server.stop() }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("dulcet-refused-download-\(UUID())")
         let name = "dulcet-refused-download-\(UUID()).db"
@@ -1503,14 +1504,14 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         controller.setAutomaticDownloadsEnabled(false)
         let track = rejectionTrack("cut-and-refused")
         controller.requestDownload(track)
-        try await waitUntil(timeout: .seconds(20), failureMessage: "the cut download never asked for the rest") {
-            server.rangeHeaders.count == 2 && controller.status(for: track.id) == .interrupted
+        try await waitUntil(timeout: .seconds(20), failureMessage: "the cut download never asked for the rest and then for all") {
+            server.rangeHeaders.count == 3 && controller.status(for: track.id) == .interrupted
         }
         signIn("new", generation: 2)
         try await waitUntil(timeout: .seconds(20), failureMessage: "the download never came after the new sign-in") {
             controller.status(for: track.id).isLocallyPlayable
         }
-        XCTAssertEqual(server.rangeHeaders.map { $0 == nil }, [true, false, true], "\(server.rangeHeaders)")
+        XCTAssertEqual(server.rangeHeaders.map { $0 == nil }, [true, false, true, true], "\(server.rangeHeaders)")
     }
 
     func testAnAuthorizedNativeDeliveryPromotesOfflineWithoutAnotherIdentityRequest() async throws {
