@@ -175,12 +175,12 @@ private struct DulcetHomeStart: View {
     var body: some View {
         VStack(alignment: .leading, spacing: DulcetSpacing.xl) {
             if isEmpty(newest), isEmpty(random) {
-                DulcetStateMessage(
-                    symbol: "music.note.house",
-                    title: DulcetStrings.homeEmptyTitle,
-                    action: DulcetStateAction(DulcetStrings.findMusic, isDefaultAction: false,
-                        accessibilityIdentifier: "dulcet.listenNow.findMusic") { store.navigate(to: .browse) }
-                )
+                DulcetStateMessage(symbol: "music.note.house", title: DulcetStrings.homeEmptyTitle) {
+                    DulcetStateMessageAction(action: DulcetStateAction(DulcetStrings.findMusic, isDefaultAction: false,
+                        accessibilityIdentifier: "dulcet.listenNow.findMusic") { store.navigate(to: .browse) })
+                        // Nothing else here can be pressed, so Apple TV's remote starts on it.
+                        .modifier(DulcetShelfArrivalFocus(active: true))
+                }
                 .embeddedInScrollingPage()
             }
             shelf(random, .random, title: DulcetStrings.homeRandom, all: .listenNowShelf(.random))
@@ -282,12 +282,13 @@ struct DulcetShelfArrivalFocus: ViewModifier {
         content
             .focused($focused)
             .modifier(DulcetListenNowDefaultFocus(active: active, scope: arrivalScope))
-            .onAppear { if active { claimFocus() } }
             // Shelves publish in any order. Focus the page placed follows the first shelf up; left
             // on a later one, the remote starts three shelves down with the first scrolled away.
-            .onChange(of: active) { _, isActive in
-                if isActive, arrivalFocus?.focusIsStillTheApps == true, store.readerPath.isEmpty {
-                    focused = true
+            .onAppear { if active { claimFocus() } }
+            .task(id: active) {
+                guard active else { return }
+                await dulcetHoldFocus($focused, unlessMoved: arrivalFocus) {
+                    arrivalFocus?.focusIsStillTheApps == true && store.readerPath.isEmpty
                 }
             }
             .onChange(of: arrivalFocus?.wantsSectionFocus == true) { _, wants in

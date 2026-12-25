@@ -97,6 +97,10 @@ struct DulcetListenNowHero: View {
                     .scrollTargetLayout()
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.vertical, DulcetSpacing.xs)
+#if os(tvOS)
+                    // The reason over the card in focus moves up with it.
+                    .padding(.top, DulcetSpacing.sm)
+#endif
                 }
 #if os(tvOS)
                 .focusSection()
@@ -150,7 +154,7 @@ private struct DulcetListenNowPickCard: View {
         }
         .dulcetMediaButtonStyle()
         .contextMenu { menuItems }
-        .onPlayPauseCommand(perform: togglePlay)
+        .modifier(DulcetTVPlayKey(target: playTarget, play: togglePlay))
         .dulcetTakesFocusOnReturn(to: pick.route)
         .accessibilityLabel(DulcetStrings.homePickOpen(pick.reason.text, pick.title, pick.subtitle))
         .accessibilityIdentifier("dulcet.listenNow.hero.card.\(index)")
@@ -293,6 +297,9 @@ private struct DulcetListenNowPickCard: View {
             store.sendPlaybackControl(.pause)
         } else if canStart {
             store.pressPlay(playTarget) { play() }
+        } else {
+            // The iPhone dims its button; the remote's has nothing to dim.
+            store.librarySession?.post(store.connectionTrouble ?? DulcetStrings.readerNothingPlayable)
         }
     }
 

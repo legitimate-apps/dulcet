@@ -334,6 +334,11 @@ private struct DulcetPageStatusRoom: View {
 private struct DulcetAccountStatusBar: ViewModifier {
     let serverReadFailed: Bool
     let floats: Bool
+#if os(tvOS)
+    func body(content: Content) -> some View {
+        content.dulcetPageStatus { DulcetReaderAccountBanner(serverReadFailed: serverReadFailed) }
+    }
+#else
     func body(content: Content) -> some View {
         inset(content)
             .overlay(alignment: .bottom) {
@@ -344,7 +349,7 @@ private struct DulcetAccountStatusBar: ViewModifier {
     }
 
     @ViewBuilder private func inset(_ content: Content) -> some View {
-        if #available(iOS 26.0, macOS 26.0, tvOS 26.0, *) {
+        if #available(iOS 26.0, macOS 26.0, *) {
             content.safeAreaBar(edge: .top, spacing: 0) {
                 if !floats { DulcetReaderAccountBanner(style: .clear, serverReadFailed: serverReadFailed) }
             }
@@ -354,6 +359,7 @@ private struct DulcetAccountStatusBar: ViewModifier {
             }
         }
     }
+#endif
 }
 
 /// A horizontal shelf inside a page with side insets: the scroll view spans the page's full
@@ -385,7 +391,7 @@ extension View {
     /// room for it. Apple TV, which has a focus and no pointer, states it above the page.
     func dulcetPageStatus<Status: View>(keepsRoom: Bool = true, @ViewBuilder _ status: () -> Status) -> some View {
 #if os(tvOS)
-        safeAreaInset(edge: .top, spacing: 0, content: status)
+        modifier(DulcetTVPageStatus(status: status()))
 #else
         safeAreaInset(edge: .bottom, spacing: 0) { if keepsRoom { DulcetPageStatusRoom() } }
             .overlay(alignment: .bottom, content: status)

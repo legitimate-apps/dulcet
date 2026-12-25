@@ -273,6 +273,12 @@ extension DulcetMetrics {
     static let tvPageInset: CGFloat = 0
     /// The column of pages in Apple TV's Library. Four covers stand beside it.
     static let tvLibraryColumnWidth: CGFloat = 420
+    /// The symbols of that column, so the words beside them share an edge.
+    static let tvLibrarySymbolWidth: CGFloat = 44
+    /// The playing song's bar on Apple TV: at rest, with the remote on it, and the mark that then rides on it.
+    static let tvScrubberHeight: CGFloat = 10
+    static let tvScrubberFocusedHeight: CGFloat = 16
+    static let tvScrubberKnobSize: CGFloat = 36
     /// The line with a page's name beside that column, as tall as the controls on it.
     static let tvPageHeadingHeight: CGFloat = 72
     /// Where the system's minimum layout margin steps from 16 to 20 pt: Plus and Max iPhones and
@@ -1449,9 +1455,24 @@ struct DulcetTVFocusedRowButtonStyle: ButtonStyle {
                 // Grouped, so the shadow falls from the plate alone and not from each word on it.
                 .compositingGroup()
                 .shadow(color: .black.opacity(showsFocus ? 0.45 : 0), radius: showsFocus ? 16 : 0, y: showsFocus ? 8 : 0)
-                .opacity(configuration.isPressed ? 0.7 : 1)
+                .modifier(DulcetTVPressLook(isPressed: configuration.isPressed))
                 .animation(.easeOut(duration: 0.16), value: showsFocus)
         }
+    }
+}
+
+/// A control is dimmed while Select is down. A long press that opens a menu never ends for the button (OBSERVED on tvOS 27.0
+/// with a remote's own events: the row stayed dim), so the look also goes when the remote leaves.
+struct DulcetTVPressLook: ViewModifier {
+    let isPressed: Bool
+    @Environment(\.isFocused) private var isFocused
+    @State private var isDown = false
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(isDown ? 0.7 : 1)
+            .onChange(of: isPressed) { _, pressed in isDown = pressed }
+            .onChange(of: isFocused) { isDown = false }
     }
 }
 #endif

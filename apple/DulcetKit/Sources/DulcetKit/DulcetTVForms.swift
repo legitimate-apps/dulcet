@@ -37,7 +37,8 @@ struct DulcetTVActionButtonStyle: ButtonStyle {
                 .contentShape(Capsule())
                 .scaleEffect(isFocused ? 1.06 : 1)
                 .shadow(color: .black.opacity(isFocused ? 0.45 : 0), radius: isFocused ? 14 : 0, y: isFocused ? 8 : 0)
-                .opacity(isEnabled ? (configuration.isPressed ? 0.7 : 1) : 0.45)
+                .opacity(isEnabled ? 1 : 0.45)
+                .modifier(DulcetTVPressLook(isPressed: configuration.isPressed))
                 .animation(.easeOut(duration: 0.16), value: isFocused)
         }
 
@@ -327,6 +328,25 @@ struct DulcetTVScrolledAwayReader: ViewModifier {
         }
     }
 }
+
+/// A page's status stands above it, under the bar. Further down the page it stands aside: over the covers it cut a
+/// band out of them.
+struct DulcetTVPageStatus<Status: View>: ViewModifier {
+    let status: Status
+    @State private var scrolled = false
+
+    func body(content: Content) -> some View {
+        content
+            .modifier(DulcetTVScrolledAwayReader(scrolled: $scrolled))
+            .safeAreaInset(edge: .top, spacing: 0) {
+                status
+                    .opacity(scrolled ? 0 : 1)
+                    .disabled(scrolled)
+                    .animation(.easeOut(duration: 0.16), value: scrolled)
+            }
+    }
+}
+
 /// Register a stationary, mounted scroll view at the page's real controller ancestry.
 /// A TabView background can sit outside its selected controller; registering only on
 /// its navigation controller also leaves a pushed Form's own scroll view authoritative.

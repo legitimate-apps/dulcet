@@ -457,7 +457,8 @@ struct DulcetAccountBannerFrame: ViewModifier {
             .padding(.vertical, DulcetSpacing.xs)
             .dulcetContentMarginPadding()
 #if os(tvOS)
-            .background(Color.dulcetWindow, ignoresSafeAreaEdges: [])
+            // The line goes aside on a page scrolled away; before tvOS 18 nothing tells it that.
+            .background { if #available(tvOS 18.0, *) {} else { Color.dulcetWindow } }
 #else
             .background(style == .opaque ? AnyShapeStyle(.background) : AnyShapeStyle(.clear), ignoresSafeAreaEdges: [])
 #endif
@@ -1060,17 +1061,38 @@ extension EnvironmentValues {
 }
 
 #if os(tvOS)
-/// The remote's Play on a cover plays the album or playlist, and pauses it again.
-private struct DulcetTVPlayKey: ViewModifier {
+/// The remote's Play on this control plays its music. Of nested `onPlayPauseCommand`s tvOS calls only the
+/// outermost (OBSERVED on tvOS 27.0), so the control says what it stands for while the remote rests on it,
+/// and the app's one handler asks for that (``DulcetPresentationStore/remotePlayPressed()``).
+struct DulcetTVPlayKey: ViewModifier {
+    @Environment(DulcetPresentationStore.self) private var store
+    let target: DulcetPlayTarget?
+    let play: () -> Void
+    @State private var control = UUID()
+    @FocusState private var focused: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .focused($focused)
+            .onChange(of: focused) { _, isFocused in
+                if isFocused { store.musicUnderRemote = .init(control: control, target: target, play: play) } else { leave() }
+            }
+            .onDisappear(perform: leave)
+    }
+
+    private func leave() {
+        if store.musicUnderRemote?.control == control { store.musicUnderRemote = nil }
+    }
+}
+
+private struct DulcetTVItemPlayKey: ViewModifier {
     @Environment(DulcetPresentationStore.self) private var store
     let item: DulcetReaderItem
 
     func body(content: Content) -> some View {
-        content.onPlayPauseCommand {
-            store.pressPlay(item.playbackSourceID.map { .collection(item.playbackSourceKind, $0) }) {
-                store.resolveAndPlay(item, shuffle: false)
-            }
-        }
+        content.modifier(DulcetTVPlayKey(target: item.playbackSourceID.map { .collection(item.playbackSourceKind, $0) }) {
+            store.resolveAndPlay(item, shuffle: false)
+        })
     }
 }
 #endif
@@ -1079,7 +1101,7 @@ extension View {
     /// The remote's Play on this control plays the album or playlist it stands for. Nothing elsewhere.
     @ViewBuilder func dulcetTVPlaysOnPlayPause(_ item: DulcetReaderItem) -> some View {
 #if os(tvOS)
-        if item.trackListQuery != nil { modifier(DulcetTVPlayKey(item: item)) } else { self }
+        if item.trackListQuery != nil { modifier(DulcetTVItemPlayKey(item: item)) } else { self }
 #else
         self
 #endif
@@ -1118,29 +1140,24 @@ extension View {
 private struct DulcetArrivalFocusClaim: ViewModifier {
     @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.dulcetReaderPage) private var page
+    @Environment(DulcetArrivalFocus.self) private var arrivalFocus: DulcetArrivalFocus?
     let isEnabled: Bool
     @FocusState private var focused: Bool
 
     func body(content: Content) -> some View {
         content
             .focused($focused)
-            .onAppear(perform: claim)
-            .onChange(of: isEnabled) { _, _ in claim() }
             // A page beside Library's column is there before its row is pressed.
-            .onChange(of: isArrivalTarget) { _, _ in claim() }
-            .onChange(of: focused) { _, isFocused in
-                if isFocused, isArrivalTarget { store.readerArrivalFocused() }
+            .task(id: isEnabled && isArrivalTarget) {
+                guard isEnabled, isArrivalTarget else { return }
+                await dulcetHoldFocus($focused, unlessMoved: arrivalFocus) { isArrivalTarget }
+                if !Task.isCancelled, isArrivalTarget { store.readerArrivalFocused() }
             }
     }
 
     private var isArrivalTarget: Bool {
         guard let page else { return false }
         return store.readerArrival == page && store.readerPath.last == page
-    }
-
-    private func claim() {
-        guard isEnabled, isArrivalTarget else { return }
-        focused = true
     }
 }
 
@@ -1152,33 +1169,23 @@ private struct DulcetArrivalFocusClaim: ViewModifier {
 private struct DulcetReturnFocus: ViewModifier {
     @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.dulcetReaderPage) private var page
+    @Environment(DulcetArrivalFocus.self) private var arrivalFocus: DulcetArrivalFocus?
     let route: DulcetReaderRoute?
     @FocusState private var focused: Bool
 
     func body(content: Content) -> some View {
         content
             .focused($focused)
-            .task(id: isReturnTarget) { await claim() }
+            .task(id: isReturnTarget) {
+                guard isReturnTarget else { return }
+                await dulcetHoldFocus($focused, unlessMoved: arrivalFocus) { isReturnTarget }
+                if !Task.isCancelled, isReturnTarget { store.readerReturnFocused() }
+            }
     }
 
     private var isReturnTarget: Bool {
         guard let route, let landed = store.readerReturn else { return false }
         return landed.opened == route && landed.page == page && store.readerPath.last == page
-    }
-
-    /// A claim made while the pop is still settling can be lost, and the engine then leaves focus on
-    /// the page's first control, Sort By (OBSERVED on a loaded simulator, once in two proofs). So it
-    /// claims until focus has held here for a moment, then gives up the return, within a bound that
-    /// leaves a remote free again if this control can never take focus.
-    private func claim() async {
-        var held = 0
-        for _ in 0..<20 where isReturnTarget && held < 3 {
-            focused = true
-            try? await Task.sleep(for: .milliseconds(150))
-            if Task.isCancelled { return }
-            held = focused ? held + 1 : 0
-        }
-        if isReturnTarget { store.readerReturnFocused() }
     }
 }
 #endif
@@ -2513,9 +2520,8 @@ struct DulcetReaderListPage<Content: View>: View {
 struct DulcetReaderPage<Content: View>: View {
     let title: String
     /// Apple TV's navigation bar floats its copy of the title over the content, dimmed, under
-    /// the app's own section bar. A section root keeps it (tests read the launch section from
-    /// it); a pushed page -- an album, a playlist -- already names itself in its own header, and
-    /// hides it.
+    /// the app's own section bar. A pushed page -- an album, a playlist -- already names itself in
+    /// its own header, and hides it.
     var keepsTVNavigationBar = true
     var titleInHeader = false
     /// Whether the navigation bar takes this page's name.
@@ -4407,10 +4413,11 @@ private struct DulcetLibraryNoticeOverlay: ViewModifier {
     let isActive: Bool
     @Bindable var store: DulcetPresentationStore
 
-#if os(macOS)
-    private static let edge = Alignment.bottom
-#else
+#if os(iOS)
     private static let edge = Alignment.top
+#else
+    /// On Apple TV the section bar is at the top.
+    private static let edge = Alignment.bottom
 #endif
 
     func body(content: Content) -> some View {

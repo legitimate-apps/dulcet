@@ -9,13 +9,14 @@ import SwiftUI
 // lyrics scroll calmly; a track the server has no lyrics for says so; a failure says why and
 // offers Try Again when trying again can help.
 
-/// Keeps an iPhone's or iPad's screen on while lyrics follow a playing song: nobody touches it to read along.
+/// Keeps an iPhone's or iPad's screen on, and Apple TV's screen saver away, while lyrics follow a playing song: nobody touches it to
+/// read along.
 /// A pause, another page or leaving the app gives the screen back to the system's own time.
 private struct DulcetScreenStaysOn: ViewModifier {
     /// Whether lyrics keep the screen on at all.
     static let isUsed = true
     let isWanted: Bool
-#if os(iOS)
+#if os(iOS) || os(tvOS)
     /// The system goes by it only for the app in front. The player's own hosting controller knows no scene phase.
     private var staysOn: Bool { Self.isUsed && isWanted }
 

@@ -98,7 +98,7 @@ struct DulcetTVLibraryView: View {
         let name = route.libraryRowName
         return Button { store.enterLibraryRow(route) } label: {
             HStack(spacing: DulcetSpacing.sm) {
-                Image(systemName: name.symbol).frame(width: 44)
+                Image(systemName: name.symbol).frame(width: DulcetMetrics.tvLibrarySymbolWidth)
                 Text(name.title).lineLimit(1)
                 Spacer(minLength: 0)
             }
