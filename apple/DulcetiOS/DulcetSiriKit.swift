@@ -30,17 +30,18 @@ final class DulcetSiriKitHandler: NSObject, @preconcurrency INPlayMediaIntentHan
 
     func handle(intent: INPlayMediaIntent) async -> INPlayMediaIntentResponse {
         let actions = DulcetSystemActions.shared, shuffle = intent.playShuffled ?? false
+        let repeats: DulcetRepeatMode? = switch intent.playbackRepeatMode { case .all: .all; case .one: .one; default: nil }
         do {
             let id = intent.mediaItems?.first?.identifier ?? intent.mediaContainer?.identifier ?? "anything"
             if let match = DulcetSpokenMatch(token: id) {
                 switch intent.playbackQueueLocation {
                 case .next: try await actions.add(match, next: true)
                 case .later: try await actions.add(match, next: false)
-                default: try await actions.play(match, shuffle: shuffle)
+                default: try await actions.play(match, shuffle: shuffle, repeats: repeats)
                 }
             } else {
                 let wish: DulcetSpokenWish = switch id { case "library": .library; case "favourites": .favourites; case "similar": .similar; default: .anything }
-                try await actions.play(wish, shuffle: shuffle)
+                try await actions.play(wish, shuffle: shuffle, repeats: repeats)
             }
             return INPlayMediaIntentResponse(code: .success, userActivity: nil)
         } catch {

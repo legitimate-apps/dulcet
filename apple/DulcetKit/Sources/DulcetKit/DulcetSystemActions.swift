@@ -6,6 +6,8 @@ public final class DulcetSystemActions {
     public static let shared = DulcetSystemActions()
     public weak var store: DulcetPresentationStore?
     public init(store: DulcetPresentationStore? = nil) { self.store = store }
+    /// What was found last, with its song: the system asks for it to be played a moment later, by its token.
+    var lastFound: DulcetSpokenMatch?
 
     public enum Failure: LocalizedError {
         case connect, nothingPlaying, notFound, ambiguous, unavailable, changedAccount
@@ -36,9 +38,9 @@ public final class DulcetSystemActions {
         if !favourite, !session.setFavourite(target, favourite: true) { throw Failure.unavailable }
     }
 
-    /// `patience`: how many twentieths of a second it may take.
-    public func window(_ query: DulcetLibraryQuery, minimumCount: Int = 0, patience: Int = 300) async throws -> DulcetLibraryWindow {
-        let session = try await readySession()
+    /// `patience`: how many twentieths of a second it may take. `known`: the session, where it may still be connecting.
+    public func window(_ query: DulcetLibraryQuery, minimumCount: Int = 0, patience: Int = 300, in known: DulcetLibrarySession? = nil) async throws -> DulcetLibraryWindow {
+        let session = if let known { known } else { try await readySession() }
         let generation = session.readerGeneration
         var latest: DulcetLibraryWindow?
         guard let reader = session.reader else { throw Failure.connect }
@@ -213,9 +215,10 @@ public final class DulcetSystemActions {
         throw Failure.unavailable
     }
 
-    func readySession() async throws -> DulcetLibrarySession {
+    /// With a `patience` the session is handed over once that is over, connected or not: what is on the device plays without the server.
+    func readySession(patience: Int? = nil) async throws -> DulcetLibrarySession {
         var prepared = false
-        for _ in 0..<200 {
+        for turn in 0..<200 {
             try Task.checkCancellation()
             if let store, !prepared {
                 prepared = true
@@ -223,7 +226,7 @@ public final class DulcetSystemActions {
                 if store.librarySession?.account == nil, store.snapshot.accountConnection != .connecting { throw Failure.connect }
             }
             if let session = store?.librarySession, session.reader != nil,
-               store?.snapshot.accountConnection != .connecting { return session }
+               store?.snapshot.accountConnection != .connecting || patience.map({ turn >= $0 }) == true { return session }
             try await Task.sleep(for: .milliseconds(50))
         }
         throw Failure.connect

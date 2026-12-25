@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 
 /// Music somebody asked for out loud, as Siri writes it down: "Johnny Cash", "Hurt by Johnny Cash",
 /// "my road trip playlist".
@@ -240,7 +241,8 @@ enum DulcetSpokenMatching {
                     near = max(near, 0.97 * max(closeness(request.name, title + " " + artist), closeness(request.name, artist + " " + title)))
                 }
                 guard near >= accepted else { continue }
-                let rank = near + preference(match)
+                // "Black Album" is nearer to one of that name than to the album "Black".
+                let rank = near + preference(match) + 0.0005 * Double(min(request.name.count, 30))
                 if rank > (best?.rank ?? 0) { best = (match, near, rank) }
             }
         }
@@ -249,6 +251,7 @@ enum DulcetSpokenMatching {
 }
 
 private extension DulcetSpokenMatch {
+    var sourceID: DulcetProviderItemID? { kind == .song || kind == .genre ? nil : id }
     var source: DulcetPlaybackQueueSourceKind {
         switch kind {
         case .song: .search
@@ -260,9 +263,77 @@ private extension DulcetSpokenMatch {
     }
 }
 
+/// One looking: asks several places at once and keeps the best answer so far.
+@MainActor
+private final class DulcetSpokenLooking {
+    private let requests: [DulcetSpokenRequest]
+    private let session: DulcetLibrarySession
+    private let generation: Int
+    private let deadline: ContinuousClock.Instant
+    private var known: [DulcetSpokenMatch] = []
+    private var arrived: [[DulcetSpokenMatch]?] = []
+    /// The place in `arrived` up to which nothing is waited for any more, and those before it that had not answered.
+    private var counted = 0
+    private var late: [Int] = []
+    /// Answers that may not be complete, for when time runs out.
+    private var spare: [DulcetSpokenMatch] = []
+    private var asking: [Task<Void, Never>] = []
+    private(set) var best: DulcetSpokenMatch?
+    private(set) var closeness = 0.0
+
+    init(_ requests: [DulcetSpokenRequest], session: DulcetLibrarySession, deadline: ContinuousClock.Instant) {
+        (self.requests, self.session, self.deadline) = (requests, session, deadline)
+        generation = session.readerGeneration
+    }
+
+    func know(_ matches: [DulcetSpokenMatch]) { known += matches }
+
+    func keepSpare(_ matches: [DulcetSpokenMatch]) { spare += matches }
+
+    func ask(_ place: @escaping @MainActor () async -> [DulcetSpokenMatch]) {
+        let index = arrived.count
+        arrived.append(nil)
+        asking.append(Task { arrived[index] = await place() })
+    }
+
+    func end() { asking.forEach { $0.cancel() } }
+
+    /// The first answer near enough, taking the places in the order they were asked. Nil when none is, or when time is up:
+    /// then `best` is the best of all that came.
+    func answer(atLeast enough: Double, within limit: Duration? = nil) async throws -> DulcetSpokenMatch? {
+        let end = limit.map { min(deadline, .now + $0) } ?? deadline
+        while true {
+            let isLate = ContinuousClock.now >= end
+            var new = known + late.flatMap { arrived[$0] ?? [] }
+            known = []
+            late.removeAll { arrived[$0] != nil }
+            while counted < arrived.count, let matches = arrived[counted] {
+                new += matches
+                counted += 1
+            }
+            if isLate {
+                new += arrived[counted...].flatMap { $0 ?? [] }
+                late += (counted..<arrived.count).filter { arrived[$0] == nil }
+                counted = arrived.count
+                if end == deadline { new += spare }
+            }
+            if !new.isEmpty {
+                let requests = requests, before = best.map { [$0] } ?? [], among = new
+                let nearest = await Task.detached(priority: .userInitiated) { DulcetSpokenMatching.best(for: requests, among: before + among) }.value
+                (best, closeness) = (nearest?.match, nearest?.closeness ?? 0)
+            }
+            try Task.checkCancellation()
+            guard session.readerGeneration == generation else { throw DulcetSystemActions.Failure.changedAccount }
+            if closeness >= enough { return best }
+            if isLate || counted == arrived.count { return nil }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+    }
+}
+
 extension DulcetSystemActions {
     /// Plays the nearest thing to what was asked for, and never asks back: somebody may be driving.
-    public func play(_ wish: DulcetSpokenWish, shuffle: Bool = false) async throws {
+    public func play(_ wish: DulcetSpokenWish, shuffle: Bool = false, repeats: DulcetRepeatMode? = nil) async throws {
         switch wish {
         case .anything: try await playSomething()
         case .library: try await shuffleLibrary()
@@ -270,54 +341,68 @@ extension DulcetSystemActions {
         case .similar: try await playSimilar()
         case let .music(requests):
             guard let match = try await find(requests) else { throw Failure.notFound }
-            try await play(match, shuffle: shuffle)
+            return try await play(match, shuffle: shuffle, repeats: repeats)
         }
+        await setRepeat(repeats)
     }
 
-    /// My Library first, then the Server Library; without the server only what is on this device.
-    public func find(_ requests: [DulcetSpokenRequest]) async throws -> DulcetSpokenMatch? {
-        let session = try await readySession()
-        let generation = session.readerGeneration
-        func checked(_ found: (match: DulcetSpokenMatch, closeness: Double)?) throws -> (match: DulcetSpokenMatch, closeness: Double)? {
-            try Task.checkCancellation()
-            guard session.readerGeneration == generation else { throw Failure.changedAccount }
-            return found
-        }
-        guard session.serverAnswers else {
-            var here: [DulcetSpokenMatch] = []
-            for list in [DulcetLibraryQuery.downloadedPlaylists, .downloadedArtists, .downloadedAlbums, .downloaded] {
-                here += ((try? await window(list, patience: 40))?.items ?? []).compactMap { .init($0, isOwn: true) }
-            }
-            return try checked(await Self.nearest(requests, among: here))?.match
-        }
-        var known: [DulcetSpokenMatch] = []
-        let mine = session.myLibrary
-        if mine.availability == .available { known += (mine.artists + mine.albums + mine.songs).compactMap { .init($0, isOwn: true) } }
-        known += ((try? await window(.playlists, patience: 60))?.items ?? []).compactMap { .init($0, isOwn: false) }
-        var best = try checked(await Self.nearest(requests, among: known))
-        if let best, best.closeness >= DulcetSpokenMatching.certain { return best.match }
+    private static let log = Logger(subsystem: "com.legitimateapps.dulcet", category: "SpokenMusic")
 
+    /// How long all the looking may take. Siri gives an app ten seconds, and its start counts too.
+    static let searchLimit = Duration.seconds(5)
+
+    /// My Library first, then the Server Library; without the server only what is on this device.
+    /// After `searchLimit` the best there is by then is the answer.
+    public func find(_ requests: [DulcetSpokenRequest]) async throws -> DulcetSpokenMatch? {
+        let deadline = ContinuousClock.now + Self.searchLimit
+        let session = try await readySession(patience: 0)
+        let looking = DulcetSpokenLooking(requests, session: session, deadline: deadline)
+        defer { looking.end() }
+
+        // What the person added is on the device, so it is there before the server is.
+        while session.myLibrary.availability == .unknown, ContinuousClock.now < deadline - .seconds(3.5) { try await Task.sleep(for: .milliseconds(25)) }
+        let mine = session.myLibrary
+        if mine.availability == .available, !session.isDeviceOffline, isConnecting || session.serverAnswers { looking.know((mine.artists + mine.albums + mine.songs).compactMap { .init($0, isOwn: true) }) }
+        looking.ask { [self] in ((try? await window(.playlists, patience: 100, in: session))?.items ?? []).compactMap { .init($0, isOwn: false) } }
+        if let match = try await looking.answer(atLeast: DulcetSpokenMatching.certain, within: .seconds(1)) { return found(match) }
+
+        while isConnecting, !session.isDeviceOffline, ContinuousClock.now < deadline - .seconds(2) { try await Task.sleep(for: .milliseconds(25)) }
+        guard session.serverAnswers else {
+            for list in [DulcetLibraryQuery.downloadedArtists, .downloadedAlbums, .downloaded] {
+                looking.ask { [self] in ((try? await window(list, patience: 100, in: session))?.items ?? []).compactMap { .init($0, isOwn: true) } }
+            }
+            return found(try await looking.answer(atLeast: DulcetSpokenMatching.certain) ?? looking.best)
+        }
+
+        // The likeliest words first. All are asked at once; an answer counts when those before it are in.
         // The last readings are the ones with what is said around a name taken off.
+        let named = requests.sorted { ($0.artist == nil ? 1 : 0) < ($1.artist == nil ? 1 : 0) }
         var asked: Set<String> = []
-        func ask(_ words: [String]) async throws {
+        func search(_ words: [String]) {
             for text in words where asked.insert(text.lowercased()).inserted {
-                known += try await found(text).compactMap { .init($0) }
-                best = try checked(await Self.nearest(requests, among: known))
-                if let best, best.closeness >= DulcetSpokenMatching.certain { return }
+                looking.ask { [self] in ((try? await rows(for: text, in: session) { looking.keepSpare($0.compactMap { .init($0) }) }) ?? []).compactMap { .init($0) } }
             }
         }
-        let named = requests.sorted { ($0.artist == nil ? 1 : 0) < ($1.artist == nil ? 1 : 0) }
-        try await ask(Array(named.flatMap { request in request.artist.map { ["\(request.name) \($0)", request.name] } ?? [request.name] }.prefix(4)))
-        if let best, best.closeness >= DulcetSpokenMatching.certain { return best.match }
+        search(Array(named.flatMap { request in request.artist.map { ["\(request.name) \($0)", request.name] } ?? [request.name] }.prefix(4)))
+        if let match = try await looking.answer(atLeast: DulcetSpokenMatching.certain) { return found(match) }
+        if looking.closeness >= 0.85 { return found(looking.best) }
 
         // Nothing is called that. Every artist's name is compared, and what single words of it find.
-        known += ((try? await window(.artists, minimumCount: 5_000, patience: 60))?.items ?? []).compactMap { .init($0, isOwn: false) }
-        known += ((try? await window(.genres, patience: 40))?.items ?? []).compactMap { .init($0, isOwn: false) }
-        best = try checked(await Self.nearest(requests, among: known))
-        if let best, best.closeness >= 0.85 { return best.match }
         let words = Set(requests.flatMap { DulcetSpokenMatching.plain($0.name).split(separator: " ").map(String.init) }.filter { $0.count > 3 })
-        try await ask(Array(words.sorted { ($0.count, $0) > ($1.count, $1) }.prefix(2)))
-        return best?.match
+        search(Array(words.sorted { ($0.count, $0) > ($1.count, $1) }.prefix(2)))
+        looking.ask { [self] in ((try? await window(.genres, patience: 100, in: session))?.items ?? []).compactMap { .init($0, isOwn: false) } }
+        looking.ask { [self] in
+            ((try? await window(.artists, minimumCount: 5_000, patience: 100, in: session))?.items ?? []).compactMap { .init($0, isOwn: false) }
+        }
+        return found(try await looking.answer(atLeast: DulcetSpokenMatching.certain) ?? looking.best)
+    }
+
+    private var isConnecting: Bool { store?.snapshot.accountConnection == .connecting }
+
+    private func found(_ match: DulcetSpokenMatch?) -> DulcetSpokenMatch? {
+        lastFound = match
+        Self.log.notice("start stage spoken found \(match?.kind.rawValue ?? "nothing", privacy: .public) own=\(match?.isOwn ?? false, privacy: .public)")
+        return match
     }
 
     /// Words for a thing whose kind is known: what is said around the name doesn't change the kind.
@@ -326,76 +411,131 @@ extension DulcetSystemActions {
         return try await find(requests.filter { $0.kind == nil || $0.kind == kind }.map { .init(name: $0.name, artist: $0.artist, kind: kind) })
     }
 
-    private nonisolated static func nearest(_ requests: [DulcetSpokenRequest], among matches: [DulcetSpokenMatch]) async
-        -> (match: DulcetSpokenMatch, closeness: Double)? {
-        await Task.detached(priority: .userInitiated) { DulcetSpokenMatching.best(for: requests, among: matches) }.value
-    }
-
-    /// What Search finds for `text`: everything once the server has answered, or what there is after three seconds.
-    private func found(_ text: String) async throws -> [DulcetReaderSearchRow] {
-        guard let session = store?.librarySession else { throw Failure.connect }
+    /// What Search finds for `text`, once the server has answered. `onDevice` hears what the device alone knows.
+    private func rows(for text: String, in session: DulcetLibrarySession, onDevice: @MainActor ([DulcetReaderSearchRow]) -> Void = { _ in }) async throws -> [DulcetReaderSearchRow] {
         var latest: DulcetReaderSearchPublication?
         guard let subscription = session.subscribeSearch(onPublication: { latest = $0 }) else { throw Failure.connect }
         defer { subscription.close() }
         subscription.updateQuery(text)
-        for _ in 0..<60 {
-            try Task.checkCancellation()
-            if let latest, latest.query == text, latest.scope != .deviceWhileServerPending || !latest.serverPending { break }
-            try await Task.sleep(for: .milliseconds(50))
+        var told = false
+        for _ in 0..<240 {
+            if let latest, latest.query == text {
+                if latest.scope != .deviceWhileServerPending || !latest.serverPending { return latest.rankedRows }
+                if !told, !latest.rankedRows.isEmpty { told = true; onDevice(latest.rankedRows) }
+            }
+            try await Task.sleep(for: .milliseconds(25))
         }
-        guard let latest, latest.query == text else { return [] }
-        return latest.rankedRows
+        return latest?.query == text ? latest?.rankedRows ?? [] : []
     }
 
-    public func play(_ match: DulcetSpokenMatch, shuffle: Bool = false) async throws {
+    public func play(_ match: DulcetSpokenMatch, shuffle: Bool = false, repeats: DulcetRepeatMode? = nil) async throws {
         // Asking for an artist every morning shouldn't start with the same song every morning.
-        try enqueue(try await songs(of: match), kind: match.source, name: match.title, id: match.source == .search || match.source == .library ? nil : match.id,
-                    shuffle: shuffle || match.kind == .artist || match.kind == .genre)
+        let shuffle = shuffle || match.kind == .artist || match.kind == .genre
+        var songs = try await songs(of: match)
+        Self.log.notice("start stage spoken songs \(songs.first.count, privacy: .public)")
+        try enqueue(songs.first, kind: match.source, name: match.title, id: match.sourceID, shuffle: shuffle)
+        await setRepeat(repeats)
+        guard let rest = songs.rest else { return }
+        let queued = Set(songs.first.map(\.id))
+        songs.rest = nil
+        Task { [weak store] in
+            for await more in rest {
+                // Something else may play by now.
+                guard let store, let player = store.snapshot.nowPlaying, queued.contains(player.current.id) || player.queue.contains(where: { queued.contains($0.id) }),
+                      player.sourceDisplayName == match.title else { return }
+                store.editQueue(.goOn(.init(tracks: shuffle ? more.shuffled() : more, sourceKind: match.source, sourceID: match.sourceID, sourceDisplayName: match.title),
+                                       keepingHeard: DulcetQueueFeeder.keptHeard))
+            }
+        }
+    }
+
+    private func setRepeat(_ wanted: DulcetRepeatMode?) async {
+        guard let store, let wanted else { return }
+        for _ in 0..<60 {
+            guard let mode = store.snapshot.nowPlaying?.repeatMode, mode != wanted else {
+                if store.snapshot.nowPlaying != nil { return }
+                try? await Task.sleep(for: .milliseconds(50))
+                continue
+            }
+            store.sendPlaybackControl(.cycleRepeat)
+            try? await Task.sleep(for: .milliseconds(50))
+        }
     }
 
     /// "Play Hurt next."
     public func add(_ match: DulcetSpokenMatch, next: Bool) async throws {
         let songs = try await songs(of: match)
-        guard let store, !songs.isEmpty else { throw Failure.unavailable }
-        let addition = DulcetQueueAddition(tracks: songs, sourceKind: match.source, sourceID: match.source == .search || match.source == .library ? nil : match.id,
-                                           sourceDisplayName: match.title)
+        var tracks = songs.first
+        if let rest = songs.rest { for await more in rest { tracks += more } }
+        guard let store, !tracks.isEmpty else { throw Failure.unavailable }
+        let addition = DulcetQueueAddition(tracks: tracks, sourceKind: match.source, sourceID: match.sourceID, sourceDisplayName: match.title)
         store.editQueue(next ? .playNext(addition) : .playLater(addition))
     }
 
-    private func songs(of match: DulcetSpokenMatch) async throws -> [DulcetTrack] {
-        let session = try await readySession()
-        guard match.id.providerInstanceID == session.account?.providerInstanceID else { throw Failure.changedAccount }
-        let raw = match.id.rawID, online = session.serverAnswers
-        switch match.kind {
-        case .song:
-            if let track = match.track { return [track] }
-            // Named by its token alone.
-            guard let row = try await found(match.title).first(where: { $0.id == match.id && !$0.isUnavailableOffline }),
-                  let track = row.result.playableTrack else { throw Failure.unavailable }
-            return [track]
-        case .album: return try await window(online ? .album(rawID: raw) : .downloadedAlbum(rawID: raw)).playableTracks
-        case .playlist: return try await window(.playlist(rawID: raw)).playableTracks
-        case .genre: return try await window(.songsByGenre(match.title)).playableTracks
-        case .artist: return try await songs(of: match, online: online)
-        }
+    /// What can start now, and what comes behind it.
+    private struct Songs {
+        var first: [DulcetTrack]
+        var rest: AsyncStream<[DulcetTrack]>?
     }
 
-    private func songs(of artist: DulcetSpokenMatch, online: Bool) async throws -> [DulcetTrack] {
-        guard online else {
-            let name = DulcetSpokenMatching.plain(artist.title)
-            return try await window(.downloaded).playableTracks.filter { $0.artistNames.contains { DulcetSpokenMatching.plain($0) == name } }
+    private func songs(of match: DulcetSpokenMatch) async throws -> Songs {
+        let session = try await readySession(patience: 0)
+        guard match.id.providerInstanceID == session.account?.providerInstanceID else { throw Failure.changedAccount }
+        if match.kind == .song, let track = match.track ?? (lastFound?.id == match.id ? lastFound?.track : nil) { return .init(first: [track]) }
+        if match.kind == .artist { return try await songs(ofArtist: match, in: session) }
+        let raw = match.id.rawID
+        let query: DulcetLibraryQuery
+        switch match.kind {
+        case .album: query = session.isDeviceOffline ? .downloadedAlbum(rawID: raw) : .album(rawID: raw)
+        case .playlist: query = .playlist(rawID: raw)
+        case .genre: query = .songsByGenre(match.title)
+        case .song, .artist:
+            // A song named by its token alone.
+            await untilConnected(session)
+            guard let row = try await rows(for: match.title, in: session).first(where: { $0.id == match.id && !$0.isUnavailableOffline }),
+                  let track = row.result.playableTrack else { throw Failure.unavailable }
+            return .init(first: [track])
         }
-        if let top = try? await window(.artistTopSongs(rawID: artist.id.rawID), patience: 80).playableTracks, !top.isEmpty { return top }
-        var tracks: [DulcetTrack] = []
-        for album in try await window(.artist(rawID: artist.id.rawID)).items.filter({ $0.kind == .album }).prefix(10) {
-            tracks += (try? await window(.album(rawID: album.id.rawID), patience: 60).playableTracks) ?? []
+        // What the device has of it doesn't wait for the server.
+        if isConnecting, let here = try? await window(query, patience: 10, in: session).playableTracks, !here.isEmpty { return .init(first: here) }
+        await untilConnected(session)
+        return .init(first: try await window(query, patience: 120, in: session).playableTracks)
+    }
+
+    /// For at most three seconds.
+    private func untilConnected(_ session: DulcetLibrarySession) async {
+        for _ in 0..<120 where isConnecting && !session.isDeviceOffline { try? await Task.sleep(for: .milliseconds(25)) }
+    }
+
+    /// The artist's top songs, or those of My Library when the server takes longer than two seconds.
+    private func songs(ofArtist artist: DulcetSpokenMatch, in session: DulcetLibrarySession) async throws -> Songs {
+        let raw = artist.id.rawID, name = DulcetSpokenMatching.plain(artist.title)
+        func of(_ tracks: [DulcetTrack]) -> [DulcetTrack] { tracks.filter { $0.artistNames.contains { DulcetSpokenMatching.plain($0) == name } } }
+        if !session.isDeviceOffline {
+            if let top = try? await window(.artistTopSongs(rawID: raw), patience: 40, in: session).playableTracks, !top.isEmpty { return .init(first: top) }
         }
-        return tracks
+        let own = of(session.myLibrary.songs.filter { !$0.isUnavailableOffline }.compactMap(\.playableTrack))
+        if !own.isEmpty { return .init(first: own) }
+        await untilConnected(session)
+        guard session.serverAnswers else { return .init(first: of(try await window(.downloaded, patience: 60, in: session).playableTracks)) }
+        let albums = try await window(.artist(rawID: raw), patience: 60, in: session).items.filter { $0.kind == .album }.prefix(10)
+        let (stream, arrivals) = AsyncStream.makeStream(of: [DulcetTrack].self)
+        guard !albums.isEmpty else { throw Failure.unavailable }
+        var open = albums.count
+        for album in albums {
+            Task {
+                if let tracks = try? await window(.album(rawID: album.id.rawID), in: session).playableTracks, !tracks.isEmpty { arrivals.yield(tracks) }
+                open -= 1
+                if open == 0 { arrivals.finish() }
+            }
+        }
+        var iterator = stream.makeAsyncIterator()
+        return .init(first: await iterator.next() ?? [], rest: stream)
     }
 
     /// Goes on where the music stopped, or shuffles the library where nothing did.
     public func playSomething() async throws {
-        _ = try await readySession()
+        _ = try await readySession(patience: 40)
         guard let store else { throw Failure.connect }
         if store.snapshot.nowPlaying != nil { store.sendPlaybackControl(.play) } else { try await shuffleLibrary() }
     }

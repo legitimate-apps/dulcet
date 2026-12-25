@@ -14,7 +14,7 @@ import Testing
         match(.artist, "Gorillaz"), match(.artist, "Guns N’ Roses"), match(.artist, "John Mayer"), match(.artist, "Jon Bellion"),
         match(.song, "Hurt", "Nine Inch Nails"), match(.song, "Hurt", "Johnny Cash"), match(.song, "Ring of Fire", "Johnny Cash"),
         match(.song, "Stand by Me", "Ben E. King"), match(.song, "Thriller", "Michael Jackson"), match(.song, "Yesterday - Remastered 2009", "The Beatles"),
-        match(.album, "Thriller", "Michael Jackson"), match(.album, "The Black Album", "Jay-Z"), match(.album, "Abbey Road", "The Beatles"),
+        match(.album, "Thriller", "Michael Jackson"), match(.album, "Black", "Dierks Bentley"), match(.album, "The Black Album", "Jay-Z"), match(.album, "Abbey Road", "The Beatles"),
         match(.album, "Red Moon in Venus", "Kali Uchis"), match(.playlist, "Road Trip", own: true), match(.playlist, "Road Trip 2024"),
         match(.playlist, "Christmas Mix"), match(.genre, "Jazz"), match(.genre, "Hip-Hop")
     ]

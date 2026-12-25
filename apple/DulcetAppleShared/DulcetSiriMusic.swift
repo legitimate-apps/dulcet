@@ -30,14 +30,16 @@ struct DulcetPlayAudioIntent: AudioPlaybackIntent {
 
     @MainActor func perform() async throws -> some IntentResult {
         let actions = DulcetSystemActions.shared, shuffle = playbackAttributes.contains(.shuffle)
+        let isOneSong = if case .song = audioEntity { true } else { false }
+        let repeats: DulcetRepeatMode? = playbackAttributes.contains(.repeat) ? (isOneSong ? .one : .all) : nil
         if let match = audioEntity.match {
             switch queueLocation {
             case .next?: try await actions.add(match, next: true)
             case .tail?: try await actions.add(match, next: false)
-            case nil: try await actions.play(match, shuffle: shuffle)
+            case nil: try await actions.play(match, shuffle: shuffle, repeats: repeats)
             }
         } else {
-            try await actions.play(audioEntity.wish, shuffle: shuffle)
+            try await actions.play(audioEntity.wish, shuffle: shuffle, repeats: repeats)
         }
         return .result()
     }
