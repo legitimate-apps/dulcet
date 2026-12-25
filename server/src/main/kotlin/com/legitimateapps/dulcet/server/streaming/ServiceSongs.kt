@@ -3,11 +3,15 @@ package com.legitimateapps.dulcet.server.streaming
 import com.legitimateapps.dulcet.server.discover.SongTitles
 import com.legitimateapps.dulcet.server.DailyTurn
 import com.legitimateapps.dulcet.server.ServerContext
+import com.legitimateapps.dulcet.server.USER_AGENT
 import com.legitimateapps.dulcet.server.api.Call
 import com.legitimateapps.dulcet.server.api.Node
 import com.legitimateapps.dulcet.server.api.SubsonicError
 import com.legitimateapps.dulcet.server.api.parseRange
 import com.legitimateapps.dulcet.server.db.Db
+import com.legitimateapps.dulcet.server.discover.CoverArtClient
+import com.legitimateapps.dulcet.server.discover.PinnedImageHttp
+import com.legitimateapps.dulcet.server.media.Artwork
 import com.legitimateapps.dulcet.server.media.Image
 import com.legitimateapps.dulcet.server.media.TranscodeBusyException
 import io.ktor.http.ContentType
@@ -34,11 +38,14 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.slf4j.LoggerFactory
+import java.net.InetAddress
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.time.Duration
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 import java.util.UUID
 
 /** What a log may say of [error]: of our own failures the text, of all others only what kind they are. */
@@ -517,15 +524,36 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
     fun isShown(userId: String, id: String) = id.startsWith(NewSongs.FIND) && finder?.cover(userId, id) != null
 
     suspend fun cover(userId: String, id: String, size: Int?): Image? {
-        val url = (if (id.startsWith(NewSongs.FIND)) finder?.cover(userId, id) else find(userId, id)?.cover) ?: return null
-        val original = covers[url] ?: run {
-            val response = http.sendAsync(HttpRequest.newBuilder(URI(url)).timeout(Duration.ofSeconds(15)).build(), HttpResponse.BodyHandlers.ofInputStream()).await()
-            val bytes = withContext(Dispatchers.IO) { response.body().use { it.readNBytes(MAX_COVER + 1) } }
-            if (response.statusCode() != 200 || bytes.size > MAX_COVER) return null
-            covers.put(url, Image(bytes, com.legitimateapps.dulcet.server.media.Artwork.sniff(bytes)))
+        val (exists, url) = if (id.startsWith(NewSongs.FIND)) {
+            val found = finder?.cover(userId, id)
+            (found != null) to found
+        } else {
+            val found = find(userId, id)
+            (found != null) to found?.cover
         }
+        if (!exists) return null
+        val original = url?.let { fetchCover(it) } ?: return ctx.artwork.placeholder(size).cachedFor(Artwork.STAND_IN_CACHE_SECONDS)
         if (size == null || size <= 0) return original
         return covers["$size $url"] ?: covers.put("$size $url", withContext(Dispatchers.Default) { ctx.artwork.shrunk(original, size) })
+    }
+
+    internal suspend fun fetchCover(url: String): Image? {
+        covers[url]?.let { return it }
+        val uri = runCatching { URI(url) }.getOrNull() ?: return null
+        if (!uri.scheme.equals("https", true) || uri.host == null || uri.rawUserInfo != null || uri.rawFragment != null ||
+            (uri.port != -1 && uri.port != 443) || url.length > 8192) return null
+        val addresses = withContext(Dispatchers.IO) {
+            try { CompletableFuture.supplyAsync { InetAddress.getAllByName(uri.host) }.get(5, TimeUnit.SECONDS) }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { null }
+        } ?: return null
+        if (addresses.isEmpty() || addresses.any { !CoverArtClient.publicAddress(it) }) return null
+        val response = try {
+            PinnedImageHttp.get(uri, addresses.first(), MAX_COVER, USER_AGENT, 15_000L)
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { return null }
+        if (response.status != 200) return null
+        val contentType = runCatching { CoverArtClient.imageType(response.body) }.getOrNull() ?: return null
+        return covers.put(url, Image(response.body, contentType))
     }
 
     override fun close() { scope.cancel() }

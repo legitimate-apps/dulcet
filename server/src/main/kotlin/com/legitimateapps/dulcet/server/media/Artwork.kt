@@ -400,7 +400,7 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         return Image(bytes, "image/jpeg")
     }
 
-    private fun placeholder(size: Int?): Image {
+    internal fun placeholder(size: Int?): Image {
         val edge = (size ?: 600).coerceIn(16, 1200)
         val cached = cacheFolder.resolve("art").resolve("placeholder_$edge.png")
         readIfPresent(cached)?.let { return Image(it, "image/png") }
