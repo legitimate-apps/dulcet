@@ -993,6 +993,7 @@
 "join.panel.title" = "Already have Dulcet on another device?";
 "join.panel.body" = "Open Account there and choose Add a Device. Scan this, or type the code.";
 "join.panel.qr" = "Square code for Dulcet on your other device";
+"join.newCode" = "New Code";
 "join.continueThere" = "Continue on your other device";
 "join.tooManyTries" = "That wasn’t the code. Check that you chose the right device.";
 "join.yourOtherDevice" = "your other device";

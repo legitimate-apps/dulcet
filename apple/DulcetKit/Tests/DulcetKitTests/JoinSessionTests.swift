@@ -170,6 +170,14 @@ struct JoinSessionTests {
         let last = screen.show()!
         #expect(screen.attempt(last) { 1 } == 1)
         #expect(screen.attempt(last) { 1 } == nil, "Works once")
+        let typed = screen.show()!
+        screen.typing(true)
+        clock.now += JoinScreen.lifetime
+        #expect(screen.show() == typed, "Doesn't change under the fingers")
+        #expect(wrong(typed))
+        clock.now += JoinScreen.lifetime
+        #expect(screen.show() != typed, "Ten minutes are the end")
+        screen.typing(false)
     }
 
     @Test func aFoundNameLeadsOnlyToDevicesAtHome() throws {

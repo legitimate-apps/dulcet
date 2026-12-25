@@ -50,7 +50,7 @@ struct DulcetJoinQR: View {
 }
 
 /// What a new television or Mac shows: whoever is signed in elsewhere scans the square or types the code there. Nothing until somebody
-/// could come in with it, and nothing the remote stops on.
+/// could come in with it, and nothing the remote stops on but a new code after too many wrong tries.
 struct DulcetJoinPanel: View {
     let joining: DulcetJoining
 #if os(tvOS)
@@ -69,7 +69,9 @@ struct DulcetJoinPanel: View {
             } else if let ticket = joining.ticket {
                 if case .ended(let how) = joining.step { words(DulcetStrings.joinPanelTitle, how) } else { words(DulcetStrings.joinPanelTitle, DulcetStrings.joinPanelBody) }
                 DulcetJoinQR(text: ticket, side: DulcetMetrics.joinSquareSize)
-                if let digits = joining.digits { DulcetJoinDigits(digits: digits, size: DulcetMetrics.joinDigitsSize) }
+                if let digits = joining.digits { DulcetJoinDigits(digits: digits, size: DulcetMetrics.joinDigitsSize) } else {
+                    Button(DulcetStrings.joinNewCode) { joining.newCode() }.accessibilityIdentifier("dulcet.join.newCode")
+                }
             } else if case .ended(let how) = joining.step {
                 words(DulcetStrings.joinPanelTitle, how)
             } else if joining.isAway {

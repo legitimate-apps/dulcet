@@ -1263,6 +1263,7 @@ extension DulcetStrings {
     static let joinPanelTitle = text("join.panel.title", "Already have Dulcet on another device?")
     static let joinPanelBody = text("join.panel.body", "Open Account there and choose Add a Device. Scan this, or type the code.")
     static let joinPanelQR = text("join.panel.qr", "Square code for Dulcet on your other device")
+    static let joinNewCode = text("join.newCode", "New Code")
     static let joinContinueThere = text("join.continueThere", "Continue on your other device")
     static let joinTooManyTries = text("join.tooManyTries", "That wasn’t the code. Check that you chose the right device.")
     static let joinYourOtherDevice = text("join.yourOtherDevice", "your other device")
