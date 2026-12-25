@@ -69,6 +69,10 @@ public object AndroidServerIdentity {
     } }
     internal fun isRejected(id: String): Boolean = id in rejected
     public fun isVerified(id: String): Boolean = id in mutableVerified.value && !isRejected(id)
+    private fun preservesVerified(error: DomainError): Boolean =
+        error == DomainError.Transport.Unreachable ||
+            error == DomainError.Transport.Timeout ||
+            error == DomainError.Transport.Cancelled
     internal suspend fun validate(
         id: String,
         // Narrow race-test seam after the decision lock, before registry lookup and dispatch.
@@ -98,7 +102,7 @@ public object AndroidServerIdentity {
                         // cannot reach this branch; ordinary matching probes keep accepted work valid.
                         if (rejected.remove(id)) retireAuthorization(id)
                         mutableVerified.update { it + id }
-                    } else mutableVerified.update { it - id }
+                    } else if (!preservesVerified(error)) mutableVerified.update { it - id }
                     if (id in rejected) DomainError.Protocol.ServerIdentityChanged else error
                 }
             }
@@ -114,7 +118,11 @@ public object AndroidServerIdentity {
             }
         } catch (failure: Throwable) {
             synchronized(validationLock) {
-                if (generations[id] == generation) mutableVerified.update { it - id }
+                if (generations[id] == generation &&
+                    failure !is java.io.IOException &&
+                    failure !is kotlinx.coroutines.CancellationException) {
+                    mutableVerified.update { it - id }
+                }
             }
             throw failure
         } finally {

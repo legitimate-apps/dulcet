@@ -263,6 +263,35 @@ class AndroidHttpPlaybackResourceTest {
         }
     }
 
+    /** A better line came: the hanging ask is cut and asked again. Cut too often it is a lost line, which the player waits out, never "stopped". */
+    @Test fun anAskWeCutOurselvesIsAskedAgainAndCountsAsALostLine() {
+        ServerSocket(0, 8, InetAddress.getByName("127.0.0.1")).use { silent ->
+            val url = "http://127.0.0.1:${silent.localPort}"
+            val account = PlaybackEndpointAccount("silent-server", url, USER, PASSWORD, true)
+            val authorizer = AuthenticatedEndpointClient(AuthenticatedEndpointCredentials(url, USER, PASSWORD, true), "playback-resource-test")
+            val plan = playbackPlan()
+            val factory = AndroidPlaybackDataSourceFactory(plan, AndroidHttpPlaybackResource(account, plan, authorizer))
+            val source = factory.createDataSource()
+            val asked = java.util.concurrent.atomic.AtomicInteger()
+            val held = CopyOnWriteArrayList<Socket>()
+            kotlin.concurrent.thread(isDaemon = true) {
+                try {
+                    while (true) {
+                        val client = silent.accept(); held += client
+                        if (client.getInputStream().read() >= 0) { asked.incrementAndGet(); factory.wakeRetries(topologyChanged = true) }
+                    }
+                } catch (_: java.io.IOException) { }
+            }
+            try {
+                val failure = assertFailsWith<AndroidPlaybackIOException> {
+                    source.open(DataSpec.Builder().setUri(Uri.parse("dulcet://resource")).build())
+                }
+                assertEquals<Any>(DomainError.Transport.Unreachable to true, failure.error to failure.cutByUs)
+                assertTrue(asked.get() >= 3, "asked ${asked.get()} times")
+            } finally { held.forEach { it.close() }; source.close(); authorizer.close() }
+        }
+    }
+
     @Test fun aCappedStreamAsksForNoEstimateAndACutOffBodyFailsRatherThanEnding() {
         val body = MP3.copyOf(23_385)
         WireServer { WireReply(200, body, declaredLength = 24_576, contentType = "audio/mpeg") }.use { server ->
