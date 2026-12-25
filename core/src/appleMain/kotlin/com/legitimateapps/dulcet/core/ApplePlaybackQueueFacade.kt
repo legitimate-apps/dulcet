@@ -421,15 +421,26 @@ public class ApplePlaybackQueueClient private constructor(
             val authorization = identityDatabaseName?.let {
                 AppleLibraryReaderIdentityAuthorization.capture(it, account.providerInstanceId)
             } ?: AppleLibraryReaderIdentityAuthorization()
+            val identityClockOrigin = TimeSource.Monotonic.markNow()
+            val identityCache = PlayIdentityCache(
+                check = {
+                    val error = ServerIdentityGate(database, account.providerInstanceId,
+                        AccountConnectionRequest(account.normalizedBaseUrl, account.username, account.password, account.allowLocalHttp)).validate()
+                    if (error == DomainError.Protocol.ServerIdentityChanged) authorization.reject()
+                    error
+                },
+                clock = OutboxMonotonicClock { identityClockOrigin.elapsedNow() },
+            )
             installDelivery(
                 serverId = ServerId(account.providerInstanceId),
                 sender = ScrobbleEndpointSender(account, authorization::currentToken),
                 outbox = PersistentScrobbleOutbox(database, ApplePlaybackWallClock),
                 validateServerIdentity = {
-                    val error = ServerIdentityGate(database, account.providerInstanceId,
-                        AccountConnectionRequest(account.normalizedBaseUrl, account.username, account.password, account.allowLocalHttp)).validate()
-                    if (error == DomainError.Protocol.ServerIdentityChanged) authorization.reject()
-                    if (authorization.currentToken() == null) DomainError.Protocol.ServerIdentityChanged else error
+                    if (authorization.currentToken() == null) DomainError.Protocol.ServerIdentityChanged
+                    else {
+                        val error = identityCache.validate()
+                        if (authorization.currentToken() == null) DomainError.Protocol.ServerIdentityChanged else error
+                    }
                 },
             )
             ApplePlaybackDeliveryConfigurationOutcomeDto(true, null)

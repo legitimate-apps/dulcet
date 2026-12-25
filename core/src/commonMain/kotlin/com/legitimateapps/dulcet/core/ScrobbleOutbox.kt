@@ -543,3 +543,29 @@ internal val OUTBOX_RETENTION: Duration = 30.days
 
 /** The longest the outbox waits between two attempts, whatever the backoff or `Retry-After` says. */
 internal val OUTBOX_RETRY_CEILING: Duration = 5.minutes
+
+/**
+ * Reuses a positive server-identity check for play delivery while the network connection stays the
+ * same and at most [ttl] has passed. Negative answers are never kept.
+ */
+internal class PlayIdentityCache(
+    private val check: suspend () -> DomainError?,
+    private val connections: () -> Long = ConnectionNetworkEvents::connections,
+    private val clock: OutboxMonotonicClock,
+    private val ttl: Duration = 30.minutes,
+) {
+    private data class Validated(val connection: Long, val at: Duration)
+    private val gate = Mutex()
+    private var last: Validated? = null
+
+    suspend fun validate(): DomainError? = gate.withLock {
+        val now = clock.now()
+        val connection = connections()
+        val valid = last
+        if (valid != null && valid.connection == connection && now - valid.at < ttl) return null
+        last = null
+        val error = check()
+        if (error == null) last = Validated(connection, clock.now())
+        error
+    }
+}

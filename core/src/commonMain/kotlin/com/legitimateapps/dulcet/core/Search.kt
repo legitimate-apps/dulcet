@@ -40,6 +40,7 @@ public data class SearchResultItem(
     val atmos: Boolean = false,
     val trackGainDb: Double? = null,
     val trackPeak: Double? = null,
+    val sourceBitRateKbps: Int? = null,
 )
 
 public data class SearchPageRequest(
@@ -137,6 +138,10 @@ public class ServerSearch private constructor(
                 )
             }
             val parsed = parseResults(request.providerInstanceId, envelope.payload)
+            KnownSourceBitRates.shared.rememberAll(
+                request.providerInstanceId,
+                parsed.tracks.mapNotNull { t -> t.sourceBitRateKbps?.let { t.id.rawId to it } },
+            )
             SearchPageResult.Loaded(
                 SearchPage(
                     results = rankResults(request.query, parsed.all),
@@ -1063,6 +1068,7 @@ private fun parseResults(
             atmos = track.hasAtmosMix(),
             trackGainDb = track.songGainDb(),
             trackPeak = track.songPeak(),
+            sourceBitRateKbps = track.searchInt("bitRate")?.takeIf { it > 0 },
             mediaSourceId = null,
             artworkKey = track.searchOptionalOpaqueId("coverArt"),
             albumRawId = track.searchOptionalOpaqueId("albumId"),

@@ -1351,6 +1351,13 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 
     func setServerAvailable(_ available: Bool) {
         guard hasIdentityAuthority else { return }
+        if available && serverAvailable {
+            // The reader can finish connecting after playback already considers the server
+            // available; only retry unread or unnamed queue rows in that case.
+            restoreUnreadSelection()
+            fillQueueMetadata(afresh: true)
+            return
+        }
         Self.log.notice("server available=\(available, privacy: .public)")
         let returned = available && !serverAvailable
         let lost = serverAvailable && !available
@@ -3096,7 +3103,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             // Resolution can merely construct a URL. Remote playback progress, unlike a local
             // retry or a stale/preloaded event, demonstrates a successful current wire attempt.
             if currentRemoteAttemptID == attemptID.rawValue, session.phase == Self.progressingPhase,
-               networkAvailable, wireClient != nil {
+               networkAvailable, wireClient != nil, !serverAvailable {
                 setServerAvailable(true)
             }
             resetRouteRecovery()
