@@ -342,12 +342,18 @@ fun Application.dulcetModule(ctx: ServerContext) {
 
 private val log = LoggerFactory.getLogger("dulcet-server")
 
+/** Why the server doesn't start: a password that stands in our own examples is known to everybody. */
+internal fun refusal(env: Map<String, String>): String? =
+    if (env["DULCET_ADMIN_PASSWORD"]?.trim()?.lowercase()?.replace('-', ' ') != "change me") null
+    else "Dulcet Server doesn't start with the example's password: write your own in the line DULCET_ADMIN_PASSWORD (in compose.yml, or wherever you set it), and start it again."
+
 fun main(argv: Array<String>) {
     val positional = argv.filterNot { it.startsWith("--") }
     val options = argv.filter { it.startsWith("--") }.associate { option ->
         val body = option.removePrefix("--")
         if ('=' in body) body.substringBefore('=') to body.substringAfter('=') else body to "true"
     }
+    refusal(System.getenv())?.let { System.err.println(it); exitProcess(2) }
     val config = Config.load(options)
     Files.createDirectories(config.dataFolder)
     val db = Db.open(config.dataFolder.resolve("dulcet.db"))
