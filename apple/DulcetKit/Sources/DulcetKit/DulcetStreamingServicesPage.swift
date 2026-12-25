@@ -331,7 +331,7 @@ private struct DulcetStreamingStepSheet: View {
 
     private func send() {
         services.answer((services.step?.fields ?? []).filter { $0.kind != .note }.compactMap { field in
-            (typed[field.id] ?? field.value).map { .init(key: field.id, value: field.kind == .secret || field.kind == .text ? $0.trimmingCharacters(in: .whitespacesAndNewlines) : $0, isSwitch: field.kind == .switch) }
+            (typed[field.id] ?? field.value).map { .init(key: field.id, value: field.kind == .text ? $0.trimmingCharacters(in: .whitespacesAndNewlines) : field.kind == .secret ? $0.trimmingCharacters(in: .newlines) : $0, isSwitch: field.kind == .switch) }
         })
     }
 }

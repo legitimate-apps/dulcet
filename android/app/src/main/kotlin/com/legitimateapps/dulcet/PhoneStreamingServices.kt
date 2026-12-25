@@ -214,7 +214,7 @@ private fun StreamingStepPage(services: StreamingServicesSession, step: Streamin
         }, actions = {
             if (step.type == "form" && signInUrl == null) TextButton({
                 services.answer(step.fields.filter { it.type != "note" }.mapNotNull { field ->
-                    value(field)?.let { StreamingAnswer(field.key, if (field.type == "text" || field.type == "secret") it.trim() else it, field.type == "switch") }
+                    value(field)?.let { StreamingAnswer(field.key, if (field.type == "text") it.trim() else if (field.type == "secret") it.trim('\n', '\r') else it, field.type == "switch") }
                 })
             }, Modifier.testTag("streaming.step.send"), enabled = complete && !sending) { Text(stringResource(R.string.connect)) }
         })

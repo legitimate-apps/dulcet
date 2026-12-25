@@ -347,6 +347,8 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         return song(userId, row, track, source)
     }
 
+    /** With what Music Assistant split off it: a live take is no studio one. */
+    private fun title(track: JsonObject) = name(track).let { name -> track.text("version")?.trim()?.takeIf { it.isNotEmpty() && !name.contains(it, true) }?.let { "$name ($it)" } ?: name }
     private fun name(track: JsonObject) = track.text("name").orEmpty().replace(UNSEEN, "").trim()
     private fun isrc(track: JsonObject) = (track["external_ids"] as? kotlinx.serialization.json.JsonArray).orEmpty()
         .mapNotNull { it as? kotlinx.serialization.json.JsonArray }.firstOrNull { (it.firstOrNull() as? JsonPrimitive)?.content == "isrc" }?.let { (it[1] as JsonPrimitive).content }
@@ -355,13 +357,13 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
     /** The one of [found] that is [row]: the same recording by its number, else the same title and version, as long and by the artist. */
     private fun same(found: List<JsonObject>, row: OpenSongRow) = found.firstOrNull { row.isrc != null && isrc(it).equals(row.isrc, true) }
         ?: found.firstOrNull { track ->
-            SongTitles.work(name(track)) == SongTitles.work(row.title) && SongTitles.sameVersion(name(track), row.title) && abs(seconds(track) - row.seconds) <= 4 &&
+            SongTitles.work(name(track)) == SongTitles.work(row.title) && SongTitles.sameVersion(title(track), row.title) && abs(seconds(track) - row.seconds) <= 4 &&
                 track["artists"].objects().any { SongTitles.sameArtist(it.text("name").orEmpty(), row.artist) }
         }
 
     /** The one of an album's [songs] that is [row]. Its title says which it is there; the length only tells two of one title apart. */
     private fun onAlbum(songs: List<JsonObject>, row: OpenSongRow) = songs.firstOrNull { row.isrc != null && isrc(it).equals(row.isrc, true) }
-        ?: songs.filter { SongTitles.work(name(it)) == SongTitles.work(row.title) && SongTitles.sameVersion(name(it), row.title) }.minByOrNull { abs(seconds(it) - row.seconds) }
+        ?: songs.filter { SongTitles.work(name(it)) == SongTitles.work(row.title) && SongTitles.sameVersion(title(it), row.title) }.minByOrNull { abs(seconds(it) - row.seconds) }
 
     /** The songs of one album, each at the first service whose edition has it, for each of [rows] its own or null; nothing where no service has the album. */
     internal suspend fun album(userId: String, title: String, artist: String, tracks: Int?, rows: List<OpenSongRow>): List<ServiceSong?>? {
@@ -396,7 +398,7 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         val album = track["album"] as? JsonObject ?: on
         val images = ((track["metadata"] as? JsonObject)?.get("images").objects() + listOfNotNull(track["image"] as? JsonObject, album?.get("image") as? JsonObject) + (on?.get("metadata") as? JsonObject)?.get("images").objects() + listOfNotNull(on?.get("image") as? JsonObject)).mapNotNull { it.text("path") }
         return ServiceSong(
-            "", userId, source.service, "${source.instance}://track/${at(track, source)}", name(track), track["artists"].objects().map(::name).filter(String::isNotEmpty).joinToString(", "),
+            "", userId, source.service, "${source.instance}://track/${at(track, source)}", title(track), track["artists"].objects().map(::name).filter(String::isNotEmpty).joinToString(", "),
             album?.let(::name).orEmpty(), seconds(track),
             // SoundCloud names no recording, and a request needs one.
             isrc(track) ?: row.isrc, images.firstOrNull { it.startsWith("https://") } ?: row.cover, (album?.get("year") as? JsonPrimitive)?.intOrNull,

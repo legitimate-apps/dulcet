@@ -322,7 +322,7 @@ public final class DulcetStreamingServices {
 
     /// Shows a step; true when there is nothing to wait for.
     private func show(_ now: DulcetStreamingStep) async -> Bool {
-        let isNew = step?.kind != now.kind || step?.url != now.url
+        let isNew = step?.kind != now.kind || step?.url != now.url || step?.code != now.code
         switch now.kind {
         case .done:
             end()
