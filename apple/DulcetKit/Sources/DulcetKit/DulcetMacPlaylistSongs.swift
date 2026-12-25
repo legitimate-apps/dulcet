@@ -160,7 +160,9 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
                     if store.songSelection.selected != nil { tellSelection(in: rows) }
                     if items.map(\.id) == arranged?.map(\.id) { arranged = nil }
                 }
-                .task(id: store.songSelection.songToReveal) { await reveal(store.songSelection.songToReveal, in: rows, proxy) }
+                .task(id: Reveal(song: store.songSelection.songToReveal, finds: !words.isEmpty)) {
+                    await reveal(store.songSelection.songToReveal, in: rows, of: all, proxy)
+                }
             }
         }
         .background(Color.dulcetWindow)
@@ -272,9 +274,18 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
             tracks.map(\.id.rawID), title: tracks.count == 1 ? tracks[0].title : DulcetStrings.trackCount(tracks.count)))
     }
 
-    /// Go to Current Song.
-    private func reveal(_ song: DulcetProviderItemID?, in rows: [Row], _ proxy: ScrollViewProxy) async {
-        guard let song, let row = rows.first(where: { $0.item.id == song }) else { return }
+    private struct Reveal: Hashable {
+        let song: DulcetProviderItemID?
+        let finds: Bool
+    }
+
+    /// Go to Current Song. A song that Find leaves out is shown once Find is empty again.
+    private func reveal(_ song: DulcetProviderItemID?, in rows: [Row], of all: [Row], _ proxy: ScrollViewProxy) async {
+        guard let song else { return }
+        guard let row = rows.first(where: { $0.item.id == song }) else {
+            if all.contains(where: { $0.item.id == song }) { typed = "" }
+            return
+        }
         proxy.scrollTo(row.id, anchor: .center)
         hasKeyboard = true
         selection = [row.id]

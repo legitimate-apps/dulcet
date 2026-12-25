@@ -57,7 +57,7 @@ struct DulcetNowPlayingView: View {
     @State private var largeCoverSize = DulcetNowPlayingView.lyricsHeaderArtworkSize
     @Namespace private var coverPlaces
 #endif
-    @State private var scrubPreview: (selection: ScrubSelection, seconds: Double)?
+    @State private var scrubPreview: (selection: DulcetScrubSelection, seconds: Double)?
     /// Whether this entry has buffered long enough to say so (``DulcetBufferingCue``).
     @State private var bufferingCueShown = false
     @State private var showingQueue = false
@@ -363,7 +363,7 @@ struct DulcetNowPlayingView: View {
     }
 
     private var calmWait: CalmWait {
-        CalmWait(canCome: growsCalm && player.isPlaying && scrubPreview?.selection != ScrubSelection(player)
+        CalmWait(canCome: growsCalm && player.isPlaying && scrubPreview?.selection != DulcetScrubSelection(player)
                      && !showingLyrics && !showingQueue && !remoteIsElsewhere && !voiceOverRuns && !dynamicTypeSize.isAccessibilitySize,
                  // A song that ends by itself leaves the calm alone.
                  uses: remoteUses, song: isCalm ? nil : player.current.id)
@@ -1362,7 +1362,7 @@ struct DulcetNowPlayingView: View {
             // From the first moment, also while the song is still opening: nothing below it moves when it starts.
             // The state is read here, so a scrub redraws the player; the position is read
             // inside, so a playback tick redraws only the progress and the times.
-            let preview = scrubPreview?.selection == ScrubSelection(player) ? scrubPreview?.seconds : nil
+            let preview = scrubPreview?.selection == DulcetScrubSelection(player) ? scrubPreview?.seconds : nil
             let cueShown = bufferingCueShown
             DulcetLivePlaybackTime(store: store) { elapsed in
                 progressRows(seconds: displayedSeconds(elapsed: elapsed, preview: preview), cueShown: cueShown)
@@ -1450,7 +1450,7 @@ struct DulcetNowPlayingView: View {
     private func playbackProgressIndicator(seconds: Double) -> some View {
 #if os(tvOS)
         DulcetTVScrubber(value: scrubValue(player.duration == nil ? 0 : seconds), duration: durationSeconds,
-                         song: ScrubSelection(player), isSeekable: canScrub, onEditingChanged: scrubEditingChanged) {
+                         song: DulcetScrubSelection(player), isSeekable: canScrub, onEditingChanged: scrubEditingChanged) {
             onControl(player.isPlaying ? .pause : .play)
         }
         .onDisappear { scrubPreview = nil }
@@ -1465,7 +1465,7 @@ struct DulcetNowPlayingView: View {
                 in: 0...durationSeconds,
                 onEditingChanged: scrubEditingChanged
             )
-            .id(ScrubSelection(player))
+            .id(DulcetScrubSelection(player))
             .opacity(0.65)
 #if os(iOS)
             .dulcetPlayerGestureRegion()
@@ -1490,24 +1490,14 @@ struct DulcetNowPlayingView: View {
     private var canScrub: Bool { player.seekability == .seekable && player.duration != nil }
 #endif
 
-    private struct ScrubSelection: Hashable {
-        let sessionID: DulcetPlaybackSessionID?
-        let trackID: DulcetProviderItemID
-
-        init(_ player: DulcetNowPlaying) {
-            sessionID = player.sessionID
-            trackID = player.current.id
-        }
-    }
-
     private func scrubValue(_ seconds: Double) -> Binding<Double> {
-        Binding(get: { seconds }, set: { scrubPreview = (ScrubSelection(player), $0) })
+        Binding(get: { seconds }, set: { scrubPreview = (DulcetScrubSelection(player), $0) })
     }
 
     private func scrubEditingChanged(_ editing: Bool) {
-        guard !editing, let preview = scrubPreview, preview.selection == ScrubSelection(player) else { return }
+        guard !editing, let preview = scrubPreview, preview.selection == DulcetScrubSelection(player) else { return }
         scrubPreview = nil
-        guard let current = store.snapshot.nowPlaying, preview.selection == ScrubSelection(current) else { return }
+        guard let current = store.snapshot.nowPlaying, preview.selection == DulcetScrubSelection(current) else { return }
         onControl(.seek(.milliseconds(Int64((preview.seconds * 1_000).rounded()))))
     }
 
@@ -1928,3 +1918,14 @@ struct DulcetNowPlayingSheet: View {
 #endif
 
 #endif
+
+/// The song a scrubber was taken hold of on, so that letting go never moves the one after it.
+struct DulcetScrubSelection: Hashable {
+    let sessionID: DulcetPlaybackSessionID?
+    let trackID: DulcetProviderItemID
+
+    init(_ player: DulcetNowPlaying) {
+        sessionID = player.sessionID
+        trackID = player.current.id
+    }
+}
