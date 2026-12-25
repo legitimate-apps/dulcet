@@ -57,6 +57,14 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         private const val FAME = 0.8
         /** A station opens on one of this many of its best-known songs. */
         private const val OPENERS = 60
+        /** How much more an artist somebody plays a lot comes up in Your Station: 1 would be by the plays alone, 0 all the same. */
+        private const val LOYALTY = 0.75
+        /** What a starred or well-rated song says, in songs played nine times. */
+        private const val STAR = 3.0
+        /** What a song added to the library says, beside the artist they play most. */
+        private const val ADDED = 0.01
+        /** Your Station opens on one of this many artists. */
+        private const val OPENING_ARTISTS = 12
         private const val ONCE = 0.25
         private const val OUTSIDE = 20.0
         private const val SEVERAL = 4
@@ -173,6 +181,16 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         val refused = HashSet<Song>()
         val startedAlbums = LinkedHashMap<String, Long>()
         val artists = HashMap<String, Double>()
+        /**
+         * Whose artists these are, the most played at 1: what is played here again and again, starred or
+         * rated, and as much again for what is known of their listening elsewhere. A single added song
+         * counts [ADDED]. One heard once was as likely a station's choice, and says nothing until they
+         * come back to the artist or hear several of its songs.
+         */
+        val loyalty = HashMap<String, Double>()
+        private val again = HashMap<String, Double>()
+        private val once = HashMap<String, Int>()
+        private val added = HashMap<String, Double>()
 
         init {
             ctx.db.read {
@@ -190,19 +208,23 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
                             if (plays > 0 || starred || rating > 0) known.add(song)
                             if (rating in 1..2) refused.add(song)
                             if (plays + liking > 0) liked.merge(song, plays.toDouble() + liking, Double::plus)
+                            if (rating !in 1..2 && !song.christmas) {
+                                val weight = (if (plays > 1) sqrt(plays.toDouble()) else 0.0) + if (liking > 0) STAR else 0.0
+                                if (weight > 0) again.merge(song.artistId, weight, Double::plus) else if (plays == 1) once.merge(song.artistId, 1, Int::plus)
+                            }
                             if (plays > 0) library.albumOf[id]?.let { album -> startedAlbums.merge(album, played, ::maxOf) }
                         }
-                        "artist" -> if (id in library.artists) { if (liking > 0) artists.merge(id, liking.toDouble(), Double::plus); if (rating in 1..2) artists.merge(id, -1e9, Double::plus) }
-                        "album" -> library.albumTracks[id]?.firstOrNull()?.let { if (liking > 0) artists.merge(it.song.artistId, liking.toDouble(), Double::plus) }
+                        "artist" -> if (id in library.artists) { if (liking > 0) { artists.merge(id, liking.toDouble(), Double::plus); again.merge(id, STAR, Double::plus) }; if (rating in 1..2) artists.merge(id, -1e9, Double::plus) }
+                        "album" -> library.albumTracks[id]?.firstOrNull()?.let { if (liking > 0) { artists.merge(it.song.artistId, liking.toDouble(), Double::plus); again.merge(it.song.artistId, STAR, Double::plus) } }
                         else -> Unit
                     }
                 }
                 query("SELECT item_type,item_id FROM library_item WHERE user_id=? AND added<=?", user, since) {
                     val id = it.string("item_id")
                     when (it.string("item_type")) {
-                        "song" -> library.songOf[id]?.let { song -> known.add(song); liked.merge(song, 1.0, Double::plus) }
-                        "album" -> library.albumTracks[id]?.let { own -> own.forEach { pick -> known.add(pick.song) }; own.firstOrNull()?.let { pick -> artists.merge(pick.song.artistId, 2.0, Double::plus) } }
-                        "artist" -> if (id in library.artists) artists.merge(id, 2.0, Double::plus)
+                        "song" -> library.songOf[id]?.let { song -> known.add(song); liked.merge(song, 1.0, Double::plus); added.merge(song.artistId, 1.0, Double::plus) }
+                        "album" -> library.albumTracks[id]?.let { own -> own.forEach { pick -> known.add(pick.song) }; own.firstOrNull()?.let { pick -> artists.merge(pick.song.artistId, 2.0, Double::plus); added.merge(pick.song.artistId, 2.0, Double::plus) } }
+                        "artist" -> if (id in library.artists) { artists.merge(id, 2.0, Double::plus); added.merge(id, 2.0, Double::plus) }
                         else -> Unit
                     }
                 }
@@ -215,7 +237,16 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
                 library.artists.values.forEach { artist -> outside[SongTitles.artist(artist.name)]?.let { artists.merge(artist.id, it * scale, Double::plus) } }
             }
             artists.keys.retainAll { it in library.artists && artists.getValue(it) > 0 }
+            for ((artist, songs) in once) if (artist in again || songs >= SEVERAL) again.merge(artist, ONCE * songs, Double::plus)
+            again.values.maxOrNull()?.let { most -> again.forEach { (artist, weight) -> loyalty.merge(artist, weight / most, Double::plus) } }
+            outside.values.maxOrNull()?.let { most -> library.artists.values.forEach { artist -> outside[SongTitles.artist(artist.name)]?.let { loyalty.merge(artist.id, it / most, Double::plus) } } }
+            added.forEach { (artist, songs) -> loyalty.merge(artist, ADDED * sqrt(songs), Double::plus) }
+            loyalty.keys.retainAll { it in artists }
+            // Somebody who has only heard this and that: then that is what is known.
+            if (loyalty.isEmpty()) artists.forEach { (artist, weight) -> loyalty[artist] = weight }
         }
+        /** The artists they play, strongest first. */
+        val loyal: List<String> = loyalty.entries.sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }.thenBy { it.key }).map { it.key }
         /** The caller's artists, strongest first. */
         val ranked: List<String> = artists.entries.sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }.thenBy { it.key }).map { it.key }
     }
@@ -427,23 +458,33 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
     }
     private fun id(artistId: String) = "artist:$artistId"
 
-    /** Near half what the caller plays and the songs beside it, the rest by artists similar to theirs. */
+    /**
+     * Near half what the caller plays and the songs beside it, the rest by artists similar to theirs.
+     * Where a service brings songs they have never heard, those are every other one already, and what
+     * the library adds is nearly all theirs: otherwise three songs in four would be strangers.
+     */
     private fun yourStation(library: RadioLibrary, user: String) = Station("you", "Your Station") { session, count ->
         val listener = Listener(library, user, session.since)
         val season = christmas(session.since)
-        val seeds = listener.ranked.take(SEEDS)
+        val seeds = listener.loyal.take(SEEDS)
         var known = 0L
         val closeness = HashMap<String, Double>()
         seeds.forEachIndexed { i, seed ->
             val answer = if (session.similar != null && session.similar shr i and 1L == 0L) null else answer(library, seed)
             if (answer != null) known = known or (1L shl i)
-            similar(library, library.artists.getValue(seed), answer).forEach { (id, close) -> if (id !in listener.artists) closeness.merge(id, close * sqrt(listener.artists.getValue(seed)), Double::plus) }
+            similar(library, library.artists.getValue(seed), answer).forEach { (id, close) -> if (id !in listener.artists) closeness.merge(id, close * sqrt(listener.loyalty.getValue(seed)), Double::plus) }
         }
         fun picks(artists: Collection<String>) = artists.flatMap { id -> library.artists.getValue(id).songs }.filter { it !in listener.refused }.map { it.pick }
-        val familiar = lane(picks(listener.ranked), 1.0, season, { 1 + 2 * sqrt(listener.liked[it] ?: 0.0) }) { id, _ -> sqrt(listener.artists.getValue(id)) }
+        // A hundred artists with one added song each must not drown out the ten somebody plays every day.
+        val familiar = lane(picks(listener.loyal), 1.0, season, { 1 + 2 * sqrt(listener.liked[it] ?: 0.0) }) { id, _ -> listener.loyalty.getValue(id).pow(LOYALTY) }
         val others = lane(picks(closeness.keys), HITS, season) { id, fame -> closeness.getValue(id) * (fame + 100).pow(0.3) }
         val turn = DailyTurn(session.seed("you", -1))
-        play(session, "you", listOf(familiar, others), count, familiar.picks.filter { it.song in listener.liked }.toSet()) { if (it == 0) 0 else turn.order(listOf(0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1), { lane -> "$it $lane" }, { 1.0 }).first() } to known
+        val lanes = if (ctx.serviceSongs.brings(user)) listOf(0, 0, 0, 0, 0, 0, 0, 1) else listOf(0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1)
+        // It opens on a song by one of the artists they play most: one they came back to, or one the artist is known for.
+        val favourites = listener.loyal.take(OPENING_ARTISTS).toSet()
+        val theirs = familiar.picks.filter { it.song.artistId in favourites }
+        val opening = theirs.filterTo(HashSet()) { (listener.liked[it.song] ?: 0.0) > 1 } + theirs.groupBy { it.song.artistId }.values.flatMap { own -> best(own, 3) }
+        play(session, "you", listOf(familiar, others), count, opening) { if (it == 0) 0 else turn.order(lanes, { lane -> "$it $lane" }, { 1.0 }).first() } to known
     }
 
     /** Well-known songs the caller has not played, starred, rated or added in any version. */

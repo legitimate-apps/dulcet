@@ -92,6 +92,8 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
 
     /** Whether [userId] gets songs from a service. */
     private fun connected(userId: String) = !services?.of(userId).isNullOrEmpty()
+    /** Whether [userId]'s stations also get songs the library doesn't have. */
+    fun brings(userId: String) = finder != null && connected(userId)
     /** Whether a single account uses what belongs to nobody at Music Assistant, so that what was played there was played by them. */
     internal val onlyOne = settings?.users?.size == 1
 
