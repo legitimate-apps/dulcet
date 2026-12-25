@@ -15,6 +15,7 @@ import java.nio.file.Files
 import java.time.Duration
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 /** Real sockets pin the trust decision to the actual numeric loopback peer. */
 class TrustedProxyIntegrationTest {
@@ -126,9 +127,21 @@ class TrustedProxyIntegrationTest {
         Fixture("127.0.0.1").use { fixture ->
             fixture.lock { listOf("CF-Connecting-IP" to "2001:db8:0:0:0:0:0:1") }
             assertEquals("failed", fixture.rest("correct-password", listOf("CF-Connecting-IP" to "2001:db8::1")))
-            assertEquals("ok", fixture.rest("correct-password", listOf("CF-Connecting-IP" to "2001:db8::2")))
+            assertEquals("failed", fixture.rest("correct-password", listOf("CF-Connecting-IP" to "2001:db8::2")), "One line has a whole /64 of addresses")
+            assertEquals("ok", fixture.rest("correct-password", listOf("CF-Connecting-IP" to "2001:db8:0:1::2")))
             fixture.lock { listOf("CF-Connecting-IP" to "198.51.100.1") }
             assertEquals("failed", fixture.rest("correct-password", listOf("CF-Connecting-IP" to "::ffff:198.51.100.1")))
+        }
+    }
+
+    @Test fun `guesses from many networks stop at the account and leave whoever was in alone`() {
+        Fixture("127.0.0.1").use { fixture ->
+            fun from(network: Int) = listOf("CF-Connecting-IP" to "2001:db8:0:${network.toString(16)}::1")
+            assertEquals("ok", fixture.rest("correct-password", from(1000)))
+            repeat(30) { network -> fixture.lock { from(network) } }
+            assertEquals("ok", fixture.rest("correct-password", from(1000)))
+            val stranger = fixture.request("/rest/ping?u=Listener&p=correct-password&v=1.16.1&c=proxy-test&f=json", from(1001))
+            assertTrue("\"code\":0" in stranger.body(), "Not a wrong password, which would end a sign-in: ${stranger.body()}")
         }
     }
 

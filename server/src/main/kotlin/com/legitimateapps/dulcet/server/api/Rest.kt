@@ -131,6 +131,24 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
         failures[peer] = ((prior?.first ?: 0) + 1) to (prior?.second ?: System.nanoTime())
     }
 
+    /** Wrong passwords for one account from everywhere, and the networks that got into it since the server started. */
+    private val guesses = LinkedHashMap<String, Pair<Int, Long>>()
+    private val letIn = object : LinkedHashMap<String, Unit>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: Map.Entry<String, Unit>) = size > 4096
+    }
+
+    /** Somebody with many addresses is stopped here, and whoever was in before goes on listening meanwhile. */
+    private fun besieged(peer: String, account: String): Boolean = synchronized(guesses) {
+        val entry = guesses[account] ?: return@synchronized false
+        if (System.nanoTime() - entry.second >= 60_000_000_000L) { guesses.remove(account); false }
+        else entry.first >= ACCOUNT_GUESSES && "$peer $account" !in letIn
+    }
+    private fun recordGuess(account: String) = synchronized(guesses) {
+        if (guesses.size >= 4096 && account !in guesses) guesses.remove(guesses.keys.first())
+        val prior = guesses[account]?.takeIf { System.nanoTime() - it.second < 60_000_000_000L }
+        guesses[account] = ((prior?.first ?: 0) + 1) to (prior?.second ?: System.nanoTime())
+    }
+
     fun install(route: Route) {
         route.route("/rest/{method}") {
             handle { dispatch(call) }
@@ -199,7 +217,7 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
             return
         }
         val reply: Node = try {
-            val peer = clientAddresses.resolve(call)
+            val peer = clientAddresses.bucketKey(call)
             suspend fun answer(): Reply {
                 val device = if (method in open) null else device(merged, key)
                 val user = device?.user ?: if (method in open) anonymous else authenticate(merged, peer)
@@ -277,19 +295,23 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
         val salt = one("s")
         val password = one("p")
         if (blocked(peer)) throw SubsonicError.wrongCredentials
+        val account = name.lowercase()
+        // Not as a wrong password: an app would ask its person to sign in again.
+        if (besieged(peer, account)) throw SubsonicError(0, "Too many attempts, try again in a minute")
         val outcome = when {
             token != null && salt != null -> users.authenticateToken(name, token, salt)
             password != null -> users.authenticatePassword(name, password)
             else -> throw SubsonicError(10, "Required parameter is missing: p or t and s")
         }
         return when (outcome) {
-            is AuthOutcome.Ok -> outcome.user
-            AuthOutcome.WrongCredentials -> { recordFailure(peer); throw SubsonicError.wrongCredentials }
+            is AuthOutcome.Ok -> outcome.user.also { synchronized(guesses) { letIn["$peer $account"] = Unit } }
+            AuthOutcome.WrongCredentials -> { recordFailure(peer); recordGuess(account); throw SubsonicError.wrongCredentials }
         }
     }
 
     companion object {
         private const val MAX_REST_BODY = 2 * 1024 * 1024
+        private const val ACCOUNT_GUESSES = 300
         val anonymous = User(id = "", name = "", isAdmin = false)
 
         /** Answered with files, ffmpeg, somebody else's server or work on another thread, which no transaction may wait for. */
