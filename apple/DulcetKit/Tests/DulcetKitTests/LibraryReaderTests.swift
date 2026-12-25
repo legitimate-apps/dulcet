@@ -4230,10 +4230,10 @@ func downloadMarksTellEveryTransferStateApart() {
 #endif
 }
 
-/// An album's Download asks for each track not already on the device or on its way, and asks
-/// again for a failed or interrupted one. Every state is decided; none is asked for twice.
+/// An album offers Download for each track not already on the device or on its way, and for a failed
+/// or interrupted one. Every state is decided.
 @Test
-func albumDownloadAsksOnlyForTracksNotHeldOrInFlight() {
+func albumOffersDownloadForTracksNotHeldOrInFlight() {
     let states: [DulcetDownloadState] = [.notDownloaded, .cached, .queued, .downloading, .interrupted,
                                          .downloaded, .stale, .failed]
     let tracks = states.enumerated().map { index, state in

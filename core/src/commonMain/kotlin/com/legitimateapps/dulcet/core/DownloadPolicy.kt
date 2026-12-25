@@ -395,10 +395,21 @@ internal class DownloadPolicyEngine(
         rows.forEach { row ->
             if (!files.destinationExists(row)) files.deleteMix(row)
             val currentCredentialGeneration = currentCredentialGenerations[row.identity.serverId]
+            // A file recorded complete was validated before it got its name. At its recorded length
+            // it stands, as in [verifyStoredFiles]: this runs before a library of thousands of files
+            // can be used, on Apple on the main thread, and playback validates what it opens.
+            val stands = (row.state == DownloadState.Complete || row.state == DownloadState.Stale) &&
+                row.exactByteLength != null && files.destinationExists(row) && files.destinationMatchesMetadata(row)
             if (
                 currentCredentialGeneration != null &&
                 currentCredentialGeneration != row.credentialGeneration
             ) {
+                // The songs on the device belong to the account, not to its password.
+                if (stands) {
+                    store.adoptCredentialGeneration(row, currentCredentialGeneration)
+                    recovered += row.downloadId
+                    return@forEach
+                }
                 if (row.downloadId in activeTaskIds) cancel += row.downloadId
                 store.requeueForCredentialChange(row, currentCredentialGeneration)
                 interrupted += row.downloadId
@@ -406,12 +417,7 @@ internal class DownloadPolicyEngine(
             }
 
             if (files.destinationExists(row)) {
-                // A file recorded complete was validated before it got its name. At its recorded length
-                // it stands, as in [verifyStoredFiles]: this runs before a library of thousands of files
-                // can be used, on Apple on the main thread, and playback validates what it opens.
-                val isSettled = (row.state == DownloadState.Complete || row.state == DownloadState.Stale) &&
-                    row.exactByteLength != null
-                if (isSettled && files.destinationMatchesMetadata(row)) {
+                if (stands) {
                     recovered += row.downloadId
                 } else if (recoverDestination(row)) {
                     recovered += row.downloadId
@@ -1491,15 +1497,19 @@ private class SqlDownloadStore(private val database: DulcetDatabase) {
         )
     }
 
+    fun adoptCredentialGeneration(row: DownloadRecord, generation: Long) {
+        queries.updateDownloadCredentialGeneration(
+            auth_generation = generation,
+            updated_at_wall_clock = row.updatedAtWallClock,
+            server_id = row.identity.serverId,
+            raw_id = row.identity.rawId,
+            transcode_profile = row.identity.transcodeProfile,
+        )
+    }
+
     fun requeueForCredentialChange(row: DownloadRecord, generation: Long) {
         database.transaction {
-            queries.updateDownloadCredentialGeneration(
-                auth_generation = generation,
-                updated_at_wall_clock = row.updatedAtWallClock,
-                server_id = row.identity.serverId,
-                raw_id = row.identity.rawId,
-                transcode_profile = row.identity.transcodeProfile,
-            )
+            adoptCredentialGeneration(row, generation)
             queries.resetDownloadRetry(
                 updated_at_wall_clock = row.updatedAtWallClock,
                 server_id = row.identity.serverId,
