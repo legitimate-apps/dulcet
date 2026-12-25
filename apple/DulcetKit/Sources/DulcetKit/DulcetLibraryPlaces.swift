@@ -39,6 +39,9 @@ extension DulcetPresentationStore {
         case .myLibrarySection(let section):
             place = .myLibrary
             kind = section.countKind
+        case .genre:
+            place = .server
+            kind = nil
         case .section(.favourites), .downloaded:
             place = .myLibrary
             kind = nil

@@ -3265,9 +3265,13 @@ struct DulcetReaderTrackListPage: View {
             albumArtwork: kind == .album ? model.window?.header?.artwork : nil
         ) { width in
             if let window = model.window {
-                header(window, width: width)
 #if os(iOS)
-                    .padding(.bottom, DulcetSpacing.md)
+                Group {
+                    if kind == .genre { listActions(window) } else { header(window, width: width) }
+                }
+                .padding(.bottom, DulcetSpacing.md)
+#else
+                header(window, width: width)
 #endif
                 let subject: DulcetReaderCopy.Subject = window.header == nil ? (kind == .album ? .album : .list) : .albumTracks
 #if os(iOS)
@@ -3400,7 +3404,8 @@ struct DulcetReaderTrackListPage: View {
 
     static func showsTrackDuration(_ kind: DulcetReaderItemKind) -> Bool {
 #if os(iOS)
-        kind != .album
+        // No song list on iPhone has room for it.
+        kind != .album && UIDevice.current.userInterfaceIdiom != .phone
 #else
         true
 #endif
@@ -3531,6 +3536,16 @@ struct DulcetReaderTrackListPage: View {
     }
 
 #if os(iOS)
+    /// A genre is a list like Songs, and starts as it does.
+    private func listActions(_ window: DulcetLibraryWindow) -> some View {
+        let playable = window.playableTracks
+        return DulcetListPlayActions(identifier: "dulcet.genre", shuffleName: "shuffle", isEnabled: !playable.isEmpty) {
+            store.playReaderTracks(playable, sourceKind: sourceKind, sourceID: id, sourceName: title(window))
+        } shuffle: {
+            store.playReaderTracks(playable, shuffle: true, sourceKind: sourceKind, sourceID: id, sourceName: title(window))
+        }
+    }
+
     @ViewBuilder
     private func albumDownload(_ item: DulcetReaderItem, window: DulcetLibraryWindow) -> some View {
         let tracks = window.items.compactMap(\.downloadableTrack)
