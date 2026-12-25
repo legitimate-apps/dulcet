@@ -29,11 +29,13 @@ public enum DulcetSpokenWish: Sendable, Equatable {
     case music([DulcetSpokenRequest])
 
     public init(_ words: String) {
+        // Siri may hand over the whole sentence: "play Johnny Cash in Dulcet".
         let text = words.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+            .replacingOccurrences(of: " (?:in|on|with|from|using) dulcet(?: dev)?$", with: "", options: [.regularExpression, .caseInsensitive])
         var plain = DulcetSpokenMatching.plain(text)
         for start in ["play ", "shuffle ", "listen to "] where plain.hasPrefix(start) { plain.removeFirst(start.count) }
         switch plain {
-        case "", "music", "some music", "something", "anything", "dulcet", "a song", "some songs", "songs": self = .anything
+        case "", "music", "some music", "something", "anything", "dulcet", "dulcet dev", "a song", "some songs", "songs": self = .anything
         case "my music", "my library", "my songs", "all my music", "all my songs", "everything": self = .library
         case "favorites", "favourites", "my favorites", "my favourites", "favorite songs", "favourite songs", "my favorite songs",
              "my favourite songs", "my favorite music", "my favourite music", "songs i like", "songs i love", "music i like",

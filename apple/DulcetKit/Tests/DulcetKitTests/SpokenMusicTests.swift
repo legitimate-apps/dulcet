@@ -21,7 +21,7 @@ import Testing
 
     @Test(arguments: [
         ("Johnny Cash", "artist-Johnny Cash-"), ("some Johnny Cash", "artist-Johnny Cash-"), ("songs by Johnny Cash", "artist-Johnny Cash-"),
-        ("Jonny Cash", "artist-Johnny Cash-"), ("Johnny Cache", "artist-Johnny Cash-"), ("Kali Uchi's", "artist-Kali Uchis-"),
+        ("Jonny Cash", "artist-Johnny Cash-"), ("Play Johnny Cash in Dulcet DEV", "artist-Johnny Cash-"), ("Johnny Cache", "artist-Johnny Cash-"), ("Kali Uchi's", "artist-Kali Uchis-"),
         ("Cali Uchis", "artist-Kali Uchis-"), ("Beatles", "artist-The Beatles-"), ("beyonce", "artist-Beyoncé-"), ("ACDC", "artist-AC/DC-"),
         ("Tyler the Creator", "artist-Tyler, the Creator-"), ("fifty cent", "artist-50 Cent-"), ("Guns and Roses", "artist-Guns N’ Roses-"),
         ("gorillas", "artist-Gorillaz-"), ("Hurt by Johnny Cash", "song-Hurt-Johnny Cash"), ("Hurt Johnny Cash", "song-Hurt-Johnny Cash"),
@@ -46,6 +46,8 @@ import Testing
 
     @Test func wishesWithoutAName() {
         #expect(DulcetSpokenWish("some music") == .anything)
+        #expect(DulcetSpokenWish("Play something in Dulcet") == .anything)
+        #expect(DulcetSpokenWish("Dulcet") == .anything)
         #expect(DulcetSpokenWish("My favorite songs.") == .favourites)
         #expect(DulcetSpokenWish("my library") == .library)
         #expect(DulcetSpokenWish("more like this") == .similar)
