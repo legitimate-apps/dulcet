@@ -268,6 +268,8 @@ public final class DulcetSystemActions {
     }
 
     func enqueue(_ tracks: [DulcetTrack], kind: DulcetPlaybackQueueSourceKind, name: String, id: DulcetProviderItemID?, shuffle: Bool = false, startingAt start: Int = 0) throws {
+        // Something else was asked for meanwhile.
+        try Task.checkCancellation()
         guard let store, !tracks.isEmpty else { throw Failure.unavailable }
         guard tracks.allSatisfy({ $0.id.providerInstanceID == store.librarySession?.account?.providerInstanceID }) else { throw Failure.changedAccount }
         store.playTracks(.init(tracks: tracks, sourceKind: kind, sourceID: id, sourceDisplayName: name, startIndex: shuffle ? nil : start, shuffle: shuffle))

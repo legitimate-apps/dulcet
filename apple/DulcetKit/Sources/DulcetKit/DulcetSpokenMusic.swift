@@ -374,7 +374,8 @@ extension DulcetSystemActions {
         looking.ask { [self] in ((try? await window(.playlists, patience: 100, in: session))?.items ?? []).compactMap { .init($0, isOwn: false) } }
         if let match = try await looking.answer(atLeast: DulcetSpokenMatching.certain, within: .seconds(1)) { return found(match) }
 
-        while isConnecting, !session.isDeviceOffline, ContinuousClock.now < deadline - .seconds(2) { try await Task.sleep(for: .milliseconds(25)) }
+        // Signed in is not yet connected: until the reader's first answer every search would say what the device alone knows.
+        while isConnecting || session.isReconnecting, !session.isDeviceOffline, ContinuousClock.now < deadline - .seconds(2) { try await Task.sleep(for: .milliseconds(25)) }
         guard session.serverAnswers else {
             for list in [DulcetLibraryQuery.downloadedArtists, .downloadedAlbums, .downloaded] {
                 looking.ask { [self] in ((try? await window(list, patience: 100, in: session))?.items ?? []).compactMap { .init($0, isOwn: true) } }

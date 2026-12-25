@@ -3679,7 +3679,8 @@ func anAlbumKnownOnlyByItsDownloadsPlaysWithoutTheServer() async throws {
     let session = DulcetLibrarySession(factory: factory)
     session.open(account: readerAccount, mode: .deviceOnly)
     let source = SystemActionTestSource(session)
-    let actions = DulcetSystemActions(store: DulcetPresentationStore(source: source))
+    let store = DulcetPresentationStore(source: source)
+    let actions = DulcetSystemActions(store: store)
     let reader = try #require(factory.made.first)
     let album = item("album", "album-1", title: "Album")
     let request = Task { try await actions.play(album) }
@@ -4617,6 +4618,37 @@ func aLockedHandoffRevalidatesTheReaderWithBoundedRetriesWhilePlaybackWantsIt() 
     #expect(reconnects() == 6)
     delays.advance(by: .seconds(60))
     #expect(reconnects() == 6, "A locked reader has a bounded retry budget on an unchanged path")
+}
+
+/// After a dead spot on a drive with the phone locked and nothing playing, the car's lists stayed on "Can't reach your server".
+@Test @MainActor
+func theCarsScreenKeepsAskingTheServerBehindALockedPhone() throws {
+    let factory = RecordingReaderFactory()
+    let reachability = ManualReachability()
+    let delays = ManualDelays()
+    let session = DulcetLibrarySession(factory: factory, reachability: reachability, delays: delays, foreground: false)
+    session.wantsPlaybackConnectionRecovery = { false }
+    session.open(account: readerAccount, mode: .connected)
+    let reader = try #require(factory.made.first)
+    let down = DulcetReaderConnection(epochKnown: false, serverReportsNoEpoch: false,
+                                      discardedPendingChanges: 0, errorKind: "unreachable")
+    func reconnects() -> Int { reader.events.filter { $0 == "reconnect" }.count }
+    reachability.report(reachable: true)
+    session.setInFrontInCar(true)
+    reachability.report(reachable: true, pathChanged: true)
+    reader.answerConnections(down)
+    for _ in 0..<6 {
+        let before = reconnects()
+        delays.advance(by: .seconds(12))
+        #expect(reconnects() == before + 1)
+        reader.answerConnections(down)
+    }
+    session.setInFrontInCar(false)
+    let left = reconnects()
+    delays.advance(by: .seconds(60))
+    #expect(reconnects() == left, "nobody looks any more")
+    session.setInFrontInCar(true)
+    #expect(reconnects() == left + 1, "looking again asks at once")
 }
 
 @Test @MainActor
