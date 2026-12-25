@@ -163,17 +163,19 @@ class TrustedProxyIntegrationTest {
 
             val port = fixture.request("/.well-known/dulcet", emptyList()).uri().port
             val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()
-            fun session(ip: String, password: String): Int {
-                val body = """{"username":"listener","password":"$password","clientId":"app","name":"Phone","scopes":["catalog:read"]}"""
+            fun session(ip: String, password: String, user: String = "listener"): Int {
+                val body = """{"username":"$user","password":"$password","clientId":"app","name":"Phone","scopes":["catalog:read"]}"""
                 val req = HttpRequest.newBuilder(URI("http://127.0.0.1:$port/dulcet/v1/session"))
                     .timeout(Duration.ofSeconds(5)).header("X-Real-IP", ip).header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(body)).build()
                 return client.send(req, HttpResponse.BodyHandlers.ofString()).statusCode()
             }
-            repeat(29) { assertEquals(401, session("198.51.100.${10 + it}", "wrong-$it")) }
-            assertEquals(429, session("198.51.100.50", "wrong-30"))
-            assertEquals(429, session("198.51.100.50", "correct-password"))
+            repeat(29) { assertEquals(401, session("2001:db8::${it + 1}", "wrong-$it")) }
+            assertEquals(429, session("2001:db8::30", "wrong-30"))
+            assertEquals(429, session("2001:db8::99", "correct-password"))
             assertEquals(200, session("198.51.100.99", "correct-password"))
+            repeat(29) { assertEquals(401, session("2001:db8:0:1::${it + 1}", "wrong-$it", user = "nobody")) }
+            assertEquals(429, session("2001:db8:0:1::30", "wrong-30", user = "nobody"))
         }
     }
 }
