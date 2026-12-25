@@ -529,7 +529,10 @@ struct DulcetNowPlayingView: View {
             .frame(maxHeight: .infinity)
             ScrollView {
                 VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
-                    if showsPanel { compactIdentity } else { trackIdentity(alignment: .leading) }
+                    if showsPanel { compactIdentity } else {
+                        // Like the small header, it stops growing where Play would leave the screen.
+                        trackIdentity(alignment: .leading).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    }
                     oneColumnControls
                 }
                 .frame(minHeight: size.height, alignment: .center)
