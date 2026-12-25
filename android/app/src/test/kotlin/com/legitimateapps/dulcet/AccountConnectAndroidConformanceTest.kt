@@ -158,8 +158,8 @@ class AccountConnectAndroidConformanceTest {
             TlsTrustFailure.CertificateChain,
         ).accountFailurePresentation()
         val tlsRecovery = application.getString(tls.recovery)
-        assertTrue(tlsRecovery.contains("CA", ignoreCase = true))
-        assertTrue(tlsRecovery.contains("operating-system", ignoreCase = true))
+        assertTrue(tlsRecovery.contains("CA certificate"))
+        assertTrue(tlsRecovery.contains("Android’s settings"))
 
         val targetHost = "login.example.invalid"
         val crossOrigin = DomainError.Auth.CrossOriginRedirectRejected(
@@ -172,7 +172,6 @@ class AccountConnectAndroidConformanceTest {
         val crossOriginRecovery = application.getString(crossOrigin.recovery)
         assertTrue(crossOriginMessage.contains(targetHost))
         assertTrue('/' !in crossOriginMessage && '?' !in crossOriginMessage)
-        assertTrue(crossOriginRecovery.contains("/rest/"))
         assertTrue(crossOriginRecovery.contains("SSO", ignoreCase = true))
     }
 

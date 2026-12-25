@@ -74,8 +74,12 @@ private fun DomainError.presentation(): AccountFailurePresentation = when (this)
         R.string.error_tls_message,
         R.string.error_tls_recovery,
     )
+    DomainError.Security.LocalExceptionViolated -> AccountFailurePresentation(
+        R.string.error_not_encrypted_title,
+        R.string.error_not_encrypted_message,
+        R.string.error_not_encrypted_recovery,
+    )
     DomainError.Security.ResourceOutsideRoute,
-    DomainError.Security.LocalExceptionViolated,
     is DomainError.Security.RedirectRejected,
     -> AccountFailurePresentation(
         R.string.error_security_title,
