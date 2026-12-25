@@ -150,8 +150,8 @@ class OpenSubsonicSource(private val baseUrl: String, private val username: Stri
 }
 
 /**
- * Applies a source's user state to one Dulcet user. Songs match by path (the longest common path
- * suffix, since each server roots paths differently), then MusicBrainz recording id, then tags
+ * Applies a source's user state to one Dulcet user. Songs match by unique MusicBrainz recording id,
+ * then the longest common path suffix (each server roots paths differently), then tags
  * (title, artist, album, track and duration within two seconds). Albums and artists follow their
  * matched songs, then MusicBrainz id, then folded names. Re-running is safe: stars keep the earlier
  * timestamp, play counts take the larger value, playlists replace an earlier import of the same name.
@@ -171,18 +171,29 @@ class Importer(private val ctx: ServerContext) {
         }
         val byPathSuffix = HashMap<String, MutableList<LocalSong>>()
         local.forEach { song -> suffixes(song.path).forEach { byPathSuffix.getOrPut(it) { ArrayList() }.add(song) } }
-        val byMbz = local.filter { it.mbz != null }.groupBy { it.mbz!! }
+        val byMbz = local.filter { it.mbz != null }.groupBy { it.mbz!!.lowercase() }
         val byTitle = local.groupBy { fold(it.title) }
 
         val songMatch = HashMap<String, LocalSong>()
         val remoteSongs = source.songs()
         report.songsSeen = remoteSongs.size
         for (remote in remoteSongs) {
-            val path = remote.path?.let { p -> suffixes(p).firstNotNullOfOrNull { key -> byPathSuffix[key]?.singleOrNull() } }
-            val match = path?.also { report.matchedByPath++ }
-                ?: remote.mbzRecordingId?.let { byMbz[it]?.singleOrNull() }?.also { report.matchedByMbz++ }
+            val recording = remote.mbzRecordingId?.lowercase()
+            fun agrees(song: LocalSong) = recording == null || song.mbz == null || recording.equals(song.mbz, ignoreCase = true)
+            val match = recording?.let { byMbz[it]?.singleOrNull() }?.also { report.matchedByMbz++ }
+                ?: remote.path?.let { path ->
+                    suffixes(path).firstNotNullOfOrNull { key ->
+                        byPathSuffix[key]?.singleOrNull()?.takeIf { song ->
+                            agrees(song) && (key.count { it == '/' } == 3 ||
+                                remote.title.isNotBlank() && fold(remote.title) == fold(song.title) ||
+                                !remote.artist.isNullOrBlank() && fold(remote.artist) == fold(song.artist) ||
+                                remote.durationSeconds != null && remote.durationSeconds > 0 && kotlin.math.abs(song.duration - remote.durationSeconds) <= 2.0)
+                        }
+                    }
+                }?.also { report.matchedByPath++ }
                 ?: byTitle[fold(remote.title)].orEmpty().filter { candidate ->
-                    (remote.artist == null || fold(candidate.artist).contains(fold(remote.artist)) || fold(remote.artist).contains(fold(candidate.artist))) &&
+                    agrees(candidate) &&
+                        (remote.artist == null || fold(candidate.artist).contains(fold(remote.artist)) || fold(remote.artist).contains(fold(candidate.artist))) &&
                         (remote.album == null || fold(candidate.album) == fold(remote.album)) &&
                         (remote.track == null || candidate.track == null || remote.track == candidate.track) &&
                         (remote.durationSeconds == null || kotlin.math.abs(candidate.duration - remote.durationSeconds) <= 2.0)
