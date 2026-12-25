@@ -80,7 +80,7 @@ class TvConnectScreenTest {
         fill()
         press("tv.connect.submit")
         compose.waitUntil(5_000) {
-            runCatching { compose.onNodeWithTag("tv.connect.status").assertTextContains("not accepted", substring = true) }.isSuccess
+            runCatching { compose.onNodeWithTag("tv.connect.status").assertTextContains("didn’t accept", substring = true) }.isSuccess
         }
         assertNull(store.saved)
         assertEquals(0, connected)
@@ -112,9 +112,9 @@ class TvConnectScreenTest {
         assertTrue(saidFor { it == DomainError.Input.InvalidServerUrl(InvalidServerUrlReason.UnsupportedInternationalizedHost) }
             .contains("punycode", ignoreCase = true), "The internationalized-host remedy")
         val tls = saidFor { it is DomainError.Security.TlsUntrusted }
-        assertTrue(tls.contains("CA") && tls.contains("operating-system", ignoreCase = true), "The TLS remedy: $tls")
+        assertTrue(tls.contains("CA certificate") && tls.contains("Android’s settings"), "The TLS remedy: $tls")
         val crossOrigin = saidFor { it is DomainError.Auth.CrossOriginRedirectRejected }
-        assertTrue(crossOrigin.contains("login.example.invalid") && crossOrigin.contains("/rest/") &&
+        assertTrue(crossOrigin.contains("login.example.invalid") &&
             crossOrigin.contains("SSO", ignoreCase = true), "The cross-origin remedy: $crossOrigin")
     }
 

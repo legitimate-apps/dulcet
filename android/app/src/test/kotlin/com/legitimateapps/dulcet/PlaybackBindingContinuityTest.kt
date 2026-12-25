@@ -53,6 +53,15 @@ class PlaybackBindingContinuityTest {
         WorkManagerTestInitHelper.initializeTestWorkManager(context,
             Configuration.Builder().setExecutor(SynchronousExecutor()).build())
         ShadowStatFs.registerStats(root, 1_000_000, 1_000_000, 1_000_000)
+        // Downloads wait for Wi-Fi: without one the request under test is never made.
+        val connectivity = context.getSystemService(android.net.ConnectivityManager::class.java)
+        @Suppress("DEPRECATION")
+        shadowOf(connectivity).setActiveNetworkInfo(org.robolectric.shadows.ShadowNetworkInfo.newInstance(
+            android.net.NetworkInfo.DetailedState.CONNECTED, android.net.ConnectivityManager.TYPE_WIFI, 0, true, android.net.NetworkInfo.State.CONNECTED))
+        val wifi = org.robolectric.shadows.ShadowNetworkCapabilities.newInstance()
+        shadowOf(wifi).addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+        shadowOf(wifi).addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        shadowOf(connectivity).setNetworkCapabilities(connectivity.activeNetwork, wifi)
         LoopbackLibraryServer().use { server ->
             val original = StoredAccount("binding-auth:${UUID.randomUUID()}", "Fixture", server.url, "alice", "old-password", true)
             SwitchableAccountStore.current = original
@@ -71,6 +80,8 @@ class PlaybackBindingContinuityTest {
                 settle("download owner created before password refresh") { pending.isCompleted }
                 val downloads = assertNotNull(pending.await())
                 assertTrue(downloads.awaitReconciled())
+                // Robolectric's network is a phone's: without this the download would wait for Wi-Fi.
+                downloads.setAllowMobileData(true)
                 val refreshedPassword = "new-password"
                 SwitchableAccountStore.current = original.copy(password = refreshedPassword)
                 assertSame(playback, service.ensurePlayback())

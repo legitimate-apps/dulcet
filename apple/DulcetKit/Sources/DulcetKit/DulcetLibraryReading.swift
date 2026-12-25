@@ -317,6 +317,8 @@ public final class DulcetLibrarySession {
     public private(set) var discoverPublication: DulcetDiscoverPublication?
     @ObservationIgnored private var discoverSubscription: (any DulcetLibraryReaderCancellable)?
     public private(set) var myLibrary = DulcetMyLibrarySnapshot()
+    /// What the saved pages show of My Library, until the library itself has answered.
+    var libraryAsLeft: Set<String>?
     @ObservationIgnored private var myLibrarySubscription: (any DulcetLibraryReaderCancellable)?
 
     private var serverIdentityRejected = false
@@ -375,6 +377,8 @@ public final class DulcetLibrarySession {
     @ObservationIgnored public var onSavedReconnectRequested: (@MainActor () -> Void)?
     @ObservationIgnored public var onServerIdentityChanged: (@MainActor () -> Void)?
     @ObservationIgnored public var onServerConnectionChanged: (@MainActor (Bool) -> Void)?
+    /// The server didn't take this account's sign-in, for the connection or for a page.
+    @ObservationIgnored public var onSignInRefused: (@MainActor () -> Void)?
     /// The server was away and answers again.
     @ObservationIgnored public var onServerAnswersAgain: (@MainActor () -> Void)?
     @ObservationIgnored public var wantsPlaybackConnectionRecovery: (@MainActor () -> Bool)?
@@ -420,9 +424,9 @@ public final class DulcetLibrarySession {
     /// Home and New, made with each reader so that neither starts empty when the device has it.
     private(set) var homePage: DulcetShelfPageModel?
     private(set) var newPage: DulcetShelfPageModel?
-#if os(iOS) || os(macOS)
     /// Where both are kept for the next start. Nil keeps nothing.
     @ObservationIgnored public var pageFiles: DulcetPageFiles?
+#if os(iOS) || os(macOS)
     /// The mini player's cover, for the app's first frame.
     @ObservationIgnored private(set) var playerCover: DulcetPlayerCoverFile?
 #endif
@@ -691,18 +695,14 @@ public final class DulcetLibrarySession {
         }
     }
 
-#if os(iOS) || os(macOS)
     func shows(_ page: DulcetShelfPageModel) -> Bool { page === homePage || page === newPage }
-#endif
 
     private func openPages(storedFirst: Bool, reader: any DulcetLibraryReading) {
         let home = DulcetShelfPageModel(kind: .home, session: self)
-#if os(tvOS)
-        // Apple TV's shelves open as they appear: its focus follows the first one up.
-        home.startEmpty()
-#else
+#if !os(tvOS)
         // Its small file first: the player's bar is what is drawn first.
         playerCover = account.flatMap { account in pageFiles.map { DulcetPlayerCoverFile(files: $0, account: account) } }
+#endif
         let new = DulcetShelfPageModel(kind: .new, session: self)
         if storedFirst, let reader = reader as? any DulcetStoredPageReading {
             let stored = reader.readStoredPages(DulcetShelfPageModel.storedQueries(.home), then: DulcetShelfPageModel.storedQueries(.new))
@@ -712,7 +712,6 @@ public final class DulcetLibrarySession {
             for page in [home, new] { page.startEmpty() }
         }
         newPage = new
-#endif
         homePage = home
     }
 
@@ -735,11 +734,11 @@ public final class DulcetLibrarySession {
     /// Closes the reader. `completion` runs once its thread has stopped, which is when the
     /// account's rows may be deleted (§14.7 step 6).
     public func close(completion: @escaping @MainActor () -> Void = {}) {
-#if os(iOS) || os(macOS)
         // Closing is what comes before an account's rows are deleted.
+#if !os(tvOS)
         playerCover = nil
-        pageFiles?.removeAll()
 #endif
+        pageFiles?.removeAll()
         // A reader waiting for the previous one to close is never made.
         awaitingOpen = nil
 #if !os(tvOS)
@@ -790,6 +789,7 @@ public final class DulcetLibrarySession {
         myLibrarySubscription?.cancel()
         myLibrarySubscription = nil
         myLibrary = DulcetMyLibrarySnapshot()
+        libraryAsLeft = nil
         setupCheck?.cancel()
         setupCheck = nil
         outcomeSubscription?.cancel()
@@ -1182,6 +1182,7 @@ public final class DulcetLibrarySession {
                 scheduleRecoveryRetry()
             } else {
                 endRecoveryRetries()
+                if error.isRefusedSignIn { onSignInRefused?() }
             }
         }
         if connection.discardedPendingChanges > 0 {
@@ -1782,6 +1783,8 @@ public final class DulcetLibraryWindowModel {
         if self.window == nil, window.leadingOffset > 0, case .cached(.revalidating, _) = window.freshness { return }
         if window.freshness.isConnectionFailure, !(window.freshness.isOffline && session?.isReconnecting == true) {
             session?.noteSurfaceTransportFailure(from: DulcetReaderSurface(self))
+        } else if window.freshness.isRefusedSignIn {
+            if self.window?.freshness.isRefusedSignIn != true { session?.onSignInRefused?() }
         } else if window.freshness == .live, self.window?.freshness != .live {
             session?.noteFreshServerAnswer()
             session?.noteSurfaceAnswered(DulcetReaderSurface(self))
@@ -2065,6 +2068,8 @@ public final class DulcetReaderSearchModel {
                       publication.query == self.query else { return }
                 if publication.scope.isConnectionFailure {
                     session.noteSurfaceTransportFailure(from: DulcetReaderSurface(self))
+                } else if case let .deviceServerFailed(kind, _) = publication.scope, kind.isRefusedSignIn {
+                    session.onSignInRefused?()
                 } else if publication.scope == .serverAndDevice,
                           self.current?.scope != .serverAndDevice || !self.subscriptionAnswered {
                     session.noteFreshServerAnswer()

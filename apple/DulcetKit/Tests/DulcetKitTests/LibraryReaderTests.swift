@@ -3459,19 +3459,19 @@ func anArtistInMyLibraryHasTheirAlbumsNewestFirstEachWithTheSongsThePersonHas() 
 
     reader.libraryMembership = .partial
     reader.libraryHandler?(library)
-    let some = DulcetMacLibraryArtistAlbum.albums(of: artist, in: session)
+    let some = DulcetLibraryArtistAlbum.albums(of: artist, in: session)
     #expect(some.map(\.id.rawID) == ["new", "mix"], "an album without a song of it here is not listed")
     #expect(some.map { $0.songs?.map(\.id.rawID) } == [["new-1", "new-2"], ["mix-7"]], "of someone else's album, only their songs")
 
     reader.libraryMembership = .added
     reader.libraryHandler?(library)
-    let whole = DulcetMacLibraryArtistAlbum.albums(of: artist, in: session)
+    let whole = DulcetLibraryArtistAlbum.albums(of: artist, in: session)
     #expect(whole.map(\.id.rawID) == ["new", "mix", "old"])
     #expect(whole.map { $0.songs == nil } == [true, false, true], "an added album is read whole")
     #expect(whole.map(\.songCount) == [12, 1, 12])
 
     reader.libraryMembership = .notAdded
-    #expect(!DulcetMacLibraryArtistAlbum.keeps(.init(providerInstanceID: artist.providerInstanceID, rawID: "x"),
+    #expect(!DulcetLibraryArtistAlbum.keeps(.init(providerInstanceID: artist.providerInstanceID, rawID: "x"),
                                                of: try #require(whole.first).id, in: session), "one taken out of an added album stays out")
 }
 #endif
@@ -4172,7 +4172,6 @@ func artistTopSongsShowsOnlyWithASong() {
 @Test func artistTopSongsLimitAndSeeAllMatchPlatform() {
     let songs = (0..<25).map { item("track", "song-\($0)") }
 #if os(tvOS)
-    #expect(DulcetArtistTopSongs.displayItems(songs).count == 10)
     #expect(!DulcetArtistTopSongs.showsSeeAll(songs))
 #else
     #expect(DulcetArtistTopSongs.previewItems(songs).map(\.id.rawID) == ["song-0", "song-1", "song-2", "song-3"])

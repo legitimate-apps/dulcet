@@ -75,6 +75,7 @@ public class ApplePreparedDownloadDto internal constructor(
     public val isTranscoded: Boolean = false,
     public val allowsResume: Boolean = true,
     public val authorization: String? = null,
+    public val rangeHeader: String? = null,
 ) {
     override fun toString(): String = "ApplePreparedDownloadDto(<redacted>)"
 }
@@ -185,6 +186,8 @@ public class AppleOfflineLibraryStorageDto internal constructor(
     public val completedAutomaticCount: Int,
     public val errorKind: String?,
     public val waitingForWiFiAutomaticCount: Int = 0,
+    public val automaticOnlyCount: Int = 0,
+    public val automaticOnlyBytes: Long = 0,
 )
 
 /** One playlist's download for its page (spec §14.5.2). */
@@ -731,6 +734,21 @@ public class AppleDownloadClient(
         requireMeteredOverride: Boolean,
         prioritizeMeteredOverride: Boolean,
         completion: (AppleDownloadPreparationOutcomeDto) -> Unit,
+    ): AppleDownloadOperation = prepareNextDownload(wallClockMilliseconds, diskBudgetBytes,
+        unknownLengthReservationBytes, allowAutomaticDownloads, requireMeteredOverride,
+        prioritizeMeteredOverride, Long.MAX_VALUE, Long.MAX_VALUE, completion)
+
+    /** [automaticFreeBytes], [requestedFreeBytes]: [DownloadFreeSpace], as the system just answered. */
+    public fun prepareNextDownload(
+        wallClockMilliseconds: Long,
+        diskBudgetBytes: Long,
+        unknownLengthReservationBytes: Long,
+        allowAutomaticDownloads: Boolean,
+        requireMeteredOverride: Boolean,
+        prioritizeMeteredOverride: Boolean,
+        automaticFreeBytes: Long,
+        requestedFreeBytes: Long,
+        completion: (AppleDownloadPreparationOutcomeDto) -> Unit,
     ): AppleDownloadOperation = AppleDownloadOperationImpl(scope) {
         val outcome = try {
             requireReconciled()
@@ -740,7 +758,7 @@ public class AppleDownloadClient(
                 diskBudgetBytes,
                 unknownLengthReservationBytes,
                 allowAutomaticDownloads = allowAutomaticDownloads,
-            )
+            ).copy(freeSpace = DownloadFreeSpace(automaticFreeBytes, requestedFreeBytes))
             val overrides = if (requireMeteredOverride || prioritizeMeteredOverride) {
                 meteredDownloadIdentifiers().toHashSet()
             } else {
@@ -1251,7 +1269,8 @@ public class AppleDownloadClient(
             stats.downloadBytes + requireNotNull(engine).let { policy ->
                 policy.records(account.providerInstanceId).sumOf { policy.files.mixBytes(it) }
             }, stats.cacheBytes, stats.artworkBytes, stats.queuedAutomaticCount,
-            stats.completedAutomaticCount, null, stats.waitingForWiFiAutomaticCount)
+            stats.completedAutomaticCount, null, stats.waitingForWiFiAutomaticCount,
+            stats.automaticOnlyCount, stats.automaticOnlyBytes)
     } catch (_: Throwable) { AppleOfflineLibraryStorageDto(false, 0, 0, 0, 0, 0, 0, "persistence") }
 
     public fun protectedDownloadedAssets(): List<AppleDownloadedTrackAssetDto> = try {
@@ -1394,7 +1413,7 @@ public class AppleDownloadClient(
             requireReconciled()
             val ids = rawIds.toSet()
             val protectedStreamIdentities = rawIds.flatMap { rawId ->
-                AudioContainer.entries.flatMap { container ->
+                PLAYABLE_CONTAINERS.flatMap { container ->
                     listOf(DownloadIdentity(account.providerInstanceId, rawId, "stream:${container.name}")) +
                         StreamingQuality.entries.map { quality ->
                             DownloadIdentity(account.providerInstanceId, rawId, streamCacheProfile(container, quality))
@@ -1402,8 +1421,7 @@ public class AppleDownloadClient(
                 }
             }
             requireNotNull(offline).setProtectedIdentities(
-                requireNotNull(engine).records(account.providerInstanceId)
-                    .filter { it.identity.rawId in ids }.map { it.identity }.toSet() +
+                ids.flatMap { requireNotNull(engine).recordsForItem(account.providerInstanceId, it) }.map { it.identity }.toSet() +
                     protectedStreamIdentities,
             )
         } catch (_: Throwable) { }
@@ -1688,7 +1706,7 @@ public class AppleDownloadClient(
             1 in discovered?.get("dulcetMp3Ranges").orEmpty()
         }
         val policy = requireNotNull(engine)
-        policy.recordTransferQuality(row.downloadId, effectiveQuality, sourceContainer)
+        policy.recordTransferQuality(row.downloadId, effectiveQuality, plan.expectedContainer)
         if (!supportsByteRanges) {
             policy.clearResumeData(row.downloadId)
         }
@@ -1711,6 +1729,8 @@ public class AppleDownloadClient(
                 isTranscoded = isTranscoded,
                 allowsResume = supportsByteRanges,
                 authorization = prepared.authorization,
+                // A range makes the server convert the song to its end first, so that the FLAC names its length.
+                rangeHeader = "bytes=0-".takeIf { plan.isKeptWhole() },
             ),
             terminalState = null,
             errorKind = null,
@@ -1739,6 +1759,8 @@ public class AppleDownloadClient(
         )
         DownloadScheduleResult.DiskBudgetExceeded ->
             AppleDownloadPreparationOutcomeDto(null, null, "diskBudgetExceeded", null)
+        DownloadScheduleResult.NotEnoughSpace ->
+            AppleDownloadPreparationOutcomeDto(null, "waitingForSpace", null, null)
         DownloadScheduleResult.TranscodeBudgetReservedForPlayback ->
             AppleDownloadPreparationOutcomeDto(null, "queued", null, null)
     }
@@ -1819,7 +1841,7 @@ private fun downloadDeviceProfile(): PlaybackDeviceProfile = PlaybackDeviceProfi
     maxTranscodingAudioBitrate = 320_000,
     directPlayProfiles = listOf(
         DirectPlayAudioProfile(
-            containers = AudioContainer.entries,
+            containers = PLAYABLE_CONTAINERS,
             // E-AC-3 is a Dolby Atmos mix's codec (§29.4): listed so no decision turns one into MP3.
             audioCodecs = listOf("mp3", "aac", "flac", "vorbis", "pcm", "eac3"),
             maxAudioChannels = 8,

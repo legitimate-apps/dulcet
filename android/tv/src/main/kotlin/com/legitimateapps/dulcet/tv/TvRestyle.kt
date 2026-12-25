@@ -78,6 +78,9 @@ import com.legitimateapps.dulcet.ui.DulcetIcons
  * the page header and two-pane root in TvPageLayout.kt. Tags passed in by callers are load-bearing for the design tours.
  */
 
+/** Behind the arrow that asks for a song the server does not have, as on the phone. */
+internal val TV_REQUEST_FILL = androidx.compose.ui.graphics.Color(0xFF3357C7)
+
 private val TV_SECONDARY_TEXT = androidx.compose.ui.graphics.Color(0xFFDDD8E3)
 
 /**
@@ -307,12 +310,12 @@ internal fun rememberFirstFocus(): TvFirstFocus {
 internal fun TvSettingRow(label: String, tag: String, supporting: String? = null,
                           leading: (@Composable () -> Unit)? = null, default: Boolean = false,
                           error: Boolean = false, value: String? = null, chevron: Boolean = value != null,
-                          onClick: () -> Unit) {
+                          withRoute: Boolean = false, onClick: () -> Unit) {
     ListItem(
         scale = TvRowScale,
         selected = false,
         onClick = onClick,
-        modifier = Modifier.tvFocus(tag, default),
+        modifier = Modifier.tvFocus(tag, default, withRoute),
         colors = if (error) tvDestructiveRowColors() else ListItemDefaults.colors(contentColor = MaterialTheme.colorScheme.onSurface),
         leadingContent = leading?.let { l -> { l() } },
         supportingContent = supporting?.let { s -> { Text(s, style = MaterialTheme.typography.bodyMedium, color = tvRowLineColor(), maxLines = 2, overflow = TextOverflow.Ellipsis) } },

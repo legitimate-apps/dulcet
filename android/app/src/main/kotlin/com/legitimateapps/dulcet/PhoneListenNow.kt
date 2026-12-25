@@ -78,7 +78,7 @@ internal fun PhoneListenNow(account: SearchAccount, session: LibrarySession, act
                 if (!blank) failure?.let { ListenNowFailureLine(it, session) }
                 // Keep the first item's anchor while the notice or resume card is still loading.
                 Spacer(Modifier.height(DulcetSpacing.s))
-                if (home && playbackState.hasSession && playback != null) {
+                if (home && playbackState.hasSession && !playbackState.playWhenReady && playback != null) {
                     Surface(
                         Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp).fillMaxWidth(),
                         shape = MaterialTheme.shapes.large,

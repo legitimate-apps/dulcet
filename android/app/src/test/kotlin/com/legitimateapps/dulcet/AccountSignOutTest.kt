@@ -432,12 +432,23 @@ class AccountSignOutTest {
         assertEquals(account.id, store.load()?.id)
     }
 
-    private fun TestScope.flow() = AccountSignOut(
+    @Test fun theDevicesOwnKeyEndsOnlyOnceTheCredentialIsGone() = runTest {
+        val account = saved()
+        val flow = flow(leave = { log += "leave:${it.id}" })
+        flow.request(); advanceUntilIdle()
+        log.clear()
+        flow.signOut(); advanceUntilIdle()
+        assertTrue(log.indexOf("leave:${account.id}") > log.indexOf("credential.delete"), "$log")
+        assertEquals(1, signedOut)
+    }
+
+    private fun TestScope.flow(leave: suspend (StoredAccount) -> Unit = {}) = AccountSignOut(
         scope = CoroutineScope(StandardTestDispatcher(testScheduler)),
         credentials = store,
         accountData = data,
         playback = playback,
         journal = journal,
+        leave = leave,
         onSignedOut = { signedOut += 1 },
     )
 

@@ -4,6 +4,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import com.legitimateapps.dulcet.core.AndroidLibraryItem
+import com.legitimateapps.dulcet.library.rememberWatchedRating
+import com.legitimateapps.dulcet.library.rememberWatchedFavourite
+import com.legitimateapps.dulcet.library.LibrarySession
+import com.legitimateapps.dulcet.downloads.rememberDownloadStatuses
+import com.legitimateapps.dulcet.downloads.downloadItem
+import com.legitimateapps.dulcet.downloads.AccountDownloadRequests
 import com.legitimateapps.dulcet.search.SearchWord
 import com.legitimateapps.dulcet.search.SearchWords
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +30,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -54,6 +62,7 @@ import com.legitimateapps.dulcet.core.AndroidLibrarySearchScope
 import com.legitimateapps.dulcet.core.AndroidQueueInsertion
 import com.legitimateapps.dulcet.core.SearchResultType
 import com.legitimateapps.dulcet.library.MyLibrarySession
+import com.legitimateapps.dulcet.library.toQueueTrack
 import com.legitimateapps.dulcet.library.libraryResources
 import com.legitimateapps.dulcet.library.membershipOf
 import com.legitimateapps.dulcet.library.toggleMembership
@@ -116,11 +125,14 @@ internal fun MobileSearchScreen(
     myLibrary: MyLibrarySession? = null,
     /** Where to look for what the server doesn't have, while something can be asked for. */
     elsewhere: PhoneSearchElsewhere? = null,
+    /** Where a found song's menu leads: a playlist to add it to, its album and its artist. */
+    places: SearchedSongPlaces? = null,
 ) {
     val state by presenter.state.collectAsStateWithLifecycle()
     val recents by presenter.recents.collectAsStateWithLifecycle()
     val recentError by presenter.recentSearchError.collectAsStateWithLifecycle()
     var expanded by remember(state.query) { mutableStateOf(setOf<SearchResultType>()) }
+    val createStation = LocalCreateStation.current
     val list = rememberLazyListState()
     // New words and their answer start at the top; a list left to itself would keep its old first row there. Coming back to the page doesn't.
     var startedFor by rememberSaveable { mutableStateOf("") }
@@ -304,8 +316,12 @@ internal fun MobileSearchScreen(
                             },
                             onPlay = onPlay?.takeIf { result.type == SearchResultType.Track && available }
                                 ?.let { play -> { presenter.commitQuery(); play(result) } },
+                            onStation = result.stationArtist()?.takeIf { available }?.let { artist -> createStation?.let { create ->
+                                { presenter.commitQuery(); create(artist, result.title, result.toQueueTrack(create.provider)) }
+                            } },
                             onQueue = onQueue?.takeIf { result.type == SearchResultType.Track && available }
                                 ?.let { queue -> { insertion -> queue(result, insertion) } },
+                            places = places,
                             myLibrary = myLibrary,
                             request = if (missing != null) partly?.let { item -> { SearchRequest(missing.session, item, "rest.$index") {} } } else null,
                             songsHere = partly?.availability?.songsHere(),
@@ -368,6 +384,23 @@ private fun RecentSearchSlot(
     }
 }
 
+/** Where a found song leads, and the [library] that keeps its heart and stars. */
+internal class SearchedSongPlaces(val addToPlaylist: (PlaylistAddition) -> Unit, val openAlbum: (String) -> Unit, val openArtist: (String) -> Unit,
+                                  val library: LibrarySession? = null)
+
+/** The song as the library's download takes it; null where its original file would not play here. */
+private fun SearchResultItem.downloadable(): AndroidLibraryItem.Track? =
+    AndroidLibraryItem.Track(id.rawId, title, albumRawId, albumTitle, credits.joinToString { it.name }, null, discNumber, trackNumber,
+        duration?.inWholeMilliseconds, sourceContainer, artworkKey, null, null, null, AndroidLibraryPlayability.Streamable, false)
+        .takeIf { it.downloadItem() != null }
+
+/** The artist whose station a result starts: an artist's own, a song's first credited one. */
+private fun SearchResultItem.stationArtist(): String? = when (type) {
+    SearchResultType.Artist -> id.rawId
+    SearchResultType.Track -> credits.firstNotNullOfOrNull { it.id?.rawId }
+    SearchResultType.Album -> null
+}
+
 @Composable
 internal fun MobileSearchResult(
     result: SearchResultItem,
@@ -377,6 +410,8 @@ internal fun MobileSearchResult(
     onActivate: () -> Unit,
     onPlay: (() -> Unit)?,
     onQueue: ((AndroidQueueInsertion) -> Unit)? = null,
+    onStation: (() -> Unit)? = null,
+    places: SearchedSongPlaces? = null,
     myLibrary: MyLibrarySession? = null,
     request: (@Composable () -> Unit)? = null,
     /** "4 of 10 songs", for an album that isn't all here. */
@@ -411,14 +446,14 @@ internal fun MobileSearchResult(
                 })
             else Icon(DulcetIcons.MusicNote, null)
         },
-        trailing = if (onPlay == null && onQueue == null && membership == null && request == null) null else {
+        trailing = if (onPlay == null && onQueue == null && onStation == null && membership == null && request == null) null else {
             {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     request?.invoke()
                     if (target != null && membership != null) MembershipButton(membership, "search.library.$index") {
                         myLibrary?.toggleMembership(target, membership)
                     }
-                    if (onPlay != null || onQueue != null) SearchResultQueueMenu(index, onQueue, onPlay)
+                    if (onPlay != null || onQueue != null || onStation != null) SearchResultQueueMenu(index, onQueue, onPlay, onStation, result, places)
                 }
             }
         },
@@ -439,8 +474,16 @@ private fun SearchResultQueueMenu(
     index: Int,
     onQueue: ((AndroidQueueInsertion) -> Unit)?,
     onPlay: (() -> Unit)?,
+    onStation: (() -> Unit)?,
+    song: SearchResultItem,
+    places: SearchedSongPlaces?,
 ) {
     var open by remember { mutableStateOf(false) }
+    var rating by remember { mutableStateOf(false) }
+    val target = remember(song.id.rawId) { AndroidLibraryEntity(AndroidLibraryEntityKind.Track, song.id.rawId) }
+    val library = places?.library?.takeIf { song.type == SearchResultType.Track }
+    if (library != null && rating) RatingDialog("search.queue.$index",
+        TrackRating(rememberWatchedRating(library, target)) { library.setRating(target, it) }) { rating = false }
     Box {
         IconButton(onClick = { open = true }, modifier = Modifier.testTag("search.queue.$index")) {
             Icon(DulcetIcons.MoreVert, stringResource(SharedR.string.queue_add_options))
@@ -452,6 +495,50 @@ private fun SearchResultQueueMenu(
                 onClick = { open = false; play() }, modifier = Modifier.testTag("search.play.$index")) }
             onQueue?.let { queue -> QueueInsertionItems("search.queue.$index", { open = false },
                 { queue(AndroidQueueInsertion.PlayNext) }, { queue(AndroidQueueInsertion.AddToQueue) }) }
+            onStation?.let { CreateStationItem("search.queue.$index", { open = false }, it) }
+            if (places != null && song.type == SearchResultType.Track) {
+                HorizontalDivider()
+                library?.let { session ->
+                    val favorite = rememberWatchedFavourite(session, target) == true
+                    PhoneMenuItem(
+                        text = { Text(stringResource(if (favorite) R.string.library_favorite_remove else R.string.library_favorite_add)) },
+                        leadingIcon = { Icon(if (favorite) DulcetIcons.Favourite else DulcetIcons.FavouriteBorder, null) },
+                        onClick = { open = false; session.setFavourite(target, !favorite) },
+                        modifier = Modifier.testTag("search.queue.$index.favourite"))
+                }
+                PhoneMenuItem(
+                    text = { Text(stringResource(R.string.playlist_add_to)) },
+                    leadingIcon = { Icon(DulcetIcons.PlaylistAdd, null) },
+                    onClick = { open = false; places.addToPlaylist(PlaylistAddition.Songs(listOf(song.id.rawId), song.title, song.artworkKey)) },
+                    modifier = Modifier.testTag("search.queue.$index.addToPlaylist"))
+                if (library != null) PhoneMenuItem(
+                    text = { Text(stringResource(SharedR.string.library_rating_menu)) },
+                    leadingIcon = { Icon(DulcetIcons.StarBorder, null) },
+                    onClick = { open = false; rating = true }, modifier = Modifier.testTag("search.queue.$index.rate"))
+                song.albumRawId?.let { album -> PhoneMenuItem(
+                    text = { Text(stringResource(R.string.library_go_to_album)) },
+                    leadingIcon = { Icon(DulcetIcons.LibraryMusic, null) },
+                    onClick = { open = false; places.openAlbum(album) }, modifier = Modifier.testTag("search.queue.$index.album")) }
+                song.stationArtist()?.let { artist -> PhoneMenuItem(
+                    text = { Text(stringResource(R.string.library_go_to_artist)) },
+                    leadingIcon = { Icon(DulcetIcons.Person, null) },
+                    onClick = { open = false; places.openArtist(artist) }, modifier = Modifier.testTag("search.queue.$index.artist")) }
+                val context = LocalContext.current
+                val downloads = remember(context) { AccountDownloadRequests.of(context) }
+                val track = song.downloadable()
+                if (rememberDownloadStatuses(downloads)[song.id.rawId] != null) {
+                    HorizontalDivider()
+                    PhoneMenuItem(
+                        text = { Text(stringResource(SharedR.string.download_track_remove), color = MaterialTheme.colorScheme.error) },
+                        leadingIcon = { Icon(DulcetIcons.Delete, null, tint = MaterialTheme.colorScheme.error) },
+                        onClick = { open = false; downloads.remove(listOf(song.id.rawId)) },
+                        modifier = Modifier.testTag("search.queue.$index.removeDownload"))
+                } else if (track != null) PhoneMenuItem(
+                    text = { Text(stringResource(SharedR.string.download_track)) },
+                    leadingIcon = { Icon(DulcetIcons.Download, null) },
+                    onClick = { open = false; downloads.download(listOf(track)) },
+                    modifier = Modifier.testTag("search.queue.$index.download"))
+            }
         }
     }
 }

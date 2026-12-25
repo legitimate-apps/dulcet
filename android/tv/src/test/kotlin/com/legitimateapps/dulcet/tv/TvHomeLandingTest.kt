@@ -192,6 +192,8 @@ class TvHomeLandingTest {
     private fun landOnLibrary() {
         await("the Listen Now tab at launch") { focused("listenNow.open") }
         key(Key.DirectionRight)
+        assertFocused("radio.open")
+        key(Key.DirectionRight)
         assertFocused("library.open")
         key(Key.DirectionCenter)
         await("Library") { exists("library.surface") }

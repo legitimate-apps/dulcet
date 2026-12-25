@@ -1,0 +1,246 @@
+package com.legitimateapps.dulcet.tv
+
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.tv.material3.Card
+import androidx.tv.material3.CardDefaults
+import androidx.tv.material3.Icon
+import androidx.tv.material3.ListItem
+import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.StandardCardContainer
+import androidx.tv.material3.Text
+import com.legitimateapps.dulcet.ui.rememberRailState
+import com.legitimateapps.dulcet.core.AndroidLibraryUnavailableReason
+import com.legitimateapps.dulcet.core.AndroidPlaybackController
+import com.legitimateapps.dulcet.core.AndroidPlaybackState
+import com.legitimateapps.dulcet.core.AndroidRadioSection
+import com.legitimateapps.dulcet.core.AndroidRadioStation
+import com.legitimateapps.dulcet.core.AndroidTrack
+import com.legitimateapps.dulcet.library.LibraryConnectionState
+import com.legitimateapps.dulcet.library.LibrarySession
+import com.legitimateapps.dulcet.library.LibrarySubject
+import com.legitimateapps.dulcet.library.RadioSession
+import com.legitimateapps.dulcet.library.RadioStartFailure
+import com.legitimateapps.dulcet.library.libraryResources
+import com.legitimateapps.dulcet.library.unavailableLine
+import com.legitimateapps.dulcet.playback.PlaybackBinding
+import com.legitimateapps.dulcet.playback.rememberPlaybackBinding
+import com.legitimateapps.dulcet.search.SearchAccount
+import com.legitimateapps.dulcet.ui.DulcetIcons
+import com.legitimateapps.dulcet.ui.PlayingBars
+import com.legitimateapps.dulcet.ui.StationLook
+import com.legitimateapps.dulcet.ui.rememberArtwork
+import com.legitimateapps.dulcet.ui.stationNameStyle
+import com.legitimateapps.dulcet.shared.R as SharedR
+
+/** The section drawn as rows below the shelves. */
+private const val MORE_GENRES = "moreGenres"
+
+/** What a station's tile and row show and do. */
+private class TvStationActions(val playing: Boolean?, val starting: Boolean, val press: () -> Unit)
+
+/** Starts [station], and says so where that came to nothing. */
+internal fun startTvStation(context: Context, radio: RadioSession, station: AndroidRadioStation, plays: PlaybackBinding, first: AndroidTrack? = null) =
+    radio.start(station, plays, first) { failure ->
+        val line = when (failure) {
+            RadioStartFailure.Unread -> SharedR.string.radio_failed
+            RadioStartFailure.Empty -> SharedR.string.radio_nothing
+        }
+        Toast.makeText(context, context.getString(line, station.queueTitle), Toast.LENGTH_LONG).show()
+    }
+
+/** Radio (spec §29.4): the server's stations, by section. A press starts one; pressing it again pauses or plays. */
+@Composable
+internal fun TvRadio(account: SearchAccount, session: LibrarySession, playbackState: AndroidPlaybackState, playback: AndroidPlaybackController?) {
+    EnterRoute()
+    val context = LocalContext.current
+    val plays = rememberPlaybackBinding(playback)
+    val radio = session.radio
+    val page by radio.page.collectAsState()
+    val starting by radio.starting.collectAsState()
+    val connection by session.connection.collectAsState()
+    val offline = connection is LibraryConnectionState.Offline || (connection as? LibraryConnectionState.Failed)?.readerOffline == true
+    val online = connection is LibraryConnectionState.Online
+    LaunchedEffect(radio, online) { radio.refresh(online) }
+
+    fun actions(station: AndroidRadioStation): TvStationActions {
+        val playing = playbackState.playWhenReady.takeIf { playbackState.hasSession && playbackState.station?.key == station.key }
+        return TvStationActions(playing, starting == station.key) {
+            if (playing != null && playback != null) { if (playing) playback.pause() else playback.play() }
+            else startTvStation(context, radio, station, plays)
+        }
+    }
+
+    TvLibraryPageFrame(session, account) {
+        val sections = page.sections
+        val tile = tvShelfTile(session, account, readFailed = false)
+        LazyColumn(Modifier.fillMaxSize().testTag("radio.surface"), contentPadding = tvPagePadding()) {
+            item("title") {
+                Text(stringResource(SharedR.string.car_radio), Modifier.padding(bottom = TvSpacing.l), style = MaterialTheme.typography.displaySmall)
+            }
+            when {
+                // Stations are made on the server as they play: offline there is nothing to start.
+                offline -> item("offline") {
+                    TvEmptyState(stringResource(SharedR.string.library_not_available_offline), null, "radio.offline", icon = DulcetIcons.CloudOff)
+                }
+                sections.isNullOrEmpty() && page.failed -> item("failed") {
+                    TvEmptyState(libraryResources().unavailableLine(page.error?.let(AndroidLibraryUnavailableReason::Failed)
+                        ?: AndroidLibraryUnavailableReason.InternalFailure, LibrarySubject.List), null, "radio.failed",
+                        actionLabel = stringResource(SharedR.string.library_try_again), actionTag = "radio.retry", icon = DulcetIcons.Warning) {
+                        radio.refresh(online = true)
+                    }
+                }
+                sections == null -> item("loading") { TvShelfSkeleton("radio.loading") }
+                sections.isEmpty() -> item("none") {
+                    TvEmptyState(stringResource(SharedR.string.radio_none), null, "radio.none", icon = DulcetIcons.Radio)
+                }
+                else -> sections.forEachIndexed { place, section ->
+                    if (section.id != MORE_GENRES) item(section.id) { TvStationShelf(account, section, tile, first = place == 0, ::actions) }
+                    else {
+                        item(section.id) { Text(section.title, Modifier.tvInkColumn().padding(bottom = TvSpacing.s), style = MaterialTheme.typography.headlineSmall) }
+                        itemsIndexed(section.stations.chunked(TV_STATION_COLUMNS), key = { _, row -> "${section.id}:${row.first().id}" }) { line, row ->
+                            Row(Modifier.fillMaxWidth().padding(bottom = TvSpacing.xs), horizontalArrangement = Arrangement.spacedBy(TvSpacing.m)) {
+                                row.forEachIndexed { column, station ->
+                                    TvStationRow(station, actions(station), "radio.${section.id}.${line * TV_STATION_COLUMNS + column}", Modifier.weight(1f))
+                                }
+                                repeat(TV_STATION_COLUMNS - row.size) { Spacer(Modifier.weight(1f)) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvStationShelf(account: SearchAccount, section: AndroidRadioSection, tile: Int, first: Boolean, actions: (AndroidRadioStation) -> TvStationActions) {
+    Column(Modifier.fillMaxWidth().testTag("radio.${section.id}").padding(bottom = TvSpacing.l)) {
+        Text(section.title, style = MaterialTheme.typography.headlineSmall)
+        LazyRow(Modifier.tvBleed(TV_PAGE_GUTTER, TV_PAGE_GUTTER), state = rememberRailState(section.stations.firstOrNull()?.id), horizontalArrangement = Arrangement.spacedBy(TV_SHELF_GAP),
+            contentPadding = PaddingValues(start = TV_PAGE_GUTTER, top = TvSpacing.l, end = TV_PAGE_GUTTER, bottom = TvSpacing.l)) {
+            itemsIndexed(section.stations, key = { _, station -> station.id }) { index, station ->
+                TvStationTile(account, station, actions(station), tile, "radio.${section.id}.$index", entry = first && index == 0)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Modifier.stationWords(station: AndroidRadioStation, actions: TvStationActions): Modifier {
+    val state = when (actions.playing) {
+        true -> stringResource(R.string.tv_now_playing_row)
+        false -> stringResource(SharedR.string.radio_paused)
+        null -> null
+    }
+    return semantics {
+        contentDescription = station.queueTitle
+        state?.let { stateDescription = it }
+    }
+}
+
+/** A station's square: an artist's photo, or the name set large on the station's own color. */
+@Composable
+private fun TvStationTile(account: SearchAccount, station: AndroidRadioStation, actions: TvStationActions, width: Int, tag: String, entry: Boolean) {
+    val photo = rememberArtwork(account, station.artworkKey.takeIf { station.kind == "artist" }, STATION_PHOTO_PIXELS)
+    val shape = RoundedCornerShape(TV_CARD_RADIUS)
+    StandardCardContainer(
+        modifier = Modifier.width(width.dp),
+        imageCard = { interaction ->
+            Card(onClick = actions.press, interactionSource = interaction,
+                modifier = Modifier.fillMaxWidth().aspectRatio(1f).tvFocus(tag, entry = entry).stationWords(station, actions),
+                shape = CardDefaults.shape(shape), scale = CardDefaults.scale(focusedScale = TV_CARD_FOCUS_SCALE), border = tvCardBorder(shape),
+                colors = CardDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                Box(Modifier.fillMaxSize().background(StationLook.brush(station))) {
+                    if (photo != null) {
+                        Image(photo, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                        Box(Modifier.fillMaxSize().background(StationLook.photoShade))
+                    } else {
+                        Icon(StationLook.glyph(station.kind), null, Modifier.align(Alignment.TopEnd).padding(TvSpacing.m), tint = Color.White.copy(alpha = .9f))
+                    }
+                    BoxWithConstraints(Modifier.align(Alignment.BottomStart).padding(TvSpacing.m).clearAndSetSemantics {}) {
+                        Text(station.title, style = stationNameStyle(station.title, MaterialTheme.typography.headlineSmall, constraints.maxWidth),
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    TvStationBadge(actions, Modifier.align(Alignment.TopStart).padding(TvSpacing.s))
+                }
+            }
+        },
+        // "Gorillaz Station" under "Gorillaz"; nothing under a name it would only repeat.
+        title = {
+            if (station.queueTitle != station.title) Text(station.queueTitle, Modifier.padding(top = TvSpacing.s).clearAndSetSemantics {},
+                style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        },
+    )
+}
+
+@Composable
+private fun TvStationBadge(actions: TvStationActions, modifier: Modifier) {
+    if (!actions.starting && actions.playing == null) return
+    val container = if (actions.starting) Color.Black.copy(alpha = .45f) else MaterialTheme.colorScheme.primary
+    Box(modifier.size(TV_STATION_BADGE).background(container, CircleShape), contentAlignment = Alignment.Center) {
+        TvStationMark(actions, if (actions.starting) Color.White else MaterialTheme.colorScheme.onPrimary)
+    }
+}
+
+@Composable
+private fun TvStationMark(actions: TvStationActions, tint: Color) {
+    when {
+        actions.starting -> TvConnectProgress(tint)
+        actions.playing == true -> PlayingBars(true, tint)
+        actions.playing == false -> Icon(DulcetIcons.Pause, null, Modifier.size(TV_CONTROL_ICON), tint = tint)
+    }
+}
+
+@Composable
+private fun TvStationRow(station: AndroidRadioStation, actions: TvStationActions, tag: String, modifier: Modifier) {
+    ListItem(
+        scale = TvRowScale,
+        selected = false,
+        onClick = actions.press,
+        modifier = modifier.tvFocus(tag).stationWords(station, actions),
+        headlineContent = { Text(station.title, Modifier.clearAndSetSemantics {}, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        trailingContent = if (actions.starting || actions.playing != null) { { TvStationMark(actions, MaterialTheme.colorScheme.primary) } } else null,
+    )
+}
+
+/** Three genres beside each other fill the page's width. */
+private const val TV_STATION_COLUMNS = 3
+private const val STATION_PHOTO_PIXELS = 512

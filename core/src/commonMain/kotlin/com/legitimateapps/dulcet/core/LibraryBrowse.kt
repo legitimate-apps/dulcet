@@ -588,7 +588,7 @@ internal fun LibraryEndpointResponse.okPayload(): JsonObject {
         val code = error.int("code") ?: -1
         val message = error?.string("message").orEmpty()
         throw LibraryRequestFailure(
-            AccountConnectionContract.mapSubsonicError(code, message, redactedUrl), reason = error?.string("reason"),
+            AccountConnectionContract.mapSubsonicError(code, message, redactedUrl, error?.string("reason")), reason = error?.string("reason"),
         )
     }
     return envelope.payload
@@ -741,27 +741,8 @@ internal fun JsonObject.libraryTrack(providerInstanceId: String): LibraryTrack =
     isrc = streamedIsrc(),
 )
 
-private fun JsonObject.libraryAudioContainer(containerKey: String = "suffix"): AudioContainer? {
-    string(containerKey)?.lowercase()?.let { suffix ->
-        when (suffix) {
-            "mp3" -> return AudioContainer.Mp3
-            "mp4", "m4a" -> return AudioContainer.Mp4
-            "wav", "wave" -> return AudioContainer.Wav
-            "flac" -> return AudioContainer.Flac
-            "ogg", "oga", "opus" -> return AudioContainer.Ogg
-            "aac", "adts" -> return AudioContainer.AdtsAac
-        }
-    }
-    return when (string("contentType")?.substringBefore(';')?.trim()?.lowercase()) {
-        "audio/mpeg", "audio/mp3" -> AudioContainer.Mp3
-        "audio/mp4", "audio/x-m4a", "audio/m4a" -> AudioContainer.Mp4
-        "audio/wav", "audio/wave", "audio/x-wav" -> AudioContainer.Wav
-        "audio/flac", "audio/x-flac" -> AudioContainer.Flac
-        "audio/ogg", "application/ogg" -> AudioContainer.Ogg
-        "audio/aac", "audio/aacp" -> AudioContainer.AdtsAac
-        else -> null
-    }
-}
+private fun JsonObject.libraryAudioContainer(containerKey: String = "suffix"): AudioContainer? =
+    audioContainerOf(string(containerKey), string("contentType"))
 
 private fun JsonObject.credit(providerInstanceId: String, role: CreditRole): List<Credit> {
     val name = string("artist")?.takeIf(String::isNotBlank) ?: return emptyList()

@@ -101,14 +101,18 @@ public struct DulcetAccountErrorContext: Sendable, Hashable {
     public let targetHost: String?
     public let invalidServerURLIsInternationalized: Bool
     public let persistenceOperation: DulcetCredentialPersistenceOperation
+    /// This device was let in with a key of its own, so nobody typed a password that could be wrong.
+    public let hasOwnKey: Bool
 
     public init(
         kind: DulcetAccountFailureKind,
         serverName: String,
         targetHost: String? = nil,
         invalidServerURLIsInternationalized: Bool = false,
-        persistenceOperation: DulcetCredentialPersistenceOperation = .save
+        persistenceOperation: DulcetCredentialPersistenceOperation = .save,
+        hasOwnKey: Bool = false
     ) {
+        self.hasOwnKey = hasOwnKey
         self.kind = kind
         self.serverName = serverName
         self.targetHost = targetHost
@@ -125,157 +129,169 @@ public enum DulcetAccountErrorPresenter {
         let copy: (title: String, message: String, recovery: String) = switch context.kind {
         case .invalidServerURL where context.invalidServerURLIsInternationalized:
             (
-                "Use the Punycode Server Address",
-                "Dulcet cannot safely compare internationalized host names yet.",
-                "Enter the punycode spelling instead. For example, müsik.example.invalid is xn--msik-0ra.example.invalid."
+                "Write the Address Without Special Letters",
+                "Dulcet can’t open an address with letters such as ü in it.",
+                "Enter it as punycode, such as xn--msik-0ra.example.com for müsik.example.com."
             )
         case .invalidServerURL:
             (
                 "Check the Server Address",
-                "That address is not a valid OpenSubsonic server URL.",
-                "Enter the full http:// or https:// address. Plain HTTP is limited to explicitly allowed local servers."
+                "This doesn’t look like a server address.",
+                "Enter all of it, such as https://music.example.com."
             )
         case .transportUnreachable:
             (
-                "The Server Could Not Be Reached",
-                "Dulcet could not establish a connection to \(context.serverName).",
-                "Check that the server is running and reachable from this device, then try again."
+                "Can’t Reach the Server",
+                "Nothing answered at this address.",
+                "Check the address and your network, and that the server is turned on."
             )
         case .localNetworkAccessDenied:
             (
                 "Allow Dulcet to Find Devices on Your Local Network",
-                "Your server is on your local network, and Dulcet does not have permission to reach it yet.",
-                "Turn on Local Network for Dulcet in Settings. Dulcet connects as soon as access is allowed."
+                "Your server is on your local network, and Dulcet isn’t allowed to reach it yet.",
+                "Turn on Local Network for Dulcet in Settings. Dulcet connects as soon as it’s on."
             )
         case .transportTimeout:
             (
                 "The Server Took Too Long to Respond",
-                "Account setup reached its 30-second request limit.",
-                "Check the server and network, then try again. You can cancel while Dulcet is waiting."
+                "It may be busy, or the connection slow.",
+                "Try again in a moment."
             )
         case .transportCancelled:
             (
                 "Connection Canceled",
-                "Dulcet stopped the account connection.",
-                "Choose Connect whenever you are ready to try again."
+                "Dulcet stopped connecting.",
+                "Try again whenever you like."
             )
         case .tlsUntrusted:
             (
                 "This Server’s Certificate Isn’t Trusted",
-                "Dulcet stopped before sending account credentials.",
-                "Fix or renew the certificate. For a private certificate authority, install the CA at the operating-system level, then try again."
+                "Dulcet stopped before sending your password.",
+                "Renew the certificate. If you made it yourself, install its CA certificate on this device."
             )
         case .localNetworkPolicyRejected:
             (
-                "Local HTTP Is Not Allowed",
-                "Dulcet will not send credentials over this plaintext connection.",
-                "Use HTTPS, or enable local HTTP only for a server you control on a private local network."
+                "This Address Isn’t Encrypted",
+                "Others on the network could read your password.",
+                "At home, turn on Allow HTTP on this local network. Elsewhere, use an https address."
             )
         case .redirectRejected:
             (
-                "The Server Redirect Was Refused",
-                "The redirect could not be followed safely.",
-                "Enter the server’s final HTTPS address directly and try again."
+                "The Server Sent Dulcet to Another Address",
+                "That address isn’t safe to sign in at.",
+                "Enter the server’s own https address."
             )
         case .serverIdentityChanged:
             ("The Server at This Address Has Changed", "Reconnect to review this server before using saved data.",
              "Open Account and connect again. Dulcet asks before removing any downloads.")
         case .malformedEnvelope:
             (
-                "The Server Response Was Malformed",
-                "The server replied successfully but its OpenSubsonic envelope was not valid.",
-                "Check the server version or its reverse-proxy response, then try again."
+                "Dulcet Couldn’t Read the Server’s Answer",
+                "Something answered at this address, but not the way a music server does.",
+                "Check the address. If it’s right, update the server."
             )
         case .incompatibleProtocol:
             (
-                "The Server Protocol Is Not Compatible",
-                "This server does not support the OpenSubsonic version Dulcet needs.",
-                "Update the server, or use a compatible OpenSubsonic endpoint."
+                "This Server Is Too Old for Dulcet",
+                "Its version doesn’t work with this app.",
+                "Update the server, then try again."
             )
         case .notASubsonicServer:
             (
-                "This Is Not an OpenSubsonic Endpoint",
-                "The address responded, but not as an OpenSubsonic server.",
-                "Enter the server base address rather than a web player or sign-in page."
+                "This Isn’t a Music Server Dulcet Knows",
+                "Something answered at this address, but not a Dulcet or Subsonic server.",
+                "Check the address and the number after the colon."
             )
         case .responseTooLarge:
             (
                 "The Server’s Answer Was Too Large",
-                "The server replied with more data than Dulcet reads for this request.",
-                "Try again. If it keeps happening, check what the server returns for this item."
+                "It sent more than Dulcet can read at once.",
+                "Try again. If it keeps happening, update the server."
             )
         case .knownServerError:
             (
-                "The Server Rejected Account Setup",
-                "The server returned a recognized OpenSubsonic error.",
-                "Review the account and server settings, then try again."
+                "The Server Couldn’t Sign You In",
+                "It answered with an error of its own.",
+                "Try again in a moment. If it keeps happening, check the server."
             )
         case .unknownServerError:
             (
-                "The Server Could Not Complete Account Setup",
-                "The server returned an OpenSubsonic error Dulcet does not recognize.",
-                "Check the server logs or version, then try again."
+                "Something Is Wrong on the Server",
+                "It answered with an error Dulcet doesn’t know.",
+                "Try again in a moment. If it keeps happening, check the server."
+            )
+        case .deviceRemoved:
+            (
+                "This Device Was Removed",
+                "It was removed from the devices of your account.",
+                "To use your server here again, let it in from another device or enter your password. Music downloaded here still plays."
+            )
+        case .invalidCredentials where context.hasOwnKey:
+            (
+                "This Device Has to Sign In Again",
+                "Your server no longer accepts the sign-in it was given.",
+                "Let it in again from another device, or enter your password."
             )
         case .invalidCredentials:
             (
-                "The Username or Password Was Not Accepted",
-                "The server rejected these account credentials.",
-                "Check the username and password, then try again."
+                "Wrong Username or Password",
+                "The server didn’t accept them.",
+                "Check both, then try again."
             )
         case .tokenAuthenticationUnsupported:
             (
-                "This Account Authentication Is Not Supported",
-                "The server rejected salted-token authentication.",
-                "Enable token authentication on the server or use a compatible endpoint."
+                "Dulcet Can’t Sign In to This Account",
+                "The server wants its password sent in a way Dulcet doesn’t support.",
+                "Turn on token authentication on the server, or use another account."
             )
         case .forbidden:
             (
-                "This Account Is Not Allowed to Connect",
-                "The server accepted the credentials but denied access.",
-                "Ask the server administrator to allow Subsonic API access for this account."
+                "This Account Isn’t Allowed to Connect",
+                "The server knows the account, but turned it away.",
+                "Ask whoever runs the server to allow apps for this account."
             )
         case .unsupportedAuthenticationChallenge:
             (
-                "The Intermediary’s Sign-in Method Is Not Supported",
-                "A reverse proxy requested HTTP, proxy, or client-certificate authentication that account setup does not support.",
-                "Expose the OpenSubsonic endpoint without that extra authentication challenge, then try again."
+                "Another Sign-In Is in the Way",
+                "Something in front of the server asks for a sign-in of its own, which Dulcet can’t give.",
+                "Ask whoever runs the server for an address without it."
             )
         case .crossOriginRedirectRejected:
             (
-                "The Server Redirected to Another Sign-in Host",
+                "Sign-In Goes Through Another Site",
                 context.targetHost.map {
-                    "The server bounced account setup to \($0), so Dulcet refused to carry credentials there."
-                } ?? "The server bounced account setup to another host, so Dulcet refused to carry credentials there.",
-                "Exempt /rest/ from the SSO or identity-provider layer, or point Dulcet at an OpenSubsonic endpoint that is not behind it."
+                    "The server sends you to \($0) first."
+                } ?? "The server sends you to another site first.",
+                "Enter an address that leads straight to the music server, or let /rest/ through without that site’s SSO."
             )
         case .capabilityUnsupported:
             (
-                "A Required Server Capability Is Unavailable",
-                "This server cannot provide a capability required for account setup.",
-                "Update the server or use an endpoint with the required OpenSubsonic capability."
+                "This Server Is Too Old for Dulcet",
+                "It lacks something Dulcet needs to sign in.",
+                "Update the server, then try again."
             )
         case .credentialPersistenceFailed where context.persistenceOperation == .load:
             (
                 "Your Saved Account Could Not Be Opened",
-                "Dulcet found a saved account on this device, but the system Keychain did not return its details.",
-                "Enter the account details and connect again to save it on this device."
+                "Dulcet found your account on this device, but not its password.",
+                "Sign in again to save it here."
             )
         case .credentialPersistenceFailed:
             (
                 "The Account Could Not Be Saved",
-                "The server accepted the account, but the system Keychain did not save it.",
-                "Review Keychain access for Dulcet, then connect again."
+                "The server let you in, but this device didn’t save your password.",
+                "Try again. If you’re asked about the Keychain, allow it."
             )
         case .localPersistenceFailed:
             (
                 "The Local Library Could Not Be Updated",
-                "The server accepted the account, but Dulcet could not read or update this device’s library data.",
-                "Quit and reopen Dulcet, then try again. If the problem continues, update Dulcet."
+                "The server let you in, but Dulcet couldn’t update the music list on this device.",
+                "Quit and reopen Dulcet, then try again. If it keeps happening, update Dulcet."
             )
         case .unrecognizedFailure:
             (
-                "Account Setup Did Not Finish",
-                "Dulcet received a failure it does not recognize.",
+                "Signing In Didn’t Work",
+                "Something went wrong that Dulcet doesn’t recognize.",
                 "Try again. If it keeps happening, update Dulcet."
             )
         }
@@ -286,6 +302,8 @@ public enum DulcetAccountErrorPresenter {
         } else if context.kind == .credentialPersistenceFailed &&
             context.persistenceOperation == .load {
             "account.error.credentialPersistenceFailed.load"
+        } else if context.kind == .invalidCredentials && context.hasOwnKey {
+            "account.error.keyEnded"
         } else {
             "account.error.\(context.kind.rawValue)"
         }
@@ -293,7 +311,7 @@ public enum DulcetAccountErrorPresenter {
         if context.kind == .crossOriginRedirectRejected {
             localizedMessage = DulcetStrings.dynamicFormatted(
                 "\(localizationPrefix).message",
-                fallback: "The server bounced account setup to %@, so Dulcet refused to carry credentials there.",
+                fallback: "The server sends you to %@ first.",
                 context.targetHost ?? "another host"
             )
         } else {
@@ -627,13 +645,36 @@ public struct DulcetSavedServer: Identifiable, Sendable, Hashable {
 public struct DulcetAccountIdentityPolicy {
     public let samePrincipal: (String, String, String, String) -> Bool
     public let isReplacement: (String, String) -> Bool
+    /// What a saved account, whose server is the one with this identity, is to one that another device handed over.
+    public let joinedAddress: (DulcetAccountConnectRequest, String, DulcetAccountConnectRequest) -> DulcetJoinedAddress
     public init(samePrincipal: @escaping (String, String, String, String) -> Bool,
-                isReplacement: @escaping (String, String) -> Bool) {
+                isReplacement: @escaping (String, String) -> Bool,
+                joinedAddress: @escaping (DulcetAccountConnectRequest, String, DulcetAccountConnectRequest) -> DulcetJoinedAddress = { _, _, _ in .another }) {
         self.samePrincipal = samePrincipal
         self.isReplacement = isReplacement
+        self.joinedAddress = joinedAddress
     }
     public static let exact = Self(samePrincipal: { $0 == $2 && $1 == $3 },
                                   isReplacement: { !$0.isEmpty && !$1.isEmpty && $0 != $1 })
+}
+
+/// Somebody or something else, the very same, or the same under another address. The names are the core's.
+public enum DulcetJoinedAddress: String, Sendable { case another = "Another", same = "Same", saved = "Saved", savedIsPlain = "SavedIsPlain" }
+
+/// Where an account goes that another device handed over.
+public struct DulcetJoinedAccount: Equatable, Sendable {
+    /// What to sign in with here.
+    public let request: DulcetAccountConnectRequest
+    /// The same account at the address that came over. A key from there can be ended there for sure.
+    public let joined: DulcetAccountConnectRequest
+    /// It stands beside what is saved here, and takes nobody's place.
+    public let isAnother: Bool
+    /// What this person has here belongs to that plain address of the same server, and can't come along.
+    public let staysAt: String?
+
+    init(_ joined: DulcetAccountConnectRequest, request: DulcetAccountConnectRequest? = nil, isAnother: Bool = false, staysAt: String? = nil) {
+        self.request = request ?? joined; self.joined = joined; self.isAnother = isAnother; self.staysAt = staysAt
+    }
 }
 
 /// Whether the server at a saved address, answering with another identity, still holds the library
@@ -653,10 +694,18 @@ public typealias DulcetLibraryCheck = @MainActor (String, String, String, Dulcet
 @MainActor
 public protocol DulcetSavedServerManaging: AnyObject {
     var savedServers: [DulcetSavedServer] { get }
+    /// The server won't have the sign-in of the account in use here. What is kept of it can still be given up.
+    var offersSignOutWhileRefused: Bool { get }
+    func canTrySavedSignIn(_ form: DulcetAccountConnectRequest) -> Bool
     var pendingDownloadRemovalCount: Int? { get }
     /// The saved server a timer retry is reconnecting to, while that retry runs, or nil.
     var quietReconnectServerName: String? { get }
     func addServer()
+    /// Whoever signs in again gets back into what they have here, also when the other device knows their server by another address. Unless
+    /// the saved address is no good any more: then they come in by the one that just worked, beside what is here.
+    func besideSaved(_ joined: DulcetAccountConnectRequest) async -> DulcetJoinedAccount
+    /// A key that is about to be tried here, at the address that gave it. If it isn't kept, it ends there.
+    func willTry(_ joined: DulcetAccountConnectRequest)
     func selectSavedServer(_ id: String)
     func confirmServerReplacement()
     func cancelServerReplacement()
@@ -733,6 +782,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     private var addingServer = false
     private var switchingToServerID: String?
     private var pendingConnection: (@MainActor () -> Void)?
+    private var refusalLook: Task<Void, Never>?
     /// The saved account the open question is about.
     private var questionedServerID: String?
     private var preSubmissionSnapshot: DulcetSnapshot?
@@ -752,6 +802,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     private var accountRemovalTask: Task<Void, Never>?
     private var accountRemovalWatchdog: Task<Void, Never>?
     private var accountRemovalID: UUID?
+    /// When this device's own key was last asked about after something was refused.
+    private var keyChecked: ContinuousClock.Instant?
     private var libraryRefreshOperation: (any DulcetLibraryRefreshOperation)?
     private let reconnectDelays: any DulcetDelayScheduling
     private var reconnectRetry: (any DulcetLibraryReaderCancellable)?
@@ -976,10 +1028,12 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             librarySession.onConnectionEnvironmentChanged = { [weak self] foreground, reachable in
                 guard let self else { return }
                 if foreground && !self.reconnectForeground { self.reconnectRetryDelay = .seconds(2) }
+                let wasHere = self.reconnectForeground && self.reconnectReachable
                 self.reconnectForeground = foreground
                 self.reconnectReachable = reachable
                 self.playbackController?.setNetworkAvailable(reachable)
                 if !foreground || !reachable { self.cancelReconnectRetry() }
+                if !wasHere { self.looksAgainAfterRefusal() }
             }
             // The device library opens before any network work starts.
             librarySession.open(
@@ -994,18 +1048,15 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         if restoredForReader == nil {
             librarySession?.onConnectionEnvironmentChanged = { [weak self] foreground, reachable in
                 guard let self else { return }
+                let wasHere = self.reconnectForeground && self.reconnectReachable
                 self.reconnectForeground = foreground
                 self.reconnectReachable = reachable
                 self.playbackController?.setNetworkAvailable(reachable)
+                if !wasHere { self.looksAgainAfterRefusal() }
             }
         }
-        playbackController?.setAuthenticationFailureHandler { [weak self] in
-            guard let self, pendingConnection == nil, currentSnapshot.accountConnection != .connecting else { return }
-            cancelReconnectRetry()
-            let failure = DulcetAccountErrorPresenter.presentation(for: .init(
-                kind: .invalidCredentials, serverName: savedServerName ?? ""))
-            publishInPlace(status: .failed(failure), form: currentSnapshot.accountForm)
-        }
+        playbackController?.setAuthenticationFailureHandler { [weak self] in self?.signInRefused() }
+        librarySession?.onSignInRefused = { [weak self] in self?.signInRefused(readingLibrary: true) }
         librarySession?.onServerIdentityChanged = { [weak self] in self?.handleServerIdentityChanged() }
         downloadController?.setServerIdentityChangedHandler { [weak self] in self?.handleServerIdentityChanged() }
         librarySession?.onServerConnectionChanged = { [weak self] available in
@@ -1109,7 +1160,25 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
               !currentSnapshot.accountConnection.isConnected,
               currentSnapshot.accountConnection != .connecting else { return }
         cancelReconnectRetry()
+        guard !activeAccountIsRefused else { looksAgainAfterRefusal(); return }
         submit(currentSnapshot.accountForm, inPlace: true, automatic: true, quiet: quietly)
+    }
+
+    /// A refusal may be over: a password can be good again, a proxy may have been in the way, and on an open network anybody can make a
+    /// server seem to say that this device was removed. So the saved sign-in is tried unseen when somebody comes back here, or the
+    /// network does; the refusal, and the way out of it, stay until it got in. Over HTTPS a device's own key that was refused is over.
+    private func looksAgainAfterRefusal() {
+        let form = currentSnapshot.accountForm
+        guard activeAccountIsRefused, reconnectForeground, reconnectReachable, pendingConnection == nil, accountRemovalStatus == .idle,
+              let saved = savedSignIn(for: form), !saved.holdsDeviceKey || !saved.serverURL.lowercased().hasPrefix("https://") else { return }
+        refusalLook?.cancel()
+        refusalLook = Task { [weak self] in
+            guard let self, await answer(to: saved) == .isIn, !Task.isCancelled,
+                  // Not over something that was typed meanwhile.
+                  savedSignIn(for: currentSnapshot.accountForm) == saved else { return }
+            savedReconnectEnabled = true
+            submit(saved, inPlace: true, automatic: true, quiet: true)
+        }
     }
 
     private func retrySavedReconnect(after failure: DulcetAccountFailurePresentation) {
@@ -1117,7 +1186,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
               let floor = failure.automaticRetryFloor else { return }
         cancelReconnectRetry()
         let wait = max(reconnectRetryDelay, min(floor, .seconds(300)))
-        reconnectRetryDelay = min(reconnectRetryDelay * 2, .seconds(60))
+        // Only while the app is open: whoever waits for the server sees its music soon after it is back.
+        reconnectRetryDelay = min(reconnectRetryDelay * 2, .seconds(15))
         reconnectRetry = reconnectDelays.schedule(after: wait) { [weak self] in
             self?.requestSavedReconnect(quietly: true)
         }
@@ -1271,6 +1341,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             accountFormEdited(form)
         case let .submitAccountConnection(request):
             guard pendingConnection == nil else { return }
+            let request = savedSignIn(for: request) ?? request
             if currentSnapshot.accountConnection == .connecting, request == currentSnapshot.accountForm,
                !reconnectRetryRunsQuietly {
                 return // A manual reconnect joins the negotiation already running.
@@ -1307,7 +1378,12 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         activeOperation = nil
         operation?.cancel()
         reconnectWillRepeat = false
-        publishSavedAccountOrIdle(form: currentSnapshot.accountForm)
+        // A key that came for this try and isn't saved ends with it; the field is left for a password.
+        let form = currentSnapshot.accountForm
+        let isSaved = !form.holdsDeviceKey || savedKeys()?.contains { $0.password == form.password } ?? true
+        publishSavedAccountOrIdle(form: isSaved ? form
+            : .init(serverURL: form.serverURL, username: form.username, password: "", allowLocalHTTP: form.allowLocalHTTP))
+        endDroppedKeys()
     }
 
     private struct SavedAuthentication {
@@ -1404,6 +1480,51 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         return savedServerName
     }
 
+    /// The server didn't take this account's sign-in. A page can be refused by something in front of the server too, so for one of
+    /// those the saved sign-in is tried once more, once a minute at most, and what that finds counts.
+    private func signInRefused(readingLibrary: Bool = false) {
+        guard pendingConnection == nil, currentSnapshot.accountConnection != .connecting, !activeAccountIsRefused else { return }
+        let saved = try? credentialStore?.load()
+        let hasOwnKey = saved?.holdsDeviceKey == true
+        let checkedLately = keyChecked.map { $0.duration(to: .now) <= .seconds(60) } ?? false
+        // Not while another server is being picked or typed in: there it would be taken for that one.
+        let canCheck = saved != nil && (hasOwnKey || readingLibrary) && !checkedLately && switchingToServerID == nil && !addingServer
+        // Asked a moment ago, and it got in: this refusal is about something else.
+        if !canCheck, readingLibrary || (checkedLately && currentSnapshot.accountConnection.isConnected) { return }
+        cancelReconnectRetry()
+        // Signing in once more tells whether this device was removed or only has to sign in again.
+        if canCheck, let saved {
+            keyChecked = .now
+            submit(saved, inPlace: true)
+            return
+        }
+        let failure = DulcetAccountErrorPresenter.presentation(for: .init(
+            kind: .invalidCredentials, serverName: savedServerName ?? "", hasOwnKey: hasOwnKey))
+        publishInPlace(status: .failed(failure), form: openForPassword(currentSnapshot.accountForm, after: failure))
+    }
+
+    /// A saved password that was refused doesn't stay in its field: whoever comes to sign in again only has to type the new one.
+    private func openForPassword(_ form: DulcetAccountConnectRequest, after failure: DulcetAccountFailurePresentation) -> DulcetAccountConnectRequest {
+        guard failure.kind == .invalidCredentials, let saved = try? credentialStore?.load(), saved == form else { return form }
+        return .init(serverURL: form.serverURL, username: form.username, password: "", allowLocalHTTP: form.allowLocalHTTP)
+    }
+
+    /// Sign In Again with nothing typed tries what is saved once more: the refusal may have been a proxy's, or a machine's in between.
+    private func savedSignIn(for form: DulcetAccountConnectRequest) -> DulcetAccountConnectRequest? {
+        guard form.password.isEmpty, activeAccountIsRefused, let saved = try? credentialStore?.load(),
+              saved.serverURL == form.serverURL, saved.username == form.username else { return nil }
+        return saved
+    }
+    public func canTrySavedSignIn(_ form: DulcetAccountConnectRequest) -> Bool { savedSignIn(for: form) != nil }
+
+    /// Not when the refusal was about another server, on the way to it.
+    private var activeAccountIsRefused: Bool {
+        guard savedServerName != nil, !addingServer, switchingToServerID == nil || switchingToServerID == providerInstanceID,
+              case let .failed(failure) = currentSnapshot.accountConnection else { return false }
+        return failure.kind == .invalidCredentials || failure.kind == .deviceRemoved
+    }
+    public var offersSignOutWhileRefused: Bool { accountRemovalStatus == .idle && activeAccountIsRefused }
+
     public var savedServers: [DulcetSavedServer] {
         guard let store = credentialStore as? any DulcetSavedServerCredentialStoring else { return [] }
         return store.savedProviderInstanceIDs.compactMap { id in
@@ -1449,6 +1570,44 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         switchingToServerID = nil
         publish(state: .accountConnectIdle, form: .empty, status: .idle)
     }
+
+    public func besideSaved(_ joined: DulcetAccountConnectRequest) async -> DulcetJoinedAccount {
+        guard let store = credentialStore as? any DulcetSavedServerCredentialStoring else { return .init(joined) }
+        // The one that is open first.
+        let ids = store.savedProviderInstanceIDs.filter { $0 == providerInstanceID } + store.savedProviderInstanceIDs.filter { $0 != providerInstanceID }
+        let here = ids.compactMap { id -> (saved: DulcetAccountConnectRequest, address: DulcetJoinedAddress)? in
+            guard let saved = savedRecord(id, in: store).request else { return nil }
+            let known = readServerIdentity(id) ?? ""
+            let identity = known.isEmpty ? (try? store.serverIdentity(providerInstanceID: id)) ?? "" : known
+            return (saved, identityPolicy.joinedAddress(saved, identity, joined))
+        }
+        func first(_ address: DulcetJoinedAddress) -> DulcetAccountConnectRequest? { here.first { $0.address == address }?.saved }
+        if first(.same) != nil { return .init(joined) }
+        if let saved = first(.saved) {
+            // A saved address without http or https in front means https, and may fall back to plain http only where the new one is plain too.
+            let back = DulcetAccountConnectRequest(serverURL: saved.serverURL, username: joined.username, password: joined.password,
+                                                   allowLocalHTTP: saved.allowLocalHTTP && joined.allowLocalHTTP)
+            // A busy one isn't gone: beside it there would be a second account, away from the music.
+            if await answer(to: back) != .no { return .init(joined, request: back) }
+        }
+        return .init(joined, isAnother: !ids.isEmpty, staysAt: (first(.saved) ?? first(.savedIsPlain))?.serverURL)
+    }
+    private enum SignInAnswer { case isIn, busy, no }
+    /// What an account's sign-in gets as it is, without a change here. The connector sends a device's own key only to the server that gave it.
+    private func answer(to request: DulcetAccountConnectRequest) async -> SignInAnswer {
+        let answer = JoinAnswer<SignInAnswer>()
+        let operation = connector.connect(request) { outcome in
+            switch outcome {
+            case .connected: answer.give(.success(.isIn))
+            // Busy, not a gateway that can't reach it: that road leads nowhere.
+            case let .failed(failure): answer.give(.success(failure.automaticRetryFloor != nil && failure.kind == .knownServerError ? .busy : .no))
+            }
+        }
+        let limit = Task { try await Task.sleep(for: .seconds(10)); answer.give(.success(.no)); operation.cancel() }
+        defer { limit.cancel() }
+        return (try? await answer.wait()) ?? .no
+    }
+    public func willTry(_ joined: DulcetAccountConnectRequest) { remember(joined) }
 
     /// Leaves the saved account's own form for a new one beside it.
     private func leaveSavedAccountForm() {
@@ -1530,6 +1689,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             currentSnapshot = previous
             snapshotHandler?(previous)
         } else { publishSavedAccountOrIdle(form: currentSnapshot.accountForm) }
+        endDroppedKeys()
     }
 
     /// Authentication completes before choosing an owner. Typed spelling cannot override a
@@ -1632,7 +1792,9 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                     self.configurePlayback(account: account, request: saved)
                     self.openConnectedReader(account: account, request: saved)
                     completion(saved)
+                    self.endDroppedKeys()
                 } catch {
+                    self.endDroppedKeys()
                     self.publishInPlace(status: .failed(DulcetAccountErrorPresenter.presentation(for:
                         DulcetAccountErrorContext(kind: error is DulcetCredentialStoreError ? .credentialPersistenceFailed : failureKind, serverName: account.serverName))), form: request)
                 }
@@ -1700,6 +1862,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         // Capture before publishing the submitted form or invoking a synchronous connector.
         // Only these exact saved credentials can establish continuity with their media owner.
         preSubmissionSnapshot = currentSnapshot
+        tries(request)
         let savedAuthentication = savedAuthentication(for: request)
         cancelLibraryBrowse()
         cancelLibraryRefresh()
@@ -1719,7 +1882,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         reconnectRetryRunsQuietly = quiet
         if inPlace {
             // The refusal it answers no longer applies; the status says what is happening now.
-            publishInPlace(status: .connecting, form: request)
+            publishInPlace(status: .connecting, form: quiet ? currentSnapshot.accountForm : request)
         } else {
             publish(state: .accountConnecting, form: request, status: .connecting)
         }
@@ -1732,6 +1895,11 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             self.reconnectWillRepeat = if case let .failed(failure) = outcome {
                 failure.kind != .transportCancelled && failure.automaticRetryFloor != nil
             } else { false }
+            if case let .failed(failure) = outcome, request.holdsDeviceKey, failure.kind == .invalidCredentials || failure.kind == .deviceRemoved {
+                self.keyEnded(failure, request: request, inPlace: inPlace)
+                return
+            }
+            if case let .failed(failure) = outcome, request.holdsDeviceKey, failure.kind.family != .transport { self.endDroppedKeys() }
             if inPlace {
                 self.completeInPlace(outcome, request: request, automatic: automatic,
                     savedAuthentication: savedAuthentication)
@@ -1775,7 +1943,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                 self.publish(
                     state: failure.kind.family.presentationState,
                     destination: .settings,
-                    form: request,
+                    form: self.openForPassword(request, after: failure),
                     status: .failed(failure)
                 )
                 self.retrySavedReconnect(after: failure)
@@ -1785,6 +1953,57 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
            inPlace || currentSnapshot.state == .accountConnecting {
             activeOperation = operation
         }
+    }
+
+    /// Hears of every device key that nobody holds any more: one that wasn't kept, and one that another took the place of. It would stand
+    /// in the list of devices, and work, all the same.
+    public var onKeyDropped: (@MainActor (DulcetAccountConnectRequest) -> Void)?
+    /// Keys that were saved or tried here and haven't been ended.
+    private var knownKeys: [DulcetAccountConnectRequest] = []
+
+    /// Nil when what is saved can't be read: then nothing is known to be nobody's.
+    private func savedKeys() -> [DulcetAccountConnectRequest]? {
+        // One whose sign-in is gone from the Keychain holds no key; the others still hold theirs.
+        func held(_ load: () throws -> DulcetAccountConnectRequest?) throws -> DulcetAccountConnectRequest? {
+            do { return try load() } catch DulcetCredentialStoreError.credentialMissing { return nil }
+        }
+        do {
+            var saved = [try held { try credentialStore?.load() }]
+            if let multi = credentialStore as? any DulcetSavedServerCredentialStoring {
+                for id in multi.savedProviderInstanceIDs { saved.append(try held { try multi.load(providerInstanceID: id) }) }
+            }
+            return saved.compactMap { $0 }.filter(\.holdsDeviceKey)
+        } catch { return nil }
+    }
+    private func remember(_ key: DulcetAccountConnectRequest) {
+        if key.holdsDeviceKey, !knownKeys.contains(where: { $0.password == key.password }) { knownKeys.append(key) }
+    }
+    private func tries(_ request: DulcetAccountConnectRequest) {
+        ((savedKeys() ?? []) + [request]).forEach(remember)
+        endDroppedKeys(except: request)
+    }
+    private func endDroppedKeys(except trying: DulcetAccountConnectRequest? = nil) {
+        guard !knownKeys.isEmpty, let saved = savedKeys() else { return }
+        // One that is kept ends where it is saved, whichever address it came from.
+        knownKeys = knownKeys.map { key in saved.first { $0.password == key.password } ?? key }
+        let dropped = knownKeys.filter { key in key.password != trying?.password && !saved.contains { $0.password == key.password } }
+        knownKeys.removeAll(where: dropped.contains)
+        dropped.forEach { onKeyDropped?($0) }
+    }
+
+    /// This device's own key is no good any more, and nothing brings it back: it isn't tried again, and the password field is left to
+    /// the person. The account and the music stay until somebody signs out here, also when the server says that this device was removed:
+    /// whoever read a key on an open network could make it say that.
+    private func keyEnded(_ failure: DulcetAccountFailurePresentation, request: DulcetAccountConnectRequest, inPlace: Bool) {
+        cancelReconnectRetry()
+        let form = DulcetAccountConnectRequest(serverURL: request.serverURL, username: request.username, password: "", allowLocalHTTP: request.allowLocalHTTP)
+        let words = failure.kind == .deviceRemoved ? failure : DulcetAccountErrorPresenter.presentation(for: .init(
+            kind: .invalidCredentials, serverName: failure.serverName, hasOwnKey: true))
+        if switchingToServerID == providerInstanceID { switchingToServerID = nil }
+        if switchingToServerID == nil, !addingServer, let saved = try? credentialStore?.load(), saved == request { savedReconnectEnabled = false }
+        if inPlace { publishInPlace(status: .failed(words), form: form) }
+        else { publish(state: words.kind.family.presentationState, destination: .settings, form: form, status: .failed(words)) }
+        endDroppedKeys()
     }
 
     /// The outcome of a connection made in place, recorded where the person is. Success opens
@@ -1820,7 +2039,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             && (failure.kind == .transportUnreachable || failure.kind == .transportTimeout):
             resolveLocalNetworkAccess(after: failure, request: request, generation: generation, automatic: automatic)
         case let .failed(failure):
-            publishInPlace(status: reconnectFailureStatus(failure, automatic: automatic), form: request)
+            publishInPlace(status: reconnectFailureStatus(failure, automatic: automatic), form: openForPassword(request, after: failure))
             retrySavedReconnect(after: failure)
         }
     }
@@ -1956,7 +2175,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             let operation = activeOperation
             activeOperation = nil
             operation?.cancel()
-            publishInPlace(status: savedServerName.map { .saved(serverName: $0) } ?? .idle, form: form)
+            // A refused sign-in stays refused until the server has been asked again.
+            publishInPlace(status: activeAccountIsRefused ? currentSnapshot.accountConnection : savedServerName.map { .saved(serverName: $0) } ?? .idle, form: form)
             return
         }
         guard let refused = localNetworkRefusedRequest, form != refused else { return }
@@ -2960,7 +3180,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
 
     private func removeAccount() {
         cancelLocalNetworkWatch()
-        guard case .connected = currentSnapshot.accountConnection else { return }
+        if case .connected = currentSnapshot.accountConnection {} else if !activeAccountIsRefused { return }
         let connectedStatus = currentSnapshot.accountConnection
         accountRemovalStatus = .removing
         publishAccountRemovalState(
@@ -3063,6 +3283,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         // configure also advances the download generation before a stale continuation resumes.
         if case let .connected(account) = self.currentSnapshot.accountConnection {
             self.configureDownloads(account: account, request: self.currentSnapshot.accountForm)
+        } else {
+            reopenOffline()
         }
         accountRemovalStatus = .failed
         // The reader may have been closed on the way to deleting the credential that is still
@@ -3074,6 +3296,15 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             state: .accountRemovalError,
             status: currentSnapshot.accountConnection
         )
+    }
+
+    /// The refused account stays, and with it what is downloaded.
+    private func reopenOffline() {
+        guard let providerInstanceID, let saved = try? credentialStore?.load() else { return }
+        downloadController?.configure(account: DulcetPlaybackAccount(providerInstanceID: providerInstanceID, normalizedServerURL: saved.serverURL,
+            username: saved.username, password: saved.password, allowLocalHTTP: saved.allowLocalHTTP,
+            credentialGeneration: credentialStore?.credentialGeneration ?? 0))
+        librarySession?.open(account: Self.readerAccount(request: saved, normalizedServerURL: saved.serverURL, providerInstanceID: providerInstanceID), mode: .deviceOnly)
     }
 
     private func finishAccountRemoval() {

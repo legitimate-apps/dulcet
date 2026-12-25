@@ -81,7 +81,10 @@ targets:
         NSHumanReadableCopyright: "Copyright © 2026 Legitimate LLC. All rights reserved."
         # A server on the local network is the common case for a self-hosted library. Without
         # this the system refuses local-network access outright where it enforces the privacy.
-        NSLocalNetworkUsageDescription: "Dulcet connects to the music server you choose, which may be on your local network."
+        NSLocalNetworkUsageDescription: "Dulcet connects to your music server and to your other devices with Dulcet, which may be on your local network."
+        # A device that's signed in finds a new one by it; the new one announces itself only while its sign-in page is open.
+        NSBonjourServices:
+          - _dulcet._tcp
     preBuildScripts:
       - name: Compile Kotlin Framework
         basedOnDependencyAnalysis: false
@@ -207,7 +210,10 @@ targets:
         NSHumanReadableCopyright: "Copyright © 2026 Legitimate LLC. All rights reserved."
         # A server on the local network is the common case for a self-hosted library. Without
         # this the system refuses local-network access outright where it enforces the privacy.
-        NSLocalNetworkUsageDescription: "Dulcet connects to the music server you choose, which may be on your local network."
+        NSLocalNetworkUsageDescription: "Dulcet connects to your music server and to your other devices with Dulcet, which may be on your local network."
+        # A device that's signed in finds a new one by it; the new one announces itself only while its sign-in page is open.
+        NSBonjourServices:
+          - _dulcet._tcp
     preBuildScripts:
       - name: Compile Kotlin Framework
         basedOnDependencyAnalysis: false
@@ -455,13 +461,17 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        NSAppleMusicUsageDescription: "Dulcet plays your Apple Music and starts Radio from the artists you play most. Their names go to your Dulcet server."
+        NSAppleMusicUsageDescription: "Dulcet plays your Apple Music and starts Radio from the artists and songs you play most. They go to your Dulcet server."
+        NSCameraUsageDescription: "Dulcet scans the code on a new device you want to sign in. No picture is kept."
+        NSLocalNetworkUsageDescription: "Dulcet connects to your music server and to your other devices with Dulcet, which may be on your local network."
+        # A device that's signed in finds a new one by it; the new one announces itself only while its sign-in page is open.
+        NSBonjourServices:
+          - _dulcet._tcp
         INIntentsSupported:
           - INPlayMediaIntent
         INSupportedMediaCategories:
           - INMediaCategoryMusic
         NSSiriUsageDescription: "So you can ask Siri to play your music."
-        NSLocalNetworkUsageDescription: "Dulcet connects to the music server you choose, which may be on your local network."
         # The type a drag onto the queue carries (DulcetQueueDragAndDrop.swift declares it with
         # UTType(exportedAs:)); DEV gets it from its partial plist.
         UTExportedTypeDeclarations:
@@ -488,6 +498,9 @@ targets:
         excludes:
           - Fixtures
       - path: DulcetKit/Tests/DulcetKitTests/Fixtures/navidrome-reference.mp3
+        group: DulcetKitTests/Fixtures
+        buildPhase: resources
+      - path: DulcetKit/Tests/DulcetKitTests/Fixtures/join-exchange.json
         group: DulcetKitTests/Fixtures
         buildPhase: resources
     dependencies:
@@ -615,7 +628,10 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         LSApplicationCategoryType: public.app-category.music
         LSMinimumSystemVersion: "$(MACOSX_DEPLOYMENT_TARGET)"
-        NSLocalNetworkUsageDescription: "Dulcet connects to the music server you choose, which may be on your local network."
+        NSLocalNetworkUsageDescription: "Dulcet connects to your music server and to your other devices with Dulcet, which may be on your local network."
+        # A device that's signed in finds a new one by it; the new one announces itself only while its sign-in page is open.
+        NSBonjourServices:
+          - _dulcet._tcp
     preBuildScripts:
       - name: Compile Kotlin Framework
         basedOnDependencyAnalysis: false
@@ -713,6 +729,9 @@ targets:
         excludes:
           - Fixtures
       - path: DulcetKit/Tests/DulcetKitTests/Fixtures/navidrome-reference.mp3
+        group: DulcetKitTests/Fixtures
+        buildPhase: resources
+      - path: DulcetKit/Tests/DulcetKitTests/Fixtures/join-exchange.json
         group: DulcetKitTests/Fixtures
         buildPhase: resources
     dependencies:

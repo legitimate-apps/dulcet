@@ -101,6 +101,35 @@ class DownloadQualityTest {
         assertEquals(linkedMapOf("id" to TRACK_ID, "format" to "raw"), originalPlan.parameters)
     }
 
+    /** A song in a format no player knows, such as WavPack, is never asked for as it lies: it would be silent. */
+    @Test
+    fun aSongInAFormatNoPlayerKnowsComesAsFlacWhereItsLengthIsPromisedAndAsMp3Elsewhere() = runTest {
+        assertEquals(AudioContainer.Other, audioContainerOf(suffix = "wv", contentType = "audio/x-wavpack"))
+        assertNull(audioContainerOf(suffix = null, contentType = " "), "a server that names no format says nothing")
+
+        suspend fun ask(quality: StreamingQuality, extensions: String): RemotePlaybackWirePlan {
+            val transport = RecordingTransport(gets = mapOf("getSong" to songResponse(bitRateKbps = 5_536),
+                "getOpenSubsonicExtensions" to response(""""openSubsonicExtensions":[$extensions]""")))
+            return assertIs<PlaybackResolutionResult.Resolved>(PlaybackWireClient(ACCOUNT, transport).resolve(
+                downloadRequest(AudioContainer.Other).withStreamingQuality(quality))).plan
+        }
+        val ranges = """{"name":"dulcetMp3Ranges","versions":[1]}"""
+
+        val lossless = ask(StreamingQuality.Original, ranges)
+        assertEquals(linkedMapOf("id" to TRACK_ID, "format" to "flac"), lossless.parameters)
+        assertEquals(AudioContainer.Flac, lossless.expectedContainer)
+        assertTrue(lossless.isTranscoded() && lossless.isKeptWhole())
+        assertFalse(AudioContainer.Other in lossless.acceptedContainers(), "the song's own file is refused")
+
+        val elsewhere = ask(StreamingQuality.Original, "")
+        assertEquals(linkedMapOf("id" to TRACK_ID, "format" to "mp3", "maxBitRate" to "320"), elsewhere.parameters)
+        assertFalse(elsewhere.isKeptWhole())
+
+        val lighter = ask(StreamingQuality.Kbps192, ranges)
+        assertEquals(linkedMapOf("id" to TRACK_ID, "format" to "mp3", "maxBitRate" to "192"), lighter.parameters)
+        assertEquals(AudioContainer.Mp3, lighter.expectedContainer)
+    }
+
     @Test
     fun downloadedAt256CountsAndPlaysAsDownloadedOfflineAndOnlineWithDeliveredFormat() = withFixture { fixture ->
         val engine = fixture.engine
@@ -389,7 +418,7 @@ class DownloadQualityTest {
     private fun scheduleContext(wallClock: Long = NOW) = DownloadSchedulingContext(
         serverId = SERVER_ID,
         wallClockMilliseconds = wallClock,
-        diskBudgetBytes = 100L * 1024 * 1024,
+        diskBudgetBytes = 1024L * 1024 * 1024,
         unknownLengthReservationBytes = 1024L * 1024,
         activeTranscodes = ActiveTranscodeCounts(),
     )
@@ -427,9 +456,10 @@ class DownloadQualityTest {
         )
     }
 
-    private fun songResponse(bitRateKbps: Int): AuthenticatedEndpointResponse {
-        val body = """{"subsonic-response":{"status":"ok","song":{"id":"$TRACK_ID","bitRate":$bitRateKbps}}}"""
-            .encodeToByteArray()
+    private fun songResponse(bitRateKbps: Int) = response(""""song":{"id":"$TRACK_ID","bitRate":$bitRateKbps}""")
+
+    private fun response(payload: String): AuthenticatedEndpointResponse {
+        val body = """{"subsonic-response":{"status":"ok",$payload}}""".encodeToByteArray()
         return AuthenticatedEndpointResponse(
             statusCode = 200,
             body = body,

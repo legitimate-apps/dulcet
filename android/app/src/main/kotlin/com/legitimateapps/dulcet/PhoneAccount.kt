@@ -1,5 +1,9 @@
 package com.legitimateapps.dulcet
 
+import com.legitimateapps.dulcet.join.listsDevices
+import com.legitimateapps.dulcet.join.joinWorks
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.produceState
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -63,12 +67,16 @@ internal fun AccountPage(back: () -> Unit, services: StreamingServicesSession? =
     val actions = LocalAccountActions.current ?: return
     var section by rememberSaveable { mutableStateOf("root") }
     BackHandler(enabled = section != "root") { section = "root" }
+    val joining = LocalJoining.current
     when (section) {
+        "add" -> if (joining != null) AddDevicePage(joining, back = { section = "root" })
+        "devices" -> DevicesPage(onSignOut = { section = "root"; actions.requestSignOut() }, back = { section = "root" })
         "playback" -> PlaybackSettingsPage(back = { section = "root" })
         "connections" -> ConnectionSettingsPage(back = { section = "root" })
         "storage" -> DownloadsStoragePage(back = { section = "root" })
         "streaming" -> if (services != null) StreamingServicesPage(services, back = { section = "root" })
         else -> AccountHome(actions, back, services, openStreaming = { section = "streaming" },
+            openAdd = if (joining != null && joinWorks) ({ section = "add" }) else null, openDevices = { section = "devices" },
             openConnections = { section = "connections" }, openPlayback = { section = "playback" }, openStorage = { section = "storage" })
     }
 }
@@ -76,7 +84,8 @@ internal fun AccountPage(back: () -> Unit, services: StreamingServicesSession? =
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AccountHome(actions: AccountActions, back: () -> Unit, services: StreamingServicesSession?, openStreaming: () -> Unit,
-                        openConnections: () -> Unit, openPlayback: () -> Unit, openStorage: () -> Unit) {
+                        openConnections: () -> Unit, openPlayback: () -> Unit, openStorage: () -> Unit,
+                        openAdd: (() -> Unit)?, openDevices: () -> Unit) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     Scaffold(
         contentWindowInsets = WindowInsets(0),
@@ -147,6 +156,24 @@ private fun AccountHome(actions: AccountActions, back: () -> Unit, services: Str
                     leading = { Icon(DulcetIcons.Radio, null) },
                     trailingChevron = true,
                     tag = "account.streaming", onClick = openStreaming,
+                )
+            }
+            if (openAdd != null) {
+                AccountHeading(stringResource(SharedR.string.devices_title))
+                SettingRow(
+                    title = stringResource(SharedR.string.join_add),
+                    leading = { Icon(DulcetIcons.Add, null) },
+                    trailingChevron = true,
+                    tag = "account.devices.add", onClick = openAdd,
+                )
+                // Only where the server gives each device a key of its own.
+                val context = LocalContext.current
+                val lists by produceState(false) { value = listsDevices(context) == true }
+                if (lists) SettingRow(
+                    title = stringResource(SharedR.string.devices_title),
+                    leading = { Icon(DulcetIcons.Phone, null) },
+                    trailingChevron = true,
+                    tag = "account.devices", onClick = openDevices,
                 )
             }
             AccountHeading(stringResource(R.string.settings_section))

@@ -146,7 +146,7 @@ PROD_TARGETS = {
         "keys": BUNDLE_KEYS | {
             "CFBundleIconFile", "CFBundleIconName", "LSApplicationCategoryType",
             "LSMinimumSystemVersion", "NSHumanReadableCopyright",
-            "SKIncludeConsumableInAppPurchaseHistory", "CFBundleURLTypes",
+            "SKIncludeConsumableInAppPurchaseHistory", "CFBundleURLTypes", "NSBonjourServices",
         },
         "settings": SIGNING_SETTINGS | {
             "PRODUCT_MODULE_NAME", "CODE_SIGN_ENTITLEMENTS", "ENABLE_HARDENED_RUNTIME",
@@ -157,7 +157,7 @@ PROD_TARGETS = {
         "dev": "DulcetiOS",
         "plist": Path("apple/DulcetiOSRelease/Info.plist"),
         "keys": BUNDLE_KEYS | {
-            "NSAppleMusicUsageDescription",
+            "NSAppleMusicUsageDescription", "NSBonjourServices", "NSCameraUsageDescription",
             "LSRequiresIPhoneOS", "UIBackgroundModes", "UILaunchScreen",
             "UISupportedInterfaceOrientations~iphone", "UISupportedInterfaceOrientations~ipad",
             "UTExportedTypeDeclarations", "UIApplicationSceneManifest",

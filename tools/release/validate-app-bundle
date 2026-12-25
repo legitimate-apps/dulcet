@@ -135,6 +135,7 @@ PROD_KEYS = {
     "macos": COMMON | {
         "CFBundleIconFile", "CFBundleIconName", "LSApplicationCategoryType", "LSMinimumSystemVersion",
         "NSHumanReadableCopyright", "SKIncludeConsumableInAppPurchaseHistory", "CFBundleURLTypes",
+        "NSBonjourServices",
     },
     "ios": COMMON | {
         "LSRequiresIPhoneOS", "UIBackgroundModes", "UILaunchScreen",
@@ -142,6 +143,7 @@ PROD_KEYS = {
         "CFBundleIcons", "CFBundleIcons~ipad", "MinimumOSVersion", "UIDeviceFamily",
         "UIRequiredDeviceCapabilities", "UTExportedTypeDeclarations", "UIApplicationSceneManifest",
         "SKIncludeConsumableInAppPurchaseHistory", "NSAppleMusicUsageDescription", "CFBundleURLTypes",
+        "NSBonjourServices", "NSCameraUsageDescription",
         "INIntentsSupported", "INSupportedMediaCategories", "NSSiriUsageDescription",
     },
 }

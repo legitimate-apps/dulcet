@@ -116,7 +116,9 @@ class TvPlayBeforeBindTest {
     private fun openFirstAlbum() {
         await("Home's section bar") { focused("listenNow.open") }
         key(Key.DirectionRight)
-        assertTrue(focused("library.open"), "The remote reaches Library from Home")
+        assertTrue(focused("radio.open"), "The remote reaches Radio from Home")
+        key(Key.DirectionRight)
+        assertTrue(focused("library.open"), "The remote reaches Library from Radio")
         key(Key.DirectionRight)
         assertTrue(focused("browse.open"), "The remote reaches Browse from Library")
         key(Key.DirectionCenter)

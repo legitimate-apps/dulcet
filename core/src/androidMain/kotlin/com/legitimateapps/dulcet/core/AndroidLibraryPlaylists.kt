@@ -34,7 +34,7 @@ public class AndroidLibraryPlaylists internal constructor(private val reader: An
     public fun create(name: String, songRawIds: List<String>, inServerLibrary: Boolean = false, completion: (AndroidPlaylistEditResult) -> Unit = {}) {
         reader.operation(completion, ::failedEdit) { session ->
             val created = session.playlists.create(name, songRawIds, isPublic = true.takeIf { inServerLibrary })
-            AndroidPlaylistEditResult(created.record.toAndroid(), created.localId, null)
+            notifyMembershipIfChanged(AndroidPlaylistEditResult(created.record.toAndroid(), created.localId, null))
         }
     }
 
@@ -60,7 +60,7 @@ public class AndroidLibraryPlaylists internal constructor(private val reader: An
      */
     public fun appendAlbum(playlistId: String, albumRawId: String, completion: (AndroidPlaylistEditResult) -> Unit = {}) {
         reader.operation(completion, ::failedEdit) { session ->
-            AndroidPlaylistEditResult(session.playlists.appendAlbum(playlistId, albumRawId).toAndroid(), null, null)
+            notifyMembershipIfChanged(AndroidPlaylistEditResult(session.playlists.appendAlbum(playlistId, albumRawId).toAndroid(), null, null))
         }
     }
 
@@ -124,7 +124,13 @@ public class AndroidLibraryPlaylists internal constructor(private val reader: An
 
     private fun record(completion: (AndroidPlaylistEditResult) -> Unit, change: (PlaylistEditor) -> PlaylistEditRecord) {
         reader.operation(completion, ::failedEdit) { session ->
-            AndroidPlaylistEditResult(change(session.playlists).toAndroid(), null, null)
+            notifyMembershipIfChanged(AndroidPlaylistEditResult(change(session.playlists).toAndroid(), null, null))
+        }
+    }
+
+    private fun notifyMembershipIfChanged(result: AndroidPlaylistEditResult): AndroidPlaylistEditResult = result.also {
+        if (it.record == AndroidPlaylistEditRecord.Pending || it.record == AndroidPlaylistEditRecord.CompactedAway) {
+            reader.notifyDownloadsMembershipChanged()
         }
     }
 }

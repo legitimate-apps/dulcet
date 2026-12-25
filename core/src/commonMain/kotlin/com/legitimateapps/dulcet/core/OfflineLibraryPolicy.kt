@@ -16,6 +16,9 @@ public data class OfflineLibraryStats(
     val clearableCacheBytes: Long = 0,
     /** Automatic-only downloads currently waiting for an unmetered (Wi-Fi) network. */
     val waitingForWiFiAutomaticCount: Int = 0,
+    /** Songs here that turning Automatic Downloads off removes, and their size. */
+    val automaticOnlyCount: Int = 0,
+    val automaticOnlyBytes: Long = 0,
 ) {
     public val totalCacheBytes: Long get() = cacheBytes + artworkBytes
 }
@@ -326,6 +329,11 @@ internal class OfflineLibraryPolicy(
         val cache = rows.filter { isCache(it.identity) }
         val automatic = rows.filter { engine.retention(it.identity)?.automatic_download == 1L }
         val waitingForWiFi = automatic.count(isWaiting)
+        val keptByPlaylists = downloadedPlaylistTracks(serverId).tracks
+        val automaticOnly = automatic.filter {
+            it.state in setOf(DownloadState.Complete, DownloadState.Stale) &&
+                engine.retention(it.identity)?.explicit_download == 0L && it.identity.rawId !in keptByPlaylists
+        }
         return OfflineLibraryStats(
             rows.filterNot { isCache(it.identity) }.sumOf { it.fileSizeBytes },
             cache.sumOf { it.fileSizeBytes },
@@ -336,6 +344,8 @@ internal class OfflineLibraryPolicy(
             artworkBytes(serverId),
             cache.filterNot { it.identity in protected }.sumOf { it.fileSizeBytes } + (artworkUsage[serverId]?.evictable ?: 0),
             waitingForWiFi,
+            automaticOnly.size,
+            automaticOnly.sumOf { it.fileSizeBytes + engine.files.mixBytes(it) },
         )
     }
 
@@ -495,17 +505,19 @@ internal class OfflineLibraryPolicy(
         wallClockMilliseconds: Long,
         requestedQuality: StreamingQuality = StreamingQuality.Original,
         allowLowerQualityFallback: Boolean = true,
+        legacyCacheQualityUnknown: Boolean = false,
     ): OfflinePlaybackPlanResult {
         val allRows = engine.recordsForItem(serverId, rawId)
         val retainedRows = allRows.filterNot { isCache(it.identity) }.sortedBy { it.identity.isTranscoded }
         val cacheRows = allRows.filter { isCache(it.identity) }
+        val legacyAsOriginal = !legacyCacheQualityUnknown
         val matchingCacheRows = cacheRows
-            .filter { parseStreamCacheQuality(it.identity.transcodeProfile).satisfies(requestedQuality) }
-            .sortedBy { qualityPreferenceRank(parseStreamCacheQuality(it.identity.transcodeProfile), requestedQuality) }
+            .filter { parseStreamCacheQuality(it.identity.transcodeProfile, legacyAsOriginal).satisfies(requestedQuality) }
+            .sortedBy { qualityPreferenceRank(parseStreamCacheQuality(it.identity.transcodeProfile, legacyAsOriginal), requestedQuality) }
         val fallbackCacheRows = if (allowLowerQualityFallback) {
             cacheRows
-                .filterNot { parseStreamCacheQuality(it.identity.transcodeProfile).satisfies(requestedQuality) }
-                .sortedByDescending { parseStreamCacheQuality(it.identity.transcodeProfile)?.maxBitRateKbps ?: Int.MAX_VALUE }
+                .filterNot { parseStreamCacheQuality(it.identity.transcodeProfile, legacyAsOriginal).satisfies(requestedQuality) }
+                .sortedByDescending { parseStreamCacheQuality(it.identity.transcodeProfile, legacyAsOriginal)?.maxBitRateKbps ?: Int.MAX_VALUE }
         } else {
             emptyList()
         }
@@ -779,11 +791,14 @@ internal fun streamCacheProfile(
     quality: StreamingQuality = StreamingQuality.Original,
 ): String = "stream:${container.name}:${quality.wireName}"
 
-internal fun parseStreamCacheQuality(transcodeProfile: String): StreamingQuality? {
+internal fun parseStreamCacheQuality(
+    transcodeProfile: String,
+    legacyTwoPartAsOriginal: Boolean = true,
+): StreamingQuality? {
     if (!transcodeProfile.startsWith("stream:")) return null
     val parts = transcodeProfile.split(':')
     return when (parts.size) {
-        2 -> StreamingQuality.Original
+        2 -> if (legacyTwoPartAsOriginal) StreamingQuality.Original else null
         3 -> StreamingQuality.fromWireName(parts[2])
         else -> null
     }

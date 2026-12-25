@@ -160,12 +160,16 @@ With `devices` and without `account`, `/me/tokens` shows and ends only what is a
 It is apart from OAuth on purpose: no client can ask for such a key with a scope, and no page takes a password for one, so
 nobody can be sent a link to it.
 
+When it connects, and before each request about devices, an app asks `/.well-known/dulcet` who answers, and sends the key only to the server whose `instanceId` the key came with. That id is
+public: over plain HTTP a machine that copies it, or one that listens, still gets the key. Only HTTPS prevents that.
+
 **The same key opens `/rest`** on a server that serves OpenSubsonic too: `Authorization: Bearer dulcet_dk_…` with `v`, `c` and `f`,
 and without `u`, `t`, `s`, `p` or `apiKey` (error 43). It may do there what the person may, which for an administrator includes `startScan`, `getUsers` and asking for
 somebody else by name in `getUser` and `getPlaylists`; nothing there changes a password or an account. It never stands in an address. A key that is no good
 answers error 44 with a `reason`:
 
-- `device-removed`: somebody took this device out, and the server has that on record. The app may forget what it holds.
+- `device-removed`: somebody took this device out, and the server has that on record. The app says so, keeps what it holds, and offers
+  signing in again or signing out.
 - `sign-in-again`: ended another way, or never seen, as after a restore from an older backup. The app asks for signing in
   and deletes nothing. A bare `401` means no more than this either: any proxy can send one.
 

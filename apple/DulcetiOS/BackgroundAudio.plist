@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>NSAppleMusicUsageDescription</key>
-	<string>Dulcet plays your Apple Music and starts Radio from the artists you play most. Their names go to your Dulcet server.</string>
+	<string>Dulcet plays your Apple Music and starts Radio from the artists and songs you play most. They go to your Dulcet server.</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -35,7 +35,7 @@
 	<key>NSSiriUsageDescription</key>
 	<string>So you can ask Siri to play your music.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Dulcet connects to the music server you choose, which may be on your local network.</string>
+	<string>Dulcet connects to your music server and to your other devices with Dulcet, which may be on your local network.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
@@ -72,5 +72,11 @@
 			<string>com.legitimateapps.dulcet.queue-item</string>
 		</dict>
 	</array>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_dulcet._tcp</string>
+	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>Dulcet scans the code on a new device you want to sign in. No picture is kept.</string>
 </dict>
 </plist>

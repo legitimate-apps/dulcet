@@ -154,6 +154,7 @@ final class DulcetStrictMediaURLProtocol: URLProtocol, @unchecked Sendable {
     private var asked = Date.distantPast
     /// A kept connection stayed silent, and this request is out again on a new one.
     private var followsSilence = false
+    private var newPorts = 0
     private var timeout: DispatchWorkItem?
     private var timeoutGeneration = 0
     private var finished = false
@@ -210,12 +211,18 @@ final class DulcetStrictMediaURLProtocol: URLProtocol, @unchecked Sendable {
         self.connection = connection
         refreshIdleTimeout()
         connection.socket.stateUpdateHandler = { [weak self] state in
-            guard let self, !finished else { return }
+            guard let self, !finished, self.connection === connection else { return }
             switch state {
             case .ready: send(message, on: connection)
             case let .failed(error):
                 if case .tls = error { finish(error: URLError(.secureConnectionFailed)) }
                 else { finish(error: URLError(.networkConnectionLost)) }
+            // The system gave out a port of this device that was still taken, and tries no other until the network changes.
+            case .waiting(.posix(.EADDRINUSE)):
+                guard newPorts < 3 else { finish(error: URLError(.networkConnectionLost)); return }
+                newPorts += 1
+                connection.close()
+                start(onlyNew: true)
             default: break
             }
         }

@@ -23,9 +23,10 @@ extension DulcetCoreLibraryReader: DulcetStreamingConnecting {
         }
     }
 
-    func sendPlayedElsewhere(_ artists: [String: Double]) async -> Bool {
+    func sendPlayedElsewhere(_ artists: [String: Double], songs: [DulcetPlayedElsewhere.Loved]) async -> Bool {
         await withCheckedContinuation { continuation in
-            _ = streaming.playedElsewhere(artists: artists.map { StreamingTaste(artist: $0.key, weight: $0.value) }) { continuation.resume(returning: $0.errorKind == nil) }
+            _ = streaming.playedElsewhere(artists: artists.map { StreamingTaste(artist: $0.key, weight: $0.value) },
+                                          songs: songs.map { StreamingPlayed(artist: $0.artist, title: $0.title, weight: $0.weight) }) { continuation.resume(returning: $0.errorKind == nil) }
         }
     }
 

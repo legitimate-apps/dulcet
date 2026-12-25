@@ -2,6 +2,7 @@ package com.legitimateapps.dulcet
 
 import android.widget.Toast
 import androidx.compose.ui.platform.LocalContext
+import com.legitimateapps.dulcet.ui.WatchSongRequests
 import com.legitimateapps.dulcet.core.AndroidLibraryEntity
 import com.legitimateapps.dulcet.core.AndroidLibraryEntityKind
 import com.legitimateapps.dulcet.core.AndroidQueueEntry
@@ -233,8 +234,7 @@ internal fun NowPlayingScreen(
     state: AndroidPlaybackState,
     playback: AndroidPlaybackController,
     library: LibrarySession? = null,
-    /** Opens the playing track's album page; the row hides until the shell wires navigation here. */
-    openAlbum: ((String) -> Unit)? = null,
+    places: PlayerPlaces? = null,
     close: () -> Unit,
 ) {
     var showQueue by rememberSaveable { mutableStateOf(false) }
@@ -285,7 +285,7 @@ internal fun NowPlayingScreen(
         }
     }
     if (showQueue) UpNextSheet(account, state, playback, wishlist) { showQueue = false }
-    if (showMore) NowPlayingMoreSheet(account, state, playback, library, openAlbum) { showMore = false }
+    if (showMore) NowPlayingMoreSheet(account, state, playback, library, places) { showMore = false }
     if (showSleep) SleepTimerSheet(state, playback::setSleepTimer) { showSleep = false }
     if (showLyrics && library != null && lyrics != null) {
         LyricsSheet(account, library, state, playback, lyrics) { showLyrics = false }
@@ -1140,25 +1140,10 @@ private fun QueueDragHandle(id: String, position: Int, drag: UpNextDragState, ac
 @Composable
 internal fun NowPlayingIndicator(playing: Boolean, color: Color = MaterialTheme.colorScheme.primary) {
     val playingLabel = stringResource(R.string.up_next_playing)
-    val levels = if (playing) {
-        val transition = rememberInfiniteTransition(label = "eq")
-        List(3) { i ->
-            transition.animateFloat(0.25f, 1f,
-                infiniteRepeatable(tween(420 + i * 130, easing = LinearEasing), RepeatMode.Reverse),
-                label = "eq$i")
-        }
-    } else null
     // The bars grow with the text into the gap on their left, and keep the width they take at default size: more would
     // wrap the title beside them and raise the sheet.
-    Row(Modifier.width(13.dp).wrapContentWidth(Alignment.End, unbounded = true)
-        .height(com.legitimateapps.dulcet.ui.textScaledIconSize(14.dp)).semantics { contentDescription = playingLabel },
-        horizontalArrangement = Arrangement.spacedBy(com.legitimateapps.dulcet.ui.textScaledIconSize(2.dp)), verticalAlignment = Alignment.Bottom) {
-        for (i in 0..2) {
-            val level = levels?.get(i)?.value ?: (0.3f + i * 0.15f)
-            Box(Modifier.width(com.legitimateapps.dulcet.ui.textScaledIconSize(3.dp)).fillMaxHeight(level)
-                .background(color, RoundedCornerShape(1.dp)))
-        }
-    }
+    com.legitimateapps.dulcet.ui.PlayingBars(playing, color, Modifier.width(13.dp).wrapContentWidth(Alignment.End, unbounded = true)
+        .semantics { contentDescription = playingLabel })
 }
 
 /** An Up Next entry's menu: Move up and Move down where the entry can go that way, and Remove. */
@@ -1278,6 +1263,21 @@ internal fun PlayerSheetHeader(account: SearchAccount, artworkKey: String?, titl
     }
 }
 
+/** Where the player's More sheet leads: pages open under the closing player, and a station starts from the playing song. */
+internal class PlayerPlaces(
+    val openAlbum: (String) -> Unit,
+    val openArtist: (String) -> Unit,
+    val createStation: StationMaker?,
+)
+
+@Composable
+private fun MorePlace(text: Int, icon: ImageVector, tag: String, onClick: () -> Unit) = ListItem(
+    headlineContent = { Text(stringResource(text)) },
+    leadingContent = { PlayerSheetLeadingIcon(icon) },
+    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+    modifier = Modifier.testTag(tag).clickable(onClick = onClick),
+)
+
 /** The playing track's More sheet: what it is, its rating, where it comes from, and the listening choices. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1286,7 +1286,7 @@ private fun NowPlayingMoreSheet(
     state: AndroidPlaybackState,
     playback: AndroidPlaybackController,
     library: LibrarySession?,
-    openAlbum: ((String) -> Unit)?,
+    places: PlayerPlaces?,
     dismiss: () -> Unit,
 ) {
     val track = state.queue.getOrNull(state.currentIndex ?: -1)?.track
@@ -1302,14 +1302,20 @@ private fun NowPlayingMoreSheet(
             if (library != null && track != null && track.service == null) {
                 NowPlayingRating(library, state)
             }
-            if (openAlbum != null && track?.albumRawId != null && track.service == null) {
-                ListItem(
-                    headlineContent = { Text(stringResource(R.string.player_go_to_album)) },
-                    leadingContent = { PlayerSheetLeadingIcon(DulcetIcons.Album) },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    modifier = Modifier.testTag("player.more.album")
-                        .clickable { dismiss(); openAlbum(track.albumRawId!!) },
-                )
+            // A streaming service's song has no album or artist here to go to.
+            if (places != null && track != null && track.service == null) {
+                val title = state.title
+                track.artistRawId?.let { artist ->
+                    places.createStation?.let { create ->
+                        MorePlace(SharedR.string.station_create, DulcetIcons.Radio, "player.more.station") { dismiss(); create(artist, title, track) }
+                    }
+                }
+                track.albumRawId?.let { album ->
+                    MorePlace(R.string.player_go_to_album, DulcetIcons.Album, "player.more.album") { dismiss(); places.openAlbum(album) }
+                }
+                track.artistRawId?.let { artist ->
+                    MorePlace(R.string.library_go_to_artist, DulcetIcons.Person, "player.more.artist") { dismiss(); places.openArtist(artist) }
+                }
             }
             PhoneListeningSession(state, { sleepOpen = true }, { fadeOpen = true },
                 (playback::setAutoplay).takeIf { state.station == null })

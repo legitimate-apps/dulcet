@@ -534,7 +534,7 @@ class AndroidPhoneDesignTourTest {
                     val password = compose.onNodeWithTag("account.password")
                     password.performScrollTo().performTouchInput { click() }
                     submitWithKeyboardShown(scenario)
-                    failure(scenario, com.legitimateapps.dulcet.shared.R.string.error_security_title)
+                    failure(scenario, com.legitimateapps.dulcet.shared.R.string.error_not_encrypted_title)
                 }
                 click("account.allow-local-http")
                 field("account.password", "incorrect-disposable-password")

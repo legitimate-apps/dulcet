@@ -855,7 +855,7 @@ MUTATIONS = [
     ("DEV macOS plist gaining a key PROD lacks", edit("apple/DulcetMacDev/Info.plist", "<dict>\n", "<dict>\n\t<key>LSUIElement</key>\n\t<true/>\n"),
      "Info.plist LSUIElement: DulcetMac and DulcetMacRelease must declare it identically"),
     ("DEV macOS entitlements drifting from PROD's", edit("apple/DulcetMac/DulcetMac.entitlements", "<dict>\n",
-                                                       "<dict>\n    <key>com.apple.security.network.server</key>\n    <true/>\n"),
+                                                       "<dict>\n    <key>com.apple.security.files.downloads.read-write</key>\n    <true/>\n"),
      "entitlements of DulcetMac and DulcetMacRelease must match"),
     # The server key lives in a DEV-only plist and nowhere else.
     ("the server key in shared code", lambda root: Path(root, "apple/DulcetAppleShared").mkdir(parents=True, exist_ok=True) or

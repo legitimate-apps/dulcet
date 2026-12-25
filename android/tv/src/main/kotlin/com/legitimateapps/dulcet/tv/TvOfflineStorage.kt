@@ -55,61 +55,85 @@ internal fun TvStorageScreen() {
     val storage = rememberOfflineStorage()
     val context = LocalContext.current
     var choosingBudget by remember { mutableStateOf(false) }
+    var confirmClear by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
     var cleared by remember { mutableStateOf(false) }
     var clearFailed by remember { mutableStateOf(false) }
-    val budgets = listOf(0L, 256L * 1024 * 1024, 1024L * 1024 * 1024)
+    val budgets = listOf(0L, 256L * 1024 * 1024, 512L * 1024 * 1024, 1024L * 1024 * 1024, 2L * 1024 * 1024 * 1024)
     TvSettingsPage("account.storage.surface", header = { TvStorageTitle() }) {
         if (storage != null) {
             item(key = "downloads") {
                 Column(Modifier.testTag("offline.storage"), verticalArrangement = Arrangement.spacedBy(TvSpacing.xs)) {
                     TvSettingsHeader(stringResource(R.string.tv_storage_downloads_section))
+                    val waitingWiFi = storage.stats.waitingForWiFiAutomaticCount
                     androidx.tv.material3.ListItem(
                         scale = TvRowScale,
                         selected = false,
                         onClick = { storage.actions.automatic(!storage.settings.automaticDownloadsEnabled) },
                         modifier = Modifier.tvFocus("offline.automatic", default = true),
-                        supportingContent = {
-                            if (storage.settings.automaticDownloadsEnabled) {
-                                Text(
-                                    stringResource(SharedR.string.offline_automatic_progress,
-                                        storage.stats.completedAutomaticCount,
-                                        storage.stats.completedAutomaticCount + storage.stats.queuedAutomaticCount),
-                                    color = tvRowLineColor(),
-                                    modifier = Modifier.testTag("offline.automatic.progress"),
-                                )
-                            } else {
-                                Text(stringResource(R.string.tv_automatic_downloads_hint))
-                            }
-                        },
+                        supportingContent = if (storage.settings.automaticDownloadsEnabled) ({
+                            Text(
+                                when {
+                                    waitingWiFi > 0 && storage.stats.completedAutomaticCount > 0 ->
+                                        stringResource(SharedR.string.offline_automatic_waiting_for_wifi, storage.stats.completedAutomaticCount, waitingWiFi)
+                                    waitingWiFi > 0 ->
+                                        stringResource(SharedR.string.offline_automatic_waiting_for_wifi_only, waitingWiFi)
+                                    else ->
+                                        stringResource(SharedR.string.offline_automatic_progress,
+                                            storage.stats.completedAutomaticCount,
+                                            storage.stats.completedAutomaticCount + storage.stats.queuedAutomaticCount)
+                                },
+                                color = tvRowLineColor(),
+                                modifier = Modifier.testTag("offline.automatic.progress"),
+                            )
+                        }) else null,
                         trailingContent = {
                             Switch(checked = storage.settings.automaticDownloadsEnabled, onCheckedChange = null)
                         },
                         headlineContent = { Text(stringResource(SharedR.string.offline_automatic_downloads)) },
                     )
-                    TvInfoRow(stringResource(R.string.tv_downloaded_music), "offline.download.usage", tvStorageSize(storage.stats.downloadBytes))
+                    TvInfoRow(stringResource(SharedR.string.offline_downloads), "offline.download.usage", tvStorageSize(storage.stats.downloadBytes))
                 }
             }
             item(key = "streaming-cache") {
                 Column(verticalArrangement = Arrangement.spacedBy(TvSpacing.xs)) {
                     TvSettingsHeader(stringResource(R.string.tv_streaming_cache))
-                    TvInfoRow(stringResource(R.string.tv_cache_used), "offline.cache.usage", tvStorageSize(storage.stats.totalCacheBytes))
+                    TvInfoRow(stringResource(SharedR.string.offline_streaming_cache), "offline.cache.usage", tvStorageSize(storage.stats.cacheBytes))
+                    TvInfoRow(stringResource(SharedR.string.offline_artwork_cache), "offline.artwork.usage", tvStorageSize(storage.stats.artworkBytes))
                     TvSettingRow(
                         stringResource(R.string.tv_cache_limit), "offline.cache.limit",
                         value = budgetLabel(context, storage.settings.cacheBudgetBytes),
                     ) { choosingBudget = true }
                     TvClearCacheRow(storage.stats, clearing, cleared, clearFailed) {
-                        clearing = true
-                        cleared = false
-                        clearFailed = false
-                        storage.actions.clearCache(
-                            onFailure = { clearing = false; clearFailed = true },
-                            onComplete = { clearing = false; cleared = true },
-                        )
+                        confirmClear = true
                     }
                 }
             }
         }
+    }
+    if (confirmClear && storage != null) {
+        val clearable = storage.stats.clearableCacheBytes
+        TvConfirmDialog(
+            tag = "offline.cache.clear.dialog",
+            title = stringResource(SharedR.string.offline_clear_cache_title),
+            body = if (clearable > 0) stringResource(SharedR.string.offline_clear_cache_body, tvStorageSize(clearable))
+                else stringResource(SharedR.string.offline_clear_cache_body_generic),
+            safeLabel = stringResource(R.string.tv_cancel),
+            safeTag = "offline.cache.clear.cancel",
+            destructiveLabel = stringResource(R.string.tv_clear_streaming_cache),
+            destructiveTag = "offline.cache.clear.confirm",
+            onSafe = { confirmClear = false },
+            onDestructive = {
+                confirmClear = false
+                clearing = true
+                cleared = false
+                clearFailed = false
+                storage.actions.clearCache(
+                    onFailure = { clearing = false; clearFailed = true },
+                    onComplete = { clearing = false; cleared = true },
+                )
+            },
+        )
     }
     if (choosingBudget && storage != null) {
         TvChoiceDialog(
@@ -128,7 +152,9 @@ internal fun TvStorageScreen() {
 private fun budgetLabel(context: android.content.Context, bytes: Long): String = when (bytes) {
     0L -> context.getString(R.string.tv_cache_limit_off)
     256L * 1024 * 1024 -> context.getString(R.string.tv_cache_limit_256mb)
+    512L * 1024 * 1024 -> context.getString(SharedR.string.offline_cache_512mb)
     1024L * 1024 * 1024 -> context.getString(R.string.tv_cache_limit_1gb)
+    2L * 1024 * 1024 * 1024 -> context.getString(SharedR.string.offline_cache_2gb)
     else -> tvStorageSize(bytes)
 }
 

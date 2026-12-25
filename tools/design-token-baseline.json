@@ -40,7 +40,7 @@
       "dp": 2
     },
     "android/app/src/main/kotlin/com/legitimateapps/dulcet/PhoneNowPlaying.kt": {
-      "dp": 20,
+      "dp": 17,
       "font-scale": 1
     },
     "android/app/src/main/kotlin/com/legitimateapps/dulcet/PhoneOfflineStorage.kt": {
@@ -83,7 +83,7 @@
       "dp": 2
     },
     "android/tv/src/main/kotlin/com/legitimateapps/dulcet/tv/TvLibrary.kt": {
-      "dp": 42
+      "dp": 40
     },
     "android/tv/src/main/kotlin/com/legitimateapps/dulcet/tv/TvLibraryDepth.kt": {
       "dp": 17
@@ -128,8 +128,7 @@
       "frame": 1
     },
     "apple/DulcetKit/Sources/DulcetKit/DulcetLibraryDepth.swift": {
-      "frame": 3,
-      "local-metric": 1
+      "frame": 3
     },
     "apple/DulcetKit/Sources/DulcetKit/DulcetLibraryReadingViews.swift": {
       "artwork-size": 1,
@@ -147,9 +146,6 @@
       "local-metric": 3,
       "padding": 2,
       "stack-spacing": 1
-    },
-    "apple/DulcetKit/Sources/DulcetKit/DulcetListenNow.swift": {
-      "frame": 1
     },
     "apple/DulcetKit/Sources/DulcetKit/DulcetLyricsView.swift": {
       "local-metric": 3,

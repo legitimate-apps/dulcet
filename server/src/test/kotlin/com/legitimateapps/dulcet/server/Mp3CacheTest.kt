@@ -2,9 +2,11 @@ package com.legitimateapps.dulcet.server
 
 import com.legitimateapps.dulcet.server.media.Mp3Cache
 import com.legitimateapps.dulcet.server.media.Mp3Layout
+import com.legitimateapps.dulcet.server.media.OutputFormat
 import com.legitimateapps.dulcet.server.media.Transcoder
 import java.io.RandomAccessFile
 import java.nio.file.Files
+import java.nio.file.Path
 import kotlin.io.path.createTempDirectory
 import kotlin.test.*
 import kotlinx.coroutines.*
@@ -210,6 +212,26 @@ class Mp3CacheTest {
         Unit
     }
 
+    /** ffmpeg finishes a source's piece before it stops: 0.4 s in this FLAC, up to seconds in WavPack. */
+    @Test fun aSourceInLongPiecesPlaysToItsEnd() = runBlocking {
+        val root = createTempDirectory("mp3-pieces")
+        Mp3Cache(Transcoder(Fixtures.ffmpeg)).use { cache ->
+            for (samples in listOf(16384, 65535)) {
+                val input = root.resolve("$samples.flac")
+                run("-f", "lavfi", "-i", "sine=frequency=997:sample_rate=44100:duration=10", "-ac", "2",
+                    "-frame_size", "$samples", "-strict", "-2", input.toString())
+                val bytes = cache.File(input, root.resolve("$samples.mp3"), Mp3Layout(128, 10.0)).use { read(it) }
+                val pcm = java.nio.ByteBuffer.wrap(run("-i", Files.write(root.resolve("check.mp3"), bytes).toString(), "-f", "s16le", "-"))
+                    .order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                // No gap and no jump where one block meets the next: the tone's loudest sample stays the same in every 5 ms.
+                val loudest = (1000 until 9900 step 5).map { ms -> (0 until 240).maxOf { pcm.get((ms * 48 + it) * 2).toInt() } }
+                assertTrue(loudest.min() > loudest.max() * 0.9, "$samples: ${loudest.min()} to ${loudest.max()}")
+            }
+        }
+        root.toFile().deleteRecursively()
+        Unit
+    }
+
     @Test fun damagedSourceGetsWholeSilentFramesAndLongSourceIsCut() = runBlocking {
         val root = createTempDirectory("mp3-short")
         val input = root.resolve("source.flac")
@@ -295,6 +317,38 @@ exec '${Fixtures.ffmpeg}' "$@"
             }
             assertEquals(6, Files.readAllLines(calls).size)
         }
+        root.toFile().deleteRecursively()
+        Unit
+    }
+
+    /** What a FLAC's header says of its length, which a player needs to jump. */
+    private fun samples(file: Path) = java.nio.ByteBuffer.wrap(Files.newInputStream(file).use { it.readNBytes(42) }).getLong(18) and 0xfffffffff
+
+    @Test fun manyAskForOneWholeSongAndTheFirstLeaves() = runBlocking {
+        val root = createTempDirectory("whole song's file")
+        val input = root.resolve("source.wv")
+        Fixtures.track(input, seconds = 3.0)
+        val script = root.resolve("encoder")
+        val calls = root.resolve("calls")
+        Files.writeString(script, "#!/bin/sh\necho start >> \"$calls\"\nsleep 1\nexec '${Fixtures.ffmpeg}' \"\$@\"\n")
+        script.toFile().setExecutable(true)
+        val encoder = Transcoder(script.toString())
+        val song = root.resolve("song.flac")
+        val first = launch(Dispatchers.IO) { encoder.convert(input, song, OutputFormat.FLAC, 0, null) }
+        while (!Files.exists(calls)) delay(5)
+        first.cancel()
+        List(12) { async(Dispatchers.IO) {
+            encoder.convert(input, song, OutputFormat.FLAC, 0, null)
+            assertEquals(3 * 44_100L, samples(song))
+        } }.awaitAll()
+        assertEquals(1, Files.readAllLines(calls).size)
+
+        val beside = root.resolve("beside.part")
+        val sent = encoder.start(input, OutputFormat.FLAC, 0, null, 0, file = beside).let { live ->
+            live.inputStream.use { it.readAllBytes() }.also { assertEquals(0, live.waitFor()) }
+        }
+        assertEquals(3 * 44_100L, samples(beside))
+        assertEquals(sent.size.toLong(), Files.size(beside))
         root.toFile().deleteRecursively()
         Unit
     }

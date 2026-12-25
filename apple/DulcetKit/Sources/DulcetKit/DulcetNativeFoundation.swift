@@ -210,6 +210,23 @@ struct DulcetRootTitle: ViewModifier {
     }
 }
 
+/// Opens the account, where this device has it.
+struct DulcetAccountOpener: DynamicProperty {
+#if os(iOS)
+    @Environment(\.dulcetOpenAccount) private var open
+#elseif os(macOS)
+    @Environment(\.openSettings) private var open
+#endif
+
+    @MainActor func callAsFunction(_ store: DulcetPresentationStore) {
+#if os(tvOS)
+        store.selectDestination(.settings)
+#else
+        open()
+#endif
+    }
+}
+
 #if os(iOS)
 struct DulcetAccountButton: View {
     @Environment(\.dulcetOpenAccount) private var open
@@ -317,6 +334,11 @@ private struct DulcetPageStatusRoom: View {
 private struct DulcetAccountStatusBar: ViewModifier {
     let serverReadFailed: Bool
     let floats: Bool
+#if os(tvOS)
+    func body(content: Content) -> some View {
+        content.dulcetPageStatus { DulcetReaderAccountBanner(serverReadFailed: serverReadFailed) }
+    }
+#else
     func body(content: Content) -> some View {
         inset(content)
             .overlay(alignment: .bottom) {
@@ -327,7 +349,7 @@ private struct DulcetAccountStatusBar: ViewModifier {
     }
 
     @ViewBuilder private func inset(_ content: Content) -> some View {
-        if #available(iOS 26.0, macOS 26.0, tvOS 26.0, *) {
+        if #available(iOS 26.0, macOS 26.0, *) {
             content.safeAreaBar(edge: .top, spacing: 0) {
                 if !floats { DulcetReaderAccountBanner(style: .clear, serverReadFailed: serverReadFailed) }
             }
@@ -337,6 +359,7 @@ private struct DulcetAccountStatusBar: ViewModifier {
             }
         }
     }
+#endif
 }
 
 /// A horizontal shelf inside a page with side insets: the scroll view spans the page's full
@@ -368,7 +391,7 @@ extension View {
     /// room for it. Apple TV, which has a focus and no pointer, states it above the page.
     func dulcetPageStatus<Status: View>(keepsRoom: Bool = true, @ViewBuilder _ status: () -> Status) -> some View {
 #if os(tvOS)
-        safeAreaInset(edge: .top, spacing: 0, content: status)
+        modifier(DulcetTVPageStatus(status: status()))
 #else
         safeAreaInset(edge: .bottom, spacing: 0) { if keepsRoom { DulcetPageStatusRoom() } }
             .overlay(alignment: .bottom, content: status)
@@ -505,6 +528,7 @@ struct DulcetDestinationStatus: View {
     var symbol = "wifi.slash"
     var identifier = "dulcet.destination.status"
     var retryIdentifier = "dulcet.destination.retry"
+    var retryTitle = DulcetStrings.tryAgain
     var retryEnabled = true
     /// Over the page's content on a material, only as wide as its words, rather than across the page.
     var floats = false
@@ -541,7 +565,7 @@ struct DulcetDestinationStatus: View {
 
     @ViewBuilder private var retryButton: some View {
         if let retry {
-            Button(DulcetStrings.tryAgain, action: retry)
+            Button(retryTitle, action: retry)
 #if os(tvOS)
                 .buttonStyle(DulcetTVActionButtonStyle())
 #else
@@ -573,6 +597,8 @@ private struct DulcetContentMarginPadding: ViewModifier {
 struct DulcetShelfHeader: View {
     let title: String
     var identifier: String?
+    /// Everything of it stands below the heading already, and a press closes it again.
+    var isOpen = false
     let onSeeAll: () -> Void
     var body: some View {
 #if os(tvOS)
@@ -582,7 +608,7 @@ struct DulcetShelfHeader: View {
             Button(action: onSeeAll) {
                 HStack(alignment: .firstTextBaseline, spacing: DulcetSpacing.xs) {
                     Text(title).font(.title3.weight(.semibold))
-                    Image(systemName: "chevron.forward").font(.callout.weight(.semibold))
+                    Image(systemName: isOpen ? "chevron.down" : "chevron.forward").font(.callout.weight(.semibold))
                         .dulcetForeground(.secondaryTextOnWindow)
                 }
             }

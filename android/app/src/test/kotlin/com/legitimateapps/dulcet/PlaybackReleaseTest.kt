@@ -145,7 +145,7 @@ class PlaybackAccountChangeTest {
             assertNotSame(recovered, second, "Account B must not be handed account A's controller")
             assertTrue(recovered.isClosed(), "Account A's controller must be closed")
             assertEquals(1, service.sessions.size)
-            assertSame(second.sessionPlayer, (service.sessions.single().player as ForwardingPlayer).wrappedPlayer)
+            assertSame(second.sessionPlayer, unwrapSessionPlayer(service.sessions.single().player))
 
             SwitchableAccountStore.current = null
             assertNull(service.ensurePlayback(), "With no account saved there is no controller")
@@ -200,7 +200,7 @@ class PlaybackAccountChangeTest {
             assertTrue(first.isClosed(), "The former endpoint's player must be released")
             assertSame(second, service.ensurePlayback(), "The replacement snapshot is now reusable")
             assertEquals(1, service.sessions.size)
-            assertSame(second.sessionPlayer, (service.sessions.single().player as ForwardingPlayer).wrappedPlayer)
+            assertSame(second.sessionPlayer, unwrapSessionPlayer(service.sessions.single().player))
         } finally {
             SwitchableAccountStore.current = null
             SwitchableAccountStore.unreadable = false
@@ -218,6 +218,14 @@ class SwitchableAccountStore {
     @Implementation fun load(): StoredAccount? =
         if (unreadable) throw CredentialStoreException(CredentialStoreException.Reason.CorruptRecord) else current
     @Implementation fun activeAccountId(): String? = current?.id
+}
+
+/** Unwraps the session's player bridge (ForwardingPlayer or ForwardingSimpleBasePlayer) to the controller's player. */
+private fun unwrapSessionPlayer(player: Player): Player = when (player) {
+    is ForwardingPlayer -> player.wrappedPlayer
+    is ForwardingSimpleBasePlayer -> ForwardingSimpleBasePlayer::class.java.getDeclaredMethod("getPlayer")
+        .apply { isAccessible = true }.invoke(player) as Player
+    else -> player
 }
 
 /** Whether the controller's player has been released, which only its close does. */

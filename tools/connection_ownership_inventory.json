@@ -147,6 +147,12 @@
       "source": "savedUrl, connectedUrl"
     },
     {
+      "file": "core/src/commonMain/kotlin/com/legitimateapps/dulcet/core/ServerIdentity.kt",
+      "kind": "equality",
+      "type": "savedServerEndpointMatches",
+      "source": "savedUrl, joinedUrl"
+    },
+    {
       "file": "core/src/commonMain/kotlin/com/legitimateapps/dulcet/core/StarConformanceContract.kt",
       "kind": "ownership",
       "type": "CacheBinding",
@@ -345,6 +351,12 @@
       "source": "account.normalizedBaseUrl"
     },
     {
+      "file": "core/src/androidMain/kotlin/com/legitimateapps/dulcet/core/AndroidDeviceAccess.kt",
+      "kind": "transport_snapshot",
+      "type": "AuthenticatedEndpointCredentials",
+      "source": "account.serverUrl"
+    },
+    {
       "file": "core/src/appleMain/kotlin/com/legitimateapps/dulcet/core/AppleServerAdministrationFacade.kt",
       "kind": "transport_snapshot",
       "type": "AuthenticatedEndpointCredentials",
@@ -370,6 +382,18 @@
     },
     {
       "file": "android/shared/src/main/kotlin/com/legitimateapps/dulcet/playback/PlaybackService.kt",
+      "kind": "ownership",
+      "type": "PlaybackEndpointAccount",
+      "source": "account.serverUrl"
+    },
+    {
+      "file": "android/shared/src/main/kotlin/com/legitimateapps/dulcet/playback/SystemArtworkProvider.kt",
+      "kind": "ownership",
+      "type": "PlaybackEndpointAccount",
+      "source": "s.serverUrl"
+    },
+    {
+      "file": "android/shared/src/main/kotlin/com/legitimateapps/dulcet/playback/SystemMediaLibrary.kt",
       "kind": "ownership",
       "type": "PlaybackEndpointAccount",
       "source": "account.serverUrl"
