@@ -28,6 +28,7 @@ private struct DulcetSongRequestWatch: ViewModifier {
                 requests.model = model
                 defer {
                     model.close()
+                    reader.closeWishlist()
                     if requests.model === model { requests.model = nil }
                 }
                 reader.refreshWishlist(.init())

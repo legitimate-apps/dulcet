@@ -219,7 +219,7 @@ internal class DiscoverAccount(
         // What is asked for comes as albums, and the server's list has the albums of songs and artists too.
         private fun newSearch()=DiscoverSearch(scope,discoverTransport,store,backoff,{reader.online},{!closed&&active()},
             {if(access.requestsAvailable) listOf(DiscoverKind.Album) else DiscoverKind.entries}) {text,value ->query=text;groups=value;publish()}
-        private fun newPages()=DiscoverPages(scope,discoverTransport,store,{reader.online},{!closed&&active()},backoff)
+        private fun newPages()=DiscoverPages(scope,discoverTransport,store,{reader.online},{!closed&&active()},backoff,{reader.networkConstrained})
         private var wishlist=newWishlist()
         private var search=newSearch()
         private var pages=newPages()
@@ -262,7 +262,16 @@ internal class DiscoverAccount(
         override fun shelf(id:String,cursor:String?,completion:(DiscoverResult<DiscoverShelfPage>)->Unit)=page(completion){pages.shelf(id,cursor,it)}
         override fun playlists(query:String,cursor:String?,completion:(DiscoverResult<DiscoverPlaylistList>)->Unit)=page(completion){pages.playlists(query,cursor,it)}
         override fun playlist(mbid:String,cursor:String?,completion:(DiscoverResult<DiscoverPlaylist>)->Unit)=page(completion){pages.playlist(mbid,cursor,it)}
+        override fun detect() {
+            reader.checkConfined();if(closed || !active()) return
+            scope.launch { this@DiscoverAccount.detect() }
+        }
         override fun openHome() = loadHome(HomeLoad.Open)
+        override fun closeHome() {
+            reader.checkConfined()
+            visibleHome=false
+            cancelHomeLoads()
+        }
         override fun refreshHome() = loadHome(HomeLoad.Refresh)
 
         private fun cancelHomeLoads(){
@@ -300,7 +309,7 @@ internal class DiscoverAccount(
                 val cached = cachedShelves()
                 val now = reader.cache.now()
                 val refresh = cached.filter { state ->
-                    load != HomeLoad.Open || (reader.online && (state.error != null || pages.needsHomeRefresh(state.page, now)))
+                    load == HomeLoad.Refresh || (reader.online && (state.error != null || pages.needsHomeRefresh(state.page, now)))
                 }.map { it.id }.toSet()
                 shelves = cached.map { state ->
                     if (state.id in refresh) state.withoutRefreshError().copy(loading = true) else state
@@ -342,6 +351,11 @@ internal class DiscoverAccount(
             this.filter=filter;visibleWishlist=true
             refreshing?.cancel();refreshing=scope.launch {detect();if(!closed)wishlist.refresh(filter)}
         }
+        override fun closeWishlist() {
+            reader.checkConfined()
+            visibleWishlist=false
+            refreshing?.cancel();refreshing=null
+        }
         override fun add(item:DiscoverItem,source:WishSource,completion:(DiscoverResult<WishEnqueued>)->Unit)=command(completion,{it.canAddWish}){outbox.enqueueAdd(item,source)}
         override fun remove(rowKey:String,completion:(DiscoverResult<WishEnqueued>)->Unit)=command(completion,{it.canRemoveWish}){outbox.enqueueRemove(rowKey)}
         override fun reject(item:DiscoverItem,libraryItem:DiscoverLibraryRef,wishId:String?,completion:(DiscoverResult<WishEnqueued>)->Unit)=command(completion,{it.canRejectMatch}){outbox.enqueueReject(item,libraryItem,wishId)}
@@ -371,9 +385,11 @@ internal class DiscoverAccount(
                 if(query.isNotEmpty() && (unresolved || access.discoverAvailable)) {
                     if(renewed)search.setQuery(query) else search.revalidate()
                 }
+                val wasRenewed = renewed
                 renewed=false
                 if(visibleWishlist && (unresolved || access.wishlistAvailable))refreshWishlist(filter)
-                if(visibleHome && (unresolved || access.discoverAvailable))loadHome(HomeLoad.Reconnect)
+                if(visibleHome && (unresolved || access.discoverAvailable))loadHome(if (wasRenewed) HomeLoad.Refresh else HomeLoad.Reconnect)
+                else if(unresolved && listeners.isNotEmpty()) detect()
             }else {
                 if(!active()) {
                     retireRequests()

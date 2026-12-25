@@ -324,7 +324,9 @@ extension DulcetCoreLibraryReader: DulcetDiscoverProviding {
         let subscription = client.observe(listener: bridge)
         return lifetime.operation { [bridge] in _ = bridge; subscription.close() }
     }
+    func detect() { guard !closed else { return }; client.detect() }
     func openHome() { guard !closed else { return }; client.openHome() }
+    func closeHome() { guard !closed else { return }; client.closeHome() }
     func refreshHome() { guard !closed else { return }; client.refreshHome() }
     func shelf(id: String, cursor: String?, completion: @escaping @MainActor (Result<DulcetDiscoverShelfPage, DulcetDiscoverFailure>) -> Void) -> any DulcetLibraryReaderCancellable {
         let deliver = lifetime.delivery(completion)
@@ -368,6 +370,7 @@ extension DulcetCoreLibraryReader: DulcetDiscoverProviding {
         guard !closed else { return }
         client.refreshWishlist(filter: AppleWishFilter(kind: filter.kind, state: filter.state, includeFulfilledHistory: filter.includeFulfilledHistory))
     }
+    func closeWishlist() { guard !closed else { return }; client.closeWishlist() }
     private func result<T>(_ value: T?, _ error: AppleDiscoverFailure?) -> Result<T, DulcetDiscoverFailure> {
         if let value { return .success(value) }
         return .failure(error.map(DulcetDiscoverFailure.init(copy:)) ?? .init(code: "invalid-response"))

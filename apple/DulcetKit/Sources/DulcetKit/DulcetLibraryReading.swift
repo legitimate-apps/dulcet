@@ -684,9 +684,8 @@ public final class DulcetLibrarySession {
                     self.noteSurfaceAnswered(.discoverHome)
                 }
             }
-            // The child begins unresolved. Its first refresh negotiates extensions before any
-            // feature endpoint; absent extensions stop in the core without a Wishlist request.
-            discover.refreshWishlist(.init())
+            // Negotiate extensions only; wishes are read once a wishlist page is on screen.
+            discover.detect()
         }
 #endif
         myLibrary = DulcetMyLibrarySnapshot()
