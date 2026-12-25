@@ -627,7 +627,7 @@ public class AppleDownloadClient(
             DownloadServerSnapshot(durationMilliseconds.takeIf { it >= 0 }, null),
             credentialGeneration, wallClockMilliseconds)
         val db = requireNotNull(database).database
-        db.transaction {
+        val enqueued = db.transactionWithResult {
             val priorState = policy.record(identity)?.state
             policy.prepareManualRetryIfNeeded(identity, wallClockMilliseconds)
             val row = policy.enqueue(request)
@@ -637,6 +637,13 @@ public class AppleDownloadClient(
                 priorState in setOf(DownloadState.Interrupted, DownloadState.Complete, DownloadState.Stale)) {
                 // An explicit restart is a new intent, even when storage reuses the row.
                 clearMeteredOverride(row.downloadId)
+            }
+            row
+        }
+        if (downloadQuality == DownloadQuality.Original) {
+            val promoted = policy.promoteFromOriginalStreamCache(enqueued.downloadId)
+            if (promoted is DownloadPromotionResult.Promoted || promoted is DownloadPromotionResult.AlreadyPromoted) {
+                clearMeteredOverride(enqueued.downloadId)
             }
         }
         true
@@ -1702,6 +1709,19 @@ public class AppleDownloadClient(
         failureWallClockMilliseconds: Long,
     ): AppleDownloadPreparationOutcomeDto {
         val row = scheduled.record
+        if (downloadQuality == DownloadQuality.Original) {
+            val promoted = requireNotNull(engine).promoteFromOriginalStreamCache(row.downloadId)
+            if (promoted is DownloadPromotionResult.Promoted || promoted is DownloadPromotionResult.AlreadyPromoted) {
+                clearMeteredOverride(row.downloadId)
+                return AppleDownloadPreparationOutcomeDto(
+                    prepared = null,
+                    terminalState = "downloaded",
+                    errorKind = null,
+                    retryNotBeforeWallClock = null,
+                    failedRawId = row.identity.rawId,
+                )
+            }
+        }
         val identityFailure = validateServerIdentity()
         requireReconciled()
         if (identityFailure == DomainError.Protocol.ServerIdentityChanged) {

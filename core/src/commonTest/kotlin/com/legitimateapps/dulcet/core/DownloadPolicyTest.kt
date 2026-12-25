@@ -1083,6 +1083,51 @@ class DownloadPolicyTest {
         }
     }
 
+    @Test
+    fun originalStreamCachePromotesValidatedFileAndFallsBackWhenInvalidOrTranscoded() = withFixture { fixture ->
+        val engine = fixture.engine
+        engine.reconcile(emptyList(), mapOf(SERVER_ID to 1L))
+        val offline = OfflineLibraryPolicy(fixture.database.database, engine)
+        val validRaw = "raw:cached-valid"
+        val badRaw = "raw:cached-damaged"
+        val transcodedRaw = "raw:cached-transcoded"
+
+        fun seedCache(rawId: String, quality: StreamingQuality, bytes: ByteArray): DownloadRecord {
+            val id = DownloadIdentity(SERVER_ID, rawId, streamCacheProfile(AudioContainer.Mp3, quality))
+            val write = offline.beginCacheWrite(
+                request(identity = id, declaredLength = PlaybackContentLength.Exact(bytes.size.toLong())),
+                responseStatus = 200,
+                rangeStart = 0,
+            )!!
+            assertTrue(offline.appendCacheWrite(write.writeId, bytes, 0))
+            return engine.record(id)!!
+        }
+
+        // 1. Valid whole original file in stream cache is taken over cleanly.
+        seedCache(validRaw, StreamingQuality.Original, MP3_BYTES)
+        val validDownload = engine.enqueue(request(identity = DownloadIdentity(SERVER_ID, validRaw, DownloadIdentity.ORIGINAL_PROFILE)))
+        val promoted = assertIs<DownloadPromotionResult.Promoted>(engine.promoteFromOriginalStreamCache(validDownload.downloadId))
+        assertEquals(DownloadState.Complete, promoted.record.state)
+        assertEquals(MP3_BYTES.size.toLong(), promoted.record.exactByteLength)
+        assertContentEquals(MP3_BYTES, fixture.files.readOrNull(fixture.files.destinationPath(promoted.record)))
+
+        // 2. Damaged cached original fails validation and leaves the download ready to fetch as usual.
+        val damagedCache = seedCache(badRaw, StreamingQuality.Original, MP3_BYTES)
+        FileSystem.SYSTEM.write(fixture.files.destinationPath(damagedCache)) {
+            write("not-audio".encodeToByteArray())
+        }
+        val badDownload = engine.enqueue(request(identity = DownloadIdentity(SERVER_ID, badRaw, DownloadIdentity.ORIGINAL_PROFILE)))
+        assertNull(engine.promoteFromOriginalStreamCache(badDownload.downloadId))
+        assertEquals(DownloadState.Queued, engine.record(badDownload.downloadId)?.state)
+        assertFalse(fixture.files.temporaryExists(badDownload))
+
+        // 3. A transcoded stream-cache copy is never taken over as an original download.
+        seedCache(transcodedRaw, StreamingQuality.Kbps192, MP3_BYTES)
+        val transcodedDownload = engine.enqueue(request(identity = DownloadIdentity(SERVER_ID, transcodedRaw, DownloadIdentity.ORIGINAL_PROFILE)))
+        assertNull(engine.promoteFromOriginalStreamCache(transcodedDownload.downloadId))
+        assertEquals(DownloadState.Queued, engine.record(transcodedDownload.downloadId)?.state)
+    }
+
     private fun withFixture(block: (Fixture) -> Unit) = withFixture(FileSystem.SYSTEM, block)
 
     private fun withFixture(fileSystem: FileSystem, block: (Fixture) -> Unit) {

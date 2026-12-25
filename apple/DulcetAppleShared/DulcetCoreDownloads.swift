@@ -794,7 +794,14 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             publish(.failed, for: track.id)
             return
         }
-        publish(status(for: track.id), for: track.id)
+        let current = status(for: track.id)
+        publish(current, for: track.id)
+        if current == .downloaded {
+            fillMixes()
+            refreshArtworkBudget()
+            fetchCover(of: track.id.rawID, allowOnCellular: downloadNow)
+            scheduleDownloadedAssetsSync()
+        }
         if downloadNow { updateTaskNetworkPolicy() }
         wakeDownloads()
     }
@@ -2148,6 +2155,18 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         }
         let targetItemID = fallbackItemID ?? outcome.failedRawId.flatMap { rawID in
             account.map { DulcetProviderItemID(providerInstanceID: $0.providerInstanceID, rawID: rawID) }
+        }
+        if outcome.terminalState == "downloaded", let targetItemID {
+            missingFileRawIDs.remove(targetItemID.rawID)
+            pendingMissingNoticeRawIDs.remove(targetItemID.rawID)
+            stoppedNoticeRawIDs.remove(targetItemID.rawID)
+            publish(.downloaded, for: targetItemID)
+            fillMixes()
+            refreshArtworkBudget()
+            fetchCover(of: targetItemID.rawID, allowOnCellular: !allowAutomaticDownloadsOnCurrentNetwork)
+            scheduleDownloadedAssetsSync()
+            scheduleNextDownload()
+            return
         }
         if let targetItemID {
             publish(

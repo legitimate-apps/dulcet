@@ -845,6 +845,44 @@ internal class DownloadPolicyEngine(
         return DownloadPromotionResult.Promoted(requireNotNull(ownedRecord(downloadId)))
     }
 
+    /**
+     * Takes over a complete original file already in the streaming cache for [downloadId], running
+     * the same validation and atomic promotion as a freshly downloaded file. Returns null if no
+     * valid cached original exists so the caller downloads from the server as usual.
+     */
+    fun promoteFromOriginalStreamCache(downloadId: DownloadId): DownloadPromotionResult? {
+        requireReconciled()
+        val row = ownedRecord(downloadId) ?: return null
+        if (row.identity.transcodeProfile != DownloadIdentity.ORIGINAL_PROFILE ||
+            row.state == DownloadState.Complete || row.state == DownloadState.Stale
+        ) return null
+        val candidates = recordsForItem(row.identity.serverId, row.identity.rawId).filter { candidate ->
+            candidate.downloadId != row.downloadId &&
+                candidate.state == DownloadState.Complete &&
+                parseStreamCacheQuality(candidate.identity.transcodeProfile) == StreamingQuality.Original &&
+                candidate.exactByteLength != null &&
+                candidate.exactByteLength > 0 &&
+                files.destinationExists(candidate)
+        }
+        for (cached in candidates) {
+            val expectedLength = cached.exactByteLength ?: continue
+            if (!files.copyToTemporary(files.destinationPath(cached), row)) continue
+            recordTransferQuality(downloadId, DownloadQuality.Original)
+            val result = promote(
+                downloadId = downloadId,
+                metadata = DownloadResponseMetadata(
+                    contentType = "application/octet-stream",
+                    contentLength = PlaybackContentLength.Exact(expectedLength),
+                ),
+                acceptedContainers = listOf(cached.expectedContainer),
+            )
+            if (result is DownloadPromotionResult.Promoted || result is DownloadPromotionResult.AlreadyPromoted) {
+                return result
+            }
+        }
+        return null
+    }
+
     fun offlinePlaybackPlan(identity: DownloadIdentity): OfflinePlaybackPlanResult {
         requireReconciled()
         requireMediaBinding(identity.serverId)
@@ -1411,6 +1449,15 @@ internal class DownloadFileStore(
 
     fun writeTemporary(row: DownloadRecord, bytes: ByteArray) {
         fileSystem.write(temporaryPath(row)) { write(bytes) }
+    }
+
+    fun copyToTemporary(source: Path, target: DownloadRecord): Boolean = try {
+        ensureDirectories()
+        fileSystem.copy(source, temporaryPath(target))
+        true
+    } catch (_: Throwable) {
+        deleteTemporary(target)
+        false
     }
 
     fun openTemporaryHandle(row: DownloadRecord): okio.FileHandle = fileSystem.openReadWrite(temporaryPath(row))
