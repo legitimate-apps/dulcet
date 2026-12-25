@@ -209,6 +209,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private var startingTrackLookup: (id: UUID, operation: (any DulcetLibraryReaderCancellable)?, deadline: Task<Void, Never>?)?
     private var preloadingTrackLookup: (id: String, trackID: DulcetProviderItemID, operation: (any DulcetLibraryReaderCancellable)?)?
     private(set) var preloadLookupRetry: (trackID: DulcetProviderItemID, at: ContinuousClock.Instant?)?
+    /// The preload needs a song the metadata fill is already asking for, and goes on with its answer.
+    /// It outlives a lost connection: the fill asks again on the next one.
+    private var preloadAwaitsFill = false
     private var restoringTrackLookup: (any DulcetLibraryReaderCancellable)?
     private var restoreLookupEntryID: String?
     /// Upcoming queue entries whose metadata was never read by a previous process (§14.8). The
@@ -1380,6 +1383,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                         Self.log.notice("queue metadata filled")
                         republishQueueRows()
                     }
+                }
+                if preloadAwaitsFill {
+                    preloadAwaitsFill = false
+                    requestPreloadIfNeeded()
                 }
                 // A window larger than the concurrency continues with the next batch. An entry
                 // that answered nothing stays attempted until the next server connection asks
@@ -3187,7 +3194,18 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             // preload registered without an engine item would hold an end we cannot hand over.
             _ = queueClient.discardPreload(attemptId: directive.attemptId)
             guard preloadingTrackLookup?.trackID != trackID else { return }
+            // A song that starts sounding has the fill ask for the rows after it first.
+            if queueMetadataFillLookups.values.contains(where: { $0.trackID == trackID }) {
+                preloadLookupRetry = nil
+                preloadAwaitsFill = true
+                return
+            }
             let isRetry = preloadLookupRetry?.trackID == trackID
+            if !isRetry, queueMetadataFillAttempted.contains(trackID) {
+                // The fill was just told nothing: ask once more in a while, not at once.
+                preloadLookupRetry = (trackID, routeRecoveryNow().advanced(by: .seconds(5)))
+                return
+            }
             if isRetry {
                 guard let at = preloadLookupRetry?.at, routeRecoveryNow() >= at else { return }
             }
