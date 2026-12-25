@@ -4423,6 +4423,22 @@ struct AVPlayerEngineTests {
         }
     }
 
+    @Test
+    func losingOutputBeforeTheFirstItemReachesTheOwner() async throws {
+        let audioSession = RecordingAudioSession()
+        let engine = DulcetAVPlayerEngine(
+            player: AVQueuePlayer(), clock: ManualAVPlayerEngineClock(), usesAVFoundationMediaStack: false,
+            audioSession: audioSession, systemMediaControls: RecordingSystemMediaControls()
+        )
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        try await confirmation("lost output") { lost in
+            engine.setOutputLostWithoutItemHandler { lost() }
+            audioSession.publish(.routeChanged(old: .builtIn, new: .bluetooth, becomingNoisy: false))
+            audioSession.publish(.routeChanged(old: .bluetooth, new: .builtIn, becomingNoisy: true))
+            try await requireEngineQueueDrain(engine)
+        }
+    }
+
     /// Route recovery restarts a failed song with Play unless something withdrew it. A lost
     /// output or an interruption while it waits is that something, so the engine must still
     /// report both after the failure -- and must not report the failed attempt as paused or

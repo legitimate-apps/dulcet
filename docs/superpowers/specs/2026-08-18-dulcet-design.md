@@ -2286,6 +2286,8 @@ Listing route and interruption events is not a policy. The normative policy:
   `setAudioAttributes(attrs, handleAudioFocus = true)` so Media3 owns focus. Transient loss ducks or
   pauses per the system's request; **permanent loss pauses and does not auto-resume.**
 - **Becoming noisy** (headphones unplugged, Bluetooth disconnect) pauses on every platform.
+  On Apple this withdraws Play even before the first item opens and while a station waits for more
+  songs. An answer or a reconnect alone cannot start the queue again.
 - **tvOS/HDMI route changes** are treated as route changes, not interruptions.
 - **Another controller starting playback** (a system media control, another app's session) is handled
   by pausing and finalizing the current session.

@@ -80,6 +80,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     private weak var remoteCommandRouter: (any DulcetRemotePlaybackCommandRouting)?
     private var remoteCommandCapabilities: DulcetRemoteCommandCapabilities
     private var listener: DulcetPlaybackEventHandler?
+    private var outputLostWithoutItem: (@Sendable () -> Void)?
     private var current: PlayerItemContext? {
         didSet {
             if current !== oldValue {
@@ -489,6 +490,10 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         old.removeAllItems()
         observePlayer()
         group?.join(player)
+    }
+
+    public func setOutputLostWithoutItemHandler(_ handler: (@Sendable () -> Void)?) {
+        performOnQueueSynchronously { self.outputLostWithoutItem = handler }
     }
 
     public func setEventListener(_ listener: DulcetPlaybackEventHandler?) {
@@ -2885,6 +2890,9 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         default: break
         }
         guard let current else {
+            if case .routeChanged(_, _, becomingNoisy: true) = event {
+                outputLostWithoutItem?()
+            }
             if case .externalPlaybackBegan = event, pendingPausedSelection != nil {
                 stop(reason: .user, withdrawsSystemEntry: .immediately)
             }

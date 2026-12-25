@@ -7,6 +7,7 @@ import OSLog
 
 protocol DulcetCorePlaybackEngine: DulcetApplePlaybackEngine {
     func stopForAccountChange()
+    func setOutputLostWithoutItemHandler(_ handler: (@Sendable () -> Void)?)
     func presentPausedSelection(_ selection: DulcetSystemNowPlayingState?, attemptID: DulcetPlaybackAttemptID) -> Bool
     func withdrawPausedSelection(for attemptID: DulcetPlaybackAttemptID?)
     func presentWaitingSelection(_ selection: DulcetSystemNowPlayingState, attemptID: DulcetPlaybackAttemptID, silencing: Bool)
@@ -36,6 +37,7 @@ protocol DulcetCorePlaybackEngine: DulcetApplePlaybackEngine {
 }
 
 extension DulcetCorePlaybackEngine {
+    func setOutputLostWithoutItemHandler(_ handler: (@Sendable () -> Void)?) {}
     var linkRoom: DulcetPlaybackLinkRoom { .ample }
     var isLinkSlow: Bool { false }
     var beginsInOneLot: Bool { false }
@@ -452,6 +454,12 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 
     private func installEngineListener() {
         let generation = mediaBindingGeneration
+        engine.setOutputLostWithoutItemHandler { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, generation == mediaBindingGeneration else { return }
+                _ = withdrawPlayForSystemPause(nil)
+            }
+        }
         engine.setEventListener { [weak self] event in
             Task { @MainActor [weak self] in
                 guard let self, generation == mediaBindingGeneration else { return }
@@ -496,6 +504,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         atmosSwitchSession = nil
         mediaBindingGeneration &+= 1
         engine.setEventListener(nil)
+        engine.setOutputLostWithoutItemHandler(nil)
         retireStart()
         cancelQueueMetadataFill()
         abandonPreload(reason: "media-binding")
@@ -2418,7 +2427,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             automaticPreloadFailuresByItem[startingItem] = nil
             preloadRetry = nil
         }
-        routePlaybackWanted = directive.shouldAutoPlay
+        routePlaybackWanted = shouldAutoPlay
         currentRemoteAttemptID = nil
         // Replacing the engine item also removes its preloaded item. The core discarded its
         // registration when it began this session.
@@ -2940,10 +2949,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // still names. After a recovery restart that failed before the engine prepared it, the
         // engine's item is the original failed attempt, and the guard below would drop it.
         if isSystemPause(event) {
-            setPlaybackPaused(true)
-            invalidateMeasurements()
-            listenWaitsForPlay = listenLink != nil
-            let presentedFailure = withdrawPlayForSystemPause(event)
+            let presentedFailure = withdrawPlayForSystemPause(event.attemptID)
             // A failed attempt is over. The core would read an interruption as the attempt
             // being paused, taking it out of Failed so Try Again had nothing to retry.
             if event.attemptID.rawValue == lastFailedAttemptID { return }
@@ -4303,9 +4309,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private func isSystemPause(_ event: DulcetPlaybackEvent) -> Bool {
         switch event {
         case .interruptionBegan, .routeChanged(_, _, _, didPause: true, _): return true
-        case .routeChanged(_, _, _, didPause: false, lostOutput: true):
-            return heldRouteFailureAttempt != nil || !pendingStarts.isEmpty
-                || attemptAwaitingLocalMedia != nil || startAwaitingConnection != nil
+        case .routeChanged(_, _, _, didPause: false, lostOutput: true): return true
         default: return false
         }
     }
@@ -4315,16 +4319,19 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// opening. A song that fails while paused, or a recovery waiting for the network, must not
     /// start sounding when the network returns. True when a recovery that was waiting has been
     /// presented as the failure instead, with Try Again.
-    private func withdrawPlayForSystemPause(_ event: DulcetPlaybackEvent) -> Bool {
+    private func withdrawPlayForSystemPause(_ engineAttempt: DulcetPlaybackAttemptID?) -> Bool {
         routePlaybackWanted = false
+        setPlaybackPaused(true)
+        invalidateMeasurements()
+        listenWaitsForPlay = listenLink != nil
+        // A station page already on its way can start the next song even without a session.
+        cancelAutoplay(clearRetry: false)
         artworkFetchGate?.endAll()
         let session = queueClient.snapshot().snapshot?.currentSession
-        for attemptID in [event.attemptID.rawValue, session?.attemptId].compactMap({ $0 })
-        where pendingStarts[attemptID]?.shouldAutoPlay == true {
-            pendingStarts[attemptID]?.shouldAutoPlay = false
-            if let session, session.attemptId == attemptID {
-                _ = queueClient.recordStartPauseRequested(playbackSessionId: session.playbackSessionId, attemptId: attemptID)
-            }
+        if let session, session.attemptId != engineAttempt?.rawValue, holdPendingStart(session) { return false }
+        if let session, pendingStarts[session.attemptId]?.shouldAutoPlay == true {
+            pendingStarts[session.attemptId]?.shouldAutoPlay = false
+            _ = queueClient.recordStartPauseRequested(playbackSessionId: session.playbackSessionId, attemptId: session.attemptId)
         }
         // A start that still waits for the download store or the sign-in has no pending start yet.
         if let session, attemptAwaitingLocalMedia == session.attemptId || startAwaitingConnection?.attemptID == session.attemptId {
@@ -4334,7 +4341,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
         guard let recovery = routeRecoveryTask else { return false }
         recovery.cancel(); routeRecoveryTask = nil
-        engine.withdrawPausedSelection(for: .init(heldRouteFailureAttempt ?? event.attemptID.rawValue))
+        engine.withdrawPausedSelection(for: heldRouteFailureAttempt.map { .init($0) } ?? engineAttempt)
         publishFailure()
         return true
     }
