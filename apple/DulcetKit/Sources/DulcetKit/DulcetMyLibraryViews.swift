@@ -1089,7 +1089,8 @@ struct DulcetLibraryShelf: View {
         let columns = DulcetResponsiveGridLayout.covers(
             availableWidth: max(0, width - 2 * DulcetLibraryMetrics.horizontalInset(forWidth: width)),
             compact: width < 600, accessibility: textSize.isAccessibilitySize).gridItems.count
-        guard columns > 0, items.count > limit else { return items.count }
+        // Fewer than fill one row, as in a wide window: all of them.
+        guard columns > 0, items.count > limit, items.count >= columns else { return items.count }
         return min((limit + columns - 1) / columns, items.count / columns) * columns
     }
 
