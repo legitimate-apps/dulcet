@@ -307,6 +307,13 @@ internal class LibraryReader(
         if (value) keepAsking()
     }
 
+    private val probeNow = Channel<Unit>(Channel.CONFLATED)
+
+    /** A page served from cache has no request of its own to notice the server is back. */
+    internal fun checkServerOnCachedOpen() {
+        if (online && foreground && serverUnreachable) probeNow.trySend(Unit)
+    }
+
     private fun keepAsking() {
         if (serverProbe == null && online && foreground && serverUnreachable) serverProbe = scope.launch { askUntilBack() }
     }
@@ -390,7 +397,7 @@ internal class LibraryReader(
             var left = wait
             while (left > 0 && ConnectionNetworkEvents.heardCount() == heard && ConnectionNetworkEvents.generation() == gen) {
                 val step = minOf(left, SILENCE_STEP_MILLIS)
-                delay(step)
+                if (withTimeoutOrNull(step) { probeNow.receive() } != null) break
                 left -= step
             }
             // The ping's own answer has cleared the flag by then. Other bytes, which can answer for it, clear nothing.

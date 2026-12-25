@@ -114,6 +114,8 @@ internal abstract class ReaderHandle(
                     revalidationPending = false
                 }
             }
+        } else if (query !is LibraryQuery.ListenNow || published.isNotEmpty()) {
+            reader.checkServerOnCachedOpen()
         }
     }
 
