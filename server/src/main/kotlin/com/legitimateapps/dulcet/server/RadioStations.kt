@@ -209,12 +209,13 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         private val added = HashMap<String, Double>()
 
         init {
+            val playsThrough = since - CLOCK_SLACK
             ctx.db.read {
                 query("SELECT item_type,item_id,play_count,COALESCE(played,0) AS played,COALESCE(starred,0) AS starred,rating FROM annotation WHERE user_id=?", user) {
                     val id = it.string("item_id")
                     val played = it.long("played")
                     // The table holds a count and the last time, so a play since the session began is taken off the count.
-                    val plays = it.int("play_count") - if (played > since) 1 else 0
+                    val plays = it.int("play_count") - if (played > playsThrough) 1 else 0
                     val starred = it.long("starred").let { at -> at in 1..since }
                     val rating = it.int("rating")
                     val liking = (if (starred) 20 else 0) + (if (rating >= 4) 4 * (rating - 3) else 0)
@@ -226,7 +227,7 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
                             if (plays + liking > 0) liked.merge(song, plays.toDouble() + liking, Double::plus)
                             if (rating !in 1..2 && !song.christmas) {
                                 val weight = (if (plays > 1) sqrt(plays.toDouble()) else 0.0) + if (liking > 0) STAR else 0.0
-                                if (weight > 0) loved.merge(song, if (since - played in 0..REST_MILLIS) weight / 20 else weight, Double::plus)
+                                if (weight > 0) loved.merge(song, if (playsThrough - played in 0..REST_MILLIS) weight / 20 else weight, Double::plus)
                                 if (weight > 0) again.merge(song.artistId, weight, Double::plus) else if (plays == 1) once.merge(song.artistId, 1, Int::plus)
                             }
                             if (plays > 0) library.albumOf[id]?.let { album -> startedAlbums.merge(album, played, ::maxOf) }
@@ -600,7 +601,7 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
 
     private fun station(library: RadioLibrary, user: String, id: String?, artistId: String?, session: String, offset: Int, size: Int, now: Long): Page? {
         val known = token.matchEntire(session)
-        val pinned = if (known == null) Session(session, synchronized(began) { began.getOrPut(user + session) { now - CLOCK_SLACK } }, null)
+        val pinned = if (known == null) Session(session, synchronized(began) { began.getOrPut(user + session) { now } }, null)
             else Session(known.groupValues[1], minOf(known.groupValues[2].toLong(36), now), known.groupValues[3].toLong(36))
         val wanted = artistId ?: id?.takeIf { it.startsWith("artist:") }?.removePrefix("artist:")
         val station = when {
