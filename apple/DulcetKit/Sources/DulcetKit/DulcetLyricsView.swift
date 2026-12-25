@@ -70,7 +70,7 @@ struct DulcetLyricsPanel: View {
             .modifier(DulcetScreenStaysOn(isWanted: isPlaying && followsSong))
             .onAppear {
                 anchor = DulcetLyricsClockAnchor(elapsed: elapsed, at: .now)
-                model.load(DulcetLyricsRequest(track: track), from: reader)
+                model.load(DulcetLyricsRequest(track: track), from: reader, opened: true)
             }
             .onChange(of: track.id) { _, _ in model.load(DulcetLyricsRequest(track: track), from: reader) }
             .onChange(of: elapsed) { _, new in anchor = DulcetLyricsClockAnchor(elapsed: new, at: .now) }
