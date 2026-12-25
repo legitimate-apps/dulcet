@@ -967,6 +967,7 @@ public class AndroidPlaybackController internal constructor(
             android.util.Log.d("DulcetPlayQueue", "refused invalid-selection")
             failure = DomainError.Auth.Forbidden; publish(); return
         }
+        choosePlayback()
         val admittedTracks = tracks.map(::withKnownDuration)
         val admittedStartIndex = startIndex
         resetRouteRecovery(); boundaryRecoveryAttempt = null
@@ -1209,6 +1210,7 @@ public class AndroidPlaybackController internal constructor(
 
     public fun play() {
         if (!live()) return
+        choosePlayback()
         val resolving = resolution?.takeIf { it.isActive }
         if (resolving != null) {
             // A new selection is still being fetched: keep the wish to play without unpausing the outgoing track.
@@ -1283,6 +1285,7 @@ public class AndroidPlaybackController internal constructor(
     }
     public fun pause() {
         if (!live()) return
+        choosePlayback()
         wantsPlay = false
         syncDataSourcePaused()
         routeRecoveryJob?.cancel(); routeRecoveryJob = null
@@ -1313,6 +1316,7 @@ public class AndroidPlaybackController internal constructor(
     }
     public fun stop() {
         if (!live()) return
+        choosePlayback()
         resetRouteRecovery()
         requestGeneration++; resolution?.cancel(); startJob?.cancel(); wantsPlay = false
         heldStart = null; heldQueueAuthorization = null; needsReconnect = false
@@ -1337,6 +1341,7 @@ public class AndroidPlaybackController internal constructor(
     /** Moves to the next entry. At the end of the queue without repeat-all it does nothing. */
     public fun next() {
         if (!live() || refuseForeignQueue() || !queueHasNext()) return
+        choosePlayback()
         val canTakeOver = wantsPlay && preloadAttempt != null && engine.holdsGaplessPreload(preloadAttempt!!)
         val result = queue.next(shouldAutoPlay = wantsPlay, takesOverPreloaded = canTakeOver)
         val takeOver = result.takeOverAttemptId
@@ -1366,6 +1371,7 @@ public class AndroidPlaybackController internal constructor(
      */
     public fun previous() {
         if (!live() || refuseForeignQueue()) return
+        choosePlayback()
         routeRecoveryRestarts = null
         if (queueHasPrevious()) transition(queue.previous(shouldAutoPlay = wantsPlay), boundaryRecovery = wantsPlay) else restartCurrentSong()
     }
@@ -1394,6 +1400,7 @@ public class AndroidPlaybackController internal constructor(
     /** Plays the Up Next entry the user picked. Addressed by entry identity, never by row index. */
     public fun jumpTo(queueEntryId: String): Boolean {
         if (!live() || refuseForeignQueue()) return false
+        choosePlayback()
         val result = queue.jumpTo(QueueEntryId(queueEntryId))
         if (result.startDirective == null) return false
         wantsPlay = true
@@ -2783,6 +2790,12 @@ public class AndroidPlaybackController internal constructor(
     }
 
     public companion object {
+        // One player, even when two screens have separate bindings or one is still waiting to bind.
+        public var playbackChoice: Long = 0
+            private set
+
+        public fun choosePlayback(): Long = ++playbackChoice
+
         private val instances = java.util.concurrent.CopyOnWriteArraySet<AndroidPlaybackController>()
         /** Must complete before a download controller can unlink the former binding's files. */
         public fun prepareForMediaBinding(account: PlaybackEndpointAccount) {
