@@ -2,6 +2,7 @@ package com.legitimateapps.dulcet.core
 
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -313,8 +314,10 @@ class MyLibraryTest {
         assertTrue(album5.rawId in shown.single())
 
         library.changedSoon()
+        library.remove(album3)
         library.remove(album5)
-        assertFalse(album5.rawId in shown.last(), "a removal waits for nothing")
+        runCurrent()
+        assertEquals(listOf(emptyList()), shown.drop(1), "a removal waits for nothing, and two together show as one")
         val removed = shown.size
         library.refresh()
         library.changedSoon()
@@ -786,9 +789,11 @@ class MyLibraryTest {
 
         val album = LibraryEntityRef(LibraryEntityKind.Album, albumId(9))
         session.myLibrary.add(album)
+        runCurrent()
         assertEquals(listOf(albumId(9)), mine.last.ids(), "an added album appears in the open search at once")
         advanceUntilIdle()
         session.myLibrary.remove(album)
+        runCurrent()
         assertTrue(mine.last.rows.isEmpty(), "and leaves it when it is taken out")
         advanceUntilIdle()
 

@@ -138,4 +138,20 @@ public extension DulcetLibrarySession {
         if !accepted { post(DulcetStrings.readerChangeNotRecorded) }
         return accepted
     }
+
+    /// Whether these are all in My Library and can leave without taking an album along.
+    internal func canRemoveFromMyLibrary(_ songs: [DulcetReaderItem]) -> Bool {
+        !songs.isEmpty && songs.allSatisfy { song in
+            guard let target = song.favouriteTarget else { return false }
+            return myLibraryMembership(target, albumRawID: song.albumID?.rawID) == .added
+                && !myLibraryTrackHasOnlyAlbumMembership(target, albumRawID: song.albumID?.rawID)
+        }
+    }
+
+    internal func removeFromMyLibrary(_ songs: [DulcetReaderItem]) {
+        for song in songs {
+            guard let target = song.favouriteTarget,
+                  setMyLibraryMembership(target, added: false, albumRawID: song.albumID?.rawID) else { return }
+        }
+    }
 }

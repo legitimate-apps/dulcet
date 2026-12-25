@@ -227,6 +227,8 @@ public struct DulcetMacMiniPlayerCommands: Commands {
 
     public var body: some Commands {
         CommandGroup(after: .windowSize) {
+            Button(DulcetStrings.appName) { DulcetMacMainWindow.shared.show(openWindow) }
+                .keyboardShortcut("0", modifiers: .command)
             let isSwitched = DulcetMacMainWindow.shared.isPutAway
             Button(isSwitched ? DulcetStrings.miniPlayerSwitchBack : DulcetStrings.miniPlayerSwitch) {
                 if isSwitched {

@@ -307,6 +307,8 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
         table.target = self
         table.doubleAction = #selector(doubleClicked)
         table.onReturn = { [weak self] in self?.playSelection() }
+        table.canDelete = { [weak self] in self?.removable.isEmpty == false }
+        table.onDelete = { [weak self] in self?.askToRemove() }
         table.menuForRow = { [weak self] row, event in self?.menu(forRow: row, event: event) }
         scroll.addSubview(menuHost, positioned: .below, relativeTo: nil)
         store.songSelection.tableHolds = { [weak self] song in self?.items.contains { $0.id == song } ?? false }
@@ -640,6 +642,29 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
                                sourceKind: .library, sourceID: nil, sourceName: sourceName)
     }
 
+    // MARK: Taking out of My Library
+
+    /// The selected songs, where they are My Library's own list and can all leave alone.
+    private var removable: [DulcetReaderItem] {
+        guard category == DulcetMacMyLibrarySongsPage.category, let table, let session = store.librarySession else { return [] }
+        let songs = table.selectedRowIndexes.compactMap(item(at:))
+        return session.canRemoveFromMyLibrary(songs) ? songs : []
+    }
+
+    /// Delete asks first, as in Music: the key is easily hit.
+    private func askToRemove() {
+        let songs = removable
+        guard let window = table?.window, let first = songs.first else { return }
+        let alert = NSAlert()
+        alert.messageText = songs.count == 1
+            ? DulcetStrings.removeFromLibraryQuestion(first.displayTitle) : DulcetStrings.removeFromLibraryQuestion(songs.count)
+        alert.addButton(withTitle: DulcetStrings.remove)
+        alert.addButton(withTitle: DulcetStrings.cancel)
+        alert.beginSheetModal(for: window) { [weak store] answer in
+            if answer == .alertFirstButtonReturn { store?.librarySession?.removeFromMyLibrary(songs) }
+        }
+    }
+
     // MARK: Dragging to a playlist
 
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
@@ -766,7 +791,7 @@ struct DulcetMacSongsMenu: View {
         .dulcetMenuGlyphs()
     }
 
-    /// Adds those that aren't in My Library yet.
+    /// Adds those that aren't in My Library yet, or takes them out when all are.
     @ViewBuilder private var library: some View {
         if let session = store.librarySession, store.libraryIsPicked {
             let missing = songs.filter { song in
@@ -778,6 +803,8 @@ struct DulcetMacSongsMenu: View {
                         if let target = song.favouriteTarget { session.setMyLibraryMembership(target, added: true, albumRawID: song.albumID?.rawID) }
                     }
                 }
+            } else if session.canRemoveFromMyLibrary(songs) {
+                Button(DulcetStrings.removeFromLibrary, systemImage: "minus.circle") { session.removeFromMyLibrary(songs) }
             }
         }
     }
@@ -814,9 +841,20 @@ struct DulcetMacSongsMenu: View {
 
 final class DulcetMacSongNSTableView: NSTableView {
     fileprivate var onReturn: () -> Void = {}
+    fileprivate var canDelete: () -> Bool = { false }
+    fileprivate var onDelete: () -> Void = {}
     fileprivate var menuForRow: (Int, NSEvent) -> NSMenu? = { _, _ in nil }
 
+    /// Edit > Delete.
+    @objc func delete(_ sender: Any?) { onDelete() }
+
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        item.action == #selector(delete(_:)) ? canDelete() : super.validateUserInterfaceItem(item)
+    }
+
     override func keyDown(with event: NSEvent) {
+        if event.specialKey == .delete || event.specialKey == .deleteForward,
+           event.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift]), canDelete() { return onDelete() }
         let isReturn = ["\r", "\u{3}"].contains(event.charactersIgnoringModifiers)
         guard isReturn, event.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift]) else {
             return super.keyDown(with: event)

@@ -54,6 +54,14 @@ enum DulcetStrings {
     static let appName = text("app.name", "Dulcet")
     static let addToLibrary = text("action.library.add", "Add to My Library")
     static let removeFromLibrary = text("action.library.remove", "Remove from My Library")
+    static let remove = text("action.remove", "Remove")
+    static func removeFromLibraryQuestion(_ song: String) -> String {
+        formatted("library.remove.song.question", "Remove “%@” from My Library?", song)
+    }
+    static func removeFromLibraryQuestion(_ count: Int) -> String {
+        pluralized("library.remove.songs.question", fallback: "Remove %d songs from My Library?", count: count)
+    }
+    static let menuHelp = text("menu.help", "Dulcet Help")
     static let removeAlbumFromLibrary = text("action.library.removeAlbum", "Remove Album from My Library")
     static let myLibraryRefresh = text("myLibrary.refresh", "Refresh Library")
     static let myLibraryRefreshFailedTitle = text("myLibrary.refreshFailedTitle", "Couldn\u{2019}t Refresh")
@@ -1203,6 +1211,7 @@ enum DulcetReaderCountKind {
 
 enum DulcetLinks {
     static let privacyPolicy = URL(string: "https://getdulcet.com/privacy")!
+    static let support = URL(string: "https://getdulcet.com/support")!
     /// Apple's standard licence agreement, which covers every app that brings none of its own.
     static let termsOfUse = URL(string: "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/")!
     /// The App Store's own page for changing and cancelling subscriptions. A Mac opens it, because

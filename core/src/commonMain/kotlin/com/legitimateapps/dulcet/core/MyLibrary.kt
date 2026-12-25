@@ -761,7 +761,7 @@ internal class MyLibrary(
                 LibraryEntityKind.Artist, LibraryEntityKind.Playlist -> Unit
             }
         }
-        return favourites.setInLibrary(target, true, serverHolds).also { changed() }
+        return favourites.setInLibrary(target, true, serverHolds).also { changedByHand() }
     }
 
     private fun pendingChanges(): List<PendingMutation> = outbox.all().filter { it.field == MutationField.InLibrary }
@@ -789,14 +789,14 @@ internal class MyLibrary(
                 LibraryEntityKind.Track -> (albumRawId ?: reader.cache.albumRawIdOf(target.rawId))
                     ?.let { album -> true.takeIf { pendingAlbum(album) ?: (store.isMember(CacheItemKind.Album, album) == true) } }
             }
-            return favourites.setInLibrary(target, false, held).also { changed() }
+            return favourites.setInLibrary(target, false, held).also { changedByHand() }
         }
         if (target.kind == LibraryEntityKind.Album) {
             val snapshot = snapshot(MyLibrarySort.RecentlyAdded)
             snapshot.memberIds[CacheItemKind.Track].orEmpty()
                 .filter { trackId -> guarded(null) { reader.cache.track(trackId)?.record?.albumRawId } == target.rawId }
                 .forEach { favourites.setInLibrary(LibraryEntityRef(LibraryEntityKind.Track, it), false) }
-            changed()
+            changedByHand()
             if (snapshot.memberIds[CacheItemKind.Album].orEmpty().contains(target.rawId).not() &&
                 snapshot.membership(CacheItemKind.Album, target.rawId) != MyLibraryMembership.Unknown
             ) {
@@ -809,7 +809,7 @@ internal class MyLibrary(
                 return remove(LibraryEntityRef(LibraryEntityKind.Album, albumId))
             }
         }
-        return favourites.setInLibrary(target, false).also { changed() }
+        return favourites.setInLibrary(target, false).also { changedByHand() }
     }
 
     fun membership(target: LibraryEntityRef, albumRawId: String? = null): MyLibraryMembership {
@@ -1226,7 +1226,19 @@ internal class MyLibrary(
         changedSoon()
     }
 
-    /** What someone did shows at once. */
+    private var toldByHand = false
+
+    /** What someone did shows at once; several things done together, such as ten selected songs taken out, show as one. */
+    private fun changedByHand() {
+        searchable = null
+        if (toldByHand) return
+        toldByHand = true
+        reader.scope.launch {
+            toldByHand = false
+            changed()
+        }
+    }
+
     private fun changed() {
         searchable = null
         soon?.cancel()
