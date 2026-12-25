@@ -109,11 +109,19 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private static let automaticAtOnce = 3, automaticInPocket = 50
     /// Over HTTP/2 every task runs at the same time, so those beyond the pace wait here, stopped.
     private var pacedTaskIdentifiers: Set<Int> = []
+    /// Downloads on their way that nobody asked for; nil once that can have changed.
+    private var automaticIdentifiers: Set<String>?
     private var isInFront = true { didSet { if isInFront != oldValue { paceChanged() } } }
     var isPlaying = false { didSet { if isPlaying != oldValue { paceChanged() } } }
     private var isAppRunning: Bool { isInFront || isPlaying }
     /// A playing song's own bytes go before every download.
-    var songsNeed = DulcetSongLinkNeed.nothing { didSet { if songsNeed != oldValue { applyPace() } } }
+    var songsNeed = DulcetSongLinkNeed.nothing {
+        didSet {
+            guard songsNeed != oldValue else { return }
+            applyPace()
+            if songsNeed == .nothing { fillMixes() }
+        }
+    }
     #if os(iOS)
     private var handOver = UIBackgroundTaskIdentifier.invalid
     #endif
@@ -790,6 +798,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     private func requestDownload(_ track: DulcetTrack, downloadNow: Bool) {
+        automaticIdentifiers = nil
         guard downloadsEnabled, track.availability == .playable, !identityRejected,
               let account, track.id.providerInstanceID == account.providerInstanceID else { return }
         missingFileRawIDs.remove(track.id.rawID)
@@ -1173,7 +1182,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     private func fillMixes() {
-        guard canFill, let client, let account else { return }
+        guard canFill, songsNeed == .nothing, let client, let account else { return }
         let retryKey = "Dulcet.mixRetryAfter." + account.providerInstanceID
         guard defaults.double(forKey: retryKey) <= Date().timeIntervalSince1970 else { return }
         guard mixTask == nil else { mixPending = true; return }
@@ -1213,6 +1222,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                       let prepared, let url = URL(string: prepared.url),
                       client.isPreparedRequestCurrent(routeBaseUrl: prepared.routeBaseUrl, routeGeneration: prepared.routeGeneration)
                 else { return }
+                guard songsNeed == .nothing else { return }
                 // A repair can reuse the original path during the network suspension.
                 guard let original = try? files.attributesOfItem(atPath: row.stereoPath)[.systemFileNumber] as? NSNumber
                 else { continue }
@@ -1286,6 +1296,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     func setAutomaticDownloadsEnabled(_ enabled: Bool) {
+        automaticIdentifiers = nil
         #if DEBUG
         NSLog("Dulcet offline setting requested=\(enabled) account=\(account != nil) reconciled=\(reconciled) client=\(client != nil)")
         #endif
@@ -1361,6 +1372,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         return download
     }
     func setPlaylistDownload(_ playlistRawID: String, wanted: Bool) {
+        automaticIdentifiers = nil
         guard reconciled, let client,
               flushPendingAutomaticDownloadsSetting(
                 allowNewDownloads: automaticDownloadContactPermitted, scheduleDownloads: false) else { return }
@@ -1373,6 +1385,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         notifyDownloadStateChanged()
     }
     func downloadPlaylistNow(_ playlistRawID: String) {
+        automaticIdentifiers = nil
         guard reconciled, !identityRejected,
               client?.allowPlaylistDownloadsNow(playlistId: playlistRawID,
                   wallClockMilliseconds: Date().downloadWallClockMilliseconds) == true else { return }
@@ -1548,6 +1561,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     private func applyOfflineChange(_ outcome: AppleOfflineLibraryChangeDto, scheduleDownloads: Bool = true) {
+        automaticIdentifiers = nil
         guard outcome.errorKind == nil else { return }
         let cancelled = Set(outcome.taskIdentifiersToCancel)
         if !cancelled.isEmpty {
@@ -1964,6 +1978,9 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         }
         removedTaskIdentifiers.formUnion(rejectedIDs)
         let admittedTasks = tasks.filter { !rejectedIDs.contains($0.taskIdentifier) }
+        // Another account was used in between; these are this one's again.
+        removedTaskIdentifiers.subtract(admittedTasks.filter { $0.state == .running || $0.state == .suspended }.map(\.taskIdentifier))
+        automaticIdentifiers = nil
         for task in admittedTasks {
             knownTasks[task.taskIdentifier] = task
         }
@@ -2246,7 +2263,12 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             }
         }
         #endif
-        scheduleNextDownload()
+        if queuePrepareOperation != nil { scheduleAfterPreparation = true } else { scheduleNextDownload() }
+        endHandOverIfDone()
+    }
+
+    private func endHandOverIfDone() {
+        if queuePrepareOperation == nil, freeSpaceRead == nil { endHandOver() }
     }
 
     private func endHandOver() {
@@ -2261,6 +2283,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     /// only when the answer named the file's version; without that it begins anew, and what was here comes a second time.
     private func canStopForLong(_ task: URLSessionTask) -> Bool {
         guard task.countOfBytesReceived > 0 else { return true }
+        let resumes = allowsResumeByTaskIdentifier[task.taskIdentifier]
+            ?? task.downloadIdentifier.map { client?.allowsResume(downloadIdentifier: $0) == true } ?? false
+        allowsResumeByTaskIdentifier[task.taskIdentifier] = resumes
+        guard resumes else { return false }
         guard let answer = task.response as? HTTPURLResponse,
               answer.value(forHTTPHeaderField: "Accept-Ranges")?.lowercased() != "none" else { return false }
         return answer.value(forHTTPHeaderField: "ETag").map { !$0.hasPrefix("W/") } ?? false
@@ -2276,7 +2302,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         pacedTaskIdentifiers.formIntersection(live.keys)
         let need = isAppRunning ? songsNeed : .nothing
         let automatic = isAppRunning && need == .nothing && live.count > Self.automaticAtOnce
-            ? Set(client?.automaticDownloadIdentifiers() ?? []) : []
+            ? automaticIdentifiers ?? Set(client?.automaticDownloadIdentifiers() ?? []) : []
+        if isAppRunning, need == .nothing, live.count > Self.automaticAtOnce { automaticIdentifiers = automatic }
         var going = 0
         for (identifier, task) in live.sorted(by: { $0.key < $1.key }) {
             // Handed to the system for the next Wi-Fi: it takes nothing from anybody now.
@@ -2313,7 +2340,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         guard let freeSpace = recentFreeSpace else { return readFreeSpaceThenSchedule() }
         // The core takes off the whole size of a song on its way; what has arrived is already gone
         // from the free space.
-        let arrived = knownTasks.values.reduce(Int64(0)) { $1.state == .running ? $0 + max(0, $1.countOfBytesReceived) : $0 }
+        let arrived = knownTasks.values.reduce(Int64(0)) { sum, task in
+            let isOnItsWay = task.state == .running || pacedTaskIdentifiers.contains(task.taskIdentifier)
+            return isOnItsWay ? sum + max(0, task.countOfBytesReceived) : sum
+        }
         let generation = reconciliationGeneration
         scheduleAfterPreparation = false
         let operation = client.prepareNextDownload(
@@ -2340,7 +2370,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                         scheduleNextDownload()
                     }
                     // A song taken from the streaming cache needs no download, and the next one is being prepared already.
-                    if outcome.prepared == nil, queuePrepareOperation == nil, freeSpaceRead == nil { endHandOver() }
+                    if outcome.prepared == nil { endHandOverIfDone() }
                 }
                 if outcome.prepared != nil, let preparedDownloadDelivery { preparedDownloadDelivery(deliver) }
                 else { deliver() }
@@ -2437,6 +2467,9 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         ).encoded
         knownTasks[task.taskIdentifier] = task
         allowsResumeByTaskIdentifier[task.taskIdentifier] = allowsResume
+        if !prepared.isExplicit, !client.hasMeteredOverride(downloadIdentifier: prepared.downloadIdentifier) {
+            automaticIdentifiers?.insert(prepared.downloadIdentifier)
+        }
         routeBasesByTaskIdentifier[task.taskIdentifier] = prepared.routeBaseUrl
         routeGenerationsByTaskIdentifier[task.taskIdentifier] = prepared.routeGeneration
         routeAttemptsByTaskIdentifier[task.taskIdentifier] = prepared.routeAttemptGeneration

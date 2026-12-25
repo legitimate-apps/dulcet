@@ -552,6 +552,7 @@ internal class DownloadPolicyEngine(
         context: DownloadSchedulingContext,
         eligibleOnCurrentNetwork: (DownloadRecord) -> Boolean,
         prioritize: (DownloadRecord) -> Boolean,
+        askedFor: (DownloadRecord) -> Boolean = prioritize,
     ): DownloadScheduleResult {
         requireReconciled()
         requireMediaBinding(context.serverId)
@@ -567,13 +568,14 @@ internal class DownloadPolicyEngine(
             val ownership = retentionByIdentity[row.identity]
             return ownership == null || ownership.explicit_download == 1L || row.identity.rawId in explicitPlaylistTracks
         }
+        fun comesByItself(row: DownloadRecord) = !isManual(row) && !askedFor(row)
         fun isRetryEligible(row: DownloadRecord): Boolean =
             row.state in setOf(DownloadState.Queued, DownloadState.Interrupted) &&
                 (row.retryNotBeforeWallClock == null ||
                     row.retryNotBeforeWallClock <= context.wallClockMilliseconds)
 
         val candidates = rows.sortedWith(compareBy<DownloadRecord> {
-            if (isManual(it)) 0 else 1
+            if (comesByItself(it)) 1 else 0
         }.thenByDescending { retentionByIdentity[it.identity]?.added_rank ?: Long.MIN_VALUE }
             .thenBy { it.enqueueSequence }).filter { row ->
             val ownership = retentionByIdentity[row.identity]
@@ -589,7 +591,6 @@ internal class DownloadPolicyEngine(
             DownloadScheduleResult.NothingQueued
         }
 
-        fun comesByItself(row: DownloadRecord) = !isManual(row) && !prioritize(row)
         if (comesByItself(first) &&
             rows.count { it.state == DownloadState.Downloading && comesByItself(it) } >= context.maximumAutomaticAtOnce
         ) {

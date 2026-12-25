@@ -219,11 +219,17 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         try await Task.sleep(for: .milliseconds(milliseconds))
     }
     private var serverOffsetAttempt: (id: String, milliseconds: Int64)?
-    private var routePlaybackWanted = false {
-        didSet { if routePlaybackWanted != oldValue { onPlaybackWantedChange?(routePlaybackWanted) } }
-    }
+    private var routePlaybackWanted = false
     /// A song plays or is about to, and keeps the app running behind the lock screen.
-    var onPlaybackWantedChange: ((Bool) -> Void)?
+    private var isSounding = false {
+        didSet {
+            guard isSounding != oldValue else { return }
+            // After a song that failed or the last one, nobody needs the line.
+            if !isSounding { artworkFetchGate?.endAll() }
+            onSoundingChange?(isSounding)
+        }
+    }
+    var onSoundingChange: ((Bool) -> Void)?
     var wantsPlaybackConnectionRecovery: Bool { routePlaybackWanted && wireClient != nil && hasIdentityAuthority }
     var onPlaybackTransportRecovery: (@MainActor () -> Void)?
     /// Playback gave up on the server while the device has a network. Nothing else would ask again:
@@ -4747,6 +4753,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // snapshot is a general refresh, so stop that playback echo before it reaches the source.
         guard presentation != currentPresentation else { return }
         currentPresentation = presentation
+        isSounding = presentation.nowPlaying?.isPlaying == true
         presentationHandler?(presentation)
     }
 

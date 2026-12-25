@@ -855,15 +855,12 @@ public class AppleDownloadClient(
                 freeSpace = DownloadFreeSpace(automaticFreeBytes, requestedFreeBytes),
                 maximumAutomaticAtOnce = maximumAutomaticAtOnce,
             )
-            val overrides = if (requireMeteredOverride || prioritizeMeteredOverride) {
-                meteredDownloadIdentifiers().toHashSet()
-            } else {
-                emptySet()
-            }
+            val overrides = meteredDownloadIdentifiers().toHashSet()
             prepareScheduled(
                 policy, context,
                 eligibleOnCurrentNetwork = { !requireMeteredOverride || it.downloadId.value in overrides },
                 prioritize = { prioritizeMeteredOverride && it.downloadId.value in overrides },
+                askedFor = { it.downloadId.value in overrides },
             )
         } catch (_: CancellationException) {
             AppleDownloadPreparationOutcomeDto(null, null, "cancelled", null)
@@ -1881,7 +1878,8 @@ public class AppleDownloadClient(
         context: DownloadSchedulingContext,
         eligibleOnCurrentNetwork: (DownloadRecord) -> Boolean = { true },
         prioritize: (DownloadRecord) -> Boolean = { false },
-    ): AppleDownloadPreparationOutcomeDto = when (val scheduled = policy.schedule(context, eligibleOnCurrentNetwork, prioritize)) {
+        askedFor: (DownloadRecord) -> Boolean = prioritize,
+    ): AppleDownloadPreparationOutcomeDto = when (val scheduled = policy.schedule(context, eligibleOnCurrentNetwork, prioritize, askedFor)) {
         is DownloadScheduleResult.Start -> prepare(scheduled, context.wallClockMilliseconds)
         DownloadScheduleResult.NothingQueued -> AppleDownloadPreparationOutcomeDto(
             null,
@@ -1899,8 +1897,9 @@ public class AppleDownloadClient(
             AppleDownloadPreparationOutcomeDto(null, null, "diskBudgetExceeded", null)
         DownloadScheduleResult.NotEnoughSpace ->
             AppleDownloadPreparationOutcomeDto(null, "waitingForSpace", null, null)
-        DownloadScheduleResult.EnoughAtOnce ->
-            AppleDownloadPreparationOutcomeDto(null, "queued", null, null)
+        // Something that was asked for can be waiting for its next try.
+        DownloadScheduleResult.EnoughAtOnce -> AppleDownloadPreparationOutcomeDto(null, "queued", null,
+            policy.nextRetryNotBefore(account.providerInstanceId, false, eligibleOnCurrentNetwork)?.takeIf { it > context.wallClockMilliseconds })
         DownloadScheduleResult.TranscodeBudgetReservedForPlayback ->
             AppleDownloadPreparationOutcomeDto(null, "queued", null, null)
     }
