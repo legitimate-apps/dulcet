@@ -78,6 +78,6 @@ class DeviceAccessTest {
         val joining = launch(start = CoroutineStart.LAZY) { join(server, AccountConnectionResult.Failed(DomainError.Transport.Timeout)) }
         server.onClaim = { joining.cancel(); delay(1_000) }
         joining.join()
-        assertEquals(listOf("POST /dulcet/v1/device-requests/claim", "DELETE /dulcet/v1/me/tokens/g1"), server.asked.takeLast(2))
+        assertEquals(listOf("POST /dulcet/v1/device-requests/claim", "GET /.well-known/dulcet", "DELETE /dulcet/v1/me/tokens/g1"), server.asked.takeLast(3))
     }
 }
