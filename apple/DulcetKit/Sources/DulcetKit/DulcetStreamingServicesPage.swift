@@ -268,9 +268,8 @@ private struct DulcetStreamingStepSheet: View {
     private var signIn: some View {
         if let step = services.step, let url = step.url {
             VStack(spacing: 0) {
-                // The words for it are about cookies, which nobody here has seen.
-                if step.error != nil {
-                    Text(DulcetStrings.serverProblemRefused).font(.footnote).dulcetForeground(.dangerIconOnWindow).padding(DulcetSpacing.md)
+                if let error = step.error ?? step.fields.lazy.compactMap(\.error).first {
+                    Text(error).font(.footnote).dulcetForeground(.dangerIconOnWindow).padding(DulcetSpacing.md)
                 }
                 if services.isSending {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
