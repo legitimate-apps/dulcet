@@ -44,6 +44,9 @@ public struct DulcetRadioStation: Sendable, Hashable, Identifiable {
         self.queueTitle = queueTitle
     }
 
+    /// Not a server's station: Discovery's place on the page while there is none.
+    static let discoveryPlaceID = "place:discovery"
+
     public var key: DulcetStationKey { DulcetStationKey(source: source, id: id) }
 
     /// An artist's photo. Every other station is drawn, from `hue` and `symbolName`.
@@ -261,6 +264,7 @@ struct DulcetRadioView: View {
         }
         .refreshable { page.read(in: store.librarySession) }
         .task(id: store.librarySession?.readerGeneration) { page.read(in: store.librarySession) }
+        .task(id: store.librarySession?.readerGeneration) { await store.librarySession?.streamingServices?.refresh() }
         .onChange(of: store.librarySession?.isOnline) { _, online in
             if online == true { page.readAgain(in: store.librarySession) }
         }
@@ -285,13 +289,33 @@ struct DulcetRadioView: View {
         .environment(\.dulcetAccountMessageShown, store.readerConnectionIndicator(serverReadFailed: false) != nil)
     }
 
+    /// Discovery plays songs of streaming services alone, so the server has none for whoever connected no service. Its
+    /// place says so, and leads there; once one is connected it waits there for Discovery's first songs.
+    private func withDiscovery(_ sections: [DulcetRadioSection]) -> [DulcetRadioSection] {
+#if os(iOS) || os(macOS)
+        guard let services = store.librarySession?.streamingServices, services.isOffered, services.connections.isEmpty || newServices > 0,
+              !sections.contains(where: { $0.stations.contains { $0.kind == "discovery" } }) else { return sections }
+        let place = DulcetRadioStation(id: DulcetRadioStation.discoveryPlaceID, title: DulcetStrings.radioDiscovery, kind: "discovery", source: String(), artworkKey: nil, artistID: nil,
+                                         queueTitle: DulcetStrings.radioDiscovery)
+        var sections = sections
+        if let first = sections.first, first.id == "yours" {
+            var stations = first.stations
+            stations.insert(place, at: min(1, stations.count))
+            sections[0] = DulcetRadioSection(id: first.id, title: first.title, stations: stations)
+        } else {
+            sections.insert(DulcetRadioSection(id: "yours", title: DulcetStrings.radioMadeForYou, stations: [place]), at: 0)
+        }
+#endif
+        return sections
+    }
+
     @ViewBuilder private func content(width: CGFloat) -> some View {
         let online = store.librarySession?.isOnline != false
         if !online {
             // Stations are made on the server as they play: offline there is nothing to start.
             DulcetReaderUnavailableView(reason: .notCachedOffline, subject: .list)
         } else if let sections = page.sections, !sections.isEmpty {
-            ForEach(sections) { section in
+            ForEach(withDiscovery(sections)) { section in
                 if section.id == "moreGenres" {
                     DulcetRadioList(section: section, width: width)
                 } else {
@@ -397,8 +421,14 @@ private struct DulcetRadioShelf: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: DulcetLibraryMetrics.shelfTileSpacing) {
                     ForEach(Array(section.stations.enumerated()), id: \.element.id) { index, station in
-                        DulcetRadioTile(station: station, width: tileWidth)
-                            .accessibilityIdentifier("dulcet.radio.\(section.id).\(index)")
+                        Group {
+                            if station.id == DulcetRadioStation.discoveryPlaceID {
+                                DulcetDiscoveryPlace(station: station, width: tileWidth)
+                            } else {
+                                DulcetRadioTile(station: station, width: tileWidth)
+                            }
+                        }
+                        .accessibilityIdentifier("dulcet.radio.\(section.id).\(index)")
                     }
                 }
                 .padding(.vertical, DulcetSpacing.xs)
@@ -412,6 +442,58 @@ private struct DulcetRadioShelf: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dulcet.radio.\(section.id)")
         .padding(.bottom, DulcetSpacing.md)
+    }
+}
+
+/// Discovery's place while no streaming service is connected: outlined in dots, as what isn't there yet.
+private struct DulcetDiscoveryPlace: View {
+    @Environment(DulcetPresentationStore.self) private var store
+    @ScaledMetric(relativeTo: .title2) private var nameSize = DulcetRadioMetrics.nameSize
+    let station: DulcetRadioStation
+    let width: CGFloat
+
+    private var isWaiting: Bool { store.librarySession?.streamingServices?.connections.isEmpty == false }
+
+    var body: some View {
+        Button { store.serviceHint.connect() } label: {
+            VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
+                HStack {
+                    Spacer()
+                    if isWaiting {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: station.symbolName)
+                            .font(.body.weight(.semibold))
+                            .dulcetForeground(.accentIconOnWindow)
+                            .accessibilityHidden(true)
+                    }
+                }
+                Spacer(minLength: 0)
+                Text(station.title)
+                    .font(.system(size: DulcetRadioMetrics.nameSize(station.title, preferred: nameSize, width: width - 2 * DulcetSpacing.sm), weight: .bold))
+                    .dulcetForeground(.primaryTextOnWindow)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+                if !isWaiting {
+                    Text(DulcetStrings.streamingConnectAny)
+                        .font(.footnote)
+                        .dulcetForeground(.secondaryTextOnWindow)
+                        .minimumScaleFactor(0.6)
+                        .multilineTextAlignment(.leading)
+                }
+            }
+            .padding(DulcetSpacing.sm)
+            .frame(width: width, height: width)
+            .overlay {
+                RoundedRectangle(cornerRadius: DulcetRadioMetrics.cornerRadius, style: .continuous)
+                    .inset(by: DulcetMetrics.outlineDotSize / 2)
+                    .stroke(.tint, style: StrokeStyle(lineWidth: DulcetMetrics.outlineDotSize, lineCap: .round, dash: [0.01, DulcetMetrics.outlineDotSpacing]))
+            }
+            .contentShape(Rectangle())
+        }
+        .dulcetMediaButtonStyle(hover: .lift)
+        .disabled(isWaiting)
+        .accessibilityElement(children: .combine)
     }
 }
 
