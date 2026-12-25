@@ -416,7 +416,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             defer { arrived = now }
             return now.bytes != 0 && now != arrived
         }
-        self.artworkFetchGate?.isLinkSlow = { [weak engine] in engine?.isLinkSlow == true || Self.pagesComeSlowly }
+        self.artworkFetchGate?.isLinkSlow = { [weak self] in self?.engine.isLinkSlow == true || self?.pagesComeSlowly == true }
         engine.spareLink { [weak covers = self.artworkFetchGate] in covers?.isBusy == true }
         installEngineListener()
         engine.setRemoteCommandRouter(remoteBridge)
@@ -728,12 +728,15 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         let speed = speed ?? recentSpeed(within: .seconds(300))
         return StreamingQuality.automatic.resolved(
             sourceKbps: sourceRates[track.id] ?? (track.sourceContainer == .flac ? Self.usualFLAC : 0),
-            speedKbps: speed == 0 && Self.pagesComeSlowly ? ConnectionNetworkEvents.shared.paceKbps() : speed)
+            speedKbps: speed == 0 && pagesComeSlowly ? ConnectionNetworkEvents.shared.paceKbps() : speed)
     }
 
     /// Kilobits per second of a FLAC whose rate nobody has said yet. Half of them have more.
     private static let usualFLAC: Int32 = 900
-    private static var pagesComeSlowly: Bool { (1..<usualFLAC * 13 / 10).contains(ConnectionNetworkEvents.shared.paceKbps()) }
+    /// Too slowly for a lossless song. Beside songs that load, a page gets only a part of the link: their own speed says more.
+    private var pagesComeSlowly: Bool {
+        recentSpeed(within: .seconds(300)) == 0 && (1..<Self.usualFLAC * 13 / 10).contains(ConnectionNetworkEvents.shared.paceKbps())
+    }
 
     private static func kbps(_ quality: StreamingQuality) -> Int32 { quality.maxBitRateKbps?.int32Value ?? .max }
 

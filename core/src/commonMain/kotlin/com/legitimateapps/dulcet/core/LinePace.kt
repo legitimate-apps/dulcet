@@ -11,7 +11,8 @@ import kotlin.time.TimeSource
 
 /**
  * How fast the server's answers come. A song tapped before any other goes by it (§12.5). Only a long answer tells, from
- * its first piece on, so that the server's own time doesn't count, and together with all that came beside it.
+ * its first piece on, so that the server's own time doesn't count, and together with the answers that came beside it.
+ * The bytes of songs and downloads aren't in it.
  */
 @OptIn(ExperimentalAtomicApi::class)
 internal class LinePace(private val time: TimeSource.WithComparableMarks = TimeSource.Monotonic) {

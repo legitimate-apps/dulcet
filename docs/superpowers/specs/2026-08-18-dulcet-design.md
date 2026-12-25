@@ -1881,7 +1881,8 @@ default. The preference is:
   median of the last three current-item windows for 30 seconds, forgetting it on a path change. The choice for a
   song about to open may use one of the last five minutes: a complete song measures nothing more.
   Before the first song the pages' own answers tell: the pace of one that brought 32 KiB or more, from its first piece on
-  and with all that came beside it, for five minutes on the same network path, and only when it is under 1,170 kb/s.
+  and with the other pages and covers that came beside it, for five minutes on the same network path, and only when it is
+  under 1,170 kb/s and no song has said anything in that time: beside a song or a download a page gets only a part of the link.
   Compare against the source's exact byte length divided by catalog duration. A FLAC whose rate nobody has said yet
   counts as 900 kb/s. With no estimate or no known source rate, open the original. With less than 1.3 times its bitrate available, request MP3 at
   the highest of 256, 192, 128 and 96 kb/s that is below the source's bitrate and that the link carries 1.6 times (its
