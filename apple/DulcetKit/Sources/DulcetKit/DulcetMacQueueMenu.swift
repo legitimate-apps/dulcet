@@ -49,7 +49,7 @@ struct DulcetMacSongsPlaylistMenuItem: View {
     let tracks: [DulcetTrack]
 
     var body: some View {
-        if let editor = store.playlistEditor, tracks.allSatisfy({ store.isSessionItem($0.id) }) {
+        if let editor = store.playlistEditor, tracks.allSatisfy({ $0.streamed == nil && store.isSessionItem($0.id) }) {
             Button(DulcetStrings.playlistAddToEllipsis, systemImage: "text.badge.plus") {
                 editor.addition = .songs(tracks.map(\.id.rawID), title: DulcetStrings.trackCount(tracks.count))
             }

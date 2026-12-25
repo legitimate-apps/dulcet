@@ -72,6 +72,8 @@ struct DulcetDiscoverDetailView: View {
     @Environment(DulcetPresentationStore.self) private var presentationStore: DulcetPresentationStore?
     @State private var pageWidth: CGFloat = 0
     @State private var titleAboveViewport = false
+    /// Play was tapped before all songs were read.
+    @State private var playWhenWhole: (song: DulcetDiscoverItem?, shuffle: Bool, choice: Int)?
     let destination: DulcetDiscoverDestination
     let openLibrary: (DulcetDiscoverLibraryRef) -> Void
     let openMetadata: (DulcetDiscoverDestination) -> Void
@@ -173,9 +175,18 @@ struct DulcetDiscoverDetailView: View {
         }
         .dulcetPageBarItem(.more, isShown: item?.kind == "album" && !albumReferences.isEmpty) { albumMore }
         .dulcetServiceSongs()
-        .task(id: lacking.isEmpty ? nil : lacking.map(\.id)) {
+        .task(id: service == nil ? nil : detail.album?.tracks.nextCursor) {
+            // Play is for the whole album, so with a service its songs don't wait to be scrolled to.
+            if service != nil, detail.album?.tracks.nextCursor != nil, case let .album(mbid, _, _) = destination { detail.loadMoreTracks(mbid) }
+        }
+        .onChange(of: hasWholeAlbum) { _, whole in
+            guard whole, let play = playWhenWhole else { return }
+            playWhenWhole = nil
+            if play.choice == presentationStore?.playbackChoice { playAll(from: play.song, shuffle: play.shuffle) }
+        }
+        .task(id: lacking.isEmpty || !hasWholeAlbum ? nil : lacking.map(\.id)) {
             // One question for all of them, as the page opens. The songs it finds turn black.
-            if let item, let service, !lacking.isEmpty { service.askAgain(lacking); await service.find(lacking, on: item, tracks: songCount) }
+            if let item, let service, !lacking.isEmpty, hasWholeAlbum { service.askAgain(lacking); await service.find(lacking, on: item, tracks: songCount) }
         }
         .task(id: isWaiting) {
             // What was asked for can arrive while the page is open.
@@ -214,6 +225,9 @@ struct DulcetDiscoverDetailView: View {
 
     private var service: DulcetServiceSongs? { presentationStore?.serviceSongs }
 
+    /// All its songs are read, or the rest can't be.
+    private var hasWholeAlbum: Bool { detail.album.map { $0.tracks.nextCursor == nil } == true || detail.error != nil }
+
     /// How many of the album's songs play, here or from a streaming service; nil while none comes from a service.
     private var songsPlaying: Int? {
         guard let service, let songs = detail.album?.tracks.items, songs.contains(where: { service.track($0) != nil }) else { return nil }
@@ -229,6 +243,7 @@ struct DulcetDiscoverDetailView: View {
     /// The whole album in its order, from `song`: what is here and what a service plays.
     private func playAll(from song: DulcetDiscoverItem? = nil, shuffle: Bool = false) {
         guard let presentationStore, let item, let songs = detail.album?.tracks.items else { return }
+        guard service == nil || hasWholeAlbum else { playWhenWhole = (song, shuffle, presentationStore.playbackChoice); return }
         let own = Dictionary((library?.items ?? []).compactMap { row in row.isUnavailableOffline ? nil : row.playableTrack.map { (row.id.rawID, $0) } }) { first, _ in first }
         let ref = albumReferences.first
         var lacks: (@MainActor () -> Void)?

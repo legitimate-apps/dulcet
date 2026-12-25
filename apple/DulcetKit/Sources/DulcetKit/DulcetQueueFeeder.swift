@@ -93,7 +93,9 @@ final class DulcetQueueFeeder {
     private var defaults: UserDefaults?
 
     /// Brings in the songs of the list that weren't there when it started.
-    var filling: Task<Void, Never>? { didSet { oldValue?.cancel() } }
+    var filling: Task<Void, Never>? { didSet { oldValue?.cancel(); fillingTurn += 1 } }
+    /// An answer can be for a queue that is gone: the search goes on for whoever else waits for the same songs.
+    private(set) var fillingTurn = 0
 
     var isFeeding: Bool { feed.map { !$0.ended } ?? false }
     var isFed: Bool { feed != nil }

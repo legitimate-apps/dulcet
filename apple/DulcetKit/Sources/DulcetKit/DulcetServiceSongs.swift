@@ -69,8 +69,9 @@ public final class DulcetServiceSongs {
     func find(_ items: [DulcetDiscoverItem], on album: DulcetDiscoverItem, tracks: Int?, goesOn: @escaping @MainActor () -> Bool = { true }) async {
         // Another edition has other songs.
         let key = album.id + "#" + (items.map(\.id).min() ?? "")
-        if let asked = albums[key] { return await asked.value }
-        guard let artist = album.artist, !artist.isEmpty else { return }
+        while let asked = albums[key] { await asked.value }
+        // That search can have been about fewer songs than this one.
+        guard !Task.isCancelled, items.contains(where: isOpen), let artist = album.artist, !artist.isEmpty else { return }
         let asked = Task {
             await find(items, album: .init(title: album.title, artist: artist, tracks: tracks), goesOn: goesOn)
             if !Task.isCancelled { albums[key] = nil }
@@ -227,10 +228,15 @@ extension DulcetPresentationStore {
         discoverSongsPlaying = Task { [weak self] in
             // Shuffle names no song, so one that is there opens it.
             let order = shuffle ? songs.indices.shuffled().sorted { queue.track($0) != nil && queue.track($1) == nil } : Array(songs.indices[start...])
-            let began = ContinuousClock.now
+            // A service that has hardly any of them, or answers slowly, would keep the listener waiting for minutes.
+            let limit = Task { [weak self] in
+                guard (try? await Task.sleep(for: .seconds(30))) != nil, let self, playbackChoice == choice, queue.isCurrent(in: self) else { return }
+                discoverSongsPlaying?.cancel()
+                queue.services?.looking = nil
+                session.post(DulcetStrings.readerNothingPlayable)
+            }
+            defer { limit.cancel() }
             for place in order.indices {
-                // A service that has hardly any of them would keep the listener waiting for minutes.
-                if ContinuousClock.now - began > .seconds(30) { break }
                 let at = order[place]
                 if queue.track(at) == nil { await queue.find(first: order[place...]) }
                 guard !Task.isCancelled, let self, playbackChoice == choice, queue.isCurrent(in: self) else { return }
@@ -238,9 +244,10 @@ extension DulcetPresentationStore {
                     let known = queue.take()
                     playReaderTracks(known.map(\.track), startingAt: first, shuffle: shuffle, sourceKind: sourceKind, sourceID: sourceID, sourceName: name)
                     guard known.count < songs.count else { return }
+                    let turn = queueFeeder.fillingTurn + 1
                     queueFeeder.filling = Task { [weak self] in
                         await queue.fill(from: at) {
-                            guard !Task.isCancelled, let self, queue.isCurrent(in: self) else { return }
+                            guard let self, queueFeeder.fillingTurn == turn, queue.isCurrent(in: self) else { return }
                             let new = queue.take()
                             guard !new.isEmpty else { return }
                             self.editQueue(.place(DulcetQueueAddition(tracks: new.map(\.track), sourceKind: sourceKind, sourceID: sourceID, sourceDisplayName: name),
