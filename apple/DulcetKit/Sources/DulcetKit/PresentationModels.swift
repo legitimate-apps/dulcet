@@ -64,6 +64,11 @@ public enum DulcetConnectionFailure: Sendable, Hashable {
     case tlsUntrusted(DulcetTLSFailure)
     case account(DulcetAccountFailurePresentation)
 
+    var isAnotherServer: Bool {
+        if case let .account(failure) = self { return failure.kind == .serverIdentityChanged }
+        return false
+    }
+
     public var serverName: String {
         switch self {
         case let .tlsUntrusted(failure): failure.serverName

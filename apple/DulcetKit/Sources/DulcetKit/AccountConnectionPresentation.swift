@@ -2219,8 +2219,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             let operation = activeOperation
             activeOperation = nil
             operation?.cancel()
-            // A refused sign-in stays refused until the server has been asked again.
-            publishInPlace(status: activeAccountIsRefused ? currentSnapshot.accountConnection : savedServerName.map { .saved(serverName: $0) } ?? .idle, form: form)
+            // A refused sign-in stays refused until the server has been asked again, and another server stays another one.
+            publishInPlace(status: activeAccountIsRefused || savedAddressHasAnotherServer ? currentSnapshot.accountConnection : savedServerName.map { .saved(serverName: $0) } ?? .idle, form: form)
             return
         }
         guard let refused = localNetworkRefusedRequest, form != refused else { return }
@@ -3396,6 +3396,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         guard !handlingIdentityRejection else { return }
         quarantineServerIdentity()
         guard pendingConnection == nil, currentSnapshot.accountConnection != .connecting,
+              // Somebody is typing the password for a new server.
+              !savedAddressHasAnotherServer || currentSnapshot.accountForm.password.isEmpty,
               let saved = try? credentialStore?.load() else { return }
         submit(saved, inPlace: true)
     }

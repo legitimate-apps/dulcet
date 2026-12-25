@@ -1791,8 +1791,8 @@ struct DulcetSidebarServerStatus: View {
                 .font(.caption)
                 .dulcetForeground(.secondaryTextOnThinMaterial)
                 .frame(maxWidth: .infinity, alignment: .leading)
-        case .connectionFailed:
-            Label(DulcetStrings.connectionFailed, systemImage: "exclamationmark.circle")
+        case let .connectionFailed(failure):
+            Label(failure.isAnotherServer ? DulcetStrings.readerPageDifferentServer : DulcetStrings.connectionFailed, systemImage: "exclamationmark.circle")
                 .font(.caption)
                 .dulcetForeground(.primaryTextOnThinMaterial)
                 .frame(maxWidth: .infinity, alignment: .leading)
