@@ -33,7 +33,8 @@ struct DulcetNowPlayingBar: View {
     /// The playing cover at the full player's size, so the player's opening morph carries a sharp
     /// cover rather than an enlarged thumbnail.
     @State private var playerSizeArtworkLoad: (any DulcetArtworkFetchOperation)?
-    /// How far the songs follow a horizontal drag: the playing one, with its neighbours beside it.
+    /// How far the names follow a horizontal drag: the playing song's, with its neighbours' beside
+    /// it. The cover stays, as in the system player.
     @State private var swipeTravel: CGFloat = 0
     /// The neighbours stand beside the playing song until the last slide has ended.
     @State private var swipeShows = false
@@ -128,16 +129,17 @@ struct DulcetNowPlayingBar: View {
                         $0.animation = nil
                         $0.disablesAnimations = true
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background { swipeNeighbours(inline: inline) }
+                    // One moving thing: the words change without animation, but slide.
+                    .geometryGroup()
+                    .offset(x: swipeTravel)
+                    .mask { swipeMask }
 #endif
+#if !os(iOS)
                 Spacer(minLength: 0)
-            }
-#if os(iOS)
-            .background { swipeNeighbours(inline: inline) }
-            // One moving thing: the words change without animation, but slide with their cover.
-            .geometryGroup()
-            .offset(x: swipeTravel)
-            .mask { swipeMask }
 #endif
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -401,9 +403,10 @@ struct DulcetNowPlayingBar: View {
     private var currentEntry: DulcetQueueEntry? { entry(0) }
 
     /// From one song's place to the next one's.
-    private var swipePitch: CGFloat { swipeWidth + DulcetSpacing.sm }
+    private var swipePitch: CGFloat { wordsWidth + DulcetSpacing.sm }
+    private var wordsWidth: CGFloat { swipeWidth - Self.coverSize - DulcetSpacing.sm }
 
-    /// The songs a swipe leads to, each where it comes in from.
+    /// The names a swipe leads to, each where it comes in from.
     @ViewBuilder
     private func swipeNeighbours(inline: Bool) -> some View {
         if swipeShows, let player = store.snapshot.nowPlaying, !store.snapshot.playbackFailed {
@@ -420,24 +423,19 @@ struct DulcetNowPlayingBar: View {
     }
 
     private func neighbour(_ track: DulcetTrack, inline: Bool) -> some View {
-        HStack(spacing: DulcetSpacing.sm) {
-            DulcetPlayerTrackArtwork(artwork: track.artwork, size: Self.coverSize)
-                .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(track.title).font(.subheadline.weight(.semibold))
-                if !inline, !track.artistNames.isEmpty {
-                    Text(DulcetStrings.artistNames(track.artistNames))
-                        .font(.caption)
-                        .dulcetForeground(.secondaryTextOnRegularMaterial)
-                }
+        VStack(alignment: .leading, spacing: 1) {
+            Text(track.title).font(.subheadline.weight(.semibold))
+            if !inline, !track.artistNames.isEmpty {
+                Text(DulcetStrings.artistNames(track.artistNames))
+                    .font(.caption)
+                    .dulcetForeground(.secondaryTextOnRegularMaterial)
             }
-            .lineLimit(1)
-            Spacer(minLength: 0)
         }
-        .frame(width: swipeWidth)
+        .lineLimit(1)
+        .frame(width: wordsWidth, alignment: .leading)
     }
 
-    /// The songs fade out at the capsule's round end and before the buttons.
+    /// The names slide out of sight at the cover and before the buttons.
     private var swipeMask: some View {
         HStack(spacing: 0) {
             LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
@@ -487,9 +485,7 @@ struct DulcetNowPlayingBar: View {
     /// The skip goes out at release; what still slides is only the picture of it.
     private func commitSwipe(_ action: DulcetMiniPlayerSwipe) {
         let before = currentEntry?.id
-        var still = Transaction(animation: nil)
-        still.disablesAnimations = true
-        withTransaction(still) { store.sendPlaybackControl(action == .next ? .next : .previous) }
+        withTransaction(Transaction(animation: nil)) { store.sendPlaybackControl(action == .next ? .next : .previous) }
         DulcetHaptic.swipeSkip.play()
         if currentEntry?.id != before {
             slideIn(action)
@@ -509,8 +505,9 @@ struct DulcetNowPlayingBar: View {
         still.disablesAnimations = true
         withTransaction(still) { swipeTravel += action == .next ? swipePitch : -swipePitch }
         swipeSettles = .now + 0.4
-        // One update later, so the slide starts from that place.
-        DispatchQueue.main.async { if !swipeInProgress { settleSwipe() } }
+        // After the frame that brings the new song: its work would swallow the start of the slide
+        // (0.16 s on an iPhone 11 Pro Max, OBSERVED 2026-12-24).
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { if !swipeInProgress { settleSwipe() } }
     }
 
     private func settleSwipe() {
