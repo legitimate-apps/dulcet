@@ -790,7 +790,6 @@ internal class ListWindow(
      */
     private fun wantsAllSongs(epoch: CatalogEpoch): Boolean {
         val (sort, filter) = songsChoice ?: return false
-        if (reader.networkConstrained) return false
         if (spec.songSort != null || epoch.key in reader.songsTooManyUnder) return false
         if (!reader.listsSongsByTitle) return true
         // Not known before the first read, which then finds out: paged first, that read would answer in
@@ -909,10 +908,6 @@ internal class ListWindow(
         // A short first page is followed by one alone.
         var together = if (read.step < asked && read.rows == read.step) 1 else reader.config.wholeSongsInFlight
         while (!ended) {
-            if (reader.networkConstrained) {
-                reader.songsPartRead = read
-                return true
-            }
             val start = read.rows
             val pages = coroutineScope {
                 (0 until together).map { async { readPage(start + it * read.step, read.step, bracketed = false) } }.awaitAll()
@@ -990,7 +985,7 @@ internal class ListWindow(
     private var holdsPlaceInNewList = false
 
     /** A song carries no date; its album does. The albums are read when that order is chosen (§16.9). */
-    private fun needsSongAlbums(epoch: CatalogEpoch): Boolean = !reader.networkConstrained &&
+    private fun needsSongAlbums(epoch: CatalogEpoch): Boolean =
         songsChoice?.first?.isReleaseDateSort() == true &&
         epoch.key !in reader.songAlbumsReadUnder && holdsAllSongs(cache.listState(spec.listKey))
 
