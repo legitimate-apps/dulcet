@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Network)
+import Network
+#endif
 
 /// The part of a network path report the library depends on (§16.14): the route Dulcet sends
 /// over, not every interface the system happens to list.
@@ -70,3 +73,38 @@ public struct DulcetRouteKey: Equatable, Sendable {
         self.gateways = gateways.sorted()
     }
 }
+
+#if canImport(Network)
+public extension DulcetRouteKey {
+    /// The route of an `NWPath` as a comparable key: only what the path uses, plus its gateways.
+    init(path: NWPath) {
+        let kinds: [(NWInterface.InterfaceType, Interface.Kind)] = [
+            (.wifi, .wifi), (.wiredEthernet, .wiredEthernet), (.cellular, .cellular),
+            (.loopback, .loopback), (.other, .other),
+        ]
+        func kind(of type: NWInterface.InterfaceType) -> Interface.Kind {
+            kinds.first { $0.0 == type }?.1 ?? .other
+        }
+        let status: Status
+        switch path.status {
+        case .satisfied: status = .satisfied
+        case .unsatisfied: status = .unsatisfied
+        case .requiresConnection: status = .requiresConnection
+        @unknown default: status = .unknown
+        }
+        self.init(
+            status: status,
+            availableInterfaces: path.availableInterfaces.map {
+                Interface(kind: kind(of: $0.type), name: $0.name)
+            },
+            usesInterfaceKind: { wanted in
+                guard let type = kinds.first(where: { $0.1 == wanted })?.0 else { return false }
+                return path.usesInterfaceType(type)
+            },
+            isConstrained: path.isConstrained,
+            isExpensive: path.isExpensive,
+            gateways: path.gateways.map { "\($0)" }
+        )
+    }
+}
+#endif

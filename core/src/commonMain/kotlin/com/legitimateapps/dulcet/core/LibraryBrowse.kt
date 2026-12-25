@@ -1080,6 +1080,7 @@ private fun JsonObject.lookupV1Track(rawId: String): CacheTrackRecord? {
         trackGainDb = songGainDb(),
         trackPeak = songPeak(),
         sourceSizeBytes = audio?.long("sizeBytes")?.takeIf { it >= 0 },
+        sourceBitRateKbps = audio?.int("bitrate")?.div(1_000)?.takeIf { it > 0 },
         artworkKey = (this["artwork"] as? JsonObject)?.string("id"),
         userState = CacheUserState(
             starred = state?.let { favorite != null },
@@ -1134,6 +1135,7 @@ internal fun parseLookupSong(body: String, rawId: String): CacheTrackRecord? {
         genre = song.string("genre")?.takeIf(String::isNotBlank),
         service = song.string("dulcetService")?.takeIf(String::isNotBlank), isrc = song.streamedIsrc(),
         sourceSizeBytes = song.long("size")?.takeIf { it >= 0 },
+        sourceBitRateKbps = song.int("bitRate")?.takeIf { it > 0 },
         artworkKey = lenientId("coverArt"),
         userState = tolerant { song.readerUserState(withPlays = true) } ?: CacheUserState(),
     )
@@ -1215,6 +1217,7 @@ private fun JsonObject.readerTrack(albumRawId: String?): CacheTrackRecord = Cach
     trackPeak = songPeak(),
     genre = string("genre")?.takeIf(String::isNotBlank),
     sourceSizeBytes = long("size")?.takeIf { it >= 0 },
+    sourceBitRateKbps = int("bitRate")?.takeIf { it > 0 },
     artworkKey = optionalOpaqueId("coverArt"),
     userState = readerUserState(withPlays = true),
 )

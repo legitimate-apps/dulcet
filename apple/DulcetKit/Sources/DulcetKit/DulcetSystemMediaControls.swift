@@ -123,7 +123,7 @@ public final class DulcetPlatformSystemMediaControls: DulcetSystemMediaControlli
         let uptime: TimeInterval
     }
 
-    static let extrapolationTolerance: TimeInterval = 0.75
+    static let extrapolationTolerance: TimeInterval = 1.0
 
     public init(
         commandCenter: MPRemoteCommandCenter = .shared(),
@@ -177,18 +177,6 @@ public final class DulcetPlatformSystemMediaControls: DulcetSystemMediaControlli
             lock.unlock()
             return
         }
-        let updated = DulcetSystemNowPlayingState(
-            sessionID: previous.sessionID,
-            metadata: previous.metadata,
-            duration: previous.duration,
-            position: position,
-            rate: rate,
-            isPlaying: isPlaying,
-            seekability: previous.seekability,
-            remoteCapabilities: previous.remoteCapabilities,
-            artworkImageData: previous.artworkImageData
-        )
-        state = updated
         let now = uptime()
         let effectiveRate = isPlaying ? rate : 0
         // The system extrapolates elapsed time from the last write and its rate, so rewriting
@@ -202,10 +190,22 @@ public final class DulcetPlatformSystemMediaControls: DulcetSystemMediaControlli
            anchor.rate == effectiveRate,
            effectiveRate != 0 || anchor.position == position,
            abs(anchor.position + (now - anchor.uptime) * effectiveRate - position)
-            < Self.extrapolationTolerance {
+            <= Self.extrapolationTolerance {
             lock.unlock()
             return
         }
+        let updated = DulcetSystemNowPlayingState(
+            sessionID: previous.sessionID,
+            metadata: previous.metadata,
+            duration: previous.duration,
+            position: position,
+            rate: rate,
+            isPlaying: isPlaying,
+            seekability: previous.seekability,
+            remoteCapabilities: previous.remoteCapabilities,
+            artworkImageData: previous.artworkImageData
+        )
+        state = updated
         transportAnchor = TransportAnchor(
             sessionID: sessionID,
             position: position,

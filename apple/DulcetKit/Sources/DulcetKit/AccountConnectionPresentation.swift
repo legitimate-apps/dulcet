@@ -1393,8 +1393,18 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             guard let editor = playbackController as? any DulcetQueueEditing else { return }
             // Adding to an empty player plays the tracks instead: that is its own feedback.
             if case .goOn = intent { editor.edit(intent); return }
+            if case let .move(entryID, toIndex) = intent,
+               let nowPlaying = playbackController?.currentPresentation.nowPlaying,
+               let current = nowPlaying.currentEntryIndex {
+                let from = nowPlaying.queueEntries.firstIndex { $0.id == entryID }
+                if (from != nil && from! <= current) || toIndex <= current
+                    || !nowPlaying.queueEntries.indices.contains(toIndex) {
+                    return
+                }
+            }
             let addsToAQueue = playbackController?.currentPresentation.nowPlaying != nil
             if !editor.edit(intent) {
+                if case .move = intent { return }
                 // Said out loud on the next publication: a swipe or a drag that changed nothing
                 // must not look as if it worked.
                 refusedQueueEdits += 1
@@ -4351,6 +4361,24 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
             cachedOnly: request.cachedOnly,
             excludedSizeBuckets: request.excludedSizeBuckets
         )
+        if rejected.isEmpty,
+           let joined = coverLoadCoalescer.joinExisting(where: { existing in
+               existing.generation == loadKey.generation &&
+               existing.serverID == loadKey.serverID &&
+               existing.artworkKey == loadKey.artworkKey &&
+               existing.cachedOnly == loadKey.cachedOnly &&
+               existing.excludedSizeBuckets.isEmpty &&
+               existing.sizeBucket.rawValue >= loadKey.sizeBucket.rawValue
+           }, completion: { existingKey, outcome in
+               if existingKey.sizeBucket != loadKey.sizeBucket,
+                  case let .loaded(data) = outcome {
+                   completion(.loadedFromOtherSize(data, existingKey.sizeBucket))
+               } else {
+                   completion(outcome)
+               }
+           }) {
+            return joined
+        }
         return coverLoadCoalescer.request(key: loadKey, waitsForGate: false, start: { [weak self] finish in
             let state = CoverLoadState()
             let operation = artworkFetcher.fetch(request) { [weak self] outcome in

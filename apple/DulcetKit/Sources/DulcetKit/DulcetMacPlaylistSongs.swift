@@ -59,6 +59,19 @@ struct DulcetMacPlaylistRow: Identifiable {
         let moved = order.map(\.item)
         return (moved, Set(zip(order, rows(of: moved)).filter { chosen.contains($0.0.id) }.map(\.1.id)))
     }
+
+    static func listed(arranged: [DulcetReaderItem]? = nil, songs: [DulcetReaderItem]? = nil, in window: DulcetLibraryWindow) -> [DulcetReaderItem] {
+        arranged ?? songs ?? window.items
+    }
+
+    static func playback(
+        startingAt row: DulcetMacPlaylistRow,
+        arranged: [DulcetReaderItem]? = nil,
+        songs: [DulcetReaderItem]? = nil,
+        in window: DulcetLibraryWindow
+    ) -> (tracks: [DulcetTrack], startIndex: Int?) {
+        listed(arranged: arranged, songs: songs, in: window).playableStarting(at: row.index)
+    }
 }
 
 /// A playlist on the Mac: its header, then its songs in columns, as in Music. A click chooses a song, Shift
@@ -101,7 +114,7 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
 
     var body: some View {
         let words = words
-        let all = Row.rows(of: arranged ?? songs ?? window.items)
+        let all = Row.rows(of: Row.listed(arranged: arranged, songs: songs, in: window))
         let rows = words.isEmpty ? all : all.filter { words.matches($0.item) }
         GeometryReader { geometry in
             let inset = DulcetLibraryMetrics.horizontalInset(forWidth: geometry.size.width)
@@ -201,7 +214,9 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
                 ? DulcetStrings.downloadMissingOfflineHint : DulcetStrings.readerPlaysOnReconnect)
             return
         }
-        store.playReaderTracks(window.playableTracks, startingAt: track, sourceKind: sourceKind, sourceID: sourceID, sourceName: title)
+        let picked = Row.playback(startingAt: row, arranged: arranged, songs: songs, in: window)
+        store.playReaderTracks(picked.tracks, startingAt: track, startIndex: picked.startIndex,
+                               sourceKind: sourceKind, sourceID: sourceID, sourceName: title)
     }
 
     // MARK: Changing one's own playlist

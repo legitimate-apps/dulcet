@@ -99,7 +99,7 @@ class PersistentQueueStoreTest {
         assertEquals(persistedShuffledOrder, reopenedStore.load(serverId).entries.map(::rawId))
 
         val restored = reopenedStore.disableShuffle(serverId)
-        assertEquals(original + "play-next", restored.entries.map(::rawId))
+        assertEquals(listOf("a", "b", "play-next", "c", "d", "e"), restored.entries.map(::rawId))
         assertEquals("b", rawId(restored.entries[restored.currentIndex!!]))
         assertEquals(QueueShuffleState.Disabled, restored.shuffleState)
         driver.close()

@@ -308,6 +308,7 @@ internal data class CacheTrackRecord(
     val userState: CacheUserState = CacheUserState(),
     /** Source bytes observed live; used to reconcile retained media, never a stream length. */
     val sourceSizeBytes: Long? = null,
+    val sourceBitRateKbps: Int? = null,
     val atmos: Boolean = false,
     val trackGainDb: Double? = null,
     val trackPeak: Double? = null,
@@ -689,6 +690,7 @@ internal class BoundSeenCache internal constructor(
      * Returns the raw ids written.
      */
     fun rememberUnseenTracks(tracks: List<CacheTrackRecord>): Set<String> = database.transactionWithResult {
+        rememberSourceBitRates(tracks)
         val stamp = CacheWriteStamp(LOWEST_ISSUE_SEQ, now(), null)
         val written = mutableSetOf<String>()
         for (track in tracks.distinctBy { it.rawId }) {
@@ -707,6 +709,7 @@ internal class BoundSeenCache internal constructor(
         val written = mutableSetOf<String>()
         entities.artists.forEach { if (upsertArtist(stamp, it)) written += it.rawId }
         entities.albums.forEach { if (upsertAlbumSummary(stamp, source, it)) written += it.rawId }
+        rememberSourceBitRates(entities.tracks)
         entities.tracks.forEach { if (upsertTrack(stamp, source, it, albumOrdinal = null)) written += it.rawId }
         if (entities.playlists.isNotEmpty()) {
             // A server with playlists in two libraries leaves `dulcetInLibrary` out where it is false (spec §29.9). Null stays for one that never says.
@@ -715,6 +718,10 @@ internal class BoundSeenCache internal constructor(
         }
         entities.playlistFolders?.let { keepPlaylistFolders(it, stamp.issueSeq) }
         return written
+    }
+
+    private fun rememberSourceBitRates(tracks: List<CacheTrackRecord>) {
+        KnownSourceBitRates.shared.rememberAll(serverId, tracks.mapNotNull { t -> t.sourceBitRateKbps?.let { t.rawId to it } })
     }
 
     private fun keepsTwoPlaylistLists(): Boolean =
@@ -943,6 +950,7 @@ internal class BoundSeenCache internal constructor(
         tracks: List<CacheTrackRecord>,
         detailEpoch: String? = stamp.fetchedEpoch,
     ): AlbumDetailWrite = database.transactionWithResult {
+        rememberSourceBitRates(tracks)
         upsertAlbumSummary(stamp, CacheEntitySource.Detail, album)
         val sequences = queries.selectAlbumSequences(serverId, album.rawId).executeAsOne()
         if (sequences.detail_issue_seq >= stamp.issueSeq) {

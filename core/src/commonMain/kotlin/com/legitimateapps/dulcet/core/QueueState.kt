@@ -319,34 +319,46 @@ internal class PersistentQueueStore(
         serverId: ServerId,
         entry: QueueEntry,
         mode: QueueInsertionMode,
+    ): QueueState = insertAll(serverId, listOf(entry), mode)
+
+    fun insertAll(
+        serverId: ServerId,
+        entries: List<QueueEntry>,
+        mode: QueueInsertionMode,
+        beforeEntryId: QueueEntryId? = null,
     ): QueueState {
-        require(entry.providerItemId.providerInstanceId == serverId.value)
+        if (entries.isEmpty()) return load(serverId)
+        require(entries.all { it.providerItemId.providerInstanceId == serverId.value })
+        require(entries.map(QueueEntry::queueEntryId).distinct().size == entries.size)
         val state = load(serverId)
-        require(state.entries.none { it.queueEntryId == entry.queueEntryId })
+        val existing = state.entries.mapTo(mutableSetOf()) { it.queueEntryId }
+        require(entries.none { it.queueEntryId in existing })
         val currentEntryId = state.currentIndex?.let(state.entries::get)?.queueEntryId
         val original = selectByOriginalPosition(serverId)
-        val insertedOriginal = if (state.shuffleState == QueueShuffleState.Disabled) {
-            val insertionIndex = insertionIndex(state.currentIndex, original.size, mode)
-            original.toMutableList().apply {
-                add(insertionIndex, StoredQueueEntry(entry, 0, 0))
-            }.mapIndexed { index, row ->
-                row.copy(originalPosition = index.toLong(), playbackPosition = index.toLong())
-            }
-        } else {
-            original + StoredQueueEntry(
-                entry = entry,
-                originalPosition = original.size.toLong(),
-                playbackPosition = -1,
-            )
+        val added = entries.map { StoredQueueEntry(it, 0, 0) }
+        val originalIndex = when {
+            beforeEntryId != null && state.shuffleState == QueueShuffleState.Disabled ->
+                original.indexOfFirst { it.entry.queueEntryId == beforeEntryId }.takeIf { it >= 0 } ?: original.size
+            state.shuffleState == QueueShuffleState.Disabled ->
+                insertionIndex(state.currentIndex, original.size, mode)
+            mode == QueueInsertionMode.PlayNext && currentEntryId != null ->
+                original.indexOfFirst { it.entry.queueEntryId == currentEntryId }
+                    .takeIf { it >= 0 }?.plus(1) ?: original.size
+            else -> original.size
+        }
+        val insertedOriginal = original.toMutableList().apply {
+            addAll(originalIndex, added)
+        }.mapIndexed { index, row ->
+            row.copy(originalPosition = index.toLong(), playbackPosition = index.toLong())
         }
         val rewritten = if (state.shuffleState == QueueShuffleState.Disabled) {
             insertedOriginal
         } else {
             val playback = selectByPlaybackPosition(serverId).toMutableList()
-            playback.add(
-                insertionIndex(state.currentIndex, playback.size, mode),
-                insertedOriginal.last(),
-            )
+            val playbackIndex = beforeEntryId?.let { id ->
+                playback.indexOfFirst { it.entry.queueEntryId == id }.takeIf { it >= 0 }
+            } ?: insertionIndex(state.currentIndex, playback.size, mode)
+            playback.addAll(playbackIndex, insertedOriginal.subList(originalIndex, originalIndex + added.size))
             val playbackPositions = playback.mapIndexed { index, row ->
                 row.entry.queueEntryId to index.toLong()
             }.toMap()

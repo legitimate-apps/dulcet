@@ -117,11 +117,24 @@ public final class DulcetSystemActions {
 
     /// A song tapped in a list plays that list from there, as it does in the app: the rest of the
     /// album or playlist follows. `header` is the album, artist or playlist the list belongs to.
-    public func play(_ item: DulcetReaderItem, among items: [DulcetReaderItem], of header: DulcetReaderItem?, named name: String, inSongs: Bool = false) throws {
+    public func play(_ item: DulcetReaderItem, at index: Int? = nil, among items: [DulcetReaderItem], of header: DulcetReaderItem?, named name: String, inSongs: Bool = false, in window: DulcetLibraryWindow? = nil, query: DulcetLibraryQuery? = nil) throws {
         guard let track = item.playableTrack, !item.isUnavailableOffline else { throw Failure.unavailable }
-        var tracks = items.compactMap(\.playableTrack).filter { $0.availability == .playable }
-        if inSongs { tracks = tracks.songsRun(around: track) }
-        guard let start = tracks.firstIndex(where: { $0.id == track.id }) else { throw Failure.unavailable }
+        if inSongs, let window, let query {
+            try Task.checkCancellation()
+            guard let store, !window.playableTracks.isEmpty else { throw Failure.unavailable }
+            guard track.id.providerInstanceID == store.librarySession?.account?.providerInstanceID else { throw Failure.changedAccount }
+            store.playSong(track, in: window, of: query, sourceName: header?.displayTitle ?? name, at: index)
+            return
+        }
+        let picked = index.map { items.playableStarting(at: $0) }
+        var tracks = picked?.tracks ?? items.compactMap(\.playableTrack).filter { $0.availability == .playable }
+        var resolved = picked?.startIndex ?? tracks.firstIndex(where: { $0.id == track.id })
+        if inSongs, let position = resolved {
+            let run = tracks.songsRun(aroundIndex: position)
+            tracks = run.tracks
+            resolved = run.startIndex
+        }
+        guard let start = resolved else { throw Failure.unavailable }
         let kind: DulcetPlaybackQueueSourceKind = switch header?.kind {
         case .album: .album
         case .playlist: .playlist

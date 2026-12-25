@@ -2565,6 +2565,52 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         XCTAssertEqual(fixture.engine.count("prepare"), 1)
     }
 
+    func testBufferingKeepsWholeAndStillFittingPreload() async throws {
+        // Whole next song is never thrown away when the current song runs dry, even on a slow link.
+        let whole = try await automaticFixture(tracks: ["a", "b"])
+        whole.controller.replaceQueueAndPlay(whole.intent(startIndex: 0))
+        let firstWhole = try await whole.waitForPrepare(rawID: "a")
+        whole.controller.mediaSample(firstWhole.rawValue, kbps: 10_000, total: 3_000_000)
+        whole.emit(.ready(attemptID: firstWhole, duration: 120, seekability: .seekable))
+        whole.emit(.playbackProgressBegan(attemptID: firstWhole, wallClock: Date(), mediaPosition: 1))
+        let nextWhole = try await whole.waitForPreload(rawID: "b")
+        whole.controller.noteSourceRate(2000, for: whole.tracks[1].id)
+        whole.engine.completes(nextWhole.attempt)
+        whole.emit(.buffering(attemptID: firstWhole, position: 10))
+        whole.controller.mediaSample(firstWhole.rawValue, kbps: 780, total: 3_000_000)
+        whole.controller.mediaSample(firstWhole.rawValue, kbps: 780, total: 3_000_000)
+        whole.emit(.bufferingEnded(attemptID: firstWhole, position: 10))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(whole.engine.count("preload"), 1)
+        XCTAssertFalse(whole.controller.preloadLog.contains("discarded:buffering"))
+
+        // A partial next song stays paused through buffering, stays if the link is still fast,
+        // and is replaced only once buffering ends if the quality rule now chooses a lighter copy.
+        let partial = try await automaticFixture(tracks: ["a", "b"])
+        partial.controller.replaceQueueAndPlay(partial.intent(startIndex: 0))
+        let firstPartial = try await partial.waitForPrepare(rawID: "a")
+        partial.controller.mediaSample(firstPartial.rawValue, kbps: 10_000, total: 3_000_000)
+        partial.emit(.ready(attemptID: firstPartial, duration: 120, seekability: .seekable))
+        partial.emit(.playbackProgressBegan(attemptID: firstPartial, wallClock: Date(), mediaPosition: 1))
+        _ = try await partial.waitForPreload(rawID: "b")
+        partial.controller.noteSourceRate(2000, for: partial.tracks[1].id)
+        partial.emit(.buffering(attemptID: firstPartial, position: 10))
+        partial.emit(.bufferingEnded(attemptID: firstPartial, position: 10))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(partial.engine.count("preload"), 1)
+        XCTAssertFalse(partial.controller.preloadLog.contains("discarded:buffering"))
+
+        partial.emit(.buffering(attemptID: firstPartial, position: 20))
+        partial.controller.mediaSample(firstPartial.rawValue, kbps: 780, total: 3_000_000)
+        partial.controller.mediaSample(firstPartial.rawValue, kbps: 780, total: 3_000_000)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(partial.engine.count("preload"), 1, "kept paused while buffering")
+        partial.emit(.bufferingEnded(attemptID: firstPartial, position: 20))
+        await partial.waitFor { partial.engine.count("preload") == 2 }
+        XCTAssertEqual(partial.engine.commands.last { $0.kind == "preload" }?.container, .mp3)
+        XCTAssertTrue(partial.controller.preloadLog.contains("discarded:buffering"))
+    }
+
     func testAutomaticOfflineCacheNamesTheDeliveredFileAndKeepsSeeking() async throws {
         for (quality, codec) in [("256", "MP3 256 kbps"), ("320", "MP3")] {
             let downloads = try CacheBackedLocalDownloads(account: account(provider))
@@ -5173,6 +5219,24 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         }
     }
 
+    func testAutoplayRetriesWhenAnAlreadyAvailableServerAnswersAgain() async throws {
+        let fixture = makeFixture(tracks: ["only"])
+        var completions: [(DulcetCorePlaybackController.AutoplayAnswer) -> Void] = []
+        fixture.controller.startAutoplayCandidates = { _, _, _, _, callback in
+            completions.append(callback)
+            return HeldAutoplayOperation()
+        }
+        enableAutoplay(fixture)
+        try await beginAutoplayPlayback(fixture)
+        try XCTUnwrap(completions.first)(.init(tracks: nil, errorKind: "unreachable", retryAfterMilliseconds: nil))
+        XCTAssertEqual(completions.count, 1)
+        fixture.controller.setServerAvailable(true)
+        XCTAssertEqual(completions.count, 2)
+        try XCTUnwrap(completions.last)(.init(tracks: nil, errorKind: "serverBusy", retryAfterMilliseconds: 30_000))
+        fixture.controller.setServerAvailable(true)
+        XCTAssertEqual(completions.count, 2, "a server deadline still holds")
+    }
+
     func testAutoplayBusyWaitsThenRetriesTheSameTail() async throws {
         try await proveAutoplayRetry(kind: "serverBusy")
     }
@@ -6595,9 +6659,12 @@ private final class RecordingCommandEngine: DulcetCorePlaybackEngine, @unchecked
     var refusesTakeOver = false
     /// The prepared songs whose first bytes are here. One that a test reports ready is among them.
     private var open: Set<DulcetPlaybackAttemptID> = []
+    private var whole: Set<DulcetPlaybackAttemptID> = []
     func opens(_ attempt: DulcetPlaybackAttemptID) { lock.withLock { _ = open.insert(attempt) } }
-    func closes() { lock.withLock { open = [] } }
+    func completes(_ attempt: DulcetPlaybackAttemptID) { lock.withLock { _ = whole.insert(attempt) } }
+    func closes() { lock.withLock { open = []; whole = [] } }
     func holdsOpenPreload(_ attemptID: DulcetPlaybackAttemptID) -> Bool { lock.withLock { open.contains(attemptID) } }
+    func holdsWholePreload(_ attemptID: DulcetPlaybackAttemptID) -> Bool { lock.withLock { whole.contains(attemptID) } }
     /// When set, a play is recorded but not answered until `refuseHeldPlays()`.
     var holdPlayCompletions = false
     private var heldPlays: [(DulcetPlaybackCommandID, DulcetPlaybackCommandCompletion)] = []

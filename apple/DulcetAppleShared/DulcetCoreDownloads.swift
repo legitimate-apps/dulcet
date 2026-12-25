@@ -1568,7 +1568,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         let generation = reconciliationGeneration
         protectedPlayback[token] = track.id.rawID
         updatePlaybackProtection()
-        return DulcetCachingPlaybackResource(source: resource, observe: { [weak self] request, data, information in
+        let cachesRemote = cacheRemoteResponses && track.streamed == nil && offlineLibraryStorage.cacheBudgetBytes > 0
+        return DulcetCachingPlaybackResource(source: resource, cachesRemoteResponses: cachesRemote, observe: { [weak self] request, data, information in
             Task { @MainActor [weak self] in
                 guard let self, cacheRemoteResponses, generation == reconciliationGeneration else { return }
                 let previous = self.cacheWriteTails[token]

@@ -648,8 +648,22 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
                 ? DulcetStrings.downloadMissingOfflineHint : DulcetStrings.readerPlaysOnReconnect)
             return
         }
-        store.playReaderTracks(items.compactMap(\.playableTrack).songsRun(around: track), startingAt: track,
-                               sourceKind: .library, sourceID: nil, sourceName: sourceName)
+        let offset = row - firstRow
+        if typed.isEmpty, let model, let window {
+            store.playSong(track, in: window, of: model.query, sourceName: sourceName, at: offset)
+        } else if typed.isEmpty, category == DulcetMacMyLibrarySongsPage.category {
+            let picked = items.playableStarting(at: offset)
+            store.playSong(track, inMyLibrary: picked.tracks, sourceName: sourceName, at: picked.startIndex)
+        } else if !typed.isEmpty {
+            let picked = items.playableStarting(at: offset)
+            let run = picked.startIndex.map { picked.tracks.songsRun(aroundIndex: $0) }
+            store.playReaderTracks(run?.tracks ?? picked.tracks.songsRun(around: track), startingAt: track,
+                                   startIndex: run?.startIndex, sourceKind: .library, sourceID: nil, sourceName: sourceName)
+        } else {
+            let picked = items.playableStarting(at: offset)
+            store.playReaderTracks(picked.tracks, startingAt: track, startIndex: picked.startIndex,
+                                   sourceKind: .library, sourceID: nil, sourceName: sourceName)
+        }
     }
 
     // MARK: Taking out of My Library

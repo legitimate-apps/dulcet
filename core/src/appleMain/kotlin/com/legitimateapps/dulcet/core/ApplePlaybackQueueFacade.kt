@@ -451,15 +451,26 @@ public class ApplePlaybackQueueClient private constructor(
             val authorization = identityDatabaseName?.let {
                 AppleLibraryReaderIdentityAuthorization.capture(it, account.providerInstanceId)
             } ?: AppleLibraryReaderIdentityAuthorization()
+            val identityClockOrigin = TimeSource.Monotonic.markNow()
+            val identityCache = PlayIdentityCache(
+                check = {
+                    val error = ServerIdentityGate(database, account.providerInstanceId,
+                        AccountConnectionRequest(account.normalizedBaseUrl, account.username, account.password, account.allowLocalHttp)).validate()
+                    if (error == DomainError.Protocol.ServerIdentityChanged) authorization.reject()
+                    error
+                },
+                clock = OutboxMonotonicClock { identityClockOrigin.elapsedNow() },
+            )
             installDelivery(
                 serverId = ServerId(account.providerInstanceId),
                 sender = ScrobbleEndpointSender(account, authorization::currentToken),
                 outbox = PersistentScrobbleOutbox(database, ApplePlaybackWallClock),
                 validateServerIdentity = {
-                    val error = ServerIdentityGate(database, account.providerInstanceId,
-                        AccountConnectionRequest(account.normalizedBaseUrl, account.username, account.password, account.allowLocalHttp)).validate()
-                    if (error == DomainError.Protocol.ServerIdentityChanged) authorization.reject()
-                    if (authorization.currentToken() == null) DomainError.Protocol.ServerIdentityChanged else error
+                    if (authorization.currentToken() == null) DomainError.Protocol.ServerIdentityChanged
+                    else {
+                        val error = identityCache.validate()
+                        if (authorization.currentToken() == null) DomainError.Protocol.ServerIdentityChanged else error
+                    }
                 },
             )
             ApplePlaybackDeliveryConfigurationOutcomeDto(true, null)
@@ -651,9 +662,11 @@ public class ApplePlaybackQueueClient private constructor(
 
     /** Goes on with the list this queue was started from; of the songs already heard the last [keptHeard] stay. */
     public fun goOn(insertion: ApplePlaybackQueueInsertionDto, keptHeard: Int): ApplePlaybackQueueTransitionDto = runClosed {
+        val providerInstanceId = insertion.items.firstOrNull()?.providerInstanceId
+        val sourceId = providerInstanceId?.let { server -> insertion.sourceRawId?.let { ProviderItemId(server, it) } }
         controllerOrThrow().goOn(
             insertion.items.map(ApplePlaybackQueueItemDto::toQueueItem),
-            QueueSourceContext(insertion.sourceKind.toQueueSourceKind(), null, insertion.sourceDisplayName),
+            QueueSourceContext(insertion.sourceKind.toQueueSourceKind(), sourceId, insertion.sourceDisplayName),
             keptHeard,
         )
     }

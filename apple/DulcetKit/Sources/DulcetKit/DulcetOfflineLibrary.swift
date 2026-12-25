@@ -115,13 +115,16 @@ public extension DulcetPlaylistDownloading {
 /// result, range, completion timing, or cancellation delivered to the player.
 public final class DulcetCachingPlaybackResource: DulcetProgressivePlaybackResourceLoading, @unchecked Sendable {
     private let source: any DulcetPlaybackResourceLoading
+    public let cachesRemoteResponses: Bool
     private let observe: @Sendable (DulcetPlaybackResourceLoadRequest, Data, DulcetPlaybackContentInformation) -> Void
     private let release: @Sendable () -> Void
 
     public init(source: any DulcetPlaybackResourceLoading,
+                cachesRemoteResponses: Bool = true,
                 observe: @escaping @Sendable (DulcetPlaybackResourceLoadRequest, Data, DulcetPlaybackContentInformation) -> Void,
                 release: @escaping @Sendable () -> Void = {}) {
         self.source = source
+        self.cachesRemoteResponses = cachesRemoteResponses
         self.observe = observe
         self.release = release
         if let progressive = source as? any DulcetProgressivePlaybackResourceLoading,
@@ -180,7 +183,9 @@ public final class DulcetCachingPlaybackResource: DulcetProgressivePlaybackResou
     public func observeTransfers(_ observer: @escaping @Sendable (DulcetPlaybackTransferTiming) -> Void) -> Bool {
         source.observeTransfers(observer)
     }
-    public func holdTransfers(_ held: Bool) { source.holdTransfers(held) }
+    public func holdTransfers(_ held: Bool, interrupting: Bool) {
+        source.holdTransfers(held, interrupting: interrupting)
+    }
     public func wakeTransportRetries(topologyChanged: Bool) {
         source.wakeTransportRetries(topologyChanged: topologyChanged)
     }

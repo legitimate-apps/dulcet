@@ -19,6 +19,7 @@ final class DulcetPlayerCoverFile {
     private var stored: DulcetStoredPages?
     private weak var store: DulcetPresentationStore?
     private var reference: DulcetArtworkReference?
+    private var written: DulcetArtworkReference?
     private var load: (any DulcetArtworkFetchOperation)?
 
     init(files: DulcetPageFiles, account: DulcetLibraryReaderAccount) {
@@ -48,20 +49,35 @@ final class DulcetPlayerCoverFile {
 
     private func follow() {
         guard let store else { return }
-        let next = withObservationTracking {
-            store.snapshot.nowPlaying?.current.artwork.remoteReference
+        let (next, meteredBackground) = withObservationTracking {
+            (store.snapshot.nowPlaying?.current.artwork.remoteReference,
+             store.librarySession?.isMeteredBackground == true)
         } onChange: {
             Task { @MainActor [weak self] in self?.follow() }
         }
-        guard let next, next != reference else { return }
-        reference = next
-        load?.cancel()
-        load = nil
-        guard !write(next) else { return }
+        guard let next else { return }
+        if next == written { return }
+        if next != reference {
+            reference = next
+            load?.cancel()
+            load = nil
+        }
+        if write(next) {
+            written = next
+            load?.cancel()
+            load = nil
+            return
+        }
+        guard !meteredBackground else {
+            load?.cancel()
+            load = nil
+            return
+        }
+        guard load == nil else { return }
         load = store.loadArtwork(next, sizeBucket: Self.size) { [weak self] _ in
             guard let self, reference == next else { return }
             load = nil
-            _ = write(next)
+            if write(next) { written = next }
         }
     }
 
