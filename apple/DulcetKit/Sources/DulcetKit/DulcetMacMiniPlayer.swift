@@ -172,7 +172,7 @@ public final class DulcetMacMainWindow {
         NSApp.windows.first { $0.identifier?.rawValue.hasPrefix(Self.id) == true && (isPutAway || $0.isVisible || $0.isMiniaturized) }
     }
 
-    fileprivate func putAway() {
+    func putAway() {
         guard let window else { return }
         isPutAway = true
         window.orderOut(nil)

@@ -61,8 +61,15 @@ public struct DulcetRootView: View {
     }
 
 #if os(macOS)
+    @State private var sidebarShown = NavigationSplitViewVisibility.automatic
+    private var playerFillsWindow: Bool { store.selectedDestination == .nowPlaying }
+
     private var macColumns: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: Binding(
+            // The player takes the whole window, as Music's does; the sidebar is back as it was when it closes.
+            get: { playerFillsWindow ? .detailOnly : sidebarShown },
+            set: { if !playerFillsWindow { sidebarShown = $0 } }
+        )) {
             DulcetMacSidebar(store: store)
         } detail: {
             // The Mac's now-playing bar floats over the detail column as glass, and
@@ -1414,7 +1421,7 @@ struct DulcetDestinationStack: View {
             .modifier(DulcetAccountToolbar(isEnabled: showsRoot && !rootDrawsAccount))
 #if os(macOS)
             .modifier(DulcetMacShowsPageBar())
-            .modifier(DulcetMacPlayerBackButton(store: store))
+            .modifier(DulcetMacPlayerWindowButtons(store: store))
 #endif
             // Also without an account: a bar whose title changes its kind while it is up leaves the title small.
             .modifier(DulcetRootTitle(isEnabled: showsLibraryPages))
