@@ -182,6 +182,56 @@ class ScannerTest {
         }
     }
 
+    private fun credit(artist: String, album: String) {
+        put("Record/01.flac", 0.4, song + mapOf("artist" to artist, "album" to album))
+        ctx.scanner.scan(force = false)
+    }
+
+    @Test fun aLaterAlbumCanUseTheFormerArtistAndTitle() {
+        credit("First", "Original")
+        val ids = ctx.db.read { string("SELECT artist_id FROM track") to string("SELECT album_id FROM track") }
+        credit("Corrected", "Renamed")
+        put("Another/01.flac", 0.6, song + mapOf("artist" to "First", "album" to "Original"))
+        ctx.scanner.scan()
+        ctx.db.read {
+            assertEquals(ids.first, string("SELECT id FROM artist WHERE name='Corrected'"))
+            assertEquals(ids.second, string("SELECT id FROM album WHERE name='Renamed'"))
+            assertEquals(2L, long("SELECT COUNT(DISTINCT artist_id) FROM track"))
+            assertEquals(2L, long("SELECT COUNT(DISTINCT album_id) FROM track"))
+        }
+    }
+
+    @Test fun aCorrectedArtistKeepsItsIdWhileItsFolderIsAway() {
+        putAnother()
+        credit("First", "Original")
+        fun ids() = ctx.db.read { single("SELECT artist_id,album_id FROM track WHERE path='Record/01.flac'") { it.string("artist_id") to it.string("album_id") } }
+        val before = assertNotNull(ids())
+        credit("Corrected", "Renamed")
+        Files.move(music.resolve("Record"), root.resolve("away"))
+        ctx.scanner.scan()
+        assertNull(ids())
+        Files.move(root.resolve("away"), music.resolve("Record"))
+        put("Another/01.flac", 0.6, song + mapOf("artist" to "First", "album" to "Original"))
+        ctx.scanner.scan()
+        assertEquals(before, ids())
+        assertEquals(3L, ctx.db.read { long("SELECT COUNT(*) FROM artist") })
+    }
+
+    @Test fun favouritesStayWithTheCorrectedArtist() {
+        credit("First", "Original")
+        val user = ctx.users.create("reader", "pw", false)
+        val id = ctx.db.read { string("SELECT id FROM artist")!! }
+        ctx.db.write { execute("INSERT INTO annotation VALUES (?,'artist',?,123,4,7,456)", user.id, id) }
+        credit("Corrected", "Renamed")
+        put("Another/01.flac", 0.6, song + mapOf("artist" to "First", "album" to "Original"))
+        ctx.scanner.scan()
+        ctx.db.read {
+            assertEquals("Corrected", string("""SELECT name FROM artist JOIN annotation ON item_id=id
+                WHERE item_type='artist' AND user_id=? AND starred=123 AND rating=4 AND play_count=7""", user.id))
+            assertEquals(1L, long("SELECT COUNT(*) FROM track WHERE artist_id=?", id))
+        }
+    }
+
     @Test fun missingAndSuddenlyEmptyRootsKeepCatalogAndScanClock() {
         Fixtures.track(music.resolve("song.flac"))
         ctx.scanner.scan()

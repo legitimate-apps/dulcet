@@ -136,7 +136,7 @@ class Scanner(
         val tried = HashSet<String>()
         var before = ScanResult(added = 0, updated = 0, removed = 0, unchanged = 0, failed = 0)
         while (true) {
-            val result = scanOnce(force, part, tried)
+            val result = scanOnce(force, part, tried, before.failed)
             val whole = result.copy(added = before.added + result.added, updated = before.updated + result.updated, removed = before.removed + result.removed,
                 unchanged = (result.unchanged - before.added).coerceAtLeast(0), failed = before.failed + result.failed)
             if (!partial || result.refused != null) return whole
@@ -146,7 +146,7 @@ class Scanner(
     }
 
     /** [tried] holds the files an earlier part of the same import has read, or could not read. */
-    private fun scanOnce(force: Boolean, part: Int, tried: MutableSet<String>): ScanResult {
+    private fun scanOnce(force: Boolean, part: Int, tried: MutableSet<String>, earlierFailures: Int): ScanResult {
         partial = false
         val started = clock()
         val root = musicFolder.toRealPath()
@@ -305,7 +305,8 @@ class Scanner(
             execute("INSERT OR IGNORE INTO api_album_issued(id) SELECT id FROM album ORDER BY created,rowid")
             fun issued(id: String): Long = long("SELECT ordinal FROM api_album_issued WHERE id=?",id)
             // Seed legacy group ids unchanged before minting any new random identities.
-            query("SELECT id FROM album") { it.string("id") }.forEach { execute("INSERT OR IGNORE INTO api_group_identity VALUES('album',?,?)", it, it) }
+            query("SELECT id FROM album a WHERE NOT EXISTS (SELECT 1 FROM api_group_identity WHERE type='album' AND id=a.id)") { it.string("id") }
+                .forEach { execute("INSERT OR IGNORE INTO api_group_identity VALUES('album',?,?)", it, it) }
             query("SELECT id,name FROM artist") { it.string("id") to it.string("name") }.forEach { (id,name) -> execute("INSERT OR IGNORE INTO api_group_identity VALUES('artist',?,?)", TrackInfo.artistId(name), id) }
             val relationships = Relationships(this)
             val oldGroups = query("SELECT id, album_id FROM track") { it.string("id") to it.string("album_id") }
@@ -371,7 +372,9 @@ class Scanner(
             query("SELECT id, path FROM track") { it.string("id") to it.string("path") }.forEach { (id, path) -> claimed[id] = path }
             for (rawTrack in probed) {
                 fun credit(c: Credit): Credit = c.copy(id = groupId("artist", c.id))
-                val track = rawTrack.copy(artists=rawTrack.artists.map(::credit), albumArtists=rawTrack.albumArtists.map(::credit), composers=rawTrack.composers.map(::credit), albumId=string("SELECT id FROM api_group_identity WHERE type='album' AND key=?",rawTrack.albumId) ?: rawTrack.albumId)
+                // A former title key can itself be a legacy album's public id.
+                val album = string("SELECT id FROM api_group_identity WHERE type='album' AND key=?", rawTrack.albumId) ?: "new:${rawTrack.albumId}"
+                val track = rawTrack.copy(artists=rawTrack.artists.map(::credit), albumArtists=rawTrack.albumArtists.map(::credit), composers=rawTrack.composers.map(::credit), albumId=album)
                 val previous = existing[track.path]
                 val prior = if (track.path in swappedSources) swappedPriors[track.path] else previous?.let { songAt(track.path) }
                 if (previous != null && track.path !in swappedSources) {
@@ -443,7 +446,7 @@ class Scanner(
                 val complete = formerAlbums.wholeIn(candidate).sortedWith(compareBy(::issued).thenBy { it })
                 val id = complete.firstOrNull() ?: java.util.UUID.randomUUID().toString()
                 execute("INSERT OR IGNORE INTO api_album_issued(id) VALUES(?)",id)
-                execute("INSERT INTO api_group_identity(type,key,id) VALUES('album',?,?) ON CONFLICT(type,key) DO UPDATE SET id=excluded.id",candidate,id)
+                execute("INSERT INTO api_group_identity(type,key,id) VALUES('album',?,?) ON CONFLICT(type,key) DO UPDATE SET id=excluded.id",candidate.removePrefix("new:"),id)
                 relationships.merge(candidate,id)
                 execute("UPDATE track SET album_id=? WHERE album_id=?",id,candidate)
                 formerAlbums.move(candidate, id)
@@ -526,9 +529,6 @@ class Scanner(
                 if(next.size == 1) { remapUserItem("album",oldId,next.single()); recordReplacement("album",oldId,next,"merged",now) }
                 else if(next.size > 1) recordReplacement("album",oldId,next,"split",now)
             }
-            // An album that went on as another release is not the former one, should that come back.
-            val outgrown = oldReleases.filter { (id, release) -> id in releaseByTrack && releaseByTrack[id] != release }.map { it.second }.toSet() - releaseByTrack.values.filterNotNull().toSet()
-            outgrown.forEach { execute("DELETE FROM api_group_identity WHERE type='album' AND key=? AND id IN (SELECT id FROM album)", TrackInfo.releaseAlbumId(it)) }
             for ((oldId,members) in oldArtistMembers) {
                 if (long("SELECT COUNT(*) FROM artist WHERE id=?",oldId)>0) continue
                 val next=artistSuccessors(members)
@@ -538,6 +538,7 @@ class Scanner(
                 if(next.size == 1) { remapUserItem("artist",oldId,next.single()); recordReplacement("artist",oldId,next,"merged",now) }
                 else if(next.size > 1) recordReplacement("artist",oldId,next,"split",now)
             }
+            if (!partial && earlierFailures == 0 && failed == 0 && waitingPaths.isEmpty()) retireUnusedKeys()
             val scanId=java.util.UUID.randomUUID().toString()
             val paths=probed.map { it.path }.toSet()
             // A removal, split or merge changes the album measurement even for unchanged files.
@@ -826,6 +827,32 @@ class Scanner(
         }
         batch("DELETE FROM track_vanished_v1 WHERE id=?", settled.map { listOf(it) })
         execute("DELETE FROM track_vanished_v1 WHERE gone < ? OR id IN (SELECT id FROM track)", now - REMEMBER_VANISHED_MILLIS)
+    }
+
+    /** A group with no credits may just be away. Only a surviving group can have outgrown a key. */
+    private fun Db.Session.retireUnusedKeys() {
+        fun retire(type: String, current: (String) -> Set<String>) {
+            val groups = query("SELECT id FROM api_group_identity WHERE type=? GROUP BY id HAVING COUNT(*)>1", type) { it.string("id") }
+            for (id in groups) {
+                val used = current(id)
+                if (used.isEmpty()) continue
+                val keys = query("SELECT key FROM api_group_identity WHERE type=? AND id=?", type, id) { it.string("key") }
+                batch("DELETE FROM api_group_identity WHERE type=? AND key=?", (keys - used).map { listOf(type, it) })
+            }
+        }
+        retire("artist") { id ->
+            query("SELECT DISTINCT name FROM track_artist WHERE artist_id=?", id) { TrackInfo.artistId(it.string("name")) }.toSet()
+        }
+        retire("album") { id ->
+            val credits = query("""SELECT t.id,t.album,t.mbz_album_id,c.name FROM track t JOIN track_artist c ON c.track_id=t.id
+                WHERE t.album_id=? AND c.role='albumartist' ORDER BY t.id,c.position""", id) {
+                it.string("id") to Triple(it.string("album"), it.stringOrNull("mbz_album_id"), it.string("name"))
+            }.groupBy({ it.first }, { it.second })
+            credits.values.mapTo(HashSet()) { song ->
+                val (title, release) = song.first()
+                if (release.isNullOrEmpty()) TrackInfo.namedAlbumId(song.map { it.third }, title) else TrackInfo.releaseAlbumId(release)
+            }
+        }
     }
 
     private fun Db.Session.groupId(type: String, key: String): String {
