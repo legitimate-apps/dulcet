@@ -266,14 +266,17 @@ class ApiUserData(private val ctx: ServerContext) {
         val field=when(op) { "favorite","unfavorite" -> "favorite"; "rate","unrate" -> "rating"; "libraryAdd","libraryRemove" -> "library"; else -> throw ApiProblem(400,"invalid-request") }
         requireScope(p,if(op=="libraryRemove") "user:delete" else "user:write")
         if(op=="rate" && (rating==null || rating !in 1..10)) throw ApiProblem(400,"invalid-request")
-        val time=at?.let(::parseTime) ?: System.currentTimeMillis()
+        val action=at?.let(::parseTime)
         return db.write {
+            val received=System.currentTimeMillis()
+            val time=action?.coerceAtMost(received) ?: received
             val type=itemType(id,p) ?: if(op in setOf("libraryRemove","unfavorite","unrate")) string("SELECT item_type FROM annotation WHERE user_id=? AND item_id=? UNION SELECT item_type FROM library_item WHERE user_id=? AND item_id=?",p.user.id,id,p.user.id,id)?.let(::apiType) ?: "track" else throw ApiProblem(404,"not-found")
             if(field=="library" && type !in setOf("artist","album","track","playlist")) throw ApiProblem(400,"invalid-request")
             // Their own playlists and those shared with them are there already, for as long as they are.
             if(field=="library" && type=="playlist" && ctx.access.playlists.belongs(p.user.id,id)) return@write JsonObject(itemState(id,p)+j("applied" to true))
             val last=single("SELECT at FROM api_state_clock WHERE user_id=? AND item_id=? AND field=?",p.user.id,id,field) { it.long("at") }
-            if(last!=null && time<last) return@write JsonObject(itemState(id,p)+j("applied" to false))
+            // Without a device time the writer orders the changes, even if the clock went back.
+            if(action!=null && last!=null && time<last) return@write JsonObject(itemState(id,p)+j("applied" to false))
             val legacy=legacyType(type)
             execute("INSERT INTO api_state_mutation VALUES (?,?)",p.user.id,id)
             execute("INSERT OR IGNORE INTO annotation(user_id,item_type,item_id) VALUES (?,?,?)",p.user.id,legacy,id)
@@ -293,7 +296,6 @@ class ApiUserData(private val ctx: ServerContext) {
             execute("INSERT INTO api_state_clock VALUES (?,?,?,?) ON CONFLICT(user_id,item_id,field) DO UPDATE SET at=excluded.at",p.user.id,id,field,time)
             // /rest readers probe this clock before deciding whether to refresh My Library.
             if(field=="library") {
-                val received=System.currentTimeMillis()
                 markLibraryChanged(p.user.id,received)
                 if(op=="libraryAdd") execute("INSERT INTO api_library_receipt(user_id,item_id,at) SELECT ?,?,CAST(value AS INTEGER) FROM meta WHERE key=? ON CONFLICT(user_id,item_id) DO UPDATE SET at=excluded.at",p.user.id,id,"library_changed:${p.user.id}")
             }
