@@ -1484,10 +1484,11 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                     if let write = self.cacheWrites.removeValue(forKey: token) { self.client?.abortStreamingCache(writeId: write.identifier) }
                     self.cacheWriteTails[token] = nil
                     self.protectedPlayback[token] = nil
+                    // Frees what the cache holds over its budget. This runs while the next song's page is
+                    // still moving, so what My Library follows is planned off the main thread.
                     self.updatePlaybackProtection()
-                    self.reconcileMyLibrary()
+                    self.requestMyLibraryReconcile()
                     self.refreshArtworkBudget()
-                    if let budget = self.client?.offlineLibraryStorage().cacheBudgetBytes { _ = self.client?.setCacheBudgetBytes(bytes: budget) }
                     self.notifyDownloadStateChanged()
                 }
                 self.cacheWriteTails[token] = step
