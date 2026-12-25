@@ -1149,7 +1149,7 @@ internal class MyLibrary(
     private fun readAfterWrite(saved: MutationOutcome.Saved) {
         if (!store.albumSongs()) return
         if (saved.target.kind != LibraryEntityKind.Artist) songsToRead = true
-        if (!songsToRead || guarded(true) { pendingChanges().any { it.failures == 0 } }) return
+        if (!songsToRead || guarded(true) { outbox.first { it.field == MutationField.InLibrary && it.failures == 0 } != null }) return
         songsToRead = false
         readSoon()
     }

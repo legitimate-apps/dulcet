@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.core
 
+import app.cash.sqldelight.db.QueryResult
 import com.legitimateapps.dulcet.database.DulcetDatabase
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -274,6 +275,17 @@ internal class MutationOutbox(
         queries.selectPendingMutations(cache.serverId).executeAsList().mapNotNull { row ->
             decode(row.target_id, row.field_, row.value_, row.local_sequence, row.wall_clock)
         }
+
+    /** The first of [all] that [matching] takes. It reads no further, so sending thousands of changes doesn't read them all for each one. */
+    fun first(matching: (PendingMutation) -> Boolean): PendingMutation? =
+        queries.selectPendingMutations(cache.serverId).execute { rows ->
+            var found: PendingMutation? = null
+            while (found == null && rows.next().value) {
+                found = decode(rows.getString(0)!!, rows.getString(1)!!, rows.getString(2)!!, rows.getLong(3)!!, rows.getLong(4)!!)
+                    ?.takeIf(matching)
+            }
+            QueryResult.Value(found)
+        }.value
 
     /**
      * Every favourites row this account has queued — including a row [all] cannot decode, which is
@@ -760,7 +772,7 @@ internal class LibraryFavourites(
             // this flush too.
             stoppedBy = reader.busyError()
             if (stoppedBy != null) break
-            val change = outbox.all().firstOrNull { "${it.target.rawId}|${it.key}" !in deferred } ?: break
+            val change = outbox.first { "${it.target.rawId}|${it.key}" !in deferred } ?: break
             if (change.field == MutationField.InLibrary) {
                 when (membershipDelivery?.availability() ?: MyLibraryAvailability.Unknown) {
                     MyLibraryAvailability.Available -> Unit
