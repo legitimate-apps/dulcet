@@ -456,7 +456,7 @@ public fun interface SaltSource {
 }
 
 /** Account-connect entry point shared by every platform shell. */
-public class AccountConnector private constructor(
+public class AccountConnector internal constructor(
     private val saltSource: SaltSource? = null,
     private val logSink: LogSink? = null,
     hostResolver: HostResolver = systemHostResolver(),
@@ -490,8 +490,39 @@ public class AccountConnector private constructor(
 
     private val localHttpPolicy = LocalHttpConnectionPolicy(hostResolver)
 
-    public suspend fun connect(request: AccountConnectionRequest): AccountConnectionResult =
-        logSink.accountPhase("connect") { connectThroughSavedRoute(request, false, "") }
+    /**
+     * [savedIdentity] is what a saved account knows about its server, when the app connects by itself: an address without encryption
+     * then says first who it is, and gets no sign-in if that is somebody else. Without it a person has just typed the sign-in for
+     * whatever answers there.
+     */
+    public suspend fun connect(request: AccountConnectionRequest, savedIdentity: String = ""): AccountConnectionResult =
+        logSink.accountPhase("connect") { connectThroughSavedRoute(request, false, savedIdentity) }
+
+    /** Which server is at [baseUrl]. Nothing about the account goes there. */
+    internal suspend fun whoAnswers(baseUrl: String, allowLocalHttp: Boolean): ServerAnswer {
+        val client = createAccountHttpClient(clientTransport) {
+            expectSuccess = false
+            followRedirects = false
+            install(HttpTimeout) {
+                connectTimeoutMillis = ACCOUNT_REQUEST_TIMEOUT_MILLIS
+                requestTimeoutMillis = ACCOUNT_REQUEST_TIMEOUT_MILLIS
+                socketTimeoutMillis = ACCOUNT_REQUEST_TIMEOUT_MILLIS
+            }
+        }
+        return try {
+            ServerAnswer.Named(discoverInstanceId(client, baseUrl, allowLocalHttp, firstContact = true))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: RedirectPolicyFailure) {
+            if (failure.error is DomainError.Server) ServerAnswer.Failed(failure.error) else ServerAnswer.Nameless
+        } catch (failure: LocalHttpPolicyFailure) {
+            ServerAnswer.Failed(failure.error)
+        } catch (failure: Throwable) {
+            ServerAnswer.Failed(mapAccountConnectionFailure(failure))
+        } finally {
+            client.close()
+        }
+    }
 
     /** Authenticated identity-only probe for reconnects; permissions and canonical spelling are
      * negotiated on the account form, never needed to decide whether old opaque IDs can be sent. */
@@ -653,9 +684,20 @@ public class AccountConnector private constructor(
         songs: HeldSongLookup? = null,
     ): AccountConnectionResult {
         val deviceKey = DeviceKey.of(request.password)
-        // A key goes only to the server it came from, so that one says first who it is.
-        val confirmed = deviceKey?.let { discoverInstanceId(client, baseUrl, request.allowLocalHttp, routeScope, firstContact = true) }
-        if (confirmed != deviceKey?.instanceId) return AccountConnectionResult.Failed(DomainError.Protocol.ServerIdentityChanged)
+        // A key goes only to the server it came from, and a saved password without encryption only to the one it was saved for, so that
+        // one says first who it is.
+        val expected = deviceKey?.instanceId ?: ConnectionEnrollmentStore.lineage(expectedIdentity)
+            .takeIf { it.isNotBlank() && KnownServers.isPlain(baseUrl) }
+        val asked = KnownServers.shared.moment()
+        val confirmed = expected?.let {
+            try { discoverInstanceId(client, baseUrl, request.allowLocalHttp, routeScope, firstContact = true) }
+            catch (failure: RedirectPolicyFailure) {
+                // Some other machine's page at the saved address: the server isn't here, and nothing says it was replaced.
+                throw if (deviceKey == null && failure.error is DomainError.Protocol) RedirectPolicyFailure(DomainError.Transport.Unreachable) else failure
+            }
+        }
+        if (confirmed != expected) return AccountConnectionResult.Failed(DomainError.Protocol.ServerIdentityChanged)
+        if (confirmed != null) KnownServers.shared.saw(baseUrl, confirmed, asked)
         val extensionResponse = if (identityOnly) WireResponse(404, "", "") else request(
             client = client,
             baseUrl = baseUrl,

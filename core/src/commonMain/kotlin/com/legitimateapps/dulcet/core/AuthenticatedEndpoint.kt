@@ -106,7 +106,7 @@ internal class AuthenticatedEndpointClient(
     private val operationName: String,
     saltSource: SaltSource? = null,
     private val logSink: LogSink? = null,
-    hostResolver: HostResolver = systemHostResolver(),
+    private val hostResolver: HostResolver = systemHostResolver(),
     private val clientTransport: AccountClientTransport = AccountClientTransport.Default(),
     /** Explicit user-chosen enrollment bootstrap must not consult a previous route selection. */
     private val useEnrolledRoute: Boolean = true,
@@ -322,10 +322,20 @@ internal class AuthenticatedEndpointClient(
         val traceRecorder = RequestTraceRecorder(logSink, operationName)
     }
 
+    /** The one saved address. Without encryption it says who it is before a sign-in goes there ([KnownServers]). */
+    private suspend fun savedAddress(): RequestRouteScope {
+        val address = credentials.normalizedBaseUrl
+        KnownServers.shared.check(address, deviceKey?.instanceId) {
+            AccountConnector(hostResolver = hostResolver, clientTransport = clientTransport).whoAnswers(address, credentials.allowLocalHttp)
+        }?.let { throw AuthenticatedEndpointFailure(it) }
+        return RequestRouteScope(address, null, false)
+    }
+
     private suspend fun requestRouteScope(): RequestRouteScope {
-        if (!useEnrolledRoute) return RequestRouteScope(credentials.normalizedBaseUrl, null, false)
+        if (!useEnrolledRoute) return savedAddress()
         val (enrolled, lease) = ConnectionRouteRegistry.acquireSelection(credentials.normalizedBaseUrl, credentials.username)
         if (lease == null && enrolled) throw AuthenticatedEndpointFailure(DomainError.Transport.Unreachable)
+        if (!enrolled) return savedAddress()
         return RequestRouteScope(lease?.baseUrl ?: credentials.normalizedBaseUrl, lease, enrolled)
     }
 

@@ -117,6 +117,7 @@ internal class ServerIdentityGate(
 
     suspend fun validate(): DomainError? {
         val previous = store.read(serverId)
+        KnownServers.shared.know(request.serverUrl, previous)
         val result = connect?.invoke(request) ?: AccountConnector().identify(request, previous)
         if (result is AccountConnectionResult.Failed) return result.error
         val answered = (result as AccountConnectionResult.Connected).account.serverIdentity
@@ -137,7 +138,10 @@ internal class ServerIdentityGate(
         val outcome = if (error == DomainError.Protocol.ServerIdentityChanged &&
             ServerIdentityPolicy.mayHoldTheSameLibrary(previous, answered)
         ) songCheck.withLock { continueOnTheSameLibrary(previous, answered) } else error
-        if (outcome == null) ConnectionEnrollmentStore(database).followAcceptedIdentity(serverId, answered)
+        if (outcome == null) {
+            ConnectionEnrollmentStore(database).followAcceptedIdentity(serverId, answered)
+            KnownServers.shared.know(request.serverUrl, answered)
+        }
         return outcome
     }
 
