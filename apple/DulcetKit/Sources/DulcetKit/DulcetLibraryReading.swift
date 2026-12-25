@@ -239,6 +239,13 @@ public enum DulcetLibraryReaderMode: Sendable, Hashable {
     case connected
 }
 
+/// Where the app can be in front.
+public enum DulcetAppScreen: Sendable, Hashable {
+    /// The device's own.
+    case own
+    case car
+}
+
 /// A short statement about a favourite change the person should hear about, and the entity it
 /// concerns. `id` increases with each one, so two identical notices are two events.
 public struct DulcetLibraryNotice: Sendable, Hashable, Identifiable {
@@ -266,6 +273,8 @@ public final class DulcetLibrarySession {
     @ObservationIgnored private var setupCheck: (any DulcetLibraryReaderCancellable)?
     @ObservationIgnored private var windows = NSHashTable<DulcetLibraryWindowModel>.weakObjects()
     @ObservationIgnored private var foreground: Bool
+    /// Where the app is in front. With the phone locked that can be the car's screen alone.
+    @ObservationIgnored private var screens: Set<DulcetAppScreen>
     /// Observed: `isOnline` reads it, and a view that draws `isOnline` must redraw when only the
     /// network changed.
     private var lastReachable: Bool?
@@ -406,6 +415,7 @@ public final class DulcetLibrarySession {
         self.factory = factory
         self.reachability = reachability
         self.foreground = foreground
+        screens = foreground ? [.own] : []
         self.delays = delays
         self.unreachableGrace = unreachableGrace
     }
@@ -831,8 +841,10 @@ public final class DulcetLibrarySession {
 
     // MARK: Reachability and foreground
 
-    /// The app's foreground state; call it on every change (§16.14).
-    public func setForeground(_ foreground: Bool) {
+    /// Whether the app is in front on `screen`; call it on every change (§16.14). One screen is enough.
+    public func setForeground(_ inFront: Bool, on screen: DulcetAppScreen = .own) {
+        if inFront { screens.insert(screen) } else { screens.remove(screen) }
+        let foreground = !screens.isEmpty
         guard foreground != self.foreground else { return }
         self.foreground = foreground
         reader?.setForeground(foreground)
