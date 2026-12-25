@@ -1085,8 +1085,6 @@ struct DulcetAccountConnectionView: View {
                                 .dulcetForeground(.offlineIconOnTint)
                         }
                         .accessibilityIdentifier("dulcet.account.notConnected")
-                    } footer: {
-                        DulcetSettingNote(DulcetStrings.savedAccountReconnectBody)
                     }
                 }
                 // Whoever was removed reads that first, not under the fields.

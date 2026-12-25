@@ -213,13 +213,8 @@
 "settings.streamingQuality.limitedNetworks" = "Streaming on Limited Networks";
 "settings.downloadQuality.row" = "Downloads";
 "settings.streamingQuality.limitedFootnote" = "A limited network is a personal hotspot or Low Data Mode. Changes apply to the next song.";
-"settings.streamingQuality.footnote" = "Changes apply to the next song.";
 "settings.streamingQuality.automatic" = "Automatic";
 "settings.streamingQuality.automaticFootnote" = "Automatic plays the original when your connection can keep up, and a lighter version when it can't.";
-"settings.audioQuality.downloadsFootnote" = "Changes apply to the next song. Download quality is for new downloads. Songs already on this device stay as they are.";
-"settings.audioQuality.limitedDownloadsFootnote" = "A limited network is a personal hotspot or Low Data Mode. Changes apply to the next song. Download quality is for new downloads. Songs already on this device stay as they are.";
-"settings.audioQuality.automaticDownloadsFootnote" = "Automatic plays the original when your connection can keep up, and a lighter version when it can't. Download quality is for new downloads. Songs already on this device stay as they are.";
-"settings.audioQuality.onlyDownloadsFootnote" = "Download quality is for new downloads. Songs already on this device stay as they are.";
 "settings.streamingQuality.original" = "Original";
 "settings.streamingQuality.kbps" = "%@ kbps";
 "account.remove.confirm.title" = "Sign Out of This Server?";
@@ -612,7 +607,6 @@
 "settings.crossfade.title" = "Crossfade";
 "settings.crossfade.off" = "Off";
 "settings.equalizer" = "EQ";
-"settings.equalizerFootnote" = "EQ doesn’t apply to songs playing in Dolby Atmos.";
 "settings.soundCheck" = "Sound Check";
 "settings.soundCheckFootnote" = "Evens out volume between songs.";
 "settings.dolbyAtmos.title" = "Dolby Atmos";
@@ -678,7 +672,6 @@
 "offline.automaticOff.action" = "Turn Off";
 "offline.automaticOff.body" = "%1$@ (%2$@) will be removed from this device. Music you downloaded yourself stays.";
 "offline.automaticDownloads.cellular" = "Download Over Cellular";
-"offline.automaticHint" = "Keep every playlist, and music you add to Library, on this device. With Download Over Cellular off, downloads wait for Wi-Fi unless you choose Download Now.";
 "offline.downloads" = "Downloads";
 "offline.streamingCache" = "Streaming Cache";
 "offline.cache.section" = "Cache";
@@ -689,7 +682,6 @@
 "offline.cache.512mb" = "512 MB";
 "offline.cache.1gb" = "1 GB";
 "offline.cache.2gb" = "2 GB";
-"offline.cache.hint" = "Downloaded music stays protected when the streaming cache is cleared.";
 "offline.cache.clear" = "Clear Streaming Cache";
 "offline.storage" = "Storage";
 "action.download.keep" = "Keep Download";

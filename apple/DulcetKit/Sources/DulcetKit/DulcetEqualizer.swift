@@ -117,8 +117,6 @@ struct DulcetEQPage: View {
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(selected ? .isSelected : [])
                 }
-            } footer: {
-                DulcetSettingNote(DulcetStrings.equalizerFootnote)
             }
         }
         #if os(macOS)
