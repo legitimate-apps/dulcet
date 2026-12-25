@@ -287,14 +287,18 @@ data class JoinTicket(val kind: JoinKind, val port: Int, val addresses: List<Str
     companion object {
         private const val START = "dulcet-join:q1."
 
+        /** The same behind a web address, which newer versions show so that the phone's own camera can read it. */
+        private const val WEB_START = "https://getdulcet.com/join/#q1."
+
         /** Dulcet's, though maybe from a newer version than this one. */
-        fun isOurs(text: String): Boolean = text.startsWith("dulcet-join:")
+        fun isOurs(text: String): Boolean = text.startsWith("dulcet-join:") || text.startsWith("https://getdulcet.com/join/")
 
         private const val ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 
         fun parse(text: String): JoinTicket? {
-            if (!text.startsWith(START) || text.length >= 200) return null
-            val b = decode(text.removePrefix(START)) ?: return null
+            val start = listOf(START, WEB_START).find(text::startsWith) ?: return null
+            if (text.length >= 200) return null
+            val b = decode(text.removePrefix(start)) ?: return null
             if (b.size < 19) return null
             val kind = JoinKind.entries.getOrNull(b[0].toInt()) ?: return null
             val port = ((b[1].toInt() and 0xff) shl 8) or (b[2].toInt() and 0xff)
