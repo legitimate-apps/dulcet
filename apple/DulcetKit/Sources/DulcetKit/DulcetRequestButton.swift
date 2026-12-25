@@ -196,8 +196,15 @@ struct DulcetRequestCapsule: View {
 }
 
 /// The arrow and what is under it: a line to ask, three dots once asked.
-private struct DulcetRequestMark: View {
+struct DulcetRequestMark: View {
     static let box = CGSize(width: 22, height: 24)
+    static let lineWidth: CGFloat = 2.6 // design-token: allow stroke inside the drawn mark, scaled with its box
+    static let arrow = Path { path in
+        path.move(to: .init(x: 11, y: 2.6)); path.addLine(to: .init(x: 11, y: 15))
+        path.move(to: .init(x: 5.5, y: 9.7)); path.addLine(to: .init(x: 11, y: 15.2)); path.addLine(to: .init(x: 16.5, y: 9.7))
+    }
+    static let line = Path { path in path.move(to: .init(x: 4, y: 21)); path.addLine(to: .init(x: 18, y: 21)) }
+    static let dots = (0..<3).map { Path(ellipseIn: .init(x: 2.7 + 6.6 * CGFloat($0), y: 19.3, width: 3.4, height: 3.4)) }
     let isAsked: Bool
     let drops: Bool
     @State private var hasLanded = false
@@ -208,25 +215,22 @@ private struct DulcetRequestMark: View {
     var body: some View {
         GeometryReader { area in
             let scale = area.size.height / Self.box.height
-            let stroke = StrokeStyle(lineWidth: 2.6 * scale, lineCap: .round, lineJoin: .round)
+            let stroke = StrokeStyle(lineWidth: Self.lineWidth * scale, lineCap: .round, lineJoin: .round)
             ZStack(alignment: .topLeading) {
-                Path { path in
-                    path.move(to: .init(x: 11, y: 2.6)); path.addLine(to: .init(x: 11, y: 15))
-                    path.move(to: .init(x: 5.5, y: 9.7)); path.addLine(to: .init(x: 11, y: 15.2)); path.addLine(to: .init(x: 16.5, y: 9.7))
-                }
+                Self.arrow
                 .applying(.init(scaleX: scale, y: scale))
                 .stroke(style: stroke)
                 .offset(y: isWaiting ? -7 * scale : 0)
                 .animation(.spring(duration: 0.42, bounce: 0.5), value: hasLanded)
                 if isAsked {
                     ForEach(0..<3, id: \.self) { dot in
-                        Path(ellipseIn: .init(x: 2.7 + 6.6 * CGFloat(dot), y: 19.3, width: 3.4, height: 3.4))
+                        Self.dots[dot]
                             .applying(.init(scaleX: scale, y: scale))
                             .opacity(isWaiting ? 0 : 1)
                             .animation(.easeOut(duration: 0.3).delay(0.12 * Double(dot + 1)), value: hasLanded)
                     }
                 } else {
-                    Path { path in path.move(to: .init(x: 4, y: 21)); path.addLine(to: .init(x: 18, y: 21)) }
+                    Self.line
                         .applying(.init(scaleX: scale, y: scale))
                         .stroke(style: stroke)
                 }
