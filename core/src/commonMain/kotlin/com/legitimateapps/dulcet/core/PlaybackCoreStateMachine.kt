@@ -355,7 +355,9 @@ internal class PlaybackCoreStateMachine {
         updateCurrentAttempt(session, event)
         terminalOutcome(event)?.let(session.terminalOutcomes::add)
         if (event is PlaybackEngineEvent.EngineTornDown) {
+            val wasCurrent = session.start.playbackSessionId == currentSessionId
             val effects = finalizeSession(session)
+            if (wasCurrent) discardAllPreloads()
             return PlaybackEventRecordResult(
                 PlaybackEventDisposition.AcceptedCurrentAttempt,
                 effects,

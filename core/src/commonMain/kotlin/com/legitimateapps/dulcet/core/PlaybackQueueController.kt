@@ -1063,6 +1063,9 @@ internal class PlaybackQueueController(
         val state = queues.load(serverId)
         val entry = state.currentIndex?.let(state.entries::get) ?: return emptyTransition()
         if (!canPlayItem(entry.providerItemId)) return emptyTransition()
+        registeredPreload?.let { playback.discardPreloaded(it.start.attemptId) }
+        registeredPreload = null
+        endHeldForPreload = false
         val start = newStart(entry)
         val transition = playback.startPlaying(start)
         check(transition is PlaybackTransitionResult.Applied)
@@ -1149,8 +1152,14 @@ internal class PlaybackQueueController(
     }
 
     fun recordPlaybackEvent(event: PlaybackEngineEvent, awaitingRouteRecovery: Boolean = false): PlaybackQueueTransition {
+        val wasCurrentAttempt = playback.currentSession?.currentAttempt?.attemptId == event.attemptId
         val reduction = playback.recordPlaybackEvent(event)
         val accepted = reduction.disposition == PlaybackEventDisposition.AcceptedCurrentAttempt
+        if (wasCurrentAttempt && accepted && event is PlaybackEngineEvent.EngineTornDown) {
+            registeredPreload = null
+            endHeldForPreload = false
+            return PlaybackQueueTransition(snapshot(), null, reduction.effects)
+        }
         // Only the current session's current attempt speaks for the entry the person reached. A
         // registered preload's attempt is accepted too, for its own session, and must never move
         // the queue: that entry has not been reached (§12.8).

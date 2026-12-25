@@ -2941,6 +2941,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             default: break
             }
         }
+        if case .engineTornDown = event {
+            abandonPreload(reason: "engine-torn-down")
+        }
         if case .endedNaturally = event { listenLink?.songEnded() }
         var holdingForPreload = false
         var continuingAtBoundary = false
