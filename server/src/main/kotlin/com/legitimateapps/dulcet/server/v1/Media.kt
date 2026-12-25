@@ -32,6 +32,7 @@ class ApiMedia(private val ctx:ServerContext) {
     private companion object { const val RETRY_NANOS=60_000_000_000L; const val KEPT_SOURCES=100_000 }
     private val key=PasswordVault.keyFromDataFolder(ctx.config.dataFolder)
     private val artRoot=ctx.config.dataFolder.resolve("cache/api-artwork")
+    val pictureFolder:Path get()=artRoot
     init {
         Files.createDirectories(artRoot)
         ctx.db.write {
