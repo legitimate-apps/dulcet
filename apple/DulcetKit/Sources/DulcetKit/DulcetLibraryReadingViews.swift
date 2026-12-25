@@ -2347,6 +2347,9 @@ struct DulcetReaderListPage<Content: View>: View {
     /// The songs in order, on a page whose rows are identified by position.
     var songOrder: [DulcetProviderItemID] = []
     @State private var titleAboveViewport = false
+#if os(iOS)
+    @State private var titleWasRead = false
+#endif
     @ViewBuilder let content: (CGFloat) -> Content
 
     var body: some View {
@@ -2372,9 +2375,10 @@ struct DulcetReaderListPage<Content: View>: View {
                 .modifier(DulcetSystemScrollChrome())
                 .coordinateSpace(name: "dulcet.detail.scroll")
                 .onPreferenceChange(DulcetDetailTitleBottom.self) { bottom in
-                    if bottom.isFinite {
-                        titleAboveViewport = bottom < 0
-                    }
+                    // A quick flick takes the title's row away before it reports its last place.
+                    let isAbove = bottom.isFinite ? bottom < geometry.safeAreaInsets.top : titleWasRead
+                    if bottom.isFinite { titleWasRead = true }
+                    if isAbove != titleAboveViewport { titleAboveViewport = isAbove }
                 }
                 .modifier(DulcetListAnchoring(model: windowModel, proxy: proxy))
                 .id(order)
@@ -2486,7 +2490,11 @@ struct DulcetReaderPage<Content: View>: View {
 #endif
                 .coordinateSpace(name: "dulcet.detail.scroll")
                 .onPreferenceChange(DulcetDetailTitleBottom.self) { bottom in
+#if os(iOS)
+                    titleAboveViewport = bottom < geometry.safeAreaInsets.top
+#else
                     titleAboveViewport = bottom < 0
+#endif
                 }
                 .modifier(DulcetListAnchoring(model: windowModel, proxy: proxy))
 #if os(iOS)
