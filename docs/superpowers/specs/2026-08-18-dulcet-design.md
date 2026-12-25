@@ -8953,7 +8953,7 @@ the system answered 0 to both of its questions, so the plain figure stands in th
 system answers: it kept part of a larger library offline and nothing said why. Turning Automatic Downloads off removed what had
 come by itself without a word; it now asks first, with the number of songs and their size.
 OBSERVED on an iPhone: signing in with a new password queued all 188 finished songs again and loaded 8 GB anew; finished files now
-stay (§15). And an album's Download passed over songs that had come by themselves, so one of them went when Automatic Downloads was
+stay (§14.5). And an album's Download passed over songs that had come by themselves, so one of them went when Automatic Downloads was
 turned off; it now asks for every song, and what it names is the listener's own.
 
 **2026-12-25 — Dulcet Server reads a started song whole (§12.5, §30).** OBSERVED on an iPhone 11 Pro Max in CarPlay at 780 kbit/s
