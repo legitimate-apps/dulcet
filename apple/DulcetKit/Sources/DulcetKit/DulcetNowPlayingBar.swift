@@ -35,6 +35,8 @@ struct DulcetNowPlayingBar: View {
     @State private var playerSizeArtworkLoad: (any DulcetArtworkFetchOperation)?
     /// How far the songs follow a horizontal drag: the playing one, with its neighbours beside it.
     @State private var swipeTravel: CGFloat = 0
+    /// The neighbours stand beside the playing song until the last slide has ended.
+    @State private var swipeShows = false
     /// Which way a swiped song comes in while its skip has not arrived yet.
     @State private var swipeArrives: DulcetMiniPlayerSwipe?
     /// Until then the songs still slide, and a new drag catches them instead of making them jump.
@@ -131,6 +133,8 @@ struct DulcetNowPlayingBar: View {
             }
 #if os(iOS)
             .background { swipeNeighbours(inline: inline) }
+            // One moving thing: the words change without animation, but slide with their cover.
+            .geometryGroup()
             .offset(x: swipeTravel)
             .mask { swipeMask }
 #endif
@@ -155,7 +159,7 @@ struct DulcetNowPlayingBar: View {
                 guard !swipeInProgress else { return }
                 swipeAxis = nil
                 guard swipeTravel != 0, Date.now >= swipeSettles else { return }
-                withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) { swipeTravel = 0 }
+                settleSwipe()
             }
         }
         .dulcetPlayerGestureRegion(source: true)
@@ -402,7 +406,7 @@ struct DulcetNowPlayingBar: View {
     /// The songs a swipe leads to, each where it comes in from.
     @ViewBuilder
     private func swipeNeighbours(inline: Bool) -> some View {
-        if swipeTravel != 0, let player = store.snapshot.nowPlaying, !store.snapshot.playbackFailed {
+        if swipeShows, let player = store.snapshot.nowPlaying, !store.snapshot.playbackFailed {
             ZStack {
                 if player.canGoPrevious, let previous = entry(-1) {
                     neighbour(previous.track, inline: inline).offset(x: -swipePitch)
@@ -457,6 +461,7 @@ struct DulcetNowPlayingBar: View {
                     canGoNext: player.canGoNext,
                     canGoPrevious: player.canGoPrevious
                 )
+                if !swipeShows { swipeShows = true }
                 withAnimation(Date.now < swipeSettles ? .interactiveSpring(response: 0.15) : nil) { swipeTravel = travel }
             }
             .onEnded { value in
@@ -472,7 +477,7 @@ struct DulcetNowPlayingBar: View {
                 )
                 DulcetUIProofMarkers.record("mini-player-swipe:\(action.map { "\($0)" } ?? "none")")
                 guard let action else {
-                    withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) { swipeTravel = 0 }
+                    settleSwipe()
                     return
                 }
                 commitSwipe(action)
@@ -511,7 +516,9 @@ struct DulcetNowPlayingBar: View {
     private func settleSwipe() {
         swipeSettles = .now + 0.4
         withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) { swipeTravel = 0 } completion: {
+            guard !swipeInProgress, swipeTravel == 0 else { return }
             swipeArrives = nil
+            swipeShows = false
         }
     }
 #endif
