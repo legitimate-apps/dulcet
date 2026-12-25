@@ -119,7 +119,14 @@ class ApiDiscoverTest {
                 val art=DiscoverIdentity(ctx.db).register(DiscoverItem(kind=DiscoverKind.Album,title="Album",
                     externalIds=mapOf(DiscoverKind.Album.registryKey to id))).artworkId!!
                 application { dulcetModule(ctx) }
-                suspend fun get()=client.get("/dulcet/v1/discover/artwork/$art") { bearerAuth(token) }
+                suspend fun get(): io.ktor.client.statement.HttpResponse = withTimeout(5_000) {
+                    while (true) {
+                        val response = client.get("/dulcet/v1/discover/artwork/$art") { bearerAuth(token) }
+                        if (response.status.value != 503 || response.headers["Retry-After"] != "2") return@withTimeout response
+                        delay(50)
+                    }
+                    error("unreachable")
+                }
                 f.json("/release-group/$id/front-250","unavailable",503,mapOf("Retry-After" to "0"))
                 val outage=get()
                 assertEquals(503,outage.status.value)
