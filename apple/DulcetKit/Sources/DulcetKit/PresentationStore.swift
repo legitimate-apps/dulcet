@@ -1060,8 +1060,10 @@ public final class DulcetPresentationStore {
     /// only if no choice came after it.
     public private(set) var playbackChoice = 0 {
         didSet {
+#if os(iOS) || os(macOS)
             discoverSongsPlaying?.cancel()
             if serviceSongs?.looking != nil { serviceSongs?.looking = nil }
+#endif
         }
     }
     /// Adds songs to a queue started from a whole list before it runs out.

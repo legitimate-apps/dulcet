@@ -227,7 +227,10 @@ extension DulcetPresentationStore {
         discoverSongsPlaying = Task { [weak self] in
             // Shuffle names no song, so one that is there opens it.
             let order = shuffle ? songs.indices.shuffled().sorted { queue.track($0) != nil && queue.track($1) == nil } : Array(songs.indices[start...])
+            let began = ContinuousClock.now
             for place in order.indices {
+                // A service that has hardly any of them would keep the listener waiting for minutes.
+                if ContinuousClock.now - began > .seconds(30) { break }
                 let at = order[place]
                 if queue.track(at) == nil { await queue.find(first: order[place...]) }
                 guard !Task.isCancelled, let self, playbackChoice == choice, queue.isCurrent(in: self) else { return }
