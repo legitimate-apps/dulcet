@@ -1,12 +1,16 @@
 package com.legitimateapps.dulcet.server
 
+import com.legitimateapps.dulcet.server.api.RestApi
+import com.legitimateapps.dulcet.server.api.ok
 import io.ktor.client.request.get
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
+import io.ktor.server.routing.routing
 import io.ktor.server.testing.testApplication
 import kotlin.io.path.createTempDirectory
 import kotlin.test.*
@@ -34,12 +38,19 @@ class CredentialSafetyTest {
         val good = client.get("/rest/getOpenSubsonicExtensions?f=jsonp&callback=app.callbacks.done").bodyAsText()
         assertTrue(good.startsWith("app.callbacks.done("), good)
     }
-    @Test fun repeatedFailedLoginsThrottleEvenCorrectCredentials() = testApplication {
+    @Test fun repeatedFailedLoginsThrottleWithRetryAfterAndRecover() = testApplication {
         val ctx = Fixtures.context(createTempDirectory("throttle"))
         ctx.users.create("reader", "pw", false)
-        application { dulcetModule(ctx) }
-        repeat(12) { client.rest("ping", "reader", "wrong") }
-        assertTrue(client.rest("ping", "reader", "pw")["error"] != null)
+        var now = 1_000_000_000L
+        val api = RestApi(ctx.users, mapOf("ping" to { ok() }), emptySet(), ctx.db, clock = { now })
+        application { routing { api.install(this) } }
+        repeat(10) { assertEquals("failed", client.rest("ping", "reader", "wrong")["status"]!!.toString().trim('"')) }
+        val limited = client.get("/rest/ping?u=reader&p=pw&v=1.16.1&c=test&f=json")
+        assertEquals(HttpStatusCode.TooManyRequests, limited.status)
+        assertTrue((limited.headers[HttpHeaders.RetryAfter]?.toLongOrNull() ?: 0L) in 1L..60L)
+        now += 61_000_000_000L
+        assertEquals("ok", client.rest("ping", "reader", "pw")["status"]!!.toString().trim('"'))
+        ctx.db.close()
     }
 
     @Test fun oversizedRestAndSignInBodiesAreRefused() = testApplication {
@@ -48,6 +59,7 @@ class CredentialSafetyTest {
         val huge = "a".repeat(2 * 1024 * 1024 + 16)
         assertEquals(HttpStatusCode.NotFound, client.post("/rest/noSuchMethod") { contentType(ContentType.Application.FormUrlEncoded); setBody(huge) }.status)
         assertEquals(HttpStatusCode.PayloadTooLarge, client.post("/rest/ping") { contentType(ContentType.Application.FormUrlEncoded); setBody("u=$huge") }.status)
+        assertEquals(HttpStatusCode.BadRequest, client.post("/rest/ping") { contentType(ContentType.Application.FormUrlEncoded); setBody((1..101).joinToString("&") { "k$it=1" }) }.status)
         assertEquals(HttpStatusCode.PayloadTooLarge, client.post("/oauth/token") { contentType(ContentType.Application.FormUrlEncoded); setBody("client_id=" + "a".repeat(65537)) }.status)
         ctx.db.close()
     }

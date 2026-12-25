@@ -114,23 +114,31 @@ object Envelope {
     }
 }
 
+/** Thrown when a caller or account has exceeded its password-guess limit. */
+internal class RateLimitedException(val retryAfterSeconds: Long) : RuntimeException("Too many attempts")
+
 /**
  * The `/rest` dispatcher. Every endpoint answers at `/rest/<name>` and `/rest/<name>.view`, by
  * GET or by POST with a form body (the `formPost` extension). Authentication is checked here once;
  * only `getOpenSubsonicExtensions` is open, as the OpenSubsonic spec requires.
  */
 class RestApi(private val users: Users, private val handlers: Map<String, Handler>, private val open: Set<String>, private val db: Db? = null, private val clientAddresses: com.legitimateapps.dulcet.server.auth.ClientAddresses = com.legitimateapps.dulcet.server.auth.ClientAddresses(),
-    private val auth: ApiAuth? = null) {
+    private val auth: ApiAuth? = null, private val clock: () -> Long = System::nanoTime) {
     private val log = LoggerFactory.getLogger(RestApi::class.java)
     private val failures = LinkedHashMap<String, Pair<Int, Long>>()
-    private fun blocked(peer: String): Boolean = synchronized(failures) {
-        val entry = failures[peer] ?: return@synchronized false
-        if (System.nanoTime() - entry.second >= 60_000_000_000L) { failures.remove(peer); false } else entry.first >= 10
+    private fun secondsLeft(started: Long, now: Long): Long =
+        ((60_000_000_000L - (now - started) + 999_999_999L) / 1_000_000_000L).coerceIn(1L, 60L)
+    private fun blocked(peer: String): Long? = synchronized(failures) {
+        val entry = failures[peer] ?: return@synchronized null
+        val now = clock()
+        if (now - entry.second >= 60_000_000_000L) { failures.remove(peer); null }
+        else if (entry.first >= 10) secondsLeft(entry.second, now) else null
     }
     private fun recordFailure(peer: String) = synchronized(failures) {
+        val now = clock()
         if (failures.size >= 4096 && peer !in failures) failures.remove(failures.keys.first())
-        val prior = failures[peer]?.takeIf { System.nanoTime() - it.second < 60_000_000_000L }
-        failures[peer] = ((prior?.first ?: 0) + 1) to (prior?.second ?: System.nanoTime())
+        val prior = failures[peer]?.takeIf { now - it.second < 60_000_000_000L }
+        failures[peer] = ((prior?.first ?: 0) + 1) to (prior?.second ?: now)
     }
 
     /** Wrong passwords for one account from everywhere, and the networks that got into it since the server started. */
@@ -140,15 +148,17 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
     }
 
     /** Somebody with many addresses is stopped here, and whoever was in before goes on listening meanwhile. */
-    private fun besieged(peer: String, account: String): Boolean = synchronized(guesses) {
-        val entry = guesses[account] ?: return@synchronized false
-        if (System.nanoTime() - entry.second >= 60_000_000_000L) { guesses.remove(account); false }
-        else entry.first >= ACCOUNT_GUESSES && "$peer $account" !in letIn
+    private fun besieged(peer: String, account: String): Long? = synchronized(guesses) {
+        val entry = guesses[account] ?: return@synchronized null
+        val now = clock()
+        if (now - entry.second >= 60_000_000_000L) { guesses.remove(account); null }
+        else if (entry.first >= ACCOUNT_GUESSES && "$peer $account" !in letIn) secondsLeft(entry.second, now) else null
     }
     private fun recordGuess(account: String) = synchronized(guesses) {
+        val now = clock()
         if (guesses.size >= 4096 && account !in guesses) guesses.remove(guesses.keys.first())
-        val prior = guesses[account]?.takeIf { System.nanoTime() - it.second < 60_000_000_000L }
-        guesses[account] = ((prior?.first ?: 0) + 1) to (prior?.second ?: System.nanoTime())
+        val prior = guesses[account]?.takeIf { now - it.second < 60_000_000_000L }
+        guesses[account] = ((prior?.first ?: 0) + 1) to (prior?.second ?: now)
     }
 
     fun install(route: Route) {
@@ -249,6 +259,10 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
                 is Reply.Envelope -> result.node
                 Reply.Handled -> return
             }
+        } catch (error: RateLimitedException) {
+            call.response.headers.append(io.ktor.http.HttpHeaders.RetryAfter, error.retryAfterSeconds.toString())
+            call.respondText("Too many attempts", ContentType.Text.Plain, HttpStatusCode.TooManyRequests)
+            return
         } catch (error: com.legitimateapps.dulcet.server.media.TranscodeBusyException) {
             call.response.headers.append(io.ktor.http.HttpHeaders.RetryAfter, "1")
             call.respondText("Transcode capacity reached", ContentType.Text.Plain, HttpStatusCode.TooManyRequests)
@@ -306,10 +320,9 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
         val token = one("t")
         val salt = one("s")
         val password = one("p")
-        if (blocked(peer)) throw SubsonicError.wrongCredentials
+        blocked(peer)?.let { throw RateLimitedException(it) }
         val account = hash(name.lowercase())
-        // Not as a wrong password: an app would ask its person to sign in again.
-        if (besieged(peer, account)) throw SubsonicError(0, "Too many attempts, try again in a minute")
+        besieged(peer, account)?.let { throw RateLimitedException(it) }
         val outcome = when {
             token != null && salt != null -> users.authenticateToken(name, token, salt)
             password != null -> users.authenticatePassword(name, password)

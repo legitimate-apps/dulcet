@@ -44,6 +44,11 @@ class TrustedProxyIntegrationTest {
 
         fun rest(password: String, headers: List<Pair<String, String>>): String {
             val response = request("/rest/ping?u=listener&p=$password&v=1.16.1&c=proxy-test&f=json", headers)
+            if (response.statusCode() == 429) {
+                val retry = response.headers().firstValue("Retry-After").orElse("0").toLongOrNull() ?: 0L
+                assertTrue(retry in 1L..60L, "Retry-After must be in 1..60, got $retry")
+                return "rate-limited"
+            }
             assertEquals(200, response.statusCode(), "REST auth errors retain the Subsonic transport contract")
             val root = Json.parseToJsonElement(response.body()).jsonObject["subsonic-response"]!!.jsonObject
             val status = root["status"]!!.jsonPrimitive.content
@@ -68,7 +73,7 @@ class TrustedProxyIntegrationTest {
         Fixture().use { fixture ->
             assertEquals("ok", fixture.rest("correct-password", forwarded("198.51.100.1")))
             fixture.lock { forwarded("198.51.100.${it + 1}") }
-            assertEquals("failed", fixture.rest("correct-password", forwarded("203.0.113.99")))
+            assertEquals("rate-limited", fixture.rest("correct-password", forwarded("203.0.113.99")))
         }
     }
 
@@ -76,7 +81,7 @@ class TrustedProxyIntegrationTest {
         Fixture("192.0.2.0/24").use { fixture ->
             assertEquals("ok", fixture.rest("correct-password", forwarded("198.51.100.1")))
             fixture.lock { forwarded("198.51.100.${it + 1}") }
-            assertEquals("failed", fixture.rest("correct-password", forwarded("203.0.113.99")))
+            assertEquals("rate-limited", fixture.rest("correct-password", forwarded("203.0.113.99")))
         }
     }
 
@@ -87,7 +92,7 @@ class TrustedProxyIntegrationTest {
             assertEquals("ok", fixture.rest("correct-password", first))
             fixture.lock { first }
             assertEquals("ok", fixture.rest("correct-password", other), "A failed client must not lock out its proxy's other clients")
-            assertEquals("failed", fixture.rest("correct-password", first), "The original client remains locked out")
+            assertEquals("rate-limited", fixture.rest("correct-password", first), "The original client remains locked out")
         }
     }
 
@@ -100,7 +105,7 @@ class TrustedProxyIntegrationTest {
             fun chain(prefix: Int, boundary: Int = 1) = listOf("X-Forwarded-For" to "203.0.113.$prefix, 198.51.100.$boundary, 10.1.2.3, 10.4.5.6")
             assertEquals("ok", fixture.rest("correct-password", chain(1)))
             fixture.lock { chain(it + 1) }
-            assertEquals("failed", fixture.rest("correct-password", chain(99)))
+            assertEquals("rate-limited", fixture.rest("correct-password", chain(99)))
             assertEquals("ok", fixture.rest("correct-password", chain(99, 2)))
         }
     }
@@ -117,7 +122,7 @@ class TrustedProxyIntegrationTest {
         Fixture("127.0.0.1,10.0.0.0/8").use { fixture ->
             fixture.lock { emptyList() }
             invalid.forEach { headers ->
-                assertEquals("failed", fixture.rest("correct-password", headers), "Invalid headers must retain the locked socket bucket: $headers")
+                assertEquals("rate-limited", fixture.rest("correct-password", headers), "Invalid headers must retain the locked socket bucket: $headers")
             }
             assertEquals("ok", fixture.rest("correct-password", listOf("CF-Connecting-IP" to "198.51.100.3")))
         }
@@ -126,11 +131,11 @@ class TrustedProxyIntegrationTest {
     @Test fun `equivalent IPv6 spellings and mapped IPv4 cannot evade REST lockout`() {
         Fixture("127.0.0.1").use { fixture ->
             fixture.lock { listOf("CF-Connecting-IP" to "2001:db8:0:0:0:0:0:1") }
-            assertEquals("failed", fixture.rest("correct-password", listOf("CF-Connecting-IP" to "2001:db8::1")))
-            assertEquals("failed", fixture.rest("correct-password", listOf("CF-Connecting-IP" to "2001:db8::2")), "One line has a whole /64 of addresses")
+            assertEquals("rate-limited", fixture.rest("correct-password", listOf("CF-Connecting-IP" to "2001:db8::1")))
+            assertEquals("rate-limited", fixture.rest("correct-password", listOf("CF-Connecting-IP" to "2001:db8::2")), "One line has a whole /64 of addresses")
             assertEquals("ok", fixture.rest("correct-password", listOf("CF-Connecting-IP" to "2001:db8:0:1::2")))
             fixture.lock { listOf("CF-Connecting-IP" to "198.51.100.1") }
-            assertEquals("failed", fixture.rest("correct-password", listOf("CF-Connecting-IP" to "::ffff:198.51.100.1")))
+            assertEquals("rate-limited", fixture.rest("correct-password", listOf("CF-Connecting-IP" to "::ffff:198.51.100.1")))
         }
     }
 
@@ -141,7 +146,8 @@ class TrustedProxyIntegrationTest {
             repeat(30) { network -> fixture.lock { from(network) } }
             assertEquals("ok", fixture.rest("correct-password", from(1000)))
             val stranger = fixture.request("/rest/ping?u=Listener&p=correct-password&v=1.16.1&c=proxy-test&f=json", from(1001))
-            assertTrue("\"code\":0" in stranger.body(), "Not a wrong password, which would end a sign-in: ${stranger.body()}")
+            assertEquals(429, stranger.statusCode(), "Not a wrong password, which would end a sign-in: ${stranger.body()}")
+            assertTrue((stranger.headers().firstValue("Retry-After").orElse("0").toLongOrNull() ?: 0L) in 1L..60L)
         }
     }
 
