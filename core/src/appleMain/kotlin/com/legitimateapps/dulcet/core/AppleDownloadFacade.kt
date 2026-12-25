@@ -377,10 +377,21 @@ public class AppleDownloadClient(
     private var identityRejected: Boolean
         get() = identityAuthorization.currentToken() == null
         set(value) { if (value) identityAuthorization.reject() }
+    private data class VerifiedIdentityConnection(
+        val connectionsVersion: Long,
+        val topologyGeneration: Long,
+        val routeBaseUrl: String?,
+        val routeGeneration: Long?,
+        val authorizationToken: Long?,
+    )
+    private var verifiedIdentityConnection: VerifiedIdentityConnection? = null
     internal var identityValidator: (suspend () -> DomainError?)? = null
 
     /** A known replacement stays closed until account negotiation constructs a new client. */
-    public fun rejectServerIdentity() { identityRejected = true }
+    public fun rejectServerIdentity() {
+        verifiedIdentityConnection = null
+        identityRejected = true
+    }
 
     /** False once the server's identity was rejected, also after a later one was accepted: that needs a new client. */
     public val isServerIdentityAccepted: Boolean get() = !identityRejected
@@ -499,13 +510,35 @@ public class AppleDownloadClient(
     internal suspend fun validateServerIdentity(): DomainError? {
         if (identityRejected) return DomainError.Protocol.ServerIdentityChanged
         check(!closed && !initializationFailed)
+        val connection = currentIdentityConnection()
         val validator = identityValidator
         val error = if (validator != null) validator() else ServerIdentityGate(requireNotNull(database).database, account.providerInstanceId,
             AccountConnectionRequest(account.normalizedBaseUrl, account.username, account.password, account.allowLocalHttp)).validate()
         currentCoroutineContext().ensureActive()
         if (error == DomainError.Protocol.ServerIdentityChanged) identityRejected = true
         // A probe suspended before a newer rejection cannot reopen the old client.
-        return if (identityRejected) DomainError.Protocol.ServerIdentityChanged else error
+        val resolved = if (identityRejected) DomainError.Protocol.ServerIdentityChanged else error
+        verifiedIdentityConnection = if (resolved == null && currentIdentityConnection() == connection) connection else null
+        return resolved
+    }
+
+    private suspend fun validateServerIdentityForPreparation(): DomainError? {
+        if (identityRejected) return DomainError.Protocol.ServerIdentityChanged
+        check(!closed && !initializationFailed)
+        val current = currentIdentityConnection()
+        if (verifiedIdentityConnection == current && current.authorizationToken != null) return null
+        return validateServerIdentity()
+    }
+
+    private fun currentIdentityConnection(): VerifiedIdentityConnection {
+        val selection = ConnectionRouteRegistry.selectionFor(account.normalizedBaseUrl, account.username)
+        return VerifiedIdentityConnection(
+            connectionsVersion = ConnectionNetworkEvents.connections(),
+            topologyGeneration = ConnectionNetworkEvents.generation(),
+            routeBaseUrl = selection.lease?.baseUrl,
+            routeGeneration = selection.lease?.generation,
+            authorizationToken = identityAuthorization.currentToken(),
+        )
     }
 
     // Acquire during configuration, never on a delayed old-account callback. A construction
@@ -1658,6 +1691,7 @@ public class AppleDownloadClient(
 
     /** Closes every network client while retaining the durable policy and local-file access. */
     public fun closeNetworkAccess() {
+        verifiedIdentityConnection = null
         try {
             requestClient?.close()
         } catch (_: Throwable) {
@@ -1722,7 +1756,7 @@ public class AppleDownloadClient(
                 )
             }
         }
-        val identityFailure = validateServerIdentity()
+        val identityFailure = validateServerIdentityForPreparation()
         requireReconciled()
         if (identityFailure == DomainError.Protocol.ServerIdentityChanged) {
             // Not this download's failure: it waits for the account's answer with its attempts left.
