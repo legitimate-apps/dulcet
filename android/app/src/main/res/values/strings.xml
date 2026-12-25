@@ -40,6 +40,8 @@
     <string name="streaming_disconnect">Disconnect</string>
     <string name="streaming_disconnect_ask">Disconnect %1$s?</string>
     <string name="streaming_sign_in">Sign in</string>
+    <string name="radio_discovery">Discovery</string>
+    <string name="radio_made_for_you">Made for You</string>
     <string name="streaming_hint_station">Hear new songs on this station</string>
     <string name="streaming_hint_title">Hear new songs</string>
     <string name="streaming_hint_connect">Connect a streaming service</string>

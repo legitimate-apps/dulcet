@@ -33,6 +33,7 @@ public class StreamingServicesSession internal constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var watching: Job? = null
     private var arriving: Job? = null
+    private var hasRead = false
     private val mutableState = MutableStateFlow(State())
     public val state: StateFlow<State> = mutableState.asStateFlow()
 
@@ -47,6 +48,8 @@ public class StreamingServicesSession internal constructor(
         val kinds: Map<String, StreamingServiceKind> = emptyMap(),
         /** The service being connected, from the tap to its end. */
         val connecting: String? = null,
+        /** A service was connected within the last minutes, here or elsewhere, and its first songs may still be looked for. */
+        val arriving: Boolean = false,
         val step: StreamingStep? = null,
         /** An answer is awaited. */
         val sending: Boolean = false,
@@ -115,7 +118,11 @@ public class StreamingServicesSession internal constructor(
     private fun take(page: StreamingServicesPage?) {
         if (page == null) return
         rememberStreamingServiceNames(page.about.associate { it.service to it.name })
+        val before = mutableState.value.connections.map { it.id }
+        val came = hasRead && page.service.any { it.working && it.id !in before }
+        hasRead = true
         mutableState.value = mutableState.value.copy(connections = page.service, available = page.available, more = page.more, kinds = page.about.associateBy { it.service })
+        if (page.service.isEmpty()) endArriving() else if (came) awaitNewSongs()
     }
 
     private suspend fun read(call: ((AndroidStreamingStepOutcome) -> Unit) -> Unit): StreamingStep? =
@@ -147,7 +154,7 @@ public class StreamingServicesSession internal constructor(
     /** Shows a step; true when there is nothing to wait for. */
     private fun show(now: StreamingStep): Boolean {
         when (now.type) {
-            "done" -> { end(); refresh(); awaitNewSongs() }
+            "done" -> { end(); refresh() }
             "failed" -> end(StreamingProblem.Refused(now.error))
             else -> {
                 mutableState.value = mutableState.value.copy(step = now, sending = false)
@@ -157,19 +164,26 @@ public class StreamingServicesSession internal constructor(
         return true
     }
 
-    /** A new service's first songs are found within seconds, and Discovery comes with them. */
+    /** A new service's first songs are found within seconds as a rule, and Discovery comes with them. */
     private fun awaitNewSongs() {
         arriving?.cancel()
+        mutableState.value = mutableState.value.copy(arriving = true)
         arriving = scope.launch {
             for (wait in NEW_SONGS_MILLIS) { delay(wait); radioChanged() }
+            mutableState.value = mutableState.value.copy(arriving = false)
         }
+    }
+
+    private fun endArriving() {
+        arriving?.cancel(); arriving = null
+        mutableState.value = mutableState.value.copy(arriving = false)
     }
 
     override fun close() { scope.cancel() }
 
     private companion object {
         const val STEP_READ_MILLIS = 2_000L
-        val NEW_SONGS_MILLIS = listOf(8_000L, 15_000L)
+        val NEW_SONGS_MILLIS = listOf(8_000L, 15_000L, 30_000L, 60_000L, 60_000L)
     }
 }
 

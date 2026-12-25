@@ -158,12 +158,12 @@ internal class ServiceHint(private val services: StreamingServicesSession, priva
         val playing = station ?: return
         renewing?.cancel()
         renewing = scope?.launch {
-            // The server answers as soon as one of them can be played, or after some seconds without.
-            repeat(8) {
+            // The server answers as soon as one of them can be played, or after some seconds without. Some services take minutes.
+            repeat(24) { turn ->
                 val finds = services.finds(playing.id)
                 if (finds?.brings == false) return@launch
                 if (finds?.song?.any { it.playable } == true) { renew(); return@launch }
-                delay(2_000)
+                delay(if (turn < 8) 2_000 else 10_000)
             }
         }
     }

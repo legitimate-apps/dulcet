@@ -45,6 +45,9 @@ internal object DulcetSpacing {
 
 /** Element sizes. Media rows follow the restyle spec: 56 dp art, 48 dp targets. */
 internal object DulcetSizes {
+    /** The dotted outline of what isn't there yet: a dot, and from one to the next. */
+    val outlineDot = 3.dp
+    val outlineDotSpacing = 8.dp
     /** Signing in with another device: the page's column, and the most a camera's picture is tall. */
     val joinPage = 560.dp
     val joinCamera = 420.dp
