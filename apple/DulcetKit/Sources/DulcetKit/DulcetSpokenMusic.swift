@@ -376,9 +376,15 @@ extension DulcetSystemActions {
         case .favourites: try await playFavourites(shuffle: shuffle, next: next)
         case .similar: try await playSimilar(next: next)
         case let .music(requests):
-            let choice = next == nil ? store?.notePlaybackChoice() : nil
+            if let next {
+                let session = try await readySession(patience: 0)
+                guard let store else { throw Failure.unavailable }
+                let sameQueue = store.currentQueueCheck()
+                guard let match = try await searchMusic(requests, in: session) else { throw Failure.notFound }
+                return try await add(match, next: next, in: session, into: sameQueue)
+            }
+            let choice = store?.notePlaybackChoice()
             guard let match = try await find(requests) else { throw Failure.notFound }
-            if let next { return try await add(match, next: next) }
             return try await play(match, shuffle: shuffle, repeats: repeats, after: choice)
         }
         if next == nil { await setRepeat(repeats) }
@@ -398,9 +404,9 @@ extension DulcetSystemActions {
         return match
     }
 
-    private func searchMusic(_ requests: [DulcetSpokenRequest]) async throws -> DulcetSpokenMatch? {
+    private func searchMusic(_ requests: [DulcetSpokenRequest], in known: DulcetLibrarySession? = nil) async throws -> DulcetSpokenMatch? {
         let deadline = ContinuousClock.now + Self.searchLimit
-        let session = try await readySession(patience: 0)
+        let session = if let known { known } else { try await readySession(patience: 0) }
         let looking = DulcetSpokenLooking(requests, session: session, deadline: deadline)
         defer { looking.end() }
 
@@ -492,7 +498,8 @@ extension DulcetSystemActions {
     func play(_ match: DulcetSpokenMatch, shuffle: Bool = false, repeats: DulcetRepeatMode? = nil, after choice: Int?) async throws {
         // Asking for an artist every morning shouldn't start with the same song every morning.
         let shuffle = shuffle || match.kind == .artist || match.kind == .genre
-        var songs = try await songs(of: match, startingQueue: true)
+        let session = try await readySession(patience: 0)
+        var songs = try await songs(of: match, in: session, startingQueue: true)
         Self.log.notice("start stage spoken songs \(songs.first.count, privacy: .public)")
         try enqueue(songs.first, kind: match.source, name: match.title, id: match.sourceID, shuffle: shuffle, after: choice)
         if let place = songs.genrePlace, let session = store?.librarySession {
@@ -528,9 +535,14 @@ extension DulcetSystemActions {
 
     /// "Play Hurt next."
     public func add(_ match: DulcetSpokenMatch, next: Bool) async throws {
+        let session = try await readySession(patience: 0)
         guard let store else { throw Failure.unavailable }
-        let sameQueue = store.currentQueueCheck()
-        let songs = try await songs(of: match)
+        try await add(match, next: next, in: session, into: store.currentQueueCheck())
+    }
+
+    private func add(_ match: DulcetSpokenMatch, next: Bool, in session: DulcetLibrarySession,
+                     into sameQueue: @escaping @MainActor () -> Bool) async throws {
+        let songs = try await songs(of: match, in: session)
         var tracks = songs.first
         if let rest = songs.rest { for await more in rest { tracks += more } }
         try enqueue(tracks, kind: match.source, name: match.title, id: match.sourceID, next: next, into: sameQueue)
@@ -543,8 +555,7 @@ extension DulcetSystemActions {
         var genrePlace: DulcetQueueFeeder.Place?
     }
 
-    private func songs(of match: DulcetSpokenMatch, startingQueue: Bool = false) async throws -> Songs {
-        let session = try await readySession(patience: 0)
+    private func songs(of match: DulcetSpokenMatch, in session: DulcetLibrarySession, startingQueue: Bool = false) async throws -> Songs {
         guard match.id.providerInstanceID == session.account?.providerInstanceID else { throw Failure.changedAccount }
         if match.kind == .song, let track = match.track ?? (lastFound?.id == match.id ? lastFound?.track : nil) { return .init(first: [track]) }
         if match.kind == .artist { return try await songs(ofArtist: match, in: session) }
