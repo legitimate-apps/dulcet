@@ -135,7 +135,6 @@ class ArtworkMetadataRegressionTest {
                 ByteArrayOutputStream().also { assertTrue(ImageIO.write(img, "png", it)) }.toByteArray()
             }
             Files.write(cover, red)
-            val coverMtime = Files.getLastModifiedTime(cover)
             c.ctx.scanner.scan()
             val user = c.ctx.users.create("listener", "password-long", false)
             val token = c.ctx.apiAuth.bootstrapPersonal(user, setOf("catalog:read"))
@@ -161,7 +160,6 @@ class ArtworkMetadataRegressionTest {
             // Add embedded art to the track while leaving cover.png untouched.
             val embeddedPic = c.root.resolve("embedded.png").also { Files.write(it, picture(0x0000ff)) }
             Fixtures.track(c.files[0], 0.2, c.tags(1), embeddedPic)
-            Files.setLastModifiedTime(cover, coverMtime)
             c.ctx.scanner.scan(force = true)
             assertNotNull(c.ctx.db.read { string("SELECT art_track_id FROM album WHERE id=?", albumId) })
 
