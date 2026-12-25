@@ -98,6 +98,7 @@ path where every tool can see it.
 | Phone, desktop and web apps | OAuth 2.1 authorization code with PKCE (`S256` only). The app opens the server's own sign-in page in a system browser or authentication session. |
 | TV, set-top box, command line | OAuth 2.0 device authorization grant (RFC 8628). The device shows a short code and a QR code; the person approves on their phone. |
 | An app that already keeps the account's password | `POST /session`, where `/capabilities` lists `dulcet.session`: user name, password and scopes in the body, the token endpoint's answer back. |
+| A new device, where another one is signed in | A key of its own, let in from the other device, where `/capabilities` lists `dulcet.deviceKeys` (below). |
 | Scripts and integrations | A personal access token, created by the user with `POST /me/tokens` or in the server's UI, with only the scopes it needs. |
 | AI agents (MCP clients) | The same OAuth flows, discovered through `/.well-known/oauth-protected-resource` (RFC 9728). |
 
@@ -132,6 +133,36 @@ account, grants `admin` and `wish:fulfil` only to administrators, and creates an
 listed under `GET /me/tokens` by the name the app gave, refreshed at `/oauth/token` with the same
 `clientId` as `client_id`, and ended by revoking it or by changing the password.
 
+**A key for each device (`dulcet.deviceKeys`).** A new device gets in through one that is in already, and nobody types a
+password. How the two find and prove each other is theirs, over the local network with a code or a QR code; the server only
+sees what comes after:
+
+1. The new device sends its name and kind to `POST /device-requests`. It gets a `secret`, which it shows nobody, and a `code`,
+   which it hands to the other device over the line the two have proven.
+2. The other device asks `GET /me/device-requests/{code}` who that is, shows it to its person, and answers with
+   `POST /me/device-requests/{code}` and `{"approve": true}` or `false`.
+3. The new device takes its key with `POST /device-requests/claim` and its `secret`. If the answer gets lost it asks again: the
+   key nobody received ends and it gets another. A request runs out after 5 minutes.
+
+The key (`dulcet_dk_…`) goes from the server to the device and nowhere else. It lasts until somebody ends it: with
+`DELETE /me/tokens/{id}` from any other device of that person, by a new password, or by a year without use. It isn't a child of the device
+that let it in (`letInBy` names that one), so taking out an old phone doesn't sign the TV out. It holds `catalog:read media:read user:read
+user:write user:delete plays:write devices`, never `account` or `admin`, and whoever lets a device in must hold all of these.
+It is apart from OAuth on purpose: no client can ask for such a key with a scope, and no page takes a password for one, so
+nobody can be sent a link to it.
+
+**The same key opens `/rest`** on a server that serves OpenSubsonic too: `Authorization: Bearer dulcet_dk_…` with `v`, `c` and `f`,
+and without `u`, `t`, `s`, `p` or `apiKey` (error 43). It may do there what the person may, which for an administrator includes `startScan`, `getUsers` and asking for
+somebody else by name in `getUser` and `getPlaylists`; nothing there changes a password or an account. It never stands in an address. A key that is no good
+answers error 44 with a `reason`:
+
+- `device-removed`: somebody took this device out, and the server has that on record. The app may forget what it holds.
+- `sign-in-again`: ended another way, or never seen, as after a restore from an older backup. The app asks for signing in
+  and deletes nothing. A bare `401` means no more than this either: any proxy can send one.
+
+Such failures never count towards locking an address, or one removed device would lock out a household. *Why a lasting key and
+not a pair of tokens:* a download can wait for Wi-Fi for hours and then starts with the header it was given.
+
 **Hardening.** The device grant's user codes carry at least 20 bits of entropy from an unambiguous
 alphabet, expire with the device code and lock after five wrong entries; the verification page
 shows the client's name, whether it is verified, and the scopes. The polling endpoint answers
@@ -150,6 +181,7 @@ rate-limited per address and per account. `/session`, `/oauth/token` and `/oauth
 - **Personal access tokens** (`dulcet_pat_…`) last until their chosen expiry (at most the server's
   maximum, `limits.maxTokenLifetimeDays`, 365 days on Dulcet Server; more answers `422`). `noExpiry` may be asked for only by a personal token or a
   first-party session, and the server may refuse it.
+- **Device keys** (`dulcet_dk_…`) last until they are ended, or for a year without use.
 - **Minted tokens stay inside their parent.** A token or webhook created through the API holds at
   most the scopes of the token that created it, and records it as `parentId`. Revoking an app's
   grant revokes everything created under it. *Why:* otherwise any app granted `account` could mint
@@ -174,6 +206,7 @@ tokens buy nothing and make revocation harder.
 | `plays:write` | Record plays and report now playing. Nothing else. |
 | `playlist:make` | Fetch playlist jobs for this account and hand back what a model made of them. A job carries what its model needs: what the listener plays and wrote about themselves, and tools to look through what they may hear. No other reading, no other writing. |
 | `wish:fulfil` | Fetch the albums people asked for and say what became of them. Nothing else: no reading the library, no names. Granted only to admins. |
+| `devices` | See what is signed in as this user, end it, and let in a new device. Never granted to an unverified client. |
 | `account` | Manage the user's own profile, tokens, app sessions and webhooks. Deleting the account also needs `user:delete` and a sign-in within the last 10 minutes. |
 | `admin` | Manage users, scans and settings. Granted only to admins. |
 | `offline_access` | Receive a refresh token. |

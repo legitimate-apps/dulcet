@@ -731,6 +731,163 @@ paths:
         default:
           $ref: '#/components/responses/Default'
 
+  /device-requests:
+    post:
+      tags: [Auth]
+      operationId: createDeviceRequest
+      summary: Ask for a key for this device
+      description: |
+        Offered where `/capabilities` lists `dulcet.deviceKeys`. The new device keeps `secret` to itself and hands `code` to a
+        device that is signed in, over a line the two have proven to each other. Runs out after 5 minutes.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, kind]
+              properties:
+                name: {type: string, maxLength: 60}
+                kind: {type: string, description: 'Known values: `phone`, `tablet`, `tv`, `computer`. Anything else is kept as `other`.'}
+            example: {name: Bedroom TV, kind: tv}
+      responses:
+        '201':
+          description: The request.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [secret, code, expiresIn]
+                properties:
+                  secret: {type: string}
+                  code: {type: string}
+                  expiresIn: {type: integer, description: Seconds.}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        default:
+          $ref: '#/components/responses/Default'
+
+  /device-requests/claim:
+    post:
+      tags: [Auth]
+      operationId: claimDeviceKey
+      summary: Take the key once somebody has said yes
+      description: |
+        `409` while nobody has answered, `403` after a no, `404` when the request ran out. Asked again, it ends the key it gave
+        before and gives another, for an answer that got lost on the way.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [secret]
+              properties:
+                secret: {type: string}
+      responses:
+        '200':
+          description: The device's own key.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [key, id, user]
+                properties:
+                  key: {type: string}
+                  id: {type: string, description: Its id under `/me/tokens`.}
+                  user:
+                    type: object
+                    required: [id, username]
+                    properties:
+                      id: {type: string}
+                      username: {type: string}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Default'
+        default:
+          $ref: '#/components/responses/Default'
+
+  /me/device-requests/{code}:
+    parameters:
+      - name: code
+        in: path
+        required: true
+        schema: {type: string}
+    get:
+      tags: [Account]
+      operationId: getDeviceRequest
+      summary: Who asks to be let in
+      description: Needs every scope a device's key holds, `devices` among them.
+      security:
+        - oauth2: [devices]
+        - personalToken: [devices]
+      responses:
+        '200':
+          description: The device, and what its key would hold.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [name, kind, expiresAt, scopes]
+                properties:
+                  name: {type: string}
+                  kind: {type: string}
+                  expiresAt: {type: string, format: date-time}
+                  scopes:
+                    type: array
+                    items: {type: string}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Default'
+    post:
+      tags: [Account]
+      operationId: answerDeviceRequest
+      summary: Let a device in, or not
+      description: Needs every scope a device's key holds, `devices` among them.
+      security:
+        - oauth2: [devices]
+        - personalToken: [devices]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [approve]
+              properties:
+                approve: {type: boolean}
+      responses:
+        '204':
+          description: Answered.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Default'
+
   /me:
     get:
       tags: [Account]
@@ -870,6 +1027,8 @@ paths:
       security:
         - oauth2: [account]
         - personalToken: [account]
+        - oauth2: [devices]
+        - personalToken: [devices]
       parameters:
         - $ref: '#/components/parameters/Cursor'
         - $ref: '#/components/parameters/Limit'
@@ -967,6 +1126,8 @@ paths:
       security:
         - oauth2: [account]
         - personalToken: [account]
+        - oauth2: [devices]
+        - personalToken: [devices]
       parameters:
         - name: tokenId
           in: path
@@ -6944,6 +7105,7 @@ components:
             user:delete: Delete playlists and playlist entries, remove My Library members, delete plays. Granted separately from user:write.
             plays:write: Record plays and report now playing. Nothing else.
             wish:fulfil: Fetch the albums people asked for and report what became of them. Never says who asked. Only granted to admins.
+            devices: See what is signed in as this user, end it, and let in a new device. Never granted to an unverified client.
             account: Manage the user's profile, personal access tokens, app sessions and webhooks. Never granted to an unverified client.
             admin: Manage users, scans and server settings. Only granted to admins.
             'playlist:make': Fetch playlist jobs for this account and hand back what a model made of them. Nothing else.
@@ -7764,7 +7926,7 @@ components:
               required: [id, kind, scopes]
               properties:
                 id: {type: string}
-                kind: {type: string, description: 'Known values: `oauth`, `personal`.'}
+                kind: {type: string, description: 'Known values: `oauth`, `personal`, `device`.'}
                 scopes:
                   type: array
                   items: {type: string}
@@ -7873,7 +8035,7 @@ components:
       required: [id, kind, name, scopes, createdAt]
       properties:
         id: {type: string}
-        kind: {type: string, description: 'Known values: `personal`, `oauth`.'}
+        kind: {type: string, description: 'Known values: `personal`, `oauth`, `device`.'}
         name: {type: string}
         clientName: {type: string}
         scopes:
@@ -7884,6 +8046,8 @@ components:
         expiresAt: {type: [string, 'null'], format: date-time}
         hint: {type: string, description: 'The first characters of the secret, to recognise it.'}
         parentId: {type: [string, 'null'], description: The grant or token this one was created under; it is revoked with it.}
+        deviceKind: {type: [string, 'null'], description: 'For `device`. Known values: `phone`, `tablet`, `tv`, `computer`, `other`.'}
+        letInBy: {type: [string, 'null'], description: 'For `device`: the id of what let it in. It is not revoked with that one.'}
 
     TokenPage:
       allOf:
