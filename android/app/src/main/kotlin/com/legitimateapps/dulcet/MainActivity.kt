@@ -1,6 +1,9 @@
 package com.legitimateapps.dulcet
 
+import com.legitimateapps.dulcet.join.NewDevices
+import com.legitimateapps.dulcet.join.added
 import com.legitimateapps.dulcet.join.joinWorks
+import com.legitimateapps.dulcet.join.title
 import com.legitimateapps.dulcet.join.here
 import androidx.compose.runtime.saveable.rememberSaveable
 import android.content.Intent
@@ -42,6 +45,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -197,6 +205,42 @@ private fun JoinNotices(joining: JoinViewModel?, account: AccountConnectViewMode
     }
     val notice by joining.notice.collectAsStateWithLifecycle()
     notice?.let { JoinNotice(it) { joining.notice.value = null } }
+    val status = account.state.collectAsStateWithLifecycle().value.status
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, status is AccountConnectStatus.Connected) {
+        if (status is AccountConnectStatus.Connected) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { joining.newDevices.watch() }
+    }
+    val new by joining.newDevices.asking.collectAsStateWithLifecycle()
+    new?.let { NewDeviceQuestion(it, joining) }
+}
+
+/** Somebody was let in as this person, on another device. */
+@Composable
+private fun NewDeviceQuestion(question: NewDevices.Question, joining: JoinViewModel) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val device = question.device
+    val failed = stringResource(SharedR.string.devices_remove_failed)
+    fun answer(remove: Boolean) = joining.viewModelScope.launch { if (!joining.newDevices.answered(remove)) joining.notice.value = failed }
+    val on = device.added().orEmpty()
+    val by = device.letInBy
+    androidx.compose.material3.AlertDialog(
+        // A tap beside it isn't an answer.
+        onDismissRequest = {},
+        modifier = Modifier.testTag("devices.new"),
+        title = { Text(stringResource(SharedR.string.devices_new_title, device.title(context))) },
+        text = {
+            Text(if (by.isNullOrBlank()) stringResource(SharedR.string.devices_new_body, on, question.username)
+                else stringResource(SharedR.string.devices_new_body_by, by, on, question.username))
+        },
+        confirmButton = {
+            androidx.compose.material3.TextButton({ answer(remove = false) }, Modifier.testTag("devices.new.keep")) { Text(stringResource(SharedR.string.devices_new_keep)) }
+        },
+        dismissButton = {
+            androidx.compose.material3.TextButton({ answer(remove = true) }, Modifier.testTag("devices.new.remove")) {
+                Text(stringResource(SharedR.string.devices_remove), color = MaterialTheme.colorScheme.error)
+            }
+        },
+    )
 }
 
 @Composable

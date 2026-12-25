@@ -35,6 +35,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.OutlinedButton
 import androidx.tv.material3.Text
 import com.legitimateapps.dulcet.core.AccountConnectionRequest
 import com.legitimateapps.dulcet.core.AndroidOwnDevice
@@ -91,11 +92,11 @@ internal fun TvJoinPanel(onSignedIn: (JoinArrival.SignedIn) -> Unit, onPassword:
         }
     }
     val ended = (step as? JoinNewDevice.Step.Ended)?.let { joinEndedWords(context, it.arrival, here.me, there = null) }
-    TvJoinPanelContent(shown, step == JoinNewDevice.Step.SigningIn, ended, here.me.kind.here(context), modifier)
+    TvJoinPanelContent(shown, step == JoinNewDevice.Step.SigningIn, ended, here.me.kind.here(context), here.television::newCode, modifier)
 }
 
 @Composable
-internal fun TvJoinPanelContent(shown: JoinNewDevice.Shown?, signingIn: Boolean, ended: String?, here: String, modifier: Modifier = Modifier) {
+internal fun TvJoinPanelContent(shown: JoinNewDevice.Shown?, signingIn: Boolean, ended: String?, here: String, newCode: () -> Unit, modifier: Modifier = Modifier) {
     if (shown == null && !signingIn) return
     val colors = MaterialTheme.colorScheme
     Column(modifier.testTag("tv.join.panel"), verticalArrangement = Arrangement.spacedBy(TvSpacing.m)) {
@@ -109,6 +110,7 @@ internal fun TvJoinPanelContent(shown: JoinNewDevice.Shown?, signingIn: Boolean,
         if (shown != null && !signingIn) {
             // The digits first: with large text the page may end inside the square, and nothing here takes the remote down to it.
             shown.code?.let { TvJoinDigits(it, MaterialTheme.typography.headlineLarge) }
+                ?: OutlinedButton(newCode, Modifier.testTag("tv.join.newCode")) { Text(stringResource(SharedR.string.join_new_code)) }
             JoinSquare(shown.ticket, TV_JOIN_SQUARE)
         }
     }
