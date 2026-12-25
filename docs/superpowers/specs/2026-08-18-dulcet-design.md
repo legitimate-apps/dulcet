@@ -3089,7 +3089,7 @@ Dulcet reconnects automatically when the server is reachable; shelves do not rep
 Credential storage, sign-out, query-string privacy, the two clocks and the background-download
 exception are unchanged. Downloads previously requested continue independently of a connection;
 Apple reconciles and schedules queued/interrupted rows at saved launch, including complete/stale
-rows whose file is missing or whose credential generation changed. Android's worker continues only
+rows whose file is missing. Android's worker continues only
 requested rows, including the song read needed to file a queued track, and launch reconciliation
 reads local state. Plays and other outboxes drain after the reconnect permits sends (§15.3, §18.6),
 and playback restoration follows §18.10 without waiting to paint the restored queue. A missing, malformed, or unreadable active item enters the credential-persistence error
@@ -3565,6 +3565,7 @@ and reconciliation against a changed server item. The platform owns the **execut
   requests must match the current policy. Wi-Fi-only downloads restart without opaque resume
   data. With no network, known tracks and albums with known songs can still queue a download.
 - **Credential change mid-flight** invalidates outstanding tasks; the reconciler re-issues them.
+  Finished files stay as they are: they belong to the account, not to its password.
 - **Server-side change** (duration or size changed since download) is detected at the next sync and
   marks the file stale; stale files still play but are flagged for re-download. **Revision 104:**
   there is no next sync. The change is detected when the track's album is next read live, and after
@@ -8951,6 +8952,9 @@ what somebody asked for goes first, and says "Not Enough Space" when it doesn't 
 the system answered 0 to both of its questions, so the plain figure stands in there. The account's own 10 GiB is gone wherever the
 system answers: it kept part of a larger library offline and nothing said why. Turning Automatic Downloads off removed what had
 come by itself without a word; it now asks first, with the number of songs and their size.
+OBSERVED on an iPhone: signing in with a new password queued all 188 finished songs again and loaded 8 GB anew; finished files now
+stay (§15). And an album's Download passed over songs that had come by themselves, so one of them went when Automatic Downloads was
+turned off; it now asks for every song, and what it names is the listener's own.
 
 **2026-12-25 — Dulcet Server reads a started song whole (§12.5, §30).** OBSERVED on an iPhone 11 Pro Max in CarPlay at 780 kbit/s
 while other jobs read the disks the music lies on: four pieces of one song got no first byte for 3 s and more, on new connections
