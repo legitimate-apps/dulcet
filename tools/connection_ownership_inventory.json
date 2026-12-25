@@ -345,6 +345,12 @@
       "source": "account.normalizedBaseUrl"
     },
     {
+      "file": "core/src/androidMain/kotlin/com/legitimateapps/dulcet/core/AndroidDeviceAccess.kt",
+      "kind": "transport_snapshot",
+      "type": "AuthenticatedEndpointCredentials",
+      "source": "account.serverUrl"
+    },
+    {
       "file": "core/src/appleMain/kotlin/com/legitimateapps/dulcet/core/AppleServerAdministrationFacade.kt",
       "kind": "transport_snapshot",
       "type": "AuthenticatedEndpointCredentials",

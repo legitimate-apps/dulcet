@@ -218,3 +218,9 @@ internal val TV_RAIL_WIDTH = 300.dp
 
 /** The gap between a two-pane root's rail and its content pane. */
 internal val TV_PANE_GAP = TvSpacing.xl
+
+/** The square code on a new television's first page, read from the couch by a phone's camera. */
+internal val TV_JOIN_SQUARE = 168.dp
+
+/** The words and digits of Add a device: a line's length, not the page's. */
+internal val TV_JOIN_TEXT = 640.dp

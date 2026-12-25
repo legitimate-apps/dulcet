@@ -61,6 +61,8 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.glance.appwidget)
     implementation(libs.media3.session)
+    // Reads the square code on a new television. It works without any Google service on the phone.
+    implementation(libs.zxing.core)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 

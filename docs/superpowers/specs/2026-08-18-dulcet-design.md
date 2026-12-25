@@ -6984,6 +6984,8 @@ A sealed hierarchy in the core, mapped from the wire in exactly one place:
   return others.
 - `Auth.InvalidCredentials | DeviceRemoved | TokenAuthUnsupported | Forbidden | UnsupportedAuthenticationChallenge |
   CrossOriginRedirectRejected`
+  `DeviceRemoved` is code 44 with the reason `device-removed`: `InvalidCredentials` with another sentence. No refusal makes
+  an app delete anything by itself. The account stays, downloaded music plays, and signing out deletes it as always.
 - `Capability.Unsupported(featureId)` — carries a closed feature-id enum so the UI can say which
   capability is missing.
   **OBSERVED 2026-09-25 from source:** the account-connect path never constructs it. The only
@@ -8976,7 +8978,7 @@ a device out works with its next request, and the server stops sending it a song
 the server has that on record; a changed password, a year without use and a key it has never seen are `sign-in-again`, and nothing may
 be deleted for those. Failures with such a key don't lock an address. Name and password work as before. Three columns came to `api_grant` and three to
 `api_authorization`; the schema stays 16. OBSERVED: the server before this one and this one took turns on the same data, and a key the older one ended is `sign-in-again` here. OBSERVED on macOS 15.8.1: a
-background download sends the header and keeps it when it resumes, and URLSession drops it on every redirect, to the same host too. No app uses it yet.
+background download sends the header and keeps it when it resumes, and URLSession drops it on every redirect, to the same host too. The apps use these keys since 2026-12-25.
 
 **2026-12-24 — The next song survives a short server fault, and a song that waits keeps the display (§12.8, §12.9,
 §12.10).** OBSERVED on an iPhone 11 Pro Max in CarPlay: a 502 from the proxy 35 s before a song's turn threw the

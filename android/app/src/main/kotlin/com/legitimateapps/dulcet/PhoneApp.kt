@@ -251,7 +251,7 @@ internal fun PhoneApp(
                 publications.firstOrNull()?.let { publication ->
                     val connection = library.connection.value
                     val offline = connection is LibraryConnectionState.Offline ||
-                        (connection as? LibraryConnectionState.Failed)?.error is DomainError.Auth.InvalidCredentials
+                        (connection as? LibraryConnectionState.Failed)?.error.refusesSignIn
                     val playable = if (onlyDownloaded || offline) publication.copy(items = publication.items.filter {
                         (it as? AndroidLibraryItem.Track)?.playability == AndroidLibraryPlayability.Downloaded
                     }) else publication
@@ -327,7 +327,7 @@ internal fun PhoneApp(
                 val downloads = rememberDownloadStatuses()
                 val connection by library.connection.collectAsState()
                 val restricted = connection is LibraryConnectionState.Offline ||
-                    (connection as? LibraryConnectionState.Failed)?.error is DomainError.Auth.InvalidCredentials
+                    (connection as? LibraryConnectionState.Failed)?.error.refusesSignIn
                 PhoneDiscoverPlaylist(discoverSession, route.removePrefix("discoverPlaylist:"), actions, discoverMemory,
                     downloadedOnly = restricted,
                     isDownloaded = { ref -> ref.providerInstanceId == provider && downloads[ref.id]?.playsOffline == true },

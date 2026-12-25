@@ -543,7 +543,7 @@ internal enum class ServerNoticeCondition(val tone: NoticeTone, val titleResourc
 
 internal fun serverNoticeCondition(error: DomainError?): ServerNoticeCondition = when (error) {
     DomainError.Transport.Unreachable -> ServerNoticeCondition.Unreachable
-    is DomainError.Auth.InvalidCredentials -> ServerNoticeCondition.Refused
+    is DomainError.Auth.InvalidCredentials, is DomainError.Auth.DeviceRemoved -> ServerNoticeCondition.Refused
     else -> ServerNoticeCondition.Failed
 }
 
@@ -560,7 +560,7 @@ internal fun ServerStateNotice(
     bottomGap: Dp = DulcetSpacing.s,
 ) {
     val refused = condition == ServerNoticeCondition.Refused
-    val openAccount = LocalOpenAccount.current
+    val signIn = LocalAccountActions.current?.signInAgain ?: LocalOpenAccount.current
     val resources = libraryResources()
     val body = if (refused) stringResource(R.string.library_notice_sign_in)
         else stringResource(R.string.library_notice_device_music)
@@ -580,8 +580,8 @@ internal fun ServerStateNotice(
         modifier = Modifier.padding(start = DulcetSpacing.pageGutter, end = DulcetSpacing.pageGutter,
             top = DulcetSpacing.s, bottom = bottomGap),
         body = detail,
-        actionLabel = if (refused) openAccount?.let { stringResource(SharedR.string.library_sign_in_again) } else action,
-        onAction = if (refused) openAccount ?: {} else onAction, actionTag = actionTag, titleTag = lineTag,
+        actionLabel = if (refused) signIn?.let { stringResource(SharedR.string.library_sign_in_again) } else action,
+        onAction = if (refused) signIn ?: {} else onAction, actionTag = actionTag, titleTag = lineTag,
     )
 }
 

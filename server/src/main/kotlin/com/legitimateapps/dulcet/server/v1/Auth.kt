@@ -317,7 +317,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             val password=if(proof==null) text("password",1024) else "".also { if("password" in b) throw ApiProblem(400,"invalid-request") };val client=text("clientId",200);val name=text("name",100)
             val requested=(b["scopes"] as? JsonArray)?.map { (it as? JsonPrimitive)?.takeIf { value -> value.isString }?.content ?: throw ApiProblem(400,"invalid-request") }?.toSet() ?: throw ApiProblem(400,"invalid-request")
             if(requested.isEmpty() || !SCOPES.containsAll(requested)) throw ApiProblem(422,"invalid-request")
-            // What somebody who reads along could take over is no more than a device's own key may do, and no longer than an hour.
+            // What somebody who reads along could take over is no more than a device's own key may do. This session ends within the hour; a device let in with it stays until somebody removes it.
             if(proof!=null && !DEVICE_SCOPES.containsAll(requested)) throw ApiProblem(403,"permission-denied")
             limitedUser(call,username.lowercase())
             val fresh=proof!=null && synchronized(challenges) { challenges.remove(proof.first) }?.let { it>clock() } ?: false

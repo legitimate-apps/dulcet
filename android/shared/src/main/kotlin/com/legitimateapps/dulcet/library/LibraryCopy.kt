@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.library
 
+import com.legitimateapps.dulcet.refusesSignIn
 import android.content.res.Resources
 import android.text.format.DateUtils
 import androidx.compose.runtime.Composable
@@ -145,7 +146,7 @@ public fun Resources.artistAlbumCount(groups: List<String>): String? {
 public fun Resources.connectionLine(state: LibraryConnectionState): String? = when {
     state !is LibraryConnectionState.Failed || !state.readerOffline -> null
     // A refusal is an answer, not a failure to connect, and its own words say so.
-    state.error is DomainError.Auth.InvalidCredentials -> errorPhrase(state.error).asLeadingSentence()
+    state.error.refusesSignIn -> errorPhrase(state.error ?: DomainError.Auth.InvalidCredentials).asLeadingSentence()
     else -> getString(R.string.library_connection_failed, state.error?.let { errorPhrase(it) } ?: getString(R.string.library_reason_internal))
 }
 
@@ -250,7 +251,8 @@ public fun Resources.outcomeLines(outcomes: Map<LibraryOutcomeKey, AndroidLibrar
  */
 internal fun Resources.heldPhrase(error: DomainError): String = getString(
     when {
-        error == DomainError.Auth.InvalidCredentials || error == DomainError.Auth.DeviceRemoved -> R.string.library_error_credentials
+        error == DomainError.Auth.InvalidCredentials -> R.string.library_error_credentials
+        error == DomainError.Auth.DeviceRemoved -> R.string.library_error_removed
         error is DomainError.Auth -> R.string.library_error_access_refused
         error is DomainError.Server.HttpStatus && (error.status == 403 || error.status == 407) ->
             R.string.library_error_access_refused
@@ -263,7 +265,8 @@ public fun Resources.errorPhrase(error: DomainError): String = getString(
         DomainError.Transport.Unreachable, DomainError.Transport.Cancelled -> R.string.library_error_unreachable
         DomainError.Transport.Timeout -> R.string.library_error_timeout
         DomainError.Protocol.ServerIdentityChanged -> R.string.account_identity_changed_message
-        DomainError.Auth.InvalidCredentials, DomainError.Auth.DeviceRemoved -> R.string.library_error_credentials
+        DomainError.Auth.InvalidCredentials -> R.string.library_error_credentials
+        DomainError.Auth.DeviceRemoved -> R.string.library_error_removed
         DomainError.Auth.Forbidden -> R.string.library_error_forbidden
         is DomainError.Server.Busy -> R.string.library_error_busy
         is DomainError.Security.TlsUntrusted -> R.string.library_error_tls

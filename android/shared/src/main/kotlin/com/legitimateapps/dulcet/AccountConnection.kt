@@ -27,6 +27,41 @@ public suspend fun connectAndSaveAccount(
     stillWanted: () -> Boolean = { true },
     replacement: AccountReplacement? = null,
     checkLibrary: suspend (StoredAccount, AccountConnectionRequest) -> DomainError? = store::checkLibrary,
+    /** Hears of every device key that nobody holds after this: one that wasn't saved, and one that another took the place of. */
+    endKey: (AccountConnectionRequest) -> Unit = {},
+): AccountConnectOutcome {
+    val before = heldKeys(store).orEmpty()
+    var outcome: AccountConnectOutcome? = null
+    try {
+        return connectAndSave(request, connect, store, stillWanted, replacement, checkLibrary).also { outcome = it }
+    } finally {
+        // The server may just be out of reach; then the same key is tried again from the form.
+        val again = (outcome as? AccountConnectOutcome.Failed)?.error is DomainError.Transport
+        heldKeys(store)?.let { now ->
+            (before + request).filter { key -> isDeviceKey(key.password) && now.none { it.password == key.password } && !(again && key == request) }
+                .distinct().forEach(endKey)
+        }
+    }
+}
+
+/** Null when what is saved can't be read: then nothing is known to be nobody's. */
+private fun heldKeys(store: AccountCredentialStore): List<AccountConnectionRequest>? = try {
+    val saved = store.savedAccounts()
+    // An account that can't be read just now is left out of the list.
+    if (saved.size != store.savedAccountIds().size) null
+    else (saved + listOfNotNull(store.load())).filter { it.holdsDeviceKey }
+        .map { AccountConnectionRequest(it.serverUrl, it.username, it.password, it.allowLocalHttp) }
+} catch (_: CredentialStoreException) {
+    null
+}
+
+private suspend fun connectAndSave(
+    request: AccountConnectionRequest,
+    connect: suspend (AccountConnectionRequest) -> AccountConnectionResult,
+    store: AccountCredentialStore,
+    stillWanted: () -> Boolean,
+    replacement: AccountReplacement?,
+    checkLibrary: suspend (StoredAccount, AccountConnectionRequest) -> DomainError?,
 ): AccountConnectOutcome {
     // Preserve the selection snapshot across authentication. The confirmed canonical principal,
     // origin and server identity decide continuity; typed case and password refresh do not.

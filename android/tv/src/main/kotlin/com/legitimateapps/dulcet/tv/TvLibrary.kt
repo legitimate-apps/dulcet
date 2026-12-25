@@ -1,6 +1,10 @@
 package com.legitimateapps.dulcet.tv
 
 import androidx.compose.ui.semantics.disabled
+import com.legitimateapps.dulcet.refusesSignIn
+import com.legitimateapps.dulcet.join.listsDevices
+import com.legitimateapps.dulcet.join.joinWorks
+import androidx.compose.runtime.produceState
 import com.legitimateapps.dulcet.displayReleaseYear
 import com.legitimateapps.dulcet.library.trackDisplayTitle
 import com.legitimateapps.dulcet.library.playPlaylist
@@ -242,6 +246,8 @@ internal const val ROUTE_MOST_PLAYED = "mostPlayed"
 internal const val ROUTE_ACCOUNT = "account"
 internal const val ROUTE_CONNECTIONS = "account.connections"
 internal const val ROUTE_STORAGE = "account.storage"
+internal const val ROUTE_ADD_DEVICE = "account.devices.add"
+internal const val ROUTE_DEVICES = "account.devices"
 internal const val ROUTE_PINNED = "pinned"
 internal const val ROUTE_RECENTLY_ADDED = "recentlyAdded"
 internal const val ROUTE_RECENTLY_PLAYED = "recentlyPlayed"
@@ -405,6 +411,8 @@ internal fun TvLibraryEntry(
                                     top == ROUTE_ACCOUNT -> TvAccountScreen(account, navigator)
                                     top == ROUTE_CONNECTIONS -> TvConnectionsScreen()
                                     top == ROUTE_STORAGE -> TvStorageScreen()
+                                    top == ROUTE_ADD_DEVICE -> TvAddDeviceScreen(leave = navigator.back)
+                                    top == ROUTE_DEVICES -> TvDevicesScreen()
                                     top.startsWith(PLAYLIST_FOLDER) ->
                                         TvPlaylistsGrid(account, session, navigator, folder = top.removePrefix(PLAYLIST_FOLDER))
                                     top.startsWith(PLAYLIST) ->
@@ -694,6 +702,9 @@ internal fun TvAccountScreen(account: SearchAccount, navigator: TvNavigator) {
     val actions = LocalTvAccountActions.current
     // The page opens on its first server row when there is one, else its first settings row.
     val hasServerRows = actions?.saved == true && (actions.savedServers.isNotEmpty() || actions.addServer != null)
+    val canHelp = joinWorks && LocalTvHelping.current != null
+    val context = LocalContext.current
+    val lists by produceState(false, canHelp) { value = canHelp && listsDevices(context) == true }
     // With the remote on Sign out the page rests at its foot, where Add server would sit ghosted in the top fade.
     TvSettingsPage("account.surface", footRoom = 20.dp) {
         item {
@@ -711,6 +722,14 @@ internal fun TvAccountScreen(account: SearchAccount, navigator: TvNavigator) {
                 if (hasServerRows) TvSettingsHeader(stringResource(R.string.tv_settings_servers))
                 TvSavedServerList(defaultFocus = true)
                 TvSettingRow(stringResource(R.string.tv_connections), "account.connections", chevron = true) { navigator.open(ROUTE_CONNECTIONS) }
+            }
+        }
+        if (canHelp) item {
+            Column(verticalArrangement = Arrangement.spacedBy(TvSpacing.xs)) {
+                TvSettingsHeader(stringResource(SharedR.string.devices_title))
+                TvSettingRow(stringResource(SharedR.string.join_add), "account.devices.add", chevron = true) { navigator.open(ROUTE_ADD_DEVICE) }
+                // Only where the server gives each device a key of its own.
+                if (lists) TvSettingRow(stringResource(SharedR.string.devices_title), "account.devices", chevron = true) { navigator.open(ROUTE_DEVICES) }
             }
         }
         item { TvStreamingQuality(defaultFocus = !hasServerRows) }
@@ -1144,7 +1163,7 @@ private fun TvConnectionFailure(
     modifier: Modifier = Modifier,
     actionModifier: Modifier = Modifier,
 ) {
-    val refused = (connection as? LibraryConnectionState.Failed)?.error is DomainError.Auth.InvalidCredentials
+    val refused = (connection as? LibraryConnectionState.Failed)?.error.refusesSignIn
     TvRecoveryNotice(line, "library.connection", "library.connection.retry", refused, retry, modifier, actionModifier)
 }
 
@@ -1561,7 +1580,7 @@ internal fun TvListStatus(
     } else null
     val failure = cachedFailure ?: unavailable
     if (failure != null && !LocalTvPageConnectionShown.current) {
-        val refused = (failure as? AndroidLibraryUnavailableReason.Failed)?.error is DomainError.Auth.InvalidCredentials
+        val refused = (failure as? AndroidLibraryUnavailableReason.Failed)?.error.refusesSignIn
         val signInAgain = LocalTvSignInAgain.current
         val unreachableReason = if (ongoingServerFailure) stringResource(R.string.tv_server_unreachable) else null
         val line = if (cachedFailure != null && publication.items.isNotEmpty()) {
@@ -1595,7 +1614,7 @@ private fun Resources.albumNotice(publication: AndroidLibraryPublication, refres
     val error = (cached as? AndroidLibraryCachedReason.Failed)?.error
         ?: (unavailable as? AndroidLibraryUnavailableReason.Failed)?.error
     val line = when {
-        error is DomainError.Auth.InvalidCredentials ->
+        error != null && error.refusesSignIn ->
             unavailableLine(AndroidLibraryUnavailableReason.Failed(error), LibrarySubject.Album)
         refreshFailed && publication.items.isNotEmpty() -> freshnessLine(freshness)
         unavailable != null -> unavailableLine(unavailable, LibrarySubject.Album)
@@ -1607,7 +1626,7 @@ private fun Resources.albumNotice(publication: AndroidLibraryPublication, refres
         publication.itemsState == AndroidLibraryItemsState.Unavailable -> "album.tracks.unavailable"
         else -> "album.freshness"
     }
-    return line?.let { TvAlbumNotice(it, tag, error is DomainError.Auth.InvalidCredentials) }
+    return line?.let { TvAlbumNotice(it, tag, error.refusesSignIn) }
 }
 
 /** The album header's metadata line: the year, how many songs, how long they run. */
