@@ -1402,8 +1402,7 @@ public class AppleDownloadClient(
                 }
             }
             requireNotNull(offline).setProtectedIdentities(
-                requireNotNull(engine).records(account.providerInstanceId)
-                    .filter { it.identity.rawId in ids }.map { it.identity }.toSet() +
+                ids.flatMap { requireNotNull(engine).recordsForItem(account.providerInstanceId, it) }.map { it.identity }.toSet() +
                     protectedStreamIdentities,
             )
         } catch (_: Throwable) { }
