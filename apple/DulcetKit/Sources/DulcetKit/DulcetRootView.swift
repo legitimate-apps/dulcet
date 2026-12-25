@@ -594,6 +594,7 @@ private struct DulcetTVPlayerCover: View {
 
 /// Holds remote focus inside a pushed page while it has no focusable control of its own
 /// (loading, offline, or gone), so Menu pops the page instead of leaving the app from the bar.
+/// Only where the system lost the focus: a person who presses Up for the bar gets there.
 private struct DulcetTVPushedPageFocus: UIViewRepresentable {
     let isTop: Bool
     func makeUIView(context: Context) -> CatchView { CatchView(isTop: isTop) }
@@ -624,7 +625,7 @@ private struct DulcetTVPushedPageFocus: UIViewRepresentable {
         }
 
         override func shouldUpdateFocus(in context: UIFocusUpdateContext) -> Bool {
-            if holding, context.previouslyFocusedView === self,
+            if holding, context.previouslyFocusedView === self, context.focusHeading.isEmpty,
                let next = context.nextFocusedView, let pageView = page?.view, !next.isDescendant(of: pageView) {
                 return false
             }
@@ -651,6 +652,7 @@ private struct DulcetTVPushedPageFocus: UIViewRepresentable {
 
         @objc private func focusMoved(_ notification: Notification) {
             guard let update = notification.userInfo?[UIFocusSystem.focusUpdateContextUserInfoKey] as? UIFocusUpdateContext else { return }
+            guard update.focusHeading.isEmpty else { holding = false; return }
             catchIfOutsidePage(focused: update.nextFocusedView)
         }
 
