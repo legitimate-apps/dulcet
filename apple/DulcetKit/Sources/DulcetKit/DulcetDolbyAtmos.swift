@@ -278,22 +278,31 @@ struct DulcetDolbyAtmosMark: View {
     }
 }
 
-#if !os(tvOS)
-/// The mark as a switch: a song with a mix says between the times which of the two plays, and its
-/// menu changes it. Settings keeps Automatic and Always On.
-struct DulcetDolbyAtmosSwitch: View {
+/// Which of the two a song with a mix plays, as the rows of a menu.
+struct DulcetDolbyAtmosChoice: View {
     @Environment(DulcetPresentationStore.self) private var store
     let playsMix: Bool
 
     var body: some View {
+        Picker(DulcetStrings.dolbyAtmosSwitchTitle, selection: Binding(
+            get: { playsMix }, set: { store.switchDolbyAtmos(on: $0) }
+        )) {
+            Text(DulcetStrings.dolbyAtmos).tag(true)
+            Text(DulcetStrings.stereo).tag(false)
+        }
+        .pickerStyle(.inline)
+    }
+}
+
+#if !os(tvOS)
+/// The mark as a switch: a song with a mix says between the times which of the two plays, and its
+/// menu changes it. Settings keeps Automatic and Always On.
+struct DulcetDolbyAtmosSwitch: View {
+    let playsMix: Bool
+
+    var body: some View {
         Menu {
-            Picker(DulcetStrings.dolbyAtmosSwitchTitle, selection: Binding(
-                get: { playsMix }, set: { store.switchDolbyAtmos(on: $0) }
-            )) {
-                Text(DulcetStrings.dolbyAtmos).tag(true)
-                Text(DulcetStrings.stereo).tag(false)
-            }
-            .pickerStyle(.inline)
+            DulcetDolbyAtmosChoice(playsMix: playsMix)
         } label: {
             HStack(spacing: DulcetSpacing.xxs) {
                 Text(playsMix ? DulcetStrings.dolbyAtmos : DulcetStrings.stereo)

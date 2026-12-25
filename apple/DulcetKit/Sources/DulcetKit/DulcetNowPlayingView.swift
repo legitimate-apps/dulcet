@@ -420,11 +420,7 @@ struct DulcetNowPlayingView: View {
 
     /// Mode switches stay available independently of server-side track actions.
     static func footerControls(offersFavourite: Bool, showsQueueToggle: Bool) -> [FooterControl] {
-#if os(tvOS)
-        [.lyrics] + (showsQueueToggle ? [.upNext] : [])
-#else
         [.lyrics, .airPlay] + (showsQueueToggle ? [.upNext] : [])
-#endif
     }
 
     static func footerRows(_ controls: [FooterControl]) -> [[FooterControl]] { [controls] }
@@ -822,9 +818,7 @@ struct DulcetNowPlayingView: View {
         case .lyrics: lyricsToggle
         case .upNext: upNextToggle
         case .airPlay:
-#if os(tvOS)
-            EmptyView()
-#elseif os(macOS)
+#if os(macOS)
             DulcetPlayerRoutePicker().frame(width: 44, height: 44)
 #else
             DulcetAirPlayRoutePicker(tint: .primary)
@@ -1056,6 +1050,8 @@ struct DulcetNowPlayingView: View {
         var menu = DulcetNowPlayingMoreMenu(player: player, onNavigate: onNavigate)
 #if os(iOS) || os(macOS)
         menu.isListening = store.listenTogether?.isOn == true
+#else
+        if player.current.hasAtmosMix, store.dolbyAtmos != nil { menu.playsMix = player.audioFormat.isDolbyAtmos }
 #endif
         return menu.equatable()
     }
@@ -1329,6 +1325,13 @@ struct DulcetNowPlayingView: View {
         .dulcetBufferingCue(for: player, shown: $bufferingCueShown)
     }
 
+    private var losslessMark: some View {
+        Text(DulcetStrings.lossless)
+            .font(.caption.weight(.semibold))
+            .lineLimit(1)
+            .accessibilityIdentifier("dulcet.now-playing.lossless")
+    }
+
     /// The progress line and the times at `seconds`, the live or scrubbed position.
     @ViewBuilder
     private func progressRows(seconds: Double, cueShown: Bool) -> some View {
@@ -1352,8 +1355,12 @@ struct DulcetNowPlayingView: View {
                         Spacer()
                     }
 #if os(tvOS)
+                    // Nothing between the times takes the remote: the choice of the two is in More.
                     if player.audioFormat.isDolbyAtmos {
                         DulcetDolbyAtmosMark(pair: .primaryTextOnWindow)
+                        Spacer()
+                    } else if player.audioFormat.isLossless {
+                        losslessMark
                         Spacer()
                     }
 #else
@@ -1363,10 +1370,7 @@ struct DulcetNowPlayingView: View {
                         DulcetDolbyAtmosSwitch(playsMix: player.audioFormat.isDolbyAtmos)
                         Spacer()
                     } else if player.audioFormat.isLossless {
-                        Text(DulcetStrings.lossless)
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1)
-                            .accessibilityIdentifier("dulcet.now-playing.lossless")
+                        losslessMark
                         Spacer()
                     }
 #endif
@@ -1541,6 +1545,8 @@ struct DulcetNowPlayingMoreMenu: View, Equatable {
     let onNavigate: () -> Void
     /// Read here, not only in the item, so that an open menu is rebuilt when a session begins or ends.
     var isListening = false
+    /// On Apple TV the song's choice between Dolby Atmos and stereo is here; nil for a song without a mix.
+    var playsMix: Bool?
 
     init(player: DulcetNowPlaying, onNavigate: @escaping () -> Void) {
         track = player.current
@@ -1550,6 +1556,7 @@ struct DulcetNowPlayingMoreMenu: View, Equatable {
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.track == rhs.track && lhs.sleepTimer == rhs.sleepTimer && lhs.isListening == rhs.isListening
+            && lhs.playsMix == rhs.playsMix
     }
 
     var body: some View {
@@ -1560,6 +1567,12 @@ struct DulcetNowPlayingMoreMenu: View, Equatable {
                 onDownload: store.downloadAction(for: track), onNavigate: onNavigate, nowPlaying: true
             )
             Section {
+                if let playsMix {
+                    Menu(DulcetStrings.dolbyAtmos, systemImage: "hifispeaker.2") {
+                        DulcetDolbyAtmosChoice(playsMix: playsMix)
+                    }
+                    .accessibilityIdentifier("dulcet.now-playing.dolby-atmos")
+                }
                 DulcetNowPlayingSleepTimerMenu(timer: sleepTimer)
             }
         } label: {
