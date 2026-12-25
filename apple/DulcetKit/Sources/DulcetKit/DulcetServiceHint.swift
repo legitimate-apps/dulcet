@@ -177,7 +177,8 @@ struct DulcetServiceHintWatch: ViewModifier {
             .onChange(of: store.librarySession?.streamingServices?.arrivals ?? 0) { old, new in
                 if new > old { hint.connected() }
             }
-            .onChange(of: isActive && store.librarySession?.isOnline == true) { _, isBack in
+            // Only while a station plays: whoever comes back to anything else reads what they see and no more.
+            .onChange(of: isActive && playing?.stationID != nil && store.librarySession?.isOnline == true) { _, isBack in
                 if isBack { Task { await store.librarySession?.streamingServices?.cameBack() } }
             }
     }

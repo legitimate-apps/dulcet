@@ -215,7 +215,7 @@ public final class DulcetStreamingServices {
 
     /// The network or the app came back: a service may have been connected or given up on another device meanwhile.
     func cameBack(now: Date = .now) async {
-        if let readAt, now.timeIntervalSince(readAt) < 30 { return }
+        guard let readAt, isOffered, now.timeIntervalSince(readAt) > 30 else { return }
         await refresh()
     }
 
