@@ -26,7 +26,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
-import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.file.Files
@@ -107,7 +106,7 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
         val key = digest(stamp)
         val cached = cacheRoot.resolve(key.take(2)).resolve("$key.${format.suffix}")
         withContext(Dispatchers.IO) {
-            suspend fun serveReady() = ctx.mp3Cache.serveCached(cached) { serveFile(call, cached, type, cached = it) }
+            suspend fun serveReady() = ctx.mp3Cache.serveCached(cached) { serveFile(call, ctx.openSongs, cached, type, cached = it) }
             if (serveReady()) return@withContext
             Files.createDirectories(cached.parent)
             if (call.ktor.request.headers[HttpHeaders.Range] != null) {
@@ -153,7 +152,7 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
                 else -> null
             }
             if (target == null || (target.suffix.equals(media.suffix, true) && maxBitRate == 0 && offset == 0)) {
-                serveFile(call, media.path, ContentType.parse(media.contentType))
+                serveFile(call, ctx.openSongs, media.path, ContentType.parse(media.contentType))
             } else {
                 val bitrate = if (maxBitRate > 0) maxBitRate else defaultBitrate(target)
                 transcode(call, media, target, bitrate, null, offset, legacy = true)
@@ -162,7 +161,7 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
         },
         "download" to { call ->
             val media = requested(call)
-            serveFile(call, media.path, ContentType.parse(media.contentType), attachment = true)
+            serveFile(call, ctx.openSongs, media.path, ContentType.parse(media.contentType), attachment = true)
             Reply.Handled
         },
         "getCoverArt" to { call ->
@@ -403,21 +402,21 @@ private class Lease(private val call: Call) {
 }
 
 /** Serves a file with single-range support: 200 with the whole file, 206 for a range, 416 when unsatisfiable. */
-private suspend fun serveFile(call: Call, path: Path, type: ContentType, attachment: Boolean = false, cached: FileChannel? = null) {
+private suspend fun serveFile(call: Call, songs: com.legitimateapps.dulcet.server.media.OpenSongs, path: Path, type: ContentType, attachment: Boolean = false, cached: FileChannel? = null) {
     val length = cached?.size() ?: withContext(Dispatchers.IO) { Files.size(path) }
     val range = call.ktor.request.headers[HttpHeaders.Range]?.let { parseRange(it, length) }
     val extra = ArrayList<Pair<String, String>>()
     extra.add(HttpHeaders.AcceptRanges to "bytes")
     if (attachment) extra.add(HttpHeaders.ContentDisposition to "attachment; filename=\"${path.fileName.toString().replace("\"", "")}\"")
     when {
-        range == null -> call.ktor.respond(FileContent(call, path, 0, length, type, HttpStatusCode.OK, extra, cached))
+        range == null -> call.ktor.respond(FileContent(call, songs, path, 0, length, type, HttpStatusCode.OK, extra, cached))
         range.first < 0 -> {
             call.ktor.response.headers.append(HttpHeaders.ContentRange, "bytes */$length")
             call.ktor.respond(HttpStatusCode.RequestedRangeNotSatisfiable, "")
         }
         else -> {
             extra.add(HttpHeaders.ContentRange to "bytes ${range.first}-${range.last}/$length")
-            call.ktor.respond(FileContent(call, path, range.first, range.last - range.first + 1, type, HttpStatusCode.PartialContent, extra, cached))
+            call.ktor.respond(FileContent(call, songs, path, range.first, range.last - range.first + 1, type, HttpStatusCode.PartialContent, extra, cached))
         }
     }
 }
@@ -445,6 +444,7 @@ internal fun parseRange(header: String, length: Long): LongRange? {
 
 private class FileContent(
     private val call: Call,
+    private val songs: com.legitimateapps.dulcet.server.media.OpenSongs,
     private val path: Path,
     private val start: Long,
     private val length: Long,
@@ -458,20 +458,20 @@ private class FileContent(
 
     override suspend fun writeTo(channel: ByteWriteChannel) {
         withContext(Dispatchers.IO) {
-            suspend fun copy(file: FileChannel) {
+            suspend fun copy(readAt: (ByteBuffer, Long) -> Int) {
                 val buffer = ByteArray(64 * 1024)
                 var remaining = length
                 val lease = Lease(call)
                 while (remaining > 0) {
                     lease.check()
                     val count = minOf(buffer.size.toLong(), remaining).toInt()
-                    val read = file.read(ByteBuffer.wrap(buffer, 0, count), start + length - remaining)
+                    val read = readAt(ByteBuffer.wrap(buffer, 0, count), start + length - remaining)
                     if (read < 0) break
                     channel.writeFully(buffer, 0, read)
                     remaining -= read
                 }
             }
-            if (cached != null) copy(cached) else RandomAccessFile(path.toFile(), "r").use { copy(it.channel) }
+            if (cached != null) copy(cached::read) else songs.open(path).use { copy(it::read) }
         }
     }
 }

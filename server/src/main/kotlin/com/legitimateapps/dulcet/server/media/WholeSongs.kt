@@ -5,7 +5,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import java.io.RandomAccessFile
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.file.Files
 import java.nio.file.Path
 
 /**
@@ -13,28 +16,38 @@ import java.nio.file.Path
  * piece by piece over minutes, and each piece would wait for the disks anew: with a backup on the same disks single
  * pieces then took longer than the seconds the app had left.
  */
-internal class WholeSongs {
+internal class WholeSongs(private val songs: OpenSongs) {
     private val scope = CoroutineScope(Dispatchers.IO)
     private val turns = Semaphore(4)
     private val lately = LinkedHashMap<Path, Long>()
 
-    fun read(path: Path) {
+    /** Comes back once the song is open: ffmpeg, which opens it for itself, must not do so at the same moment ([OpenSongs]). */
+    suspend fun read(path: Path) = withContext(Dispatchers.IO) {
+        // A song that can't be opened is told by whoever answers the request.
+        val song = try { songs.open(path) } catch (_: IOException) { return@withContext }
         val now = System.nanoTime()
-        synchronized(lately) {
+        val first = synchronized(lately) {
             lately.values.removeIf { now - it > LATELY_NANOS }
-            if (lately.putIfAbsent(path, now) != null) return
+            lately.putIfAbsent(path, now) == null
         }
+        if (!first) return@withContext song.close()
         scope.launch {
-            turns.withPermit {
-                runCatching {
-                    RandomAccessFile(path.toFile(), "r").use { file ->
-                        if (file.length() > MOST) return@use
-                        val piece = ByteArray(1 shl 20)
-                        while (file.read(piece) >= 0) Unit
-                    }
-                }.onFailure { synchronized(lately) { lately.remove(path) } }
+            song.use {
+                turns.withPermit {
+                    runCatching {
+                        if (Files.size(path) > MOST) return@runCatching
+                        val piece = ByteBuffer.allocate(1 shl 20)
+                        var position = 0L
+                        while (true) {
+                            val read = song.read(piece.clear(), position)
+                            if (read < 0) break
+                            position += read
+                        }
+                    }.onFailure { synchronized(lately) { lately.remove(path) } }
+                }
             }
         }
+        Unit
     }
 
     private companion object {

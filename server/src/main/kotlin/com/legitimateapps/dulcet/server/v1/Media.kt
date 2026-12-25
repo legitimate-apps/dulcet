@@ -17,7 +17,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 import java.io.ByteArrayInputStream
-import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
@@ -236,7 +237,7 @@ class ApiMedia(private val ctx:ServerContext) {
             val value=decode(call.parameters["grant"]!!);val id=value["id"]!!.jsonPrimitive.content;val user=value["user"]!!.jsonPrimitive.content
             value to if(value["kind"]!!.jsonPrimitive.content=="artwork") artwork(user,id) to null else null to source(id,user)
         } }
-        file.second?.let { ctx.wholeSongs.read(it.path);serveFile(call,it.path,ContentType.parse(it.mime)) } ?: serveArt(call,value["id"]!!.jsonPrimitive.content,value["size"]!!.jsonPrimitive.int,file.first!!)
+        file.second?.let { ctx.wholeSongs.read(it.path);serveFile(call,it.path,ContentType.parse(it.mime),songs=ctx.openSongs) } ?: serveArt(call,value["id"]!!.jsonPrimitive.content,value["size"]!!.jsonPrimitive.int,file.first!!)
     }
     private fun visibleArtwork(userId:String,id:String):Boolean = ctx.db.read {
         (query("SELECT type,item_id FROM api_artwork_item WHERE artwork_id=?",id) { it.string("type") to it.string("item_id") }+given[id].orEmpty().keys).distinct()
@@ -268,7 +269,7 @@ class ApiMedia(private val ctx:ServerContext) {
         }
     }
 }
-private suspend fun serveFile(call:ApplicationCall,path:Path,type:ContentType,cache:String="private, no-store") {
+private suspend fun serveFile(call:ApplicationCall,path:Path,type:ContentType,cache:String="private, no-store",songs:com.legitimateapps.dulcet.server.media.OpenSongs?=null) {
     val length=Files.size(path)
     val range=call.request.headers[HttpHeaders.Range]?.let { com.legitimateapps.dulcet.server.api.parseRange(it,length) }
     call.response.headers.append(HttpHeaders.AcceptRanges,"bytes")
@@ -293,10 +294,11 @@ private suspend fun serveFile(call:ApplicationCall,path:Path,type:ContentType,ca
         override val contentLength=count
         override val status=if(range!=null) HttpStatusCode.PartialContent else HttpStatusCode.OK
         override suspend fun writeTo(channel:ByteWriteChannel) = withContext(Dispatchers.IO) {
-            RandomAccessFile(path.toFile(),"r").use { file ->
-                file.seek(start);var left=count;val buffer=ByteArray(65536)
-                while(left>0) {val n=file.read(buffer,0,minOf(left,buffer.size.toLong()).toInt());if(n<0)break;channel.writeFully(buffer,0,n);left-=n}
+            suspend fun copy(readAt:(ByteBuffer,Long)->Int) {
+                var left=count;val buffer=ByteArray(65536)
+                while(left>0) {val n=readAt(ByteBuffer.wrap(buffer,0,minOf(left,buffer.size.toLong()).toInt()),start+count-left);if(n<0)break;channel.writeFully(buffer,0,n);left-=n}
             }
+            if(songs!=null) songs.open(path).use { copy(it::read) } else FileChannel.open(path).use { copy(it::read) }
         }
     })
 }
