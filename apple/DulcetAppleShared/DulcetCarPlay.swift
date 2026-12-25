@@ -11,6 +11,7 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
     CPInterfaceControllerDelegate, CPTabBarTemplateDelegate, CPNowPlayingTemplateObserver {
     private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "dulcet", category: "CarPlay")
     fileprivate var controller: CPInterfaceController?
+    private var isInFront = false
     /// One per list template, for as long as the template is on the screen's stack.
     private var lists: [ObjectIdentifier: any DulcetCarPlayPage] = [:]
     /// The first tab, and whether it shows both libraries.
@@ -45,17 +46,27 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
         playing.isUpNextButtonEnabled = true
         playing.isAlbumArtistButtonEnabled = true
         observePlayer()
-        cameToFront()
+        // A car can connect with another app on its screen.
+        if templateApplicationScene.activationState != .background { cameToFront() }
     }
 
     func sceneWillEnterForeground(_ scene: UIScene) { cameToFront() }
-    func sceneDidEnterBackground(_ scene: UIScene) { actions.store?.librarySession?.setForeground(false, on: .car) }
+    func sceneDidEnterBackground(_ scene: UIScene) {
+        isInFront = false
+        actions.store?.librarySession?.setForeground(false, on: .car)
+    }
 
     /// With the phone locked nothing else says that somebody looks at the app, and the server wouldn't be asked.
     private func cameToFront() {
-        guard controller != nil else { return }
+        isInFront = true
+        tellInFront()
+    }
+
+    private func tellInFront() {
+        guard isInFront, controller != nil else { return }
         guard let session = actions.store?.librarySession else {
-            Task { [weak self] in try? await Task.sleep(for: .milliseconds(100)); self?.cameToFront() }
+            // The car can open the app before the phone's own scene has made the store.
+            Task { [weak self] in try? await Task.sleep(for: .milliseconds(100)); self?.tellInFront() }
             return
         }
         session.setForeground(true, on: .car)
@@ -63,6 +74,7 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
 
     /// Named in full: `didDisconnect` compiles, matches nothing in the protocol and is never called.
     func templateApplicationScene(_ templateApplicationScene: CPTemplateApplicationScene, didDisconnectInterfaceController interfaceController: CPInterfaceController) {
+        isInFront = false
         actions.store?.librarySession?.setForeground(false, on: .car)
         CPNowPlayingTemplate.shared.remove(self)
         lists.values.forEach { $0.close() }
