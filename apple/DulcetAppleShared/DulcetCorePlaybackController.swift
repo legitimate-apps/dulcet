@@ -2877,7 +2877,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             }
         }
         engine.presentWaitingSelection(systemSelection(track, snapshot: snapshot, session: session,
-            position: directive.resumePositionMilliseconds), attemptID: .init(attempt), silencing: true,
+            position: directive.resumePositionMilliseconds), attemptID: .init(attempt), silencing: listenLink == nil,
             onActivationRefused: isRetry ? refused : nil)
 #else
         engine.withdrawPausedSelection(for: nil)
@@ -2893,7 +2893,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         else { return }
         engine.presentWaitingSelection(systemSelection(track, snapshot: snapshot, session: session,
             position: presentedElapsed(session).playbackMilliseconds), attemptID: .init(session.attemptId),
-            silencing: true, onActivationRefused: nil)
+            silencing: listenLink == nil, onActivationRefused: nil)
 #endif
     }
 
