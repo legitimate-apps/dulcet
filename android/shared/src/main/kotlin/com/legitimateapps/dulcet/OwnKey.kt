@@ -8,6 +8,8 @@ import android.content.Context
 import com.legitimateapps.dulcet.core.AccountConnectionRequest
 import com.legitimateapps.dulcet.core.AndroidDeviceAccess
 import com.legitimateapps.dulcet.join.thisDevice
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** What stands in the password's place is this device's own key, which a server of ours gave it. */
@@ -17,6 +19,12 @@ public fun isDeviceKey(password: String): Boolean = password.startsWith("dulcet_
 
 /** For what goes on when the page that began it is gone. */
 internal val afterwards = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+/**
+ * What is saved, read off the main thread. Whoever gives up meanwhile still gets it, or a new key would be left with nobody to end it:
+ * for that the outer context has to be the one that can't be cancelled.
+ */
+internal suspend fun <T> readingSaved(read: () -> T): T = withContext(NonCancellable) { withContext(Dispatchers.IO) { read() } }
 
 /** A key that isn't kept, or no longer: it would stand in the list of devices, and work, with nobody holding it. */
 public fun endKeyLater(context: Context, request: AccountConnectionRequest) {

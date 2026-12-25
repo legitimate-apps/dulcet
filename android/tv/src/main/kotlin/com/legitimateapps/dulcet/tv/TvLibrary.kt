@@ -477,7 +477,7 @@ internal fun TvLibraryEntry(
     LibraryLifecycle(session)
 }
 
-private val LocalTvSignInAgain = staticCompositionLocalOf<(() -> Unit)?> { null }
+internal val LocalTvSignInAgain = staticCompositionLocalOf<(() -> Unit)?> { null }
 /** Starts the station of an artist, by the artist's id and the station's name; a song given with it plays first. */
 internal val LocalTvCreateStation = staticCompositionLocalOf<((String, String, AndroidLibraryItem.Track?) -> Unit)?> { null }
 private val LocalTvPageConnectionShown = staticCompositionLocalOf { false }

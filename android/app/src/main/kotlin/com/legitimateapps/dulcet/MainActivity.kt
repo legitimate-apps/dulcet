@@ -132,7 +132,7 @@ internal fun AccountConnectScreen(
     }
     SignOutDialogs(signOut, signOutCallbacks)
     val joining = LocalJoining.current
-    JoinNotices(joining)
+    JoinNotices(joining, viewModel)
     if (signOut.hidesAccount) {
         SigningOutSurface(signOut, signOutCallbacks)
         return
@@ -159,11 +159,13 @@ internal fun AccountConnectScreen(
     var joinOpen by rememberSaveable { mutableStateOf(false) }
     if (joinOpen && joining != null) {
         JoinPage(joining,
-            onSignedIn = { viewModel.signInWith(it, submit = true) },
+            onSignedIn = { viewModel.signInWith(it.request, submit = true, staysAt = it.staysAt) },
             onPassword = { viewModel.signInWith(it, submit = false) },
             back = { joinOpen = false })
         return
     }
+    // Back to the account that is still here, as Cancel does.
+    androidx.activity.compose.BackHandler(enabled = adding, onBack = viewModel::cancelAdding)
     // A saved account whose record cannot be read never reaches the app, so it is signed out from here.
     val unreadable = remember(state.status, signOut) { viewModel.signOut.unreadableAccountId() != null }
     AccountConnectContent(
@@ -184,10 +186,15 @@ internal fun AccountConnectScreen(
     )
 }
 
-/** What has to be said over whichever page is there: how letting somebody in ended after its page was left. */
+/** What has to be said over whichever page is there: how letting somebody in ended after its page was left, and where the music stayed. */
 @Composable
-private fun JoinNotices(joining: JoinViewModel?) {
+private fun JoinNotices(joining: JoinViewModel?, account: AccountConnectViewModel) {
     if (joining == null) return
+    val staysAt by account.musicStaysAt.collectAsStateWithLifecycle()
+    staysAt?.let { address ->
+        val here = joining.helping.me.kind.here(androidx.compose.ui.platform.LocalContext.current)
+        JoinNotice(stringResource(SharedR.string.join_stays_at, here, address)) { account.musicStaysAt.value = null }
+    }
     val notice by joining.notice.collectAsStateWithLifecycle()
     notice?.let { JoinNotice(it) { joining.notice.value = null } }
 }

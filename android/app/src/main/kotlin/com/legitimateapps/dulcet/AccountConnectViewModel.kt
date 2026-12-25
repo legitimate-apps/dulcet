@@ -73,6 +73,10 @@ internal class AccountConnectViewModel internal constructor(
     val replacement = AndroidAccountReplacement(application, credentialStore, playbackRelease, accountData)
     private val mutableAdding = MutableStateFlow(false)
     val adding = mutableAdding.asStateFlow()
+
+    /** After signing in through another device: the old address of the same server, which keeps what was downloaded. */
+    val musicStaysAt = MutableStateFlow<String?>(null)
+    private var staysAt: String? = null
     fun savedAccounts(): List<StoredAccount> = runCatching { credentialStore.savedAccounts() }.getOrDefault(emptyList())
     fun addServer() {
         mutableAdding.value = true
@@ -119,11 +123,15 @@ internal class AccountConnectViewModel internal constructor(
         restoreSavedAccount()
     }
 
-    /** What another device handed over: [submit] when it holds this device's own key, and otherwise only the password is missing. */
-    fun signInWith(request: AccountConnectionRequest, submit: Boolean) {
+    /**
+     * What another device handed over: [submit] when it holds this device's own key, and otherwise only the password is missing.
+     * [staysAt] as in [com.legitimateapps.dulcet.join.JoinArrival.SignedIn].
+     */
+    fun signInWith(request: AccountConnectionRequest, submit: Boolean, staysAt: String? = null) {
         // Somebody just said yes to this device; whatever else is being tried here comes second.
         if (mutableState.value.status == AccountConnectStatus.Connecting) submitOrCancel()
         mutableState.value = AccountConnectUiState(request.serverUrl, request.username, request.password, request.allowLocalHttp)
+        this.staysAt = staysAt
         if (submit) submitOrCancel()
     }
 
@@ -165,7 +173,11 @@ internal class AccountConnectViewModel internal constructor(
                 connectionJob = null
                 return@launch
             }
-            if (outcome is AccountConnectOutcome.Connected) mutableAdding.value = false
+            if (outcome is AccountConnectOutcome.Connected) {
+                mutableAdding.value = false
+                if (isDeviceKey(submitted.password)) musicStaysAt.value = staysAt
+                staysAt = null
+            }
             mutableState.update { current ->
                 when (outcome) {
                     is AccountConnectOutcome.Connected -> current.copy(

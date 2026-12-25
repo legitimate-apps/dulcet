@@ -102,6 +102,7 @@ import com.legitimateapps.dulcet.join.isGood
 import com.legitimateapps.dulcet.join.joinEndedWords
 import com.legitimateapps.dulcet.join.joinKind
 import com.legitimateapps.dulcet.join.lines
+import com.legitimateapps.dulcet.join.needsSignIn
 import com.legitimateapps.dulcet.join.title
 import com.legitimateapps.dulcet.join.words
 import com.legitimateapps.dulcet.shared.R as SharedR
@@ -330,7 +331,7 @@ internal fun JoinEntry(enabled: Boolean, onOpen: () -> Unit) {
  * [onSignedIn] gets an account with this phone's own key, [onPassword] one that only lacks the password.
  */
 @Composable
-internal fun JoinPage(model: JoinViewModel, onSignedIn: (AccountConnectionRequest) -> Unit, onPassword: (AccountConnectionRequest) -> Unit, back: () -> Unit) {
+internal fun JoinPage(model: JoinViewModel, onSignedIn: (JoinArrival.SignedIn) -> Unit, onPassword: (AccountConnectionRequest) -> Unit, back: () -> Unit) {
     val leave = {
         model.closeNew()
         back()
@@ -345,7 +346,7 @@ internal fun JoinPage(model: JoinViewModel, onSignedIn: (AccountConnectionReques
     LaunchedEffect(arrival) {
         if (arrival is JoinArrival.SignedIn) {
             leave()
-            onSignedIn(arrival.request)
+            onSignedIn(arrival)
         }
     }
     BackHandler { if (picked != null) model.unpick() else leave() }
@@ -432,7 +433,7 @@ internal fun AddDevicePage(model: JoinViewModel, back: () -> Unit) {
     // After the yes nothing takes it back, so Back leaves the page and it is told how it ended.
     val stepBack = when {
         // Somebody is in: that was it, and this page has nothing left to go back to.
-        step == JoinHelping.Step.Looking || step.isGood || helping.handingOver -> back
+        step == JoinHelping.Step.Looking || step.isGood || step.needsSignIn || helping.handingOver -> back
         step is JoinHelping.Step.Showing -> helping::sendAway
         else -> helping::back
     }
@@ -475,8 +476,12 @@ internal fun AddDevicePage(model: JoinViewModel, back: () -> Unit) {
             is JoinHelping.Step.Ended, is JoinHelping.Step.Failed -> {
                 val said = now.words(context).orEmpty()
                 if (now.isGood) JoinHeading(said) else JoinNote(said, problem = true)
-                JoinButton(stringResource(if (now.isGood) SharedR.string.join_add_another else SharedR.string.devices_try_again),
-                    "devices.add.again", main = !now.isGood, onClick = helping::back)
+                val signIn = LocalAccountActions.current?.signInAgain?.takeIf { now.needsSignIn }
+                JoinButton(stringResource(when {
+                    signIn != null -> SharedR.string.library_sign_in_again
+                    now.isGood -> SharedR.string.join_add_another
+                    else -> SharedR.string.devices_try_again
+                }), "devices.add.again", main = !now.isGood, onClick = signIn ?: helping::back)
             }
         }
     }

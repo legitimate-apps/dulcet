@@ -57,7 +57,30 @@ public object SavedServerPolicy {
         connectedUrl: String, confirmedUsername: String, connectedServerIdentity: String): Boolean =
         samePrincipal(savedUrl, savedUsername, connectedUrl, confirmedUsername) &&
             !isServerReplacement(savedServerIdentity, connectedServerIdentity)
+
+    /**
+     * Where an account goes that another device handed over with this device's own [deviceKey], beside one that is saved here. The same
+     * person at the same server may be saved under another address: it stays that account then, with its music. But a key that came
+     * over https never goes to a plain address.
+     */
+    public fun joinedAddress(savedUrl: String, savedUsername: String, savedServerIdentity: String,
+        joinedUrl: String, username: String, deviceKey: String): JoinedAddress {
+        val instance = DeviceKey.of(deviceKey)?.instanceId
+        return when {
+            savedUsername != username || instance == null -> JoinedAddress.Another
+            savedServerEndpointMatches(savedUrl, joinedUrl) -> JoinedAddress.Same
+            !ServerIdentityPolicy.isDulcetServer(savedServerIdentity) || ConnectionEnrollmentStore.lineage(savedServerIdentity) != instance ->
+                JoinedAddress.Another
+            isPlain(savedUrl) && !isPlain(joinedUrl) -> JoinedAddress.SavedIsPlain
+            else -> JoinedAddress.Saved
+        }
+    }
+
+    private fun isPlain(url: String) = url.trim().startsWith("http://", ignoreCase = true)
 }
+
+/** [SavedServerPolicy.joinedAddress]: what is saved here is somebody or something else, the very same, or the same under another address. */
+public enum class JoinedAddress { Another, Same, Saved, SavedIsPlain }
 
 /** The envelope `type` Dulcet Server answers with, lowercased as an identity holds it. */
 internal val DULCET_SERVER_TYPES = setOf("dulcet", "dulcet server")

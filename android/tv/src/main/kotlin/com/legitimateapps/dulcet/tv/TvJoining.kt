@@ -50,6 +50,7 @@ import com.legitimateapps.dulcet.join.isGood
 import com.legitimateapps.dulcet.join.joinEndedWords
 import com.legitimateapps.dulcet.join.joinKind
 import com.legitimateapps.dulcet.join.lines
+import com.legitimateapps.dulcet.join.needsSignIn
 import com.legitimateapps.dulcet.join.title
 import com.legitimateapps.dulcet.join.words
 import com.legitimateapps.dulcet.shared.R as SharedR
@@ -172,15 +173,17 @@ internal fun TvAddDeviceContent(step: JoinHelping.Step, sendAway: () -> Unit, ba
         // One row all the way through, whatever it says: the remote rests on it and never loses its place.
         item(key = "devices.add.action") {
             val over = step is JoinHelping.Step.Ended || step is JoinHelping.Step.Failed
+            val signIn = LocalTvSignInAgain.current?.takeIf { step.needsSignIn }
             TvSettingRow(
                 stringResource(when {
                     step is JoinHelping.Step.Showing -> SharedR.string.join_add_not_now
                     step.isGood -> SharedR.string.join_add_another
+                    signIn != null -> SharedR.string.library_sign_in_again
                     over -> SharedR.string.devices_try_again
                     else -> SharedR.string.join_back
                 }),
                 "devices.add.action", default = true, withRoute = true,
-                onClick = if (step is JoinHelping.Step.Showing) sendAway else if (over) back else leave,
+                onClick = if (step is JoinHelping.Step.Showing) sendAway else signIn ?: if (over) back else leave,
             )
         }
     }

@@ -18,6 +18,7 @@
     <string name="join_twins">Two devices here have the same name. If the code is wrong for one, choose the other.</string>
     <string name="join_now_let_in">Now choose Let it in on %1$s.</string>
     <string name="join_your_server">Is this your server?</string>
+    <string name="join_stays_at">You’re signed in at a new address. The music already downloaded on this %1$s stays with the old one, %2$s. You can switch between them in Account.</string>
     <string name="join_your_server_yes">Yes, continue</string>
     <string name="join_no">No</string>
     <string name="join_back">Back</string>
@@ -56,9 +57,9 @@
     <string name="join_add_nothing">Nothing yet. Check that both devices are on the same Wi-Fi and that Dulcet is open on the new one.</string>
     <string name="join_add_found">New devices</string>
     <string name="join_add_wants">%1$s wants to join</string>
-    <string name="join_add_type_there">Type this code there. For your own devices only: it can play and change your library as you, and let in others.</string>
+    <string name="join_add_type_there">Type this code there. For your own devices only: it can play and change your library as you, and let in or remove others.</string>
     <string name="join_add_question">Let %1$s in?</string>
-    <string name="join_add_ask_keys">It can play and change your library as you, and let in other devices. It can’t change your password or the server. Only go on if that device is in front of you.</string>
+    <string name="join_add_ask_keys">It can play and change your library as you, and let in or remove your other devices. It can’t change your password or the server. Only go on if that device is in front of you.</string>
     <string name="join_add_ask_password">It gets your server’s address and your username, and asks for your password. Only go on if that device is in front of you.</string>
     <string name="join_add_let_in">Let it in</string>
     <string name="join_add_not_now">Not now</string>
@@ -67,6 +68,7 @@
     <string name="join_add_not_reached">Couldn’t reach it. Check that both devices are on the same Wi-Fi.</string>
     <string name="join_add_unreadable">That code can’t be read here. Update Dulcet on both devices, then scan it again.</string>
     <string name="join_add_server_no">Your server didn’t let it in. Try again with a new code. If it happens again, sign in there with your password.</string>
+    <string name="join_add_sign_in_again">Your server no longer accepts this %1$s, so it can’t let anybody in. Sign in again on it first.</string>
     <string name="join_add_server_silent">This %1$s can’t reach your server right now, so it can’t let anybody in. Check that the server is on, then try again.</string>
     <string name="join_add_not_valid">That code isn’t valid any more. Use the one on the screen now.</string>
     <string name="join_add_broke_off">The connection broke off. Try again.</string>
