@@ -8976,6 +8976,15 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-25 — "Try with Demo Music": a guest account for people without a server (§22.3).** The sign-in page and the
+signed-out Home offer it on iPhone, iPad and Mac. One tap sends `POST /guest` to the project's public demo server
+(`dulcet-demo.legitimateapps.com`), which answers with a name and a password; the app then signs in with them over OpenSubsonic
+like any other account. PROD still ships no preconfigured server: the address field stays empty, nothing is contacted before
+the tap, and the address is a constant of `DulcetDemoMusic` that no channel default can reach. Each guest has changes of their
+own, deleted a day after the last one. The server lets in 800 new guests a day; after that the button says that the demo is
+full. For a guest, Account shows "Demo Music" and "Connect Your Server", which signs out without a question and takes the
+demo's queue, downloads and history with it. ASSUMED until driven: the pages after the tap.
+
 **2026-12-25 — An open page follows a server that is still adding music (§16.11).** OBSERVED on Android with a new server of
 2,660 songs: somebody who signed in while it had none kept an empty Library after the first 101 were there, because the scan
 state was read every five minutes. While the server says that it scans, or that it has no songs, and the app is in front with
