@@ -192,7 +192,9 @@ class AndroidGaplessPreloadTest {
             if (rawId == "s3") LocalPlaybackPlan(DownloadId("dl-s3"), DownloadIdentity("provider", "s3", "orig"), AudioContainer.Wav, s3File.length(), s3File.absolutePath) else null
         }
         try {
-            TestServer(mapOf("s1" to lowRateWave(200), "s2" to lowRateWave(20))).use { server ->
+            // Held back: a next song that is here whole plays, and rightly.
+            val s2Tail = CountDownLatch(1)
+            TestServer(mapOf("s1" to lowRateWave(200), "s2" to lowRateWave(20)), pauseAfterBytes = mapOf("s2" to (32 * 1024 to s2Tail))).use { server ->
                 Fixture(server.url, localPlans = localSource).use { f ->
                     val c = f.controller; c.setAutoplay(false); c.setCrossfade(0)
                     c.playQueue(listOf(track("s1", "alb-1", 200_000), track("s2", "alb-1", 20_000), track("s3", "alb-1", 20_000)),
@@ -201,7 +203,7 @@ class AndroidGaplessPreloadTest {
                         f.exo().mediaItemCount == 2 && server.requests("s2") >= 1
                     }
                     assertTrue(f.exo().bufferedPosition < f.exo().duration, "s1 must be only partly loaded")
-                    server.rejectNew = true; c.setNetworkAvailable(false); c.seek(180_000L)
+                    server.rejectNew = true; s2Tail.countDown(); c.setNetworkAvailable(false); c.seek(180_000L)
                     awaitUntil(15_000L, stepMs = 200L, sleepMs = 5L, detail = { "idx=${c.state.value.currentIndex} dl=${c.state.value.playingDownload} play=${c.state.value.playWhenReady} phase=${c.state.value.phase} err=${c.state.value.error}" }) {
                         c.state.value.currentIndex == 2 && c.state.value.playingDownload && c.state.value.playWhenReady
                     }
