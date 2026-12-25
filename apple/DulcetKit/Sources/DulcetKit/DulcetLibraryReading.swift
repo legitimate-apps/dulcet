@@ -239,13 +239,6 @@ public enum DulcetLibraryReaderMode: Sendable, Hashable {
     case connected
 }
 
-/// Where the app can be in front.
-public enum DulcetAppScreen: Sendable, Hashable {
-    /// The device's own.
-    case own
-    case car
-}
-
 /// A short statement about a favourite change the person should hear about, and the entity it
 /// concerns. `id` increases with each one, so two identical notices are two events.
 public struct DulcetLibraryNotice: Sendable, Hashable, Identifiable {
@@ -273,8 +266,9 @@ public final class DulcetLibrarySession {
     @ObservationIgnored private var setupCheck: (any DulcetLibraryReaderCancellable)?
     @ObservationIgnored private var windows = NSHashTable<DulcetLibraryWindowModel>.weakObjects()
     @ObservationIgnored private var foreground: Bool
-    /// Where the app is in front. With the phone locked that can be the car's screen alone.
-    @ObservationIgnored private var screens: Set<DulcetAppScreen>
+    /// The car's screen shows the app, with the phone locked perhaps. The saved sign-in is tried for it as well;
+    /// what is watched and asked again goes by the device's own screen (§16.14).
+    @ObservationIgnored private var isInFrontInCar = false
     /// Observed: `isOnline` reads it, and a view that draws `isOnline` must redraw when only the
     /// network changed.
     private var lastReachable: Bool?
@@ -415,7 +409,6 @@ public final class DulcetLibrarySession {
         self.factory = factory
         self.reachability = reachability
         self.foreground = foreground
-        screens = foreground ? [.own] : []
         self.delays = delays
         self.unreachableGrace = unreachableGrace
     }
@@ -427,7 +420,8 @@ public final class DulcetLibrarySession {
 
     /// Whether this app reads its library through a reader at all.
     public var isAvailable: Bool { factory != nil }
-    public var isForeground: Bool { foreground }
+    /// Whether somebody looks at the app, here or in the car.
+    public var isForeground: Bool { foreground || isInFrontInCar }
     /// The account banner owns this message; shelves retain their independent list errors.
     public var ownsConnectionMessage: Bool {
         mode == .deviceOnly || connectionFailure != nil || isDeviceOffline
@@ -841,14 +835,20 @@ public final class DulcetLibrarySession {
 
     // MARK: Reachability and foreground
 
-    /// Whether the app is in front on `screen`; call it on every change (§16.14). One screen is enough.
-    public func setForeground(_ inFront: Bool, on screen: DulcetAppScreen = .own) {
-        if inFront { screens.insert(screen) } else { screens.remove(screen) }
-        let foreground = !screens.isEmpty
+    /// Whether the car's screen shows the app.
+    public func setInFrontInCar(_ inFront: Bool) {
+        guard inFront != isInFrontInCar else { return }
+        isInFrontInCar = inFront
+        onConnectionEnvironmentChanged?(isForeground, lastReachable != false)
+        if inFront, mode == .deviceOnly { onSavedReconnectRequested?() }
+    }
+
+    /// The app's foreground state; call it on every change (§16.14).
+    public func setForeground(_ foreground: Bool) {
         guard foreground != self.foreground else { return }
         self.foreground = foreground
         reader?.setForeground(foreground)
-        onConnectionEnvironmentChanged?(foreground, lastReachable != false)
+        onConnectionEnvironmentChanged?(isForeground, lastReachable != false)
         if foreground {
             reachability?.refreshCurrentPath()
             forgetSurfaceFailures()
@@ -954,7 +954,7 @@ public final class DulcetLibrarySession {
             if !returningFromBlip {
                 reachabilityLog(recovers ? "reachable; the reader is told and reconnects" : "reachable")
             }
-            onConnectionEnvironmentChanged?(foreground, true)
+            onConnectionEnvironmentChanged?(isForeground, true)
             if mode == .deviceOnly {
                 if recovers { onSavedReconnectRequested?() }
             } else {
@@ -987,7 +987,7 @@ public final class DulcetLibrarySession {
             self.connectionAttempt += 1
             self.releaseRecoveryGrace()
             self.endRecoveryRetries()
-            self.onConnectionEnvironmentChanged?(self.foreground, false)
+            self.onConnectionEnvironmentChanged?(self.isForeground, false)
             reader.setOnline(false)
         }
         heldUnreachable = (timer, ContinuousClock.now)

@@ -2344,8 +2344,9 @@ nothing). So a song whose server is slow to answer reads as paused although it w
 iOS the app therefore plays a silent file from 0.15 s after a wanted
 start until that song is Ready, and ends it at once at a Pause, a stop, a call, a lost output, a
 failure or when a preloaded song takes over. It never runs while nothing was asked to play. The file is
-part of the app, 150 s long, 44.1 kHz and 59 KB, so it outlasts the 120 s a start may take, and its player is made
-on a queue of its own, not on the one that is opening the song. OBSERVED on an iPhone 11 Pro Max with
+part of the app, 150 s long, 44.1 kHz and 59 KB, and goes round until it is ended: a song can wait for a network as
+long as route recovery tries (§12.9), and an app that plays nothing is put to sleep. Its player is made on a queue of
+its own, not on the one that is opening the song. OBSERVED on an iPhone 11 Pro Max with
 iOS 27.2.1 on 2026-12-23, first bytes held back 7 to 14 s: the Lock Screen and CarPlay's Now Playing
 offered Pause while the song opened, with no elapsed time until then, and Play without the silence.
 
@@ -5389,8 +5390,8 @@ is being rested, it takes as long as those do.
 
 Nothing watches or asks in the background, and a server held to be away is not held so there: songs play
 on behind a locked phone, and what isn't on the device would stay unplayable long after the line is back.
-A phone locked with the car's screen in front counts as the background. The return to the foreground asks
-at once, and so does a new network path, which drops the pings that went out over the old one.
+A phone locked with the car's screen in front counts as the background here; only a saved sign-in that isn't
+through yet is tried for the car's screen as well (§28, 2026-12-25). The return to the foreground asks at once, and so does a new network path, which drops the pings that went out over the old one.
 The figures are ASSUMED. OBSERVED by `aSilentLineIsNoticedAndASlowOneIsNot` (core, virtual time) and on
 an iPhone simulator behind a proxy that holds every byte back.
 
@@ -8997,6 +8998,15 @@ the iPhone app with the server gone: an artist opened from the player for the fi
 name, while the Albums list on the same device held that artist's albums, and a genre did the same. Both now show what other pages
 brought, with coverage `open`, until the server's answer is here. While it is asked for the first time they are held back, so that
 its answer moves nothing under a finger.
+
+**2026-12-25 — Opened from the car with the phone locked, the app signs in; a song waits for the network as long as
+recovery tries (§12.9, §12.10, §16.14).** Only the phone's own window said that the app is in front. Started from the car
+behind a locked phone, the saved sign-in was therefore not used until a tap needed the server, and pages never read before
+stayed empty. The car's screen now counts for that sign-in and its retries. It doesn't count for what the reader watches: in
+front, a server that is silent is held to be away and its songs unplayable, which in the car would end the music in every
+dead spot. The silent file that keeps the app awake while a song waits played once, 150 s; it goes round now until the engine
+ends it, and a Pause ends it also while the song waits for the sign-in or for its file. Found by reading the code; not tried
+in a car.
 
 **2026-12-25 — A read on a connection that went silent is asked once more (§16.14).** A phone that goes from Wi-Fi to a mast
 can keep connections that bring nothing any more and are never closed, while the server takes new ones. OBSERVED on macOS

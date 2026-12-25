@@ -1378,6 +1378,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         _ = configureOfflineDelivery()
         if resolveOperation != nil || startingTrackLookup != nil, let activeDirectiveIdentity {
             pendingStarts[activeDirectiveIdentity] = nil
+            engine.withdrawPausedSelection(for: .init(activeDirectiveIdentity))
         }
         activeDirectiveIdentity = nil
         resolveOperation?.cancel()
@@ -1695,6 +1696,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             listenWaitsForPlay = false
             if attemptAwaitingLocalMedia == session.attemptId {
                 localMediaPlaybackIntent = (session.attemptId, true)
+                engine.setWaitingSelectionPlaying(true)
                 _ = queueClient.recordPlayRequested(playbackSessionId: sessionID)
                 return
             }
@@ -1703,6 +1705,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 routePlaybackWanted = true
                 // Play is about what sounds now: it asks for the song over the other app too.
                 startAwaitingConnection?.overOtherAudio = otherAudioIsPlaying()
+                engine.setWaitingSelectionPlaying(true)
                 _ = queueClient.recordPlayRequested(playbackSessionId: sessionID)
                 publishPreparing()
                 return
@@ -1747,12 +1750,14 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             artworkFetchGate?.end(id: session.attemptId)
             if attemptAwaitingLocalMedia == session.attemptId {
                 localMediaPlaybackIntent = (session.attemptId, false)
+                engine.setWaitingSelectionPlaying(false)
                 _ = queueClient.recordStartPauseRequested(playbackSessionId: sessionID, attemptId: session.attemptId)
                 return
             }
             if startAwaitingConnection?.attemptID == session.attemptId {
                 localMediaPlaybackIntent = (session.attemptId, false)
                 routePlaybackWanted = false
+                engine.setWaitingSelectionPlaying(false)
                 _ = queueClient.recordStartPauseRequested(playbackSessionId: sessionID, attemptId: session.attemptId)
                 publishPreparing()
                 return

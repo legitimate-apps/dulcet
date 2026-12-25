@@ -47,13 +47,16 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
         playing.isAlbumArtistButtonEnabled = true
         observePlayer()
         // A car can connect with another app on its screen.
-        if templateApplicationScene.activationState != .background { cameToFront() }
+        let state = templateApplicationScene.activationState
+        Self.log.notice("car connected state=\(state.rawValue, privacy: .public) front=\(self.isInFront, privacy: .public)")
+        if isInFront || state == .foregroundActive || state == .foregroundInactive { cameToFront() }
     }
 
     func sceneWillEnterForeground(_ scene: UIScene) { cameToFront() }
+    func sceneDidBecomeActive(_ scene: UIScene) { cameToFront() }
     func sceneDidEnterBackground(_ scene: UIScene) {
         isInFront = false
-        actions.store?.librarySession?.setForeground(false, on: .car)
+        actions.store?.librarySession?.setInFrontInCar(false)
     }
 
     /// With the phone locked nothing else says that somebody looks at the app, and the server wouldn't be asked.
@@ -69,13 +72,13 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
             Task { [weak self] in try? await Task.sleep(for: .milliseconds(100)); self?.tellInFront() }
             return
         }
-        session.setForeground(true, on: .car)
+        session.setInFrontInCar(true)
     }
 
     /// Named in full: `didDisconnect` compiles, matches nothing in the protocol and is never called.
     func templateApplicationScene(_ templateApplicationScene: CPTemplateApplicationScene, didDisconnectInterfaceController interfaceController: CPInterfaceController) {
         isInFront = false
-        actions.store?.librarySession?.setForeground(false, on: .car)
+        actions.store?.librarySession?.setInFrontInCar(false)
         CPNowPlayingTemplate.shared.remove(self)
         lists.values.forEach { $0.close() }
         lists = [:]
