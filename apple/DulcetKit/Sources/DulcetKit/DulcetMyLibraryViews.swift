@@ -414,7 +414,12 @@ struct DulcetMyLibrarySectionPage: View {
         if !store.libraryIsPicked {
             DulcetServerSectionPage(section: section)
         } else {
+#if os(iOS)
+            DulcetPadArtistColumns(isArtists: section == .artists, list: "mine", artists: store.librarySession?.myLibrary.artists ?? [],
+                                   holdsAll: true, title: title) { picked }
+#else
             picked
+#endif
         }
     }
 

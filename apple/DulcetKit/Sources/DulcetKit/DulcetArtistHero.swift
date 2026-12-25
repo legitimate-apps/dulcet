@@ -16,10 +16,10 @@ enum DulcetArtistHeroLayout {
         max(260, min(width, screenHeight * 0.55))
     }
 
-#if os(macOS)
-    /// The Mac's picture runs across the detail column: nearly half as tall as that is wide, never so
+#if os(macOS) || os(iOS)
+    /// The Mac's and the iPad's picture runs across a wide page: nearly half as tall as that is wide, never so
     /// tall that the page beneath it is out of sight.
-    static func macHeight(width: CGFloat, pageHeight: CGFloat) -> CGFloat {
+    static func wideHeight(width: CGFloat, pageHeight: CGFloat) -> CGFloat {
         max(DulcetMetrics.macArtistBandHeight, min(width * 0.45, pageHeight * 0.6))
     }
 #endif
@@ -115,6 +115,7 @@ enum DulcetArtistHeroLayout {
 /// under the status bar, with the name and Play over its bottom; it stretches when pulled down
 /// and scrolls away under the content, and the navigation bar takes the name once it has.
 struct DulcetArtistHeroPage<Hero: View, Content: View>: View {
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     let title: String
     /// Given the page width, the hero's height and the bar's bottom edge (status bar plus
     /// navigation bar, measured from the top of the screen).
@@ -126,9 +127,10 @@ struct DulcetArtistHeroPage<Hero: View, Content: View>: View {
     var body: some View {
         GeometryReader { geometry in
             let barBottom = geometry.safeAreaInsets.top
-            let height = DulcetArtistHeroLayout.heroHeight(
-                width: geometry.size.width, screenHeight: geometry.size.height + barBottom
-            )
+            let screenHeight = geometry.size.height + barBottom
+            let height = horizontalSizeClass == .regular && UIDevice.current.userInterfaceIdiom == .pad
+                ? DulcetArtistHeroLayout.wideHeight(width: geometry.size.width, pageHeight: screenHeight)
+                : DulcetArtistHeroLayout.heroHeight(width: geometry.size.width, screenHeight: screenHeight)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     hero(geometry.size.width, height, barBottom)
@@ -311,18 +313,14 @@ struct DulcetArtistHero<Actions: View>: View {
         .accessibilityHidden(true)
     }
 
-    /// The picture over the whole hero. A window is much wider than it is tall, and a face is above a
-    /// photo's middle, so the Mac cuts more from the photo's bottom than from its top.
+    /// The picture over the whole hero. A wide page is much wider than the picture is tall, and a face is above a
+    /// photo's middle, so more is cut from the photo's bottom than from its top. On a phone nothing is cut there.
     private func filling(_ image: Image) -> some View {
-#if os(macOS)
         let shown = resolvedHeight
         return Color.clear.overlay(alignment: .top) {
             image.resizable().scaledToFill()
                 .alignmentGuide(.top) { max(0, $0.height - shown) * DulcetMetrics.macArtistPhotoCutFromTop }
         }
-#else
-        return image.resizable().scaledToFill()
-#endif
     }
 
     /// Sized from the text block it sits under, and as dark as the picture under it needs.
