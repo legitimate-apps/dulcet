@@ -9,14 +9,19 @@ import com.legitimateapps.dulcet.AccountCredentialStore
 import com.legitimateapps.dulcet.AndroidAccountCredentialStore
 import com.legitimateapps.dulcet.CredentialStoreException
 import com.legitimateapps.dulcet.core.AccountConnectionRequest
+import com.legitimateapps.dulcet.core.AccountConnectionResult
+import com.legitimateapps.dulcet.core.AccountConnector
 import com.legitimateapps.dulcet.core.AndroidConnections
 import com.legitimateapps.dulcet.core.JoinedAddress
 import com.legitimateapps.dulcet.core.OwnershipAnchor
 import com.legitimateapps.dulcet.core.SavedServerPolicy
 import com.legitimateapps.dulcet.readingSaved
 import com.legitimateapps.dulcet.shared.R
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CoroutineScope
 
 /** What others hear of this device: its model. Never the system's device name, which often holds a person's. */
@@ -107,7 +112,7 @@ class NewDeviceHere(context: Context) {
     private val app = context.applicationContext
     private val home = AndroidJoinHome(app)
     val me = thisDevice(app)
-    private val signIn: suspend (JoinSession) -> JoinArrival = { it.signIn(me, ::DulcetJoinAsking).besideSaved(AndroidAccountCredentialStore(app)) }
+    private val signIn: suspend (JoinSession) -> JoinArrival = { it.signIn(me, ::DulcetJoinAsking).besideSaved(AndroidAccountCredentialStore(app), ::getsIn) }
     val phone = JoinNewPhone(me, JOIN_APP, home, SystemClock::elapsedRealtime, signIn)
     val television = JoinNewDevice(me, JOIN_APP, home, SystemClock::elapsedRealtime, home::addresses, signIn)
 
@@ -127,10 +132,19 @@ class NewDeviceHere(context: Context) {
     }
 }
 
-/** Whoever signs in again gets back into what they have here, also when the other device knows their server by another address. */
-internal suspend fun JoinArrival.besideSaved(store: AccountCredentialStore): JoinArrival {
+/** Whether an account signs in as it is. The connector sends a device's own key only to the server that gave it. */
+private suspend fun getsIn(request: AccountConnectionRequest): Boolean =
+    withTimeoutOrNull(GETS_IN) { AccountConnector().connect(request) } is AccountConnectionResult.Connected
+
+private val GETS_IN = 10.seconds
+
+/**
+ * Whoever signs in again gets back into what they have here, also when the other device knows their server by another address. Unless the
+ * saved address is no good any more, which [getsIn] tells: then they come in by the one that just worked, beside what is here.
+ */
+internal suspend fun JoinArrival.besideSaved(store: AccountCredentialStore, getsIn: suspend (AccountConnectionRequest) -> Boolean): JoinArrival {
     val new = (this as? JoinArrival.SignedIn)?.request ?: return this
-    return readingSaved {
+    val (back, staysAt) = readingSaved {
         val here = try {
             // The one that is open first.
             (listOfNotNull(store.load()) + store.savedAccounts()).distinctBy { it.id }.map {
@@ -142,11 +156,15 @@ internal suspend fun JoinArrival.besideSaved(store: AccountCredentialStore): Joi
         fun first(where: JoinedAddress) = here.firstOrNull { it.second == where }?.first
         val saved = first(JoinedAddress.Saved)
         when {
-            first(JoinedAddress.Same) != null -> this
-            saved != null -> JoinArrival.SignedIn(new.copy(serverUrl = saved.serverUrl, allowLocalHttp = saved.allowLocalHttp), joined = new)
-            else -> JoinArrival.SignedIn(new, staysAt = first(JoinedAddress.SavedIsPlain)?.serverUrl)
+            first(JoinedAddress.Same) != null -> null to null
+            // A saved address without http or https in front means https, and may fall back to plain http only where the new one is plain too.
+            saved != null -> new.copy(serverUrl = saved.serverUrl, allowLocalHttp = saved.allowLocalHttp && new.allowLocalHttp) to saved.serverUrl
+            else -> null to first(JoinedAddress.SavedIsPlain)?.serverUrl
         }
     }
+    // Whoever gives up meanwhile still gets it, or the new key would be left with nobody to end it.
+    val isBack = back != null && withContext(NonCancellable) { getsIn(back) }
+    return if (back != null && isBack) JoinArrival.SignedIn(back, joined = new) else JoinArrival.SignedIn(new, staysAt)
 }
 
 /** This device lets others in, between [start] and [stop]. [tell] hears how it ended when nobody sees the page any more. */

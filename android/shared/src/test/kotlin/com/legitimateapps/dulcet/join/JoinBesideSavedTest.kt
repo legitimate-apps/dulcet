@@ -17,7 +17,7 @@ class JoinBesideSavedTest {
         StoredAccount(id, "Music", url, username, "an old key", url.startsWith("http://"), ServerIdentityPolicy.identity("dulcet", server))
 
     /** The address signed in to, and the one the music stays at. */
-    private fun arriving(url: String, vararg here: StoredAccount): Pair<String, String?> = runBlocking {
+    private fun arriving(url: String, vararg here: StoredAccount, getsIn: Boolean = true): Pair<String, String?> = runBlocking {
         val store = object : AccountCredentialStore {
             override fun load() = here.firstOrNull()
 
@@ -27,7 +27,7 @@ class JoinBesideSavedTest {
 
             override fun delete() = error("Only read")
         }
-        val arrival = JoinArrival.SignedIn(AccountConnectionRequest(url, "sam", key, url.startsWith("http://"))).besideSaved(store)
+        val arrival = JoinArrival.SignedIn(AccountConnectionRequest(url, "sam", key, url.startsWith("http://"))).besideSaved(store) { getsIn }
         val signedIn = assertIs<JoinArrival.SignedIn>(arrival)
         assertEquals(key, signedIn.request.password)
         assertEquals(signedIn.request.serverUrl.startsWith("http://"), signedIn.request.allowLocalHttp)
@@ -41,6 +41,12 @@ class JoinBesideSavedTest {
         assertEquals(away to null, arriving("http://192.0.2.5:4533", saved("1", away)))
         assertEquals("http://192.0.2.5:4533" to null, arriving("http://192.0.2.6:4533", saved("1", "http://192.0.2.5:4533")))
         assertEquals(home to null, arriving(home, saved("1", away), saved("2", home)), "That very address is saved too")
+    }
+
+    @Test fun aSavedAddressThatIsGoneLocksNobodyOut() {
+        val away = "https://music.example.com"
+        val home = "https://music.home.example"
+        assertEquals(home to away, arriving(home, saved("1", away), getsIn = false))
     }
 
     @Test fun aKeyThatCameOverHttpsStaysOffAPlainAddress() {
