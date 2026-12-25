@@ -451,7 +451,7 @@ internal fun MobileSearchResult(
                         highlightedLyricLine(stringResource(SharedR.string.lyrics_title), lyricLine, query),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.clearAndSetSemantics {},
                     )

@@ -180,6 +180,8 @@ internal fun BoxScope.CatalogIndexBar(currentLetter: String, immediate: Boolean,
                             if (!change.pressed) {
                                 if (!horizontal) {
                                     if (dragging) {
+                                        // A busy phone reports fewer moves; where the finger left is what counts.
+                                        lastY = change.position.y
                                         val finalLetter = CatalogIndex.letterAt(lastY, barHeightPx) ?: activeLetter
                                         pendingJump?.cancel()
                                         if (finalLetter != null && lastDispatched != finalLetter) latestSelect(finalLetter)
