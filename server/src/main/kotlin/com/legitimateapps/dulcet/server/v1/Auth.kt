@@ -467,6 +467,12 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             call.response.headers.append(HttpHeaders.CacheControl,"no-store")
             checkBuckets(call,listOf("ip:${caller(call)}"))
             val secret=call.body().text("secret",200)
+            db.read {
+                val r=deviceRequest(this,"id",secret.substringBefore('.'))?.takeIf { matches(secret,it.hash) } ?: throw ApiProblem(404,"not-found")
+                if(r.refused) throw ApiProblem(403,"permission-denied","The request was refused.")
+                val user=r.userId?.let(ctx.users::byId) ?: throw ApiProblem(409,"conflict","Nobody has said yes yet.")
+                if(call.configuredRoute()?.visible(user)==false) throw ApiProblem(404,"not-found")
+            }
             val result=db.write {
                 val r=deviceRequest(this,"id",secret.substringBefore('.'))?.takeIf { matches(secret,it.hash) } ?: throw ApiProblem(404,"not-found")
                 if(r.refused) throw ApiProblem(403,"permission-denied","The request was refused.")
@@ -658,12 +664,27 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             if (call.configuredRoute()?.authAlias == false) throw OAuthFailure("invalid_target")
             val f=call.readFormLimited(65536);val client=f["client_id"] ?: throw OAuthFailure("invalid_client");if(client.length>2048) throw OAuthFailure("invalid_client")
             if(f["resource"]!=null && f["resource"]!=issuer(call)+"/dulcet/v1") throw OAuthFailure("invalid_target")
-            val deviceHash=if(f["grant_type"]=="urn:ietf:params:oauth:grant-type:device_code") {
-                val device=f["device_code"] ?: throw OAuthFailure("invalid_grant")
-                val a=db.read { authorization(this,device.substringBefore('.')) } ?: throw OAuthFailure("invalid_grant")
-                if(a.userCode==null || a.clientId!=client || a.hash==null || !verifySecret(call,device,a.hash)) throw OAuthFailure("invalid_grant")
-                a.hash
-            } else null
+            val deviceHash=when(f["grant_type"]) {
+                "authorization_code" -> {
+                    val code=f["code"] ?: throw OAuthFailure("invalid_grant")
+                    val a=db.read { authorization(this,code.substringBefore('.')) } ?: throw OAuthFailure("invalid_grant")
+                    if(a.userId==null || a.userCode!=null || a.used || a.expires<=clock() || a.clientId!=client || a.redirect!=f["redirect_uri"] || a.hash==null) throw OAuthFailure("invalid_grant")
+                    null
+                }
+                "refresh_token" -> {
+                    val token=f["refresh_token"] ?: throw OAuthFailure("invalid_grant")
+                    val cid=token.substringBefore('.').substringAfterLast('_')
+                    if(db.read { long("SELECT COUNT(*) FROM api_credential WHERE id=? AND kind='refresh'",cid) }==0L) throw OAuthFailure("invalid_grant")
+                    null
+                }
+                "urn:ietf:params:oauth:grant-type:device_code" -> {
+                    val device=f["device_code"] ?: throw OAuthFailure("invalid_grant")
+                    val a=db.read { authorization(this,device.substringBefore('.')) } ?: throw OAuthFailure("invalid_grant")
+                    if(a.userCode==null || a.clientId!=client || a.hash==null || !verifySecret(call,device,a.hash)) throw OAuthFailure("invalid_grant")
+                    a.hash
+                }
+                else -> throw OAuthFailure("unsupported_grant_type")
+            }
             val result=db.write {
                 val userId=when(f["grant_type"]) {
                     "authorization_code" -> authorization(this,(f["code"] ?: "").substringBefore('.'))?.userId
@@ -696,11 +717,12 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
         post("/oauth/revoke") { oauth(call) {
             val f=call.readFormLimited(65536)
             val token=f["token"] ?: throw OAuthFailure("invalid_request")
-            db.write {
-                val cid=token.substringBefore('.').substringAfterLast('_')
+            val cid=token.substringBefore('.').substringAfterLast('_')
+            val found=db.read { single("SELECT grant_id,secret_hash FROM api_credential WHERE id=?",cid) { it.string("grant_id") to it.string("secret_hash") } }
+            if(found!=null && verifySecret(call,token,found.second)) db.write {
                 single("SELECT grant_id,secret_hash FROM api_credential WHERE id=?",cid) { it.string("grant_id") to it.string("secret_hash") }?.let { (gid,hash) ->
                     val g=grant(this,gid)!!
-                    if(matches(token,hash) && (g.clientId==null || g.clientId==f["client_id"])) revoke(this,gid)
+                    if((hash==found.second || hash.startsWith(FAST) && matches(token,hash)) && (g.clientId==null || g.clientId==f["client_id"])) revoke(this,gid)
                 }
             }
             call.send(JsonNull)
