@@ -236,6 +236,13 @@ public final class DulcetLyricsModel {
         }
     }
 
+    /// The server answers again: what came from this device is read again. What is missing is asked for anew,
+    /// since a plain read is answered from what the core remembers of the timeout.
+    public func serverAnswersAgain(from reader: (any DulcetLyricsReading)?) {
+        guard publication?.freshness != .live else { return }
+        if publication?.content == .unavailable { retry(from: reader) } else { reload(from: reader) }
+    }
+
     /// Loads `request` from `reader`; a different track drops what the last one showed. `opened` when a person has just
     /// asked for the lyrics, and not when the next song brings its own.
     public func load(_ request: DulcetLyricsRequest, from reader: (any DulcetLyricsReading)?, opened: Bool = false) {

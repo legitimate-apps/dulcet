@@ -98,10 +98,9 @@ struct DulcetLyricsPanel: View {
             .onChange(of: store.librarySession?.readerGeneration) { _, _ in
                 model.reload(from: reader)
             }
-            // Reconnect in place keeps the reader; what was read while offline is read again.
-            .onChange(of: store.librarySession?.isOnline == true) { wasOnline, online in
-                guard online, !wasOnline, model.publication?.freshness != .live else { return }
-                model.reload(from: reader)
+            // Reconnect in place keeps the reader.
+            .onChange(of: store.librarySession?.serverAnswers == true) { _, answers in
+                if answers { model.serverAnswersAgain(from: reader) }
             }
     }
 
