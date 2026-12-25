@@ -68,6 +68,7 @@ struct Outcome { var errorKind: String? = nil }
     struct CacheWrite { let identifier: String }
     struct FramingTransfer { let session: FramingSession }
     var framingVerificationSessions: [String: FramingTransfer] = [:]
+    var pendingFramingDownloads: [Int] = []
     var reconciliationGeneration = 0
     var reconciled = true
     var cacheWrites: [String: CacheWrite] = [:]
@@ -112,6 +113,7 @@ struct Outcome { var errorKind: String? = nil }
         framingVerificationSessions["resource"] = FramingTransfer(session: FramingSession())
     }
     func cancelRetry() {}
+    func finishBackgroundEventsIfReady() {}
     func removeSecuredDownloadInbox() { inboxRemovals += 1 }
     func notifyDownloadStateChanged() { stateRefreshHandler?() }
     func allSessionTasks() async -> [SessionTask] {
@@ -152,7 +154,10 @@ __FRAMING__
     var deletes = 0
     func delete() throws { deletes += 1 }
 }
-enum Connection { case connected(String), disconnected }
+enum Connection {
+    case connected(String), disconnected
+    var accountPresentationState: State { .accountConnected }
+}
 enum Removal { case idle, removing, failed }
 enum State { case accountConnected, accountRemoving, accountRemovalError }
 struct Snapshot {
@@ -192,10 +197,20 @@ struct Snapshot {
     func cancelLibraryRefresh() {}
     // Removal also stops a pending local-network permission watch (the first-connect retry).
     func cancelLocalNetworkWatch() {}
+    func endProtectedDataWait() {}
+    var hasRemovableAccount: Bool {
+        if case .connected = currentSnapshot.accountConnection { return true }
+        return false
+    }
     func publishAccountRemovalState(state: State, status: Connection) {
         currentSnapshot.state = state
         currentSnapshot.accountConnection = status
     }
+    // Ending the player gives up its writer; a removal that failed makes it again.
+    final class Playback { func disconnect() {} }
+    var playbackController: Playback? = Playback()
+    func configurePlayback(account: String, request: String) { configureDownloads(account: account, request: request) }
+    var removeSavedAccountData: (@MainActor (String) async -> Bool)?
     func configureDownloads(account: String, request: String) {
         downloadController?.configure(account: account)
     }
@@ -323,7 +338,7 @@ struct Failure: Error, CustomStringConvertible { var description: String }
                                 presentation.currentSnapshot.state == .accountConnected &&
                                 presentation.credentialStore?.deletes == 0 && !presentation.finished,
                                 "Keep Account returned connected with downloads unconfigured")
-                    try require(reader.closes == 0 && presentation.reopenedReaders == 1,
+                    try require(reader.closes == 1 && presentation.reopenedReaders == 1,
                                 "Keep Account did not leave the kept account's library open")
                 } else {
                     await worker.value
