@@ -495,6 +495,9 @@ targets:
       - path: DulcetKit/Tests/DulcetKitTests/Fixtures/navidrome-reference.mp3
         group: DulcetKitTests/Fixtures
         buildPhase: resources
+      - path: DulcetKit/Tests/DulcetKitTests/Fixtures/join-exchange.json
+        group: DulcetKitTests/Fixtures
+        buildPhase: resources
     dependencies:
       - package: DulcetKit
     settings:
@@ -721,6 +724,9 @@ targets:
         excludes:
           - Fixtures
       - path: DulcetKit/Tests/DulcetKitTests/Fixtures/navidrome-reference.mp3
+        group: DulcetKitTests/Fixtures
+        buildPhase: resources
+      - path: DulcetKit/Tests/DulcetKitTests/Fixtures/join-exchange.json
         group: DulcetKitTests/Fixtures
         buildPhase: resources
     dependencies:
