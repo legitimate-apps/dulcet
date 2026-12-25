@@ -727,6 +727,9 @@ public protocol DulcetSavedServerManaging: AnyObject {
     func selectSavedServer(_ id: String)
     func confirmServerReplacement()
     func cancelServerReplacement()
+    /// The home address that answers only without encryption, while somebody is being asked whether to go on.
+    var plainHTTPOffer: String? { get }
+    func answerPlainHTTPOffer(connect: Bool)
 }
 
 @MainActor
@@ -805,6 +808,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     private var questionedServerID: String?
     private var preSubmissionSnapshot: DulcetSnapshot?
     public private(set) var pendingDownloadRemovalCount: Int?
+    public private(set) var plainHTTPOffer: String?
     private let providerInstanceIDFactory: @MainActor () -> String
     /// The library reader for the account, when this app reads its library through one (§16.18).
     /// While it holds an account, Library and Search are drawn from it and nothing here reads
@@ -1718,6 +1722,14 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         continuation?()
     }
 
+    public func answerPlainHTTPOffer(connect: Bool) {
+        guard let address = plainHTTPOffer else { return }
+        plainHTTPOffer = nil
+        let form = currentSnapshot.accountForm
+        guard connect else { publishInPlace(status: currentSnapshot.accountConnection, form: form); return }
+        submit(.init(serverURL: address, username: form.username, password: form.password, allowLocalHTTP: true), inPlace: false, typed: true)
+    }
+
     public func cancelServerReplacement() {
         guard pendingConnection != nil else { return }
         pendingConnection = nil
@@ -1966,6 +1978,9 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                         } else { self.openLibrary(reason: .connected) }
                     }
                 }
+            case let .failed(failure) where failure.plainHTTPAddress != nil:
+                self.plainHTTPOffer = failure.plainHTTPAddress
+                self.publishSavedAccountOrIdle(form: request)
             case let .failed(failure) where self.switchingToServerID != nil &&
                 (failure.kind == .transportUnreachable || failure.kind == .transportTimeout):
                 if !self.activateSavedServerOffline(after: failure) {

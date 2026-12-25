@@ -216,6 +216,8 @@ public struct DulcetAccountFailurePresentation: Sendable, Hashable {
     public let targetHost: String?
     /// Nil means this failure waits for a person or lifecycle event, never a timer.
     public let automaticRetryFloor: Duration?
+    /// Nothing speaks HTTPS at the typed home address, but music answers here without encryption. A person decides.
+    public let plainHTTPAddress: String?
 
     public init(
         kind: DulcetAccountFailureKind,
@@ -224,9 +226,11 @@ public struct DulcetAccountFailurePresentation: Sendable, Hashable {
         message: String,
         recovery: String,
         targetHost: String? = nil,
-        automaticRetryFloor: Duration? = nil
+        automaticRetryFloor: Duration? = nil,
+        plainHTTPAddress: String? = nil
     ) {
         self.automaticRetryFloor = automaticRetryFloor
+        self.plainHTTPAddress = plainHTTPAddress
         self.kind = kind
         self.serverName = serverName
         self.title = title

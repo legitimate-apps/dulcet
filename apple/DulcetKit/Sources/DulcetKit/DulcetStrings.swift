@@ -435,6 +435,12 @@ enum DulcetStrings {
     static let savedServers = text("account.savedServers.title", "Servers")
     static let currentServer = text("account.savedServers.current", "Current server")
     static let addServer = text("account.savedServers.add", "Add Server")
+    static let plainHTTPOfferTitle = text("account.plainHTTP.title", "Connect Without Encryption?")
+    static let plainHTTPOfferConnect = text("account.plainHTTP.connect", "Connect")
+    static func plainHTTPOfferBody(_ address: String) -> String {
+        formatted("account.plainHTTP.body", "%@ has no encrypted connection. Others on this network could read along, your password too. Connect only if this is your server at home.",
+                  address.replacingOccurrences(of: "http://", with: ""))
+    }
     static let serverReplacementTitle = text("account.replace.confirm.title", "Replace This Server’s Local Data?")
     static let serverReplacementAction = text("account.replace.confirm.action", "Remove Downloads and Connect")
     static func serverReplacementBody(downloadCount: Int) -> String {

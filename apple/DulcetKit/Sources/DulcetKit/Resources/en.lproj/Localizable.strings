@@ -199,6 +199,9 @@
 "account.savedServers.title" = "Servers";
 "account.savedServers.current" = "Current server";
 "account.savedServers.add" = "Add Server";
+"account.plainHTTP.title" = "Connect Without Encryption?";
+"account.plainHTTP.connect" = "Connect";
+"account.plainHTTP.body" = "%@ has no encrypted connection. Others on this network could read along, your password too. Connect only if this is your server at home.";
 "account.replace.confirm.title" = "Replace This Server’s Local Data?";
 "account.replace.confirm.action" = "Remove Downloads and Connect";
 "account.replace.confirm.body" = "Connecting will remove %@ downloads and rebuild this server’s library, queue and saved position. Other saved servers are kept.";

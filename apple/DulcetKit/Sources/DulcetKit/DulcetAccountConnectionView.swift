@@ -377,6 +377,14 @@ struct DulcetAccountConnectionView: View {
             focusDidChange?(current)
         }
         .modifier(DulcetAccountJoining(store: store, isSignedOut: isSignedOut) { moveFocus(to: .password) })
+        .alert(DulcetStrings.plainHTTPOfferTitle, isPresented: Binding(
+            // Both buttons answer; Escape and the remote's Back are Cancel.
+            get: { store.plainHTTPOffer != nil }, set: { _ in }
+        ), presenting: store.plainHTTPOffer) { _ in
+            Button(DulcetStrings.plainHTTPOfferConnect) { store.answerPlainHTTPOffer(connect: true) }
+                .accessibilityIdentifier("dulcet.account.plain-http.connect")
+            Button(DulcetStrings.cancel, role: .cancel) { store.answerPlainHTTPOffer(connect: false) }
+        } message: { Text(DulcetStrings.plainHTTPOfferBody($0)) }
         .confirmationDialog(
             signOutConfirmationTitle,
             isPresented: $showingSignOutConfirmation,

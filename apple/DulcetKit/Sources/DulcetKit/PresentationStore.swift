@@ -233,6 +233,11 @@ public final class DulcetPresentationStore {
     public func selectSavedServer(_ id: String) {
         (source as? any DulcetSavedServerManaging)?.selectSavedServer(id)
     }
+    public var plainHTTPOffer: String? {
+        _ = snapshot
+        return (source as? any DulcetSavedServerManaging)?.plainHTTPOffer
+    }
+    public func answerPlainHTTPOffer(connect: Bool) { (source as? any DulcetSavedServerManaging)?.answerPlainHTTPOffer(connect: connect) }
     public func confirmServerReplacement() { (source as? any DulcetSavedServerManaging)?.confirmServerReplacement() }
     public func cancelServerReplacement() { (source as? any DulcetSavedServerManaging)?.cancelServerReplacement() }
 

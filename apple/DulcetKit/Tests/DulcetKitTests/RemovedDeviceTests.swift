@@ -21,6 +21,28 @@ struct RemovedDeviceTests {
         connector.complete(.failed(DulcetAccountErrorPresenter.presentation(for: .init(kind: kind, serverName: "Music"))))
     }
 
+    /// A new server at home has no certificate yet: one yes, and nobody types http:// or a port or looks for the switch.
+    @Test func aHomeServerWithoutEncryptionIsAskedAboutOnceAndThenSignedInAt() throws {
+        let store = DulcetPresentationStore(source: DulcetAccountDataSource(
+            connector: connector, credentialStore: SavedServerMemoryCredentials(), downloadController: downloads))
+        store.accountServerURL = "nas"; store.accountUsername = "sam"; store.accountPassword = "a password"
+        func found() {
+            let words = DulcetAccountErrorPresenter.presentation(for: .init(kind: .transportUnreachable, serverName: "nas"))
+            connector.complete(.failed(.init(kind: words.kind, serverName: words.serverName, title: words.title, message: words.message,
+                                             recovery: words.recovery, plainHTTPAddress: "http://nas:4533")))
+        }
+        store.submitAccountConnection()
+        found()
+        #expect(store.plainHTTPOffer == "http://nas:4533" && store.snapshot.accountConnection == .idle)
+        store.answerPlainHTTPOffer(connect: false)
+        #expect(store.plainHTTPOffer == nil && store.accountServerURL == "nas" && store.accountPassword == "a password" && connector.requests.count == 1)
+        store.submitAccountConnection()
+        found()
+        store.answerPlainHTTPOffer(connect: true)
+        #expect(connector.requests.last == .init(serverURL: "http://nas:4533", username: "sam", password: "a password", allowLocalHTTP: true))
+        #expect(connector.requests.count == 3 && store.plainHTTPOffer == nil && store.snapshot.accountConnection == .connecting)
+    }
+
     /// What is saved goes to its own server or nowhere; the same password typed again is the person's word for the new one.
     @Test func aSavedPasswordLooksForItsServerAndATypedOneGoesWhereThePersonSays() throws {
         let saved = DulcetAccountConnectRequest(serverURL: "http://192.0.2.7:4533", username: "sam", password: "a password", allowLocalHTTP: true)
