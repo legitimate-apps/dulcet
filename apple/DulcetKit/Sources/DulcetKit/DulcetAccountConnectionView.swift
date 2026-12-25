@@ -45,7 +45,7 @@ struct DulcetAccountConnectionView: View {
 #endif
 #if os(macOS)
     /// Set by the Settings window's Account pane: the height its form scrolls within.
-    @Environment(\.dulcetSettingsPaneHeight) private var settingsPaneHeight
+    @Environment(\.dulcetIsSettingsPane) private var isSettingsPane
 #endif
     @State private var lastSubmissionTimestamp: TimeInterval?
     /// Bumped by the primary action. Reconnect pressed during a timer retry replaces the retry
@@ -702,16 +702,12 @@ struct DulcetAccountConnectionView: View {
                     if enrollingConnections { ProgressView().accessibilityIdentifier("dulcet.connections.verifying") }
                 } header: {
                     if !connectionState.enrolled && routes.isEmpty { connectionsHeader(inline: inline) }
-                } footer: {
-                    DulcetSettingNote(DulcetStrings.connectionsPrivacy)
                 }
             } else {
                 Section {
                     if enrollingConnections { ProgressView().accessibilityIdentifier("dulcet.connections.verifying") }
                 } header: {
                     connectionsHeader(inline: inline)
-                } footer: {
-                    DulcetSettingNote(DulcetStrings.connectionsPrivacy)
                 }
             }
         }
@@ -888,7 +884,7 @@ struct DulcetAccountConnectionView: View {
 #elseif os(macOS)
         // A Mac form submits from a default push button at its bottom trailing edge, as the
         // system's account sign-in forms do; the window's toolbar stays the pane picker.
-        if settingsPaneHeight == nil, !store.snapshot.accountConnection.isConnected {
+        if !isSettingsPane, !store.snapshot.accountConnection.isConnected {
             macSignInPage
         } else {
             VStack(spacing: 0) {
@@ -1122,8 +1118,8 @@ struct DulcetAccountConnectionView: View {
 #endif
         .accessibilityIdentifier("dulcet.account.settingsForm")
 #if os(macOS)
-        .dulcetMacAccountFormHeight(settingsPaneHeight == nil || store.hasNoAccount ? .content
-            : store.snapshot.accountConnection.isConnected ? .pane(settingsPaneHeight ?? 0) : .aboveButton)
+        // The Settings pane takes its height from the form, up to where it scrolls; elsewhere the page scrolls.
+        .fixedSize(horizontal: false, vertical: !isSettingsPane)
         .frame(minWidth: 480)
 #endif
     }
@@ -1140,7 +1136,7 @@ struct DulcetAccountConnectionView: View {
             VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
                 if showsLocalHTTPConsent { Text(DulcetStrings.allowLocalHTTPHint) }
 #if os(macOS)
-                if settingsPaneHeight != nil {
+                if isSettingsPane {
                     Text(DulcetStrings.accountShortFooter)
                         .accessibilityIdentifier("dulcet.account-connect.title")
                 }
@@ -1850,32 +1846,11 @@ extension DulcetCredentialInputKind {
 #endif
 
 #if os(macOS)
-/// How tall the Mac's account form is: all of what is in it, or the Settings window's pane, where it scrolls,
-/// less the button that stands under it until the account is connected.
-enum DulcetMacAccountFormHeight: Equatable { case content, pane(CGFloat), aboveButton }
-
-private struct DulcetSettingsPaneHeightKey: EnvironmentKey {
-    static let defaultValue: CGFloat? = nil
-}
-
 extension EnvironmentValues {
-    var dulcetSettingsPaneHeight: CGFloat? {
-        get { self[DulcetSettingsPaneHeightKey.self] }
-        set { self[DulcetSettingsPaneHeightKey.self] = newValue }
-    }
+    /// The account form stands in the Settings window.
+    @Entry var dulcetIsSettingsPane = false
 }
 
-extension View {
-    /// One view for all three, so the form keeps its place and its cursor when the account connects.
-    func dulcetMacAccountFormHeight(_ height: DulcetMacAccountFormHeight) -> some View {
-        var pane: CGFloat?
-        if case let .pane(height) = height { pane = height }
-        return fixedSize(horizontal: false, vertical: height == .content)
-            .frame(height: pane)
-            .frame(maxHeight: height == .aboveButton ? .infinity : nil)
-    }
-}
-#if os(macOS)
 /// The window hosting the Account form, so a focus move can resign AppKit's automatic editor.
 @MainActor
 final class DulcetAccountWindowAnchor {
@@ -1901,5 +1876,4 @@ private struct DulcetAccountWindowReader: NSViewRepresentable {
         anchor.view = nsView
     }
 }
-#endif
 #endif
