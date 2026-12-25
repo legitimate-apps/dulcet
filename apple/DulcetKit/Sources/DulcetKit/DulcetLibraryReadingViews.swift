@@ -4228,15 +4228,19 @@ struct DulcetReaderSearchScreen: View {
 #endif
         return view
         .dulcetPageStatus {
-            if !store.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                let deviceOnly = store.librarySession?.mode == .deviceOnly
-                DulcetConnectionStatus(
-                    indicator: store.readerConnectionIndicator(serverReadFailed: model.current?.scope.isConnectionFailure == true),
-                    identifier: "dulcet.search.connection",
-                    retryIdentifier: deviceOnly ? "dulcet.reader.reconnect" : "dulcet.reader.retry",
-                    retry: { model.retry { dulcetReaderRetry(store) } }, accountBannerStyle: .page,
-                    offlineTitle: DulcetStrings.readerSearchServerOffline, asksServer: true)
+            // The keyboard opens before there is anything to say, so its place is kept from the start.
+            ZStack {
+                if !store.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let deviceOnly = store.librarySession?.mode == .deviceOnly
+                    DulcetConnectionStatus(
+                        indicator: store.readerConnectionIndicator(serverReadFailed: model.current?.scope.isConnectionFailure == true),
+                        identifier: "dulcet.search.connection",
+                        retryIdentifier: deviceOnly ? "dulcet.reader.reconnect" : "dulcet.reader.retry",
+                        retry: { model.retry { dulcetReaderRetry(store) } }, accountBannerStyle: .page,
+                        offlineTitle: DulcetStrings.readerSearchServerOffline, asksServer: true)
+                }
             }
+            .modifier(DulcetAboveSearchField())
         }
     }
 
