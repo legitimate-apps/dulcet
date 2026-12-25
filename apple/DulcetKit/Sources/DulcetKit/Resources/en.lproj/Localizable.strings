@@ -807,7 +807,7 @@
 "account.error.localPersistenceFailed.recovery" = "Quit and reopen Dulcet, then try again. If it keeps happening, update Dulcet.";
 
 "reader.page.offline" = "You’re offline";
-"reader.page.signInRefused" = "Your sign-in wasn’t accepted";
+"reader.page.signInRefused" = "Sign-in wasn’t accepted";
 "reader.page.deviceRemoved" = "This device was removed";
 "reader.page.differentServer" = "A different server answered";
 "reader.page.serverUnreachable" = "Can’t reach your server";
