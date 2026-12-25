@@ -3,13 +3,11 @@ package com.legitimateapps.dulcet
 import androidx.compose.foundation.gestures.snapping.SnapPosition
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -19,6 +17,7 @@ import com.legitimateapps.dulcet.core.*
 import com.legitimateapps.dulcet.core.ListenNowShelf.*
 import com.legitimateapps.dulcet.library.*
 import com.legitimateapps.dulcet.search.SearchAccount
+import com.legitimateapps.dulcet.ui.rememberRailState
 import com.legitimateapps.dulcet.ui.ArtworkEntity
 import com.legitimateapps.dulcet.ui.androidTitle
 
@@ -88,18 +87,6 @@ internal fun LibraryShelf(account: SearchAccount, shelf: ListenNowShelf, publica
             }
         }
     }
-}
-
-/** A row whose newest comes in at the front, and in sight: left to itself the row would stay on the old first one. */
-@Composable
-internal fun rememberRailState(first: Any?): LazyListState {
-    val rail = rememberLazyListState()
-    val shown = remember { arrayOfNulls<Any>(1) }
-    SideEffect {
-        if (shown[0] != null && shown[0] != first && !rail.canScrollBackward) rail.requestScrollToItem(0)
-        shown[0] = first
-    }
-    return rail
 }
 
 /** Songs four to a column, the next column in sight. */
