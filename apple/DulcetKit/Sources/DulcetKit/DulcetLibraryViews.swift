@@ -2433,6 +2433,8 @@ struct DulcetTrackMenuItems: View {
             DulcetAddTrackToPlaylistMenuItem(track: track)
 #if !os(tvOS)
             DulcetShareSongMenuItem(track: track)
+            // Further down it would be out of sight: the player's menu is longer than an iPhone shows.
+            if nowPlaying { DulcetListenTogetherMenuItem(track: track) }
 #endif
         }
         Section {

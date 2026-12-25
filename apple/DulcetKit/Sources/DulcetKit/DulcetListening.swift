@@ -42,6 +42,7 @@ struct DulcetListenQuestion: Codable, Sendable {}
     public private(set) var listeners = 0
     /// The song everyone else hears now and this library doesn't have.
     public private(set) var missingTitle: String?
+    public private(set) var rejoinsWithNext = true
 
     @ObservationIgnored private let player: any DulcetListenPlaying
     @ObservationIgnored private let account: () -> (providerInstanceID: String, serverIdentity: String)?
@@ -135,7 +136,10 @@ struct DulcetListenQuestion: Codable, Sendable {}
             self?.send($0, to: .all)
             self?.nameCurrentSong()
         }
-        link.onMissing = { [weak self] in self?.missingTitle = $0?.title }
+        link.onMissing = { [weak self] in
+            self?.missingTitle = $0?.title
+            self?.rejoinsWithNext = $0?.hasNext ?? false
+        }
         link.onOwnChange = { [weak session] in
             guard let session else { return }
             session.showNotice(GroupSessionEvent(originator: session.localParticipant, action: $0.action, url: nil))

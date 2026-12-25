@@ -6715,7 +6715,7 @@
       "platforms": {
         "macos": {
           "status": "partial",
-          "reason": "DulcetKit: ListenTogetherTests (songs added at the same moment all stay and every device agrees, two people skipping the same song skip one, a late listener gets the whole queue from one message, a song is matched to the same recording on another server and never to another) and twoListenersPauseSeekSkipAndEndTogether in AVPlayerEngineTests (two engines under one coordinator). Used by hand on 2026-12-24 with an iPhone: invited through Messages, the Mac joined in the middle of a song and played it two seconds later; next song, pause, play, a skip and a jump reached it, and pause, play, a skip and clearing the queue on the Mac reached the iPhone. A song only one of the two has was not tried.",
+          "reason": "DulcetKit: ListenTogetherTests (songs added at the same moment all stay and every device agrees, two people skipping the same song skip one, a late listener gets the whole queue from one message, a song is matched to the same recording on another server and never to another) and twoListenersPauseSeekSkipAndEndTogether in AVPlayerEngineTests (two engines under one coordinator). Used by hand on 2026-12-24 with an iPhone: invited through Messages, the Mac joined in the middle of a song and played it two seconds later; next song, pause, play, a skip and a jump reached it, and pause, play, a skip and clearing the queue on the Mac reached the iPhone. With a library that lacks two of the songs the Mac fell silent for each, named it, and was back at the same second with the next song it has.",
           "promotion_condition": {
             "status": "blocked",
             "blocked_on": "listen-together-two-device-proof",
