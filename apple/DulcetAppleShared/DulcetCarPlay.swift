@@ -19,6 +19,7 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
     private var showsBoth: Bool?
     private var queue: CPListTemplate?
     private var shownQueue: [String] = []
+    private var request: DulcetPlayingRequest?
     fileprivate var actions: DulcetSystemActions { .shared }
 
     func templateApplicationScene(_ templateApplicationScene: CPTemplateApplicationScene, didConnect interfaceController: CPInterfaceController) {
@@ -81,6 +82,7 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
         isInFront = false
         actions.store?.librarySession?.setInFrontInCar(false)
         CPNowPlayingTemplate.shared.remove(self)
+        request?.end(); request = nil
         lists.values.forEach { $0.close() }
         lists = [:]
         queue = nil
@@ -256,6 +258,9 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
             self.queue?.updateSections([])
             self.lists.values.forEach { $0.accountChanged() }
         }
+        let request = request ?? DulcetPlayingRequest(store: store)
+        self.request = request
+        request.follow()
         withObservationTracking {
             refreshButtons(store)
             refreshQueue()
@@ -293,7 +298,21 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
         let heart = store.playingTrackFavourite.map { favourite in
             button(favourite.isFavourite ? "heart.fill" : "heart", on: false) { [weak store] in store?.togglePlayingTrackFavourite() }
         }
-        CPNowPlayingTemplate.shared.updateNowPlayingButtons((order + [heart ?? nil]).compactMap { $0 })
+        CPNowPlayingTemplate.shared.updateNowPlayingButtons((order + [heart ?? requestButton()]).compactMap { $0 })
+    }
+
+    /// Where a song of the library has its heart, a new one has the arrow that asks for it, and then what became of that.
+    private func requestButton() -> CPNowPlayingButton? {
+        guard let request, let state = request.state else { return nil }
+        let image = switch state {
+        case .open, .asked: DulcetRequestSymbol.image(isAsked: state == .asked)
+        case .here: UIImage(systemName: "checkmark")
+        case .unavailable: UIImage(systemName: "xmark")
+        // The player has no line for words, and an alert would cover the road. Another tap asks again.
+        case .failed: UIImage(systemName: "exclamationmark.arrow.circlepath")
+        }
+        guard let image else { return nil }
+        return CPNowPlayingImageButton(image: image) { [weak request] _ in MainActor.assumeIsolated { request?.ask() } }
     }
 
     /// What plays now and what follows it, as the phone's Up Next shows it.
