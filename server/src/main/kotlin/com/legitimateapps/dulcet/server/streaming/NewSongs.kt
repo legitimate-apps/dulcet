@@ -70,7 +70,7 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
     private val resting = ConcurrentHashMap<String, Long>()
     /** Searches to do over as soon as they end: what they look through has changed meanwhile. */
     private val over = ConcurrentHashMap.newKeySet<String>()
-    fun searching(userId: String, station: String) = userId + station in running
+    fun searching(userId: String, station: String) = running.containsKey(userId + station)
 
     /**
      * Looks anew, as after a service was connected, given up or put first. Picks from a connection that
@@ -100,7 +100,7 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
             return
         }
         play(userId)
-        if (userId in running) over.add(userId)
+        if (running.containsKey(userId)) over.add(userId)
         refresh(userId)
     }
 
