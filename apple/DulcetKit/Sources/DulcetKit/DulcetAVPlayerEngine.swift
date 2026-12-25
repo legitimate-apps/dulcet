@@ -80,7 +80,9 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     private weak var remoteCommandRouter: (any DulcetRemotePlaybackCommandRouting)?
     private var remoteCommandCapabilities: DulcetRemoteCommandCapabilities
     private var listener: DulcetPlaybackEventHandler?
-    private var current: PlayerItemContext?
+    private var current: PlayerItemContext? {
+        didSet { if current !== oldValue { room.withLock { $0 = .ample } } }
+    }
     private var preloaded: PlayerItemContext? {
         didSet {
             let held = preloaded.map { (attemptID: $0.plan.attemptID, loader: $0.loader) }
@@ -89,7 +91,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     }
     private let heldPreload = OSAllocatedUnfairLock<(attemptID: DulcetPlaybackAttemptID,
         loader: DulcetAVAssetResourceLoaderDelegate)?>(initialState: nil)
-    private let room = OSAllocatedUnfairLock(initialState: DulcetPlaybackLinkRoom.all)
+    private let room = OSAllocatedUnfairLock(initialState: DulcetPlaybackLinkRoom.ample)
     #if !os(tvOS)
     // Immutable tap references cross from MainActor to the engine queue.
     // Only EQSelect's atomic store touches the renderer from this queue.

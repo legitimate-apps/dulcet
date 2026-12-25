@@ -18,7 +18,7 @@ protocol DulcetCorePlaybackEngine: DulcetApplePlaybackEngine {
     )
     func setNowPlayingArtwork(_ imageData: Data?, for sessionID: DulcetPlaybackSessionID)
     func wakeTransportRetries(topologyChanged: Bool)
-    /// What the song that plays leaves of the link for covers.
+    /// What the song that plays leaves of the link for covers and for the song behind it.
     var linkRoom: DulcetPlaybackLinkRoom { get }
     /// Whether the engine holds that prepared song open, so that Next can use it (`takeOverPreloaded`).
     /// An engine that can't take a prepared song over on request always says no.
@@ -26,7 +26,7 @@ protocol DulcetCorePlaybackEngine: DulcetApplePlaybackEngine {
 }
 
 extension DulcetCorePlaybackEngine {
-    var linkRoom: DulcetPlaybackLinkRoom { .all }
+    var linkRoom: DulcetPlaybackLinkRoom { .ample }
     func holdsOpenPreload(_ attemptID: DulcetPlaybackAttemptID) -> Bool { false }
     func presentPausedSelection(_ selection: DulcetSystemNowPlayingState?, attemptID: DulcetPlaybackAttemptID) -> Bool { false }
     func withdrawPausedSelection(for attemptID: DulcetPlaybackAttemptID?) {}
@@ -625,12 +625,14 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     // Retain the decision across discard, deferred preparation and buffering retries.
     private var successorChoice: (session: String, id: DulcetProviderItemID, quality: StreamingQuality, replaced: Bool)?
 
-    private var freshWindows: [(instant: ContinuousClock.Instant, speed: Int32)] {
-        windows.filter { $0.instant.duration(to: clock.now) < .seconds(30) }
+    private var freshWindows: [(instant: ContinuousClock.Instant, speed: Int32)] { windows(within: .seconds(30)) }
+
+    private func windows(within age: Duration) -> [(instant: ContinuousClock.Instant, speed: Int32)] {
+        windows.filter { $0.instant.duration(to: clock.now) < age }
     }
 
-    private var recentSpeed: Int32 {
-        let rates = freshWindows.map(\.speed).sorted()
+    private func recentSpeed(within age: Duration = .seconds(30)) -> Int32 {
+        let rates = windows(within: age).map(\.speed).sorted()
         return rates.isEmpty ? 0 : rates[rates.count / 2]
     }
 
@@ -678,9 +680,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         if rate > 0 { sourceRates[id] = rate }
     }
 
+    /// A song that was complete long ago says nothing new about the link. What it said last is a better guess
+    /// for the next one than none, and none would open the original.
     private func measuredQuality(_ track: DulcetTrack, speed: Int32? = nil) -> StreamingQuality {
         StreamingQuality.automatic.resolved(sourceKbps: sourceRates[track.id] ?? 0,
-            speedKbps: speed ?? recentSpeed)
+            speedKbps: speed ?? recentSpeed(within: .seconds(300)))
     }
 
     private func automaticRead(_ track: DulcetTrack, attempt: String, quality: StreamingQuality) -> DulcetQualityRead {
@@ -2559,8 +2563,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
            let session = transition.snapshot?.currentSession,
            session.attemptId == attemptID.rawValue {
             noteRecoveryProgress(attemptID: attemptID, mediaPosition: mediaPosition, entryID: session.queueEntryId, beganProgress: false)
-            if deferredPreloadAttempt == attemptID.rawValue, routePlaybackWanted,
-               session.durationMilliseconds - session.positionMilliseconds <= Self.preloadWindowMilliseconds {
+            if deferredPreloadAttempt == attemptID.rawValue, routePlaybackWanted, !isTooEarlyToPreload(session) {
                 requestPreloadIfNeeded()
             }
             if routePlaybackWanted, networkAvailable, serverAvailable,
@@ -2989,6 +2992,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         return true
     }
 
+    private func isTooEarlyToPreload(_ session: ApplePlaybackCoreSessionDto) -> Bool {
+        session.durationMilliseconds - session.positionMilliseconds > Self.preloadWindowMilliseconds && engine.linkRoom != .all
+    }
+
     private func requestPreloadIfNeeded() {
         guard preload == nil, let wireClient, account != nil else { return }
         if let until = preloadSuppressedUntil, routeRecoveryNow() < until { return }
@@ -2997,13 +3004,12 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
               progressingSessions.contains(session.playbackSessionId) else { return }
         // Two unconstrained decoders can split a single connection evenly despite
         // URLSession priority. Require room for both with overhead, or give the
-        // current item a head start until the final 18 s (12 s fade + 6 s to open).
+        // current item a head start until it has all it needs, or the final 18 s (12 s fade + 6 s to open).
         // Check the controller clock again after a seek, never start a wall timer.
         if let read = currentRead, read.attempt == session.attemptId,
-           nextStreamingQuality == .automatic,
-           session.durationMilliseconds - session.positionMilliseconds > Self.preloadWindowMilliseconds,
+           nextStreamingQuality == .automatic, isTooEarlyToPreload(session),
            let rate = read.quality == .kbps256 ? 256 : sourceRates[read.track.id],
-           Int64(recentSpeed) < 3 * Int64(rate) {
+           Int64(recentSpeed()) < 3 * Int64(rate) {
             deferredPreloadAttempt = session.attemptId
             return
         }
@@ -4457,7 +4463,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
              let .bufferingEnded(attemptID, _):
             let id = attemptID.rawValue
             let room = isCurrent && routePlaybackWanted && currentRemoteAttemptID == id ? engine.linkRoom : .all
-            if isCurrent { artworkFetchGate.sharesLink = room != .all }
+            if isCurrent { artworkFetchGate.sharesLink = room == .some || room == .none }
             if room == .none { artworkFetchGate.beginStall(id: id) } else { artworkFetchGate.end(id: id) }
         case let .failedBeforeStart(attemptID, _),
              let .failedAfterPartial(attemptID, _, _),

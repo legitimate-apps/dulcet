@@ -1877,7 +1877,8 @@ default. The preference is:
   250 ms. Keep measuring slow transfers. If the first original payload is still short of
   a window two seconds after bytes start arriving, use 131 kb/s as an upper bound for
   the opening decision. A request with no bytes retains normal recovery. Keep the
-  median of the last three current-item windows for 30 seconds, forgetting it on a path change.
+  median of the last three current-item windows for 30 seconds, forgetting it on a path change. The choice for a
+  song about to open may use one of the last five minutes: a complete song measures nothing more.
   Compare against the source's exact byte length divided by catalog duration. With no estimate
   or no known source rate, open the original. For a source above 256 kb/s and less than 1.3 times
   its bitrate available, request MP3 at 256 kb/s using the ordinary legacy hints. Opening the original adds no
@@ -2036,8 +2037,8 @@ a replacement after detach. Native buffering, retries and restoration apply.
 ### 12.8 Gapless and preload
 
 On Apple, an Automatic stream with less than three times its playing bitrate available
-defers the next preload until 18 seconds remain. That allows six seconds of preparation
-before the longest crossfade. Use the current item's position so a seek can bring the
+defers the next preload until the current item asks for nothing more, or until 18 seconds remain. That allows six
+seconds of preparation before the longest crossfade. Use the current item's position so a seek can bring the
 boundary forward. Low task priority alone let two active decoders split the link and
 stall a 900 kb/s original at 1,500 kb/s. Discard a competing automatic preload on buffering.
 For a remote successor with unknown bitrate, ask getSong in the background before opening
@@ -8851,6 +8852,12 @@ iPhone simulator at 240 kbit/s with 0.8 s a round trip: after the sign-in, pages
 the reader's reconnect took, and the app made "Can’t reach your server" of it. While a reconnect is under way and nothing
 has failed, the connection's message is "Connecting to the server…", and a page that says "offline" asks for no second
 one.
+
+**2026-12-24 — The next song comes as soon as the one that plays is here (§12.5, §12.8).** OBSERVED on an iPhone
+simulator at 780 kbit/s: a song of 2:49 was complete 90 s before its end, and the next one was asked for only 16 s before
+it, as the original, because the last measured speed was older than 30 s. The next song is now asked for when the current
+one asks for nothing more, and the choice between original and MP3 for a song about to open uses a speed measured in the
+last five minutes.
 
 **2026-12-24 — Looking around no longer stops the music on a slow line (§12.8).** OBSERVED on an iPhone simulator at
 240 kbit/s with 0.8 s a round trip: with an MP3 of 96 kbit/s playing, the artist list, an artist and the albums were
