@@ -87,6 +87,7 @@ import com.legitimateapps.dulcet.downloads.DownloadRequests
 import com.legitimateapps.dulcet.downloads.downloadItem
 import com.legitimateapps.dulcet.downloads.playlistDownloadLine
 import com.legitimateapps.dulcet.downloads.rememberDownloadStatuses
+import com.legitimateapps.dulcet.downloads.rememberLacksDownloadSpace
 import com.legitimateapps.dulcet.downloads.rememberPlaylistDownload
 import com.legitimateapps.dulcet.library.LibraryObservation
 import com.legitimateapps.dulcet.library.PlaylistQuestion
@@ -329,6 +330,7 @@ internal fun PlaylistScreen(
     val context = LocalContext.current
     val requests = downloadRequests ?: remember(context) { AccountDownloadRequests.of(context) }
     val downloads = rememberDownloadStatuses(requests)
+    val lacksSpace = rememberLacksDownloadSpace(requests)
     val created by session.createdPlaylists.collectAsState()
     LaunchedEffect(created[rawId]) { created[rawId]?.let { actions.followPlaylist(rawId, it) } }
     val surface = rememberSurface(session, "playlist:$rawId") { openPlaylist(rawId) }
@@ -408,7 +410,9 @@ internal fun PlaylistScreen(
                         }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                             val wanted = playlistDownload?.wanted == true
-                            if (!wanted) PhoneMenuItem(
+                            val waitingSpace = playlistDownload != null && wanted && lacksSpace && playlistDownload.pendingCount > 0 &&
+                                !(playlistDownload.waitingForWiFiCount > 0 && playlistDownload.waitingForWiFiCount == playlistDownload.pendingCount)
+                            if (!wanted || waitingSpace) PhoneMenuItem(
                                 text = { Text(stringResource(SharedR.string.download_album)) },
                                 leadingIcon = { Icon(DulcetIcons.Download, null) },
                                 onClick = { menu = false; requests.setPlaylistDownload(rawId, true) },
@@ -499,7 +503,7 @@ internal fun PlaylistScreen(
                     Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         val ownerLine = resources.playlistOwnerLine(playlist)
                         val pendingLine = resources.playlistPendingLine(playlist)
-                        val downloadStatus = resources.playlistDownloadLine(playlistDownload)
+                        val downloadStatus = resources.playlistDownloadLine(playlistDownload, lacksSpace)
                         val playlistWaitingWiFi = playlistDownload != null && playlistDownload.wanted &&
                             playlistDownload.waitingForWiFiCount > 0 && playlistDownload.waitingForWiFiCount == playlistDownload.pendingCount
                         LibraryDetailHeader(

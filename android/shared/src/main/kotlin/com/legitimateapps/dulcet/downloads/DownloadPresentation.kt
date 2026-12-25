@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.res.Resources
 import android.widget.Toast
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -11,6 +12,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.legitimateapps.dulcet.core.AndroidDownloadController
 import com.legitimateapps.dulcet.core.AndroidDownloadItem
 import com.legitimateapps.dulcet.core.AndroidDownloadState
@@ -21,6 +25,7 @@ import com.legitimateapps.dulcet.shared.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -42,11 +47,14 @@ public data class AlbumDownloads(
     val pending: Int,
     /** Pending tracks currently waiting for Wi-Fi. */
     val waitingForWiFi: Int = 0,
+    /** Pending tracks currently waiting for disk space. */
+    val waitingForSpace: Int = 0,
 ) {
     /** Some of the album is downloaded or requested, so the control removes rather than adds. */
     val anyRequested: Boolean get() = downloaded + pending > 0
     val complete: Boolean get() = downloadable > 0 && downloaded == downloadable
     val isWaitingForWiFi: Boolean get() = !complete && waitingForWiFi > 0 && waitingForWiFi == pending
+    val isWaitingForSpace: Boolean get() = !complete && waitingForSpace > 0
 
     public companion object {
         public fun of(tracks: List<AndroidLibraryItem.Track>, statuses: Map<String, AndroidDownloadStatus>): AlbumDownloads {
@@ -57,6 +65,7 @@ public data class AlbumDownloads(
                 downloaded = requested.count(AndroidDownloadStatus::playsOffline),
                 pending = requested.count { !it.playsOffline },
                 waitingForWiFi = requested.count { it.state == AndroidDownloadState.WaitingForWiFi },
+                waitingForSpace = requested.count { it.state == AndroidDownloadState.WaitingForSpace },
             )
         }
     }
@@ -68,6 +77,7 @@ public fun Resources.downloadLine(status: AndroidDownloadStatus?): String? = whe
     status.playsOffline -> getString(R.string.download_downloaded)
     status.needsAttention -> getString(R.string.download_needs_attention)
     status.state == AndroidDownloadState.WaitingForWiFi -> getString(R.string.download_waiting_for_wifi)
+    status.state == AndroidDownloadState.WaitingForSpace -> getString(R.string.download_not_enough_space)
     status.state == AndroidDownloadState.Downloading -> status.totalBytes?.takeIf { it > 0 }
         ?.let { getString(R.string.download_in_progress_percent, (status.bytesWritten * 100 / it).toInt().coerceIn(0, 100)) }
         ?: getString(R.string.download_in_progress)
@@ -79,17 +89,19 @@ public fun Resources.downloadLine(status: AndroidDownloadStatus?): String? = whe
 public fun Resources.albumDownloadLine(album: AlbumDownloads): String? = when {
     !album.anyRequested -> null
     album.complete -> getString(R.string.download_album_complete)
+    album.isWaitingForSpace -> getString(R.string.download_not_enough_space)
     album.isWaitingForWiFi -> getString(R.string.download_waiting_for_wifi)
     else -> getString(R.string.download_album_progress, album.downloaded, album.downloadable)
 }
 
 /** The words for a playlist's download progress, or null when the playlist is not downloaded. */
-public fun Resources.playlistDownloadLine(summary: PlaylistDownloadSummary?): String? = when {
+public fun Resources.playlistDownloadLine(summary: PlaylistDownloadSummary?, lacksSpace: Boolean = false): String? = when {
     summary == null || !summary.wanted -> null
     summary.songsKnown && summary.songCount > 0 && summary.downloadedCount >= summary.songCount ->
         getString(R.string.download_album_complete)
     summary.waitingForWiFiCount > 0 && summary.waitingForWiFiCount == summary.pendingCount ->
         getString(R.string.download_waiting_for_wifi)
+    lacksSpace && summary.pendingCount > 0 -> getString(R.string.download_not_enough_space)
     summary.songCount > 0 -> getString(R.string.download_album_progress, summary.downloadedCount, summary.songCount)
     else -> getString(R.string.download_queued)
 }
@@ -101,6 +113,7 @@ public fun Resources.playlistDownloadLine(summary: PlaylistDownloadSummary?): St
 public interface DownloadRequests {
     public val statuses: StateFlow<Map<String, AndroidDownloadStatus>>
     public val revision: StateFlow<Long> get() = ZERO_REVISION
+    public val lacksSpace: StateFlow<Boolean> get() = FALSE_FLOW
     public fun download(tracks: List<AndroidLibraryItem.Track>)
     public fun downloadNow(tracks: List<AndroidLibraryItem.Track>) { download(tracks) }
     public fun remove(rawIds: Collection<String>)
@@ -110,6 +123,7 @@ public interface DownloadRequests {
 
     public companion object {
         private val ZERO_REVISION = MutableStateFlow(0L)
+        private val FALSE_FLOW = MutableStateFlow(false)
     }
 }
 
@@ -118,18 +132,21 @@ public class AccountDownloadRequests private constructor(private val context: Co
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutableStatuses = MutableStateFlow<Map<String, AndroidDownloadStatus>>(emptyMap())
     private val mutableRevision = MutableStateFlow(0L)
+    private val mutableLacksSpace = MutableStateFlow(false)
     override val statuses: StateFlow<Map<String, AndroidDownloadStatus>> = mutableStatuses
     override val revision: StateFlow<Long> = mutableRevision
+    override val lacksSpace: StateFlow<Boolean> = mutableLacksSpace
     @Volatile private var following: AndroidDownloadController? = null
 
     /** Follows the saved account's controller; called when a screen shows downloads. */
     internal suspend fun attach() {
         val controller = withContext(Dispatchers.IO) { AndroidDownloads.controller(context) }
-        if (controller == null) { mutableStatuses.value = emptyMap(); return }
+        if (controller == null) { mutableStatuses.value = emptyMap(); mutableLacksSpace.value = false; return }
         if (following === controller) return
         following = controller
         scope.launch { controller.statuses.collect { if (following === controller) mutableStatuses.value = it } }
         scope.launch { controller.revision.collect { if (following === controller) mutableRevision.value = it } }
+        scope.launch { controller.lacksSpace.collect { if (following === controller) mutableLacksSpace.value = it } }
     }
 
     override fun download(tracks: List<AndroidLibraryItem.Track>) {
@@ -210,4 +227,36 @@ public fun rememberPlaylistDownload(
         summary = source.playlistDownloadSummary(playlistId)
     }
     return summary
+}
+
+@Composable
+public fun rememberLacksDownloadSpace(requests: DownloadRequests? = null): Boolean {
+    val context = LocalContext.current
+    val source = requests ?: remember(context) { AccountDownloadRequests.of(context) }
+    if (source is AccountDownloadRequests) LaunchedEffect(source) { source.attach() }
+    return source.lacksSpace.collectAsState().value
+}
+
+/** Rechecks disk room every minute while waiting for space in the foreground; never wakes in the background. */
+@Composable
+public fun DownloadSpaceRecheck(accountId: String) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var started by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
+    var resumes by remember(lifecycle) { mutableStateOf(0) }
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) { if (!started) resumes += 1; started = true }
+            else if (event == Lifecycle.Event.ON_STOP) started = false
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    if (!started || !rememberLacksDownloadSpace()) return
+    LaunchedEffect(accountId, resumes) {
+        if (resumes > 0) withContext(Dispatchers.IO) { AndroidDownloads.existingController(accountId)?.scheduleNext() }
+        while (true) {
+            delay(60_000L)
+            withContext(Dispatchers.IO) { AndroidDownloads.existingController(accountId)?.scheduleNext() }
+        }
+    }
 }

@@ -29,6 +29,7 @@ import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.AssistChip
 import androidx.tv.material3.Text
 import com.legitimateapps.dulcet.core.*
+import com.legitimateapps.dulcet.downloads.rememberLacksDownloadSpace
 import com.legitimateapps.dulcet.library.*
 import com.legitimateapps.dulcet.playback.PlaybackIntents
 import com.legitimateapps.dulcet.playback.rememberPlaybackBinding
@@ -166,6 +167,7 @@ internal fun TvDeviceSongs(account: SearchAccount, session: LibrarySession, play
     }
     val publication by surface.state.collectAsState()
     val context = LocalContext.current
+    val lacksSpace = if (downloaded) rememberLacksDownloadSpace() else false
     val plays = rememberPlaybackBinding(playback)
     val rawTracks = publication?.items.orEmpty().filterIsInstance<AndroidLibraryItem.Track>()
     val tracks = if (downloaded) projectDownloadedTracks(rawTracks, controls.sort, controls.filter) else rawTracks
@@ -200,8 +202,8 @@ internal fun TvDeviceSongs(account: SearchAccount, session: LibrarySession, play
                             actionTag = "library.$key.showAll") { controls.filterChoice("all") }
                     } else if (downloaded) {
                         TvEmptyState(
-                            stringResource(R.string.tv_downloads_empty_title),
-                            stringResource(R.string.tv_downloads_empty_hint),
+                            stringResource(if (lacksSpace) SharedR.string.download_not_enough_space else R.string.tv_downloads_empty_title),
+                            if (lacksSpace) null else stringResource(R.string.tv_downloads_empty_hint),
                             "library.$key.empty",
                             actionLabel = stringResource(R.string.tv_go_to_library),
                             actionTag = "library.$key.goLibrary", icon = DulcetIcons.Download) { navigator.showRoot(ROUTE_LIBRARY) }

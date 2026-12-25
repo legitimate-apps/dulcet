@@ -758,7 +758,7 @@ internal fun AlbumScreen(
                             })
                         },
                         modifier = Modifier.testTag("album.downloadNow"))
-                    if (!state.anyRequested && state.downloadable > 0) PhoneMenuItem(
+                    if (!state.complete && (state.pending == 0 || state.isWaitingForSpace) && state.downloadable > 0) PhoneMenuItem(
                         text = { Text(stringResource(SharedR.string.download_album)) },
                         leadingIcon = { Icon(DulcetIcons.Download, null) },
                         onClick = { open = false; requests.download(albumTracks) },
@@ -1496,7 +1496,8 @@ private fun TrackMenu(tag: String?, onAddToPlaylist: (() -> Unit)?, download: Tr
                         onClick = { open = false; download.onDownloadNow.invoke() },
                         modifier = Modifier.testTag((tag ?: "track") + ".menu.downloadNow"),
                     )
-                } else if (download.status.needsAttention &&
+                } else if ((download.status.needsAttention ||
+                        download.status.state == com.legitimateapps.dulcet.core.AndroidDownloadState.WaitingForSpace) &&
                     download.onDownload != null
                 ) {
                     PhoneMenuItem(
