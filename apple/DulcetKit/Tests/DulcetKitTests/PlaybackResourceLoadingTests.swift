@@ -572,6 +572,35 @@ extension PlaybackResourceLoadingTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func aSecondStallOrConnectionLossKeepsBothPartsOfTheRead(lost: Bool) async {
+        let log = ScriptedRequestLog()
+        let first = Data(repeating: 1, count: 40)
+        let second = Data(repeating: 2, count: 20)
+        let last = Data(repeating: 3, count: 36)
+        let resource = ridingResource(policy: .init(delays: [0.01], budget: 5, silence: 0.1), log: log) { number in
+            switch number {
+            case 2:
+                return .stalled(headers: ["Content-Type": "audio/mpeg", "Content-Range": "bytes 100-195/960",
+                                          "Content-Length": "96"], body: first)
+            case 3:
+                let headers = ["Content-Type": "audio/mpeg", "Content-Range": "bytes 140-195/960", "Content-Length": "56"]
+                return lost ? .endedByLostConnection(status: 206, headers: headers, body: second)
+                            : .stalled(headers: headers, body: second)
+            default:
+                return .response(status: 206, headers: ["Content-Type": "audio/mpeg", "Content-Range": "bytes 160-195/960",
+                                                        "Content-Length": "36"], body: last)
+            }
+        }
+        guard case .loaded = await load(resource) else { Issue.record("opening failed"); return }
+        guard case let .loaded(data, _) = await load(resource, range: .init(start: 100, endInclusive: 195)) else {
+            Issue.record("the remaining bytes did not load")
+            return
+        }
+        #expect(data == first + second + last)
+        #expect(log.observed == ["bytes=0-2", "bytes=100-195", "bytes=140-195", "bytes=160-195"])
+    }
+
     @Test
     func aBusyReplyWithABodyCannotReplaceAPartlyLoadedRead() async {
         let log = ScriptedRequestLog()

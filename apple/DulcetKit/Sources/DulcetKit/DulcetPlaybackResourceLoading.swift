@@ -817,35 +817,39 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         guard let look = retrying.look(for: silence, asks: asks) else { return nil }
         if let beside = look.beside {
             Self.rangeGuardLogger.notice("Playback byte-range read is silent; asking beside it")
-            let prefix = progressive == nil && !request.requiresAudioSignature
-                ? retrying.currentTaskIdentifier.flatMap { receivedPrefix(for: $0, matching: request.range) }
+            let prefix = retrying.currentPrefix
+            let received = progressive == nil && !request.requiresAudioSignature
+                ? retrying.currentTaskIdentifier.flatMap { receivedPrefix(for: $0, matching: request.range, after: prefix) }
                 : nil
-            ask(request, progressive: progressive, retrying: retrying, generation: beside, isRetryAttempt: true, prefix: prefix)
+            ask(request, progressive: progressive, retrying: retrying, generation: beside, isRetryAttempt: true, prefix: received ?? prefix)
         }
         return look.wait
     }
 
     private func receivedPrefix(
-        for taskIdentifier: Int,
-        matching range: DulcetPlaybackByteRange
-    ) -> (data: Data, totalLength: Int64)? {
+        for taskIdentifier: Int, matching range: DulcetPlaybackByteRange, after prefix: PlaybackPrefix?
+    ) -> PlaybackPrefix? {
         lock.withLock {
             guard let transfer = transfersByTask[taskIdentifier] else { return nil }
-            return Self.prefix(transfer.body, response: transfer.response, matching: range)
+            let remaining = DulcetPlaybackByteRange(start: range.start + Int64(prefix?.data.count ?? 0), endInclusive: range.endInclusive)
+            return self.prefix(transfer.body, response: transfer.response, matching: remaining, after: prefix)
         }
     }
 
-    private static func prefix(
-        _ body: Data, response: URLResponse?, matching range: DulcetPlaybackByteRange
-    ) -> (data: Data, totalLength: Int64)? {
+    private func prefix(
+        _ body: Data, response: URLResponse?, matching range: DulcetPlaybackByteRange, after previous: PlaybackPrefix?
+    ) -> PlaybackPrefix? {
         guard let http = response as? HTTPURLResponse, http.statusCode == 206,
-              let total = resourceTotalLength(in: http),
+              let total = Self.resourceTotalLength(in: http),
               let contentRange = http.value(forHTTPHeaderField: "Content-Range"),
               contentRange.lowercased().hasPrefix("bytes \(range.start)-"),
               !body.isEmpty, Int64(body.count) < min(range.length, total - range.start) else { return nil }
         let type = http.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
         guard !type.contains("json") && !type.contains("xml") && !type.hasPrefix("text/") else { return nil }
-        return (body, total)
+        let tag = Self.strongTag(http)
+        if automaticMP3 || streamsWholeResponses, tag == nil { return nil }
+        if let previous, previous.totalLength != total || previous.tag != tag { return nil }
+        return ((previous?.data ?? Data()) + body, total, tag)
     }
 
     private var receivedBytes: UInt64 = 0
@@ -885,12 +889,13 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
             guard let self else { retrying.finish(.cancelled); return }
             self.attempt(request, progressive: progressive, retrying: retrying)
         }) else { return }
-        ask(request, progressive: progressive, retrying: retrying, generation: generation, isRetryAttempt: isRetryAttempt)
+        ask(request, progressive: progressive, retrying: retrying, generation: generation, isRetryAttempt: isRetryAttempt,
+            prefix: retrying.currentPrefix)
     }
 
     private func ask(_ request: DulcetPlaybackResourceLoadRequest, progressive: ProgressivePlaybackBuffer?,
                      retrying: RetryingPlaybackLoadOperation, generation: UInt64, isRetryAttempt: Bool,
-                     prefix: (data: Data, totalLength: Int64)? = nil) {
+                     prefix: PlaybackPrefix?) {
         let wireRequest = prefix.map {
             DulcetPlaybackResourceLoadRequest(
                 range: .init(start: request.range.start + Int64($0.data.count), endInclusive: request.range.endInclusive),
@@ -900,6 +905,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         let inner = loadOnce(
             wireRequest,
             progressive: progressive,
+            prefix: prefix,
             busy: { [weak retrying, transportRetry] delay in
                 retrying?.waitForCapacity(after: delay, budget: transportRetry.budget, generation: generation)
             },
@@ -909,9 +915,9 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                 retrying?.noteProgress(generation: generation, receivedBytes: receivedBytes)
             },
             waited: { [weak retrying] in retrying?.excuse($0) },
-            networkLoss: { [weak self, weak retrying] in
+            networkLoss: { [weak self, weak retrying] received in
                 guard let self, let retrying else { return true }
-                switch retrying.nextDelay(self.transportRetry, generation: generation) {
+                switch retrying.nextDelay(self.transportRetry, generation: generation, prefix: received) {
                 case .superseded:
                     // Cancelled or superseded by a topology wake: treat as handled so an older
                     // attempt cannot set `terminalFailure` and retire the resource.
@@ -936,14 +942,13 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                 }
             },
             completion: { [weak retrying] outcome, admitted in
-                let resolved = prefix.map { Self.join($0, to: outcome) } ?? outcome
-                retrying?.completeAttempt(resolved, admitted: admitted, generation: generation)
+                retrying?.completeAttempt(outcome, admitted: admitted, generation: generation)
             }
         )
         retrying.install(inner, generation: generation)
     }
 
-    private static func join(_ prefix: (data: Data, totalLength: Int64), to outcome: DulcetPlaybackResourceLoadOutcome)
+    private static func join(_ prefix: PlaybackPrefix, to outcome: DulcetPlaybackResourceLoadOutcome)
         -> DulcetPlaybackResourceLoadOutcome {
         guard case let .loaded(tail, information) = outcome else { return outcome }
         return information.contentLength == prefix.totalLength
@@ -954,15 +959,17 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
     private func loadOnce(
         _ request: DulcetPlaybackResourceLoadRequest,
         progressive: ProgressivePlaybackBuffer?,
+        prefix: PlaybackPrefix? = nil,
         busy: (@Sendable (TimeInterval?) -> Void)? = nil,
         isRetryAttempt: Bool = false,
         isCurrent: @escaping @Sendable () -> Bool = { true },
         onProgress: (@Sendable (Bool) -> Void)? = nil,
         waited: (@Sendable (TimeInterval) -> Void)? = nil,
-        networkLoss: (@Sendable () -> Bool)?,
+        networkLoss: (@Sendable (PlaybackPrefix?) -> Bool)?,
         completion resultHandler: @escaping PlaybackLoadCompletion
     ) -> any DulcetPlaybackResourceLoadOperation {
         let operation = CompositePlaybackLoadOperation()
+        operation.prefix = prefix
         // Only the attempt that is still wanted ends the resource, and the first end stands: one that was
         // given up or replaced meanwhile must not fail what came after it. This lock comes before an
         // operation's own.
@@ -972,9 +979,10 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                 if terminalFailure == nil, operation?.isCancelled == false, isCurrent() { terminalFailure = failure }
             }
         }
-        let settle: PlaybackLoadCompletion = { outcome, admitted in
-            if case .failed = outcome { retire(outcome) }
-            resultHandler(outcome, admitted)
+        let settle: PlaybackLoadCompletion = { [weak operation] outcome, admitted in
+            let resolved = operation?.prefix.map { Self.join($0, to: outcome) } ?? outcome
+            if case .failed = resolved { retire(resolved) }
+            resultHandler(resolved, admitted)
         }
         let completion: @Sendable (DulcetPlaybackResourceLoadOutcome) -> Void = { settle($0, nil) }
         lock.lock()
@@ -997,7 +1005,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         isCurrent: @escaping @Sendable () -> Bool,
         onProgress: (@Sendable (Bool) -> Void)?,
         waited: (@Sendable (TimeInterval) -> Void)?,
-        networkLoss: (@Sendable () -> Bool)?,
+        networkLoss: (@Sendable (PlaybackPrefix?) -> Bool)?,
         operation: CompositePlaybackLoadOperation,
         retire: @escaping @Sendable (DulcetPlaybackResourceLoadOutcome) -> Void,
         settle: @escaping PlaybackLoadCompletion
@@ -1024,7 +1032,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                 // The server's only address rests after a failure, or doesn't answer yet: still the same outage.
                 if error == .transport, progressive == nil, self.lock.withLock({ self.hasDelivered }),
                    (self.authorizer as? any DulcetPlaybackRouteFailureReporting)?.waitsForAddress == true,
-                   networkLoss?() == true { return }
+                   networkLoss?(operation.prefix) == true { return }
                 completion(.failed(error: error, refreshReason: nil))
             case let .success(authorized):
                 let failTransport: @Sendable (DulcetPlaybackFailure, Error?) -> Void = { [weak self, weak operation] failure, error in
@@ -1041,8 +1049,8 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                     // offset.
                     if !ridesOut { retire(.failed(error: failure, refreshReason: nil)) }
                     let finish: @Sendable () -> Void = { [weak operation] in
-                        guard operation?.isCancelled == false else { completion(.cancelled); return }
-                        if ridesOut, networkLoss?() == true { return }
+                        guard let operation, !operation.isCancelled else { completion(.cancelled); return }
+                        if ridesOut, networkLoss?(operation.prefix) == true { return }
                         completion(.failed(error: failure, refreshReason: nil))
                     }
                     if isCurrent(), (failure == .transport || failure == .tlsUntrusted),
@@ -1106,21 +1114,22 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                         completion(.cancelled)
                         return
                     }
-                    if error is PlaybackTransfer.Interruption {
-                        guard progressive == nil, !request.requiresAudioSignature,
-                              let prefix = Self.prefix(data, response: response, matching: request.range) else {
-                            if isCurrent() { progressive?.prepareForReplay() }
-                            again()
+                    if error != nil, progressive == nil, !request.requiresAudioSignature,
+                       let received = self.prefix(data, response: response, matching: request.range, after: operation.prefix) {
+                        operation.prefix = received
+                        if error is PlaybackTransfer.Interruption {
+                            let tail = DulcetPlaybackResourceLoadRequest(range: .init(
+                                start: request.range.start + Int64(data.count), endInclusive: request.range.endInclusive),
+                                requiresAudioSignature: false)
+                            self.begin(tail, progressive: nil, busy: busy, isRetryAttempt: isRetryAttempt,
+                                       skipIfRange: skipIfRange, isCurrent: isCurrent, onProgress: onProgress,
+                                       waited: waited, networkLoss: networkLoss, operation: operation, retire: retire, settle: settle)
                             return
                         }
-                        let tail = DulcetPlaybackResourceLoadRequest(range: .init(
-                            start: request.range.start + Int64(prefix.data.count), endInclusive: request.range.endInclusive),
-                            requiresAudioSignature: false)
-                        self.begin(tail, progressive: nil, busy: busy, isRetryAttempt: isRetryAttempt,
-                                   skipIfRange: skipIfRange, isCurrent: isCurrent, onProgress: onProgress,
-                                   waited: waited, networkLoss: networkLoss, operation: operation, retire: retire) { outcome, authority in
-                            settle(Self.join(prefix, to: outcome), authority)
-                        }
+                    }
+                    if error is PlaybackTransfer.Interruption {
+                        if isCurrent() { progressive?.prepareForReplay() }
+                        again()
                         return
                     }
                     // A retagged file makes If-Range return 200 instead of 206. If the length
@@ -1209,6 +1218,10 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                         if http.statusCode == 206, let took {
                             self.lock.withLock { self.transferObserver }?(.init(bytes: Int64(body.count),
                                 wait: took.wait, total: took.total))
+                        }
+                        if let prefix = operation.prefix, prefix.tag != Self.strongTag(http) {
+                            completion(.failed(error: .transport, refreshReason: nil))
+                            return
                         }
                         guard self.automaticMP3 else {
                             if self.streamsWholeResponses {
@@ -1720,9 +1733,16 @@ private extension URLRequest {
     }
 }
 
+private typealias PlaybackPrefix = (data: Data, totalLength: Int64, tag: String?)
+
 private final class CompositePlaybackLoadOperation: DulcetPlaybackResourceLoadOperation,
     @unchecked Sendable {
     private let lock = NSLock()
+    private var received: PlaybackPrefix?
+    var prefix: PlaybackPrefix? {
+        get { lock.withLock { received } }
+        set { lock.withLock { received = newValue } }
+    }
     private var authorization: (any DulcetPlaybackResourceLoadOperation)?
     private var task: URLSessionTask?
     private var cancelled = false
@@ -1874,6 +1894,11 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
         }
     }
 
+    private var savedPrefix: PlaybackPrefix?
+    var currentPrefix: PlaybackPrefix? {
+        lock.withLock { (inner as? CompositePlaybackLoadOperation)?.prefix ?? savedPrefix }
+    }
+
     var currentTaskIdentifier: Int? {
         lock.withLock { (inner as? CompositePlaybackLoadOperation)?.taskIdentifier }
     }
@@ -1931,11 +1956,12 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
 
     /// Counts one more loss and answers whether to retry after a delay, give up because the
     /// policy's budget is spent, or ignore a cancelled/superseded attempt.
-    func nextDelay(_ policy: DulcetPlaybackTransportRetryPolicy, generation: UInt64) -> RetryDecision {
+    func nextDelay(_ policy: DulcetPlaybackTransportRetryPolicy, generation: UInt64, prefix: PlaybackPrefix?) -> RetryDecision {
         let now = ProcessInfo.processInfo.systemUptime
         lock.lock()
         defer { lock.unlock() }
         guard !cancelled, completion != nil, attemptGeneration == generation else { return .superseded }
+        savedPrefix = prefix
         losses += 1
         let first = firstLoss ?? now
         firstLoss = first
@@ -1981,6 +2007,7 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
             completeAttempt(.failed(error: .serverBusy(retryAfter: delay), refreshReason: nil), generation: generation)
             return
         }
+        savedPrefix = (inner as? CompositePlaybackLoadOperation)?.prefix ?? savedPrefix
         inner = nil
         let deadline = DispatchTime.now() + delay
         busyDeadline = deadline

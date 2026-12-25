@@ -2251,10 +2251,11 @@ Listing route and interruption events is not a policy. The normative policy:
   handshake is a loss, not a certificate error. A server that answers a range with the whole file because its tag
   changed is asked once more without the tag: at the same length the song goes on with the new one, at another length
   it is reopened at its place.
-  A loss that outlasts the loader's budget or fails on a progressive stream hands off to route
-  recovery: it restarts the entry at the confirmed position (a transcode at that position only
-  with `transcodeOffset`, §12.5), for enrolled accounts and, once the song has played, or was reached by
-  itself or by Next or Previous while the music played (2026-12-24), for single-address accounts, and a returning network, topology change, or server answer wakes a
+  When the loader runs out of time or a progressive stream loses its connection, route recovery
+  restarts the entry at the confirmed position (a transcode at that position only with
+  `transcodeOffset`, §12.5). This applies to enrolled accounts. On a single address it applies
+  once the song has played, when the queue advanced to it automatically or by Next or Previous
+  while playing, and when the person retries it. A returning network, topology change or server answer wakes a
   waiting recovery at once. For real connectivity loss, route recovery ramps through 2, 4 and
   8 s, probes every 15 s through 10 minutes, backs off to 60 s probes after 10 minutes, and
   stops at 30 minutes (monotonic, never persisted), failing into the normal visible playback
@@ -2264,13 +2265,13 @@ Listing route and interruption events is not a policy. The normative policy:
   limit counts recovery episodes (not individual probes inside one continuous outage), stopping
   repeated same-spot drop loops whose episodes each fail within 30 s of song of the one before.
   Android still enforces `PlaybackRetryPolicy.maximumTotalWait = 60.seconds` (known divergence;
-  Android parity with Apple's 30-minute ride-out is a follow-up). A Pause, an interruption or a
-  lost output (unplugged or out of range, not a speaker the person picks; also when nothing was
-  sounding: a song waiting for recovery, a restart still opening) withdraws the Play a recovery
-  restarts with: a recovery waiting then is presented as the failure with Try Again, a restart
-  still opening opens paused, and nothing starts by itself when the network returns. A Play the
-  system refuses to activate for withdraws it too. While recovery holds a song the time row keeps
-  its last position and reads as buffering.
+  Android parity with Apple's 30-minute ride-out is a follow-up).
+  While recovery waits, the time row shows buffering at the last confirmed position. Pause,
+  an interruption or a lost output (unplugged or out of range, not a speaker the person picks)
+  leaves the song paused there, even at 0:00 before its first sound. A restart already opening
+  opens paused. The wait ends without a warning and the network's return starts nothing.
+  Play retries the same listen with a fresh time budget. Only progress counts toward a play
+  (§15.2). A failure of the song itself still follows §12.12.
 - **A read that falls silent (Apple).** What a dead spot cuts off doesn't fail: it hangs until its connection sends
   again, long after the line is back, or until its own limit of 60 s. So a byte-range read of a raw stream, or of a
   ranged transcode backed by a strong `ETag`, that has
@@ -2322,11 +2323,16 @@ nothing shows the song that waits there, and each of many tries would read as a 
 
 **A song that waits for its server keeps the display (iOS and macOS, 2026-12-24).** A prepared song
 takes over directly. Otherwise a skip silences the outgoing song and gives the new selection the
-system controls as soon as the queue accepts it. Its entry shows the title and cover when known, playing,
-rate 0. The audio session stays active past the grace period without a queue (§12.9), and the opening silence below
-runs, so the app stays in the background and the song starts by itself when the line is back. Each try of route
-recovery takes over from that entry as playing. Pause, a call and a lost output turn it into a paused one; when
-recovery gives up, the entry and the session go. CarPlay's Now Playing has no place for the reason of the wait.
+system controls as soon as the queue accepts it. Its entry shows the title and cover when known,
+playing at rate 0. While Play is wanted, the audio session stays active past the empty queue's
+grace period (§12.9) and the opening silence below runs. Each try takes over as playing, so the
+song can start with the phone locked when the line is back. Pause, a call or a lost output ends
+the silence at once. The app, Lock Screen and CarPlay keep the song and its position and offer
+Play. The usual audio session grace period applies to an empty player.
+When recovery runs out of time, the system entry and the session go. Try Again and Play on a
+paused wait are the person's own Play. They take the audio session again if needed, even offline,
+and hold the song as above. A refused activation leaves it paused. CarPlay's Now Playing has
+no place for the reason of the wait.
 
 A Pause and then Play while
 such a start opens asks the engine at once, not at Ready. Transport samples restore an evicted system dictionary from retained

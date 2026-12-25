@@ -1081,10 +1081,13 @@ public final class DulcetPresentationStore {
     /// Adds songs to a queue started from a whole list before it runs out.
     @ObservationIgnored let queueFeeder = DulcetQueueFeeder()
 
+    @ObservationIgnored public var onPendingPlaybackChoice: (@MainActor () -> Void)?
+
     /// A playback choice whose songs are still loading.
     @discardableResult
     public func notePlaybackChoice() -> Int {
         playbackChoice += 1
+        onPendingPlaybackChoice?()
         return playbackChoice
     }
 
@@ -1100,21 +1103,21 @@ public final class DulcetPresentationStore {
 
     public func playLibrary(shuffle: Bool) {
         queueFeeder.stop()
-        playbackChoice += 1
+        notePlaybackChoice()
         dismissedPlaybackFailure = nil
         source.send(.playLibrary(shuffle: shuffle))
     }
 
     public func playAlbum(_ id: DulcetProviderItemID, shuffle: Bool) {
         queueFeeder.stop()
-        playbackChoice += 1
+        notePlaybackChoice()
         dismissedPlaybackFailure = nil
         source.send(.playAlbum(id, shuffle: shuffle))
     }
 
     public func activateTrack(albumID: DulcetProviderItemID, trackID: DulcetProviderItemID) {
         queueFeeder.stop()
-        playbackChoice += 1
+        notePlaybackChoice()
         dismissedPlaybackFailure = nil
         source.send(.activateTrack(albumID: albumID, trackID: trackID))
     }
@@ -1124,7 +1127,10 @@ public final class DulcetPresentationStore {
     }
 
     public func sendPlaybackControl(_ intent: DulcetPlaybackControlIntent) {
-        playbackChoice += 1
+        switch intent {
+        case .seek, .setShuffle, .cycleRepeat: break
+        case .play, .pause, .toggle, .next, .previous, .retry: playbackChoice += 1
+        }
         dismissedPlaybackFailure = nil
         source.send(.playbackControl(intent))
     }
@@ -1495,7 +1501,7 @@ public final class DulcetPresentationStore {
     /// Plays tracks a reader screen resolved.
     public func playTracks(_ intent: DulcetPlaybackQueueIntent) {
         queueFeeder.stop()
-        playbackChoice += 1
+        notePlaybackChoice()
         dismissedPlaybackFailure = nil
         source.send(.playTracks(intent))
     }
@@ -1565,8 +1571,9 @@ public final class DulcetPresentationStore {
     public func editQueue(_ intent: DulcetQueueEditIntent) {
         switch intent {
         case .move, .remove, .goOn: break
-        // Play Next and Later start playback on an empty player; a jump or clear is a choice too.
-        case .playNext, .playLater, .clearUpcoming, .jump: playbackChoice += 1
+        case .playNext, .playLater:
+            if !hasPlayer && snapshot.playbackFailure?.queueEntryID == nil { playbackChoice += 1 }
+        case .clearUpcoming, .jump: playbackChoice += 1
         }
         if intent == .clearUpcoming { queueFeeder.stop() }
         source.send(.editQueue(intent))

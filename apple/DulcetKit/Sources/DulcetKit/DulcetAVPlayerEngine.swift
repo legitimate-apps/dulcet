@@ -89,6 +89,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             }
         }
     }
+    private var handingOver = false
     private var metadataRefills: [(loaderID: UUID, start: PaddedFLAC.MetadataRefill)] = []
     private var preloaded: PlayerItemContext? {
         didSet {
@@ -663,26 +664,41 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     }
 
     /// The song that is to play next, for as long as nothing of it is here: in a dead spot, or while its
-    /// server is away. The system shows it from the start, as Music does, with its time standing still. The
-    /// audio session stays, and with it the app in the background, so the song can start once the line is back.
+    /// server is away. Its time stands still. Only a person's retry supplies `onActivationRefused`
+    /// because it may take the audio session back to keep the wait alive with the phone locked.
     /// While the song before it still sounds, it keeps the display until the new one can take over, unless
     /// `silencing` says that nothing is about to: then the old one falls silent here.
     public func presentWaitingSelection(
-        _ selection: DulcetSystemNowPlayingState, attemptID: DulcetPlaybackAttemptID, silencing: Bool
+        _ selection: DulcetSystemNowPlayingState, attemptID: DulcetPlaybackAttemptID, silencing: Bool,
+        onActivationRefused: (@Sendable () -> Void)? = nil
     ) {
-        enqueue { [selection, attemptID, silencing] engine in
-            engine.presentWaitingSelectionOnQueue(selection, attemptID: attemptID, silencing: silencing)
+        enqueue { engine in
+            engine.presentWaitingSelectionOnQueue(selection, attemptID: attemptID, silencing: silencing,
+                onActivationRefused: onActivationRefused)
         }
     }
 
     private func presentWaitingSelectionOnQueue(
-        _ selection: DulcetSystemNowPlayingState, attemptID: DulcetPlaybackAttemptID, silencing: Bool
+        _ selection: DulcetSystemNowPlayingState, attemptID: DulcetPlaybackAttemptID, silencing: Bool,
+        onActivationRefused: (@Sendable () -> Void)?
     ) {
         dispatchPrecondition(condition: .onQueue(queue))
         let sounds = current.map { $0.playRequested && !$0.endEmitted && !$0.failureEmitted } == true
-        guard !released, activeAudioSessionID != nil, !audioSessionNeedsActivation, silencing || !sounds else {
+        guard !released, silencing || !sounds else {
             withdrawPausedSelectionOnQueue(for: nil)
             return
+        }
+        if activeAudioSessionID == nil || audioSessionNeedsActivation {
+            guard let onActivationRefused else {
+                if pendingPausedSelection?.state.sessionID != selection.sessionID { withdrawPausedSelectionOnQueue(for: nil) }
+                return
+            }
+            do {
+                try activateAudioSession(for: selection.sessionID)
+            } catch {
+                onActivationRefused()
+                return
+            }
         }
         cancelAudioSessionGrace?()
         cancelAudioSessionGrace = nil
@@ -690,7 +706,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         if let artwork = selection.artworkImageData { artworkBySession[selection.sessionID] = artwork }
         remoteCommandCapabilities = selection.remoteCapabilities
         publishPendingPausedSelection()
-        // The item stays: a call or an unplugged headphone is reported only for an item the engine has.
+        // Keep the item until handover so its teardown cannot clear the waiting entry.
         if sounds, let current {
             endOverlap()
             current.playRequested = false
@@ -709,7 +725,14 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     private func setWaitingSelectionPlayingOnQueue(_ isPlaying: Bool) {
         guard let pending = pendingPausedSelection, pending.waits, pending.isPlaying != isPlaying else { return }
         pendingPausedSelection?.isPlaying = isPlaying
-        if isPlaying { holdPlayingWhileWaiting(pending.attemptID) } else { openingSilence?.end() }
+        if isPlaying {
+            cancelAudioSessionGrace?()
+            cancelAudioSessionGrace = nil
+            holdPlayingWhileWaiting(pending.attemptID)
+        } else {
+            openingSilence?.end()
+            if player.items().isEmpty { scheduleAudioSessionDeactivationAfterGrace() }
+        }
         publishPendingPausedSelection()
     }
 
@@ -735,6 +758,14 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     private func withdrawPausedSelectionOnQueue(for attemptID: DulcetPlaybackAttemptID?) {
         dispatchPrecondition(condition: .onQueue(queue))
         guard let pendingPausedSelection, attemptID == nil || pendingPausedSelection.attemptID == attemptID else { return }
+        if pendingPausedSelection.waits, current?.endEmitted == true, current?.plan.attemptID == pendingPausedSelection.attemptID {
+            // AutoPlay kept the ended song on the Lock Screen while it looked for more.
+            self.pendingPausedSelection = nil
+            openingSilence?.end()
+            if let current { updateSystemTransport(for: current, isPlaying: false) }
+            scheduleAudioSessionDeactivationAfterGrace()
+            return
+        }
         stop(reason: .user, withdrawsSystemEntry: attemptID == nil ? .afterHandover : .immediately)
     }
 
@@ -847,6 +878,11 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
                 // not this skip's to replace.
                 completion(.rejected(commandID: commandID, reason: .invalidState))
                 return
+            }
+            handingOver = true
+            defer {
+                handingOver = false
+                settleMetadataRefills()
             }
             keepsOpeningSilence = playing && pendingPausedSelection.map { $0.waits && $0.isPlaying } == true
             stop(reason: .user, withdrawsSystemEntry: .handOver)
@@ -1738,7 +1774,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     }
 
     private func settleMetadataRefills() {
-        guard !metadataRefills.isEmpty else { return }
+        guard !handingOver, !metadataRefills.isEmpty else { return }
         let currentID = current?.loaderID
         let waitsForNext = preloaded?.loader.isWhole == false
         let waitsForCurrent = current.map {
@@ -2835,6 +2871,12 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         return context
     }
 
+    private func activateAudioSession(for sessionID: DulcetPlaybackSessionID) throws {
+        try audioSession.activate()
+        activeAudioSessionID = sessionID
+        audioSessionNeedsActivation = false
+    }
+
     private func activateAudioSessionIfNeeded(
         for plan: DulcetPlaybackPlan,
         commandID: DulcetPlaybackCommandID,
@@ -2846,9 +2888,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             return true
         }
         do {
-            try audioSession.activate()
-            activeAudioSessionID = plan.playbackSessionID
-            audioSessionNeedsActivation = false
+            try activateAudioSession(for: plan.playbackSessionID)
             // Only now: a pending withdrawal -- a stop's handover among them -- must survive an
             // activation that fails, or the old entry would stay on the lock screen with nothing
             // left to clear it.
@@ -2872,7 +2912,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             guard let self, self.preloaded == nil, self.player.items().isEmpty else { return }
             self.audioSession.deactivate()
             self.activeAudioSessionID = nil
-            self.systemMediaControls.clear()
+            // A paused wait can outlive the audio session. Play still addresses that entry.
+            if self.pendingPausedSelection == nil { self.systemMediaControls.clear() }
             self.cancelAudioSessionGrace?()
             self.cancelAudioSessionGrace = nil
         }
@@ -2912,8 +2953,12 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         default: break
         }
         guard let current else {
-            if case .routeChanged(_, _, becomingNoisy: true) = event {
+            switch event {
+            case .routeChanged(_, _, becomingNoisy: true):
                 outputLostWithoutItem?()
+            case .interruptionBegan, .externalPlaybackBegan:
+                if pendingPausedSelection?.waits == true { outputLostWithoutItem?() }
+            default: break
             }
             if case .externalPlaybackBegan = event, pendingPausedSelection != nil {
                 stop(reason: .user, withdrawsSystemEntry: .immediately)

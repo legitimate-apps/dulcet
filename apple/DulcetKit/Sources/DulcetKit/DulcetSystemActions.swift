@@ -129,8 +129,9 @@ public final class DulcetSystemActions {
 
     /// Shortcuts names the kind apart from the name.
     public func play(kind: DulcetSpokenRequest.Kind, name: String) async throws {
+        let choice = store?.notePlaybackChoice()
         guard let match = try await find(name, kind: kind) else { throw Failure.notFound }
-        try await play(match)
+        try await play(match, after: choice)
     }
 
     /// A song tapped in a list plays that list from there, as it does in the app: the rest of the
@@ -182,8 +183,9 @@ public final class DulcetSystemActions {
     }
 
     public func shuffleLibrary(next: Bool? = nil) async throws {
-        let choice = next == nil ? store?.notePlaybackChoice() : nil, sameQueue = store?.currentQueueCheck()
+        let choice = next == nil ? store?.notePlaybackChoice() : nil
         let session = try await readySession()
+        let sameQueue = store?.currentQueueCheck()
         let generation = session.readerGeneration
         for _ in 0..<100 where session.myLibrary.availability == .unknown {
             try Task.checkCancellation()
@@ -231,8 +233,10 @@ public final class DulcetSystemActions {
     }
 
     public func playFavourites(shuffle: Bool = false, next: Bool? = nil) async throws {
-        let choice = next == nil ? store?.notePlaybackChoice() : nil, sameQueue = store?.currentQueueCheck()
-        let publication = try await window(.favourites)
+        let choice = next == nil ? store?.notePlaybackChoice() : nil
+        let session = try await readySession()
+        let sameQueue = store?.currentQueueCheck()
+        let publication = try await window(.favourites, in: session)
         guard !publication.items.isEmpty else { throw Failure.noFavourites }
         try enqueue(publication.playableTracks, kind: .library, name: DulcetStrings.readerFavorites, id: nil, shuffle: shuffle, after: choice, next: next, into: sameQueue)
     }
