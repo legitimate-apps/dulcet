@@ -234,6 +234,35 @@ class AndroidHttpPlaybackResourceTest {
         }
     }
 
+    /** The phone leaves home between the server's answer and the connection: nothing is sent on it, neither by the player nor by a page. */
+    @OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
+    @Test fun nothingIsSentOnAConnectionMadeOnTheNextNetwork() {
+        WireServer { request -> if (request.path == "/.well-known/dulcet") WireReply.named("home") else WireReply.audio() }.use { server ->
+            val account = PlaybackEndpointAccount("next-network", server.url, USER, PASSWORD, true)
+            val client = AuthenticatedEndpointClient(AuthenticatedEndpointCredentials(server.url, USER, PASSWORD, true), "playback-resource-test")
+            val player = AndroidHttpPlaybackResource(account, playbackPlan(), client)
+            try {
+                KnownServers.shared.know(server.url, USER, ServerIdentityPolicy.identity("dulcet", "home"))
+                val sends = listOf<() -> Unit>({ player.open(0, -1).close() }, { kotlinx.coroutines.runBlocking { client.request("ping", emptyMap()) } })
+                for ((which, send) in sends.withIndex()) for (leaves in listOf(false, true)) {
+                    val looks = java.util.concurrent.atomic.AtomicInteger()
+                    val here = 10L * which + if (leaves) 1 else 2
+                    // The first two looks belong to the question, the third to the connection.
+                    ConnectionNetworkEvents.whichNetwork.store(NetworkName(tellsAll = true) { if (leaves && looks.incrementAndGet() > 2) -here else here })
+                    val outcome = runCatching(send)
+                    val signed = server.requests.map { it.path }.filterNot { it == "/.well-known/dulcet" }
+                    server.requests.clear()
+                    if (leaves) assertEquals(true to emptyList<String>(), outcome.isFailure to signed, "sender $which")
+                    else assertEquals(1, signed.size, "control: at home it is sent, sender $which, $outcome")
+                }
+            } finally {
+                client.close()
+                KnownServers.shared.know(server.url, USER, "")
+                ConnectionNetworkEvents.whichNetwork.store(null)
+            }
+        }
+    }
+
     @Test fun aCappedStreamAsksForNoEstimateAndACutOffBodyFailsRatherThanEnding() {
         val body = MP3.copyOf(23_385)
         WireServer { WireReply(200, body, declaredLength = 24_576, contentType = "audio/mpeg") }.use { server ->

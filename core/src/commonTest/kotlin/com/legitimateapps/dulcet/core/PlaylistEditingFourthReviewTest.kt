@@ -701,6 +701,34 @@ class PlaylistEditingFourthReviewTest {
         assertTrue(env.fav.none { it is MutationOutcome.NotSaved || it is MutationOutcome.Held }, "${env.fav}")
     }
 
+    /** On a café's network somebody else's server answers at the saved address. Nothing was sent, so nothing may be given up. */
+    @Test
+    fun aStrangersServerCostsNoWaitingChange() = hooked { env ->
+        val p = env.server.add("Mix", listOf("song-1"))
+        val session = env.session()
+        session.reader.open(LibraryQuery.Playlist(p.id)) { }
+        advanceUntilIdle()
+        session.setOnline(false)
+        session.playlists.rename(p.id, "Evening")
+        session.favourites.setFavourite(LibraryEntityRef(LibraryEntityKind.Track, "song-1"), true)
+        session.setOnline(true)
+        val stranger = DomainError.Protocol.ServerIdentityChanged
+        env.hooked.before = { _, _ -> throw SavedAddressFailure(stranger) }
+        repeat(PlaylistEditor.MAX_FAILURES + 1) {
+            assertEquals<DomainError?>(stranger, session.playlists.flush().stoppedBy)
+            assertEquals<DomainError?>(stranger, session.favourites.flush().stoppedBy)
+        }
+        assertEquals(1L, session.playlists.pendingCount(), "${env.outcomes}")
+        assertEquals(1L, session.favourites.pendingCount(), "${env.fav}")
+        assertTrue(env.outcomes.none { it is PlaylistEditOutcome.NotSaved || it is PlaylistEditOutcome.Held }, "${env.outcomes}")
+        assertTrue(env.fav.none { it is MutationOutcome.NotSaved || it is MutationOutcome.Held }, "${env.fav}")
+        env.hooked.before = { _, _ -> null }
+        session.playlists.flush()
+        session.favourites.flush()
+        assertEquals("Evening", p.name)
+        assertEquals(0L, session.favourites.pendingCount())
+    }
+
     @Test
     fun aCreateAnsweredWithAnOriginErrorAfterLandingIsSettledByThePreSendSet() = hooked { env ->
         val session = env.session()

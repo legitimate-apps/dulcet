@@ -97,7 +97,7 @@ internal actual fun createAccountHttpClient(
                 addNetworkInterceptor { chain ->
                     // The connection stands. A request may have waited in line for it, and what an address said about itself is true on
                     // one network only.
-                    if (!ConnectionNetworkEvents.stillOn(chain.request().tag(AskedOn::class.java)?.network)) throw IOException("The network changed")
+                    if (!ConnectionNetworkEvents.stillOn(chain.request().tag(AskedOn::class.java)?.network)) throw NetworkChangedFailure()
                     val response = chain.proceed(chain.request())
                     if (response.code == 503 || response.code == 407) {
                         val status = requireNotNull(chain.request().tag(ExplicitStatusPolicy::class.java))

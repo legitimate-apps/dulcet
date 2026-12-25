@@ -337,7 +337,7 @@ internal class AuthenticatedEndpointClient(
         val word = KnownServers.shared.check(address, credentials.username, deviceKey?.instanceId) {
             AccountConnector(hostResolver = hostResolver, clientTransport = clientTransport).whoAnswers(address, credentials.allowLocalHttp)
         }
-        word.error?.let { throw AuthenticatedEndpointFailure(it) }
+        word.error?.let { throw SavedAddressFailure(it) }
         return word.askedOn?.name
     }
 
@@ -470,4 +470,7 @@ internal class AuthenticatedEndpointClient(
     }
 }
 
-internal class AuthenticatedEndpointFailure(val error: DomainError) : Exception()
+internal open class AuthenticatedEndpointFailure(val error: DomainError) : Exception()
+
+/** The saved address named another server, or none, before anything of the person's went there. */
+internal class SavedAddressFailure(error: DomainError) : AuthenticatedEndpointFailure(error)

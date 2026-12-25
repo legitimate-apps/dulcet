@@ -200,6 +200,10 @@ class KnownServersTest {
                 assertEquals(DomainError.Protocol.ServerIdentityChanged,
                     assertFailsWith<AuthenticatedEndpointFailure> { client.request("ping", emptyMap()) }.error)
                 assertFailsWith<AuthenticatedEndpointFailure> { client.prepareGetRequest("stream", mapOf("id" to "1")) }
+                assertFailsWith<ServerAdminFailure> {
+                    HttpServerAdminExchange(AuthenticatedEndpointCredentials(base, "robin", password, true))
+                        .send(ServerAdminRequest(io.ktor.http.HttpMethod.Get, "/dulcet/v1/devices", bearer = "a session's token"))
+                }
                 val connected = AccountConnector().connect(AccountConnectionRequest(base, "robin", password, true),
                     ServerIdentityPolicy.identity("dulcet", "home"))
                 assertEquals(DomainError.Protocol.ServerIdentityChanged, (connected as AccountConnectionResult.Failed).error)
