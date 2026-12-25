@@ -457,9 +457,16 @@ public final class DulcetLibrarySession {
     func playbackLoads(_ loads: Bool) {
         guard loads != playbackIsLoading else { return }
         playbackIsLoading = loads
-        reader?.setNetworkConstrained(networkIsConstrained || loads)
+        limitReadingAhead()
         reader?.songWaits(loads)
     }
+
+    /// In the car behind a locked phone the line belongs to the music as well.
+    private func limitReadingAhead() {
+        reader?.setNetworkConstrained(networkIsConstrained || playbackIsLoading || isOnlyInCar)
+    }
+
+    private var isOnlyInCar: Bool { isInFrontInCar && !foreground }
 
     /// Told of the song that is playing, and how far it is.
     func played(_ playing: DulcetNowPlaying) {
@@ -846,6 +853,7 @@ public final class DulcetLibrarySession {
     public func setInFrontInCar(_ inFront: Bool) {
         guard inFront != isInFrontInCar else { return }
         isInFrontInCar = inFront
+        limitReadingAhead()
         onConnectionEnvironmentChanged?(isForeground, lastReachable != false)
         if !inFront {
             if !canRetryConnection() { endRecoveryRetries() }
@@ -862,6 +870,7 @@ public final class DulcetLibrarySession {
         guard foreground != self.foreground else { return }
         self.foreground = foreground
         reader?.setForeground(foreground)
+        limitReadingAhead()
         onConnectionEnvironmentChanged?(isForeground, lastReachable != false)
         if foreground {
             reachability?.refreshCurrentPath()
@@ -937,7 +946,7 @@ public final class DulcetLibrarySession {
         reachability.start { [weak self] reachable, constrained, pathChanged in
             guard let self, self.mode != .none, let reader = self.reader else { return }
             self.networkIsConstrained = constrained
-            reader.setNetworkConstrained(constrained || self.playbackIsLoading)
+            self.limitReadingAhead()
             self.receiveReachability(reachable, pathChanged: pathChanged, reader: reader)
         }
     }
@@ -1153,7 +1162,7 @@ public final class DulcetLibrarySession {
         // A server can restart on the same path. Leave time within the five-second recovery
         // target for the reconnect and revalidation even when earlier retries all failed.
         // In the car behind a locked phone the music needs what a weak line carries.
-        if slow == nil { recoveryDelay = min(recoveryDelay * 2, isInFrontInCar && !foreground ? .seconds(12) : .seconds(3)) }
+        if slow == nil { recoveryDelay = min(recoveryDelay * 2, isOnlyInCar ? .seconds(12) : .seconds(3)) }
         recoveryRetry = delays.schedule(after: wait) { [weak self] in
             guard let self else { return }
             self.recoveryRetry = nil
@@ -1178,7 +1187,10 @@ public final class DulcetLibrarySession {
 
     private func receive(_ connection: DulcetReaderConnection, surfaceFailedDuringAttempt: Bool) {
         guard !serverIdentityRejected || connection.error == .serverIdentityChanged else { return }
-        onServerConnectionChanged?(connection.error == nil && !serverIdentityRejected)
+        // A list that fails in the car mustn't take the coming songs out of the queue: the player finds out by itself.
+        if !isOnlyInCar || connection.error?.isTransportFailure != true {
+            onServerConnectionChanged?(connection.error == nil && !serverIdentityRejected)
+        }
         if connection.error == .serverIdentityChanged {
             rejectServerIdentity()
             onServerIdentityChanged?()

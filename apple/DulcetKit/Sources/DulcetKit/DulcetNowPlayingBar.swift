@@ -821,7 +821,6 @@ private struct DulcetGlassCapsule: ViewModifier {
         }
     }
 }
-#endif
 
 extension DulcetPresentationStore {
     /// "Couldn't play …", for as long as the player stands still because of it.
@@ -829,3 +828,4 @@ extension DulcetPresentationStore {
         snapshot.playbackFailed ? DulcetNowPlayingBar.failureAnnouncement(for: snapshot.playbackFailure ?? .undescribed) : nil
     }
 }
+#endif

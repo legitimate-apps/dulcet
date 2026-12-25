@@ -4628,6 +4628,8 @@ func theCarsScreenKeepsAskingTheServerBehindALockedPhone() throws {
     func reconnects() -> Int { reader.events.filter { $0 == "reconnect" }.count }
     reachability.report(reachable: true)
     session.setInFrontInCar(true)
+    var told: [Bool] = []
+    session.onServerConnectionChanged = { told.append($0) }
     reachability.report(reachable: true, pathChanged: true)
     reader.answerConnections(down)
     for _ in 0..<6 {
@@ -4636,6 +4638,7 @@ func theCarsScreenKeepsAskingTheServerBehindALockedPhone() throws {
         #expect(reconnects() == before + 1)
         reader.answerConnections(down)
     }
+    #expect(!told.contains(false), "a list without an answer takes no songs out of the queue")
     session.setInFrontInCar(false)
     let left = reconnects()
     delays.advance(by: .seconds(60))
