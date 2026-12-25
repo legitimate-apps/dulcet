@@ -4786,7 +4786,8 @@ under an unchanged epoch.
 
 1. **Epoch reads** happen on connect, on every return to the foreground of a session connected in
    this process or restored from storage (§13.1), on reconnect (§16.14), and
-   every **5 minutes** while a library screen is visible and the app is in the foreground (ASSUMED
+   every **5 minutes** (every 10 s by `getScanStatus` alone while the server scans or has no songs, §28 2026-12-25)
+   while a library screen is visible and the app is in the foreground (ASSUMED
    interval — a `getScanStatus` is a few milliseconds; tune from measurement, never raise it to
    hide a cost). Nothing reads the epoch in the background — neither this cadence nor a
    reconnect's automatic retry (§16.14), which also runs only in the foreground. Each page read
@@ -8973,6 +8974,13 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-25 — An open page follows a server that is still adding music (§16.11).** OBSERVED on Android with a new server of
+2,660 songs: somebody who signed in while it had none kept an empty Library after the first 101 were there, because the scan
+state was read every five minutes. While the server says that it scans, or that it has no songs, and the app is in front with
+a page open, one `getScanStatus` goes out every 10 s. When its `count` has changed since the pages were read, they and My
+Library's numbers are read again, at most once a minute, and once more when the scan is over. The stamp can't tell: a first
+import writes its songs in parts for hours before it sets one. A `count` that stands still reads nothing.
 
 **2026-12-25 — A read on a connection that went silent is asked once more (§16.14).** A phone that goes from Wi-Fi to a mast
 can keep connections that bring nothing any more and are never closed, while the server takes new ones. OBSERVED on macOS
