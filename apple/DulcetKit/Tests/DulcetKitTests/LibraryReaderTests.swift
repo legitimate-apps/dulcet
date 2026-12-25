@@ -681,6 +681,24 @@ func aSavedAccountIsReadFromTheDeviceBeforeAnyScreenSubscribes() throws {
 }
 
 @Test @MainActor
+func aLockedPhoneInTheCarSignsInOnceTheCarShowsTheApp() throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory, reachability: ManualReachability(), foreground: false)
+    var asked = 0
+    session.onSavedReconnectRequested = { asked += 1 }
+    session.open(account: readerAccount, mode: .deviceOnly)
+    session.setForeground(true, on: .car)
+    #expect(asked == 1)
+    #expect(factory.made.first?.events.last == "setForeground(true)")
+    // Unlocking and locking the phone changes nothing while the car shows the app.
+    session.setForeground(true)
+    session.setForeground(false)
+    #expect(session.isForeground)
+    session.setForeground(false, on: .car)
+    #expect(!session.isForeground)
+}
+
+@Test @MainActor
 func reconnectingTheSameAccountKeepsItsReaderAndItsScreens() throws {
     let factory = RecordingReaderFactory()
     let reachability = ManualReachability()
