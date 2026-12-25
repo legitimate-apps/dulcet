@@ -578,7 +578,8 @@ public class AndroidDownloadController internal constructor(
             if (closed || !engine.isMediaBindingCurrent() || engine.records(account.providerInstanceId).none { it.identity.rawId == rawId }) return@withContext null
             val record = cache().track(rawId)?.record ?: return@withContext null
             AndroidTrack(account.providerInstanceId, rawId, record.title, record.credits.firstOrNull()?.name,
-                record.albumTitle, record.durationMilliseconds, record.artworkKey, albumRawId = record.albumRawId)
+                record.albumTitle, record.durationMilliseconds, record.artworkKey, albumRawId = record.albumRawId,
+                artistRawId = record.credits.firstNotNullOfOrNull { it.artistRawId })
         }
     }
 

@@ -178,6 +178,8 @@ public data class AndroidTrack(
     /** The streaming service a station plays this song from (spec §29.11), null for the library's own. */
     val service: String? = null,
     val isrc: String? = null,
+    /** The first credited artist, where the song's own metadata names one by id. */
+    val artistRawId: String? = null,
 ) {
     init {
         require(providerInstanceId.isNotBlank())
@@ -1474,7 +1476,7 @@ public class AndroidPlaybackController internal constructor(
             duration?.inWholeMilliseconds ?: known?.durationMilliseconds,
             field("coverArt")?.takeIf { it.isNotBlank() } ?: known?.artworkKey,
             field("albumId") ?: known?.albumRawId,
-            field("dulcetService"), song.streamedIsrc())
+            field("dulcetService"), song.streamedIsrc(), field("artistId")?.takeIf { it.isNotBlank() } ?: known?.artistRawId)
         if (authorizesRemoteReply(authorization)) remember(track)
         return Song(container, duration, track)
     }
@@ -1493,7 +1495,7 @@ public class AndroidPlaybackController internal constructor(
         metadata[id] = if (known == null) titled else AndroidTrack(track.providerInstanceId, track.rawId,
             titled.title, track.artist ?: known.artist, track.album ?: known.album,
             track.durationMilliseconds ?: known.durationMilliseconds, track.artworkKey ?: known.artworkKey,
-            track.albumRawId ?: known.albumRawId, track.service ?: known.service, track.isrc ?: known.isrc)
+            track.albumRawId ?: known.albumRawId, track.service ?: known.service, track.isrc ?: known.isrc, track.artistRawId ?: known.artistRawId)
     }
 
     private fun withKnownDuration(track: AndroidTrack): AndroidTrack =

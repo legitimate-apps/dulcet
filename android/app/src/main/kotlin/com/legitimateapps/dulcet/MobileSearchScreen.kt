@@ -54,6 +54,7 @@ import com.legitimateapps.dulcet.core.AndroidLibrarySearchScope
 import com.legitimateapps.dulcet.core.AndroidQueueInsertion
 import com.legitimateapps.dulcet.core.SearchResultType
 import com.legitimateapps.dulcet.library.MyLibrarySession
+import com.legitimateapps.dulcet.library.toQueueTrack
 import com.legitimateapps.dulcet.library.libraryResources
 import com.legitimateapps.dulcet.library.membershipOf
 import com.legitimateapps.dulcet.library.toggleMembership
@@ -121,6 +122,7 @@ internal fun MobileSearchScreen(
     val recents by presenter.recents.collectAsStateWithLifecycle()
     val recentError by presenter.recentSearchError.collectAsStateWithLifecycle()
     var expanded by remember(state.query) { mutableStateOf(setOf<SearchResultType>()) }
+    val createStation = LocalCreateStation.current
     val list = rememberLazyListState()
     // New words and their answer start at the top; a list left to itself would keep its old first row there. Coming back to the page doesn't.
     var startedFor by rememberSaveable { mutableStateOf("") }
@@ -304,6 +306,9 @@ internal fun MobileSearchScreen(
                             },
                             onPlay = onPlay?.takeIf { result.type == SearchResultType.Track && available }
                                 ?.let { play -> { presenter.commitQuery(); play(result) } },
+                            onStation = result.stationArtist()?.takeIf { available }?.let { artist -> createStation?.let { create ->
+                                { presenter.commitQuery(); create(artist, result.title, result.toQueueTrack(create.provider)) }
+                            } },
                             onQueue = onQueue?.takeIf { result.type == SearchResultType.Track && available }
                                 ?.let { queue -> { insertion -> queue(result, insertion) } },
                             myLibrary = myLibrary,
@@ -368,6 +373,13 @@ private fun RecentSearchSlot(
     }
 }
 
+/** The artist whose station a result starts: an artist's own, a song's first credited one. */
+private fun SearchResultItem.stationArtist(): String? = when (type) {
+    SearchResultType.Artist -> id.rawId
+    SearchResultType.Track -> credits.firstNotNullOfOrNull { it.id?.rawId }
+    SearchResultType.Album -> null
+}
+
 @Composable
 internal fun MobileSearchResult(
     result: SearchResultItem,
@@ -377,6 +389,7 @@ internal fun MobileSearchResult(
     onActivate: () -> Unit,
     onPlay: (() -> Unit)?,
     onQueue: ((AndroidQueueInsertion) -> Unit)? = null,
+    onStation: (() -> Unit)? = null,
     myLibrary: MyLibrarySession? = null,
     request: (@Composable () -> Unit)? = null,
     /** "4 of 10 songs", for an album that isn't all here. */
@@ -411,14 +424,14 @@ internal fun MobileSearchResult(
                 })
             else Icon(DulcetIcons.MusicNote, null)
         },
-        trailing = if (onPlay == null && onQueue == null && membership == null && request == null) null else {
+        trailing = if (onPlay == null && onQueue == null && onStation == null && membership == null && request == null) null else {
             {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     request?.invoke()
                     if (target != null && membership != null) MembershipButton(membership, "search.library.$index") {
                         myLibrary?.toggleMembership(target, membership)
                     }
-                    if (onPlay != null || onQueue != null) SearchResultQueueMenu(index, onQueue, onPlay)
+                    if (onPlay != null || onQueue != null || onStation != null) SearchResultQueueMenu(index, onQueue, onPlay, onStation)
                 }
             }
         },
@@ -439,6 +452,7 @@ private fun SearchResultQueueMenu(
     index: Int,
     onQueue: ((AndroidQueueInsertion) -> Unit)?,
     onPlay: (() -> Unit)?,
+    onStation: (() -> Unit)?,
 ) {
     var open by remember { mutableStateOf(false) }
     Box {
@@ -452,6 +466,7 @@ private fun SearchResultQueueMenu(
                 onClick = { open = false; play() }, modifier = Modifier.testTag("search.play.$index")) }
             onQueue?.let { queue -> QueueInsertionItems("search.queue.$index", { open = false },
                 { queue(AndroidQueueInsertion.PlayNext) }, { queue(AndroidQueueInsertion.AddToQueue) }) }
+            onStation?.let { CreateStationItem("search.queue.$index", { open = false }, it) }
         }
     }
 }

@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet
 
+import com.legitimateapps.dulcet.library.toTrack
 import com.legitimateapps.dulcet.library.trackDisplayTitle
 import com.legitimateapps.dulcet.library.canBeQueued
 import androidx.compose.foundation.background
@@ -1295,7 +1296,7 @@ internal fun TrackRow(
             TrackMenu(rowTag, onAddToPlaylist, download, queue.takeIf { !unavailable }, onRate?.let { TrackRating(track.rating, it) }, library,
                 onFavourite = onFavourite, favorite = track.favourite == true, favoriteTag = favouriteTag, pin = pin,
                 onOpenAlbum = onOpenAlbum, onOpenArtist = onOpenArtist,
-                onStation = createStation?.let { create -> track.artistRawId?.takeIf { !unavailable }?.let { id -> { create(id, track.title.orEmpty(), track) } } })
+                onStation = createStation?.let { create -> track.artistRawId?.takeIf { !unavailable }?.let { id -> { create(id, track.title.orEmpty(), track.toTrack(create.provider)) } } })
         }) else null,
         onClick = { if (unavailable) onUnavailable() else onClick() },
     )

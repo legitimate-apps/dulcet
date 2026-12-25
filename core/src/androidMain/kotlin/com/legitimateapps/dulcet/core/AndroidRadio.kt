@@ -101,4 +101,5 @@ public class AndroidRadio(private val reader: AndroidLibraryReader) {
 internal fun LibraryTrack.toAndroidTrack(): AndroidTrack = AndroidTrack(
     id.providerInstanceId, id.rawId, title, credits.joinToString { it.name }, albumTitle,
     duration.inWholeMilliseconds, artworkKey, albumRawId, service, isrc,
+    artistRawId = credits.firstNotNullOfOrNull { it.id?.rawId },
 )
