@@ -146,24 +146,25 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
     class Find(val row: OpenSongRow) { val id = FIND + row.id }
 
     /** By person and station. A few hundred rows of text at most, and found again in seconds. */
-    private val finds = ConcurrentHashMap<Pair<String, String>, Pair<Long, List<Find>>>()
+    private class Held(val songs: List<Find>, val at: Long) { @Volatile var looked = at }
+    private val finds = ConcurrentHashMap<Pair<String, String>, Held>()
     private val finding = Mutex()
 
     /** The cover of a [Find] of [userId]. */
-    fun cover(userId: String, find: String) = finds.entries.asSequence().filter { it.key.first == userId }.flatMap { it.value.second }.firstOrNull { it.id == find }?.row?.cover
+    fun cover(userId: String, find: String) = finds.entries.asSequence().filter { it.key.first == userId }.flatMap { it.value.songs }.firstOrNull { it.id == find }?.row?.cover
 
     /** Up to three songs, each by another artist, that [station] would play next to those of the library. Asks no service. */
     suspend fun finds(userId: String, station: String, artists: () -> List<TasteArtist>, now: Long = System.currentTimeMillis()): List<Find> {
         val key = userId to station
-        fun held() = finds[key]?.takeIf { now - it.first < AGAIN_MILLIS }?.second
+        fun held() = finds[key]?.takeIf { now - it.at < AGAIN_MILLIS }?.also { it.looked = now }?.songs
         return held() ?: finding.withLock {
             held() ?: run {
                 val taste = (if (station.isEmpty()) taste(userId).ifEmpty { ctx.radio.ownedArtists(userId).sortedWith(compareByDescending<TasteArtist> { it.weight }.thenBy { it.name }) } else artists()).take(FIRST_SEEDS)
                 if (taste.isEmpty()) return emptyList()
                 candidates(userId, taste, first = true).first.filter { it.row.cover != null }.sortedByDescending { it.weight }
                     .distinctBy { SongTitles.artist(it.row.artist) }.take(SHOWN).map { Find(it.row) }.also { found ->
-                        if (finds.size > 300) finds.entries.minByOrNull { it.value.first }?.let { finds.remove(it.key) }
-                        if (found.isNotEmpty()) finds[key] = now to found
+                        if (finds.size > 300) finds.entries.minByOrNull { it.value.looked }?.let { finds.remove(it.key) }
+                        if (found.isNotEmpty()) finds[key] = Held(found, now)
                     }
             }
         }
@@ -171,20 +172,22 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
 
     /** What somebody was shown before they connected a service is what plays first now that they have. Ahead of the searches, which take minutes. */
     private fun play(userId: String) {
-        for (key in finds.keys.filter { it.first == userId }) {
-            val shown = finds.remove(key)?.second ?: continue
-            scope.launch(Dispatchers.IO) {
-                repeat(TRIES) {
-                    val found = shown.mapNotNull { find ->
+        val shownHere = finds.keys.filter { it.first == userId }.mapNotNull { key -> finds.remove(key)?.let { key to it } }.sortedByDescending { it.second.looked }
+        // The stations looked at last, one after the other: the first is the one somebody most likely has on, and waits for the service.
+        scope.launch(Dispatchers.IO) {
+            var tries = TRIES
+            for ((key, held) in shownHere.take(STATIONS)) {
+                do {
+                    val found = held.songs.mapNotNull { find ->
                         try { resolve(userId, quietly { ctx.deezer.song(find.row.id) } ?: find.row) } catch (error: CancellationException) { throw error } catch (_: Exception) { null }?.let(songs::keep)?.also { id ->
                             // Seen never: the station's own search is still to come, and decides whether it stays.
                             store(userId, key.second, listOf(id to SHOWN_WEIGHT), 0)
                         }
                     }
-                    if (found.isNotEmpty()) return@launch
+                    if (found.isNotEmpty()) break
                     // Music Assistant loads a service anew just after it was connected and answers nobody then.
-                    delay(SETTLE_MILLIS / 3)
-                }
+                    if (tries > 1) delay(SETTLE_MILLIS / 3)
+                } while (--tries > 0)
             }
         }
     }
@@ -365,6 +368,7 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         private const val SHOWN = 3
         private const val SHOWN_WEIGHT = 2.0
         private const val TRIES = 9
+        private const val STATIONS = 3
         private const val REST_AFTER_FAILURE_MILLIS = 600_000L
         private const val PER_ARTIST = 4
         private const val CANDIDATES = 260
