@@ -1845,8 +1845,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         // recorded credentials generation and server identity still fit.
         let currentIdentity = client.acceptedServerIdentity
         let rejected = tasks.filter { task in
-            guard let url = task.originalRequest?.url,
-                  client.allowsRestoredRequest(url: url.absoluteString) else { return true }
+            guard let address = task.restoredDownloadAddress,
+                  client.allowsRestoredRequest(url: address) else { return true }
             if let stamp = task.downloadTaskStamp {
                 if let gen = stamp.credentialGeneration, gen != credentialGeneration { return true }
                 if let recorded = stamp.serverIdentity, recorded != currentIdentity { return true }
@@ -1959,8 +1959,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                             if let base = routeBasesByTaskIdentifier[task.taskIdentifier] {
                                 current = client?.isPreparedRequestCurrent(routeBaseUrl: base,
                                     routeGeneration: routeGenerationsByTaskIdentifier[task.taskIdentifier] ?? -1) == true
-                            } else if let url = task.originalRequest?.url {
-                                current = client?.allowsRestoredRequest(url: url.absoluteString) == true
+                            } else if let address = task.restoredDownloadAddress {
+                                current = client?.allowsRestoredRequest(url: address) == true
                             } else { current = false }
                             guard current, let identifier = task.downloadIdentifier else { task.cancel(); continue }
                             let wifiOnly = !automaticDownloadsOnCellular && !overrides.contains(identifier)
@@ -2218,7 +2218,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         task.taskDescription = DownloadTaskStamp(
             downloadIdentifier: prepared.downloadIdentifier,
             credentialGeneration: credentialGeneration,
-            serverIdentity: client.acceptedServerIdentity
+            serverIdentity: client.acceptedServerIdentity,
+            routeBaseURL: prepared.routeBaseUrl
         ).encoded
         knownTasks[task.taskIdentifier] = task
         allowsResumeByTaskIdentifier[task.taskIdentifier] = allowsResume
@@ -2372,7 +2373,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
 
     private func startFramingVerification(task: URLSessionDownloadTask, authorizedGeneration: Int?, authority: DeliveryAuthority?) {
         guard var request = task.originalRequest, let downloadIdentifier = task.downloadIdentifier,
-              let url = request.url, client?.allowsRestoredRequest(url: url.absoluteString) == true else {
+              let address = task.restoredDownloadAddress,
+              client?.allowsRestoredRequest(url: address) == true else {
             framingVerificationFailed(task: task, error: URLError(.networkConnectionLost))
             return
         }
@@ -2424,7 +2426,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 finishBackgroundEventsIfReady()
                 return
             }
-        } else if client?.allowsRestoredRequest(url: url.absoluteString) != true {
+        } else if client?.allowsRestoredRequest(url: address) != true {
             framingVerificationSessions.removeValue(forKey: token)?.session.invalidateAndCancel()
             finishBackgroundEventsIfReady()
             return
@@ -2511,8 +2513,15 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         return false
     }
 
+    private func restoredDeliveryAddress(_ secured: DulcetSecuredDownload) -> String? {
+        if let routeBase = secured.routeBaseURL, !routeBase.isEmpty {
+            return URL(string: routeBase)?.downloadAddressWithoutQuery
+        }
+        return secured.requestURL.flatMap { URL(string: $0)?.downloadAddressWithoutQuery }
+    }
+
     private func restoredDeliveryFitsAccount(_ secured: DulcetSecuredDownload, client: AppleDownloadClient) -> Bool {
-        guard let requestURL = secured.requestURL, client.matchesAccountAddress(url: requestURL),
+        guard let address = restoredDeliveryAddress(secured), client.matchesAccountAddress(url: address),
               let recordedGeneration = secured.credentialGeneration, recordedGeneration == credentialGeneration,
               let recordedIdentity = secured.serverIdentity, !recordedIdentity.isEmpty,
               client.acceptedServerIdentity == recordedIdentity else { return false }
@@ -2520,7 +2529,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     private func restoredDeliveryMismatchesAccount(_ secured: DulcetSecuredDownload, client: AppleDownloadClient) -> Bool {
-        if let requestURL = secured.requestURL, !client.matchesAccountAddress(url: requestURL) { return true }
+        if let address = restoredDeliveryAddress(secured), !client.matchesAccountAddress(url: address) { return true }
         if let recordedGeneration = secured.credentialGeneration, recordedGeneration != credentialGeneration { return true }
         if let recordedIdentity = secured.serverIdentity, !recordedIdentity.isEmpty,
            client.acceptedServerIdentity != recordedIdentity { return true }
@@ -2799,6 +2808,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     ) -> DulcetSecuredDownload? {
         let identifier = UUID().uuidString
         let stamp = task.downloadTaskStamp
+        let routeBase = (authority?.routeBaseURL ?? stamp?.routeBaseURL)
+            .flatMap { URL(string: $0)?.downloadAddressWithoutQuery }
         let secured = DulcetSecuredDownload(
             identifier: identifier,
             downloadIdentifier: stamp?.downloadIdentifier,
@@ -2811,10 +2822,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 try? FileManager.default.attributesOfItem(atPath: location.path)[.size] as? NSNumber
             )?.int64Value ?? -1,
             framingVerified: framingVerified,
-            routeBaseURL: authority?.routeBaseURL,
+            routeBaseURL: routeBase,
             routeGeneration: authority?.routeGeneration,
             deliveryToken: authority?.token,
-            requestURL: task.originalRequest?.url?.absoluteString,
+            requestURL: routeBase == nil ? task.originalRequest?.url?.downloadAddressWithoutQuery : nil,
             credentialGeneration: stamp?.credentialGeneration,
             serverIdentity: stamp?.serverIdentity
         )
@@ -2847,10 +2858,19 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         ) else { return }
         for metadataURL in files where metadataURL.pathExtension == "json" {
             guard let data = try? Data(contentsOf: metadataURL),
-                  let secured = try? JSONDecoder().decode(DulcetSecuredDownload.self, from: data),
+                  var secured = try? JSONDecoder().decode(DulcetSecuredDownload.self, from: data),
                   UUID(uuidString: secured.identifier) != nil,
                   secured.metadataURL(in: downloadInboxURL).lastPathComponent == metadataURL.lastPathComponent else {
                 continue
+            }
+            if let rawURL = secured.requestURL {
+                let cleaned = URL(string: rawURL)?.downloadAddressWithoutQuery
+                if cleaned != rawURL {
+                    secured.requestURL = cleaned
+                    if let encoded = try? JSONEncoder().encode(secured) {
+                        try? encoded.write(to: metadataURL, options: .atomic)
+                    }
+                }
             }
             guard FileManager.default.fileExists(
                 atPath: secured.payloadURL(in: downloadInboxURL).path
@@ -3056,33 +3076,61 @@ private struct DownloadTaskStamp {
     let downloadIdentifier: String
     let credentialGeneration: Int64?
     let serverIdentity: String?
+    let routeBaseURL: String?
 
     var encoded: String {
         guard let credentialGeneration, let serverIdentity, !serverIdentity.isEmpty,
               !downloadIdentifier.contains("\n"), !serverIdentity.contains("\n") else {
             return downloadIdentifier
         }
+        if let routeBaseURL, !routeBaseURL.isEmpty, !routeBaseURL.contains("\n") {
+            return "\(downloadIdentifier)\n\(credentialGeneration)\n\(serverIdentity)\n\(routeBaseURL)"
+        }
         return "\(downloadIdentifier)\n\(credentialGeneration)\n\(serverIdentity)"
     }
 
     static func decode(_ value: String) -> DownloadTaskStamp? {
         guard !value.isEmpty else { return nil }
-        let parts = value.split(separator: "\n", maxSplits: 2, omittingEmptySubsequences: false)
+        let parts = value.split(separator: "\n", maxSplits: 3, omittingEmptySubsequences: false)
         guard let first = parts.first, !first.isEmpty else { return nil }
-        if parts.count == 3, let generation = Int64(parts[1]), !parts[2].isEmpty {
+        if parts.count >= 3, let generation = Int64(parts[1]), !parts[2].isEmpty {
+            let route = parts.count == 4 && !parts[3].isEmpty ? String(parts[3]) : nil
             return DownloadTaskStamp(
                 downloadIdentifier: String(first),
                 credentialGeneration: generation,
-                serverIdentity: String(parts[2])
+                serverIdentity: String(parts[2]),
+                routeBaseURL: route
             )
         }
-        return DownloadTaskStamp(downloadIdentifier: String(first), credentialGeneration: nil, serverIdentity: nil)
+        return DownloadTaskStamp(
+            downloadIdentifier: String(first),
+            credentialGeneration: nil,
+            serverIdentity: nil,
+            routeBaseURL: nil
+        )
+    }
+}
+
+private extension URL {
+    /// Keeps scheme, host, port and path only so sign-in parameters never leave memory.
+    var downloadAddressWithoutQuery: String? {
+        guard var components = URLComponents(url: self, resolvingAgainstBaseURL: false),
+              let scheme = components.scheme, !scheme.isEmpty,
+              let host = components.host, !host.isEmpty else { return nil }
+        components.user = nil
+        components.password = nil
+        components.query = nil
+        components.fragment = nil
+        return components.url?.absoluteString
     }
 }
 
 private extension URLSessionTask {
     var downloadTaskStamp: DownloadTaskStamp? { taskDescription.flatMap(DownloadTaskStamp.decode) }
     var downloadIdentifier: String? { downloadTaskStamp?.downloadIdentifier }
+    var restoredDownloadAddress: String? {
+        downloadTaskStamp?.routeBaseURL ?? originalRequest?.url?.downloadAddressWithoutQuery
+    }
 }
 
 private struct DulcetSecuredDownload: Codable {
