@@ -175,53 +175,18 @@ jobs:
           java-version: ${{ steps.pins.outputs.jdk }}
       - uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
         timeout-minutes: 5
-      # Boot the iPhone first with nothing beside it, build while its post-boot services settle in
-      # the background, stop the Gradle/Kotlin daemons, then confirm service settle and quiet host
-      # pressure immediately before the first timed test. Running `:core:linkDebugFramework*` in a
-      # separate step before Xcode linked the framework twice (run 51718198971: Xcode's
-      # `:core:embedAndSignAppleFrameworkForXcode` phase runs with Xcode-mode task inputs such as
-      # Xcode message style, invalidating the CLI link and spending 3m53s re-linking). Letting
-      # Xcode's own `Compile Kotlin Framework` phase link it once and stopping the daemons before
-      # settling removes both the duplicate link and the idle pre-build wait.
-      - name: First-boot the platform iPhone before building
-        id: platform_iphone_destination
-        # 11-minute boot deadline, device queries and startup. Service settle runs after the build.
-        timeout-minutes: 15
-        run: |
-          set -o pipefail
-          python3 tools/ci/isolate-simulator \
-            --phase platform-iphone-first-boot --keep-name "iPhone 18 Pro" --require-isolation | \
-            tee "$RUNNER_TEMP/dulcet-platform-iphone-startup.log"
-          python3 - "$RUNNER_TEMP/dulcet-platform-iphone-startup.log" <<'PY'
-          import os
-          import pathlib
-          import re
-          import sys
-          import uuid
-
-          transcript = pathlib.Path(sys.argv[1]).read_text()
-          phase = "platform-iphone-first-boot"
-          device = r"([0-9a-fA-F-]{36})"
-          booted = re.findall(
-              rf"^SIMULATOR BOOT phase={phase} udid={device} ready=true exit=0 seconds=", transcript, re.M
-          )
-          isolated = re.findall(
-              rf"^SIMULATOR ISOLATION phase={phase} keep={device} .* isolated=true seconds=", transcript, re.M
-          )
-          if len(booted) != 1 or isolated != booted:
-              raise SystemExit("The selected iPhone must positively report ready=true and isolated=true")
-          udid = str(uuid.UUID(booted[0])).upper()
-          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              output.write(f"udid={udid}\n")
-          print(f"PLATFORM IPHONE BOOT PASS udid={udid} ready=true isolated=true app-launched=false")
-          PY
+      # The runner has 7 GB and three cores, so one thing runs at a time: the shared Kotlin core, then
+      # Xcode (whose `Compile Kotlin Framework` phase finds the core compiled and links the framework,
+      # once), and the simulator boots when both are done and their daemons gone. With the simulator
+      # booted beside the build, run 51734055061 took four minutes longer to build for the iPhone, and
+      # the Apple TV's machine stopped answering.
+      - name: Compile the shared Kotlin core
+        timeout-minutes: 10
+        run: ./gradlew --no-daemon --max-workers=2 :core:compileKotlinIosSimulatorArm64
       - name: Build iOS shell and test targets
         # Builds DulcetiOS, DulcetKitIOSTests, DulcetKeychainIOSTests and DulcetiOSUITests once,
-        # linking DulcetCore once through Xcode's Compile Kotlin Framework phase while the freshly
-        # booted simulator settles in the background. OBSERVED build span: ~16-18 min.
+        # linking DulcetCore once through Xcode's Compile Kotlin Framework phase.
         timeout-minutes: 30
-        env:
-          IPHONE_UDID: ${{ steps.platform_iphone_destination.outputs.udid }}
         run: |
           set -o pipefail
           python3 tools/ci/host-pressure mark "$DULCET_HOST_PRESSURE_LOG" platform-ios-build
@@ -229,7 +194,7 @@ jobs:
             -project apple/Dulcet.xcodeproj \
             -scheme DulcetiOS \
             -configuration Debug \
-            -destination "id=$IPHONE_UDID" \
+            -destination 'platform=iOS Simulator,name=iPhone 18 Pro,OS=latest' \
             -derivedDataPath "$RUNNER_TEMP/DulcetiOSDerivedData" \
             -parallel-testing-enabled NO 2>&1 | \
           tee "$RUNNER_TEMP/dulcet-ios-build.log"
@@ -241,39 +206,39 @@ jobs:
       # The first short real-media fixture can otherwise run inside the simulator's bootstrap
       # burst. Run 39071372229 missed its entire two-second overlap: the first position was
       # 8.04 s on a six-second item, with load1 155--195 on three CPUs and growing swap.
-      # Confirm the simulator's services settled and only this iPhone is booted before tests start.
-      - name: Confirm the platform iPhone settled and remains isolated
-        # Eight-minute service-settle deadline plus device queries; after the ~16-minute build this
-        # typically takes ~22 s (three 10 s polls).
-        timeout-minutes: 12
-        env:
-          IPHONE_UDID: ${{ steps.platform_iphone_destination.outputs.udid }}
+      # As in the conformance legs, boot and settle BEFORE the native tests start their clocks.
+      # This boots no app. Require both positive acknowledgments and carry that exact device on.
+      - name: First-boot and settle the platform iPhone before native media tests
+        id: platform_iphone_destination
+        # 11-minute boot deadline, eight-minute service settle, device queries and startup.
+        timeout-minutes: 23
         run: |
           set -o pipefail
           python3 tools/ci/isolate-simulator \
-            --phase platform-iphone-settle --keep "$IPHONE_UDID" --settle --require-settle --require-isolation | \
-            tee "$RUNNER_TEMP/dulcet-platform-iphone-settle.log"
-          python3 - "$RUNNER_TEMP/dulcet-platform-iphone-settle.log" "$IPHONE_UDID" <<'PY'
+            --phase platform-iphone-first-boot --keep-name "iPhone 18 Pro" --settle | \
+            tee "$RUNNER_TEMP/dulcet-platform-iphone-startup.log"
+          python3 - "$RUNNER_TEMP/dulcet-platform-iphone-startup.log" <<'PY'
+          import os
           import pathlib
           import re
           import sys
+          import uuid
 
           transcript = pathlib.Path(sys.argv[1]).read_text()
-          expected = sys.argv[2].upper()
-          phase = "platform-iphone-settle"
+          phase = "platform-iphone-first-boot"
           device = r"([0-9a-fA-F-]{36})"
-          settled = [m.upper() for m in re.findall(
+          settled = re.findall(
               rf"^SIMULATOR SETTLE phase={phase} udid={device} .* settled=true seconds=", transcript, re.M
-          )]
-          isolated = [m.upper() for m in re.findall(
+          )
+          isolated = re.findall(
               rf"^SIMULATOR ISOLATION phase={phase} keep={device} .* isolated=true seconds=", transcript, re.M
-          )]
-          if settled != [expected] or isolated != [expected]:
-              raise SystemExit(
-                  f"Expected {expected} to report settled=true and isolated=true; "
-                  f"settled={settled} isolated={isolated}"
-              )
-          print(f"PLATFORM IPHONE SETTLE PASS udid={expected} settled=true isolated=true app-launched=false")
+          )
+          if len(settled) != 1 or isolated != settled:
+              raise SystemExit("The selected iPhone must positively report settled=true and isolated=true")
+          udid = str(uuid.UUID(settled[0])).upper()
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write(f"udid={udid}\n")
+          print(f"PLATFORM IPHONE STARTUP PASS udid={udid} settled=true isolated=true app-launched=false")
           PY
       - name: Settle iPhone host pressure before the first platform test
         # 15 minutes in the gate plus two for shell/process startup. Run 40083176763 spent
@@ -1143,18 +1108,14 @@ jobs:
           DULCET_TV_UDID="$(python3 tools/resolve-tvos-destination --print udid)"
           echo "Apple TV destination: udid=$DULCET_TV_UDID"
           echo "DULCET_TV_UDID=$DULCET_TV_UDID" >> "$GITHUB_ENV"
-      - name: Leave only the Apple TV booted before playback conformance
-        # The single platform job ran this after the iPhone and iPadOS proofs, where shutting those
-        # devices down was half its work. This leg's fresh runner has nothing else booted, so the
-        # step is the Apple TV's one boot, and --require-isolation still proves the booted-device
-        # list is exactly that acknowledged device before the Kit and Keychain tests start.
-        timeout-minutes: 15
-        run: |
-          python3 tools/ci/isolate-simulator --phase platform-tvos-isolation \
-            --keep "$DULCET_TV_UDID" --require-isolation
-      # Xcode's `Compile Kotlin Framework` phase (`:core:embedAndSignAppleFrameworkForXcode`) links
-      # `:core:linkDebugFrameworkTvosSimulatorArm64` once (avoiding the duplicate link a separate
-      # CLI step caused), then stop-build-daemons frees the Gradle/Kotlin JVMs before tvOS tests.
+      # The runner has 7 GB and three cores, so one thing runs at a time: the shared Kotlin core, then
+      # Xcode (whose `Compile Kotlin Framework` phase finds the core compiled and links the framework,
+      # once), and the simulator boots when both are done and their daemons gone. With the simulator
+      # booted beside the build, run 51734055061 took four minutes longer to build for the iPhone, and
+      # the Apple TV's machine stopped answering.
+      - name: Compile the shared Kotlin core
+        timeout-minutes: 10
+        run: ./gradlew --no-daemon --max-workers=2 :core:compileKotlinTvosSimulatorArm64
       - name: Build DulcetTV and test targets
         timeout-minutes: 25
         run: |
@@ -1171,6 +1132,15 @@ jobs:
       - name: Stop Gradle and Kotlin build daemons before tvOS tests
         timeout-minutes: 2
         run: python3 tools/ci/stop-build-daemons
+      - name: Leave only the Apple TV booted before playback conformance
+        # The single platform job ran this after the iPhone and iPadOS proofs, where shutting those
+        # devices down was half its work. This leg's fresh runner has nothing else booted, so the
+        # step is the Apple TV's one boot, and --require-isolation still proves the booted-device
+        # list is exactly that acknowledged device before the Kit and Keychain tests start.
+        timeout-minutes: 15
+        run: |
+          python3 tools/ci/isolate-simulator --phase platform-tvos-isolation \
+            --keep "$DULCET_TV_UDID" --require-isolation
       - name: Test DulcetKit plus stored Keychain attributes on tvOS
         timeout-minutes: 15
         run: |

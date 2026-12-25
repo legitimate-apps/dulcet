@@ -8905,18 +8905,18 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
-**2026-12-25 — Faster Apple pull-request checks (§21.5, §21.6).** In run 51718198971 `apple-platform`
-took 58 minutes and `apple-release-compile` 43: `apple-platform` linked `DulcetCore` twice (the
-standalone CLI link was invalidated inside Xcode's `embedAndSignAppleFrameworkForXcode` phase,
-spending 3m53s re-linking), waited 726 s for simulator and host settle before a 16-minute build, and
-launched `xcodebuild` separately for three short UI proofs. All three platform legs now let Xcode's
-own build phase link the framework once and stop the Gradle/Kotlin daemons afterward; `apple-platform`
-boots the iPhone first, builds while it settles, runs simulator and host settle right before the first
-test, combines the three short UI proofs into one `xcodebuild` run verified by
-`tools/verify-xcode-test-execution`, and runs the post-iPadOS compact-shell isolation and settle on
-full runs only. `apple-release-compile` is split into two parallel jobs (`apple-release-compile-macos`
-and `apple-release-compile-ios-tvos`, raising the full-run cap from twelve macOS slots to thirteen
-while keeping Swift-only pull requests at five).
+**2026-12-25 — Faster Apple pull-request checks (§21.5, §21.6).** In run 51718198971 `apple-platform` took 58 minutes and
+`apple-release-compile` 43. The framework was linked twice, because a link from the command line doesn't count inside Xcode's
+`embedAndSignAppleFrameworkForXcode` phase; 726 s went into waiting for a quiet machine before a 16-minute build made it busy again;
+and three short UI proofs each started `xcodebuild` anew.
+
+- The iOS and tvOS legs do one thing at a time on their 7 GB runners: compile the shared core, build in Xcode, which links the
+  framework once, stop the Gradle and Kotlin daemons, boot and settle the simulator, test. A simulator booted beside the build
+  made that build four minutes slower on the iPhone, and the Apple TV's runner stopped answering (run 51734055061).
+- The three short UI proofs run in one `xcodebuild`, checked by `tools/verify-xcode-test-execution`. The isolation and settle
+  before the compact-shell launch run only where the iPadOS steps ran before them.
+- `apple-release-compile` is two parallel jobs, `apple-release-compile-macos` and `apple-release-compile-ios-tvos`. A full run
+  may use thirteen macOS slots instead of twelve; a pull request that changes only Swift uses five.
 
 **2026-12-24 — Dulcet Server gives each device a key of its own (Dulcet API section 3, capability `dulcet.deviceKeys`).** Until now
 every device kept the account's password and signed `/rest` with it, so none could be taken out alone. A device that is in can let in a new
