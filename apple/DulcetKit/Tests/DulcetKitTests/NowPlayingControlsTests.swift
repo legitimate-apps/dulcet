@@ -242,6 +242,21 @@ func theNowPlayingHeartIsTheRowsHeartPendingHeldAndSaved() throws {
     let saved = try #require(store.nowPlayingFavourite(for: track))
     #expect(saved.published == !wasFavourite, "a saved change stays on the heart")
 }
+
+@Test
+func tvScrubberStopsHoldingWhenFocusLeaves() {
+    var hold = DulcetTVScrubberHold()
+    let started = hold.beginHold(1, value: 30, duration: 200, isSeekable: true)
+    #expect(started?.began == true)
+    #expect(started?.value == 40)
+    #expect(hold.isHolding)
+
+    #expect(hold.focusLost())
+    #expect(!hold.isHolding)
+    #expect(hold.aim == nil)
+    #expect(hold.stepHold(value: 40, duration: 200, isSeekable: true) == nil)
+    #expect(!hold.releaseHold())
+}
 #endif
 
 
