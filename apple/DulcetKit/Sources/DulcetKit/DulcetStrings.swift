@@ -149,6 +149,7 @@ enum DulcetStrings {
     static func radioNothingToPlay(_ title: String) -> String { formatted("radio.nothing", "%@ has nothing to play right now.", title) }
     static func radioCouldNotStart(_ title: String) -> String { formatted("radio.failed", "Couldn't start %@.", title) }
     static let homeEmptyTitle = text("home.empty.title", "Nothing Played Yet")
+    static let homeScanningTitle = text("home.scanning.title", "Your Server Is Adding Music")
     static let homeHearTheRest = text("home.hearTheRest", "Hear the Rest")
     static let homeBecauseYouPlayAnyone = text("home.because", "Because You Play")
     static func homeBecauseYouPlay(_ artist: String) -> String { formatted("home.becauseArtist", "Because You Play %@", artist) }

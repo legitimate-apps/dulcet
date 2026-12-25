@@ -1016,6 +1016,10 @@ struct DulcetNowPlayingView: View {
 
     private var identityText: some View {
         VStack(alignment: .leading, spacing: 4) {
+#if os(iOS)
+            DulcetGlidingTitle(title: player.current.title)
+                .accessibilityIdentifier("dulcet.now-playing.title")
+#else
             Text(player.current.title)
                 .font(.title2.weight(.bold))
 #if os(macOS)
@@ -1024,6 +1028,7 @@ struct DulcetNowPlayingView: View {
 #endif
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("dulcet.now-playing.title")
+#endif
             DulcetPlayerArtistLink(
                 credits: player.current.credits.filter { $0.role == .artist },
                 font: .title3,
@@ -1031,6 +1036,8 @@ struct DulcetNowPlayingView: View {
             )
 #if os(macOS)
             .lineLimit(1)
+#elseif os(iOS)
+            .lineLimit(2)
 #endif
         }
         .frame(maxWidth: .infinity, alignment: .leading)

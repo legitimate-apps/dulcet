@@ -164,13 +164,22 @@ private struct DulcetHomeStart: View {
     @Environment(DulcetPresentationStore.self) private var store
     @State private var newest = DulcetLibraryWindowModel(query: .listenNow(.newest))
     @State private var random = DulcetLibraryWindowModel(query: .listenNow(.random))
+    /// Never drawn. A shelf doesn't say that the server is still scanning; a list does.
+    @State private var albums = DulcetLibraryWindowModel(query: .albums(.newest))
     let page: DulcetShelfPageModel
     let width: CGFloat
+    private static let shelfLimit = 6
 
     private func isEmpty(_ model: DulcetLibraryWindowModel) -> Bool {
         guard let window = model.window, !window.hasContent else { return false }
         return window.freshness != .loading
     }
+
+    /// The server answered, and has no music yet.
+    private var hasNoMusic: Bool { isEmpty(newest) && isEmpty(random) && unanswered == nil }
+
+    /// A new server is still reading its music.
+    private var isScanning: Bool { albums.window?.coverage == .unverifiedScanning }
 
     /// Nobody can say that there is nothing on a server that didn't answer.
     private var unanswered: DulcetReaderUnavailableReason? {
@@ -184,7 +193,10 @@ private struct DulcetHomeStart: View {
         VStack(alignment: .leading, spacing: DulcetSpacing.xl) {
             if isEmpty(newest), isEmpty(random), let unanswered {
                 DulcetReaderUnavailableView(reason: unanswered, subject: .list)
-            } else if isEmpty(newest), isEmpty(random) {
+            } else if hasNoMusic, isScanning {
+                DulcetStateMessage(symbol: "music.note.house", title: DulcetStrings.homeScanningTitle)
+                    .embeddedInScrollingPage()
+            } else if hasNoMusic {
                 DulcetStateMessage(symbol: "music.note.house", title: DulcetStrings.homeEmptyTitle) {
                     DulcetStateMessageAction(action: DulcetStateAction(DulcetStrings.findMusic, isDefaultAction: false,
                         accessibilityIdentifier: "dulcet.listenNow.findMusic") { store.navigate(to: .browse) })
@@ -198,7 +210,13 @@ private struct DulcetHomeStart: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .onAppear(perform: open)
-        .onDisappear { newest.close(); random.close() }
+        .onDisappear { newest.close(); random.close(); albums.close() }
+        .onChange(of: hasNoMusic) { _, _ in openAlbums() }
+        // Chance draws other albums each time it is read, and a new server is read again and again. A full
+        // row stays as it is until the next visit, so no cover changes under a finger.
+        .onChange(of: random.window) { _, window in
+            if let window, window.freshness == .live, window.items.count >= Self.shelfLimit { random.close() }
+        }
         .onChange(of: newest.window?.hasContent == true || random.window?.hasContent == true, initial: true) { page.showsServerMusic = $1 }
         .onChange(of: store.librarySession?.readerGeneration) { _, _ in open() }
     }
@@ -208,7 +226,7 @@ private struct DulcetHomeStart: View {
         if let window = model.window, window.hasContent {
             VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
                 DulcetLibraryShelf(title: title, identifier: "dulcet.listenNow.start.\(kind.rawValue).all", items: window.items,
-                    width: width, limit: 6, offersAdd: true, subtitle: kind.tileSubtitle,
+                    width: width, limit: Self.shelfLimit, offersAdd: true, subtitle: kind.tileSubtitle,
                     takesArrivalFocus: kind == .random || isEmpty(random)) { store.pushReaderPage(all) }
             }
         }
@@ -217,6 +235,12 @@ private struct DulcetHomeStart: View {
     private func open() {
         guard let session = store.librarySession else { return }
         newest.open(in: session); random.open(in: session)
+        openAlbums()
+    }
+
+    /// Only a page without any music asks whether some is coming.
+    private func openAlbums() {
+        if hasNoMusic, let session = store.librarySession { albums.open(in: session) } else { albums.close() }
     }
 }
 
