@@ -6976,7 +6976,7 @@ A sealed hierarchy in the core, mapped from the wire in exactly one place:
   mapping, while CONF-06 tests transport reachability and that an unknown code round-trips**, because
   one server instance cannot establish a closed universe of codes and other compatible servers may
   return others.
-- `Auth.InvalidCredentials | TokenAuthUnsupported | Forbidden | UnsupportedAuthenticationChallenge |
+- `Auth.InvalidCredentials | DeviceRemoved | TokenAuthUnsupported | Forbidden | UnsupportedAuthenticationChallenge |
   CrossOriginRedirectRejected`
 - `Capability.Unsupported(featureId)` — carries a closed feature-id enum so the UI can say which
   capability is missing.
