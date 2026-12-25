@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>NSAppleMusicUsageDescription</key>
-	<string>Dulcet plays your Apple Music and starts Radio from the artists you play most. Their names go to your Dulcet server.</string>
+	<string>Dulcet plays your Apple Music and starts Radio from the artists and songs you play most. They go to your Dulcet server.</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
