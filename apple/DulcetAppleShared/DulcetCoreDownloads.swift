@@ -1996,13 +1996,21 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                         for task in tasks where !removedTaskIdentifiers.contains(task.taskIdentifier)
                             && (task.downloadIdentifier.map { self.client?.ownsDownloadTask(downloadIdentifier: $0) == true } ?? false) {
                             let current: Bool
+                            var restoredOffCurrentRoute = false
                             if let base = routeBasesByTaskIdentifier[task.taskIdentifier] {
                                 current = client?.isPreparedRequestCurrent(routeBaseUrl: base,
                                     routeGeneration: routeGenerationsByTaskIdentifier[task.taskIdentifier] ?? -1) == true
                             } else if let address = task.restoredDownloadAddress {
                                 current = client?.allowsRestoredRequest(url: address) == true
+                                if current, task.countOfBytesReceived == 0 {
+                                    restoredOffCurrentRoute = client?.isRestoredRequestOnCurrentRoute(url: address) == false
+                                }
                             } else { current = false }
                             guard current, let identifier = task.downloadIdentifier else { task.cancel(); continue }
+                            if restoredOffCurrentRoute {
+                                requeueForNetworkPolicy(task, identifier: identifier)
+                                continue
+                            }
                             let wifiOnly = !automaticDownloadsOnCellular && !overrides.contains(identifier)
                             if !taskMatchesNetworkPolicy(task, wifiOnly: wifiOnly) {
                                 requeueForNetworkPolicy(task, identifier: identifier)

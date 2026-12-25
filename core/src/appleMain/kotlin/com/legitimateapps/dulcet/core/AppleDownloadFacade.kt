@@ -423,6 +423,12 @@ public class AppleDownloadClient(
         else ConnectionRouteRegistry.savedRouteLease(account.normalizedBaseUrl, account.username, url) != null
     } catch (_: Throwable) { false }
 
+    public fun isRestoredRequestOnCurrentRoute(url: String): Boolean = try {
+        val selection = ConnectionRouteRegistry.selectionFor(account.normalizedBaseUrl, account.username)
+        if (!selection.enrolled) true
+        else selection.lease?.let { ConnectionResourcePolicy.resolve(it.baseUrl, url) != null } == true
+    } catch (_: Throwable) { false }
+
     public fun matchesAccountAddress(url: String): Boolean = try {
         if (ConnectionRouteRegistry.isEnrolled(account.normalizedBaseUrl, account.username)) {
             ConnectionRouteRegistry.savedRouteLease(account.normalizedBaseUrl, account.username, url) != null
