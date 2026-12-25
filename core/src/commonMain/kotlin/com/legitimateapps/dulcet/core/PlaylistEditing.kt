@@ -173,8 +173,8 @@ import kotlinx.serialization.json.longOrNull
  * too late to undo ([PlaylistEditRecord.AlreadySent]); a change whose sends were all answered so is
  * [PlaylistEditRecord.CompactedAway], edited here while a send was out or not — save a list change
  * so edited, which keeps the list it was sent onto and stays [PlaylistEditRecord.AlreadySent]. A
- * failure of the device's own database stops the flush too,
- * reported as local.
+ * change that fails on this device itself is passed over like one that fails on its own, and reported
+ * as local; while the device's database can't be written at all, the flush stops and counts nothing.
  *
  * **Storage.** Rows live in `mutation_outbox` (protected, §11.4) under `field = playlist.<kind>`
  * and the playlist id; the favourites outbox ignores them, and the §16.10 username rebinding
@@ -495,8 +495,8 @@ internal data class PlaylistFlushReport(
     val stoppedBy: DomainError?,
     val stillPending: Int,
     /**
-     * The device's own database failed during the flush. Nothing was lost: every change is kept as
-     * it was, and the next flush retries. [stillPending] is -1 when it could not be counted.
+     * Something failed on this device itself during the flush. The change is tried again with the next
+     * flush, and told when it is given up. [stillPending] is -1 when it could not be counted.
      */
     val interruptedLocally: Boolean = false,
 )
@@ -1324,8 +1324,9 @@ internal class PlaylistEditor(
      * applying — or refused access alone, while a ping is answered — stays pending and the flush moves
      * on, until [MAX_FAILURES]; a server that cannot be reached stops the flush with every change kept,
      * and one that refuses the account or asks to wait stops it and is told (the class comment's
-     * "Failures"). A failure of the device's own database stops it too — reported
-     * ([PlaylistFlushReport.interruptedLocally]), never thrown, with every change kept as it was.
+     * "Failures"). A change that throws on this device is passed over and counted the same way, so it never
+     * holds up another playlist's. Counting needs the device's database: one that can't be written stops
+     * the flush — reported ([PlaylistFlushReport.interruptedLocally]), never thrown, with every change kept.
      */
     suspend fun flush(): PlaylistFlushReport {
         reader.checkConfined()
@@ -1366,8 +1367,8 @@ internal class PlaylistEditor(
             } catch (failure: LibraryRequestFailure) {
                 failure
             } catch (_: Throwable) {
-                // One row throwing locally must never hold up other playlists. Count it toward
-                // MAX_FAILURES so it is retried, then dropped and told rather than vanishing silently.
+                // The row's own fault: the next rows go on. A database that can't be written throws again
+                // here and ends the flush, so a full device never uses up a change's tries.
                 tally.interruptedLocally = true
                 val current = outbox.current(row)
                 val failures = (current?.failures ?: row.failures) + 1
