@@ -1709,6 +1709,11 @@ struct DulcetReaderTrackRow: View {
 #if os(tvOS)
                 .dulcetTrackContextMenu(track: withDownloadState(track), queueAddition: queueAddition,
                     offersAlbum: showsAlbum, publishedRating: item.rating)
+#elseif os(macOS)
+                .contextMenu {
+                    DulcetTrackMenuItems(track: withDownloadState(track), onPlay: nil, queueAddition: queueAddition, offersAlbum: showsAlbum,
+                                         publishedRating: item.rating, onDownload: downloadAction(track), onNavigate: {}, unavailableOffline: true)
+                }
 #else
                 .contextMenu {
                     DulcetTrackDownloadMenuItem(state: store.downloadState(for: track), onDownload: downloadAction(track))

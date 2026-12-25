@@ -404,6 +404,7 @@ enum DulcetAppleProduction {
         store.streamingQualitySetting = streamingQuality
         #if os(macOS)
         store.playerVolume.apply = { [weak playbackController] in playbackController?.setOutputGain($0) }
+        store.songInfo.read = { [weak playbackController] in playbackController?.readSongFile($0, $1) }
         #endif
         #if os(macOS) || os(iOS)
         store.downloadQualitySetting = downloadQuality

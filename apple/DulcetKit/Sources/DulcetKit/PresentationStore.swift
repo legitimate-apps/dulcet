@@ -555,6 +555,7 @@ public final class DulcetPresentationStore {
     var refreshablePages = 0
     /// Dulcet's own volume on the Mac.
     @ObservationIgnored public let playerVolume = DulcetMacPlayerVolume()
+    @ObservationIgnored public let songInfo = DulcetMacSongInfo()
     /// What the player bar has open beside the page.
     var sidePanel: DulcetMacSidePanel?
     /// What the window remembers between launches, installed by the app that keeps it.

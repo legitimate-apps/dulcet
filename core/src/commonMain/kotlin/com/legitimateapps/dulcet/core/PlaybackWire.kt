@@ -713,14 +713,15 @@ public class PlaybackWireClient private constructor(
         return request.copy(legacyPreference = LegacyPlaybackPreference(format = null, maxBitRateKbps = null))
     }
 
-    internal suspend fun sourceBitRateKbps(rawId: String): Int? = try {
+    internal suspend fun sourceBitRateKbps(rawId: String): Int? = sourceSong(rawId)?.bitRateKbps
+
+    /** What the server says of a song and of its file. Null when it did not answer, or answered for another song. */
+    internal suspend fun sourceSong(rawId: String): SourceSong? = try {
         val response = transport.get(SONG_ENDPOINT, linkedMapOf("id" to rawId))
         val envelope = parseLibraryEnvelope(response.body.decodeToString())
         val song = envelope?.takeIf { response.statusCode in 200..299 && it.status == "ok" }
             ?.payload?.get("song") as? JsonObject
-        (song?.get("id") as? JsonPrimitive)?.contentOrNull?.takeIf { it == rawId }?.let {
-            (song["bitRate"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()?.takeIf { kbps -> kbps > 0 }
-        }
+        song?.takeIf { (it["id"] as? JsonPrimitive)?.contentOrNull == rawId }?.let(::SourceSong)
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Throwable) {
@@ -1000,6 +1001,25 @@ private fun String.toPlaybackDeliveryProtocolOrNull(): PlaybackDeliveryProtocol?
     "http", "https" -> PlaybackDeliveryProtocol.HttpProgressive
     "hls" -> PlaybackDeliveryProtocol.Hls
     else -> null
+}
+
+/** One `getSong` answer, read where it is asked for and never kept. A zero or an empty text is the server not knowing. */
+internal class SourceSong(private val song: JsonObject) {
+    val bitRateKbps: Int? get() = number("bitRate")?.toInt()
+    val sampleRateHz: Int? get() = number("samplingRate")?.toInt()
+    val bitDepth: Int? get() = number("bitDepth")?.toInt()
+    val channels: Int? get() = number("channelCount")?.toInt()
+    val sizeBytes: Long? get() = number("size")
+    val year: Int? get() = number("year")?.toInt()
+    val plays: Long? get() = number("playCount")
+    val genre: String? get() = text("genre")
+    val composer: String? get() = text("displayComposer")
+    val comment: String? get() = text("comment")
+    val addedAtEpochMillis: Long? get() = text("created")?.let(::parseIsoInstantMillis)
+    val playedAtEpochMillis: Long? get() = text("played")?.let(::parseIsoInstantMillis)
+
+    private fun number(name: String): Long? = (song[name] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()?.takeIf { it > 0 }
+    private fun text(name: String): String? = song.requiredString(name)?.takeIf(String::isNotBlank)
 }
 
 private fun JsonObject.requiredString(name: String): String? =

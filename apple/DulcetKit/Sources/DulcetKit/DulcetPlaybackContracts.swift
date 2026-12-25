@@ -47,6 +47,18 @@ public enum DulcetAudioContainer: Sendable, Hashable, Codable {
     case adtsAAC
     /// A format with a name none of the players knows, such as WavPack: a song in it always comes converted.
     case other
+
+    public var displayName: String {
+        switch self {
+        case .mp3: "MP3"
+        case .mp4: "M4A"
+        case .wav: "WAV"
+        case .flac: "FLAC"
+        case .ogg: "Ogg"
+        case .adtsAAC: "AAC"
+        case .other: DulcetPlaybackStrings.unknownAudioFormat
+        }
+    }
 }
 
 /// Opaque platform bridge carried by a plan. Its representation must never expose a signed URL.
