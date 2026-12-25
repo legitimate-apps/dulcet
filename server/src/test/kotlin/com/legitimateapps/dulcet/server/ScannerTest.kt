@@ -866,6 +866,48 @@ class ScannerTest {
         assertTrue(after["Demos/02.flac"] != ids["Demos/02.flac"], "02 now holds another song's audio: $ids -> $after")
     }
 
+    @Test fun swappedFilenamesKeepEachSongsIdentityOnlyWhenUniqueOnBothSides() {
+        val first = music.resolve("Swap/01.flac")
+        val second = music.resolve("Swap/02.flac")
+        val tmp = root.resolve("swap.tmp")
+        Fixtures.track(first, seconds = 1.0, tags = mapOf("title" to "Alpha", "artist" to "Artist", "album" to "Swap", "track" to "1"))
+        Fixtures.track(second, seconds = 2.0, tags = mapOf("title" to "Beta", "artist" to "Artist", "album" to "Swap", "track" to "2"))
+        ctx.scanner.scan()
+        val idA = idAt("Swap/01.flac")!!
+        val idB = idAt("Swap/02.flac")!!
+        val user = ctx.users.create("swapper", "pw", false)
+        ctx.db.write {
+            execute("UPDATE track SET created = 1111 WHERE id = ?", idA)
+            execute("UPDATE track SET created = 2222 WHERE id = ?", idB)
+            execute("INSERT INTO annotation VALUES (?,'song',?,1000,5,3,1000)", user.id, idA)
+            execute("INSERT INTO library_item VALUES (?,'song',?,1000)", user.id, idA)
+            execute("INSERT INTO playlist VALUES ('pl',?,'Mine','',0,1,1)", user.id)
+            execute("INSERT INTO playlist_track VALUES ('pl',0,?)", idA)
+        }
+        Files.move(first, tmp); Files.move(second, first); Files.move(tmp, second)
+        for (file in listOf(first, second)) Files.setLastModifiedTime(file, FileTime.fromMillis(System.currentTimeMillis() + 5000))
+        ctx.scanner.scan()
+        assertEquals(idB, idAt("Swap/01.flac"))
+        assertEquals(idA, idAt("Swap/02.flac"))
+        ctx.db.read {
+            assertEquals(2222L, long("SELECT created FROM track WHERE id = ?", idB))
+            assertEquals(1111L, long("SELECT created FROM track WHERE id = ?", idA))
+            assertEquals(1000L, long("SELECT starred FROM annotation WHERE item_id = ?", idA))
+            assertEquals(0L, long("SELECT COUNT(*) FROM annotation WHERE item_id = ?", idB))
+            assertEquals(idA, string("SELECT track_id FROM playlist_track WHERE playlist_id = 'pl'"))
+        }
+        // When a duplicate copy makes the swapped audio ambiguous on the old side, do not steal an id.
+        val dup = music.resolve("Swap/copy.flac")
+        Files.copy(first, dup)
+        ctx.scanner.scan()
+        val idDup = idAt("Swap/copy.flac")!!
+        Files.move(first, tmp); Files.move(second, first); Files.move(tmp, second)
+        for (file in listOf(first, second)) Files.setLastModifiedTime(file, FileTime.fromMillis(System.currentTimeMillis() + 10000))
+        ctx.scanner.scan()
+        assertEquals(idA, idAt("Swap/01.flac"), "unique audio still follows its song")
+        assertTrue(idAt("Swap/02.flac") !in setOf(idA, idB, idDup), "ambiguous audio gets a fresh id instead of stealing one")
+    }
+
     @Test fun aDifferentSongWrittenOverAPathGetsANewId() {
         val relative = "Mix/01 - Track.flac"
         val file = music.resolve(relative)
