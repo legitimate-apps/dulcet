@@ -397,11 +397,19 @@ private class Lease(private val call: Call) {
     }
 }
 
-/** Serves a file with single-range support: 200 with the whole file, 206 for a range, 416 when unsatisfiable. */
+/**
+ * Serves a file with single-range support: 200 with the whole file, 206 for a range, 416 when unsatisfiable.
+ * By its mark a download that was cut off goes on where it stopped, and starts anew when the file has changed since.
+ */
 private suspend fun serveFile(call: Call, songs: com.legitimateapps.dulcet.server.media.OpenSongs, path: Path, type: ContentType, attachment: Boolean = false, cached: FileChannel? = null) {
-    val length = cached?.size() ?: withContext(Dispatchers.IO) { Files.size(path) }
-    val range = call.ktor.request.headers[HttpHeaders.Range]?.let { parseRange(it, length) }
+    val identity = if (cached == null) withContext(Dispatchers.IO) { SourceIdentity.read(path) } else null
+    val length = identity?.size ?: cached!!.size()
+    // What is kept has its source and its making in its name.
+    val tag = identity?.tag ?: "\"${path.fileName}-$length\""
+    val headers = call.ktor.request.headers
+    val range = headers[HttpHeaders.Range]?.takeIf { (headers[HttpHeaders.IfRange] ?: tag) == tag }?.let { parseRange(it, length) }
     val extra = ArrayList<Pair<String, String>>()
+    extra.add(HttpHeaders.ETag to tag)
     extra.add(HttpHeaders.AcceptRanges to "bytes")
     if (attachment) extra.add(HttpHeaders.ContentDisposition to "attachment; filename=\"${path.fileName.toString().replace("\"", "")}\"")
     when {

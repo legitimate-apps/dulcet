@@ -270,8 +270,12 @@ class ApiMedia(private val ctx:ServerContext) {
     }
 }
 private suspend fun serveFile(call:ApplicationCall,path:Path,type:ContentType,cache:String="private, no-store",songs:com.legitimateapps.dulcet.server.media.OpenSongs?=null) {
-    val length=Files.size(path)
-    val range=call.request.headers[HttpHeaders.Range]?.let { com.legitimateapps.dulcet.server.api.parseRange(it,length) }
+    // By a song's mark a download that was cut off goes on where it stopped, and starts anew when the file has changed since.
+    val identity=songs?.let { com.legitimateapps.dulcet.server.media.SourceIdentity.read(path) }
+    val length=identity?.size ?: Files.size(path)
+    val goesOn=identity==null || (call.request.headers[HttpHeaders.IfRange] ?: identity.tag)==identity.tag
+    val range=call.request.headers[HttpHeaders.Range]?.takeIf { goesOn }?.let { com.legitimateapps.dulcet.server.api.parseRange(it,length) }
+    if(identity!=null) call.response.headers.append(HttpHeaders.ETag,identity.tag)
     call.response.headers.append(HttpHeaders.AcceptRanges,"bytes")
     call.response.headers.append(HttpHeaders.CacheControl,cache)
     if(range!=null && (range.first<0 || range.first>=length || range.last<range.first)) {

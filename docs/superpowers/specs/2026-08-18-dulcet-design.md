@@ -3552,6 +3552,9 @@ and reconciliation against a changed server item. The platform owns the **execut
   (for example, `MP3 256 kbps`, not `FLAC`). Changing the setting leaves finished downloads untouched
   and applies to queued transfers that start afterwards. Apple and Android share the core policy;
   Android download quality UI and executor wiring are not yet built.
+- **What a cut download needs.** `URLSession` gives resume data only for an answer that names an `ETag` or a
+  `Last-Modified`. Dulcet Server names a strong `ETag` for every song it sends, stored or converted, and gives a
+  part only when `If-Range` still names it (§28, 2026-12-25).
 - **Partial files** keep platform-supplied resume data; resume data older than 7 days, or rejected by
   the platform, causes a restart from zero rather than a stuck row.
 - **Apple network policy.** With Download Over Cellular off, explicit and automatic downloads
@@ -8929,6 +8932,10 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-25 — A download that was cut off goes on where it stopped (§14.5).** OBSERVED on macOS with a server that hangs up
+after half of a file: without an `ETag` the download task ended without resume data and had to begin again, with one it went
+on at that byte. Dulcet Server sent a mark only with the MP3s it makes, so an original began again after every cut.
 
 **2026-12-25 — Dulcet Server reads a started song whole (§12.5, §30).** OBSERVED on an iPhone 11 Pro Max in CarPlay at 780 kbit/s
 while other jobs read the disks the music lies on: four pieces of one song got no first byte for 3 s and more, on new connections
