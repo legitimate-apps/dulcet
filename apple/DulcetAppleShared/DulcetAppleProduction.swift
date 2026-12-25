@@ -1731,33 +1731,7 @@ final class DulcetNetworkReachability: DulcetReachabilityMonitoring {
     /// The route of a path as a comparable key (§16.14). Only what the path uses, plus its
     /// gateways: the cellular interface that blinks beside working Wi-Fi is not part of it.
     private nonisolated static func route(of path: NWPath) -> DulcetRouteKey {
-        let kinds: [(NWInterface.InterfaceType, DulcetRouteKey.Interface.Kind)] = [
-            (.wifi, .wifi), (.wiredEthernet, .wiredEthernet), (.cellular, .cellular),
-            (.loopback, .loopback), (.other, .other),
-        ]
-        func kind(of type: NWInterface.InterfaceType) -> DulcetRouteKey.Interface.Kind {
-            kinds.first { $0.0 == type }?.1 ?? .other
-        }
-        let status: DulcetRouteKey.Status
-        switch path.status {
-        case .satisfied: status = .satisfied
-        case .unsatisfied: status = .unsatisfied
-        case .requiresConnection: status = .requiresConnection
-        @unknown default: status = .unknown
-        }
-        return DulcetRouteKey(
-            status: status,
-            availableInterfaces: path.availableInterfaces.map {
-                DulcetRouteKey.Interface(kind: kind(of: $0.type), name: $0.name)
-            },
-            usesInterfaceKind: { wanted in
-                guard let type = kinds.first(where: { $0.1 == wanted })?.0 else { return false }
-                return path.usesInterfaceType(type)
-            },
-            isConstrained: path.isConstrained,
-            isExpensive: path.isExpensive,
-            gateways: path.gateways.map { "\($0)" }
-        )
+        DulcetRouteKey(path: path)
     }
 }
 
