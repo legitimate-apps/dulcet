@@ -1845,7 +1845,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 continuation.resume()
                 return
             }
-            precondition(backgroundEventsContinuation == nil)
+            if let previous = backgroundEventsContinuation {
+                backgroundEventsContinuation = nil
+                previous.resume()
+            }
             backgroundEventsContinuation = continuation
             _ = session
         }
