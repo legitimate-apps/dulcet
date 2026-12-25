@@ -17,6 +17,7 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 class DownloadPolicyTest {
@@ -951,6 +952,25 @@ class DownloadPolicyTest {
         assertEquals(MAX_AUTOMATIC_RETRY_ATTEMPTS.toInt(), resumeAttempts)
         assertTrue(fixture.engine.isRetryExhausted(fixture.engine.record(resuming.downloadId)!!))
         assertEquals(DownloadScheduleResult.NothingQueued, fixture.engine.schedule(scheduleContext(wallClockMilliseconds = now + 86_400_000)))
+    }
+
+    @Test
+    fun busyAndServiceUnavailableResponsesWaitWithoutSpendingRetries() = withFixture { fixture ->
+        fixture.engine.reconcile(emptyList(), mapOf(SERVER_ID to 1L))
+        val row = fixture.engine.enqueue(request(identity = DownloadIdentity(SERVER_ID, "busy-track", "original")))
+        var now = NOW
+        repeat(8) { index ->
+            assertIs<DownloadScheduleResult.Start>(fixture.engine.schedule(scheduleContext(wallClockMilliseconds = now)))
+            val error = if (index % 2 == 0) DomainError.Server.Busy(10.minutes) else DomainError.Server.Unknown(503)
+            val decision = fixture.engine.recordFailure(row.downloadId, error, now)!!
+            assertFalse(decision.exhausted)
+            assertEquals(0L, decision.attempt)
+            val expectedDelay = if (index % 2 == 0) 5.minutes.inWholeMilliseconds else 5.seconds.inWholeMilliseconds
+            assertEquals(now + expectedDelay, decision.retryAtWallClock)
+            now = decision.retryAtWallClock
+        }
+        assertFalse(fixture.engine.isRetryExhausted(fixture.engine.record(row.downloadId)!!))
+        assertIs<DownloadScheduleResult.Start>(fixture.engine.schedule(scheduleContext(wallClockMilliseconds = now)))
     }
 
     @Test

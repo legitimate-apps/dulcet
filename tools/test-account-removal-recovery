@@ -68,6 +68,7 @@ struct Outcome { var errorKind: String? = nil }
     struct CacheWrite { let identifier: String }
     struct FramingTransfer { let session: FramingSession }
     var framingVerificationSessions: [String: FramingTransfer] = [:]
+    var pendingFramingDownloads: [Int] = []
     var reconciliationGeneration = 0
     var reconciled = true
     var cacheWrites: [String: CacheWrite] = [:]
@@ -112,6 +113,7 @@ struct Outcome { var errorKind: String? = nil }
         framingVerificationSessions["resource"] = FramingTransfer(session: FramingSession())
     }
     func cancelRetry() {}
+    func finishBackgroundEventsIfReady() {}
     func removeSecuredDownloadInbox() { inboxRemovals += 1 }
     func notifyDownloadStateChanged() { stateRefreshHandler?() }
     func allSessionTasks() async -> [SessionTask] {
@@ -152,7 +154,10 @@ __FRAMING__
     var deletes = 0
     func delete() throws { deletes += 1 }
 }
-enum Connection { case connected(String), disconnected }
+enum Connection {
+    case connected(String), disconnected
+    var accountPresentationState: State { .accountConnected }
+}
 enum Removal { case idle, removing, failed }
 enum State { case accountConnected, accountRemoving, accountRemovalError }
 struct Snapshot {
@@ -192,6 +197,11 @@ struct Snapshot {
     func cancelLibraryRefresh() {}
     // Removal also stops a pending local-network permission watch (the first-connect retry).
     func cancelLocalNetworkWatch() {}
+    func endProtectedDataWait() {}
+    var hasRemovableAccount: Bool {
+        if case .connected = currentSnapshot.accountConnection { return true }
+        return false
+    }
     func publishAccountRemovalState(state: State, status: Connection) {
         currentSnapshot.state = state
         currentSnapshot.accountConnection = status

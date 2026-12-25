@@ -43,9 +43,14 @@ public protocol DulcetServerSessionStoring: AnyObject {
 
 public enum DulcetCredentialStoreError: Error, Equatable {
     case credentialMissing
+    case interactionNotAllowed
     case malformedRecord
     case missingDataProtectionKeychainEntitlement
     case unexpectedStatus(OSStatus)
+
+    public var isInteractionNotAllowed: Bool {
+        self == .interactionNotAllowed || self == .unexpectedStatus(errSecInteractionNotAllowed)
+    }
 }
 
 /// One active account stored as a generic-password item keyed by a non-secret local UUID.
@@ -217,6 +222,9 @@ public final class DulcetKeychainCredentialStore: DulcetSavedServerCredentialSto
     private func storeError(for status: OSStatus) -> DulcetCredentialStoreError {
         if status == errSecMissingEntitlement {
             return .missingDataProtectionKeychainEntitlement
+        }
+        if status == errSecInteractionNotAllowed {
+            return .interactionNotAllowed
         }
         return .unexpectedStatus(status)
     }

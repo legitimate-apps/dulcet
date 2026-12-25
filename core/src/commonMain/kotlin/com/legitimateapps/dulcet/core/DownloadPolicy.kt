@@ -912,16 +912,20 @@ internal class DownloadPolicyEngine(
     ): DownloadRetryDecision? {
         requireReconciled()
         val row = ownedRecord(downloadId) ?: return null
-        val nextAttempt = if (gotFurther) row.retryAttempt else row.retryAttempt + 1
-        val exhausted = nextAttempt >= MAX_AUTOMATIC_RETRY_ATTEMPTS
+        val isBusy = error is DomainError.Server.Busy ||
+            (error is DomainError.Server.Unknown && error.code == 503) ||
+            (error is DomainError.Server.HttpStatus && error.status == 503)
+        val nextAttempt = if (gotFurther || isBusy) row.retryAttempt else row.retryAttempt + 1
+        val exhausted = !isBusy && nextAttempt >= MAX_AUTOMATIC_RETRY_ATTEMPTS
         val retryDelay = when {
             exhausted -> Long.MAX_VALUE
             error == DomainError.Auth.InvalidCredentials || error == DomainError.Auth.DeviceRemoved ||
                 error == DomainError.Auth.Forbidden -> Long.MAX_VALUE
-            error is DomainError.Server.Busy -> max(
-                retryBackoffMilliseconds(nextAttempt.coerceAtLeast(1)),
-                error.retryAfter?.inWholeMilliseconds ?: 0,
-            )
+            isBusy -> {
+                val retryAfter = (error as? DomainError.Server.Busy)?.retryAfter?.inWholeMilliseconds ?: 0L
+                max(retryBackoffMilliseconds((row.retryAttempt + 1).coerceAtLeast(1)), retryAfter)
+                    .coerceAtMost(MAX_BUSY_RETRY_WAIT_MILLISECONDS)
+            }
             else -> retryBackoffMilliseconds(nextAttempt.coerceAtLeast(1))
         }
         val retryAt = if (retryDelay == Long.MAX_VALUE) {
@@ -1768,6 +1772,8 @@ private fun String.toDownloadState(): DownloadState = when (this) {
 
 /** Maximum consecutive automatic retries per download before stopping and requiring manual retry. */
 internal const val MAX_AUTOMATIC_RETRY_ATTEMPTS = 5L
+
+private val MAX_BUSY_RETRY_WAIT_MILLISECONDS = 5.minutes.inWholeMilliseconds
 
 private fun retryBackoffMilliseconds(attempt: Long): Long {
     require(attempt > 0)

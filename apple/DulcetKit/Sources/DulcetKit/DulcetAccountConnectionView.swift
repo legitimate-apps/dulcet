@@ -873,7 +873,7 @@ struct DulcetAccountConnectionView: View {
                 connectionsFormSection
                 if !fieldsComeFirst { tvConnectionForm }
                 if savedServerName == nil && !isFailure { tvStatusSection }
-                if isRefused { tvSignOutSection }
+                if store.canSignOut && !isConnecting { tvSignOutSection }
             }
         }
         .frame(maxWidth: 1200)
@@ -1105,7 +1105,7 @@ struct DulcetAccountConnectionView: View {
             // Outside the branches above: as one row in both, going on or offline leaves its page open.
             if store.snapshot.accountRemoval == .idle { supportRow }
 #endif
-            if store.snapshot.accountRemoval == .idle, store.snapshot.accountConnection.isConnected || isRefused {
+            if store.snapshot.accountRemoval == .idle, store.canSignOut && !isConnecting {
                 Section {
                     signOutButton
                 }

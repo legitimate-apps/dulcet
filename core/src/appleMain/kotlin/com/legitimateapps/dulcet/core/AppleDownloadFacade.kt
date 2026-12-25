@@ -420,23 +420,58 @@ public class AppleDownloadClient(
     /** Legacy opaque resume URLs must never dial the retired HTTP ownership anchor. */
     public fun allowsRestoredRequest(url: String): Boolean = try {
         if (!ConnectionRouteRegistry.isEnrolled(account.normalizedBaseUrl, account.username)) true
-        else ConnectionRouteRegistry.leaseFor(account.normalizedBaseUrl, account.username)?.let {
-            ConnectionResourcePolicy.resolve(it.baseUrl, url) != null
-        } ?: false
+        else ConnectionRouteRegistry.savedRouteLease(account.normalizedBaseUrl, account.username, url) != null
+    } catch (_: Throwable) { false }
+
+    public fun isRestoredRequestOnCurrentRoute(url: String): Boolean = try {
+        val selection = ConnectionRouteRegistry.selectionFor(account.normalizedBaseUrl, account.username)
+        if (!selection.enrolled) true
+        else selection.lease?.let { ConnectionResourcePolicy.resolve(it.baseUrl, url) != null } == true
+    } catch (_: Throwable) { false }
+
+    public fun matchesAccountAddress(url: String): Boolean = try {
+        if (ConnectionRouteRegistry.isEnrolled(account.normalizedBaseUrl, account.username)) {
+            ConnectionRouteRegistry.savedRouteLease(account.normalizedBaseUrl, account.username, url) != null
+        } else {
+            val anchor = canonicalConnectionBase(account.normalizedBaseUrl, allowHttp = true)
+            ConnectionResourcePolicy.resolve(anchor, url) != null
+        }
+    } catch (_: Throwable) { false }
+
+    public val acceptedServerIdentity: String?
+        get() = try {
+            database?.database?.let { ServerIdentityStore(it).read(account.providerInstanceId).takeIf(String::isNotBlank) }
+        } catch (_: Throwable) { null }
+
+    public fun restoredDownloadMatchesCredentials(downloadIdentifier: String, credentialGeneration: Long): Boolean = try {
+        requireReconciled()
+        val row = requireNotNull(engine).record(DownloadId(downloadIdentifier)) ?: return false
+        row.credentialGeneration == credentialGeneration
     } catch (_: Throwable) { false }
 
     public fun restoredRequestRouteBase(url: String): String? = try {
         if (!ConnectionRouteRegistry.isEnrolled(account.normalizedBaseUrl, account.username)) null
-        else ConnectionRouteRegistry.leaseFor(account.normalizedBaseUrl, account.username)?.let {
-            it.baseUrl.takeIf { base -> ConnectionResourcePolicy.resolve(base, url) != null }
-        }
+        else ConnectionRouteRegistry.savedRouteLease(account.normalizedBaseUrl, account.username, url)?.baseUrl
     } catch (_: Throwable) { null }
 
     public fun restoredRequestRouteGeneration(url: String): Long = try {
-        ConnectionRouteRegistry.leaseFor(account.normalizedBaseUrl, account.username)?.let {
-            it.generation.takeIf { _ -> ConnectionResourcePolicy.resolve(it.baseUrl, url) != null }
-        } ?: -1
+        ConnectionRouteRegistry.savedRouteLease(account.normalizedBaseUrl, account.username, url)?.generation ?: -1
     } catch (_: Throwable) { -1 }
+
+    public fun evaluateRestoredRedirect(
+        sourceUrl: String,
+        proposedUrl: String,
+        redirectsAlreadyFollowed: Int,
+    ): ApplePlaybackRedirectDecisionDto {
+        if (ConnectionRouteRegistry.isEnrolled(account.normalizedBaseUrl, account.username)) {
+            val lease = ConnectionRouteRegistry.savedRouteLease(account.normalizedBaseUrl, account.username, sourceUrl)
+                ?: return ApplePlaybackRedirectDecisionDto("reject", emptyList())
+            if (ConnectionResourcePolicy.resolve(lease.baseUrl, proposedUrl) == null) {
+                return ApplePlaybackRedirectDecisionDto("reject", emptyList())
+            }
+        }
+        return evaluateRedirect(sourceUrl, proposedUrl, redirectsAlreadyFollowed)
+    }
 
     /** Authenticated shared gate, used before resuming OS tasks or promoting their deliveries. */
     public fun startValidateServerIdentity(completion: (String?) -> Unit): AppleDownloadOperation =
@@ -814,7 +849,7 @@ public class AppleDownloadClient(
             val failure = when (statusCode) {
                 401 -> DomainError.Auth.InvalidCredentials
                 403 -> DomainError.Auth.Forbidden
-                429 -> DomainError.Server.Busy(
+                429, 503 -> DomainError.Server.Busy(
                     retryAfterMilliseconds.takeIf { it >= 0 }?.milliseconds,
                 )
                 else -> DomainError.Server.Unknown(statusCode)

@@ -215,6 +215,10 @@ public final class DulcetPresentationStore {
         _ = snapshot
         return (source as? any DulcetSavedServerManaging)?.offersSignOutWhileRefused ?? false
     }
+    var canSignOut: Bool {
+        _ = snapshot
+        return (source as? any DulcetSavedServerManaging)?.canSignOut ?? snapshot.accountConnection.isConnected
+    }
     public var pendingDownloadRemovalCount: Int? {
         _ = snapshot
         return (source as? any DulcetSavedServerManaging)?.pendingDownloadRemovalCount
