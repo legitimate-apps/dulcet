@@ -931,7 +931,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
     private func loadOnce(
         _ request: DulcetPlaybackResourceLoadRequest,
         progressive: ProgressivePlaybackBuffer?,
-        busy: (@Sendable (TimeInterval) -> Void)? = nil,
+        busy: (@Sendable (TimeInterval?) -> Void)? = nil,
         isRetryAttempt: Bool = false,
         isCurrent: @escaping @Sendable () -> Bool = { true },
         onProgress: (@Sendable (Bool) -> Void)? = nil,
@@ -968,7 +968,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
     private func begin(
         _ request: DulcetPlaybackResourceLoadRequest,
         progressive: ProgressivePlaybackBuffer?,
-        busy: (@Sendable (TimeInterval) -> Void)?,
+        busy: (@Sendable (TimeInterval?) -> Void)?,
         isRetryAttempt: Bool,
         skipIfRange: Bool = false,
         isCurrent: @escaping @Sendable () -> Bool,
@@ -1129,7 +1129,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                         return
                     }
                     if http.statusCode == 429, let busy, !self.lock.withLock({ self.isPrefetch }) {
-                        busy(TimeInterval.retryDelay(http.value(forHTTPHeaderField: "Retry-After"), now: Date(), fallback: 1))
+                        busy(TimeInterval.parsedRetryAfter(http.value(forHTTPHeaderField: "Retry-After"), now: Date()))
                         return
                     }
                     if skipIfRange, !self.automaticMP3, self.streamsWholeResponses,
@@ -1745,6 +1745,7 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
     private var restartWork: (@Sendable () -> Void)?
     private var cancelled = false
     private var losses = 0
+    private var busyWithoutRetryAfter = 0
     private var attemptGeneration: UInt64 = 0
     private var lastGeneration: UInt64 = 0
     private var receivedProgress = false
@@ -1839,6 +1840,7 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
             busyDeadline = nil
         }
         beside = nil
+        busyWithoutRetryAfter = 0
         receivedProgress = true
         lastSign = ProcessInfo.processInfo.systemUptime
         lock.unlock()
@@ -1898,12 +1900,20 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
         }
     }
 
-    func waitForCapacity(after requested: TimeInterval, budget: TimeInterval, generation: UInt64) {
-        let delay = min(10, requested)
+    func waitForCapacity(after requested: TimeInterval?, budget: TimeInterval, generation: UInt64) {
         let now = ProcessInfo.processInfo.systemUptime
         lock.lock()
         guard !cancelled, completion != nil, attemptGeneration == generation,
               let restartWork else { lock.unlock(); return }
+        let delay: TimeInterval
+        if let requested {
+            busyWithoutRetryAfter = 0
+            delay = min(10, requested)
+        } else {
+            let delays: [TimeInterval] = [1, 2, 4, 8, 15]
+            delay = delays[min(busyWithoutRetryAfter, delays.count - 1)]
+            busyWithoutRetryAfter += 1
+        }
         let first = firstLoss ?? now
         firstLoss = first
         guard now - first + delay <= budget else {
