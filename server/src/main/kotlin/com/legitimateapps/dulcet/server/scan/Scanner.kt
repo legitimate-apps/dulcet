@@ -36,6 +36,7 @@ class Scanner(
     private val afterLyricsScan: () -> Unit = {},
     private val afterCatalogCommit:(ScanDelta)->Unit = {},
     private val rehearsedChanges: Int = REHEARSED_CHANGES,
+    private val firstPart: Int = FIRST_PART,
     /** The drive a folder is on, asked for each folder just before it is listed. */
     private val deviceOf: (Path) -> Any? = { MissingSongs.deviceOf(it) },
 ) {
@@ -49,6 +50,8 @@ class Scanner(
     private val progress = AtomicInteger(0)
     private val lifecycle = Any()
     private var rescanRequested = false
+    /** Whether the last [scanOnce] left songs of a first import for the next one. Only the running scan touches it. */
+    private var partial = false
     private var active: Run? = null
 
     /** One scan operation, including any rescan requested by the legacy scanner interface. */
@@ -92,7 +95,7 @@ class Scanner(
     private fun executeRun(run:Run):ScanResult {
         try {
             while(true) {
-                val result=try { scanOnce(run.force) } catch (error:java.io.IOException) {
+                val result=try { scanInParts(run.force) } catch (error:java.io.IOException) {
                     log.warn("scan refused: music folder could not be read ({}); catalog retained", error.javaClass.simpleName)
                     ScanResult(0,0,0,0,1,"Music folder could not be read; catalog retained")
                 }
@@ -115,8 +118,26 @@ class Scanner(
         if(error!=null) run.completion.completeExceptionally(error) else run.completion.complete(result!!)
     }
 
-    private fun scanOnce(force: Boolean): ScanResult {
+    /**
+     * A first import is shown in parts, each [PART_GROWTH] times the one before: reading a large library takes
+     * hours, and until something is written nobody can play anything.
+     */
+    private fun scanInParts(force: Boolean): ScanResult {
         progress.set(0)
+        var part = firstPart
+        var before = ScanResult(added = 0, updated = 0, removed = 0, unchanged = 0, failed = 0)
+        while (true) {
+            val result = scanOnce(force, part)
+            val whole = result.copy(added = before.added + result.added, updated = before.updated + result.updated, removed = before.removed + result.removed,
+                unchanged = (result.unchanged - before.added).coerceAtLeast(0), failed = before.failed + result.failed)
+            if (!partial || result.refused != null) return whole
+            before = whole
+            part *= PART_GROWTH
+        }
+    }
+
+    private fun scanOnce(force: Boolean, part: Int): ScanResult {
+        partial = false
         val started = clock()
         val root = musicFolder.toRealPath()
         val files = ArrayList<FileEntry>()
@@ -173,8 +194,16 @@ class Scanner(
                 (file.relative !in withoutChangeTime && previousIdentities[file.relative]
                     ?.takeUnless { it.startsWith("metadata-only:") }?.let { it != currentIdentity } == true)
         }
-        val (waiting, changed) = differing.partition { file -> unreadable[file.relative]?.let { it.identity == file.stamp(identity(file.relative)) && started < it.due } == true }
-        val waitingPaths = waiting.map { it.relative }.toSet()
+        val (waiting, due) = differing.partition { file -> unreadable[file.relative]?.let { it.identity == file.stamp(identity(file.relative)) && started < it.due } == true }
+        // Only while nothing of an older library is at stake: a song that moved is recognized by seeing where it was and where it is at once.
+        val importing = existing.isEmpty() || db.read { string("SELECT value FROM meta WHERE key=?", FIRST_IMPORT) != null }
+        val changed = if (importing && removed.isEmpty() && due.size > part) {
+            // Up to the end of a folder, so that an album is not shown by halves.
+            val end = (part until minOf(part * 2, due.size)).firstOrNull { due[it].parent != due[it - 1].parent } ?: part
+            due.take(end)
+        } else due
+        partial = changed.size < due.size
+        val waitingPaths = (waiting + due.drop(changed.size)).map { it.relative }.toSet()
         val unchanged = files.size - differing.size
         val changedPaths = changed.map { it.relative }.toSet()
         fun Db.Session.saveIdentities(successful: Set<String>) {
@@ -251,7 +280,7 @@ class Scanner(
             log.warn("scan refused: no usable music files found; catalog retained")
             return ScanResult(0, 0, 0, unchanged, failed, "No usable music files found; catalog retained")
         }
-        progress.addAndGet(unchanged + waiting.size)
+        if (!partial) progress.set(files.size)
         val now = clock()
         val delta = rehearsed(probed.size + removed.size) {
             // Persist only successful probes and unchanged adoptions. Failed reads must retry.
@@ -486,6 +515,8 @@ class Scanner(
             val tracksJson=pending("track_ids",trackIds);val albumsJson=pending("album_ids",albumIds);val artistsJson=pending("artist_ids",artistIds)
             execute("INSERT INTO wishlist_scan_pending VALUES('pending',?,?,?,?,0) ON CONFLICT(id) DO UPDATE SET scan_id=excluded.scan_id,track_ids=excluded.track_ids,album_ids=excluded.album_ids,artist_ids=excluded.artist_ids,next_attempt=0",scanId,tracksJson,albumsJson,artistsJson)
             }
+            if (partial) execute("INSERT INTO meta(key,value) VALUES(?,'going on') ON CONFLICT(key) DO NOTHING", FIRST_IMPORT)
+            else if (importing) execute("DELETE FROM meta WHERE key=?", FIRST_IMPORT)
             execute("INSERT INTO meta(key,value) VALUES('discover_scan_stamp',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",scanId)
             execute("INSERT INTO meta(key, value) VALUES('last_scan', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", Instant.ofEpochMilli(now).toString())
             mixes?.attach(this, now)
@@ -955,6 +986,9 @@ class Scanner(
         private const val ARTIST_ART_SOURCES = "artist_art_sources_v2"
         /** Beyond this many files a scan is an import, and is not worked out before it is written. */
         private const val REHEARSED_CHANGES = 2_000
+        private const val FIRST_IMPORT = "first_import"
+        private const val FIRST_PART = 100
+        private const val PART_GROWTH = 5
         private const val WALKS = 3
         private val UNREADABLE_WAITS = listOf(1L, 24L, 7 * 24L).map { it * 60 * 60 * 1000 }
         private val PROBE_THREADS = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
