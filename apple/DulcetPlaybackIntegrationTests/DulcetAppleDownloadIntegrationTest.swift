@@ -1454,6 +1454,32 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         XCTAssertEqual(server.requestQueries.count, 1, "Only the new ordinary track may fetch after delivery reconciliation")
     }
 
+    /// Nobody would see on the screen that a cut download begins again at zero, or goes on over mobile data. A request made of
+    /// resume data that may use mobile data is dropped and the download begins anew, so the ranges prove both.
+    func testADownloadLimitedToWiFiGoesOnWhereEachCutLeftIt() async throws {
+        let audioURL = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "navidrome-reference", withExtension: "mp3"))
+        let audio = try Data(contentsOf: audioURL)
+        let server = try ProductionPathLoopbackServer(audio: audio, answersIdentity: true)
+        server.breakOff(answers: 2)
+        defer { server.stop() }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("dulcet-cut-download-\(UUID())")
+        let name = "dulcet-cut-download-\(UUID()).db"
+        let controller = DulcetCoreDownloadController(databaseName: name, downloadRootURL: root, sessionConfiguration: .ephemeral)
+        defer { controller.disconnect(); try? FileManager.default.removeItem(at: root); removeAdapterTestDatabase(name) }
+        controller.configure(account: DulcetPlaybackAccount(providerInstanceID: "loopback-provider",
+            normalizedServerURL: server.baseURL.absoluteString, username: "fixture", password: "fixture",
+            allowLocalHTTP: true, credentialGeneration: 1))
+        controller.setAutomaticDownloadsEnabled(false)
+        let track = rejectionTrack("cut-twice")
+        controller.requestDownload(track)
+        // The app asks again 5 s after the first cut and 10 s after the second.
+        try await waitUntil(timeout: .seconds(40), failureMessage: "the cut download never came whole") {
+            controller.status(for: track.id).isLocallyPlayable
+        }
+        let half = audio.count / 2
+        XCTAssertEqual(server.rangeHeaders, [nil, "bytes=\(half)-", "bytes=\(half + (audio.count - half) / 2)-"])
+    }
+
     func testAnAuthorizedNativeDeliveryPromotesOfflineWithoutAnotherIdentityRequest() async throws {
         try await proveAuthorizedNativeDelivery(rejectBeforePromotion: false)
     }
@@ -3830,6 +3856,10 @@ final class ProductionPathLoopbackServer: @unchecked Sendable {
     var advertisesAtmos = false
     var mp3RangeVersion = 1
 
+    private var answersToBreakOff: Int?
+    /// The next songs' answers break off half way. Every song's answer then names an ETag, as Dulcet Server's do.
+    func breakOff(answers: Int) { lock.withLock { answersToBreakOff = answers } }
+
     func holdIdentityAnswers() { lock.withLock { holdingIdentity = true } }
     func releaseIdentityAnswers() {
         let answers = lock.withLock {
@@ -4035,6 +4065,7 @@ final class ProductionPathLoopbackServer: @unchecked Sendable {
         }
         let bounds = requestedBounds(from: rangeHeader)
         let body = audio.subdata(in: bounds.start..<(bounds.endInclusive + 1))
+        let left = lock.withLock { let left = answersToBreakOff; answersToBreakOff = left.map { max(0, $0 - 1) }; return left }
         let status = rangeHeader == nil ? "200 OK" : "206 Partial Content"
         var headers = [
             "HTTP/1.1 \(status)",
@@ -4043,13 +4074,14 @@ final class ProductionPathLoopbackServer: @unchecked Sendable {
             "Accept-Ranges: bytes",
             "Connection: close",
         ]
+        if left != nil { headers.append("ETag: \"song\"") }
         if rangeHeader != nil {
             headers.append(
                 "Content-Range: bytes \(bounds.start)-\(bounds.endInclusive)/\(audio.count)"
             )
         }
         var response = Data((headers.joined(separator: "\r\n") + "\r\n\r\n").utf8)
-        response.append(body)
+        response.append(left ?? 0 > 0 ? body.prefix(body.count / 2) : body)
         let responseBytes = response
         let send: @Sendable () -> Void = {
             connection.send(content: responseBytes, completion: .contentProcessed { _ in connection.cancel() })
