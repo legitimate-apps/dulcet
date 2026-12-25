@@ -120,7 +120,7 @@ class AndroidLibraryPlaylistsLyricsTest {
         reader.setOnline(false)
         val list = reader.record(AndroidLibraryQuery.Playlists)
         poll("the list's first publication") { list.last != null }
-        val created = answer { done -> reader.playlists.create("Road", listOf("song-1", "song-2"), done) }
+        val created = answer { done -> reader.playlists.create("Road", listOf("song-1", "song-2"), completion = done) }
         assertEquals(AndroidPlaylistEditRecord.Pending, created.record)
         val localId = assertNotNull(created.localId)
         poll("the local playlist listed") { list.last?.items?.any { it.rawId == localId } == true }
