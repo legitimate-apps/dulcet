@@ -2230,7 +2230,8 @@ Listing route and interruption events is not a policy. The normative policy:
   and the iOS 27 SDK headers; the order of the two families on a device is ASSUMED, so neither is
   relied on).
 - **A network loss mid-song (Apple)** is ridden out from the buffer: a byte-range read of a
-  raw stream that has already answered a read, failing with a real connectivity loss (not
+  raw stream, or of a ranged transcode backed by a strong `ETag`, that has already answered a read,
+  failing with a real connectivity loss (not
   connected, connection lost, cannot connect to host, cannot find host, timed out, DNS failure),
   is asked again for the same range after 0.5, 1, 2 and 4 s, every 5 s for about two minutes, every
   15 s through 10 minutes, then every 60 s until 30 minutes have passed since the first loss on the
@@ -2241,8 +2242,8 @@ Listing route and interruption events is not a policy. The normative policy:
   resumes without pausing `AVPlayer` (avoiding background suspension on a locked iPhone);
   meanwhile the engine shows buffering once buffered audio runs out. A refusal, rejected
   redirect, validation failure, or TLS/certificate error (`NSURLError` server-certificate family
-  and `secureConnectionFailed`) is never asked again at the byte-range layer, a transcoded
-  (progressive) read is never asked again, and a stream that has answered no read fails at once.
+  and `secureConnectionFailed`) is never asked again at the byte-range layer, an uncached
+  progressive transcode is never asked again, and a stream that has answered no read fails at once.
   A loss that outlasts the loader's budget or fails on a progressive stream hands off to route
   recovery: it restarts the entry at the confirmed position (a transcode at that position only
   with `transcodeOffset`, §12.5), for enrolled accounts and, once the song has played, or was reached by
@@ -2264,7 +2265,8 @@ Listing route and interruption events is not a policy. The normative policy:
   system refuses to activate for withdraws it too. While recovery holds a song the time row keeps
   its last position and reads as buffering.
 - **A read that falls silent (Apple).** What a dead spot cuts off doesn't fail: it hangs until its connection sends
-  again, long after the line is back, or until its own limit of 60 s. So a byte-range read of a raw stream that has
+  again, long after the line is back, or until its own limit of 60 s. So a byte-range read of a raw stream, or of a
+  ranged transcode backed by a strong `ETag`, that has
   brought nothing for 5 s is asked for once more on another connection, beside the first, and that second one is
   replaced every 5 s. The first to bring a byte goes on alone. The others count as no failure of the song or of
   the address, and a read that brings bytes, however slowly, gets none beside it.
