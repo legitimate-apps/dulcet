@@ -50,9 +50,9 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
     private val challenges = LinkedHashMap<String, Long>()
     private val verifiedBearers = ConcurrentHashMap<String, Pair<String, Long>>()
     private val seenGrants = ConcurrentHashMap<String, Long>()
-    /** Caps concurrent unauthenticated password hash checks so a flood cannot saturate CPU. */
+    /** Caps concurrent unauthenticated slow hash checks so a flood cannot saturate CPU. */
     private val passwordChecks = kotlinx.coroutines.sync.Semaphore(2)
-    private suspend fun checkPassword(call: ApplicationCall, username: String, password: String): AuthOutcome {
+    private suspend fun <T> withSlowPermit(call: ApplicationCall, work: () -> T): T {
         var acquired = false
         try {
             kotlinx.coroutines.withTimeoutOrNull(2_000L) {
@@ -63,13 +63,15 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
                 call.response.headers.append(HttpHeaders.RetryAfter, "1")
                 throw ApiProblem(429, "rate-limited")
             }
-            return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                ctx.users.authenticateDulcet(username, password)
-            }
+            return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { work() }
         } finally {
             if (acquired) passwordChecks.release()
         }
     }
+    private suspend fun checkPassword(call: ApplicationCall, username: String, password: String): AuthOutcome =
+        withSlowPermit(call) { ctx.users.authenticateDulcet(username, password) }
+    private suspend fun verifySecret(call: ApplicationCall, secret: String, stored: String): Boolean =
+        if (stored.startsWith(FAST)) matches(secret, stored) else withSlowPermit(call) { SlowHash.verify(secret, stored) }
     init {
         db.write { install(this) }
         maintenance()
@@ -653,6 +655,12 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             if (call.configuredRoute()?.authAlias == false) throw OAuthFailure("invalid_target")
             val f=call.readFormLimited(65536);val client=f["client_id"] ?: throw OAuthFailure("invalid_client");if(client.length>2048) throw OAuthFailure("invalid_client")
             if(f["resource"]!=null && f["resource"]!=issuer(call)+"/dulcet/v1") throw OAuthFailure("invalid_target")
+            val deviceHash=if(f["grant_type"]=="urn:ietf:params:oauth:grant-type:device_code") {
+                val device=f["device_code"] ?: throw OAuthFailure("invalid_grant")
+                val a=db.read { authorization(this,device.substringBefore('.')) } ?: throw OAuthFailure("invalid_grant")
+                if(a.userCode==null || a.clientId!=client || a.hash==null || !verifySecret(call,device,a.hash)) throw OAuthFailure("invalid_grant")
+                a.hash
+            } else null
             val result=db.write {
                 val userId=when(f["grant_type"]) {
                     "authorization_code" -> authorization(this,(f["code"] ?: "").substringBefore('.'))?.userId
@@ -676,7 +684,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
                         pair(this,grant(this,gid)!!)
                     }
                     "refresh_token" -> refresh(this,f["refresh_token"] ?: "",client,f["scope"])
-                    "urn:ietf:params:oauth:grant-type:device_code" -> { requireIssuer((f["device_code"] ?: "").substringBefore('.'),call);deviceToken(this,f["device_code"] ?: "",client) }
+                    "urn:ietf:params:oauth:grant-type:device_code" -> { requireIssuer((f["device_code"] ?: "").substringBefore('.'),call);deviceToken(this,f["device_code"] ?: "",client,deviceHash) }
                     else -> throw OAuthFailure("unsupported_grant_type")
                 }
             }
@@ -703,7 +711,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
                 limitedUser(call,autoUser.name.lowercase())
             }
             val cid=id();val device="$cid.${entropy()}";val userCode=userCode()
-            db.write { execute("INSERT INTO api_authorization(id,secret_hash,client_id,client_name,verified,scopes,expires,user_code,user_id) VALUES(?,?,?,?,?,?,?,?,?)",cid,SlowHash.hash(device),client.id,client.name,client.verified,scope.sorted().joinToString(" "),clock()+900_000,userCode,autoUser?.id);execute("UPDATE api_authorization SET issuer=? WHERE id=?",issuer(call),cid) }
+            db.write { execute("INSERT INTO api_authorization(id,secret_hash,client_id,client_name,verified,scopes,expires,user_code,user_id) VALUES(?,?,?,?,?,?,?,?,?)",cid,FAST+sha(device),client.id,client.name,client.verified,scope.sorted().joinToString(" "),clock()+900_000,userCode,autoUser?.id);execute("UPDATE api_authorization SET issuer=? WHERE id=?",issuer(call),cid) }
             call.send(j("device_code" to device,"user_code" to userCode,"verification_uri" to "${issuer(call)}/device","verification_uri_complete" to "${issuer(call)}/device?user_code=$userCode","expires_in" to 900,"interval" to 5))
         } }
         get("/device") {
@@ -761,9 +769,9 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
         forgetPairs.set(clock()+60_001)
         return result
     }
-    private fun deviceToken(s:Db.Session,device:String,client:String):JsonObject {
+    private fun deviceToken(s:Db.Session,device:String,client:String,verifiedHash:String?):JsonObject {
         val a=authorization(s,device.substringBefore('.')) ?: throw OAuthFailure("invalid_grant")
-        if(a.userCode==null || a.clientId!=client || a.hash==null || !SlowHash.verify(device,a.hash)) throw OAuthFailure("invalid_grant")
+        if(a.userCode==null || a.clientId!=client || a.hash==null || (verifiedHash==null || a.hash!=verifiedHash) && !(a.hash.startsWith(FAST) && matches(device,a.hash))) throw OAuthFailure("invalid_grant")
         if(a.expires<=clock()) throw OAuthFailure("expired_token")
         if(a.attempts>=5) throw OAuthFailure("access_denied")
         if(a.used) throw OAuthFailure("invalid_grant")
