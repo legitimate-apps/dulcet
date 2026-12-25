@@ -1059,7 +1059,32 @@ extension EnvironmentValues {
     }
 }
 
+#if os(tvOS)
+/// The remote's Play on a cover plays the album or playlist, and pauses it again.
+private struct DulcetTVPlayKey: ViewModifier {
+    @Environment(DulcetPresentationStore.self) private var store
+    let item: DulcetReaderItem
+
+    func body(content: Content) -> some View {
+        content.onPlayPauseCommand {
+            store.pressPlay(item.playbackSourceID.map { .collection(item.playbackSourceKind, $0) }) {
+                store.resolveAndPlay(item, shuffle: false)
+            }
+        }
+    }
+}
+#endif
+
 extension View {
+    /// The remote's Play on this control plays the album or playlist it stands for. Nothing elsewhere.
+    @ViewBuilder func dulcetTVPlaysOnPlayPause(_ item: DulcetReaderItem) -> some View {
+#if os(tvOS)
+        if item.trackListQuery != nil { modifier(DulcetTVPlayKey(item: item)) } else { self }
+#else
+        self
+#endif
+    }
+
     /// On a remote, this control takes focus when Back returns to its page from the page it
     /// opened (``DulcetPresentationStore/readerReturn``). Elsewhere it does nothing.
     func dulcetTakesFocusOnReturn(to route: DulcetReaderRoute?) -> some View {
@@ -1101,6 +1126,8 @@ private struct DulcetArrivalFocusClaim: ViewModifier {
             .focused($focused)
             .onAppear(perform: claim)
             .onChange(of: isEnabled) { _, _ in claim() }
+            // A page beside Library's column is there before its row is pressed.
+            .onChange(of: isArrivalTarget) { _, _ in claim() }
             .onChange(of: focused) { _, isFocused in
                 if isFocused, isArrivalTarget { store.readerArrivalFocused() }
             }
@@ -1179,6 +1206,8 @@ struct DulcetReaderTile: View {
     var detail: String? = nil
     /// The page this tile opens when it is not the item's own (Downloaded opens its album view).
     var opens: DulcetReaderRoute? = nil
+    /// What a press does instead of opening a page.
+    var action: (() -> Void)? = nil
 #if os(tvOS)
     @State private var presentsTVActions = false
 #endif
@@ -1260,6 +1289,7 @@ struct DulcetReaderTile: View {
     private var styledAction: some View {
         tileButton
             .dulcetMediaButtonStyle(hover: .lift)
+            .dulcetTVPlaysOnPlayPause(item)
             .dulcetTakesFocusOnReturn(to: destination)
             .dulcetTakesFocusOnArrival(isEnabled: takesFocusOnArrival)
             .accessibilityElement(children: .combine)
@@ -1269,7 +1299,7 @@ struct DulcetReaderTile: View {
 
     private var tileButton: some View {
         Button {
-            if let destination { store.pushReaderPage(destination, from: zoomID) }
+            if let action { action() } else if let destination { store.pushReaderPage(destination, from: zoomID) }
         } label: { tileContent }
     }
 
@@ -2403,6 +2433,8 @@ struct DulcetReaderListPage<Content: View>: View {
     var albumArtwork: DulcetArtwork? = nil
     /// The songs in order, on a page whose rows are identified by position.
     var songOrder: [DulcetProviderItemID] = []
+    /// What orders the page on Apple TV, where it stands on the first line.
+    var tvControls: AnyView? = nil
     @State private var titleAboveViewport = false
 #if os(iOS)
     @State private var titleWasRead = false
@@ -2470,6 +2502,7 @@ struct DulcetReaderListPage<Content: View>: View {
             windowModel: windowModel,
             catalogIndexModel: catalogIndexModel,
             songOrder: songOrder,
+            tvControls: tvControls,
             content: content
         )
 #endif
@@ -2499,6 +2532,11 @@ struct DulcetReaderPage<Content: View>: View {
     var songOrder: [DulcetProviderItemID] = []
     /// On the Mac the title stands large in the page and leaves with it, as in Music's Home; the toolbar has none.
     var titleHeadsPage = false
+    /// What orders the page on Apple TV, where it stands on the first line.
+    var tvControls: AnyView? = nil
+#if os(tvOS)
+    @Environment(\.dulcetStandsBesideColumn) private var standsBesideColumn
+#endif
     @State private var titleAboveViewport = false
 #if os(tvOS)
     @State private var tvContentScrolled = false
@@ -2526,6 +2564,8 @@ struct DulcetReaderPage<Content: View>: View {
                         if titleHeadsPage { DulcetMacPageHeading(title: title) }
 #elseif os(iOS)
                         if !titleInHeader { DulcetLibraryLineRow(title: title).padding(.bottom, -sectionSpacing) }
+#else
+                        if standsBesideColumn || tvControls != nil { DulcetTVPageHeading(title: title) { tvControls } }
 #endif
                         content(max(0, geometry.size.width - indexReserve))
                     }
@@ -2938,13 +2978,9 @@ struct DulcetReaderAlbumGridView: View {
                 keepsTVNavigationBar: keepsTVNavigationBar,
                 windowModel: model,
                 order: category.map { store.listOrder($0) },
-                catalogIndexModel: DulcetCatalogIndex.isAvailable(for: .albums(type)) ? model : nil
+                catalogIndexModel: DulcetCatalogIndex.isAvailable(for: .albums(type)) ? model : nil,
+                tvControls: tvControls
             ) { width in
-#if os(tvOS)
-                // A menu in Apple TV's navigation bar takes focus and never opens (the tour pressed
-                // it three times on a tvOS 27 simulator); the same control in the page does.
-                if let category { DulcetLibraryCategoryControls(category: category, albumSort: true) }
-#endif
                 if let window = model.window, window.freshness == .loading,
                    window.order == .localView, window.hasContent {
                     Text(DulcetStrings.loadingAllAlbums)
@@ -2982,6 +3018,16 @@ struct DulcetReaderAlbumGridView: View {
             }
 #endif
         }
+    }
+
+    /// A menu in Apple TV's navigation bar takes focus and never opens (the tour pressed it three times on
+    /// a tvOS 27 simulator); the same control in the page does.
+    private var tvControls: AnyView? {
+#if os(tvOS)
+        category.map { AnyView(DulcetLibraryCategoryControls(category: $0, albumSort: true)) }
+#else
+        nil
+#endif
     }
 
     private func sortPicker(_ sort: Binding<String>) -> some View {
@@ -3056,34 +3102,48 @@ struct DulcetReaderSimpleListView: View {
             title: title,
             windowModel: model,
             order: query == .artists ? store.listOrder("artists") : nil,
-            catalogIndexModel: showsIndex ? model : nil
-        ) { _ in
-#if os(tvOS)
-            if query == .artists { DulcetLibraryCategoryControls(category: "artists", offersArtist: false) }
-#endif
+            catalogIndexModel: showsIndex ? model : nil,
+            tvControls: tvControls
+        ) { width in
             DulcetReaderListBody(model: model) { window in
-                LazyVStack(alignment: .leading, spacing: 0) {
-#if os(iOS)
-                    ForEach(DulcetLetteredRow.rows(window.items, lettered: showsIndex)) { row in
-                        switch row {
-                        case let .heading(letter, over: item):
-                            DulcetLetterHeading(letter: letter).id(DulcetLetteredRow.HeadingID(item: item))
-                        case let .item(index, item, _):
-                            DulcetReaderListRow(item: item, showsCounts: showsCounts, isSeparated: true)
-                                .id(item.id)
-                                .dulcetReaderRow(index, in: model)
-                        }
-                    }
+#if os(tvOS)
+                if query == .artists { DulcetReaderGrid(model: model, width: width) } else { rows(window, of: model, lettered: false) }
 #else
-                    ForEach(Array(window.items.enumerated()), id: \.element.id) { index, item in
-                        DulcetReaderListRow(item: item, showsCounts: showsCounts, isSeparated: true, takesFocusOnArrival: index == 0)
-                            .id(item.id)
-                            .dulcetReaderRow(index, in: model)
-                        DulcetTrackListSeparator()
-                    }
+                rows(window, of: model, lettered: showsIndex)
 #endif
+            }
+        }
+    }
+
+    private var tvControls: AnyView? {
+#if os(tvOS)
+        query == .artists ? AnyView(DulcetLibraryCategoryControls(category: "artists", offersArtist: false)) : nil
+#else
+        nil
+#endif
+    }
+
+    private func rows(_ window: DulcetLibraryWindow, of model: DulcetLibraryWindowModel, lettered showsIndex: Bool) -> some View {
+        LazyVStack(alignment: .leading, spacing: 0) {
+#if os(iOS)
+            ForEach(DulcetLetteredRow.rows(window.items, lettered: showsIndex)) { row in
+                switch row {
+                case let .heading(letter, over: item):
+                    DulcetLetterHeading(letter: letter).id(DulcetLetteredRow.HeadingID(item: item))
+                case let .item(index, item, _):
+                    DulcetReaderListRow(item: item, showsCounts: showsCounts, isSeparated: true)
+                        .id(item.id)
+                        .dulcetReaderRow(index, in: model)
                 }
             }
+#else
+            ForEach(Array(window.items.enumerated()), id: \.element.id) { index, item in
+                DulcetReaderListRow(item: item, showsCounts: showsCounts, isSeparated: true, takesFocusOnArrival: index == 0)
+                    .id(item.id)
+                    .dulcetReaderRow(index, in: model)
+                DulcetTrackListSeparator()
+            }
+#endif
         }
     }
 }
@@ -3156,7 +3216,7 @@ struct DulcetReaderFavouritesView: View {
         if !artists.isEmpty {
             header(DulcetStrings.readerArtists)
             ForEach(artists, id: \.element.id) { index, item in
-                DulcetReaderListRow(item: item).dulcetReaderRow(index, in: model)
+                DulcetReaderListRow(item: item, takesFocusOnArrival: item.id == artists[0].element.id).dulcetReaderRow(index, in: model)
             }
         }
         if !albums.isEmpty {
@@ -3164,7 +3224,9 @@ struct DulcetReaderFavouritesView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: favouriteTileSpacing) {
                     ForEach(albums, id: \.element.id) { index, item in
-                        DulcetReaderTile(item: item, width: favouriteTileWidth).dulcetReaderRow(index, in: model)
+                        DulcetReaderTile(item: item, width: favouriteTileWidth,
+                                         takesFocusOnArrival: artists.isEmpty && item.id == albums[0].element.id)
+                            .dulcetReaderRow(index, in: model)
                     }
                 }
 #if os(tvOS)
@@ -3186,6 +3248,7 @@ struct DulcetReaderFavouritesView: View {
                         sourceName: DulcetStrings.readerFavorites
                     )
                 }
+                .dulcetTakesFocusOnArrival(isEnabled: artists.isEmpty && albums.isEmpty && position == 0)
                 .dulcetReaderRow(entry.offset, in: model)
                 .dulcetSongRowSeparator(above: position > 0, songRowShowingIndex: false, artwork: true)
             }
@@ -4142,71 +4205,6 @@ private struct DulcetTVArtistDetail: View {
 }
 #endif
 
-// MARK: - The Library root
-
-/// The Library destination while the reader draws it: the section at the stack's root.
-struct DulcetReaderLibraryRoot: View {
-    @Environment(DulcetPresentationStore.self) private var store
-#if os(iOS)
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-#endif
-
-    var body: some View {
-        DulcetReaderHomeView()
-    }
-
-}
-
-#if os(tvOS)
-/// The library's sections across the top of Library, under the app's own section bar.
-///
-/// A launch that opens into Library, or the app bringing Library forward itself, puts remote focus
-/// here, on the section showing (``DulcetArrivalFocus``): it is always drawn, whatever the reader
-/// has painted yet, and one Up press from it reaches the app's bar.
-private struct DulcetReaderTVSectionBar: View {
-    @Environment(DulcetPresentationStore.self) private var store
-    @Environment(DulcetArrivalFocus.self) private var arrivalFocus: DulcetArrivalFocus?
-    @FocusState private var focusedSection: DulcetLibrarySection?
-
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: DulcetSpacing.xs) {
-                ForEach(DulcetLibrarySection.allCases) { section in
-                    let selected = section == store.librarySection
-                    Button {
-                        store.selectLibrarySection(section)
-                    } label: {
-                        Label(section.title, systemImage: section.symbolName)
-                            .font(.callout.weight(selected ? .semibold : .regular))
-                    }
-                    .buttonStyle(.bordered)
-                    .focused($focusedSection, equals: section)
-                    .accessibilityIdentifier("dulcet.reader.section.\(section.rawValue)")
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                }
-            }
-            .padding(.horizontal, DulcetSpacing.lg)
-            .padding(.vertical, DulcetSpacing.xs)
-        }
-        .focusSection()
-        .onAppear(perform: claimArrivalFocus)
-        // The focus engine can place launch focus on the app's bar after this appeared.
-        .onChange(of: arrivalFocus?.wantsSectionFocus == true) { _, wants in
-            if wants { claimArrivalFocus() }
-        }
-        .onChange(of: focusedSection) { _, current in
-            if current != nil { arrivalFocus?.sectionControlFocused() }
-        }
-    }
-
-    private func claimArrivalFocus() {
-        // Under a pushed page this row is not on screen; the page is the arrival, not the row.
-        guard let arrivalFocus, arrivalFocus.pending, store.readerPath.isEmpty else { return }
-        focusedSection = store.librarySection
-    }
-}
-#endif
-
 // MARK: - Search
 
 /// Search while the reader draws it: its own subscription, fed the field's text from the first
@@ -4286,6 +4284,9 @@ struct DulcetReaderSearchScreen: View {
             }
 #else
         results
+            // The system's own search page: its keyboard on top, what was found right below it.
+            .searchable(text: $store.searchQuery, prompt: Text(DulcetStrings.searchPrompt))
+            .onSubmit(of: .search) { store.finishTypingSearch() }
 #endif
     }
 

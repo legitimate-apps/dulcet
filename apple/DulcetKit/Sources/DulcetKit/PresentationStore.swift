@@ -390,6 +390,14 @@ public final class DulcetPresentationStore {
         readerArrival = nil
     }
 
+#if os(tvOS)
+    /// A row of Library's column was pressed: its page shows, and the remote goes on in it.
+    func enterLibraryRow(_ row: DulcetReaderRoute) {
+        openLibraryRow(row, atFirstPage: true)
+        readerArrival = row
+    }
+#endif
+
     /// Leaves the player for the place it was opened from, as it was left.
     func leavePlayer() {
         guard selectedDestination == .nowPlaying else { return }
@@ -446,9 +454,8 @@ public final class DulcetPresentationStore {
     var searchScope = DulcetLibraryPlace.server
     /// Whether Search keeps its own stack of reader pages, as a phone's tab does: a result opens
     /// inside Search, Back returns to the same results, and the pages stay when the person goes
-    /// to another tab and comes back. The iPhone, the iPad and the Mac set it for good, whatever
-    /// the window's width: turning it off drops the open pages. On Apple TV it stays off and a
-    /// result opens in Library, whose stack its one column already shows.
+    /// to another tab and comes back. Every shell sets it for good, whatever the window's width:
+    /// turning it off drops the open pages.
     public var searchKeepsPages = false {
         didSet {
             guard searchKeepsPages != oldValue, !searchKeepsPages else { return }

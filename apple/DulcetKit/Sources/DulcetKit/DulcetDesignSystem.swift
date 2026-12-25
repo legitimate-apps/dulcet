@@ -271,6 +271,10 @@ extension DulcetMetrics {
     static let macFormMaxWidth: CGFloat = 520
     /// Nothing beyond the tvOS safe area: the 80 pt overscan inset is the page margin.
     static let tvPageInset: CGFloat = 0
+    /// The column of pages in Apple TV's Library. Four covers stand beside it.
+    static let tvLibraryColumnWidth: CGFloat = 420
+    /// The line with a page's name beside that column, as tall as the controls on it.
+    static let tvPageHeadingHeight: CGFloat = 72
     /// Where the system's minimum layout margin steps from 16 to 20 pt: Plus and Max iPhones and
     /// every regular-width iPad column.
     static let wideLayoutMarginThreshold: CGFloat = 414
@@ -742,16 +746,7 @@ extension View {
     @ViewBuilder
     func dulcetNavigationTitle(_ title: String, keepsTVNavigationBar: Bool = false, tvTitleScrolledAway: Bool = false) -> some View {
 #if os(tvOS)
-        if #available(tvOS 18.0, *) {
-            navigationTitle(title)
-                .toolbarTitleDisplayMode(.inline)
-                .toolbarVisibility(keepsTVNavigationBar ? .automatic : .hidden, for: .navigationBar)
-                .modifier(DulcetTVPageTitle(title: title, isShown: keepsTVNavigationBar, scrolledAway: tvTitleScrolledAway))
-        } else {
-            navigationTitle(title)
-                .toolbarTitleDisplayMode(.inline)
-                .modifier(DulcetTVPageTitle(title: title, isShown: keepsTVNavigationBar, scrolledAway: tvTitleScrolledAway))
-        }
+        modifier(DulcetTVNavigationTitle(title: title, keepsBar: keepsTVNavigationBar, scrolledAway: tvTitleScrolledAway))
 #else
         navigationTitle(title)
 #endif
@@ -815,24 +810,24 @@ extension View {
     /// its symbol: the effect then drew a square backing around the rounded cover. Apple directs
     /// the effect to another subview with `hoverEffect(.highlight)`. Nothing elsewhere.
     /// Moves a tile's caption clear of its artwork while the artwork is lifted: the system's
-    /// highlight grows the art from its centre by about 13 percent, into the gap under it. Goes
-    /// inside the tile's button label, where focus reaches it. Nothing elsewhere.
+    /// highlight grows the art from its centre by about 13 percent, into the gap under it. Words
+    /// over the artwork rise instead. Goes inside the tile's button label, where focus reaches it. Nothing elsewhere.
     @ViewBuilder
-    func dulcetTVClearsLiftedArtwork(width: CGFloat) -> some View {
+    func dulcetTVClearsLiftedArtwork(width: CGFloat, above: Bool = false) -> some View {
 #if os(tvOS)
-        modifier(DulcetTVLiftedArtworkClearance(artworkWidth: width))
+        modifier(DulcetTVLiftedArtworkClearance(distance: width * (above ? -0.07 : 0.07)))
 #else
         self
 #endif
     }
 
     @ViewBuilder
-    func dulcetTVArtworkFocusEffect(circular: Bool = false) -> some View {
+    func dulcetTVArtworkFocusEffect(circular: Bool = false, cornerRadius: CGFloat = DulcetMetrics.artworkCornerRadius) -> some View {
 #if os(tvOS)
         if #available(tvOS 18.0, *) {
             contentShape(.hoverEffect, circular
                 ? AnyShape(Circle())
-                : AnyShape(RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius, style: .continuous)))
+                : AnyShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)))
                 .hoverEffect(.highlight)
         } else {
             hoverEffect(.highlight)
@@ -1396,12 +1391,12 @@ enum DulcetHoverEffect {
 
 #if os(tvOS)
 private struct DulcetTVLiftedArtworkClearance: ViewModifier {
-    let artworkWidth: CGFloat
+    let distance: CGFloat
     @Environment(\.isFocused) private var isFocused
 
     func body(content: Content) -> some View {
         content
-            .offset(y: isFocused ? artworkWidth * 0.07 : 0)
+            .offset(y: isFocused ? distance : 0)
             .animation(.easeOut(duration: 0.16), value: isFocused)
     }
 }
@@ -1411,9 +1406,9 @@ private struct DulcetTVLiftedArtworkClearance: ViewModifier {
 ///
 /// A page's row draws nothing at rest and its plate overhangs the page's inset, so its words stay
 /// on the same leading edge as the headings and tiles around it. A form's row keeps a faint plate
-/// at rest, with its words inset inside it.
+/// at rest, with its words inset inside it. In a column beside a page, the row whose page shows does.
 struct DulcetTVFocusedRowButtonStyle: ButtonStyle {
-    enum Placement { case page, form }
+    enum Placement: Equatable { case page, form, column(isChosen: Bool) }
     /// How far a row's plate reaches past its words.
     static let plateInset: CGFloat = 24
     var placement: Placement = .page
@@ -1432,13 +1427,21 @@ struct DulcetTVFocusedRowButtonStyle: ButtonStyle {
 
         private var showsFocus: Bool { isFocused || keepsFocusAppearance }
 
+        private var restingPlate: Double {
+            switch placement {
+            case .page, .column(isChosen: false): 0
+            case .form: 0.09
+            case .column(isChosen: true): 0.14
+            }
+        }
+
         var body: some View {
             configuration.label
                 // Dark words on the white plate when focused; the page's own at rest.
                 .environment(\.colorScheme, showsFocus ? .light : pageScheme)
                 .padding(.horizontal, DulcetTVFocusedRowButtonStyle.plateInset)
                 .background(
-                    showsFocus ? Color.white : Color.primary.opacity(placement == .form ? 0.09 : 0),
+                    showsFocus ? Color.white : Color.primary.opacity(restingPlate),
                     in: RoundedRectangle(cornerRadius: 16, style: .continuous)
                 )
                 .padding(.horizontal, placement == .page ? -DulcetTVFocusedRowButtonStyle.plateInset : 0)
@@ -1456,6 +1459,25 @@ struct DulcetTVFocusedRowButtonStyle: ButtonStyle {
 #endif
 
 #if os(tvOS)
+/// A page's name in Apple TV's bar. Beside Library's column a page has it on its own first line instead.
+private struct DulcetTVNavigationTitle: ViewModifier {
+    @Environment(\.dulcetStandsBesideColumn) private var standsBesideColumn
+    let title: String
+    let keepsBar: Bool
+    let scrolledAway: Bool
+
+    func body(content: Content) -> some View {
+        let isShown = keepsBar && !standsBesideColumn
+        let titled = content.navigationTitle(title).toolbarTitleDisplayMode(.inline)
+            .modifier(DulcetTVPageTitle(title: title, isShown: isShown, scrolledAway: scrolledAway))
+        if #available(tvOS 18.0, *) {
+            titled.toolbarVisibility(isShown ? .automatic : .hidden, for: .navigationBar)
+        } else {
+            titled
+        }
+    }
+}
+
 /// The one title of a kept Apple TV bar. The system draws an inline title dimmed, nearly unreadable
 /// on the window colour; Settings' page titles are primary.
 private struct DulcetTVPageTitle: ViewModifier {

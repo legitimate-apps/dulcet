@@ -46,7 +46,7 @@ struct DulcetSearchLyric: View {
 
 struct DulcetSearchView: View {
     @Environment(\.dulcetShellSearchField) private var shellSearchField
-#if os(iOS) || os(tvOS)
+#if os(iOS)
     @FocusState private var searchFieldFocused: Bool
 #endif
     @Environment(DulcetPresentationStore.self) private var store
@@ -73,14 +73,14 @@ struct DulcetSearchView: View {
     /// The reader's search, when the reader draws this screen (§16.15): rows from the first
     /// character, labelled with where they came from.
     var reader: DulcetReaderSearchContent?
+    /// The genres are the server's, so they don't stand under My Library.
+    var offersGenres = true
 #if os(iOS) || os(macOS)
     /// Where to look for music the server doesn't have, once it has answered.
     var missing: DulcetSearchMissingSource?
     @State private var rest = DulcetSearchRest()
     /// The server keeps a My Library: every song and album says whether it is there, and a tap changes it.
     var offersAdd = false
-    /// The genres are the server's, so they don't stand under My Library.
-    var offersGenres = true
     /// Where these results are from, when that is not the library that was chosen.
     var heading: String?
     /// The words for which the person went on to the last result.
@@ -103,7 +103,6 @@ struct DulcetSearchView: View {
         case readerOffline(DulcetReaderSeenCounts?)
     }
 
-#if os(iOS) || os(macOS)
     /// The library's playlists, which the server's search leaves out, by the words typed.
     @State private var playlists: [DulcetReaderItem] = []
     private var foundPlaylists: [DulcetReaderItem] {
@@ -115,9 +114,6 @@ struct DulcetSearchView: View {
         if case .empty = searchPhase, !foundPlaylists.isEmpty { return .results }
         return searchPhase
     }
-#else
-    private var phase: Phase { searchPhase }
-#endif
 
     private var searchPhase: Phase {
         guard let reader else {
@@ -156,7 +152,7 @@ struct DulcetSearchView: View {
 #if os(macOS)
             let shown = DulcetMacSearchMetrics.shownPerKind
 #else
-            let shown = 5
+            let shown = Self.tvShownPerKind
 #endif
             return selectedGroup == nil ? Array(rows.prefix(shown)) : rows
         }
@@ -200,13 +196,20 @@ struct DulcetSearchView: View {
         }
     }
 
-#if os(iOS) || os(macOS)
     /// The core's best match and what it ranks after it, whatever kinds match.
     private var listedMatches: [DulcetSearchResult] {
         guard let publication = reader?.publication else { return [] }
         return [publication.topResult?.result].compactMap { $0 } + publication.mixedResults
     }
 
+#if os(tvOS) || os(macOS)
+    /// The best matches, when more than one kind matches: with only one, its own section says the same.
+    private var bestMatches: [DulcetSearchResult] {
+        Set(allResults.map(\.kind)).count > 1 ? listedMatches : []
+    }
+#endif
+
+#if os(iOS) || os(macOS)
     private var offeredWords: [DulcetSearchWords] { DulcetSearchWords.offered(for: searchQuery, in: listedMatches) }
 
     /// One of the offered words was picked.
@@ -234,20 +237,6 @@ struct DulcetSearchView: View {
             if !shellSearchField {
                 fallbackSearchField
             }
-#elseif os(tvOS)
-            let prompt = Text(DulcetStrings.searchPrompt)
-                .font(.title3)
-                .dulcetPromptForeground(searchFieldFocused ? .accountPromptOnTVFocus : .accountPromptOnTVWindow)
-            TextField(DulcetStrings.searchPrompt, text: $searchQuery, prompt: prompt)
-                .font(.title3)
-                .textFieldStyle(.automatic)
-                .controlSize(.small)
-                .focused($searchFieldFocused)
-                .dulcetTVFieldPlate(isFocused: searchFieldFocused)
-                .onSubmit { onRememberSearch(searchQuery) }
-                .accessibilityLabel(DulcetStrings.searchPrompt)
-                .accessibilityIdentifier("dulcet.search.field")
-                .padding(.horizontal, DulcetSpacing.lg)
 #endif
 
             searchContent
@@ -262,9 +251,7 @@ struct DulcetSearchView: View {
                 .ignoresSafeArea(edges: .bottom)
 #endif
         }
-#if os(tvOS)
-        .padding(.top, DulcetSpacing.lg)
-#elseif os(iOS)
+#if os(iOS)
         // Open at the bottom: results scroll under the player and the tab bar and fade with the
         // system's edge effect, rather than stopping along a hard line above them.
         .padding(.top, DulcetSpacing.lg)
@@ -274,12 +261,7 @@ struct DulcetSearchView: View {
 #if !os(macOS)
         .dulcetForeground(.primaryTextOnWindow)
 #endif
-#if os(tvOS)
-        // The title every Apple TV section root uses: the system bar's, under the section bar.
-        .dulcetNavigationTitle(DulcetStrings.search, keepsTVNavigationBar: true)
-#else
         .dulcetNavigationTitle(DulcetStrings.search)
-#endif
         .onChange(of: searchQuery) { _, _ in selectedGroup = nil }
 #if os(iOS)
         // A result was used: this page's own field (compact accessibility layouts) lets go of the
@@ -302,7 +284,6 @@ struct DulcetSearchView: View {
             }
         }
 #endif
-#if os(iOS) || os(macOS)
         .background {
             if reader != nil {
                 DulcetReaderScreen(query: .playlists) { model in
@@ -310,7 +291,6 @@ struct DulcetSearchView: View {
                 }
             }
         }
-#endif
     }
 
 #if os(iOS)
@@ -406,9 +386,6 @@ struct DulcetSearchView: View {
         case .readerOffline, .readerFailed:
             DulcetStateMessage(symbol: "magnifyingglass", title: DulcetStrings.readerSearchOfflineEmptyTitle)
         case .idle:
-#if os(tvOS)
-            if recentSearches.isEmpty { idleMessage } else { recentWords }
-#else
             if reader == nil {
                 idleMessage
             } else {
@@ -418,7 +395,6 @@ struct DulcetSearchView: View {
                                            systemImage: "magnifyingglass")
                 }
             }
-#endif
         }
     }
 
@@ -482,43 +458,28 @@ struct DulcetSearchView: View {
 
 #if os(iOS)
     private var isTyping: Bool { isSearching || searchFieldFocused }
-#elseif os(macOS)
+#else
     private var isTyping: Bool { false }
 #endif
 
-#if os(macOS)
+#if !os(iOS)
     private var recentWords: some View { EmptyView() }
 #else
     private var recentWords: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
                 recentSearchesHeader
-#if os(tvOS)
-                    // Leave the resting gap clear when the first recent lifts under focus.
-                    .padding(.bottom, DulcetSpacing.xs)
-#elseif os(iOS)
                     .padding(.bottom, dynamicTypeSize.isAccessibilitySize ? DulcetSpacing.xs : 0)
-#endif
                 ForEach(recentSearches, id: \.self) { query in
                     Button { searchQuery = query } label: {
                         Label(query, systemImage: "clock.arrow.circlepath")
-#if os(tvOS)
-                            .font(.callout)
-                            .frame(maxWidth: .infinity, minHeight: DulcetMetrics.rowMinHeight(artwork: true), alignment: .leading)
-#else
                             .frame(maxWidth: .infinity, minHeight: DulcetMetrics.minimumTouchTarget, alignment: .leading)
                             .contentShape(Rectangle())
-#endif
                     }
                     .dulcetRowButtonStyle()
                     .accessibilityIdentifier("dulcet.search.recent.\(query)")
                 }
             }
-#if os(tvOS)
-            // On the field's edge, and clear of the screen's when a row lifts.
-            .padding(.horizontal, DulcetSpacing.lg)
-            .padding(.top, DulcetSpacing.md)
-#endif
         }
     }
 #endif
@@ -531,7 +492,7 @@ struct DulcetSearchView: View {
         )
     }
 
-#if !os(macOS)
+#if os(iOS)
     @ViewBuilder
     private var recentSearchesHeader: some View {
         if dynamicTypeSize.isAccessibilitySize {
@@ -557,32 +518,34 @@ struct DulcetSearchView: View {
 
     private var recentSearchesTitle: some View {
         Text(DulcetStrings.searchRecentTitle)
-#if os(tvOS)
-            .font(.title3.weight(.semibold))
-#else
             .font(.title2.weight(.semibold))
-#endif
             .accessibilityAddTraits(.isHeader)
     }
 
     private var clearRecentSearchesButton: some View {
         Button(DulcetStrings.searchRecentClear, action: onClearRecentSearches)
-#if os(tvOS)
-            .buttonStyle(DulcetTVActionButtonStyle())
-#elseif os(iOS)
             .dulcetForeground(.accentTextOnWindow)
-#endif
             .accessibilityIdentifier("dulcet.search.recents.clear")
     }
 #endif
 
 #if os(tvOS)
-    /// Results as tvOS Music draws them: a plain heading per kind over a shelf of focusable
-    /// artwork that runs off the screen edge. `rank` stays the row's place in `results`.
+    private static let tvShownPerKind = 12
+
+    /// Results as tvOS Music draws them: the best matches first, then a plain heading per kind, each over a
+    /// shelf of focusable artwork that runs off the screen edge. `rank` stays the row's place in `results`.
     private var resultsTable: some View {
         ScrollView {
             // Tight enough that the first row under a second heading shows on the first screen.
             VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
+                if selectedGroup == nil, !bestMatches.isEmpty {
+                    tvHeading(DulcetStrings.searchTopResults)
+                    tvShelf {
+                        ForEach(Array(bestMatches.prefix(Self.tvShownPerKind).enumerated()), id: \.element.id) { place, result in
+                            resultTile(result, identifier: "dulcet.search.best.\(place)", namesKind: true)
+                        }
+                    }
+                }
                 if selectedGroup != nil {
                     Button(DulcetStrings.searchAllResults) { selectedGroup = nil }
                         .buttonStyle(.borderless)
@@ -598,22 +561,20 @@ struct DulcetSearchView: View {
                                     selectedGroup = kind
                                 }
                             } else {
-                                Text(groupTitle(kind))
-                                    .font(.title3.weight(.semibold))
-                                    .accessibilityAddTraits(.isHeader)
+                                tvHeading(groupTitle(kind))
                             }
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                LazyHStack(alignment: .top, spacing: DulcetSpacing.lg) {
-                                    ForEach(ranked, id: \.element.id) { rank, result in
-                                        resultTile(result, rank: rank)
-                                    }
+                            tvShelf {
+                                ForEach(ranked, id: \.element.id) { rank, result in
+                                    resultTile(result, identifier: "dulcet.search.result.\(rank)")
                                 }
-                                .padding(.top, DulcetSpacing.md)
-                                .padding(.bottom, DulcetSpacing.xs)
                             }
-                            .modifier(DulcetEdgeToEdgeShelf(inset: DulcetSpacing.lg))
-                            .focusSection()
                         }
+                    }
+                }
+                if selectedGroup == nil, !foundPlaylists.isEmpty {
+                    tvHeading(DulcetStrings.readerPlaylists)
+                    tvShelf {
+                        ForEach(foundPlaylists) { DulcetReaderTile(item: $0, width: Self.tvTileWidth) }
                     }
                 }
                 loadMoreRow
@@ -627,7 +588,22 @@ struct DulcetSearchView: View {
     /// The width of an artist page's album tiles: several shelves share the screen here too.
     private static let tvTileWidth: CGFloat = 260
 
-    private func resultTile(_ result: DulcetSearchResult, rank: Int) -> some View {
+    private func tvHeading(_ title: String) -> some View {
+        Text(title).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
+    }
+
+    private func tvShelf(@ViewBuilder tiles: () -> some View) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(alignment: .top, spacing: DulcetSpacing.lg, content: tiles)
+                .padding(.top, DulcetSpacing.md)
+                .padding(.bottom, DulcetSpacing.xs)
+        }
+        .modifier(DulcetEdgeToEdgeShelf(inset: DulcetSpacing.lg))
+        .focusSection()
+    }
+
+    private func resultTile(_ result: DulcetSearchResult, identifier: String, namesKind: Bool = false) -> some View {
+        let line = namesKind ? DulcetStrings.searchResultSubtitle(kind: result.kind.displayTitle, detail: result.subtitle) : result.subtitle
         let row = readerRow(result.id)
         let muted = row?.isUnavailableOffline == true
         return Button {
@@ -644,8 +620,8 @@ struct DulcetSearchView: View {
                         .font(.subheadline.weight(.medium))
                         .dulcetForeground(.primaryTextOnWindow)
                         .lineLimit(1)
-                    if !result.subtitle.isEmpty {
-                        Text(result.subtitle)
+                    if !line.isEmpty {
+                        Text(line)
                             .font(.caption)
                             .dulcetForeground(.secondaryTextOnWindow)
                             .lineLimit(1)
@@ -663,7 +639,7 @@ struct DulcetSearchView: View {
             .frame(width: Self.tvTileWidth, alignment: .leading)
         }
         .dulcetMediaButtonStyle(hover: .lift)
-        .accessibilityIdentifier("dulcet.search.result.\(rank)")
+        .accessibilityIdentifier(identifier)
         .accessibilityLabel(DulcetStrings.searchResultAccessibility(
             title: result.displayTitle,
             subtitle: result.spokenSubtitle,
@@ -712,12 +688,6 @@ struct DulcetSearchView: View {
             }
             .modifier(DulcetSearchEnd(query: searchQuery, isAnswered: hasServerAnswer && !store.isTypingSearch) { wentToEnd = searchQuery })
         }
-    }
-
-    /// The core's best match and what it ranks after it, when more than one kind matches: with only
-    /// one, its own section says the same.
-    private var bestMatches: [DulcetSearchResult] {
-        Set(allResults.map(\.kind)).count > 1 ? listedMatches : []
     }
 
     private func bestMatchCards(width: CGFloat) -> some View {

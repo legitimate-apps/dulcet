@@ -720,8 +720,6 @@ public enum DulcetLibraryQuery: Sendable, Hashable {
     case downloadedAlbum(rawID: String)
     /// Every playlist; the filter typed on All Playlists hides nothing here.
     case playlists
-    /// Apple TV's page of all of them, with its filter.
-    case playlistsPage
     /// The playlists in one library. `isPage` is the list's own page, which alone follows what is typed there.
     case playlistsIn(DulcetLibraryPlace, isPage: Bool = false)
     case playlist(rawID: String)
@@ -763,7 +761,6 @@ public enum DulcetLibraryQuery: Sendable, Hashable {
         case let .album(rawID): ("album", rawID, nil, nil)
         case let .downloadedAlbum(rawID): ("album", rawID, "downloaded", nil)
         case .playlists: ("playlists", nil, nil, nil)
-        case .playlistsPage: ("playlists.page", nil, nil, nil)
         case let .playlistsIn(library, isPage):
             ((library == .server ? "playlists.server" : "playlists.mine") + (isPage ? ".page" : ""), nil, nil, nil)
         case let .playlist(rawID): ("playlist", rawID, nil, nil)

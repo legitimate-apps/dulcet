@@ -9,17 +9,9 @@ public enum DulcetListenNowShelf: String, CaseIterable, Sendable, Hashable, Iden
     public var id: String { rawValue }
 
     /// Home's shelves, in the order they are drawn: only the listener's own music. New has the rest.
-    static var home: [Self] {
-#if os(tvOS)
-        // Apple TV keeps one page, with the server's new and random music on it.
-        [.recent, .recentPlaylists, .frequent, .newest, .rediscover, .dailyMix, .favourites, .artistStation, .genreStation, .random]
-#else
-        [.recent, .hearTheRest, .because1, .because2, .because3, .dailyMix, .recentPlaylists, .frequent,
-         .rediscover, .favourites, .artistStation, .genreStation]
-#endif
-    }
+    static let home: [Self] = [.recent, .hearTheRest, .because1, .because2, .because3, .dailyMix, .recentPlaylists, .frequent,
+                               .rediscover, .favourites, .artistStation, .genreStation]
 
-#if !os(tvOS)
     /// New's shelves, in the order they are drawn, under its cards.
     static let storefront: [Self] = [.newSongs, .newReleases, .newest, .essentials, .topSongs, .christmas, .hiRes]
 
@@ -27,18 +19,13 @@ public enum DulcetListenNowShelf: String, CaseIterable, Sendable, Hashable, Iden
     var isUsuallySongs: Bool {
         [.newSongs, .topSongs, .dailyMix, .favourites, .artistStation, .genreStation].contains(self)
     }
-#endif
 
     var title: String {
         switch self {
         case .recent: DulcetStrings.homeRecent
         case .recentPlaylists: DulcetStrings.homeRecentPlaylists
         case .frequent: DulcetStrings.homeFrequent
-#if os(tvOS)
-        case .newest: DulcetStrings.homeNewest
-#else
         case .newest: DulcetStrings.newJustAdded
-#endif
         case .rediscover: DulcetStrings.homeRediscover
         case .dailyMix: DulcetStrings.homeDailyMix
         case .favourites: DulcetStrings.homeFavourites
@@ -59,11 +46,7 @@ public enum DulcetListenNowShelf: String, CaseIterable, Sendable, Hashable, Iden
     /// An album's line on these shelves: its artist. A library's year is often its edition's, and beside
     /// a record decades older it reads as a mistake; the album's own page has room to say which it is.
     func tileSubtitle(_ item: DulcetReaderItem) -> String? {
-#if os(tvOS)
-        nil
-#else
         item.kind == .album ? item.artistName : nil
-#endif
     }
 
     /// The artist a "Because You Play" shelf is drawn from: the list's first member, not one of its albums.
@@ -81,7 +64,8 @@ struct DulcetListenNowView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     var body: some View {
         let page = store.librarySession?.homePage
-        DulcetReaderPage(title: DulcetSidebarDestination.listenNow.windowTitle, sectionSpacing: 0, titleHeadsPage: true) { width in
+        DulcetReaderPage(title: DulcetSidebarDestination.listenNow.windowTitle, keepsTVNavigationBar: false, sectionSpacing: 0,
+                         titleHeadsPage: true) { width in
             if let page { content(page, width: width) }
         }
         .preference(key: DulcetListenNowShelfItems.self, value: page?.drawn.mapValues(\.items) ?? [:])
@@ -98,27 +82,27 @@ struct DulcetListenNowView: View {
     }
 
     @ViewBuilder private func content(_ page: DulcetShelfPageModel, width: CGFloat) -> some View {
-#if !os(tvOS)
         // Before anything of the page is read: its first frame is made of what the device has.
         let _ = page.showStored(store: store, width: width, scale: displayScale,
                                 accessibilityText: dynamicTypeSize.isAccessibilitySize)
         DulcetShelfPageTop(page: page)
         DulcetShelfPagePictures(page: page, next: store.librarySession?.newPage, width: width)
-        // Apple TV keeps its shelves first: its remote arrives on the first shelf's first tile.
-        DulcetShelfPagePart(page: page, slot: .cards, width: width) { DulcetListenNowHero(page: page, width: width) }
+        let first = page.layout.shown.first
+        DulcetShelfPagePart(page: page, slot: .cards, width: width) {
+            DulcetListenNowHero(page: page, width: width, takesArrivalFocus: first == .cards)
+        }
         DulcetShelfPageState(page: page, shelves: DulcetListenNowShelf.home) { DulcetHomeStart(page: page, width: width) }
-#endif
         ForEach(DulcetListenNowShelf.home) { shelf in
             DulcetListenNowShelfView(page: page, shelf: shelf, width: width,
-                takesArrivalFocus: shelf == arrivalShelf(page),
+                takesArrivalFocus: first == .shelf(shelf),
                 savedSongs: page.savedSongs)
         }
 #if !os(tvOS)
         DulcetOutsideShelf(page: page, shelf: .similarArtists, width: width)
+#endif
         DulcetListenNowServerShelf(page: page, width: width)
         Color.clear.frame(height: 0).accessibilityHidden(true).dulcetShelfPagePlace(nil, in: page)
         DulcetShelfPageFoot()
-#endif
     }
 
     /// How many songs of each album are in the Library, by the album's id. A Library that shows
@@ -127,16 +111,8 @@ struct DulcetListenNowView: View {
         guard let library = store.librarySession?.myLibrary, library.availability != .unknown else { return nil }
         return store.libraryIsPicked ? library.savedSongCounts : [:]
     }
-
-    /// Apple TV has no Refresh control (the section refreshes when it is entered, see
-    /// `DulcetTVSectionNavigation`). Arrival focus lands on the first tile of the first shelf on
-    /// the page instead.
-    private func arrivalShelf(_ page: DulcetShelfPageModel) -> DulcetListenNowShelf? {
-        DulcetListenNowShelf.home.first { page.layout.shown.contains(.shelf($0)) }
-    }
 }
 
-#if !os(tvOS)
 /// The server's newest albums, at the foot of a Home that has little of the listener's own yet. It
 /// waits until every shelf has answered: it is the last thing on the page, so nothing moves for it.
 private struct DulcetListenNowServerShelf: View {
@@ -175,7 +151,6 @@ private struct DulcetListenNowServerShelf: View {
         if let session = store.librarySession { model.open(in: session) }
     }
 }
-#endif
 
 /// What one shelf came to, so a page of shelves that can each be empty knows when it has nothing.
 enum DulcetShelfOutcome: Hashable, Sendable {
@@ -183,7 +158,6 @@ enum DulcetShelfOutcome: Hashable, Sendable {
     case unavailable(DulcetReaderUnavailableReason)
 }
 
-#if !os(tvOS)
 /// The Home of somebody who hasn't played anything: music of the server's to begin with, until they have
 /// shelves of their own. Only a server without music leaves the message.
 private struct DulcetHomeStart: View {
@@ -224,7 +198,8 @@ private struct DulcetHomeStart: View {
         if let window = model.window, window.hasContent {
             VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
                 DulcetLibraryShelf(title: title, identifier: "dulcet.listenNow.start.\(kind.rawValue).all", items: window.items,
-                    width: width, limit: 6, offersAdd: true, subtitle: kind.tileSubtitle) { store.pushReaderPage(all) }
+                    width: width, limit: 6, offersAdd: true, subtitle: kind.tileSubtitle,
+                    takesArrivalFocus: kind == .random || isEmpty(random)) { store.pushReaderPage(all) }
             }
         }
     }
@@ -257,7 +232,6 @@ struct DulcetShelfPageState<Empty: View>: View {
         }
     }
 }
-#endif
 
 enum DulcetListenNowShelfMetrics {
     /// The room a page keeps for its spinner before any shelf has answered.
@@ -289,9 +263,9 @@ struct DulcetListenNowShelfItems: PreferenceKey {
     }
 }
 
-/// Apple TV: the first tile of the first shelf takes focus from the section bar when the section
-/// arrives without the person choosing it there. Elsewhere it changes nothing.
-private struct DulcetListenNowArrivalFocus: ViewModifier {
+/// Apple TV: the page's first card or tile takes focus from the section bar when the section arrives
+/// without the person choosing it there. Elsewhere it changes nothing.
+struct DulcetShelfArrivalFocus: ViewModifier {
     let active: Bool
 #if os(tvOS)
     @Environment(DulcetPresentationStore.self) private var store
@@ -324,18 +298,6 @@ private struct DulcetListenNowArrivalFocus: ViewModifier {
             // focus and arrival is open; any move by the person closes arrival and ends this.
             .task(id: active && arrivalFocus?.wantsSectionFocus == true) {
                 guard active, arrivalFocus?.wantsSectionFocus == true else { return }
-                for _ in 0..<40 {
-                    try? await Task.sleep(for: .milliseconds(500))
-                    guard !Task.isCancelled, arrivalFocus?.wantsSectionFocus == true else { return }
-                    claimFocus()
-                    if let arrivalScope { resetFocus(in: arrivalScope) }
-                }
-            }
-            // A claim made before the native bar has finished its launch restoration is dropped
-            // with no callback, which left launch focus on the bar. Ask again while the bar holds
-            // focus and arrival is open; any move by the person closes arrival and ends this.
-            .task(id: arrivalFocus?.wantsSectionFocus == true) {
-                guard arrivalFocus?.wantsSectionFocus == true else { return }
                 for _ in 0..<40 {
                     try? await Task.sleep(for: .milliseconds(500))
                     guard !Task.isCancelled, arrivalFocus?.wantsSectionFocus == true else { return }
@@ -403,21 +365,15 @@ struct DulcetListenNowShelfView: View {
                     identifier: "dulcet.listenNow.\(shelf.rawValue).all") {
                     store.pushReaderPage(.listenNowShelf(shelf))
                 }
-#if !os(tvOS)
                 // One line, as its place had. The accessibility sizes let it wrap.
                 .lineLimit(textSize.isAccessibilitySize ? nil : 1)
                 .minimumScaleFactor(textSize.isAccessibilitySize ? 1 : 0.8)
-#endif
-#if !os(tvOS)
                 // Songs are rows wherever they are: a cover on its own looks like an album, and opens one.
                 if window.items.allSatisfy({ $0.kind == .track }) {
-                    DulcetShelfSongGrid(window: window, shelf: shelf, width: width)
+                    DulcetShelfSongGrid(window: window, shelf: shelf, width: width, takesArrivalFocus: takesArrivalFocus)
                 } else {
                     tiles(window, model: model)
                 }
-#else
-                tiles(window, model: model)
-#endif
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("dulcet.listenNow.\(shelf.rawValue)")
@@ -426,14 +382,8 @@ struct DulcetListenNowShelfView: View {
             // Only a shown shelf is spaced: hidden ones between two shelves once added
             // a stack gap each, three of them about 50 points of blank page.
             .padding(.bottom, DulcetSpacing.md)
-#if os(tvOS)
-            .dulcetShelfPagePlace(.shelf(shelf), in: page)
-#endif
             .onChange(of: store.librarySession?.isOnline) { _, _ in missingMixPictures = [] }
         }
-#if os(tvOS)
-        if shelf == .newest, !page.layout.shown.contains(.shelf(shelf)) { tvNewestState(page.windows[shelf]?.window) }
-#endif
     }
     private func tiles(_ window: DulcetLibraryWindow, model: DulcetLibraryWindowModel) -> some View {
         let seeds = shelf.seedArtist(in: window.items) == nil ? 0 : 1
@@ -455,11 +405,11 @@ struct DulcetListenNowShelfView: View {
                         .dulcetMediaButtonStyle(hover: .lift)
                         .accessibilityLabel(DulcetStrings.homePlay(item.displayTitle))
                         .accessibilityIdentifier("dulcet.listenNow.\(shelf.rawValue).track.\(index)")
-                        .modifier(DulcetListenNowArrivalFocus(active: takesArrivalFocus && index == 0))
+                        .modifier(DulcetShelfArrivalFocus(active: takesArrivalFocus && index == 0))
                     } else {
                         DulcetReaderTile(item: item, width: tileWidth, subtitle: shelf.tileSubtitle(item),
                             showsLibraryButtonOnCover: true, detail: detail(item))
-                            .modifier(DulcetListenNowArrivalFocus(active: takesArrivalFocus && index == 0))
+                            .modifier(DulcetShelfArrivalFocus(active: takesArrivalFocus && index == 0))
                             .dulcetReaderRow(index + seeds, in: model)
                     }
                 }
@@ -482,17 +432,6 @@ struct DulcetListenNowShelfView: View {
         }
         return items.filter(hasCandidate) + items.filter { !hasCandidate($0) }
     }
-
-#if os(tvOS)
-    /// Apple TV's page has no state of its own: its newest shelf stands in for the page.
-    @ViewBuilder private func tvNewestState(_ window: DulcetLibraryWindow?) -> some View {
-        if case let .unavailable(reason) = window?.freshness {
-            if !reason.isConnectionFailure { DulcetReaderUnavailableView(reason: reason, subject: .list) }
-        } else if window == nil || window?.freshness == .loading {
-            ProgressView().frame(maxWidth: .infinity, minHeight: 100)
-        }
-    }
-#endif
 
     /// "3 of 10 songs" under the artist, once the Library says how many it has.
     private func detail(_ item: DulcetReaderItem) -> String? {

@@ -20,15 +20,11 @@ public struct DulcetRootView: View {
     ) {
         self.store = store
         self.variant = variant
-#if os(macOS)
-        // One window shows one place at a time, and its sidebar lists Library's pages.
-        if !store.sidebarListsLibrary {
-            store.sidebarListsLibrary = true
-            store.searchKeepsPages = true
-        }
-#elseif os(iOS)
-        // A search result opens inside Search at every width, so a resized window keeps it.
+        // A search result opens inside Search, at every width of a window.
         if !store.searchKeepsPages { store.searchKeepsPages = true }
+#if !os(iOS)
+        // One place at a time, and Library's pages listed beside them: in the Mac's sidebar, in a column on Apple TV.
+        if !store.sidebarListsLibrary { store.sidebarListsLibrary = true }
 #endif
     }
 
@@ -398,11 +394,13 @@ private struct DulcetTVSectionNavigation: View {
             store.navigate(to: $0)
         })) {
             ForEach(store.destinations(DulcetSidebarDestination.allCases)) { destination in
+                // The page of the row chosen in Library's column is the stack's root, not a page pushed on one.
+                let row = destination == .library ? store.libraryRow.map { [$0] } ?? [] : []
                 NavigationStack(path: Binding(
-                    get: { store.readerPath(for: destination) },
+                    get: { Array(store.readerPath(for: destination).dropFirst(row.count)) },
                     set: { path in
-                        if store.selectedDestination == destination, [.listenNow, .library, .browse].contains(destination) {
-                            store.receiveReaderPathFromStack(to: path)
+                        if store.selectedDestination == destination, store.keepsReaderPages(destination) {
+                            store.receiveReaderPathFromStack(to: row + path)
                         }
                     }
                 )) {
@@ -411,7 +409,7 @@ private struct DulcetTVSectionNavigation: View {
                         else { Color.clear }
                     }
                     .background {
-                        if store.selectedDestination == .library, store.readerPath.isEmpty,
+                        if store.selectedDestination == .library, !store.canGoBackInLibrary,
                            let library = store.librarySession?.myLibrary,
                            library.availability == .available, library.albums.isEmpty,
                            library.artists.isEmpty, library.songs.isEmpty {
@@ -2015,15 +2013,9 @@ extension DulcetSidebarDestination {
 
     var symbolName: String {
         switch self {
-#if os(tvOS)
-        case .listenNow: "play.circle"
-        case .library: "rectangle.grid.2x2"
-        case .browse: "globe"
-#else
         case .listenNow: "house"
         case .library: Self.musicStackSymbol
         case .browse: "square.grid.2x2"
-#endif
         case .radio: "dot.radiowaves.left.and.right"
         case .search: "magnifyingglass"
         case .nowPlaying: "waveform"
@@ -2033,13 +2025,8 @@ extension DulcetSidebarDestination {
 
     var windowTitle: String {
         switch self {
-#if os(tvOS)
-        case .listenNow: DulcetStrings.listenNow
-        case .browse: DulcetStrings.browseSection
-#else
         case .listenNow: DulcetStrings.homeTab
         case .browse: DulcetStrings.newTab
-#endif
         case .radio: DulcetStrings.radioTab
         case .library: DulcetStrings.library
         case .search: DulcetStrings.search

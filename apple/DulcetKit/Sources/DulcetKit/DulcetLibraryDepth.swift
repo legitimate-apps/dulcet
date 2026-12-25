@@ -171,31 +171,6 @@ struct DulcetPinnedLibraryItems: View {
     }
 }
 
-/// The same entry points are visible on a phone, sidebar-sized window and television.
-struct DulcetLibraryDepthHome: View {
-    @Environment(DulcetPresentationStore.self) private var store
-    let width: CGFloat
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
-            DulcetPinnedLibraryItems()
-            DulcetReaderHomeLink(title: DulcetStrings.librarySongs, symbolName: "music.note", identifier: "dulcet.library.songs") {
-                store.pushReaderPage(.songs)
-            }
-            if store.downloadsEnabled {
-                DulcetReaderHomeLink(title: DulcetStrings.libraryDownloaded, symbolName: "arrow.down.circle", identifier: "dulcet.library.downloaded") {
-                    store.pushReaderPage(.downloaded)
-                }
-            }
-            Button(DulcetStrings.libraryShuffleAll, systemImage: "shuffle") {
-                store.librarySession?.shuffleLibrarySongs(using: store)
-            }
-            .buttonStyle(.dulcetProminent)
-            .accessibilityIdentifier("dulcet.library.shuffleAll")
-        }
-    }
-}
-
 struct DulcetLibraryCategoryControls: View {
     @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -282,9 +257,7 @@ struct DulcetLibraryCategoryControls: View {
                 .accessibilityLabel(DulcetStrings.readerSortBy)
                 .accessibilityValue(sortTitle(sort.wrappedValue))
                 .accessibilityIdentifier("dulcet.library.\(category).sort")
-                if category.hasSuffix("playlists") {
-                    categoryFilter(filter)
-                } else {
+                if offersFilter {
                     Menu {
                         filterChoices(filter).pickerStyle(.inline).labelsHidden()
                     } label: { Label(filterTitle(filter.wrappedValue), systemImage: "line.3.horizontal.decrease") }
@@ -466,6 +439,17 @@ struct DulcetLibrarySongsPage: View {
         .accessibilityIdentifier("dulcet.songs.shuffleAll")
     }
 
+    private func tvControls(_ model: DulcetLibraryWindowModel) -> AnyView? {
+#if os(tvOS)
+        AnyView(HStack(spacing: DulcetSpacing.sm) {
+            shuffleAll(model).buttonStyle(DulcetTVActionButtonStyle())
+            if !downloaded { DulcetLibraryCategoryControls(category: "songs", songsOrder: model.window?.songsOrder) }
+        })
+#else
+        nil
+#endif
+    }
+
 #if !os(tvOS)
     private func songsMenu(_ model: DulcetLibraryWindowModel) -> some View {
         Menu {
@@ -484,7 +468,8 @@ struct DulcetLibrarySongsPage: View {
                 freshness: model.window?.freshness,
                 windowModel: model,
                 order: "\(songsSort(model)) \(store.librarySession?.libraryDepth.filters["songs"] ?? "all")",
-                catalogIndexModel: showsIndex ? model : nil
+                catalogIndexModel: showsIndex ? model : nil,
+                tvControls: tvControls(model)
             ) { _ in
                 // Keep the Downloaded status in the scrolling document. Its intrinsic text
                 // height must not become a minimum height for the Mac split-view column.
@@ -496,12 +481,7 @@ struct DulcetLibrarySongsPage: View {
                             store.playSongs(from: model, sourceName: sourceName)
                         } shuffle: { shuffle(model) }
                     }
-#else
-#if os(tvOS)
-                    if !downloaded {
-                        DulcetLibraryCategoryControls(category: "songs", songsOrder: model.window?.songsOrder)
-                    }
-#endif
+#elseif os(macOS)
                     shuffleAll(model).buttonStyle(.dulcetProminent)
 #endif
                 }
@@ -552,6 +532,7 @@ struct DulcetLibrarySongsPage: View {
                 store.playSong(track, in: window, of: model.query, sourceName: sourceName)
             }
         }
+        .dulcetTakesFocusOnArrival(isEnabled: window.leadingOffset + index == 0)
         .id(item.id)
         .dulcetReaderRow(index, in: model)
         .dulcetSongRowSeparator(above: isSeparated, songRowShowingIndex: true, artwork: true)
