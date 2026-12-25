@@ -271,6 +271,10 @@ internal class DiscoverAccount(
             reader.checkConfined()
             visibleHome=false
             cancelHomeLoads()
+            if(shelves.any {it.loading}) {
+                shelves=shelves.map {it.copy(loading=false)}
+                publish()
+            }
         }
         override fun refreshHome() = loadHome(HomeLoad.Refresh)
 

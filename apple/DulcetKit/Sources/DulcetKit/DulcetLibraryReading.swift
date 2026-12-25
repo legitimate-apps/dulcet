@@ -1091,7 +1091,7 @@ public final class DulcetLibrarySession {
         lastReachable = nil
     }
 
-    private static let failedWindowReconnectRearmLimit = 3
+    private static let failedWindowReconnectRearmLimit = 1
     private var failedWindowReconnectRearms = 0
 
     private func endRecoveryRetries() {
@@ -1115,6 +1115,11 @@ public final class DulcetLibrarySession {
     public func checkConnectionAfterPlaybackFailure() {
         guard isForeground else { return }
         scheduleRecoveryRetry()
+    }
+
+    fileprivate func noteWindowTransportFailure(_ window: DulcetLibraryWindowModel) {
+        guard foreground || window.forCar else { return }
+        noteSurfaceTransportFailure(from: DulcetReaderSurface(window))
     }
 
     /// A screen's read got no answer. The first failures ask for a reconnect at once, because the
@@ -1915,7 +1920,7 @@ public final class DulcetLibraryWindowModel {
         // which is being read; until then it is loading, not a list that begins at P.
         if self.window == nil, window.leadingOffset > 0, case .cached(.revalidating, _) = window.freshness { return }
         if window.freshness.isConnectionFailure, !(window.freshness.isOffline && session?.isReconnecting == true) {
-            session?.noteSurfaceTransportFailure(from: DulcetReaderSurface(self))
+            session?.noteWindowTransportFailure(self)
         } else if window.freshness.isRefusedSignIn {
             if self.window?.freshness.isRefusedSignIn != true { session?.onSignInRefused?() }
         } else if window.freshness == .live, self.window?.freshness != .live {
