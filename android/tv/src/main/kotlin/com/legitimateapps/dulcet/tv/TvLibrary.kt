@@ -175,6 +175,7 @@ import com.legitimateapps.dulcet.library.LibraryHomeRowSurface
 import com.legitimateapps.dulcet.library.LibraryLifecycle
 import com.legitimateapps.dulcet.library.LibraryObservation
 import com.legitimateapps.dulcet.library.LibraryConnectionState
+import com.legitimateapps.dulcet.library.isReading
 import com.legitimateapps.dulcet.library.LibrarySession
 import com.legitimateapps.dulcet.library.LibrarySubject
 import com.legitimateapps.dulcet.library.LibrarySurface
@@ -374,7 +375,7 @@ internal fun TvLibraryEntry(
     // A station is made on the server as it plays: without one there is nothing to start.
     val createStation = { rawId: String, title: String, first: AndroidLibraryItem.Track? ->
         startTvStation(context, session.radio, AndroidRadioStation.ofArtist(rawId, title), plays, first?.toTrack(account.providerInstanceId))
-    }.takeIf { connected is LibraryConnectionState.Online }
+    }.takeIf { connected.isReading }
     // The library screens are lists and grids, not Surfaces: paint the background and set the content
     // colour here, or every uncoloured heading falls back to black on the dark background.
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)
@@ -1501,7 +1502,7 @@ private fun TvBrowseGrid(account: SearchAccount, session: LibrarySession, surfac
         item(span = { GridItemSpan(maxLineSpan) }) {
             Column(verticalArrangement = Arrangement.spacedBy(TvSpacing.s)) {
                 val filtered = filters?.filter?.takeIf {
-                    settledEmpty && it.isNotBlank() && it != "all" && !filters.category.endsWith("playlists")
+                    settledEmpty && it.isNotBlank() && it != "all"
                 }
                 TvPageHeader(rows?.title ?: stringResource(title), listSpacing = when {
                     filtered != null || !settledEmpty && controls != null -> TvSpacing.l
@@ -1515,7 +1516,7 @@ private fun TvBrowseGrid(account: SearchAccount, session: LibrarySession, surfac
                     val message = when (filtered) {
                         "favorites" -> empty.filtered ?: empty.plain
                         "downloaded" -> empty.downloaded ?: empty.plain
-                        else -> empty.plain
+                        else -> empty.filtered ?: empty.plain
                     }
                     when {
                         filtered != null ->
@@ -2412,7 +2413,7 @@ private fun TvPlaylistsGrid(account: SearchAccount, session: LibrarySession, nav
         }
     }
     TvBrowseGrid(account, session, surface, "library.playlists", R.string.tv_library_playlists,
-        empty = TvEmptyCopy(stringResource(R.string.tv_empty_playlists), null, null,
+        empty = TvEmptyCopy(stringResource(R.string.tv_empty_playlists), stringResource(R.string.tv_search_empty), null,
             hint = stringResource(R.string.tv_empty_playlists_hint), icon = TvEmptyIcons.Playlists),
         emptyActionLabel = stringResource(R.string.tv_new_playlist), onEmptyAction = { creating = true },
         filters = filters,

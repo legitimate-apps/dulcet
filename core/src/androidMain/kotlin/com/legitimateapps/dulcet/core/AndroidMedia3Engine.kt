@@ -252,8 +252,14 @@ internal class AndroidMedia3Engine(
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-            val id = current?.attemptId ?: return
-            if (terminal || released) return
+            if (released) return
+            val id = current?.attemptId
+            if (id == null || terminal) {
+                if (reason != Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) {
+                    onSystemPlayWhenReady(playWhenReady)
+                }
+                return
+            }
             confirmPosition()
             lastPosition = player.currentPosition.coerceAtLeast(0)
             status = if (playWhenReady) PlaybackObservationStatus.Ready else PlaybackObservationStatus.Paused

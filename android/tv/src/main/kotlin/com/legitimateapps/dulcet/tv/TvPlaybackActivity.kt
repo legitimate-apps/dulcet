@@ -178,14 +178,21 @@ internal interface TvPlayerActions {
     fun clearUpcoming(): Boolean
 }
 
-private class ControllerActions(private val controller: AndroidPlaybackController) : TvPlayerActions {
+private class ControllerActions(
+    private val controller: AndroidPlaybackController,
+    private val context: android.content.Context,
+) : TvPlayerActions {
     override fun togglePlayPause() = controller.togglePlayPause()
     override fun previous() = controller.skipToPrevious()
     override fun next() = controller.next()
     override fun setShuffle(enabled: Boolean) = controller.setShuffle(enabled)
     override fun cycleRepeatMode() = controller.cycleRepeatMode()
     override fun seek(positionMilliseconds: Long) = controller.seek(positionMilliseconds)
-    override fun jumpTo(queueEntryId: String) = controller.jumpTo(queueEntryId)
+    override fun jumpTo(queueEntryId: String) {
+        if (!controller.jumpTo(queueEntryId) && controller.state.value.queue.any { it.queueEntryId == queueEntryId }) {
+            android.widget.Toast.makeText(context, SharedR.string.library_plays_on_reconnect, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
     override fun moveEntry(queueEntryId: String, toIndex: Int) = controller.moveEntry(queueEntryId, toIndex)
     override fun removeEntry(queueEntryId: String) = controller.removeEntry(queueEntryId)
     override fun clearUpcoming() = controller.clearUpcoming()
@@ -246,7 +253,7 @@ internal fun TvNowPlaying(account: SearchAccount?, state: AndroidPlaybackState, 
     } else {
         null
     }
-    TvNowPlayingScreen(account, state, remember(playback) { playback?.let(::ControllerActions) }, favourite, lyrics, saved,
+    TvNowPlayingScreen(account, state, remember(playback, context) { playback?.let { ControllerActions(it, context) } }, favourite, lyrics, saved,
         listening = playback?.let { controller -> { TvListeningSessionButton(state, controller::setAutoplay,
             controller::setSleepTimer, controller::setCrossfade, rating) } },
         request = current?.takeIf { it.service != null }?.let { track -> { TvSongRequest(wishlist, track) } })

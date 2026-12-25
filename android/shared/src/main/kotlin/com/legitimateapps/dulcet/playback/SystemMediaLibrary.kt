@@ -133,6 +133,52 @@ internal class SystemMediaLibrary(
         }
     }
 
+    override fun onPlaybackResumption(
+        mediaSession: MediaSession,
+        controller: MediaSession.ControllerInfo,
+        isForPlayback: Boolean,
+    ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+        val player = playback()
+            ?: return Futures.immediateFailedFuture(IllegalStateException(context.getString(R.string.car_error_sign_in)))
+        val state = player.state.value
+        val entry = (state.currentIndex ?: state.queue.lastIndex.takeIf { it >= 0 })?.let(state.queue::getOrNull)
+            ?: return Futures.immediateFailedFuture(IllegalStateException(context.getString(R.string.car_error_nothing_playable)))
+        val track = entry.track
+        val savedPrefs = context.getSharedPreferences("dulcet.widget", Context.MODE_PRIVATE)
+        val hasSavedDisplay = savedPrefs.getBoolean("hasSession", false)
+        val title = state.title.ifBlank { track.title }.ifBlank {
+            if (hasSavedDisplay) savedPrefs.getString("title", null).orEmpty() else ""
+        }.ifBlank { context.getString(com.legitimateapps.dulcet.core.R.string.playback_untitled) }
+        val artist = state.artist ?: track.artist ?: if (hasSavedDisplay) {
+            savedPrefs.getString("subtitle", null)?.takeIf { it.isNotBlank() }
+        } else null
+        val album = state.album ?: track.album
+        val meta = MediaMetadata.Builder()
+            .setTitle(title)
+            .setArtist(artist)
+            .setAlbumTitle(album)
+            .setSubtitle(artist ?: album)
+            .setIsPlayable(true)
+            .setIsBrowsable(false)
+            .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+        (state.durationMilliseconds ?: track.durationMilliseconds)?.let(meta::setDurationMs)
+        SystemArtworkProvider.coverUri(context, track.providerInstanceId, state.artworkKey ?: track.artworkKey)?.let(meta::setArtworkUri)
+        val item = MediaItem.Builder()
+            .setMediaId(entry.queueEntryId)
+            .setMediaMetadata(meta.build())
+            .build()
+        if (isForPlayback) {
+            openConnectionForPlayback { error -> player.abortHeldContact(error) }
+        }
+        return Futures.immediateFuture(
+            MediaSession.MediaItemsWithStartPosition(
+                listOf(item),
+                0,
+                state.positionMilliseconds.coerceAtLeast(0L),
+            ),
+        )
+    }
+
     override fun onGetLibraryRoot(
         session: MediaLibrarySession, browser: MediaSession.ControllerInfo, params: MediaLibraryService.LibraryParams?,
     ): ListenableFuture<LibraryResult<MediaItem>> {
@@ -539,6 +585,20 @@ internal class SystemMediaLibrary(
     private fun hasSavedAccount(): Boolean = runCatching { AndroidAccountCredentialStore(context).load() }.getOrNull() != null
     private fun verifiedAccountId(): String = accountId?.takeIf { AndroidAccountCredentialStore(context).activeAccountId() == it } ?: throw CarError(signInError())
     private fun isOnline(reader: AndroidLibraryReader): Boolean = isNetworkAvailable() && reader.isServerReachable
+
+    internal fun openConnectionForPlayback(onFailed: (DomainError?) -> Unit): Boolean {
+        if (accountId?.let(SavedAccountConnection::isConnected) == true) return true
+        val account = try { AndroidAccountCredentialStore(context).load() } catch (_: CredentialStoreException) { return false } ?: return false
+        if (account.id in SavedAccountConnection.waitingForReconnect.value) return false
+        if (SavedAccountConnection.isConnected(account.id)) return true
+        val active = reader() ?: return false
+        if (isNetworkAvailable()) {
+            active.reconnect { outcome ->
+                if (!outcome.epochRead) onFailed(outcome.error)
+            }
+        }
+        return true
+    }
 
     private fun reader(): AndroidLibraryReader? {
         val account = try { AndroidAccountCredentialStore(context).load() } catch (_: CredentialStoreException) { return null } ?: return null

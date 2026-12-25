@@ -80,8 +80,10 @@ class PhoneDiscoverArtworkTest {
             else DiscoverResult.Value(cover)
         }
         show()
-        waitOnMain("second artwork read after failure", timeoutMillis = 15_000, compose = compose) { source.artworkReads.size == 2 }
-        assertEquals(before + 1, ArtworkImages.activity().painted, "the second read's cover is on screen")
+        waitOnMain("the second read's cover on screen", timeoutMillis = 15_000, compose = compose) {
+            ArtworkImages.activity().painted == before + 1
+        }
+        assertEquals(2, source.artworkReads.size)
     }
 
     @Test fun anAnswerThatThereIsNoCoverIsNotAskedAgain() {

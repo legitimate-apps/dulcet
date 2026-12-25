@@ -1716,6 +1716,110 @@ class AndroidPlaybackControllerTest {
         }
     }
 
+    @Test fun becomingNoisyOrFocusLossWhileFetchingNextTrackKeepsItPaused() {
+        for (reason in listOf(
+            androidx.media3.common.Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY,
+            androidx.media3.common.Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS,
+        )) {
+            val releaseSecond = kotlinx.coroutines.CompletableDeferred<Unit>()
+            Fixture(loadSong = { id ->
+                if (id == "b") releaseSecond.await()
+                song(id)
+            }).use { f ->
+                f.controller.playQueue(album("a", "b"), 0, AndroidQueueSource.Album, "Album", "album-id")
+                assertTrue(f.probe.requested)
+                f.controller.next()
+                // Outgoing track is stopped while fetching "b" (engine has no current attempt).
+                f.probe.systemPause(reason)
+                releaseSecond.complete(Unit)
+                assertEquals(listOf("a", "b"), f.prepared.map { it.itemId.rawId })
+                assertFalse(f.probe.requested, "Fetching song must stay paused after $reason")
+                assertFalse(f.controller.state.value.playWhenReady)
+                f.controller.play()
+                assertTrue(f.probe.requested, "Explicit Play brings playback back")
+            }
+        }
+    }
+
+    @Test fun playWhileResolvingANewSelectionNeverUnpausesTheOldPausedTrack() {
+        val releaseNew = kotlinx.coroutines.CompletableDeferred<Unit>()
+        Fixture(loadSong = { id ->
+            if (id == "b") {
+                releaseNew.await()
+                throw AndroidPlaybackIOException(DomainError.Transport.Unreachable)
+            }
+            song(id)
+        }).use { f ->
+            f.controller.playQueue(album("a"), 0, AndroidQueueSource.Album, "Album A", "album-a")
+            f.controller.pause()
+            assertFalse(f.probe.requested)
+            assertFalse(f.controller.state.value.playWhenReady)
+            val titleBefore = f.controller.state.value.title
+
+            f.controller.playQueue(album("b"), 0, AndroidQueueSource.Album, "Album B", "album-b")
+            // Mirrors Media3 calling play() immediately after onSetMediaItems while resolution is still suspended.
+            f.controller.play()
+            assertFalse(f.probe.requested, "Old paused track must not unpause while new selection resolves")
+            assertFalse(f.controller.state.value.playWhenReady)
+
+            releaseNew.complete(Unit)
+            assertFalse(f.probe.requested, "Old paused track must stay paused when new selection fails")
+            assertFalse(f.controller.state.value.playWhenReady)
+            assertEquals(titleBefore, f.controller.state.value.title)
+            assertEquals(listOf("a"), f.prepared.map { it.itemId.rawId })
+        }
+
+        val releaseGood = kotlinx.coroutines.CompletableDeferred<Unit>()
+        Fixture(loadSong = { id ->
+            if (id == "b") releaseGood.await()
+            song(id)
+        }).use { f ->
+            f.controller.playQueue(album("a"), 0, AndroidQueueSource.Album, "Album A", "album-a")
+            f.controller.pause()
+            f.controller.playQueue(album("b"), 0, AndroidQueueSource.Album, "Album B", "album-b")
+            f.controller.play()
+            assertFalse(f.probe.requested, "Old paused track must stay silent while new track loads")
+            releaseGood.complete(Unit)
+            assertEquals(listOf("a", "b"), f.prepared.map { it.itemId.rawId })
+            assertTrue(f.probe.requested, "New track plays once resolved")
+            assertTrue(f.controller.state.value.playWhenReady)
+        }
+    }
+
+    @Test fun jumpingToAnUnavailableOrMissingQueueEntryLeavesCurrentTrackPlaying() {
+        val file = java.io.File.createTempFile("dulcet-jump-local", ".wav")
+        val downloads = object : AndroidLocalPlaybackSource {
+            override fun isLocallyPlayable(rawId: String) = rawId == "down"
+            override suspend fun localPlan(rawId: String) = if (rawId != "down") null else LocalPlaybackPlan(
+                DownloadId("download:down"), DownloadIdentity(OWNER, "down", DownloadIdentity.ORIGINAL_PROFILE),
+                AudioContainer.Wav, 44, file.path)
+        }
+        try {
+            Fixture(localPlans = downloads).use { f ->
+                f.controller.playQueue(album("down", "net"), 0, AndroidQueueSource.Album, "Album", "album-id")
+                assertTrue(f.probe.requested)
+                f.probe.state = androidx.media3.common.Player.STATE_READY
+                f.probe.events()
+                f.controller.setNetworkAvailable(false)
+                val secondId = f.controller.state.value.queue[1].queueEntryId
+
+                assertFalse(f.controller.jumpTo(secondId), "Jumping to a non-downloaded entry offline must be refused")
+                assertTrue(f.probe.requested, "Current downloaded track must keep playing")
+                assertTrue(f.controller.state.value.playWhenReady)
+                assertEquals(0, f.controller.state.value.currentIndex)
+                assertEquals("Ready", f.controller.state.value.phase)
+                assertNull(f.controller.state.value.error)
+
+                assertFalse(f.controller.jumpTo("missing-entry"), "Jumping to a removed entry must be refused")
+                assertTrue(f.probe.requested, "Current track must keep playing after jumping to a missing entry")
+                assertEquals(0, f.controller.state.value.currentIndex)
+                assertEquals("Ready", f.controller.state.value.phase)
+            }
+        } finally {
+            file.delete()
+        }
+    }
+
     @Test fun anUnplayableFormatIsTranscodedAndItsStreamIsNotSeekable() {
         Fixture(loadSong = { id -> song(id, suffix = "wma") }).use { f ->
             f.controller.playSong(OWNER, "wma-song", "Legacy format")

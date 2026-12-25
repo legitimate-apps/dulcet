@@ -1083,7 +1083,7 @@ public class AndroidPlaybackController internal constructor(
                 if (!downloaded && knownOffline && !shuffle) {
                     android.util.Log.d("DulcetPlayQueue", "refused offline generation=$generation")
                     if (generation == requestGeneration) {
-                        wantsPlay = previousWantsPlay; failure = DomainError.Transport.Unreachable; publish()
+                        dropHeldAdditions(); wantsPlay = wantsPlay && previousWantsPlay; failure = DomainError.Transport.Unreachable; publish()
                     }
                     return@launch
                 }
@@ -1132,28 +1132,79 @@ public class AndroidPlaybackController internal constructor(
             // is of a queue nobody is waiting for.
             catch (error: AndroidPlaybackIOException) {
                 android.util.Log.d("DulcetPlayQueue", "failed playback-io current=${generation == requestGeneration}")
-                if (generation == requestGeneration) { dropHeldAdditions(); failure = error.error; publish() }
+                if (generation == requestGeneration) { dropHeldAdditions(); wantsPlay = wantsPlay && previousWantsPlay; failure = error.error; publish() }
             } catch (_: Exception) {
                 android.util.Log.d("DulcetPlayQueue", "failed unexpected current=${generation == requestGeneration}")
-                if (generation == requestGeneration) { dropHeldAdditions(); failure = DomainError.Transport.Unreachable; publish() }
+                if (generation == requestGeneration) { dropHeldAdditions(); wantsPlay = wantsPlay && previousWantsPlay; failure = DomainError.Transport.Unreachable; publish() }
             }
         }
     }
 
+    public val isServerIdentityRejected: Boolean
+        get() = AndroidServerIdentity.isRejected(account.providerInstanceId)
+
+    /** Whether a Play press can enter buffering or playback right now rather than stalling idle. */
+    public fun canStartFromMediaButton(): Boolean {
+        if (closed) return false
+        val snapshot = queue.snapshot()
+        if (snapshot.entries.isEmpty()) return false
+        if (activePlan != null || startJob?.isActive == true || resolution?.isActive == true) return true
+        if (heldStart != null && !contactOpen()) return networkAvailable && !isServerIdentityRejected
+        val index = (snapshot.currentIndex ?: snapshot.entries.lastIndex).coerceIn(0, snapshot.entries.lastIndex)
+        return networkAvailable || localPlans?.isLocallyPlayable(snapshot.entries[index].itemId.rawId) == true
+    }
+
+    /** Stops waiting for server contact when a headless reconnect finished without opening it. */
+    public fun abortHeldContact(error: DomainError? = null) {
+        if (!live() || contactOpen()) return
+        val directive = currentStartDirective ?: return
+        if (startJob?.isActive != true) return
+        requestGeneration++
+        startJob?.cancel()
+        startJob = null
+        currentStartDirective = null
+        heldStart = directive.copy(shouldAutoPlay = false)
+        wantsPlay = false
+        needsReconnect = true
+        if (error != null) failure = error
+        waitingGuard.release()
+        publish()
+    }
+
     public fun play() {
         if (!live()) return
+        val resolving = resolution?.takeIf { it.isActive }
+        if (resolving != null) {
+            // A new selection is still being fetched: keep the wish to play without unpausing the outgoing track.
+            if (!waitingGuard.isActive) startWakeLock.hold().let { hold ->
+                resolving.invokeOnCompletion { startWakeLock.release(hold) }
+            }
+            wantsPlay = true; syncDataSourcePaused(); recordPlayRequested()
+            if (activePlan == null) publish()
+            return
+        }
         if (activePlan == null) {
-            val starting = startJob?.takeIf { it.isActive } ?: resolution?.takeIf { it.isActive }
+            val starting = startJob?.takeIf { it.isActive }
             if (starting != null) {
                 // Pause let go of the CPU, and a start begun while paused never held it.
                 if (!waitingGuard.isActive) startWakeLock.hold().let { hold ->
                     starting.invokeOnCompletion { startWakeLock.release(hold) }
                 }
-                wantsPlay = true; syncDataSourcePaused(); recordPlayRequested(); return
+                wantsPlay = true; syncDataSourcePaused(); recordPlayRequested(); publish(); return
             }
             if (routeRecoveryJob?.isActive == true && wantsPlay) return
             if (refuseForeignQueue()) return
             if (heldStart != null && !contactOpen()) {
+                if (serverContact?.isChosen() == true && networkAvailable && !isServerIdentityRejected) {
+                    val held = heldStart!!
+                    heldStart = null
+                    wantsPlay = true
+                    syncDataSourcePaused()
+                    recordPlayRequested()
+                    start(held.copy(shouldAutoPlay = true))
+                    publish()
+                    return
+                }
                 // The entry needs the server, which waits for the person (§13.1): say so, send nothing.
                 needsReconnect = true; publish(); return
             }
@@ -1305,10 +1356,13 @@ public class AndroidPlaybackController internal constructor(
     }
 
     /** Plays the Up Next entry the user picked. Addressed by entry identity, never by row index. */
-    public fun jumpTo(queueEntryId: String) {
-        if (!live() || refuseForeignQueue()) return
+    public fun jumpTo(queueEntryId: String): Boolean {
+        if (!live() || refuseForeignQueue()) return false
+        val result = queue.jumpTo(QueueEntryId(queueEntryId))
+        if (result.startDirective == null) return false
         wantsPlay = true
-        transition(queue.jumpTo(QueueEntryId(queueEntryId)))
+        transition(result)
+        return true
     }
 
     /**
