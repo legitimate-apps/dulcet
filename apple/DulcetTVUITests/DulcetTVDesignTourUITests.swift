@@ -1102,25 +1102,25 @@ final class DulcetTVDesignTourUITests: XCTestCase {
             self.typeByRemote(server.url, into: address, in: app)
                 && self.setLocalHTTPByRemote(app, on: false)
                 && self.pressByRemote(retry, in: app, name: "Try Again")
-                && self.element(labelPrefix: "Local HTTP Is Not Allowed", in: app).waitForExistence(timeout: 15)
+                && self.element(labelPrefix: "This Address Isn’t Encrypted", in: app).waitForExistence(timeout: 15)
         }
         step("connection-error-transport", app) {
             self.setLocalHTTPByRemote(app, on: true)
                 && self.typeByRemote("http://127.0.0.1:\(refused.port)", into: address, in: app)
                 && self.pressByRemote(retry, in: app, name: "Try Again")
-                && self.element(labelPrefix: "The Server Could Not Be Reached", in: app).waitForExistence(timeout: 45)
+                && self.element(labelPrefix: "Can’t Reach the Server", in: app).waitForExistence(timeout: 45)
         }
         step("connection-error-authentication", app) {
             self.typeByRemote(server.url, into: address, in: app)
                 && self.typeByRemote(server.password + "-wrong", into: password, in: app, secure: true)
                 && self.pressByRemote(retry, in: app, name: "Try Again")
-                && self.element(labelPrefix: "The Username or Password Was Not Accepted", in: app).waitForExistence(timeout: 45)
+                && self.element(labelPrefix: "Wrong Username or Password", in: app).waitForExistence(timeout: 45)
         }
         step("connection-error-protocol", app) {
             self.typeByRemote(server.url + "/app", into: address, in: app)
                 && self.typeByRemote(server.password, into: password, in: app, secure: true)
                 && self.pressByRemote(app.buttons["Sign In Again"].firstMatch, in: app, name: "Sign In Again")
-                && self.element(labelPrefix: "This Is Not an OpenSubsonic Endpoint", in: app).waitForExistence(timeout: 45)
+                && self.element(labelPrefix: "This Isn’t a Music Server Dulcet Knows", in: app).waitForExistence(timeout: 45)
         }
         step("connection-error-server", app) {
             guard let proxy = self.faultProxy(),
@@ -1128,7 +1128,7 @@ final class DulcetTVDesignTourUITests: XCTestCase {
             defer { _ = proxy.control("POST", "state=off") }
             return self.typeByRemote(proxy.url, into: address, in: app)
                 && self.pressByRemote(retry, in: app, name: "Try Again")
-                && self.element(labelPrefix: "The Server Rejected Account Setup", in: app).waitForExistence(timeout: 45)
+                && self.element(labelPrefix: "The Server Couldn’t Sign You In", in: app).waitForExistence(timeout: 45)
         }
         step("connection-error-tls", app) {
             guard let tlsURL = ProcessInfo.processInfo.environment["DULCET_DESIGN_TOUR_BAD_TLS_URL"],

@@ -119,7 +119,7 @@ final class DulcetTVAccountConnectStatesUITests: XCTestCase {
         guard typeByRemote(server.url, into: addressField, in: app),
               setLocalHTTPByRemote(app, on: false),
               pressByRemote(tryAgain, in: app, name: "Try Again") else { return }
-        let plaintextRefused = element(labelPrefix: "Local HTTP Is Not Allowed", in: app)
+        let plaintextRefused = element(labelPrefix: "This Address Isn’t Encrypted", in: app)
         guard plaintextRefused.waitForExistence(timeout: 15) else {
             XCTFail("Plain HTTP without the consent must show the security error: " + app.debugDescription)
             return
@@ -131,7 +131,7 @@ final class DulcetTVAccountConnectStatesUITests: XCTestCase {
         guard setLocalHTTPByRemote(app, on: true),
               typeByRemote(refusedURL, into: addressField, in: app),
               pressByRemote(tryAgain, in: app, name: "Try Again") else { return }
-        let unreachable = element(labelPrefix: "The Server Could Not Be Reached", in: app)
+        let unreachable = element(labelPrefix: "Can’t Reach the Server", in: app)
         guard unreachable.waitForExistence(timeout: 45), tryAgain.waitForExistence(timeout: 5) else {
             XCTFail("A refused connection must show the transport error: " + app.debugDescription)
             return
@@ -143,7 +143,7 @@ final class DulcetTVAccountConnectStatesUITests: XCTestCase {
               typeByRemote(server.password + "-wrong", into: app.secureTextFields["dulcet.account-connect.password"].firstMatch,
                            in: app, secure: true),
               pressByRemote(tryAgain, in: app, name: "Try Again") else { return }
-        let rejected = element(labelPrefix: "The Username or Password Was Not Accepted", in: app)
+        let rejected = element(labelPrefix: "Wrong Username or Password", in: app)
         guard rejected.waitForExistence(timeout: 45) else {
             XCTFail("A wrong password must show the server's authentication answer: " + app.debugDescription)
             return
@@ -155,7 +155,7 @@ final class DulcetTVAccountConnectStatesUITests: XCTestCase {
         guard typeByRemote(server.url + "/app", into: addressField, in: app),
               typeByRemote(server.password, into: passwordField, in: app, secure: true),
               pressByRemote(app.buttons["Sign In Again"].firstMatch, in: app, name: "Sign In Again") else { return }
-        let notOpenSubsonic = element(labelPrefix: "This Is Not an OpenSubsonic Endpoint", in: app)
+        let notOpenSubsonic = element(labelPrefix: "This Isn’t a Music Server Dulcet Knows", in: app)
         guard notOpenSubsonic.waitForExistence(timeout: 45) else {
             XCTFail("The web-player address must show the protocol error: " + app.debugDescription)
             return
@@ -170,7 +170,7 @@ final class DulcetTVAccountConnectStatesUITests: XCTestCase {
         afterTest.append { _ = proxy.control("POST", "state=off") }
         guard typeByRemote(proxy.url, into: addressField, in: app),
               pressByRemote(tryAgain, in: app, name: "Try Again") else { return }
-        let serverRejected = element(labelPrefix: "The Server Rejected Account Setup", in: app)
+        let serverRejected = element(labelPrefix: "The Server Couldn’t Sign You In", in: app)
         guard serverRejected.waitForExistence(timeout: 45) else {
             XCTFail("An OpenSubsonic server error must show the server error: " + app.debugDescription)
             return
