@@ -1,8 +1,10 @@
 package com.legitimateapps.dulcet.core
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 internal enum class ArtworkSizeBucket(val pixels: Int) {
     Px96(96),
@@ -148,9 +150,16 @@ private class SharedArtworkEndpointTransportFactory(
     private val logSink: LogSink?,
     private val hostResolver: HostResolver,
 ) {
+    private class Held(
+        val credentials: AuthenticatedEndpointCredentials,
+        val client: AuthenticatedEndpointClient,
+    ) {
+        var requests = 0
+        var retired = false
+    }
+
     private val lock = Mutex()
-    private var cachedCredentials: AuthenticatedEndpointCredentials? = null
-    private var cachedClient: AuthenticatedEndpointClient? = null
+    private var cached: Held? = null
 
     fun transportFor(request: ArtworkFetchRequest): ArtworkEndpointTransport {
         val credentials = AuthenticatedEndpointCredentials(
@@ -160,29 +169,43 @@ private class SharedArtworkEndpointTransportFactory(
             allowLocalHttp = request.allowLocalHttp,
         )
         return ArtworkEndpointTransport { parameters ->
-            val client = lock.withLock {
-                if (cachedCredentials == credentials && cachedClient != null) {
-                    cachedClient!!
+            val held = lock.withLock {
+                val current = cached
+                if (current != null && current.credentials == credentials) {
+                    current
                 } else {
-                    AuthenticatedEndpointClient(
-                        credentials = credentials,
-                        operationName = "artwork.fetch",
-                        saltSource = saltSource,
-                        logSink = logSink,
-                        hostResolver = hostResolver,
-                    ).also {
-                        cachedCredentials = credentials
-                        cachedClient = it
+                    if (current != null) {
+                        current.retired = true
+                        if (current.requests == 0) current.client.close()
+                    }
+                    Held(
+                        credentials,
+                        AuthenticatedEndpointClient(
+                            credentials = credentials,
+                            operationName = "artwork.fetch",
+                            saltSource = saltSource,
+                            logSink = logSink,
+                            hostResolver = hostResolver,
+                        ),
+                    ).also { cached = it }
+                }.also { it.requests += 1 }
+            }
+            try {
+                val response = held.client.request("getCoverArt", parameters)
+                ArtworkEndpointResponse(
+                    statusCode = response.statusCode,
+                    body = response.body,
+                    redactedUrl = response.redactedUrl,
+                    cacheControl = response.headers.cacheControl,
+                )
+            } finally {
+                withContext(NonCancellable) {
+                    lock.withLock {
+                        held.requests -= 1
+                        if (held.retired && held.requests == 0) held.client.close()
                     }
                 }
             }
-            val response = client.request("getCoverArt", parameters)
-            ArtworkEndpointResponse(
-                statusCode = response.statusCode,
-                body = response.body,
-                redactedUrl = response.redactedUrl,
-                cacheControl = response.headers.cacheControl,
-            )
         }
     }
 }

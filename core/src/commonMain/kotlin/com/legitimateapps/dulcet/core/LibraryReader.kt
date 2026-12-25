@@ -560,6 +560,10 @@ internal class LibraryReader(
     var foreground: Boolean = false
         private set
 
+    /** True after [setForeground] reported the background, until the app returns to the foreground. */
+    internal var inBackground: Boolean = false
+        private set
+
     /**
      * Why an offline reader that the platform reports reachable is not coming back by itself: its
      * last reconnect failed in a way no timer retries — the server refused it (authentication,
@@ -1058,6 +1062,9 @@ internal class LibraryReader(
         scanWatch?.cancel()
         scanWatch = null
         if (!foreground) {
+            inBackground = true
+            lookAhead.cancelAll()
+            wholeAlbums.stop()
             reconnectRetry?.cancel()
             reconnectRetry = null
             serverProbe?.cancel()
@@ -1070,6 +1077,8 @@ internal class LibraryReader(
             setServerUnreachable(false, republish = true, answered = false)
             return
         }
+        inBackground = false
+        if (online && !networkConstrained) wholeAlbums.goOn()
         failedReadRetryDelayMillis = config.reconnectRetryInitialMillis
         val asksAtOnce = wasUnreachable
         wasUnreachable = false

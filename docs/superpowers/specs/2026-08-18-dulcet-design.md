@@ -5109,7 +5109,7 @@ the next viewport-height beyond it, most-central first, subject to all of:
   §16.10 — not the summary's epoch);
 - the 24 count includes reads still running from an earlier, overlapping settle, so a sequence of
   small scrolls never has more than 24 outstanding;
-- online only, and not on a network the platform reports as constrained or expensive (Low Data Mode,
+- online only, in the foreground, and not on a network the platform reports as constrained or expensive (Low Data Mode,
   a metered connection);
 - cancelled as soon as its album leaves the look-ahead region.
 
@@ -8999,6 +8999,22 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-25: Library mobile data and battery while locked and in the car (§16.11, §16.13, §16.14, §29.9, §29.10).**
+A network change while the phone's own screens are not in front still flushes waiting changes at once, but re-reads only
+what the car shows; phone pages are marked stale and revalidated when the app returns to the foreground, where the
+60-second rule applies to unpaged lists and open details as well. Returning to the foreground runs one reconnect rather
+than two. Discover shelves and wishes are read only for pages on screen and end when leaving the page; Discover keeps its
+30-minute freshness across reconnects and prefetches off-screen covers only on unmetered networks. CarPlay tabs are read
+when opened and hidden tabs are skipped on reconnect. Listen Now shelves a server does not offer answer empty locally
+without a ping. Dead-spot probes and foreground recovery stay prompt for the first two minutes (up to 4 s and 3 s) and
+then back off to 30 s while CarPlay keeps 12 s, with a returning network asking at once; silent-connection pings back off
+to 5 s and reset to 1 s when the network generation moves, and Discover wish polling runs only in the foreground.
+Downloaded-album rechecks, missing My Library artist pictures and full-catalog Songs walks wait for an unmetered network;
+servers without `lastScan` skip periodic downloaded-album rechecks; and removing one song from My Library adopts the
+server's clock from the `size=1` probe without a full walk when the totals and `songSet` fit. `WholeAlbumList` and
+`DetailLookAhead` stop when the app goes to the background, and a replaced cover-art session is closed once its in-flight
+requests finish.
 
 **2026-12-25 — An open page follows a server that is still adding music (§16.11).** OBSERVED on Android with a new server of
 2,660 songs: somebody who signed in while it had none kept an empty Library after the first 101 were there, because the scan
