@@ -160,7 +160,7 @@ With `devices` and without `account`, `/me/tokens` shows and ends only what is a
 It is apart from OAuth on purpose: no client can ask for such a key with a scope, and no page takes a password for one, so
 nobody can be sent a link to it.
 
-Before each use an app asks `/.well-known/dulcet` who answers, and sends the key only to the server whose `instanceId` the key came with. That id is
+When it connects, and before each request about devices, an app asks `/.well-known/dulcet` who answers, and sends the key only to the server whose `instanceId` the key came with. That id is
 public: over plain HTTP a machine that copies it, or one that listens, still gets the key. Only HTTPS prevents that.
 
 **The same key opens `/rest`** on a server that serves OpenSubsonic too: `Authorization: Bearer dulcet_dk_…` with `v`, `c` and `f`,

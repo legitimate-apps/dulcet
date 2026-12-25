@@ -56,7 +56,16 @@ struct RemovedDeviceTests {
         fail(answer)
         session.onSignInRefused?()
         #expect(connector.requests.count == before + 1)
-        #expect(store.readerConnectionIndicator()?.cause == (answer == .deviceRemoved ? .deviceRemoved : .signInRefused))
+        let cause: DulcetConnectionIndicator.Cause = answer == .deviceRemoved ? .deviceRemoved : .signInRefused
+        #expect(store.readerConnectionIndicator()?.cause == cause)
+        // The field waits for the new password. Typing it doesn't make the refusal go away: the server hasn't been asked again.
+        #expect(store.accountPassword.isEmpty && store.canTrySavedSignIn)
+        store.accountPassword = "new"
+        #expect(store.readerConnectionIndicator()?.cause == cause && !store.canTrySavedSignIn)
+        // With nothing typed, Sign In Again tries what is saved once more.
+        store.accountPassword = ""
+        store.submitAccountConnection()
+        #expect(connector.requests.count == before + 2 && connector.requests.last == saved)
     }
 
     /// Refused on the way to another server, whoever signs out would lose the one in use.
@@ -78,7 +87,7 @@ struct RemovedDeviceTests {
 
     /// On an open network anybody can make a server seem to say so. Over HTTPS nobody can, and it counts.
     @Test(arguments: ["http://192.0.2.5:4533", "https://music.example.invalid"])
-    func aRemovalThatMayBeForgedIsAskedAboutAgain(_ address: String) throws {
+    func aRemovalThatMayBeForgedIsAskedAboutAgain(_ address: String) async throws {
         let credentials = SavedServerMemoryCredentials(), session = DulcetLibrarySession(factory: nil)
         let saved = DulcetAccountConnectRequest(serverURL: address, username: "sam", password: self.saved.password, allowLocalHTTP: true)
         try credentials.save(saved, providerInstanceID: "here", serverIdentity: "")
@@ -87,20 +96,33 @@ struct RemovedDeviceTests {
         if connector.requests.isEmpty { store.submitAccountConnection() }
         fail(.deviceRemoved)
         let before = connector.requests.count, again = address.hasPrefix("http:") ? 1 : 0
-        func comeBack() { session.onConnectionEnvironmentChanged?(false, true); session.onConnectionEnvironmentChanged?(true, true) }
-        comeBack()
+        func comeBack() async {
+            session.onConnectionEnvironmentChanged?(false, true); session.onConnectionEnvironmentChanged?(true, true)
+            for _ in 0..<50 { await Task.yield() }
+        }
+        await comeBack()
         #expect(connector.requests.count == before + again && store.accountPassword.isEmpty)
-        if again == 1 { #expect(connector.requests.last == saved); fail(.deviceRemoved) }
-        #expect(store.readerConnectionIndicator()?.cause == .deviceRemoved)
+        // Asked unseen: away from home nothing answers, and the way out is still there.
+        #expect(store.offersSignOutWhileRefused)
+        if again == 1 { #expect(connector.requests.last == saved); fail(.transportUnreachable) }
+        for _ in 0..<50 { await Task.yield() }
+        #expect(store.readerConnectionIndicator()?.cause == .deviceRemoved && store.offersSignOutWhileRefused)
         store.accountPassword = "typed"
-        comeBack()
+        await comeBack()
         #expect(connector.requests.count == before + again && store.accountPassword == "typed")
+        store.accountPassword = ""
+        await comeBack()
+        guard again == 1 else { return }
+        // It was no removal after all.
+        connector.complete(.connected(.init(serverName: "Music", normalizedServerURL: saved.serverURL, canonicalUsername: "sam")))
+        for _ in 0..<50 { await Task.yield() }
+        #expect(connector.requests.suffix(2) == [saved, saved] && !store.offersSignOutWhileRefused)
     }
 
     /// The other device may know the same server by another address: the music here must neither go nor seem gone.
-    @Test(arguments: [(DulcetJoinedAddress.saved, true), (.saved, false), (.savedIsPlain, true), (.another, true)])
-    func signingInAgainThroughAnotherDeviceKeepsTheMusic(_ address: DulcetJoinedAddress, savedAddressWorks: Bool) async throws {
-        let isBack = address == .saved && savedAddressWorks
+    @Test(arguments: [(DulcetJoinedAddress.saved, "works"), (.saved, "is busy"), (.saved, "is gone"), (.savedIsPlain, "works"), (.another, "works")])
+    func signingInAgainThroughAnotherDeviceKeepsTheMusic(_ address: DulcetJoinedAddress, savedAddress: String) async throws {
+        let isBack = address == .saved && savedAddress != "is gone"
         let credentials = SavedServerMemoryCredentials()
         try credentials.save(saved, providerInstanceID: "here", serverIdentity: "home")
         let policy = DulcetAccountIdentityPolicy(samePrincipal: { $0 == $2 && $1 == $3 }, isReplacement: { _, _ in false }, joinedAddress: { _, identity, _ in
@@ -118,7 +140,8 @@ struct RemovedDeviceTests {
         if address == .saved {
             while connector.requests.last?.password != new.password { await Task.yield() }
             #expect(connector.requests.last?.serverURL == saved.serverURL)
-            if savedAddressWorks { connector.complete(.connected(.init(serverName: "Music", normalizedServerURL: saved.serverURL, canonicalUsername: "sam"))) }
+            if savedAddress == "works" { connector.complete(.connected(.init(serverName: "Music", normalizedServerURL: saved.serverURL, canonicalUsername: "sam"))) }
+            else if savedAddress == "is busy" { connector.complete(.failed(.init(kind: .knownServerError, serverName: "Music", title: "", message: "", recovery: "", automaticRetryFloor: .seconds(3)))) }
             else { fail(.transportUnreachable) }
         }
         let place = await looking.value

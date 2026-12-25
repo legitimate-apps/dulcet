@@ -696,6 +696,7 @@ public protocol DulcetSavedServerManaging: AnyObject {
     var savedServers: [DulcetSavedServer] { get }
     /// The server won't have the sign-in of the account in use here. What is kept of it can still be given up.
     var offersSignOutWhileRefused: Bool { get }
+    func canTrySavedSignIn(_ form: DulcetAccountConnectRequest) -> Bool
     var pendingDownloadRemovalCount: Int? { get }
     /// The saved server a timer retry is reconnecting to, while that retry runs, or nil.
     var quietReconnectServerName: String? { get }
@@ -781,6 +782,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     private var addingServer = false
     private var switchingToServerID: String?
     private var pendingConnection: (@MainActor () -> Void)?
+    private var refusalLook: Task<Void, Never>?
     /// The saved account the open question is about.
     private var questionedServerID: String?
     private var preSubmissionSnapshot: DulcetSnapshot?
@@ -1031,7 +1033,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                 self.reconnectReachable = reachable
                 self.playbackController?.setNetworkAvailable(reachable)
                 if !foreground || !reachable { self.cancelReconnectRetry() }
-                if !wasHere { self.tryRefusedKeyAgain() }
+                if !wasHere { self.looksAgainAfterRefusal() }
             }
             // The device library opens before any network work starts.
             librarySession.open(
@@ -1050,7 +1052,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                 self.reconnectForeground = foreground
                 self.reconnectReachable = reachable
                 self.playbackController?.setNetworkAvailable(reachable)
-                if !wasHere { self.tryRefusedKeyAgain() }
+                if !wasHere { self.looksAgainAfterRefusal() }
             }
         }
         playbackController?.setAuthenticationFailureHandler { [weak self] in self?.signInRefused() }
@@ -1158,19 +1160,25 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
               !currentSnapshot.accountConnection.isConnected,
               currentSnapshot.accountConnection != .connecting else { return }
         cancelReconnectRetry()
+        guard !activeAccountIsRefused else { looksAgainAfterRefusal(); return }
         submit(currentSnapshot.accountForm, inPlace: true, automatic: true, quiet: quietly)
     }
 
-    /// On an open network anybody can make a server seem to say that this device was removed. So over plain HTTP its own key is tried
-    /// once more whenever somebody comes back here, or the network does.
-    private func tryRefusedKeyAgain() {
+    /// A refusal may be over: a password can be good again, a proxy may have been in the way, and on an open network anybody can make a
+    /// server seem to say that this device was removed. So the saved sign-in is tried unseen when somebody comes back here, or the
+    /// network does; the refusal, and the way out of it, stay until it got in. Over HTTPS a device's own key that was refused is over.
+    private func looksAgainAfterRefusal() {
         let form = currentSnapshot.accountForm
         guard activeAccountIsRefused, reconnectForeground, reconnectReachable, pendingConnection == nil, accountRemovalStatus == .idle,
-              let saved = try? credentialStore?.load(), saved.holdsDeviceKey, !saved.serverURL.lowercased().hasPrefix("https://"),
-              // Not over something that was typed meanwhile.
-              form.password.isEmpty, form.serverURL == saved.serverURL, form.username == saved.username else { return }
-        savedReconnectEnabled = true
-        submit(saved, inPlace: true, automatic: true, quiet: true)
+              let saved = savedSignIn(for: form), !saved.holdsDeviceKey || !saved.serverURL.lowercased().hasPrefix("https://") else { return }
+        refusalLook?.cancel()
+        refusalLook = Task { [weak self] in
+            guard let self, await answer(to: saved) == .isIn, !Task.isCancelled,
+                  // Not over something that was typed meanwhile.
+                  savedSignIn(for: currentSnapshot.accountForm) == saved else { return }
+            savedReconnectEnabled = true
+            submit(saved, inPlace: true, automatic: true, quiet: true)
+        }
     }
 
     private func retrySavedReconnect(after failure: DulcetAccountFailurePresentation) {
@@ -1332,6 +1340,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             accountFormEdited(form)
         case let .submitAccountConnection(request):
             guard pendingConnection == nil else { return }
+            let request = savedSignIn(for: request) ?? request
             if currentSnapshot.accountConnection == .connecting, request == currentSnapshot.accountForm,
                !reconnectRetryRunsQuietly {
                 return // A manual reconnect joins the negotiation already running.
@@ -1490,8 +1499,22 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         }
         let failure = DulcetAccountErrorPresenter.presentation(for: .init(
             kind: .invalidCredentials, serverName: savedServerName ?? "", hasOwnKey: hasOwnKey))
-        publishInPlace(status: .failed(failure), form: currentSnapshot.accountForm)
+        publishInPlace(status: .failed(failure), form: openForPassword(currentSnapshot.accountForm, after: failure))
     }
+
+    /// A saved password that was refused doesn't stay in its field: whoever comes to sign in again only has to type the new one.
+    private func openForPassword(_ form: DulcetAccountConnectRequest, after failure: DulcetAccountFailurePresentation) -> DulcetAccountConnectRequest {
+        guard failure.kind == .invalidCredentials, let saved = try? credentialStore?.load(), saved == form else { return form }
+        return .init(serverURL: form.serverURL, username: form.username, password: "", allowLocalHTTP: form.allowLocalHTTP)
+    }
+
+    /// Sign In Again with nothing typed tries what is saved once more: the refusal may have been a proxy's, or a machine's in between.
+    private func savedSignIn(for form: DulcetAccountConnectRequest) -> DulcetAccountConnectRequest? {
+        guard form.password.isEmpty, activeAccountIsRefused, let saved = try? credentialStore?.load(),
+              saved.serverURL == form.serverURL, saved.username == form.username else { return nil }
+        return saved
+    }
+    public func canTrySavedSignIn(_ form: DulcetAccountConnectRequest) -> Bool { savedSignIn(for: form) != nil }
 
     /// Not when the refusal was about another server, on the way to it.
     private var activeAccountIsRefused: Bool {
@@ -1563,17 +1586,25 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             // A saved address without http or https in front means https, and may fall back to plain http only where the new one is plain too.
             let back = DulcetAccountConnectRequest(serverURL: saved.serverURL, username: joined.username, password: joined.password,
                                                    allowLocalHTTP: saved.allowLocalHTTP && joined.allowLocalHTTP)
-            if await getsIn(back) { return .init(joined, request: back) }
+            // A busy one isn't gone: beside it there would be a second account, away from the music.
+            if await answer(to: back) != .no { return .init(joined, request: back) }
         }
         return .init(joined, isAnother: !ids.isEmpty, staysAt: (first(.saved) ?? first(.savedIsPlain))?.serverURL)
     }
-    /// Whether an account signs in as it is. The connector sends a device's own key only to the server that gave it.
-    private func getsIn(_ request: DulcetAccountConnectRequest) async -> Bool {
-        let answer = JoinAnswer<Bool>()
-        let operation = connector.connect(request) { if case .connected = $0 { answer.give(.success(true)) } else { answer.give(.success(false)) } }
-        let limit = Task { try await Task.sleep(for: .seconds(10)); answer.give(.success(false)); operation.cancel() }
+    private enum SignInAnswer { case isIn, busy, no }
+    /// What an account's sign-in gets as it is, without a change here. The connector sends a device's own key only to the server that gave it.
+    private func answer(to request: DulcetAccountConnectRequest) async -> SignInAnswer {
+        let answer = JoinAnswer<SignInAnswer>()
+        let operation = connector.connect(request) { outcome in
+            switch outcome {
+            case .connected: answer.give(.success(.isIn))
+            // Busy, not a gateway that can't reach it: that road leads nowhere.
+            case let .failed(failure): answer.give(.success(failure.automaticRetryFloor != nil && failure.kind == .knownServerError ? .busy : .no))
+            }
+        }
+        let limit = Task { try await Task.sleep(for: .seconds(10)); answer.give(.success(.no)); operation.cancel() }
         defer { limit.cancel() }
-        return (try? await answer.wait()) ?? false
+        return (try? await answer.wait()) ?? .no
     }
     public func willTry(_ joined: DulcetAccountConnectRequest) { remember(joined) }
 
@@ -1911,7 +1942,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                 self.publish(
                     state: failure.kind.family.presentationState,
                     destination: .settings,
-                    form: request,
+                    form: self.openForPassword(request, after: failure),
                     status: .failed(failure)
                 )
                 self.retrySavedReconnect(after: failure)
@@ -2007,7 +2038,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             && (failure.kind == .transportUnreachable || failure.kind == .transportTimeout):
             resolveLocalNetworkAccess(after: failure, request: request, generation: generation, automatic: automatic)
         case let .failed(failure):
-            publishInPlace(status: reconnectFailureStatus(failure, automatic: automatic), form: request)
+            publishInPlace(status: reconnectFailureStatus(failure, automatic: automatic), form: openForPassword(request, after: failure))
             retrySavedReconnect(after: failure)
         }
     }
@@ -2143,7 +2174,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             let operation = activeOperation
             activeOperation = nil
             operation?.cancel()
-            publishInPlace(status: savedServerName.map { .saved(serverName: $0) } ?? .idle, form: form)
+            // A refused sign-in stays refused until the server has been asked again.
+            publishInPlace(status: activeAccountIsRefused ? currentSnapshot.accountConnection : savedServerName.map { .saved(serverName: $0) } ?? .idle, form: form)
             return
         }
         guard let refused = localNetworkRefusedRequest, form != refused else { return }

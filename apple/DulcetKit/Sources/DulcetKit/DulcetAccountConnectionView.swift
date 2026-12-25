@@ -23,12 +23,11 @@ enum DulcetAccountConnectionFocus: String, Sendable {
 
     /// Where focus goes when a connection fails: to the field the person has to change when the
     /// failure names one, as a system sign-in form returns to Password after a wrong password;
-    /// otherwise to the retry. A TV form shows only its retry, so it always focuses that.
+    /// otherwise to the retry. A TV brings up its fields under the retry only for a refused password, so it focuses the retry otherwise.
     static func after(_ failure: DulcetAccountFailureKind, fieldsShown: Bool) -> Self {
-        guard fieldsShown else { return .tryAgain }
         switch failure {
         case .invalidCredentials: return .password
-        case .invalidServerURL: return .serverAddress
+        case .invalidServerURL: return fieldsShown ? .serverAddress : .tryAgain
         default: return .tryAgain
         }
     }
@@ -61,6 +60,17 @@ struct DulcetAccountConnectionView: View {
     @Namespace private var accountFocusScope
     @Environment(DulcetArrivalFocus.self) private var arrivalFocus: DulcetArrivalFocus?
 #endif
+    /// Once a sign-in was refused, its fields stand with that at the top, and stay there while this page is open.
+    @State private var fieldsWereFirst = false
+    private var fieldsComeFirst: Bool { fieldsWereFirst || refusalNeedsFields }
+    private var refusalNeedsFields: Bool {
+#if os(tvOS)
+        isRefused
+#else
+        // A removed device comes back sooner by another one: that row stands at the top.
+        isRefused && preferredFocus(for: shownConnection) == .password
+#endif
+    }
     @State private var showingSignOutConfirmation = false
 #if os(macOS)
     @State private var windowAnchor = DulcetAccountWindowAnchor()
@@ -187,7 +197,8 @@ struct DulcetAccountConnectionView: View {
 #if os(iOS)
         // On a phone this form is a tab. Focusing a field on arrival raises the keyboard over
         // the tab bar every time the tab is chosen, so a compact window waits for a tap.
-        guard horizontalSizeClass != .compact else { return }
+        // A refused password is what brings somebody here: its field is the one thing to do.
+        guard horizontalSizeClass != .compact || refusalNeedsFields else { return }
 #endif
         // AppKit has already selected the window's first key view, the address, with its text
         // selected; moveFocus hands that editor back when the policy's control cannot hold focus.
@@ -283,7 +294,7 @@ struct DulcetAccountConnectionView: View {
                     Button(primaryActionTitle) {
                         performAccountPrimaryAction()
                     }
-                    .disabled(!isConnecting && !canSubmit)
+                    .disabled(!isConnecting && !canSubmit && !canTrySavedSignIn)
                     .keyboardShortcut(.defaultAction)
                     .accessibilityIdentifier("dulcet.account-connect.primary-action")
                     .focused($focusedControl, equals: primaryFocus)
@@ -317,6 +328,7 @@ struct DulcetAccountConnectionView: View {
             setInitialFocusIfNeeded()
 #endif
         }
+        .onChange(of: refusalNeedsFields, initial: true) { _, needed in if needed { fieldsWereFirst = true } }
         // A timer retry draws no change here, so it moves no focus.
         .onChange(of: shownConnection) { previous, current in
             guard mayMoveFocus else { return }
@@ -330,7 +342,12 @@ struct DulcetAccountConnectionView: View {
             case (.connecting, .saved), (_, .saved):
                 moveFocus(to: .primaryAction)
             case let (_, .failed(failure)):
-                moveFocus(to: .after(failure.kind, fieldsShown: Self.showsFieldsOnFailure))
+                let target = DulcetAccountConnectionFocus.after(failure.kind, fieldsShown: Self.showsFieldsOnFailure)
+#if !os(macOS)
+                // The field takes the cursor once it is no longer disabled, and has come up to its place.
+                if target == .password { DispatchQueue.main.async { moveFocus(to: target) }; return }
+#endif
+                moveFocus(to: target)
             case (_, .connected):
                 moveFocus(to: nil)
             case (_, .idle):
@@ -836,9 +853,10 @@ struct DulcetAccountConnectionView: View {
                 // arrives and the screen does not cut it off. It stays there through Connecting and
                 // a failure, so the action never moves under the person's focus.
                 if savedServerName != nil || isFailure { tvStatusSection }
+                if fieldsComeFirst { tvConnectionForm }
                 savedServerSection
                 connectionsFormSection
-                tvConnectionForm
+                if !fieldsComeFirst { tvConnectionForm }
                 if savedServerName == nil && !isFailure { tvStatusSection }
                 if isRefused { tvSignOutSection }
             }
@@ -873,7 +891,7 @@ struct DulcetAccountConnectionView: View {
             Button(primaryActionTitle) {
                 performAccountPrimaryAction()
             }
-            .disabled(!isConnecting && !canSubmit)
+            .disabled(!isConnecting && !canSubmit && !canTrySavedSignIn)
             .keyboardShortcut(.defaultAction)
             .accessibilityIdentifier("dulcet.account-connect.primary-action")
             .focused($focusedControl, equals: primaryFocus)
@@ -883,12 +901,14 @@ struct DulcetAccountConnectionView: View {
     }
 #endif
 
-#if !os(tvOS)
     private var canSubmit: Bool {
         !store.accountServerURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !store.accountUsername.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !store.accountPassword.isEmpty
     }
+
+#if !os(tvOS)
+    private var canTrySavedSignIn: Bool { isRefused && store.canTrySavedSignIn }
 
     /// A failure's section sits under the fields and their notes, below the fold at the largest
     /// text sizes, while Sign In stays in the bar: without this a refused attempt showed nothing.
@@ -1031,25 +1051,11 @@ struct DulcetAccountConnectionView: View {
                 }
                 // Whoever was removed reads that first, not under the fields.
                 if case let .failed(failure) = store.snapshot.accountConnection, failure.kind == .deviceRemoved { failureSection(failure) }
+                if fieldsComeFirst { connectionFormSection }
                 if isSignedOut { DulcetJoinRow(store: store) }
                 savedServerSection
                 connectionsFormSection
-                Section {
-                    connectionForm
-                } header: {
-#if !os(macOS)
-                    Text(DulcetStrings.accountDetails)
-                        .accessibilityIdentifier("dulcet.account-connect.title")
-#endif
-                } footer: {
-                    VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
-                        if showsLocalHTTPConsent { Text(DulcetStrings.allowLocalHTTPHint) }
-#if os(macOS)
-                        Text(DulcetStrings.accountShortFooter)
-                            .accessibilityIdentifier("dulcet.account-connect.title")
-#endif
-                    }
-                }
+                if !fieldsComeFirst { connectionFormSection }
                 if case let .failed(failure) = store.snapshot.accountConnection,
                    failure.kind != .invalidServerURL && failure.kind != .invalidCredentials && failure.kind != .deviceRemoved {
                     failureSection(failure)
@@ -1075,6 +1081,25 @@ struct DulcetAccountConnectionView: View {
         .dulcetMacAccountFormHeight(settingsPaneHeight)
         .frame(minWidth: 480)
 #endif
+    }
+
+    private var connectionFormSection: some View {
+        Section {
+            connectionForm
+        } header: {
+#if !os(macOS)
+            Text(DulcetStrings.accountDetails)
+                .accessibilityIdentifier("dulcet.account-connect.title")
+#endif
+        } footer: {
+            VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
+                if showsLocalHTTPConsent { Text(DulcetStrings.allowLocalHTTPHint) }
+#if os(macOS)
+                Text(DulcetStrings.accountShortFooter)
+                    .accessibilityIdentifier("dulcet.account-connect.title")
+#endif
+            }
+        }
     }
 
     @ViewBuilder
@@ -1262,7 +1287,12 @@ struct DulcetAccountConnectionView: View {
             SecureField(text: $store.accountPassword, prompt: tvPrompt(DulcetStrings.password, for: .password)) { Text(DulcetStrings.password) }
                 .dulcetCredentialInput(.password)
                 .submitLabel(.next)
-                .onSubmit { moveFocus(to: showsLocalHTTPConsent ? .allowLocalHTTP : .primaryAction) }
+                .onSubmit {
+                    // With everything there, the keyboard's Return signs in.
+                    if showsLocalHTTPConsent && !store.accountAllowLocalHTTP { moveFocus(to: .allowLocalHTTP) }
+                    else if canSubmit && !isConnecting { performAccountPrimaryAction() }
+                    else { moveFocus(to: primaryFocus) }
+                }
                 .accessibilityLabel(DulcetStrings.password)
                 .accessibilityIdentifier("dulcet.account-connect.password")
                 .textFieldStyle(.plain)

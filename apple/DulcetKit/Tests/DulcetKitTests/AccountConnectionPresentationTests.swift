@@ -5662,14 +5662,15 @@ func connectionsEnrollmentNeedsAnHTTPSAddressAndNoRunningEnrollment() {
 }
 
 /// A wrong password returns focus to Password and a bad address to Server Address, the fields
-/// the person must change; any other failure focuses its retry, and a TV form, which shows only
-/// the retry, always does.
+/// the person must change; any other failure focuses its retry. A TV has its retry above the fields
+/// and brings only a refused password up to it.
 @Test
 func aFailedConnectionFocusesTheFieldItNames() {
     #expect(DulcetAccountConnectionFocus.after(.invalidCredentials, fieldsShown: true) == .password)
     #expect(DulcetAccountConnectionFocus.after(.invalidServerURL, fieldsShown: true) == .serverAddress)
     #expect(DulcetAccountConnectionFocus.after(.transportUnreachable, fieldsShown: true) == .tryAgain)
-    #expect(DulcetAccountConnectionFocus.after(.invalidCredentials, fieldsShown: false) == .tryAgain)
+    #expect(DulcetAccountConnectionFocus.after(.invalidCredentials, fieldsShown: false) == .password)
+    #expect(DulcetAccountConnectionFocus.after(.invalidServerURL, fieldsShown: false) == .tryAgain)
 }
 
 @Test @MainActor
