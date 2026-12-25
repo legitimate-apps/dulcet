@@ -44,6 +44,22 @@ class RadioStationsTest {
         assertEquals(all, two.take(96).toSet())
     }
 
+    @Test fun `of the songs somebody plays elsewhere only those in their own library are known by it, and a live take is not the song`() = world {
+        val alice = ctx.users.create("alice", "password", false)
+        ctx.db.write { execute("INSERT INTO music_folder(id,name,path) VALUES(2,'Private','/private')") }
+        rock(2)
+        rock(1, folder = 2, from = 9)
+        ready()
+        val titles = ctx.db.read { query("SELECT id,title FROM track") { it.string("id") to it.string("title") } }.toMap()
+        ctx.db.write { execute("INSERT OR REPLACE INTO api_user_access(user_id,source_ids) VALUES(?,'[\"1\"]')", alice.id) }
+        fun played(artist: String, title: String) = com.legitimateapps.dulcet.server.streaming.StreamingServices.Played(artist, title, 2.0)
+        val held = ctx.radio.held(alice.id, listOf(
+            played("a1 feat. Somebody", titles.getValue("R1/3") + " (Deluxe Edition)"), played("A2", titles.getValue("R2/1") + " (Live)"),
+            played("A2", "Never Heard Here"), played("Nobody", titles.getValue("R1/1")), played("A9", titles.getValue("R9/1")),
+        ))
+        assertEquals(mapOf("R1/3" to 2.0), held)
+    }
+
     @Test fun `no two songs side by side are by one artist while others are left`() = world {
         val alice = ctx.users.create("alice", "password", false)
         rock(10)
@@ -102,7 +118,7 @@ class RadioStationsTest {
     }
 
     @Test fun `an artist is at home in the genre it is most of, whatever else its songs are tagged with`() {
-        fun artist(vararg tags: String) = RadioLibrary.Artist("a", "A", null, tags.map { song -> RadioLibrary.Song("a", "a", 1.0, 2010, song.split(", "), false, 1.0) })
+        fun artist(vararg tags: String) = RadioLibrary.Artist("a", "A", null, tags.map { song -> RadioLibrary.Song("a", "a", 1.0, 2010, song.split(", "), false, 1.0, "") })
         fun RadioLibrary.Artist.of(genre: String) = atHome(RadioLibrary.Genre(genre, genre, emptyList()))
         val gaga = artist("pop, dance pop, electropop, synth pop, disco", "pop, dance pop, electronic, disco", "pop, dance pop, electropop, house")
         assertEquals(1.0, gaga.of("dance pop"), "a kind of pop, and no other kind is more hers")

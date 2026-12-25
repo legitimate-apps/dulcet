@@ -92,6 +92,8 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
 
     /** Whether [userId] gets songs from a service. */
     private fun connected(userId: String) = !services?.of(userId).isNullOrEmpty()
+    /** Whether [userId]'s stations also get songs the library doesn't have. */
+    fun brings(userId: String) = finder != null && connected(userId)
     /** Whether a single account uses what belongs to nobody at Music Assistant, so that what was played there was played by them. */
     internal val onlyOne = settings?.users?.size == 1
 
@@ -250,8 +252,12 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
                 val new = DailyTurn.spread(DailyTurn(seed).order(fresh, { it.id }, { it.weight }).asSequence(), found.size, if (all) 4 else 2, { it.artist })
                     .partition { it.artist !in lately }.let { (first, later) -> first + later }.iterator()
                 val held = songs.size - given.size
+                val played = songs.toHashSet()
                 // Discovery never ends: when too few new ones are left to fill the page, they share it with the library's.
-                val own = if (all && fresh.size >= end - songs.size) emptyList<String>().iterator() else mine(held + end - songs.size).drop(held).iterator()
+                val own = if (all && fresh.size >= end - songs.size) emptyList<String>().iterator() else mine(held + end - songs.size).let { all ->
+                    // What was played meanwhile can have moved the order a little; no song comes twice for it.
+                    all.filter { it !in played }.takeIf { it.size >= end - songs.size } ?: all.drop(held)
+                }.iterator()
                 val order = DailyTurn(seed + 1)
                 while (songs.size < end) {
                     val before = songs.size
@@ -293,6 +299,9 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
     fun outside(userId: String): Map<String, Double> = ctx.db.read {
         HashMap<String, Double>().also { all -> query("SELECT artist,weight FROM service_taste WHERE user_id=?", userId) { all.merge(SongTitles.artist(it.string("artist")), it.double("weight"), Double::plus) } }
     }
+
+    /** How much [userId] plays songs of this library outside this server, by their ids here. */
+    fun lovedOutside(userId: String): Map<String, Double> = ctx.db.read { query("SELECT song_id,weight FROM service_loved WHERE user_id=?", userId) { it.string("song_id") to it.double("weight") } }.toMap()
 
     /** Remembers that [ids] were heard, so they rest for a while before they come again. */
     fun heard(session: Db.Session, userId: String, ids: List<String>, at: Long) = ids.filter(::isId).forEach { id ->

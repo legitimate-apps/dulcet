@@ -9,9 +9,11 @@ import com.legitimateapps.dulcet.server.v1.origin
 import io.ktor.http.HttpMethod
 import io.ktor.server.request.httpMethod
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.double
 import kotlinx.serialization.json.doubleOrNull
 
 /**
@@ -51,9 +53,15 @@ fun streamingHandlers(ctx: ServerContext): Map<String, Handler> {
         },
         "setDulcetStreamingTaste" to handler { c ->
             val said = runCatching { Json.parseToJsonElement(c.required("artists")) as JsonObject }.getOrNull()?.takeIf { it.size <= 200 } ?: throw SubsonicError(0, "artists is a JSON object of up to 200 names", "invalid-request")
+            if (c.ktor.request.queryParameters["songs"] != null) throw SubsonicError(0, "songs belong in the body of a POST", "invalid-request")
+            val songs = c.param("songs")?.let { text ->
+                runCatching { (Json.parseToJsonElement(text) as JsonArray).map { it as JsonObject; StreamingServices.Played((it["artist"] as JsonPrimitive).content, (it["title"] as JsonPrimitive).content, (it["weight"] as JsonPrimitive).double) } }.getOrNull()
+                    ?.takeIf { all -> all.size <= 300 && all.all { it.weight > 0 && it.weight.isFinite() && it.artist.length in 1..200 && it.title.length in 1..300 } }
+                    ?: throw SubsonicError(0, "songs is a JSON array of up to 300, each with artist, title and a weight above 0", "invalid-request")
+            }.orEmpty()
             services.plays(c.user.id, said.mapValues { (name, weight) ->
                 (weight as? JsonPrimitive)?.takeUnless { it.isString }?.doubleOrNull?.takeIf { it > 0 && it.isFinite() && name.isNotBlank() && name.length <= 200 } ?: throw SubsonicError(0, "each artist has a weight above 0", "invalid-request")
-            })
+            }, songs)
             ok()
         },
         "cancelDulcetStreamingStep" to handler { c -> services.cancel(c.user.id, c.required("id")); ok() },

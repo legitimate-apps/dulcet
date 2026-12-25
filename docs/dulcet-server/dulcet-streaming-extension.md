@@ -39,7 +39,9 @@ there is also a `developerToken`: an app that can sign in with it on the device 
 
 **What somebody plays elsewhere.** `setDulcetStreamingTaste` takes `artists`, a JSON object of up to 200 artist names
 with a weight above 0, as an app counted them in the music library on the device; `{}` forgets them. They decide whom
-the person's own station starts from. Each call replaces the one before, no other account and no administrator can read
+the person's own station starts from. `songs`, optional and only in the body of a POST, is a JSON array of up to 300
+`{"artist", "title", "weight"}`: the server matches them to its own songs at once and keeps only the matches, as song ids
+with their weight; the station plays those between the new ones. What the library doesn't have is not kept. Each call replaces the one before, no other account and no administrator can read
 them, and disconnecting Apple Music deletes them.
 
 **Safely.** `answerDulcetStreamingStep` takes `values` only in the body of a POST. Connecting works from the home

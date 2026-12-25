@@ -317,6 +317,7 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
 
         fun install(session: Db.Session) = with(session) {
             execute("CREATE TABLE IF NOT EXISTS service_taste(user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE, artist TEXT NOT NULL, weight REAL NOT NULL, PRIMARY KEY(user_id,artist))")
+            execute("CREATE TABLE IF NOT EXISTS service_loved(user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE, song_id TEXT NOT NULL, weight REAL NOT NULL, PRIMARY KEY(user_id,song_id))")
             // Picks from before there were stations are found again; no release has had them.
             if (string("SELECT 1 FROM sqlite_master WHERE name='service_pick'") != null && string("SELECT 1 FROM pragma_table_info('service_pick') WHERE name='station'") == null) execute("DROP TABLE service_pick")
             execute("""CREATE TABLE IF NOT EXISTS service_pick(user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE, station TEXT NOT NULL DEFAULT '',
