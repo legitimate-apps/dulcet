@@ -16,6 +16,9 @@ struct DulcetLyricsPanel: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var model = DulcetLyricsModel()
     @State private var anchor = DulcetLyricsClockAnchor(elapsed: .zero, at: .now)
+#if !os(tvOS)
+    @State private var translation = DulcetLyricsTranslation()
+#endif
     let track: DulcetTrack
     let elapsed: Duration
     let isPlaying: Bool
@@ -38,6 +41,17 @@ struct DulcetLyricsPanel: View {
     var body: some View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+#if !os(tvOS)
+            .overlay(alignment: .bottomLeading) {
+                if translation.offer != .none {
+                    DulcetLyricsTranslationButton(translation: translation, color: lineColor).padding(.bottom, DulcetSpacing.xs)
+                }
+            }
+            .dulcetLyricsTranslator(translation)
+            .task(id: document) {
+                await translation.show(document, account: store.librarySession?.account, files: store.librarySession?.pageFiles)
+            }
+#endif
             // A container of its own, so each state keeps its identifier: without it the panel's
             // identifier replaced the one on a single-element state (OBSERVED on iOS 26.5: the
             // no-lyrics text reported `dulcet.lyrics.panel`, not `dulcet.lyrics.none`).
@@ -60,6 +74,29 @@ struct DulcetLyricsPanel: View {
                 guard online, !wasOnline, model.publication?.freshness != .live else { return }
                 model.reload(from: reader)
             }
+    }
+
+    private var showsTranslation: Bool {
+#if os(tvOS)
+        false
+#else
+        translation.isOn && translation.translated != nil
+#endif
+    }
+
+    private func translated(_ line: DulcetLyricsLine) -> String? {
+#if os(tvOS)
+        nil
+#else
+        translation.line(under: line.text)
+#endif
+    }
+
+    private var document: DulcetLyricsDocument? {
+        switch presentationState ?? model.state {
+        case let .synced(document), let .plain(document): document
+        default: nil
+        }
     }
 
     @ViewBuilder
@@ -86,7 +123,9 @@ struct DulcetLyricsPanel: View {
                     canSeek: canSeek,
                     onSeek: onSeek,
                     reduceMotion: reduceMotion,
-                    lineColor: lineColor
+                    lineColor: lineColor,
+                    translated: translated,
+                    showsTranslation: showsTranslation
                 )
             }
         case let .plain(document):
@@ -94,8 +133,8 @@ struct DulcetLyricsPanel: View {
                 VStack(alignment: .leading, spacing: DulcetSpacing.lg) {
                     notes(document)
                     ForEach(Array(document.lines.enumerated()), id: \.offset) { _, line in
-                        Text(line.text.isEmpty ? DulcetStrings.lyricsPlainBlankLine : line.text)
-                            .modifier(DulcetLyricsLineTypography())
+                        DulcetLyricsLineText(text: line.text.isEmpty ? DulcetStrings.lyricsPlainBlankLine : line.text,
+                                             translated: translated(line))
                             .dulcetForeground(.primaryTextOnWindow)
                             .frame(maxWidth: .infinity, alignment: .leading)
 #if os(tvOS)
@@ -158,6 +197,38 @@ private struct DulcetLyricsLineTypography: ViewModifier {
 #else
         content.font(.largeTitle.weight(.bold))
 #endif
+    }
+}
+
+/// A translation is little more than half its line's size, as the system player's is.
+private struct DulcetLyricsTranslationTypography: ViewModifier {
+#if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+#endif
+    func body(content: Content) -> some View {
+#if os(iOS)
+        content.font(horizontalSizeClass == .regular ? .title2.weight(.bold) : .headline.weight(.bold))
+#else
+        content.font(.title3.weight(.bold))
+#endif
+    }
+}
+
+/// A line with its translation under it, smaller, when there is one. VoiceOver reads both as one line.
+private struct DulcetLyricsLineText: View {
+    let text: String
+    let translated: String?
+
+    var body: some View {
+        if let translated {
+            VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
+                Text(text).modifier(DulcetLyricsLineTypography())
+                Text(translated).modifier(DulcetLyricsTranslationTypography()).transition(.opacity)
+            }
+            .accessibilityElement(children: .combine)
+        } else {
+            Text(text).modifier(DulcetLyricsLineTypography())
+        }
     }
 }
 
@@ -327,6 +398,8 @@ private struct DulcetSyncedLyrics: View {
     let onSeek: (Duration) -> Void
     let reduceMotion: Bool
     let lineColor: DulcetRegisteredContrastPair
+    let translated: (DulcetLyricsLine) -> String?
+    let showsTranslation: Bool
     @State private var follow = DulcetLyricsFollow()
     // Keep the requested type size unless the laid-out sung line cannot fit even at the top.
     @State private var needsTypeLimit = false
@@ -433,6 +506,12 @@ private struct DulcetSyncedLyrics: View {
                     guard following, cursor.index >= 0 else { return }
                     scrollToCurrentLine(proxy: proxy)
                 }
+                // The lines grow or shrink around the sung one, which keeps its place.
+                .onChange(of: showsTranslation) { _, _ in
+                    needsTypeLimit = false
+                    guard cursor.index >= 0 else { return }
+                    scrollToCurrentLine(proxy: proxy)
+                }
                 .onChange(of: needsTypeLimit) { _, _ in
                     guard following, cursor.index >= 0 else { return }
                     scrollToCurrentLine(proxy: proxy)
@@ -485,8 +564,8 @@ private struct DulcetSyncedLyrics: View {
 #else
         let focused = false
 #endif
-        let text = Text(line.text.isEmpty ? DulcetStrings.lyricsSyncedBlankLine : line.text)
-            .modifier(DulcetLyricsLineTypography())
+        let text = DulcetLyricsLineText(text: line.text.isEmpty ? DulcetStrings.lyricsSyncedBlankLine : line.text,
+                                        translated: translated(line))
             .multilineTextAlignment(.leading)
             .dulcetForeground(lineColor)
             .opacity(Self.lineOpacity(distance: distance, following: following, focused: focused))

@@ -6431,6 +6431,18 @@ provisional instance that is never kept. The Swift model applies the rule above 
 load, retry or reload of a track takes a generation, and an answer from an earlier generation is
 dropped; the stored document paints only while nothing newer has.
 
+*Translated lyrics* (iPhone, iPad and Mac; iOS 18, macOS 15 and later). The system's Translation framework
+translates on the device; a song's words are never sent anywhere for it. A round button at the foot of the lyrics
+shows and hides the translation, and it is there only when the lyrics are in a language that is not among the
+listener's preferred ones and the system can translate that pair. The language is read from the words, six lines at a
+time (the system's recognizer looks only at the beginning of a text), never from the server's tag; a quarter of the
+words in another language is enough, and lines in the listener's own language keep standing alone. The original line
+keeps its size, place and timing; the translation stands under it, smaller, and all of them come at once, so the page
+moves once, around the sung line. The choice stays for the next song. A pair whose languages are not on the device is
+asked for only at the listener's tap, by the system's own sheet. A finished translation is kept in the caches folder
+per account, named by a hash of the words and the languages, and goes with the account. OBSERVED: Apple's framework does
+not translate in the iOS simulators (its documentation), so this is looked at on a Mac and a real iPhone.
+
 *Future work — word-by-word highlighting.* The core does not model cues: `enhanced=true` is read for
 its extra layers (translation, pronunciation), and the `cueLine` data it also carries is downloaded,
 counted against the response limit, and discarded. Highlighting each word or syllable as it is sung
@@ -8998,6 +9010,12 @@ rule before asked that 0.4 of an artist's tags be the genre. Songs carry many ta
 library 183 of 263 genre stations had no artist to look by, Dance-Pop, Disco and Synth-Pop among them, and brought no new
 song. An artist is now measured against its own strongest other genre, and a genre nobody is at home in goes by those
 who carry it often; 230 of the 263 have artists. The other 33 stay with the library's songs.
+
+**2026-12-25 — Translated lyrics, and fewer playlists before the songs (§18.4, §16.15).** Lyrics in a language the
+listener doesn't have can be shown with a translation under each line on iPhone, iPad and Mac, made on the device (§18.4).
+In Search on iPhone and iPad, a playlist called exactly what was typed leads the rows; of those that only begin so, one
+stands before the first songs and the others after the first six rows; for a single letter none stands before them.
+OBSERVED: Apple Music's library search answers a single letter with artists alone.
 
 **2026-12-24 — Every search result on Apple is two lines (§16.15).** OBSERVED on an iPhone 11 Pro Max: a song whose album
 didn't fit beside its artist took a third line and, without the server, "On this device" a fourth, so three results stood
