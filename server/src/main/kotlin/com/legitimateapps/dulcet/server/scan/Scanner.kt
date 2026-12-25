@@ -58,6 +58,8 @@ class Scanner(
     /** One scan operation, including any rescan requested by the legacy scanner interface. */
     data class Run(val id:String,val startedAt:Long,val force:Boolean,val completion:java.util.concurrent.CompletableFuture<ScanResult>)
 
+    @Volatile internal var lastScanReadable: Boolean? = null
+        private set
     val isScanning: Boolean get() = running.get()
     val scannedCount: Int get() = progress.get()
     fun currentRun():Run? = synchronized(lifecycle) { active }
@@ -89,6 +91,7 @@ class Scanner(
         val run=Run(java.util.UUID.randomUUID().toString(),clock(),force,java.util.concurrent.CompletableFuture())
         rescanRequested=false
         active=run
+        lastScanReadable=false
         running.set(true)
         run to true
     }
@@ -102,7 +105,10 @@ class Scanner(
                 }
                 val repeat=synchronized(lifecycle) {
                     if(rescanRequested) { rescanRequested=false; true }
-                    else { active=null; running.set(false); false }
+                    else {
+                        lastScanReadable=result.refused==null && result.failed==0
+                        active=null; running.set(false); false
+                    }
                 }
                 if(!repeat) { run.completion.complete(result); return result }
             }
@@ -1001,6 +1007,14 @@ class Scanner(
         for ((type, id) in ((embeddedAlbums + relationships.changedAlbums()).filter { it in albums } - changedAlbums).map { "album" to it } +
             ((changedArtistArt + inheritedArtists + relationships.changedArtists()).filter { it in artists } - changedArtists).map { "artist" to it })
             execute("INSERT INTO api_journal(type,id,op,at) VALUES(?,?,'upsert',?)",type,id,now)
+    }
+
+    internal fun pictureFiles(): Set<String> = db.read {
+        val stamps = sourceStamps(FOLDER_ART_SOURCES).values.mapTo(HashSet()) { it.substringAfterLast(':') }
+        sourceStamps(ARTIST_ART_SOURCES).values.forEach { sources ->
+            sources.lineSequence().mapTo(stamps) { it.substringAfterLast(':') }
+        }
+        stamps
     }
 
     private fun Db.Session.sourceStamps(key: String): Map<String, String> = string("SELECT value FROM meta WHERE key=?",key)

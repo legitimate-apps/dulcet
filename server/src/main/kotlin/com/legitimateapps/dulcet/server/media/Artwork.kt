@@ -48,7 +48,8 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
               /** An artist photo from the Connections layer, asked only after the library's own files. */
               private val artistImages: com.legitimateapps.dulcet.server.integrations.Integrations? = null,
               /** Where one copy is kept for all songs with the same picture. */
-              private val sharedPictures: Path? = null) {
+              private val sharedPictures: Path? = null,
+              private val scanner: com.legitimateapps.dulcet.server.scan.Scanner? = null) {
 
     private sealed interface Source {
         data class FolderFile(val path: Path) : Source
@@ -346,16 +347,35 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
     private fun alreadyRead(stamp: String): Image? =
         readIfPresent(cachedPicture(stamp))?.let { Image(it, sniff(it)) } ?: keptImage("embedded|$stamp")
 
-    /** Deletes the copies of pictures inside song files that no song has any more or that are there as a shared copy, and drawn pictures of playlists nobody saw for a month. */
+    /** Only a complete scan tells us which original pictures the library no longer uses. */
     fun sweep(now: Long = System.currentTimeMillis()) {
+        if (scanner?.lastScanReadable == false || !Files.isReadable(musicFolder)) return
+        val sample = db.read { string("SELECT path FROM track LIMIT 1") }
+        if (sample != null && com.legitimateapps.dulcet.server.musicFile(musicFolder, musicFolder.resolve(sample)) == null) return
+        val originals = HashSet<String>()
         val (identities, shared, staleNone) = db.read {
             val ids = query("SELECT identity FROM track_file_identity_v2") { it.string("identity") }.toHashSet()
-            val sources = query("SELECT key,artwork_id FROM api_artwork_source WHERE key>='embedded|' AND key<'embedded}'") { it.string("key").removePrefix("embedded|") to it.string("artwork_id") }.toMap()
+            val pictures = scanner?.pictureFiles().orEmpty()
+            if (ids.isEmpty() || "missing" in ids || "missing" in pictures || long("SELECT EXISTS(SELECT 1 FROM track_unreadable_v1)") != 0L) return@read null
+            // Without change times the scanner and the artwork reader use different stamps for audio.
+            val uncertain = ids.any { it.startsWith("metadata-only:") }
+            val sources = HashMap<String, String>()
+            query<Unit>("SELECT key,artwork_id FROM api_artwork_source") {
+                val key = it.string("key")
+                val id = it.string("artwork_id")
+                // A source row survives a retag. Another song may still use the same original.
+                if (key.startsWith("embedded|")) {
+                    val stamp = key.removePrefix("embedded|")
+                    sources[stamp] = id
+                    if (uncertain || stamp in ids) originals.add(id)
+                } else if (!isHex(key, 64) || key in pictures) originals.add(id)
+            }
+            originals.addAll(query("SELECT id FROM api_artwork_grant WHERE expires>?", now) { it.string("id") })
             val none = query("SELECT key FROM api_artwork_none WHERE key>='embedded|' AND key<'embedded}'") { it.string("key") }.filter { it.removePrefix("embedded|") !in ids }
             Triple(ids, sources, none)
-        }
-        // An empty table looks the same as an unmounted library.
-        if (identities.isEmpty()) return
+        } ?: return
+        if (scanner?.lastScanReadable == false) return
+        val sweepOriginals = sample != null && scanner?.lastScanReadable == true
 
         var files = 0
         var bytes = 0L
@@ -397,8 +417,11 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         sharedPictures?.takeIf { Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) }?.let { root ->
             runCatching { Files.newDirectoryStream(root) }.getOrNull()?.use { entries ->
                 for (entry in entries) {
-                    if (!OLD_API_VARIANT.matches(entry.fileName.toString())) continue
+                    val name = entry.fileName.toString()
+                    val original = sweepOriginals && name.startsWith("img_") && isHex(name.substring(4), 64)
+                    if (!original && !OLD_API_VARIANT.matches(name)) continue
                     val attrs = runCatching { Files.readAttributes(entry, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) }.getOrNull() ?: continue
+                    if (original && (name in originals || now - attrs.lastModifiedTime().toMillis() <= EMBEDDED_KEEP_MILLIS)) continue
                     if (attrs.isRegularFile && runCatching { Files.deleteIfExists(entry) }.getOrDefault(false)) { files++; bytes += attrs.size() }
                 }
             }
