@@ -524,7 +524,10 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             else call.send(j("error" to e.error),400)
         }
         catch(e:ApiProblem) {
-            if(e.status==429) call.send(j("error" to "slow_down"),429) else call.problem(e)
+            if(e.status==429) {
+                if(call.response.headers[HttpHeaders.RetryAfter]==null) call.response.headers.append(HttpHeaders.RetryAfter,"5")
+                call.send(j("error" to "slow_down"),429)
+            } else call.problem(e)
         }
     }
     private fun caller(call:ApplicationCall):String = ctx.config.clientAddresses.bucketKey(call)
@@ -609,7 +612,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             call.respond(HttpStatusCode.NoContent)
         }
         get("/oauth/authorize") { oauth(call) {
-            val q=call.request.queryParameters;val clientId=q["client_id"] ?: throw OAuthFailure("invalid_request");limited(call,clientId);val client=identities.get(clientId)
+            val q=call.request.queryParameters;val clientId=q["client_id"] ?: throw OAuthFailure("invalid_request");limited(call,clientId);val client=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { identities.get(clientId) }
             val redirect=q["redirect_uri"] ?: throw OAuthFailure("invalid_request");identities.validateRedirect(client,redirect)
             val scope=clientScopes(client,q["scope"] ?: "")
             if(q["response_type"]!="code" || q["code_challenge_method"]!="S256" || q["code_challenge"]?.matches(Regex("[A-Za-z0-9_-]{43}"))!=true || q["state"].isNullOrBlank()) throw OAuthFailure("invalid_request")
@@ -703,7 +706,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             call.send(JsonNull)
         } }
         post("/oauth/device_authorization") { oauth(call) {
-            val f=call.readFormLimited(65536);val clientId=f["client_id"] ?: throw OAuthFailure("invalid_client");limited(call,clientId);val client=identities.get(clientId)
+            val f=call.readFormLimited(65536);val clientId=f["client_id"] ?: throw OAuthFailure("invalid_client");limited(call,clientId);val client=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { identities.get(clientId) }
             val scope=clientScopes(client,f["scope"] ?: "")
             val autoUser=ctx.testing.autoUser(client.id)
             if(autoUser!=null) {
