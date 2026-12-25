@@ -15,6 +15,8 @@ struct DulcetPlaybackPreparingView: View {
 struct DulcetPlaybackFailedView: View {
     let failure: DulcetFailedPlayback?
     let onControl: (DulcetPlaybackControlIntent) -> Void
+    @Environment(DulcetPresentationStore.self) private var store: DulcetPresentationStore?
+    private let openAccount = DulcetAccountOpener()
 
     var body: some View {
         let failure = failure ?? .undescribed
@@ -24,10 +26,13 @@ struct DulcetPlaybackFailedView: View {
             symbol: "exclamationmark.triangle",
             title: failure.track.map { DulcetStrings.playbackFailed(title: $0.title) }
                 ?? DulcetStrings.nowPlayingFailedTitle,
-            message: Self.message(for: failure),
+            message: store?.playbackFailureReason ?? Self.message(for: failure),
             accessibilityIdentifier: "dulcet.now-playing.failure"
         ) {
-            if failure.canRetry || failure.canSkip {
+            if let store, store.offersSignOutWhileRefused {
+                DulcetProminentAction(DulcetStrings.signInAgain, systemImage: "person.crop.circle", controlSize: .large,
+                                      accessibilityIdentifier: "dulcet.now-playing.sign-in-again") { openAccount(store) }
+            } else if failure.canRetry || failure.canSkip {
                 // Side by side while both labels fit; stacked otherwise, rather than squeezed.
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: DulcetSpacing.sm) { actions(failure) }
