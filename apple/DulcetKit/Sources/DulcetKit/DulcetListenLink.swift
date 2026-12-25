@@ -64,9 +64,15 @@ public struct DulcetListenRows: Equatable, Sendable {
 
     private(set) var queue: DulcetListenQueue
     /// The song everyone else hears now and this device doesn't have.
-    private(set) var missing: DulcetListenEntry? { didSet { if missing != oldValue { onMissing?(missing) } } }
+    private(set) var missing: Missing? { didSet { if missing != oldValue { onMissing?(missing) } } }
     var onSend: ((DulcetListenState) -> Void)?
-    var onMissing: ((DulcetListenEntry?) -> Void)?
+    var onMissing: ((Missing?) -> Void)?
+
+    struct Missing: Equatable {
+        let title: String
+        /// Whether this device has the song after it.
+        let hasNext: Bool
+    }
     /// What this listener did, for the system's notice to the others.
     var onOwnChange: ((DulcetListenNotice) -> Void)?
 
@@ -85,6 +91,8 @@ public struct DulcetListenRows: Equatable, Sendable {
     private var search: Task<Void, Never>?
     /// The queue here when both were last the same.
     private var last: DulcetListenRows?
+    /// This device's own queue is still in the player, and comes back after the session once the shared one opens.
+    private var ownIsToSetAside = true
     private var shownList = 0
     private var shownTurn = 0
     private var applying = false
@@ -149,6 +157,7 @@ public struct DulcetListenRows: Equatable, Sendable {
         sharedID = [:]
         localID = [:]
         missing = nil
+        ownIsToSetAside = false
         last = rows
         let window = rows.rows[max(0, now - DulcetListenState.maximumPlayed)...min(rows.rows.count - 1, now + DulcetListenState.maximumUpcoming)]
         perform(.replace(window.map(entry), current: current))
@@ -248,7 +257,9 @@ public struct DulcetListenRows: Equatable, Sendable {
                 || known(state).map(\.id) != sharedOrder(state) || !takenOut(of: state).isEmpty else { return }
         if absent.contains(current) {
             if shownTurn != state.turn || shownList != state.list { change { player.listenStepOut() } }
-            missing = state.entries.first { $0.id == current }
+            missing = state.entries.first { $0.id == current }.map { entry in
+                Missing(title: entry.title, hasNext: state.upcoming.first.map { !absent.contains($0.id) } ?? false)
+            }
             shownTurn = state.turn
             return
         }
@@ -273,7 +284,8 @@ public struct DulcetListenRows: Equatable, Sendable {
                 localID = [:]
                 let index = here.firstIndex { $0.id == current } ?? 0
                 player.listenStart(here.compactMap { found[$0.id] }, at: index, plays: state.playing,
-                                   setsOwnAside: last == nil) { learn($0, here) }
+                                   setsOwnAside: ownIsToSetAside) { learn($0, here) }
+                ownIsToSetAside = false
             } else {
                 bringListTogether(state, here, player)
                 if shownTurn != state.turn, let id = local(current) { player.listenJump(to: id, plays: state.playing) }

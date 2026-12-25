@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Testing
 @testable import DulcetKit
@@ -109,5 +110,49 @@ import Testing
         #expect(DulcetListenMatch.best(song("Home"), in: [track("Home", album: "Two", seconds: 200), track("Home", seconds: 202)])?.albumTitle == "One")
         #expect(DulcetListenMatch.best(song("!!!"), in: [track("???")]) == nil)
         #expect(DulcetListenMatch.searchText(entry) == "Señorita Ada & Co")
+    }
+
+    /// Needs two devices to be seen, and a listener's own queue would be gone.
+    @MainActor @Test func whoeverJoinsDuringASongTheyDoNotHaveGetsTheirOwnQueueSetAside() async throws {
+        let player = Player(rows: DulcetListenRows(rows: [.init(id: "own", track: track("Mine"))], current: "own", session: "1", plays: true))
+        let here = track("Second")
+        let link = DulcetListenLink(me: Self.b, player: player, token: "other", providerInstanceID: "p") { entry in
+            entry.title == "Second" ? [here] : []
+        }
+        var others = DulcetListenQueue(me: Self.a)
+        let first = song("First"), second = song("Second"), third = song("Third")
+        let state1 = others.perform(.replace([first, second, third], current: first.id))
+        link.receive(try #require(state1))
+        for _ in 0..<200 where link.missing?.hasNext != true { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(link.missing == .init(title: "First", hasNext: true))
+        #expect(player.setAside.isEmpty)
+        let state2 = others.perform(.go(leaving: others.state.turn, to: second.id, playing: true, ended: true))
+        link.receive(try #require(state2))
+        #expect(player.setAside == [true])
+        #expect(link.missing == nil)
+        let state3 = others.perform(.go(leaving: others.state.turn, to: third.id, playing: true, ended: false))
+        link.receive(try #require(state3))
+        #expect(link.missing == .init(title: "Third", hasNext: false))
+        #expect(player.setAside == [true])
+    }
+
+    @MainActor private final class Player: DulcetListenPlaying {
+        var listenRows: DulcetListenRows?
+        var setAside: [Bool] = []
+        init(rows: DulcetListenRows) { listenRows = rows }
+        func listenStart(_ tracks: [DulcetTrack], at index: Int, plays: Bool, setsOwnAside: Bool, named: ([String]) -> Void) {
+            setAside.append(setsOwnAside)
+            let ids = tracks.indices.map { "shared\($0)" }
+            named(ids)
+            listenRows = DulcetListenRows(rows: zip(ids, tracks).map { .init(id: $0, track: $1) }, current: ids[index], session: "2", plays: plays)
+        }
+        func listenAdd(_ tracks: [DulcetTrack], named: ([String]) -> Void) {}
+        func listenRemove(_ ids: [String]) {}
+        func listenArrange(_ ids: [String]) {}
+        func listenJump(to id: String, plays: Bool) { listenRows?.current = id }
+        func listenStepOut() { listenRows?.plays = false }
+        func listenBegin(_ link: any DulcetListenObserving, connect: @escaping @Sendable (AVPlayerPlaybackCoordinator) -> Void) {}
+        func listenEnd() {}
+        func listenCandidates(for text: String) async -> [DulcetTrack]? { [] }
     }
 }
