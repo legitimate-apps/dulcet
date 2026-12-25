@@ -1129,7 +1129,8 @@ public class AndroidPlaybackController internal constructor(
     /** Restarts the current song once it has played a few seconds, as a music player's back button does. */
     public fun skipToPrevious() {
         if (!live()) return
-        if (activePlan != null && exo.currentPosition > RESTART_THRESHOLD_MILLISECONDS &&
+        if (activePlan != null &&
+            exo.currentPosition + engine.mediaTimeOffsetMilliseconds > RESTART_THRESHOLD_MILLISECONDS &&
             engine.seekability == PlaybackSeekability.Seekable) seek(0) else previous()
     }
 
