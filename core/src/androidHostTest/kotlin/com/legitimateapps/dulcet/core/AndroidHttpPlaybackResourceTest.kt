@@ -386,7 +386,8 @@ class AndroidHttpPlaybackResourceTest {
         private fun serve(client: Socket) {
             client.soTimeout = 10_000
             val reader = client.getInputStream().bufferedReader(Charsets.US_ASCII)
-            val line = checkNotNull(reader.readLine())
+            // A connection that was closed again with nothing sent on it.
+            val line = reader.readLine() ?: return
             val headers = generateSequence { reader.readLine()?.takeIf { it.isNotEmpty() } }.toList()
             val request = WireRequest(line.split(' ')[1], headers.firstOrNull { it.startsWith("Host:", true) }?.substringAfter(':')?.trim(),
                 headers.firstOrNull { it.startsWith("X-Dulcet-Playback-Origin:", true) }?.substringAfter(':')?.trim(),
