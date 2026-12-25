@@ -193,7 +193,7 @@ struct DulcetServiceHintCard: View {
     }
 }
 
-/// The hint on the player's cover, as wide as the cover less a margin and never taller; past its edges on a very small one.
+/// The hint on the player's cover, as wide as the cover less a margin, up to a card's width, and never taller; past its edges on a very small one.
 struct DulcetServiceHintOnCover: ViewModifier {
     let size: CGFloat
     let scale: CGFloat
@@ -208,6 +208,7 @@ struct DulcetServiceHintOnCover: ViewModifier {
             ZStack(alignment: .bottom) {
                 if isShown {
                     DulcetServiceHintCard(place: .player)
+                        .frame(maxWidth: DulcetMetrics.serviceHintMaxWidth)
                         .frame(maxHeight: .infinity, alignment: .bottom)
                         .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 }
