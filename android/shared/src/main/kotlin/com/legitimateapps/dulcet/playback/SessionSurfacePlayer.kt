@@ -1,6 +1,7 @@
 package com.legitimateapps.dulcet.playback
 
 import android.content.Context
+import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.*
 import androidx.media3.common.util.UnstableApi
@@ -16,6 +17,28 @@ internal class SessionSurfacePlayer(
     private val controller: AndroidPlaybackController,
     private val onPlayRequested: () -> Unit = {},
 ) : ForwardingSimpleBasePlayer(controller.sessionPlayer) {
+    /** The session can answer Pause and Stop before there is even a controller to forward to. */
+    class Opening(generation: Long, title: String, private val cancel: () -> Unit) : SimpleBasePlayer(Looper.getMainLooper()) {
+        private val metadata = MediaMetadata.Builder().setTitle(title).build()
+        private val item = MediaItemData.Builder(generation)
+            .setMediaItem(MediaItem.Builder().setMediaId(generation.toString()).setMediaMetadata(metadata).build())
+            .setMediaMetadata(metadata).build()
+
+        override fun getState(): State = State.Builder()
+            .setAvailableCommands(Player.Commands.Builder().addAll(
+                Player.COMMAND_GET_CURRENT_MEDIA_ITEM, Player.COMMAND_GET_METADATA, Player.COMMAND_GET_TIMELINE,
+                Player.COMMAND_PLAY_PAUSE, Player.COMMAND_STOP,
+            ).build())
+            .setPlaylist(ImmutableList.of(item)).setCurrentMediaItemIndex(0)
+            .setPlaybackState(Player.STATE_BUFFERING)
+            .setPlayWhenReady(true, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST).build()
+
+        override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> =
+            Futures.immediateVoidFuture().also { if (!playWhenReady) cancel() }
+
+        override fun handleStop(): ListenableFuture<*> = Futures.immediateVoidFuture().also { cancel() }
+    }
+
     private val appContext = context.applicationContext
     private var lastState = controller.state.value
     private var lastQueueKey: QueueKey? = null

@@ -94,6 +94,7 @@ import com.legitimateapps.dulcet.playback.PlayRequest
 import com.legitimateapps.dulcet.playback.PlaybackIntents
 import com.legitimateapps.dulcet.ui.DroppedAdditionsNotice
 import com.legitimateapps.dulcet.ui.WatchSongRequests
+import com.legitimateapps.dulcet.playback.rememberPlaybackBinding
 import com.legitimateapps.dulcet.playback.rememberPlaybackController
 import com.legitimateapps.dulcet.search.ProductionSearchHostDependencies
 import com.legitimateapps.dulcet.search.SearchAccount
@@ -113,18 +114,18 @@ class TvPlaybackActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (savedInstanceState == null) pending.value = PlaybackIntents.playRequest(intent)
+        if (savedInstanceState == null) accept(intent)
         val account = runCatching { ProductionSearchHostDependencies.loadAccount(this) }.getOrNull()
         setContent {
             TvTheme {
                 val playback = rememberPlaybackController()
                 controller = playback
                 val request by pending.collectAsStateWithLifecycle()
-                LaunchedEffect(playback, request) {
+                val plays = rememberPlaybackBinding(playback)
+                LaunchedEffect(request) {
                     val next = request ?: return@LaunchedEffect
-                    val owner = playback ?: return@LaunchedEffect
                     pending.value = null
-                    owner.playSong(next.provider, next.rawId, next.title)
+                    plays.play(next.provider, next.title) { it.playSong(next.provider, next.rawId, next.title) }
                 }
                 val state by key(playback) { remember { playback?.state ?: MutableStateFlow(AndroidPlaybackState()) }
                     .collectAsStateWithLifecycle() }
@@ -140,7 +141,14 @@ class TvPlaybackActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        PlaybackIntents.playRequest(intent)?.let { pending.value = it }
+        accept(intent)
+    }
+
+    private fun accept(intent: Intent?) {
+        if (intent == null) return
+        pending.value = PlaybackIntents.playRequest(intent)?.takeUnless {
+            intent.getBooleanExtra(PlaybackIntents.ALREADY_REQUESTED, false)
+        }
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {

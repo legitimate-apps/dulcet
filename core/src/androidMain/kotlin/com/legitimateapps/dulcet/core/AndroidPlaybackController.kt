@@ -919,6 +919,47 @@ public class AndroidPlaybackController internal constructor(
         if (Looper.myLooper() == Looper.getMainLooper()) apply() else scope.launch { apply() }
     }
 
+    private var selectionGuard: (() -> Boolean)? = null
+
+    /** Join both stages of a tap so cancelling its owner also retires any late, non-cancellable reply. */
+    public suspend fun playSelection(action: (AndroidPlaybackController) -> Unit, current: () -> Boolean): Boolean {
+        if (!live() || !current()) return false
+        val before = requestGeneration
+        val previous = queue.snapshot().currentSession?.playbackSessionId
+        selectionGuard = current
+        try { action(this) } finally { selectionGuard = null }
+        if (before == requestGeneration) return false
+        val generation = requestGeneration
+        val hold = startWakeLock.hold()
+        var accepted = false
+        try {
+            resolution?.join()
+            if (closed || generation != requestGeneration || queue.snapshot().currentSession?.playbackSessionId == previous) return false
+            while (generation == requestGeneration) {
+                val starting = startJob ?: break
+                starting.join()
+                if (starting === startJob) break
+            }
+            accepted = !closed && generation == requestGeneration && wantsPlay && activePlan != null && failure == null
+            return accepted
+        } finally {
+            startWakeLock.release(hold)
+            if (!accepted && !closed && generation == requestGeneration) {
+                requestGeneration++
+                resolution?.cancel()
+                dropHeldAdditions()
+                if (queue.snapshot().currentSession?.playbackSessionId != previous) {
+                    startJob?.cancel()
+                    resetRouteRecovery()
+                    wantsPlay = false
+                    waitingGuard.release()
+                }
+                if (!coroutineContext.isActive) needsReconnect = false
+                publish()
+            }
+        }
+    }
+
     /** Resolves an opaque selected song id using this service's saved account, never intent credentials. */
     public fun playSong(providerInstanceId: String, rawId: String, displayTitle: String) {
         if (!live()) return
@@ -967,14 +1008,17 @@ public class AndroidPlaybackController internal constructor(
             android.util.Log.d("DulcetPlayQueue", "refused invalid-selection")
             failure = DomainError.Auth.Forbidden; publish(); return
         }
-        choosePlayback()
+        val current = selectionGuard
+        val fromTap = current != null
+        val waitBeforeReplacing = resolveMetadata || fromTap
+        if (!fromTap) choosePlayback()
         val admittedTracks = tracks.map(::withKnownDuration)
         val admittedStartIndex = startIndex
         resetRouteRecovery(); boundaryRecoveryAttempt = null
         requestGeneration++
         heldQueueAuthorization = null
         val previousWantsPlay = wantsPlay
-        wantsPlay = true
+        if (!fromTap) wantsPlay = true
         val generation = requestGeneration
         val authorization = AndroidServerIdentity.authorizationEpoch(account.providerInstanceId)
         // Additions held for a queue this one supersedes would have been replaced by it.
@@ -984,6 +1028,7 @@ public class AndroidPlaybackController internal constructor(
         admittedTracks.forEach { remember(it) }
         val chosen = admittedTracks[admittedStartIndex]
         fun replaceSelection(song: Song?): PlaybackQueueStartDirective? {
+            if (fromTap) wantsPlay = true
             queueConfirmation = null
             command(PlaybackCommand.Stop(id()))
             failure = null; consumed = AtomicLong()
@@ -1020,8 +1065,7 @@ public class AndroidPlaybackController internal constructor(
             // chosen connection may retain Play across a transient loss of verification.
             if (contactOpen() || !contact.isChosen() || authorization == null ||
                 authorization != AndroidServerIdentity.authorizationEpoch(account.providerInstanceId)) return false
-            // A raw-ID request waits for metadata after contact recovers; duration may stay unknown.
-            if (resolveMetadata) return false
+            if (waitBeforeReplacing) return false
             heldQueueAuthorization = authorization
             val directive = replaceSelection(null) ?: run { heldQueueAuthorization = null; return false }
             needsReconnect = true
@@ -1031,10 +1075,10 @@ public class AndroidPlaybackController internal constructor(
             return true
         }
         val reachableAtTap = networkAvailable && serverAvailable
-        var recoveredRawContact = false
-        suspend fun awaitRawContact(): Boolean {
+        var recoveredContact = false
+        suspend fun awaitSelectionContact(): Boolean {
             val contact = serverContact ?: return false
-            if (!resolveMetadata || contactOpen() || !contact.isChosen() || authorization == null ||
+            if (!waitBeforeReplacing || contactOpen() || !contact.isChosen() || authorization == null ||
                 authorization != AndroidServerIdentity.authorizationEpoch(account.providerInstanceId)) return false
             needsReconnect = true; publish()
             do {
@@ -1043,7 +1087,7 @@ public class AndroidPlaybackController internal constructor(
                 if (generation != requestGeneration || closed ||
                     authorization != AndroidServerIdentity.authorizationEpoch(account.providerInstanceId)) return false
             } while (!contactOpen())
-            recoveredRawContact = true
+            recoveredContact = true
             return true
         }
         resolution = scope.launch {
@@ -1078,7 +1122,7 @@ public class AndroidPlaybackController internal constructor(
                     serverContact?.awaitValidation()
                     android.util.Log.d("DulcetPlayQueue", "validation-finished contact=${contactOpen()} current=${generation == requestGeneration} generation=$generation")
                 }
-                if (!downloaded) awaitRawContact()
+                if (!downloaded) awaitSelectionContact()
                 if (generation != requestGeneration || closed) return@launch
                 if (!downloaded && !authorizesRemoteReply(authorization) && holdSelectionForContact()) return@launch
                 if (!downloaded && !authorizesRemoteReply(authorization)) {
@@ -1086,11 +1130,11 @@ public class AndroidPlaybackController internal constructor(
                     // Saved and not connected (§13.1): the song needs the server, so nothing is
                     // sent and the queue stays as it was; the surface offers Reconnect.
                     if (generation == requestGeneration) {
-                        dropHeldAdditions(); wantsPlay = false; needsReconnect = true; publish()
+                        dropHeldAdditions(); wantsPlay = fromTap && previousWantsPlay; needsReconnect = true; publish()
                     }
                     return@launch
                 }
-                val knownOffline = !networkAvailable || (!serverAvailable && localPlans != null && !recoveredRawContact)
+                val knownOffline = !networkAvailable || (!serverAvailable && localPlans != null && !recoveredContact)
                 var lineLost = checkedDuringTap && knownOffline
                 if (!downloaded && knownOffline && !shuffle && !lineLost) {
                     android.util.Log.d("DulcetPlayQueue", "refused offline generation=$generation")
@@ -1105,7 +1149,7 @@ public class AndroidPlaybackController internal constructor(
                         try { resolved = loadSong(chosen.rawId) }
                         catch (cancelled: CancellationException) {
                             coroutineContext.ensureActive()
-                            if (!awaitRawContact()) throw cancelled
+                            if (!awaitSelectionContact()) throw cancelled
                         } catch (failed: Exception) {
                             val error = when (failed) {
                                 is AndroidPlaybackIOException -> failed.error
@@ -1122,12 +1166,13 @@ public class AndroidPlaybackController internal constructor(
                 if (!downloaded && !authorizesRemoteReply(authorization) && holdSelectionForContact()) return@launch
                 if (!downloaded && !authorizesRemoteReply(authorization)) {
                     android.util.Log.d("DulcetPlayQueue", "refused after-metadata contact=${contactOpen()} authorizationPresent=${authorization != null} epochMatches=${authorization != null && authorization == AndroidServerIdentity.authorizationEpoch(account.providerInstanceId)} generation=$generation")
-                    dropHeldAdditions(); wantsPlay = false; needsReconnect = true; publish()
+                    dropHeldAdditions(); wantsPlay = fromTap && previousWantsPlay; needsReconnect = true; publish()
                     return@launch
                 }
+                if (current != null && !current()) { dropHeldAdditions(); return@launch }
                 // Carry only this recovered selection through the reader's lagging outage hint.
                 // start() consumes this authorization after local acquisition, as for a held queue.
-                if (recoveredRawContact) heldQueueAuthorization = authorization
+                if (recoveredContact) heldQueueAuthorization = authorization
                 val directive = replaceSelection(song) ?: run {
                     wantsPlay = false; failure = DomainError.Transport.Unreachable; publish()
                     return@launch
@@ -1143,7 +1188,7 @@ public class AndroidPlaybackController internal constructor(
                 android.util.Log.d("DulcetPlayQueue", "cancelled current=${generation == requestGeneration} contact=${contactOpen()}")
                 if (generation == requestGeneration && !closed && !contactOpen()) {
                     if (coroutineContext.isActive && holdSelectionForContact()) return@launch
-                    dropHeldAdditions(); wantsPlay = false; needsReconnect = true; publish()
+                    dropHeldAdditions(); wantsPlay = fromTap && previousWantsPlay; needsReconnect = true; publish()
                 }
                 throw cancelled
             }
@@ -1298,7 +1343,7 @@ public class AndroidPlaybackController internal constructor(
     }
     public fun togglePlayPause() {
         if (!live()) return
-        if (wantsPlay && queue.snapshot().currentSession != null) pause() else play()
+        if (pendingChoice?.isActive == true || (wantsPlay && queue.snapshot().currentSession != null)) pause() else play()
     }
     /**
      * Seeks the attempt in progress. With none there is nothing to seek: an entry still resolving,
@@ -2794,7 +2839,14 @@ public class AndroidPlaybackController internal constructor(
         public var playbackChoice: Long = 0
             private set
 
-        public fun choosePlayback(): Long = ++playbackChoice
+        private var pendingChoice: Job? = null
+
+        public fun choosePlayback(pending: Job? = null): Long {
+            pendingChoice?.cancel()
+            pendingChoice = pending
+            pending?.invokeOnCompletion { if (pendingChoice === pending) pendingChoice = null }
+            return ++playbackChoice
+        }
 
         private val instances = java.util.concurrent.CopyOnWriteArraySet<AndroidPlaybackController>()
         /** Must complete before a download controller can unlink the former binding's files. */

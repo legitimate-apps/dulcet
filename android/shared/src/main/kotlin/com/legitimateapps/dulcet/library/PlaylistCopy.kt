@@ -148,7 +148,8 @@ public fun playPlaylist(
     started: () -> Unit = {},
 ): Boolean {
     val queue = publication.playlistQueue(providerInstanceId, position) ?: return false
-    playback.play { controller ->
+    val title = if (shuffle) queue.name else queue.tracks[queue.start].title.ifBlank { queue.name }
+    playback.play(providerInstanceId, title) { controller ->
         controller.playQueue(queue.tracks, queue.start,
             if (queue.rawId == null) AndroidQueueSource.Library else AndroidQueueSource.Playlist,
             queue.name, queue.rawId, shuffle = shuffle)

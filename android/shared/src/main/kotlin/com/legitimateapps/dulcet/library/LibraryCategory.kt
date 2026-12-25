@@ -7,8 +7,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.collectAsState
+import com.legitimateapps.dulcet.core.AndroidQueueSource
+import com.legitimateapps.dulcet.playback.PlaybackBinding
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 
@@ -84,7 +85,6 @@ public fun projectDownloadedTracks(tracks: List<com.legitimateapps.dulcet.core.A
 
 /** A bounded server-wide random queue. Its window is visible only while the person waits here. */
 public class LibraryShuffleState internal constructor(
-    private val scope: kotlinx.coroutines.CoroutineScope,
     private val session: LibrarySession,
 ) {
     public var busy: Boolean by mutableStateOf(false)
@@ -92,11 +92,11 @@ public class LibraryShuffleState internal constructor(
     public var failed: Boolean by mutableStateOf(false)
         private set
 
-    public fun start(play: (List<com.legitimateapps.dulcet.core.AndroidLibraryItem>) -> Unit) {
+    public fun start(playback: PlaybackBinding, provider: String, title: String, started: () -> Unit) {
         if (busy) return
-        busy = true
-        failed = false
-        scope.launch {
+        playback.prepare(provider, title) {
+            busy = true
+            failed = false
             val surface = session.openShuffleSongs()
             try {
                 val answer = surface.state.filterNotNull().first { publication ->
@@ -110,8 +110,12 @@ public class LibraryShuffleState internal constructor(
                         else -> false
                     }
                 }
-                if (answer.items.any { it is com.legitimateapps.dulcet.core.AndroidLibraryItem.Track && it.canBeQueued() })
-                    play(answer.items) else failed = true
+                val tracks = answer.playableTracks(provider)
+                if (tracks.isEmpty()) { failed = true; return@prepare null }
+                return@prepare { controller ->
+                    controller.playQueue(tracks, 0, AndroidQueueSource.Library, title, shuffle = true)
+                    started()
+                }
             } finally {
                 surface.close()
                 busy = false
@@ -122,6 +126,5 @@ public class LibraryShuffleState internal constructor(
 
 @Composable
 public fun rememberLibraryShuffle(session: LibrarySession): LibraryShuffleState {
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
-    return remember(session, scope) { LibraryShuffleState(scope, session) }
+    return remember(session) { LibraryShuffleState(session) }
 }

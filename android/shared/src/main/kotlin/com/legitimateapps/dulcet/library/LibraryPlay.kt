@@ -12,6 +12,7 @@ import com.legitimateapps.dulcet.core.CreditRole
 import com.legitimateapps.dulcet.core.SearchResultItem
 import com.legitimateapps.dulcet.core.SearchResultType
 import com.legitimateapps.dulcet.playback.PlaybackBinding
+import kotlinx.coroutines.CompletableDeferred
 
 /*
  * Playing from the library (spec §14.1), one implementation for the phone and the TV: an album from a
@@ -39,7 +40,7 @@ public fun playAlbum(
     if (tracks.isEmpty()) return false
     val start = if (trackRawId == null) 0 else tracks.indexOfFirst { it.rawId == trackRawId }
     if (start < 0) return false
-    playback.play { controller ->
+    playback.play(providerInstanceId, if (shuffle) album.title else tracks[start].title.ifBlank { album.title }) { controller ->
         controller.playQueue(tracks, start, AndroidQueueSource.Album, album.title, album.rawId, shuffle)
         started()
     }
@@ -64,22 +65,33 @@ public fun playArtist(
     val artist = publication.header as? AndroidLibraryItem.Artist ?: return null
     val albums = publication.items.filterIsInstance<AndroidLibraryItem.Album>()
     if (albums.isEmpty()) return null
-    var abandoned = false
-    val collecting = library.collectAlbums(albums.map { it.rawId }) { details ->
+    var collecting = true
+    val job = playback.prepare(providerInstanceId, artist.name) {
+        val details = library.albumsForPlayback(albums.map { it.rawId })
         val tracks = details.flatMap { it.playableTracks(providerInstanceId) }
         if (tracks.isEmpty()) {
+            collecting = false
             done(if (details.any { it.heldBackOffline() }) ArtistPlayResult.NeedsConnection else ArtistPlayResult.NothingPlayable)
-        } else playback.play { controller ->
-            if (abandoned) return@play
+            return@prepare null
+        }
+        return@prepare { controller ->
+            collecting = false
             controller.playQueue(tracks, 0, AndroidQueueSource.Artist, artist.name, artist.rawId, shuffle)
             done(ArtistPlayResult.Played)
         }
     }
-    return AutoCloseable { abandoned = true; collecting.close() }
+    job.invokeOnCompletion { if (collecting) done(ArtistPlayResult.Cancelled) }
+    return AutoCloseable { if (collecting) job.cancel() }
+}
+
+public suspend fun LibrarySession.albumsForPlayback(ids: List<String>): List<AndroidLibraryPublication> {
+    val albums = CompletableDeferred<List<AndroidLibraryPublication>>()
+    val handle = collectAlbums(ids) { albums.complete(it) }
+    return try { albums.await() } finally { handle.close() }
 }
 
 /** How playing an artist ended, for the line an artist screen shows when nothing played. */
-public enum class ArtistPlayResult { Played, NeedsConnection, NothingPlayable }
+public enum class ArtistPlayResult { Played, NeedsConnection, NothingPlayable, Cancelled }
 
 /**
  * The playable tracks among a list's [items] — a home row holding tracks, the favourites, a genre's
@@ -101,7 +113,7 @@ public fun playTracks(
         .mapNotNull { it.toTrack(providerInstanceId) }
     val start = if (trackRawId == null) 0.takeIf { tracks.isNotEmpty() } ?: -1 else tracks.indexOfFirst { it.rawId == trackRawId }
     if (start < 0) return false
-    playback.play { controller ->
+    playback.play(providerInstanceId, if (shuffle) sourceName else tracks[start].title.ifBlank { sourceName }) { controller ->
         controller.playQueue(tracks, start, AndroidQueueSource.Library, sourceName, null, shuffle)
         started()
     }

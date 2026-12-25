@@ -60,6 +60,8 @@ public class AndroidStationStartOutcome internal constructor(
  * at once and completes on the main thread.
  */
 public class AndroidRadio(private val reader: AndroidLibraryReader) {
+    public val providerInstanceId: String? get() = reader.account?.providerInstanceId
+
     /** What this device last read, without a request. */
     public fun cachedPage(completion: (AndroidRadioPageOutcome) -> Unit) {
         reader.operation(completion, { AndroidRadioPageOutcome(null) }) { session ->
