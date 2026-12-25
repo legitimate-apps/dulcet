@@ -53,9 +53,33 @@ internal class Mp3Cache(private val transcoder: Transcoder) : AutoCloseable {
         var users = 0
         val pending = mutableMapOf<Long, CompletableDeferred<ByteArray>>()
     }
-    private companion object {
-        val entries = mutableMapOf<Path, Entry>()
+
+    internal data class Usage(val total: Long, val flac: Long)
+
+    internal companion object {
+        const val DEFAULT_LIMIT = 16L * 1024 * 1024 * 1024
+        private val entries = mutableMapOf<Path, Entry>()
     }
+
+    internal fun usage(root: Path): Usage {
+        if (!Files.isDirectory(root)) return Usage(0, 0)
+        var total = 0L
+        var flac = 0L
+        Files.walk(root, 2).use { paths ->
+            for (path in paths) {
+                val name = path.fileName.toString()
+                if (name.startsWith(".") || name.endsWith(".part")) continue
+                val attrs = try {
+                    Files.readAttributes(path, BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                } catch (_: IOException) { continue }
+                if (!attrs.isRegularFile) continue
+                total += attrs.size()
+                if (name.endsWith(".flac")) flac += attrs.size()
+            }
+        }
+        return Usage(total, flac)
+    }
+
     // Bound outstanding responses that can need another encode after sending headers.
     // Reserve two admissions for concurrent foreground listeners.
     private var streaming = 0
@@ -64,10 +88,10 @@ internal class Mp3Cache(private val transcoder: Transcoder) : AutoCloseable {
 
     // Directory traversal and ordering are maintenance work only. Temporary outputs
     // are still being encoded and become eligible only after their atomic rename.
-    fun sweep(root: Path, limit: Long = 16L * 1024 * 1024 * 1024) {
+    fun sweep(root: Path, limit: Long = DEFAULT_LIMIT) {
         if (!Files.isDirectory(root)) return
         val files = Files.walk(root, 2).use { paths ->
-            paths.iterator().asSequence().filter { it.fileName.toString() != ".owner" && !it.fileName.toString().endsWith(".part") }
+            paths.iterator().asSequence().filter { !it.fileName.toString().startsWith(".") && !it.fileName.toString().endsWith(".part") }
                 .mapNotNull { path ->
                     val attrs = try {
                         Files.readAttributes(path, BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
