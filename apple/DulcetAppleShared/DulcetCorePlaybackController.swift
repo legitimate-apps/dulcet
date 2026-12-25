@@ -3697,8 +3697,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             // Do this while the current item holds the audio assertion. Leaving the core
             // preload registered without an engine item would hold an end we cannot hand over.
             _ = queueClient.discardPreload(attemptId: directive.attemptId)
-            guard networkAvailable, serverAvailable, wireClient != nil,
-                  preloadingTrackLookup?.trackID != trackID else { return }
+            guard networkAvailable, serverAvailable else {
+                preloadLookupRetry = (trackID, routeRecoveryNow())
+                return
+            }
+            guard wireClient != nil, preloadingTrackLookup?.trackID != trackID else { return }
             // A song that starts sounding has the fill ask for the rows after it first.
             if queueMetadataFillLookups.values.contains(where: { $0.trackID == trackID }) {
                 preloadLookupRetry = nil
@@ -3842,6 +3845,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         guard let wireClient = remote else {
             preload = nil
             _ = queueClient.discardPreload(attemptId: directive.attemptId)
+            retryPreloadSoon(track.id)
             preloadLog.append("declined-server-away")
             return
         }
