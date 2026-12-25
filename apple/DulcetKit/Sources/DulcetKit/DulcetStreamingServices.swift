@@ -87,6 +87,24 @@ public enum DulcetStreamingCall: Sendable {
     case cancel(String)
 }
 
+/// Songs a station plays beside the library's, or would play if the person had a service.
+public struct DulcetStationFinds: Sendable, Equatable {
+    public struct Song: Sendable, Equatable, Identifiable {
+        public let id: String
+        public let title: String
+        public let artist: String
+        public let artworkID: String?
+        public let isPlayable: Bool
+        public init(id: String, title: String, artist: String, artworkID: String?, isPlayable: Bool) {
+            self.id = id; self.title = title; self.artist = artist; self.artworkID = artworkID; self.isPlayable = isPlayable
+        }
+    }
+    /// False for a station that plays only what the library has.
+    public let brings: Bool
+    public let songs: [Song]
+    public init(brings: Bool, songs: [Song]) { self.brings = brings; self.songs = songs }
+}
+
 /// What a reader offers where the server can play from streaming services; the app target adapts the core's client to it.
 @MainActor
 public protocol DulcetStreamingConnecting: AnyObject {
@@ -96,6 +114,8 @@ public protocol DulcetStreamingConnecting: AnyObject {
     func callStreamingStep(_ call: DulcetStreamingCall) async -> DulcetStreamingStep?
     /// Whom and which songs the person plays outside this server, for their own station. True once the server has it.
     func sendPlayedElsewhere(_ artists: [String: Double], songs: [DulcetPlayedElsewhere.Loved]) async -> Bool
+    /// What a station has beside the library's songs, or would have with a service; nil when the server didn't say.
+    func readStationFinds(_ station: String) async -> DulcetStationFinds?
     /// Where this account's own notes can be kept on the device.
     var streamingNotesKey: String { get }
 }
@@ -122,6 +142,9 @@ public final class DulcetStreamingServices {
     public init(server: any DulcetStreamingConnecting) { self.server = server }
 
     public func close() { watching?.cancel(); watching = nil }
+
+    func finds(_ station: String) async -> DulcetStationFinds? { await server.readStationFinds(station) }
+    var notesKey: String { server.streamingNotesKey }
 
     /// Empty where the server plays from no service: nothing about them is shown then.
     public var isOffered: Bool { !available.isEmpty }

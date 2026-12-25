@@ -64,6 +64,8 @@ public enum DulcetQueueEditIntent: Sendable, Hashable {
     case remove(DulcetQueueEntryID)
     /// Removes everything after the current entry.
     case clearUpcoming
+    /// The station that plays goes on after this song in a new order. Nobody asked for it, so nothing is said of it.
+    case renewStation
     /// Plays the named entry now, as a new playback session.
     case jump(DulcetQueueEntryID)
 }

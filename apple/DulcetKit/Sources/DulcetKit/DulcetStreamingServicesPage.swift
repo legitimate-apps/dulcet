@@ -7,6 +7,8 @@ import SafariServices
 /// Account > Streaming Services: what Radio plays new songs from.
 struct DulcetStreamingServicesPage: View {
     @Bindable var services: DulcetStreamingServices
+    /// Opened over the player, with nothing to go back to.
+    var isSheet = false
     @Environment(\.openURL) private var openURL
 
     var body: some View {
@@ -25,7 +27,7 @@ struct DulcetStreamingServicesPage: View {
         .formStyle(.grouped)
         .dulcetNavigationTitle(DulcetStrings.streamingServices)
         .accessibilityIdentifier("dulcet.settings.streaming")
-        .modifier(DulcetAccountSheetClose(pushed: true))
+        .modifier(DulcetAccountSheetClose(pushed: !isSheet))
         .task { await services.refresh() }
         .refreshable { await services.refresh() }
         .sheet(item: Binding(get: { services.step }, set: { if $0 == nil, services.step != nil { services.cancel() } })) { _ in

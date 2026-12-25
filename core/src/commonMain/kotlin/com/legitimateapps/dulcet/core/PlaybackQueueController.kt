@@ -741,6 +741,20 @@ internal class PlaybackQueueController(
     }
 
     /**
+     * The station in a new order, from right after the song that plays: what it is made of has changed, as
+     * when a streaming service was connected. The queue then asks for the first songs of that order itself.
+     */
+    fun renewStation(): PlaybackQueueTransition {
+        val serverId = queues.activeServerId() ?: return emptyTransition()
+        if (queues.load(serverId).station == null) return emptyTransition()
+        skippedPastFailures.clear()
+        queues.renewStation(serverId, identities.next("station"))
+        emptyStationPages = 0
+        autoplayGeneration++
+        return editedTransition()
+    }
+
+    /**
      * Play on the selected entry when no session exists. It resumes the entry's saved position
      * (§15.5): it is the same listen picked up again. Two states leave no session behind:
      * - an engine teardown (`EngineTornDown`) finalized the session part way through, saving its

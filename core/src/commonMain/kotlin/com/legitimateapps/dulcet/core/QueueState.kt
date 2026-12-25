@@ -448,6 +448,17 @@ internal class PersistentQueueStore(
      */
     fun clearUpcomingEndingStation(serverId: ServerId): QueueState = removeUpcoming(serverId, endingStation = true)
 
+    /** [removeUpcoming] for a station that goes on from its start in the order of [session]. */
+    fun renewStation(serverId: ServerId, session: String): QueueState {
+        write {
+            database.transaction {
+                removeUpcoming(serverId, endingStation = false)
+                database.queueQueries.advanceQueueStation(session, 0, serverId.value)
+            }
+        }
+        return load(serverId)
+    }
+
     private fun removeUpcoming(serverId: ServerId, endingStation: Boolean): QueueState {
         val state = load(serverId)
         val keep = state.entries.take(state.currentIndex?.plus(1) ?: 0)

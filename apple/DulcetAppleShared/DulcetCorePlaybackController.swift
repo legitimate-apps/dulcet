@@ -1995,6 +1995,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             return applyEdit(queueClient.removeEntry(queueEntryId: entryID.rawValue))
         case .clearUpcoming:
             return applyEdit(queueClient.clearUpcoming())
+        case .renewStation:
+            return applyEdit(queueClient.renewStation())
         case let .jump(entryID):
             let transition = queueClient.jumpTo(queueEntryId: entryID.rawValue, allowUnavailable: permitsRemoteProbe)
             guard transition.errorKind == nil else { return false }

@@ -141,6 +141,26 @@ class PlaybackStationQueueTest {
     }
 
     @Test
+    fun aRenewedStationGoesOnFromItsStartInANewOrderAfterTheSongThatPlays() {
+        val player = Fixture().controller()
+        player.replaceAndStart(station(1..25))
+        repeat(16) { player.next() }
+        val before = player.snapshot()
+        val stale = assertNotNull(player.takeAutoplayRequest())
+        val renewed = player.renewStation()
+        assertNull(renewed.startDirective)
+        assertEquals(before.currentSession, renewed.snapshot.currentSession)
+        assertEquals(names(1..17), renewed.snapshot.rawIds())
+        // The old order's page, still on its way, is no longer wanted.
+        assertEquals(names(1..17), player.appendStationPage(stale.key, items(26..50), returned = 25).snapshot.rawIds())
+        val ask = assertNotNull(player.takeAutoplayRequest())
+        val station = assertNotNull(ask.station)
+        assertEquals("gorillaz" to 0, station.id to station.nextOffset)
+        assertTrue(station.session != "session-1")
+        assertEquals("song-60", player.appendStationPage(ask.key, items(60..64), returned = 5).snapshot.entries[17].itemId.rawId)
+    }
+
+    @Test
     fun aPageThatArrivesAfterTheListenerWentBackIsStillTaken() {
         val player = Fixture().controller()
         player.replaceAndStart(station(1..25))

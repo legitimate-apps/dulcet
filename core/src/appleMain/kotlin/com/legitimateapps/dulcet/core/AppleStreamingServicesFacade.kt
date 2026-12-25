@@ -4,6 +4,8 @@ public class AppleStreamingPageOutcome internal constructor(public val page: Str
 
 public class AppleStreamingStepOutcome internal constructor(public val step: StreamingStep?, public val errorKind: String?)
 
+public class AppleStreamingFindsOutcome internal constructor(public val finds: StreamingFinds?, public val errorKind: String?)
+
 /** The person's streaming services, through the account's open reader. */
 public class AppleStreamingServicesClient(private val reader: AppleLibraryReaderClient) {
     public fun page(completion: (AppleStreamingPageOutcome) -> Unit): AppleLibraryReaderOperation = answer(completion, ::AppleStreamingPageOutcome) { it.page() }
@@ -11,6 +13,8 @@ public class AppleStreamingServicesClient(private val reader: AppleLibraryReader
     public fun order(ids: List<String>, completion: (AppleStreamingPageOutcome) -> Unit): AppleLibraryReaderOperation = answer(completion, ::AppleStreamingPageOutcome) { it.order(ids) }
 
     public fun disconnect(id: String, completion: (AppleStreamingPageOutcome) -> Unit): AppleLibraryReaderOperation = answer(completion, ::AppleStreamingPageOutcome) { it.disconnect(id) }
+
+    public fun finds(station: String, completion: (AppleStreamingFindsOutcome) -> Unit): AppleLibraryReaderOperation = answer(completion, ::AppleStreamingFindsOutcome) { it.finds(station) }
 
     public fun connect(service: String, completion: (AppleStreamingStepOutcome) -> Unit): AppleLibraryReaderOperation = answer(completion, ::AppleStreamingStepOutcome) { it.connect(service) }
 

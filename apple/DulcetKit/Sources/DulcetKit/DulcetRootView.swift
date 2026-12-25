@@ -89,6 +89,8 @@ public struct DulcetRootView: View {
             }
         }
         .modifier(DulcetLibrarySessionChrome(store: store, scenePhase: scenePhase, showsLibraryPresentations: songLink == nil))
+        .dulcetServiceHintSheet(store: store)
+        .modifier(DulcetServiceHintWatch(store: store, scenePhase: scenePhase))
         .dulcetSongLinkSheet($songLink, store: store)
         .onOpenURL(perform: open)
         .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { open($0.webpageURL) }
@@ -134,6 +136,8 @@ public struct DulcetRootView: View {
                                              showsLibraryPresentations: !playerTransition.isPresented && songLink == nil))
         // The player shows it itself while it is up.
         .dulcetSongLinkSheet($songLink, store: store, isActive: !playerTransition.isPresented && !accountPresented)
+        .dulcetServiceHintSheet(store: store, isActive: !playerTransition.isPresented && !accountPresented)
+        .modifier(DulcetServiceHintWatch(store: store, scenePhase: scenePhase))
         .onOpenURL(perform: open)
         .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { open($0.webpageURL) }
         .onChange(of: songLink != nil && store.readerOwnsLibrary) { _, shows in if shows { accountPresented = false } }
@@ -614,6 +618,7 @@ private struct DulcetIOSShell: View {
                         .dulcetLibraryNotices(store: store)
                         .dulcetPlaylistSheets(store: store, isActive: songLink == nil)
                         .dulcetSongLinkSheet($songLink, store: store, isActive: playerTransition.isPresented, onNavigate: closePlayer)
+                        .dulcetServiceHintSheet(store: store, isActive: playerTransition.isPresented)
                         .environment(store)
                         .tint(.dulcetAccent)
                         // The account can only open once the player has gone.

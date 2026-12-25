@@ -758,6 +758,10 @@ public class ApplePlaybackQueueClient private constructor(
         controllerOrThrow().clearUpcoming()
     }
 
+    public fun renewStation(): ApplePlaybackQueueTransitionDto = runClosed {
+        controllerOrThrow().renewStation()
+    }
+
     public fun jumpTo(queueEntryId: String, allowUnavailable: Boolean = false): ApplePlaybackQueueTransitionDto = runClosed {
         val entry = QueueEntryId(queueEntryId)
         val transition = controllerOrThrow().jumpTo(entry, allowUnavailable)

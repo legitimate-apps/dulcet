@@ -1280,6 +1280,9 @@ public final class DulcetPresentationStore {
         popReader(to: Array(readerPath.dropLast()))
     }
 
+    /// Tells whoever listens to a station without a streaming service what one would bring.
+    let serviceHint = DulcetServiceHint()
+
     /// The playing track as a favourite: offered only while the reader holds the account the
     /// track came from, with what the person currently sees on its heart.
     public var playingTrackFavourite: (target: DulcetFavouriteTarget, isFavourite: Bool)? {
@@ -1407,7 +1410,7 @@ public final class DulcetPresentationStore {
     /// Play Next, Play Later, reorder, remove, clear upcoming, and jump to a queue row.
     public func editQueue(_ intent: DulcetQueueEditIntent) {
         switch intent {
-        case .move, .remove, .goOn: break
+        case .move, .remove, .goOn, .renewStation: break
         // Play Next and Later start playback on an empty player; a jump or clear is a choice too.
         case .playNext, .playLater, .clearUpcoming, .jump: playbackChoice += 1
         }

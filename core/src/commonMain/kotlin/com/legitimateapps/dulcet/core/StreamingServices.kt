@@ -81,11 +81,20 @@ public class StreamingTaste(public val artist: String, public val weight: Double
 /** How much somebody plays a song outside this server. */
 public class StreamingPlayed(public val artist: String, public val title: String, public val weight: Double)
 
+/** What a station has, or with a service would have, beside the library's songs. [brings] is false for one that plays only those. */
+@Serializable
+public class StreamingFinds(public val brings: Boolean = false, public val song: List<StreamingFind> = emptyList())
+
+/** A song to show. It can be played once its [id] is a service song's. */
+@Serializable
+public class StreamingFind(public val id: String, public val title: String, public val artist: String, public val coverArt: String? = null, public val playable: Boolean = false)
+
 /** The person's streaming services, over the server's `dulcetStreaming`. */
 internal class StreamingServicesSource(private val send: suspend (endpoint: String, parameters: List<Pair<String, String>>) -> LibraryEndpointResponse) {
     suspend fun page(): StreamingServicesPage = page("getDulcetStreaming")
     suspend fun order(ids: List<String>): StreamingServicesPage = page("orderDulcetStreaming", ids.map { "id" to it })
     suspend fun disconnect(id: String): StreamingServicesPage = page("disconnectDulcetStreaming", listOf("id" to id))
+    suspend fun finds(station: String): StreamingFinds = read(StreamingFinds.serializer(), "getDulcetStreamingFinds", "dulcetStreamingFinds", listOf("station" to station))
     suspend fun connect(service: String): StreamingStep = step("connectDulcetStreaming", listOf("service" to service))
     suspend fun step(id: String): StreamingStep = step("getDulcetStreamingStep", listOf("id" to id))
     suspend fun answer(id: String, answers: List<StreamingAnswer>): StreamingStep = step(
@@ -130,6 +139,7 @@ internal class StreamingServicesReader(private val reader: LibraryReader) {
 
     suspend fun order(ids: List<String>) = source.order(ids)
     suspend fun disconnect(id: String) = source.disconnect(id)
+    suspend fun finds(station: String) = source.finds(station)
     suspend fun connect(service: String) = source.connect(service)
     suspend fun step(id: String) = source.step(id)
     suspend fun answer(id: String, answers: List<StreamingAnswer>) = source.answer(id, answers)

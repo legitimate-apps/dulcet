@@ -30,6 +30,18 @@ extension DulcetCoreLibraryReader: DulcetStreamingConnecting {
         }
     }
 
+    func readStationFinds(_ station: String) async -> DulcetStationFinds? {
+        await withCheckedContinuation { continuation in
+            _ = streaming.finds(station: station) { outcome in
+                continuation.resume(returning: outcome.finds.map { finds in
+                    DulcetStationFinds(brings: finds.brings, songs: finds.song.map {
+                        .init(id: $0.id, title: $0.title, artist: $0.artist, artworkID: $0.coverArt, isPlayable: $0.playable)
+                    })
+                })
+            }
+        }
+    }
+
     var streamingNotesKey: String { myLibraryServerID }
 
     private func page(_ ask: (@escaping (AppleStreamingPageOutcome) -> Void) -> AppleLibraryReaderOperation) async -> DulcetStreamingPage? {
