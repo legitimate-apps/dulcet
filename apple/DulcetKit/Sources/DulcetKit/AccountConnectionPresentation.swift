@@ -3198,16 +3198,38 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         cancelLibraryRefresh()
         cancelSearchRequest()
         forgetArtworkOwners()
+        playbackController?.disconnect()
         let removedServerID = providerInstanceID
         let cacheRemover = artworkFetcher as? any DulcetArtworkCacheRemoving
         let removalID = UUID()
         accountRemovalID = removalID
         let downloadController = downloadController
+        let removeSaved = removeSavedAccountData
+        let session = librarySession
         // Independent tasks are intentional: a task group would wait forever for a
         // cleanup adapter that ignores cancellation, even after its timeout won.
         accountRemovalTask = Task { [weak self] in
             await withTaskCancellationHandler {
-                let downloadsRemoved = await downloadController?.removeAccountData() ?? true
+                // Close the reader before deleting anything of the account's, so nothing it is
+                // still writing outlives the sign-out (§14.7 step 6).
+                if let session {
+                    await withCheckedContinuation { continuation in
+                        session.close { continuation.resume() }
+                    }
+                    guard !Task.isCancelled else {
+                        self?.failAccountRemoval(removalID)
+                        return
+                    }
+                    guard self?.accountRemovalID == removalID else { return }
+                }
+                let downloadsRemoved: Bool
+                if let downloadController {
+                    downloadsRemoved = await downloadController.removeAccountData()
+                } else if let removedServerID, let removeSaved {
+                    downloadsRemoved = await removeSaved(removedServerID)
+                } else {
+                    downloadsRemoved = true
+                }
                 // On download timeout, retain artwork with the still-saved account.
                 guard !Task.isCancelled else {
                     self?.failAccountRemoval(removalID)
@@ -3231,14 +3253,6 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                 }
                 guard self?.accountRemovalID == removalID else { return }
                 guard let self else { return }
-                // The reader stops before anything of the account's is deleted, so nothing it is
-                // still writing outlives the sign-out (§14.7 step 6).
-                if let session = self.librarySession {
-                    await withCheckedContinuation { continuation in
-                        session.close { continuation.resume() }
-                    }
-                    guard self.accountRemovalID == removalID else { return }
-                }
                 // Delete the credential only after downloads report success and the artwork
                 // adapter returns. Artwork deletion is best effort: its Void adapter swallows
                 // filesystem errors, so return does not verify that cached files were erased.
@@ -3285,7 +3299,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         // Every recovery path must restore it, including watchdog and explicit cancellation.
         // configure also advances the download generation before a stale continuation resumes.
         if case let .connected(account) = self.currentSnapshot.accountConnection {
-            self.configureDownloads(account: account, request: self.currentSnapshot.accountForm)
+            self.configurePlayback(account: account, request: self.currentSnapshot.accountForm)
         } else {
             reopenOffline()
         }
@@ -3304,9 +3318,11 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     /// The refused account stays, and with it what is downloaded.
     private func reopenOffline() {
         guard let providerInstanceID, let saved = try? credentialStore?.load() else { return }
-        downloadController?.configure(account: DulcetPlaybackAccount(providerInstanceID: providerInstanceID, normalizedServerURL: saved.serverURL,
+        let account = DulcetPlaybackAccount(providerInstanceID: providerInstanceID, normalizedServerURL: saved.serverURL,
             username: saved.username, password: saved.password, allowLocalHTTP: saved.allowLocalHTTP,
-            credentialGeneration: credentialStore?.credentialGeneration ?? 0))
+            credentialGeneration: credentialStore?.credentialGeneration ?? 0)
+        downloadController?.configure(account: account)
+        playbackController?.configureOffline(account: account)
         librarySession?.open(account: Self.readerAccount(request: saved, normalizedServerURL: saved.serverURL, providerInstanceID: providerInstanceID), mode: .deviceOnly)
     }
 
