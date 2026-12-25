@@ -209,7 +209,7 @@ Changing a person's password ends their active sessions, tokens and device keys 
 
 `scan` and `import` refuse to run while the server is running on the same data folder: trigger a
 scan from the app or API (`POST /dulcet/v1/admin/scans` or `/rest/startScan`), or stop the server
-first. `scan` belongs to a server of the same version (older servers take no lock).
+first. `scan` belongs to a server of the same version (older servers take no lock). Run `scan` and `import` as the user the server runs as: files they create belong to whoever ran them.
 
 The importer reads the remote server with an ordinary OpenSubsonic login (`DULCET_IMPORT_PASSWORD`,
 or `--password=PW`). It copies that user's stars, ratings, play counts and playlists into the chosen

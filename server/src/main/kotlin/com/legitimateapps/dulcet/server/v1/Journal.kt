@@ -53,7 +53,8 @@ class Journal(private val db: Db, dataFolder: Path) {
                 "${saved[2]}\n${saved[3]}".let { it == position(this) || it == string("SELECT value FROM meta WHERE key='$OPENED'") }
             (if (continuous) saved[0] else UUID.randomUUID().toString()).also { saveMarker(this, it) }
         }
-        db.write { execute("DELETE FROM meta WHERE key='$OPENED'") }
+        // The first commit below, prune()'s, takes the remembered position away together with writing the
+        // file: taken away earlier, a hard stop in between would look like another database.
         // Persist the next committed head before committing SQLite. A crash between these two steps
         // leaves an unprovable timeline and therefore rotates the instance rather than accepting it.
         db.beforeCommit {
