@@ -142,6 +142,7 @@ PROD_KEYS = {
         "CFBundleIcons", "CFBundleIcons~ipad", "MinimumOSVersion", "UIDeviceFamily",
         "UIRequiredDeviceCapabilities", "UTExportedTypeDeclarations", "UIApplicationSceneManifest",
         "SKIncludeConsumableInAppPurchaseHistory", "NSAppleMusicUsageDescription", "CFBundleURLTypes",
+        "INIntentsSupported", "INSupportedMediaCategories", "NSSiriUsageDescription",
     },
 }
 

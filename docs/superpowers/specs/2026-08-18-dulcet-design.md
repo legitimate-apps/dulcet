@@ -8927,6 +8927,15 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-25 — Siri plays music by name (§12.11, §22.3).** "Play Johnny Cash in Dulcet" starts the nearest match
+without asking back: My Library first, then the Server Library, and without the server what is on the device. Apple
+names two ways and asks for both (developer.apple.com/forums/thread/833920): the App Intents audio schemas for a Siri
+with Apple Intelligence (iOS 27, macOS 27), and SiriKit's `INPlayMediaIntent`, handled in the iOS app, for the others.
+SiriKit needs the entitlement `com.apple.developer.siri` and `INIntentsSupported`, `INSupportedMediaCategories` and
+`NSSiriUsageDescription`, so §22.3's allowlist has these three. `INAlternativeAppNames` lets the DEV app answer to
+"Dulcet" and differs per channel as the name does. An artist, a genre and the library play shuffled; an album and a
+playlist play in their order. Outcomes on a phone are in `FEATURES.yml` once seen (ASSUMED until then).
+
 **2026-12-25 — Dulcet Server reads a started song whole (§12.5, §30).** OBSERVED on an iPhone 11 Pro Max in CarPlay at 780 kbit/s
 while other jobs read the disks the music lies on: four pieces of one song got no first byte for 3 s and more, on new connections
 too, and it stood still six times. The app asks for a song piece by piece over minutes, and each piece waited for the disks anew.

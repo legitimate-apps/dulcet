@@ -162,6 +162,7 @@ PROD_TARGETS = {
             "UISupportedInterfaceOrientations~iphone", "UISupportedInterfaceOrientations~ipad",
             "UTExportedTypeDeclarations", "UIApplicationSceneManifest",
             "SKIncludeConsumableInAppPurchaseHistory", "CFBundleURLTypes",
+            "INIntentsSupported", "INSupportedMediaCategories", "NSSiriUsageDescription",
         },
         "settings": SIGNING_SETTINGS | {"TARGETED_DEVICE_FAMILY", "DULCET_SYSTEM_ENTITLEMENTS_FILE", "CODE_SIGN_ENTITLEMENTS", "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]"},
     },
@@ -229,8 +230,9 @@ CHANNEL_SETTINGS = {
     "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]", "DULCET_SYSTEM_ENTITLEMENTS_FILE",
     "CURRENT_PROJECT_VERSION",
 }
-# The Info.plist keys that may differ: name, icon, the song link's scheme, and the DEV-only server key.
-CHANNEL_PLIST_KEYS = {"CFBundleDisplayName", "CFBundleIconFile", "CFBundleIconName", "CFBundleURLTypes", SERVER_KEY}
+# The Info.plist keys that may differ: name (also the one Siri answers to), icon, the song link's scheme, and
+# the DEV-only server key.
+CHANNEL_PLIST_KEYS = {"CFBundleDisplayName", "INAlternativeAppNames", "CFBundleIconFile", "CFBundleIconName", "CFBundleURLTypes", SERVER_KEY}
 
 
 def song_link_types(scheme: str) -> list[dict]:

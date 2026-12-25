@@ -108,7 +108,7 @@ public final class DulcetSystemActions {
 
     /// Shortcuts names the kind apart from the name.
     public func play(kind: DulcetSpokenRequest.Kind, name: String) async throws {
-        guard let match = try await find([.init(name: name, kind: kind)]) else { throw Failure.notFound }
+        guard let match = try await find(name, kind: kind) else { throw Failure.notFound }
         try await play(match)
     }
 

@@ -72,11 +72,12 @@ enum DulcetQueuePlace: String {
 @available(iOS 27.0, macOS 27.0, *)
 @AppEntity(schema: .audio.warmupAudioQueueResult)
 struct DulcetWarmQueue {
-    static let defaultQuery = Query()
+    static let defaultQuery = WarmQueueQuery()
     let id: String
     var displayRepresentation: DisplayRepresentation { "Queue" }
-    struct Query: EntityQuery {
+    struct WarmQueueQuery: EntityStringQuery {
         func entities(for identifiers: [String]) async throws -> [DulcetWarmQueue] { [] }
+        func entities(matching string: String) async throws -> [DulcetWarmQueue] { [] }
     }
 }
 
@@ -128,7 +129,7 @@ extension DulcetAudioItem {
 @available(iOS 27.0, macOS 27.0, *)
 @AppEntity(schema: .audio.song)
 struct DulcetSongEntity {
-    static let defaultQuery = Query()
+    static let defaultQuery = SongQuery()
     let id: String
     var title: String
     var artistName: String
@@ -149,9 +150,13 @@ struct DulcetSongEntity {
         composers = []
     }
 
-    struct Query: EntityQuery {
+    struct SongQuery: EntityStringQuery {
         func entities(for identifiers: [String]) async throws -> [DulcetSongEntity] {
             identifiers.compactMap { DulcetSpokenMatch(token: $0) }.map(DulcetSongEntity.init)
+        }
+
+        @MainActor func entities(matching string: String) async throws -> [DulcetSongEntity] {
+            try await DulcetSystemActions.shared.find(string, kind: .song).map { [DulcetSongEntity($0)] } ?? []
         }
     }
 }
@@ -159,7 +164,7 @@ struct DulcetSongEntity {
 @available(iOS 27.0, macOS 27.0, *)
 @AppEntity(schema: .audio.album)
 struct DulcetAlbumEntity {
-    static let defaultQuery = Query()
+    static let defaultQuery = AlbumQuery()
     let id: String
     var title: String
     var artistName: String
@@ -174,9 +179,13 @@ struct DulcetAlbumEntity {
         artists = []
     }
 
-    struct Query: EntityQuery {
+    struct AlbumQuery: EntityStringQuery {
         func entities(for identifiers: [String]) async throws -> [DulcetAlbumEntity] {
             identifiers.compactMap { DulcetSpokenMatch(token: $0) }.map(DulcetAlbumEntity.init)
+        }
+
+        @MainActor func entities(matching string: String) async throws -> [DulcetAlbumEntity] {
+            try await DulcetSystemActions.shared.find(string, kind: .album).map { [DulcetAlbumEntity($0)] } ?? []
         }
     }
 }
@@ -184,7 +193,7 @@ struct DulcetAlbumEntity {
 @available(iOS 27.0, macOS 27.0, *)
 @AppEntity(schema: .audio.artist)
 struct DulcetArtistEntity {
-    static let defaultQuery = Query()
+    static let defaultQuery = ArtistQuery()
     let id: String
     var name: String
     var displayRepresentation: DisplayRepresentation { .init(title: "\(name)") }
@@ -194,9 +203,13 @@ struct DulcetArtistEntity {
         name = match.title
     }
 
-    struct Query: EntityQuery {
+    struct ArtistQuery: EntityStringQuery {
         func entities(for identifiers: [String]) async throws -> [DulcetArtistEntity] {
             identifiers.compactMap { DulcetSpokenMatch(token: $0) }.map(DulcetArtistEntity.init)
+        }
+
+        @MainActor func entities(matching string: String) async throws -> [DulcetArtistEntity] {
+            try await DulcetSystemActions.shared.find(string, kind: .artist).map { [DulcetArtistEntity($0)] } ?? []
         }
     }
 }
@@ -211,7 +224,7 @@ enum DulcetPlaylistOwner {
 @available(iOS 27.0, macOS 27.0, *)
 @AppEntity(schema: .audio.playlist)
 struct DulcetPlaylistEntity {
-    static let defaultQuery = Query()
+    static let defaultQuery = PlaylistQuery()
     let id: String
     var title: String
     var owner: DulcetPlaylistOwner?
@@ -224,9 +237,13 @@ struct DulcetPlaylistEntity {
         title = match.title
     }
 
-    struct Query: EntityQuery {
+    struct PlaylistQuery: EntityStringQuery {
         func entities(for identifiers: [String]) async throws -> [DulcetPlaylistEntity] {
             identifiers.compactMap { DulcetSpokenMatch(token: $0) }.map(DulcetPlaylistEntity.init)
+        }
+
+        @MainActor func entities(matching string: String) async throws -> [DulcetPlaylistEntity] {
+            try await DulcetSystemActions.shared.find(string, kind: .playlist).map { [DulcetPlaylistEntity($0)] } ?? []
         }
     }
 }
@@ -235,7 +252,7 @@ struct DulcetPlaylistEntity {
 @available(iOS 27.0, macOS 27.0, *)
 @AppEntity(schema: .audio.songCollection)
 struct DulcetSongCollectionEntity {
-    static let defaultQuery = Query()
+    static let defaultQuery = CollectionQuery()
     let id: String
     var title: String?
     var displayRepresentation: DisplayRepresentation { .init(title: "\(title ?? "Music")") }
@@ -254,7 +271,7 @@ struct DulcetSongCollectionEntity {
         }
     }
 
-    struct Query: EntityQuery {
+    struct CollectionQuery: EntityStringQuery {
         func entities(for identifiers: [String]) async throws -> [DulcetSongCollectionEntity] {
             identifiers.map { id in
                 switch id {
@@ -264,6 +281,12 @@ struct DulcetSongCollectionEntity {
                 default: DulcetSpokenMatch(token: id).map { .init($0) } ?? .init(.anything)
                 }
             }
+        }
+
+        @MainActor func entities(matching string: String) async throws -> [DulcetSongCollectionEntity] {
+            let wish = DulcetSpokenWish(string)
+            guard case .music = wish else { return [.init(wish)] }
+            return try await DulcetSystemActions.shared.find(string, kind: .genre).map { [.init($0)] } ?? []
         }
     }
 }

@@ -320,6 +320,12 @@ extension DulcetSystemActions {
         return best?.match
     }
 
+    /// Words for a thing whose kind is known: what is said around the name doesn't change the kind.
+    public func find(_ words: String, kind: DulcetSpokenRequest.Kind) async throws -> DulcetSpokenMatch? {
+        guard case let .music(requests) = DulcetSpokenWish(words) else { return try await find([.init(name: words, kind: kind)]) }
+        return try await find(requests.filter { $0.kind == nil || $0.kind == kind }.map { .init(name: $0.name, artist: $0.artist, kind: kind) })
+    }
+
     private nonisolated static func nearest(_ requests: [DulcetSpokenRequest], among matches: [DulcetSpokenMatch]) async
         -> (match: DulcetSpokenMatch, closeness: Double)? {
         await Task.detached(priority: .userInitiated) { DulcetSpokenMatching.best(for: requests, among: matches) }.value
