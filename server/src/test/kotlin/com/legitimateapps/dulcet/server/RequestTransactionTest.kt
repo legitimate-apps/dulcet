@@ -350,6 +350,14 @@ class RequestTransactionTest {
         whileWriting { paths.forEach { path -> assertEquals(200, promptly { ask("GET", "/dulcet/v1$path", token) }.status, path) } }
     }
 
+    @Test fun unauthenticatedRestWritesAndOAuthDoNotWaitForAWriter() = serving {
+        whileWriting {
+            val rest = promptly { ask("GET", "/rest/star?u=listener&p=wrong&v=1.16.1&c=test&f=json") }
+            assertEquals("failed", rest.json["subsonic-response"]!!.jsonObject["status"]!!.jsonPrimitive.content)
+            assertEquals(400, promptly { ask("GET", "/oauth/authorize") }.status)
+        }
+    }
+
     /** A scan may write for a long time, and the songs it wrote last are the ones people open. */
     @Test fun anAlbumPageAndItsPicturesDoNotWaitForAWriter() = serving {
         Fixtures.jpeg(ctx.config.musicFolder.resolve("cover.jpg"), 64)

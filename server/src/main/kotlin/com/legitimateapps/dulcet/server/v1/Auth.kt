@@ -74,7 +74,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
         db.write { install(this) }
         maintenance()
     }
-    /** Called by server maintenance; also run on all authentication traffic and startup. */
+    /** Called by server maintenance and on startup. */
     fun maintenance() { db.write {
         execute("UPDATE api_credential SET retry_pair=NULL WHERE used_at IS NOT NULL AND used_at<=? AND retry_pair IS NOT NULL",clock()-60_000)
         execute("DELETE FROM api_authorization WHERE expires<=?",clock())
@@ -514,7 +514,6 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
         }
         try {
             checkBuckets(call,listOf("ip:${caller(call)}"))
-            maintenance()
             if(call.request.queryParameters.names().any { it.lowercase() in setOf("token","access_token","refresh_token","authorization","password","p","t","s","api_key","apikey") }) throw OAuthFailure("invalid_request")
             action()
         }
