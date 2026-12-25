@@ -3294,7 +3294,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
         var lost = try await fixture.waitForPreload(rawID: "b").attempt
         var position = 1.0
-        for (failure, wait) in [(DulcetPlaybackFailure.unrecognizedServerError(code: 502), 2), (.transport, 4)] {
+        for (failure, wait) in [(DulcetPlaybackFailure.unrecognizedServerError(code: 502), Int64(2)), (.transport, 4)] {
             fixture.emit(.ready(attemptID: lost, duration: 120, seekability: .seekable))
             let before = fixture.engine.count("preload")
             fixture.emit(.failedBeforeStart(attemptID: lost, error: failure))

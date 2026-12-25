@@ -219,7 +219,7 @@ func urlSessionPlaybackResourcePassesEveryNegativeHTTPShapeToTheCoreValidator() 
         (
             "bare HTTP error with no envelope",
             .response(
-                status: 503,
+                status: 500,
                 headers: ["Content-Type": "text/plain"],
                 body: Data("temporarily unavailable".utf8)
             ),

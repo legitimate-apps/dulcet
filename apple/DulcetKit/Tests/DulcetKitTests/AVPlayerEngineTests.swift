@@ -4092,6 +4092,7 @@ struct AVPlayerEngineTests {
         let waiting = DulcetSystemNowPlayingState(sessionID: next.playbackSessionID, metadata: next.metadata,
             duration: 120, position: 0, rate: 0, isPlaying: false, seekability: .unknown,
             remoteCapabilities: .init(allowsNext: true), artworkImageData: nil)
+        let clears = controls.clearCount
 
         engine.presentWaitingSelection(waiting, attemptID: next.attemptID, silencing: false)
         _ = await engine.probeQueueLivenessForTesting()
@@ -4111,11 +4112,11 @@ struct AVPlayerEngineTests {
 
         _ = await execute(engine, .handOver(commandID: .init("next"), plan: next, playing: true))
         #expect(controls.publications.last?.sessionID == next.playbackSessionID)
-        #expect(controls.clearCount == 0, "the display was never empty")
+        #expect(controls.clearCount == clears, "the display was never empty")
         engine.presentWaitingSelection(waiting, attemptID: next.attemptID, silencing: true)
         engine.withdrawPausedSelection(for: next.attemptID)
         _ = await engine.probeQueueLivenessForTesting()
-        #expect(controls.clearCount == 1 && audioSession.deactivationCount == 1, "giving up lets go of both")
+        #expect(controls.clearCount == clears + 1 && audioSession.deactivationCount == 1, "giving up lets go of both")
         _ = await execute(engine, .release(commandID: .init("release")))
     }
 
