@@ -64,29 +64,21 @@ enum DulcetEQ {
 
 struct DulcetEQRow: View {
     @AppStorage(DulcetEQ.key) private var selection = ""
-    #if os(macOS)
-    @State private var showingEQ = false
-    #endif
 
     var body: some View {
         #if os(macOS)
-        Button { showingEQ = true } label: {
-            HStack {
-                LabeledContent(DulcetStrings.equalizer, value: DulcetEQ.label(selection))
-                Image(systemName: "chevron.right").dulcetForeground(.secondaryTextOnWindow)
+        // By place, so a name saved before a preset was renamed still finds it.
+        Picker(DulcetStrings.equalizer, selection: Binding(get: { DulcetEQ.index(selection) }, set: { place in
+            selection = place == 0 ? "" : DulcetEQ.presets[place - 1].name
+            NotificationCenter.default.post(name: DulcetEQ.changed, object: selection)
+        })) {
+            Text(DulcetStrings.controlOff).tag(0)
+            Divider()
+            ForEach(Array(DulcetEQ.presets.enumerated()), id: \.offset) { place, preset in
+                Text(verbatim: preset.name).tag(place + 1)
             }
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .sheet(isPresented: $showingEQ) {
-            VStack {
-                Text(DulcetStrings.equalizer).font(.headline)
-                DulcetEQPage()
-                Button(DulcetStrings.close) { showingEQ = false }.keyboardShortcut(.defaultAction)
-            }
-            .padding(DulcetSpacing.md)
-            .frame(width: DulcetMetrics.macFormMaxWidth, height: DulcetSettingsView.accountPaneHeight(on: NSScreen.main))
-        }
+        .accessibilityIdentifier("dulcet.equalizer")
         #else
         NavigationLink { DulcetEQPage() } label: {
             LabeledContent(DulcetStrings.equalizer, value: DulcetEQ.label(selection))
@@ -95,6 +87,7 @@ struct DulcetEQRow: View {
     }
 }
 
+#if !os(macOS)
 struct DulcetEQPage: View {
     @AppStorage(DulcetEQ.key) private var selection = ""
 
@@ -119,12 +112,9 @@ struct DulcetEQPage: View {
                 }
             }
         }
-        #if os(macOS)
-        .formStyle(.grouped)
-        #else
         .dulcetNavigationTitle(DulcetStrings.equalizer)
         .modifier(DulcetAccountSheetClose(pushed: true))
-        #endif
     }
 }
+#endif
 #endif
