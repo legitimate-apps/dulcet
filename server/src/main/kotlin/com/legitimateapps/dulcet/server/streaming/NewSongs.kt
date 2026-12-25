@@ -307,13 +307,14 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         row.seconds in 90..600 && row.rank < FAMOUS && !OTHER_TAKE.containsMatchIn(row.title) && !SeasonalAlbums.isChristmasSong(row.title) && !CHRISTMAS.containsMatchIn(row.title) && SongTitles.artists(row.artist).none { (it to SongTitles.work(row.title)) in held }
 
     /** The same recording at one of the services of [userId], asked in the order they are in. */
-    private suspend fun resolve(userId: String, row: OpenSongRow): ServiceSong? = services.of(userId).filter { it.working }.firstNotNullOfOrNull { quietly { resolve(userId, row, it) } }
+    /** [isMeant]: somebody chose this very song, so film music and Christmas are no reason to leave it out. */
+    internal suspend fun resolve(userId: String, row: OpenSongRow, isMeant: Boolean = false): ServiceSong? = services.of(userId).filter { it.working }.firstNotNullOfOrNull { quietly { resolve(userId, row, it, isMeant) } }
 
     /** The track's id at that connection. Its own address names only the service, and would play from any account there. */
     private fun at(track: JsonObject, source: StreamingServices.Source) =
         track["provider_mappings"].objects().firstOrNull { it.text("provider_instance") == source.instance && it.text("available") != "false" }?.text("item_id")
 
-    private suspend fun resolve(userId: String, row: OpenSongRow, source: StreamingServices.Source): ServiceSong? {
+    private suspend fun resolve(userId: String, row: OpenSongRow, source: StreamingServices.Source, isMeant: Boolean): ServiceSong? {
         val found = (services.ask(userId, "music/search") {
             put("search_query", "${row.artist} ${row.title}"); putJsonArray("media_types") { add("track") }; put("limit", 8); putJsonArray("providers") { add(source.instance) }
         } as? JsonObject)?.get("tracks").objects().filter { at(it, source) != null }
@@ -327,10 +328,10 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
                     track["artists"].objects().any { SongTitles.sameArtist(it.text("name").orEmpty(), row.artist) }
             } ?: return null
         val album = track["album"] as? JsonObject
-        if (CHRISTMAS.containsMatchIn(album?.text("name").orEmpty())) return null
+        if (!isMeant && CHRISTMAS.containsMatchIn(album?.text("name").orEmpty())) return null
         // Film and game music by one composer is no song to find; a film's album of songs by many artists is.
         // Apple Music often names nobody for such an album, and then it could be either: left out.
-        if (SCORE.containsMatchIn(album?.text("name").orEmpty())) {
+        if (!isMeant && SCORE.containsMatchIn(album?.text("name").orEmpty())) {
             val by = album?.get("artists").objects().mapNotNull { it.text("name") }
             if (by.isEmpty() || by.any { SongTitles.sameArtist(it, row.artist) }) return null
         }
@@ -354,7 +355,7 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         INTEGRATED.findAll(said).lastOrNull()?.groupValues?.get(1)?.toDoubleOrNull()
     }
 
-    private suspend fun <T> quietly(ask: suspend () -> T?): T? = try { ask() } catch (_: UpstreamNotFound) { null } catch (error: UpstreamUnavailable) {
+    internal suspend fun <T> quietly(ask: suspend () -> T?): T? = try { ask() } catch (_: UpstreamNotFound) { null } catch (error: UpstreamUnavailable) {
         delay((error.retryAfterMillis ?: 1_000).coerceAtMost(60_000)); null
     } catch (error: MusicAssistantFailure) { if (error.status == 0) throw error; null }
 

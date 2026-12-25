@@ -88,6 +88,10 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         }
     }
 
+    /** The services beyond [OFFERED] this Music Assistant has. */
+    @Volatile var further: List<String> = emptyList()
+        private set
+
     /** Asks Music Assistant who has what. What it says of a person stands until it is asked again. */
     internal suspend fun look() = looking.withLock {
         // It may have been replaced while this server ran on.
@@ -97,6 +101,10 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         for (user in ctx.users.all()) if (user.id !in known && named(user.id)) attempt("somebody has no user at Music Assistant", user.id) { person(user.id) }
         val everything = admin.call("config/providers").objects()
         clear(everything)
+        if (further.isEmpty()) attempt("the services it has are not known") {
+            val there = admin.call("providers/manifests").objects().mapNotNullTo(HashSet()) { it.text("domain") }
+            further = FURTHER.filter { it in there }
+        }
         val ours = ctx.db.read { query("SELECT assistant_user FROM service_person WHERE server=?", id) { it.string("assistant_user") } }.toSet()
         val still = ctx.db.read { query("SELECT instance FROM service_quiet") { it.string("instance") } }.toSet()
         for (source in everything) {
@@ -344,7 +352,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
 
     /** Begins to connect [service] and answers with its first step. [origin] is this server as the person's device reaches it. */
     suspend fun connect(userId: String, service: String, origin: String): JsonObject {
-        if (service !in OFFERED) throw SubsonicError.notFound("Service")
+        if (service !in OFFERED && service !in further) throw SubsonicError.notFound("Service")
         flows.values.removeIf { System.currentTimeMillis() - it.began > FLOW_MILLIS }
         for (earlier in flows.values.filter { it.userId == userId }) attempt("an earlier connection was not given up") { cancel(userId, earlier.id) }
         // One whose sign-in stopped working gets a new sign-in and keeps its place; whoever gives up halfway has lost nothing.
@@ -443,7 +451,9 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
 
     /** A step as the apps show it: a form to fill in, a page to open, something to wait for, or the end. */
     private suspend fun present(flow: Flow, step: JsonObject, origin: String): JsonObject {
-        fun answer(type: String, vararg more: Pair<String, Any?>) = JsonObject(j("id" to flow.id, "service" to flow.service, "type" to type, "title" to step.text("title"), "text" to step.text("description"), *more).filterValues { it != JsonNull })
+        // Signed in to on the service's own page, whose cookies fill in the form.
+        val isSignIn = BROWSER[flow.service]?.let { browser -> step["entries"].objects().any { it.text("key") in browser.cookies } } == true
+        fun answer(type: String, vararg more: Pair<String, Any?>) = JsonObject(j("id" to flow.id, "service" to flow.service, "type" to type, "title" to ServiceWords.title(flow.service, step.text("step_id"), step.text("title"), isSignIn), "text" to ServiceWords.text(flow.service, step.text("step_id"), step.text("description"), isSignIn), *more).filterValues { it != JsonNull })
         val until = (step["expires_at"] as? JsonPrimitive)?.doubleOrNull?.let { Instant.ofEpochMilli((it * 1000).toLong()).toString() }
         return when (step.text("type")) {
             "form" -> {
@@ -453,13 +463,13 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
                 // Nothing to decide on it: Apple Music's first page only leads to the next one.
                 val asks = fields.any { it.text("type") !in NOTES && it.text("advanced") != "true" && (it.text("required") == "true" || it["options"].objects().isNotEmpty()) }
                 if (!asks && errors.isEmpty() && flow.skipped++ < 3) return present(flow, submit(flow, JsonObject(emptyMap())), origin)
-                val url = browser?.page?.takeIf { fields.any { it.text("key") in browser.cookies } }
-                answer("form", "error" to errors.text("base"), "url" to url, "fields" to fields.map { field ->
+                val url = browser?.page?.takeIf { isSignIn }
+                answer("form", "error" to ServiceWords.error(flow.service, errors.text("base")), "url" to url, "fields" to fields.map { field ->
                     val type = field.text("type")
                     JsonObject(j(
                         "key" to field.text("key"), "type" to if (field["options"].objects().isNotEmpty()) "choice" else when (type) { "secure_string" -> "secret"; "boolean" -> "switch"; in NOTES -> "note"; else -> "text" },
-                        "cookie" to browser?.cookies?.get(field.text("key")), "label" to field.text("label"), "help" to field.text("description"), "link" to field.text("help_link"), "required" to (field.text("required") == "true"), "advanced" to (field.text("advanced") == "true"),
-                        "value" to (field.text("value") ?: field.text("default_value")).takeIf { type != "secure_string" }, "error" to field.text("key")?.let(errors::text),
+                        "cookie" to browser?.cookies?.get(field.text("key")), "label" to field.text("label"), "help" to ServiceWords.help(field.text("description")), "link" to field.text("help_link"), "required" to (field.text("required") == "true"), "advanced" to (field.text("advanced") == "true"),
+                        "value" to (field.text("value") ?: field.text("default_value")).takeIf { type != "secure_string" }, "error" to ServiceWords.error(flow.service, field.text("key")?.let(errors::text)),
                         "options" to field["options"].objects().map { j("value" to it.text("value"), "title" to (it.text("title") ?: it.text("value"))) },
                     ).filterValues { it != JsonNull })
                 })
@@ -474,7 +484,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
             }
             "progress" -> answer("wait", "progress" to step.text("progress_text"), "image" to step.text("image"), "until" to until)
             "finish" -> over(flow, "done")!!
-            else -> answer("failed", "error" to step.text("reason")).also { flow.over = it }
+            else -> answer("failed", "error" to ServiceWords.error(flow.service, step.text("reason"))).also { flow.over = it }
         }
     }
 
@@ -506,7 +516,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
             // Whoever signed in may have been sent here by somebody else, so the page says whose Dulcet this is and asks.
             if (call.request.httpMethod != HttpMethod.Post) {
                 val back = call.request.queryParameters.entries().mapNotNull { (name, all) -> all.firstOrNull()?.let { name to it } }.toMap()
-                if ("code" in back || "error" !in back) return@page CONFIRM.replace("%SERVICE%", NAMES[flow.service] ?: "it").replace("%FIELDS%", back.entries.joinToString("") { (name, value) -> "<input type=hidden name=\"${Players.escape(name)}\" value=\"${Players.escape(value)}\">" }).replace("%NAME%", name(flow))
+                if ("code" in back || "error" !in back) return@page CONFIRM.replace("%SERVICE%", ServiceKind.name(flow.service)).replace("%FIELDS%", back.entries.joinToString("") { (name, value) -> "<input type=hidden name=\"${Players.escape(name)}\" value=\"${Players.escape(value)}\">" }).replace("%NAME%", name(flow))
                 hand(flow, back)
                 return@page DONE
             }
@@ -537,16 +547,17 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         private const val APPLE = "apple_music"
         private const val APPLE_TOKEN = "music-user-token"
         /** The services songs can come from, by their names at Music Assistant. */
-        private val SERVICES = listOf(APPLE, "spotify", "tidal", "deezer", "qobuz", "soundcloud", "ytmusic")
+        private val SERVICES = ServiceKind.ALL.keys
         /** Those somebody can connect from an app. YouTube Music needs a helper of its own beside Music Assistant, so it is connected and shared there. */
-        val OFFERED = SERVICES - "ytmusic"
+        val OFFERED = listOf(APPLE, "spotify", "tidal", "deezer", "qobuz", "soundcloud")
+        /** Offered below those where this Music Assistant has them: nobody here has an account to try them with. */
+        private val FURTHER = SERVICES - OFFERED.toSet() - "ytmusic"
         private val NOTES = setOf("alert", "label", "divider", "icon", "image", "url", "action", "unknown")
         private const val PATH = "/streaming"
         private const val TOKEN = "music_assistant_token"
         private const val PASSWORD = "music_assistant_password"
         private const val SERVER = "music_assistant_server"
         private const val USER = "dulcet"
-        private val NAMES = mapOf(APPLE to "Apple Music", "spotify" to "Spotify", "tidal" to "TIDAL", "deezer" to "Deezer", "qobuz" to "Qobuz", "soundcloud" to "SoundCloud")
 
         /** A service whose sign-in Music Assistant takes as cookies: where to sign in, and the cookie for each field. */
         private class Browser(val page: String, val cookies: Map<String, String>)

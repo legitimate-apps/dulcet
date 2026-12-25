@@ -1,0 +1,66 @@
+package com.legitimateapps.dulcet.server.streaming
+
+/**
+ * What the apps show of a streaming service, so that one the server learns needs no new app: its [name], its own
+ * [color] behind the symbol, and what a person needs to play from it. [tried] is false until somebody has heard a song of it here.
+ */
+class ServiceKind(val id: String, val name: String, val color: String, val needs: String? = null, val tried: Boolean = false) {
+    /** For `getCoverArt`: a white symbol on nothing. */
+    val symbol get() = PREFIX + id
+
+    companion object {
+        private const val PREFIX = "service-"
+        private const val PAID = "Needs a subscription"
+        private const val PREMIUM = "Needs Premium"
+
+        val ALL = listOf(
+            ServiceKind("apple_music", "Apple Music", "#FA2E4A", PAID, tried = true),
+            ServiceKind("spotify", "Spotify", "#1FD661", PREMIUM),
+            ServiceKind("tidal", "TIDAL", "#000000", PAID),
+            ServiceKind("deezer", "Deezer", "#A238FF", PREMIUM),
+            ServiceKind("qobuz", "Qobuz", "#000000", PAID),
+            ServiceKind("soundcloud", "SoundCloud", "#FF5500", tried = true),
+            ServiceKind("ytmusic", "YouTube Music", "#FF0000", PREMIUM),
+            ServiceKind("bandcamp", "Bandcamp", "#1DA0C3"),
+            ServiceKind("qqmusic", "QQ Music", "#31C27C"),
+            ServiceKind("neteasecloudmusic", "NetEase Cloud Music", "#E60026"),
+            ServiceKind("yandex_music", "Yandex Music", "#FF5C28", PAID),
+            ServiceKind("zvuk_music", "Zvuk", "#141414", PAID),
+        ).associateBy { it.id }
+
+        fun name(id: String) = ALL[id]?.name ?: id.replace('_', ' ').replaceFirstChar(Char::uppercase)
+        fun isSymbol(id: String) = id.startsWith(PREFIX) && id.removePrefix(PREFIX) in ALL
+        fun symbol(id: String): ByteArray? = if (isSymbol(id)) ServiceKind::class.java.getResourceAsStream("/streaming/${id.removePrefix(PREFIX)}.png")?.use { it.readBytes() } else null
+    }
+}
+
+/**
+ * The steps of connecting a service, said for somebody who knows the service and Dulcet and nothing of what is
+ * between them. What isn't named here keeps the service's own words.
+ */
+internal object ServiceWords {
+    fun title(service: String, step: String?, said: String?, isSignIn: Boolean) = when {
+        isSignIn || service == "apple_music" && step != "app_token" || step == "device_login" || said == null -> "Sign In to ${ServiceKind.name(service)}"
+        else -> plain(said)
+    }
+
+    /** Nothing where the page or the form itself says what to do. */
+    fun text(service: String, step: String?, said: String?, isSignIn: Boolean) = when {
+        isSignIn || service == "apple_music" && step != "app_token" -> null
+        step == "device_login" -> "Check that ${ServiceKind.name(service)} shows this code"
+        else -> plain(said)
+    }
+
+    fun help(said: String?) = plain(said)?.takeUnless { "remote server" in it }
+
+    fun error(service: String, said: String?) = when {
+        said == null -> null
+        TOKEN.containsMatchIn(said) -> "${ServiceKind.name(service)} didn't take the sign-in. Try again."
+        "already used by another" in said -> "This account is already connected"
+        else -> plain(said)
+    }
+
+    private val TOKEN = Regex("\\b(ARL|token|credentials?)\\b", RegexOption.IGNORE_CASE)
+    private val LOG = Regex("\\s*[^.]*\\bMusic Assistant log\\b[^.]*\\.")
+    private fun plain(said: String?) = said?.replace(LOG, "")?.replace("Music Assistant", "Dulcet")?.trim()?.ifEmpty { null }
+}

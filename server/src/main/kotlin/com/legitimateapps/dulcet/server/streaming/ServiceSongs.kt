@@ -70,6 +70,7 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
     /** Which services each person has connected; null where Music Assistant is not set up. */
     val services = settings?.let { StreamingServices(ctx, it, assistant!!, scope) }
     private val finder = services?.let { NewSongs(ctx, this, it, scope) }
+    private val lookup = services?.let { SongLook(ctx, this, it, finder!!, scope) }
     internal val players = settings?.let { Players(assistant!!, it, ctx.streamingSecret, PLAYERS, scope) }
 
     /** A song in use, from the moment somebody asks for it. */
@@ -94,6 +95,9 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
     private fun connected(userId: String) = !services?.of(userId).isNullOrEmpty()
     /** Whether [userId]'s stations also get songs the library doesn't have. */
     fun brings(userId: String) = finder != null && connected(userId)
+
+    /** Looks for songs somebody has in front of them at the services they connected. */
+    suspend fun look(userId: String, asked: List<AskedSong>): SongLook.Answer = lookup?.look(userId, asked) ?: SongLook.Answer(emptyList(), emptyList(), asked.map { it.key })
     /** Whether a single account uses what belongs to nobody at Music Assistant, so that what was played there was played by them. */
     internal val onlyOne = settings?.users?.size == 1
 
@@ -110,7 +114,7 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
     /** Signs on at Music Assistant. It fetches the players' descriptions at once, so this server has to be listening. */
     fun start() {
         val players = players ?: return
-        services!!.changed = { userId -> finder!!.again(userId) }
+        services!!.changed = { userId -> finder!!.again(userId); lookup!!.forget(userId) }
         scope.launch {
             var said = ""
             while (isActive) {
