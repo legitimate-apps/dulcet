@@ -181,6 +181,14 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private var retryNotBeforeWallClock: Int64?
     private var backgroundEventsContinuation: CheckedContinuation<Void, Never>?
     private var backgroundEventsFinishedBeforeWait = false
+    private var backgroundEventsDidFinish = false
+    private var backgroundEventsWaitTask: Task<Void, Never>?
+    private var pendingFramingValidations = 0
+    private static let backgroundFramingWaitLimit: Duration = .seconds(25)
+
+    private var hasActiveFramingVerifications: Bool {
+        pendingFramingValidations > 0 || !framingVerificationSessions.isEmpty
+    }
     private var reconciliationGeneration = 0 {
         didSet {
             cancelMixes()
@@ -1406,6 +1414,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         identityValidationOperation = nil
         identityValidationWaiters.removeAll()
         validatingRemoteAccess = false
+        pendingFramingValidations = 0
+        finishBackgroundEventsIfReady()
     }
 
     private func restartRemoteValidation() {
@@ -2272,6 +2282,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         let sessions = Array(framingVerificationSessions.values)
         framingVerificationSessions = [:]
         sessions.forEach { $0.session.invalidateAndCancel() }
+        finishBackgroundEventsIfReady()
     }
 
     private func cancelFramingVerifications(downloadIdentifiers: Set<String>) {
@@ -2279,10 +2290,54 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             downloadIdentifiers.contains(transfer.downloadIdentifier) ? token : nil
         }
         for token in tokens { framingVerificationSessions.removeValue(forKey: token)?.session.invalidateAndCancel() }
+        finishBackgroundEventsIfReady()
+    }
+
+    private func completeBackgroundEvents() {
+        backgroundEventsWaitTask?.cancel()
+        backgroundEventsWaitTask = nil
+        backgroundEventsDidFinish = false
+        if let continuation = backgroundEventsContinuation {
+            backgroundEventsContinuation = nil
+            continuation.resume()
+        } else {
+            backgroundEventsFinishedBeforeWait = true
+        }
+    }
+
+    private func finishBackgroundEventsIfReady() {
+        guard backgroundEventsDidFinish, !hasActiveFramingVerifications else { return }
+        completeBackgroundEvents()
+    }
+
+    private func finishBackgroundEventsAfterFramingTimeout() {
+        let sessions = Array(framingVerificationSessions.values)
+        framingVerificationSessions = [:]
+        for transfer in sessions {
+            transfer.session.invalidateAndCancel()
+            pauseDownloadForWiFi(identifier: transfer.downloadIdentifier)
+        }
+        completeBackgroundEvents()
+    }
+
+    private func isFramingCutOffInBackground(_ error: Error) -> Bool {
+        guard let urlError = error as? URLError else { return false }
+        switch urlError.code {
+        case .cancelled, .backgroundSessionWasDisconnected:
+            return true
+        case .networkConnectionLost, .timedOut, .notConnectedToInternet:
+            return backgroundEventsDidFinish
+        default:
+            return false
+        }
     }
 
     private func framingVerificationFailed(task: URLSessionDownloadTask, error: Error) {
         completedTaskIdentifiers.remove(task.taskIdentifier)
+        if isFramingCutOffInBackground(error), let identifier = task.downloadIdentifier {
+            pauseDownloadForWiFi(identifier: identifier)
+            return
+        }
         handleTaskCompletion(task: task, error: error)
     }
 
@@ -2300,8 +2355,12 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         }
         // A restored background task proves no current server lineage. Its replacement is new
         // contact, so apply the same identity validation that protects every new download.
+        pendingFramingValidations += 1
         validateRemoteAccess { [weak self] valid in
-            guard let self, generation == reconciliationGeneration else { return }
+            guard let self else { return }
+            self.pendingFramingValidations = max(0, self.pendingFramingValidations - 1)
+            defer { self.finishBackgroundEventsIfReady() }
+            guard generation == reconciliationGeneration else { return }
             guard valid, remoteEligible, !identityRejected,
                   client?.ownsDownloadTask(downloadIdentifier: identifier) == true else {
                 framingVerificationFailed(task: task, error: URLError(.networkConnectionLost))
@@ -2340,6 +2399,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         let replacement = verification.downloadTask(with: request) { [weak self] location, response, error in
             MainActor.assumeIsolated {
                 guard let self, let transfer = self.framingVerificationSessions.removeValue(forKey: token) else { return }
+                defer { self.finishBackgroundEventsIfReady() }
                 transfer.session.finishTasksAndInvalidate()
                 guard generation == self.reconciliationGeneration else { return }
                 guard error == nil, let location, let response = response as? HTTPURLResponse else {
@@ -2354,16 +2414,19 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         guard generation == reconciliationGeneration, remoteEligible, !identityRejected,
               let identifier = task.downloadIdentifier, client?.ownsDownloadTask(downloadIdentifier: identifier) == true else {
             framingVerificationSessions.removeValue(forKey: token)?.session.invalidateAndCancel()
+            finishBackgroundEventsIfReady()
             return
         }
         if let base = routeBasesByTaskIdentifier[task.taskIdentifier] {
             guard client?.isPreparedRequestCurrent(routeBaseUrl: base,
                 routeGeneration: routeGenerationsByTaskIdentifier[task.taskIdentifier] ?? -1) == true else {
                 framingVerificationSessions.removeValue(forKey: token)?.session.invalidateAndCancel()
+                finishBackgroundEventsIfReady()
                 return
             }
         } else if client?.allowsRestoredRequest(url: url.absoluteString) != true {
             framingVerificationSessions.removeValue(forKey: token)?.session.invalidateAndCancel()
+            finishBackgroundEventsIfReady()
             return
         }
         replacement.resume()
@@ -2912,11 +2975,16 @@ extension DulcetCoreDownloadController: URLSessionDownloadDelegate, URLSessionTa
         MainActor.assumeIsolated { [weak self] in
             guard let self else { return }
             probe("finished-events")
-            if let continuation = backgroundEventsContinuation {
-                backgroundEventsContinuation = nil
-                continuation.resume()
-            } else {
-                backgroundEventsFinishedBeforeWait = true
+            backgroundEventsDidFinish = true
+            guard hasActiveFramingVerifications else {
+                completeBackgroundEvents()
+                return
+            }
+            backgroundEventsWaitTask?.cancel()
+            backgroundEventsWaitTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: Self.backgroundFramingWaitLimit)
+                guard !Task.isCancelled, let self else { return }
+                self.finishBackgroundEventsAfterFramingTimeout()
             }
         }
     }
