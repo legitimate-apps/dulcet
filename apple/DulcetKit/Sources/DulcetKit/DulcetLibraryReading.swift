@@ -958,6 +958,8 @@ public final class DulcetLibrarySession {
                     reconnect()
                 } else {
                     reader.setOnline(true)
+                    // Without encryption another network can have another server at the address, and this one the person's own again.
+                    if recovers, account?.normalizedServerURL.lowercased().hasPrefix("http://") == true { onServerIdentityChanged?() }
                 }
             }
             return

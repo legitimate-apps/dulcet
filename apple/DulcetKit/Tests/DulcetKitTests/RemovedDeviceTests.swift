@@ -21,6 +21,29 @@ struct RemovedDeviceTests {
         connector.complete(.failed(DulcetAccountErrorPresenter.presentation(for: .init(kind: kind, serverName: "Music"))))
     }
 
+    /// What is saved goes to its own server or nowhere; the same password typed again is the person's word for the new one.
+    @Test func aSavedPasswordLooksForItsServerAndATypedOneGoesWhereThePersonSays() throws {
+        let saved = DulcetAccountConnectRequest(serverURL: "http://192.0.2.7:4533", username: "sam", password: "a password", allowLocalHTTP: true)
+        let credentials = SavedServerMemoryCredentials()
+        try credentials.save(saved, providerInstanceID: "here", serverIdentity: "home")
+        let store = DulcetPresentationStore(source: DulcetAccountDataSource(connector: connector, credentialStore: credentials, downloadController: downloads))
+        if connector.requests.isEmpty { store.submitAccountConnection() }
+        #expect(connector.requests == [saved] && connector.savedIdentities == ["home"])
+        fail(.serverIdentityChanged)
+        store.submitAccountConnection()
+        #expect(connector.savedIdentities == ["home", "home"], "Try Again is no word for another server")
+        fail(.serverIdentityChanged)
+        store.accountServerURL = "http://192.0.2.8:4533"
+        store.submitAccountConnection()
+        #expect(connector.savedIdentities == ["home", "home", "home"], "Nor is another address")
+        fail(.serverIdentityChanged)
+        store.accountServerURL = saved.serverURL
+        store.accountPassword = ""
+        store.accountPassword = saved.password
+        store.submitAccountConnection()
+        #expect(connector.requests.last == saved && connector.savedIdentities == ["home", "home", "home", ""])
+    }
+
     /// Whoever read a key on an open network could remove the others with it. Signing out gives up what is kept here, as always.
     @Test func aRemovedDeviceSaysSoAndKeepsItsMusicUntilItSignsOut() async throws {
         let (store, credentials) = try launched(saved)

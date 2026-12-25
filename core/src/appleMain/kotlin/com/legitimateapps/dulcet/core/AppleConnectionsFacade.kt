@@ -25,8 +25,11 @@ public class AppleConnectionsOutcomeDto internal constructor(
 )
 
 /** Main-thread facade. SQLite state and the registry restore before any network consumer starts. */
+@OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
 public class AppleConnectionsClient(private val databaseName: String) {
     private val scope: CoroutineScope = MainScope()
+
+    init { ConnectionNetworkEvents.whichNetwork.store(NetworkName(tellsAll = false, now = ::ownAddresses)) }
 
     public fun restore(accountId: String, anchorUrl: String, username: String, serverIdentity: String): AppleConnectionsOutcomeDto =
         withStore { service -> service.restore(OwnershipAnchor(accountId, anchorUrl, username, serverIdentity)).toDto() }

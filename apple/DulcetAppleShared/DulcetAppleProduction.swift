@@ -999,13 +999,21 @@ final class DulcetCoreAccountConnector: DulcetAccountConnecting {
         _ request: DulcetAccountConnectRequest,
         completion: @escaping @MainActor (DulcetAccountConnectOutcome) -> Void
     ) -> any DulcetAccountConnectOperation {
+        connectAgain(request, savedIdentity: "", completion: completion)
+    }
+
+    func connectAgain(
+        _ request: DulcetAccountConnectRequest,
+        savedIdentity: String,
+        completion: @escaping @MainActor (DulcetAccountConnectOutcome) -> Void
+    ) -> any DulcetAccountConnectOperation {
         let coreRequest = AccountConnectionRequest(
             serverUrl: request.serverURL,
             username: request.username,
             password: request.password,
             allowLocalHttp: request.allowLocalHTTP
         )
-        let operation = client.startConnect(request: coreRequest) { outcome in
+        let operation = client.startConnect(request: coreRequest, savedIdentity: savedIdentity) { outcome in
             if let account = outcome.account {
                 completion(.connected(DulcetConnectedAccountSummary(
                     serverName: DulcetServerDisplayName.name(

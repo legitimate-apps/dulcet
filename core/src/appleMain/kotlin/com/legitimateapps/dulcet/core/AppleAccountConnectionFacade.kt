@@ -70,11 +70,13 @@ public class AppleAccountConnectionClient internal constructor(
 
     private val scope: CoroutineScope = MainScope()
 
+    /** [savedIdentity]: with what is saved, not typed; an address without encryption first says that it's still that server. Otherwise empty. */
     public fun startConnect(
         request: AccountConnectionRequest,
+        savedIdentity: String,
         completion: (AppleAccountConnectOutcome) -> Unit,
     ): AppleAccountConnectOperation {
-        val operation = AppleAccountConnectOperationImpl(scope, { connector.connect(request).toAppleOutcome() }, completion)
+        val operation = AppleAccountConnectOperationImpl(scope, { connector.connect(request, savedIdentity).toAppleOutcome() }, completion)
         operation.start()
         return operation
     }

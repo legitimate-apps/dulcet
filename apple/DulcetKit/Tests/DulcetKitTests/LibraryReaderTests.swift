@@ -703,6 +703,25 @@ func reconnectingTheSameAccountKeepsItsReaderAndItsScreens() throws {
     #expect(reader.events.last == "setOnline(false)")
 }
 
+/// A stranger's server at the saved address, met on some other network: at home the saved sign-in is tried again by itself.
+@Test @MainActor
+func afterAnotherServerAnsweredTheNextNetworkIsAskedAgainWithoutEncryptionOnly() {
+    for (address, asked) in [("http://192.0.2.7:4533", 1), ("https://music.example.invalid", 0)] {
+        let reachability = ManualReachability()
+        let session = DulcetLibrarySession(factory: RecordingReaderFactory(), reachability: reachability)
+        var count = 0
+        session.onServerIdentityChanged = { count += 1 }
+        session.open(account: .init(providerInstanceID: "here", normalizedServerURL: address, username: "sam", password: "fixture",
+            allowLocalHTTP: true), mode: .connected)
+        reachability.report(reachable: true)
+        session.rejectServerIdentity()
+        reachability.report(reachable: true)
+        #expect(count == 0)
+        reachability.report(reachable: true, pathChanged: true)
+        #expect(count == asked)
+    }
+}
+
 /// A connected session over a reader whose connect succeeded, with reachability and virtual time
 /// in the test's hands. `events` is what the reader is told from then on, constraint reports aside.
 @MainActor

@@ -2044,6 +2044,17 @@ func aRowIsRedrawnWhenItsOwnDownloadStateChangesOnly() async {
 final class ControlledAccountConnector: DulcetAccountConnecting {
     let operation = ControlledAccountOperation()
     private(set) var requests: [DulcetAccountConnectRequest] = []
+    /// The server each request has to find at its address, or "" where the person's word counts.
+    private(set) var savedIdentities: [String] = []
+
+    func connectAgain(
+        _ request: DulcetAccountConnectRequest,
+        savedIdentity: String,
+        completion: @escaping @MainActor (DulcetAccountConnectOutcome) -> Void
+    ) -> any DulcetAccountConnectOperation {
+        defer { savedIdentities[savedIdentities.count - 1] = savedIdentity }
+        return connect(request, completion: completion)
+    }
     private var completion: (@MainActor (DulcetAccountConnectOutcome) -> Void)?
 
     func connect(
@@ -2051,6 +2062,7 @@ final class ControlledAccountConnector: DulcetAccountConnecting {
         completion: @escaping @MainActor (DulcetAccountConnectOutcome) -> Void
     ) -> any DulcetAccountConnectOperation {
         requests.append(request)
+        savedIdentities.append("")
         self.completion = completion
         return operation
     }
