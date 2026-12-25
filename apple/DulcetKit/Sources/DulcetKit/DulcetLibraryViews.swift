@@ -429,11 +429,16 @@ extension View {
                 navigationTitle(title)
             }
 #elseif os(iOS)
-            navigationTitle(visible ? title : "")
-                .toolbarTitleDisplayMode(.inline)
-                .toolbarBackground(visible ? Color.dulcetWindow : .clear, for: .navigationBar)
-                .toolbarBackground(visible ? .visible : (showsArtworkUnderBar ? .hidden : .automatic), for: .navigationBar)
-                .modifier(DulcetDetailBarColorScheme(visible: visible))
+            if #available(iOS 26.0, *) {
+                // The system's soft edge veils what passes under the name; a filled bar would cut the page's color.
+                navigationTitle(visible ? title : "").toolbarTitleDisplayMode(.inline)
+            } else {
+                navigationTitle(visible ? title : "")
+                    .toolbarTitleDisplayMode(.inline)
+                    .toolbarBackground(visible ? Color.dulcetWindow : .clear, for: .navigationBar)
+                    .toolbarBackground(visible ? .visible : (showsArtworkUnderBar ? .hidden : .automatic), for: .navigationBar)
+                    .modifier(DulcetDetailBarColorScheme(visible: visible))
+            }
 #else
             self
 #endif
