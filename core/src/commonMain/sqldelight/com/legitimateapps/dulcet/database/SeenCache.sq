@@ -418,6 +418,20 @@ WHERE server_id = :server_id AND gone = 0 AND album_raw_id IN (
   SELECT raw_id FROM my_library_item WHERE server_id = :server_id AND item_kind = 'album' AND member = 1
 );
 
+-- The added albums the same way.
+selectLibraryAlbums:
+SELECT * FROM cache_album
+WHERE server_id = :server_id AND raw_id IN (
+  SELECT raw_id FROM my_library_item WHERE server_id = :server_id AND item_kind = 'album' AND member = 1
+);
+
+selectLibraryAlbumCredits:
+SELECT owner_raw_id, role, name, artist_raw_id FROM cache_credit
+WHERE server_id = :server_id AND owner_kind = 'album' AND owner_raw_id IN (
+  SELECT raw_id FROM my_library_item WHERE server_id = :server_id AND item_kind = 'album' AND member = 1
+)
+ORDER BY owner_raw_id, role, ordinal;
+
 -- A complete read of the library's songs says which album each is on, as a detail read would.
 updateTrackAlbum:
 UPDATE cache_track SET album_raw_id = :album_raw_id, album_ordinal = NULL

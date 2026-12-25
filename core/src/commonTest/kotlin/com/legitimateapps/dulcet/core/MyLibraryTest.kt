@@ -12,6 +12,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.TimeSource
 
 /**
  * A Dulcet Server's `dulcetLibrary` in process (wire contract
@@ -270,12 +271,13 @@ class MyLibraryTest {
         config: MyLibraryConfig = MyLibraryConfig(),
         binding: CacheBinding = SessionEnv.BINDING,
         downloads: DownloadedTrackSource = DownloadedTrackSource.None,
+        monotonic: TimeSource.WithComparableMarks = TimeSource.Monotonic,
     ): LibraryReaderSession = LibraryReaderSession(
         database = env.database.database,
         cache = env.store.bind(binding),
         transport = server,
         scope = env.scope,
-        config = LibraryReaderConfig(lookAheadMaxPerViewport = 0),
+        config = LibraryReaderConfig(lookAheadMaxPerViewport = 0, monotonic = monotonic),
         downloads = downloads,
         formPost = false,
         foreground = false,
@@ -289,6 +291,37 @@ class MyLibraryTest {
     }
 
     private fun MyLibrarySnapshot.albumIds() = albums.map { it.record.rawId }
+
+    // ---- When the lists are built --------------------------------------------------------------------
+
+    @Test
+    fun quickTriggersAreOneRebuildNoneIsLostAndARemovalShowsAtOnce() = sessionTest { env ->
+        val server = DulcetLibraryTestServer()
+        server.serverAdd("album", album3.rawId)
+        server.serverAdd("album", album5.rawId)
+        val library = online(session(env, server, monotonic = testScheduler.timeSource)).myLibrary
+        library.refresh()
+        advanceUntilIdle()
+        val shown = mutableListOf<List<String>>()
+        library.addChangeListener { shown += library.snapshot(MyLibrarySort.Alphabetical).albumIds() }
+        library.snapshot(MyLibrarySort.Alphabetical)
+
+        repeat(5) { library.changedSoon() }
+        assertEquals(0, shown.size, "the lists were built this moment")
+        advanceUntilIdle()
+        assertEquals(1, shown.size, "five triggers are one rebuild, and it comes")
+        assertTrue(album5.rawId in shown.single())
+
+        library.changedSoon()
+        library.remove(album5)
+        assertFalse(album5.rawId in shown.last(), "a removal waits for nothing")
+        val removed = shown.size
+        library.refresh()
+        library.changedSoon()
+        advanceUntilIdle()
+        assertTrue(shown.size > removed)
+        assertTrue(shown.drop(removed).none { album5.rawId in it }, "no older list comes back")
+    }
 
     // ---- Detection --------------------------------------------------------------------------------
 
