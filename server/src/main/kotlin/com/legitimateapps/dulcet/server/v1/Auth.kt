@@ -567,7 +567,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             call.respondText(form(client,scope,mapOf("request" to request,"redirect" to redirect)),ContentType.Text.Html)
         } }
         post("/oauth/authorize") { oauth(call) {
-            val f=call.receiveParameters(); val rid=f["request"] ?: throw OAuthFailure("invalid_request")
+            val f=call.readFormLimited(65536); val rid=f["request"] ?: throw OAuthFailure("invalid_request")
             val pending=db.read { authorization(this,rid) } ?: throw OAuthFailure("invalid_request")
             requireIssuer(pending.id, call)
             limited(call,pending.clientId)
@@ -587,7 +587,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
         } }
         post("/oauth/token") { oauth(call) {
             if (call.configuredRoute()?.authAlias == false) throw OAuthFailure("invalid_target")
-            val f=call.receiveParameters();val client=f["client_id"] ?: throw OAuthFailure("invalid_client");if(client.length>2048) throw OAuthFailure("invalid_client")
+            val f=call.readFormLimited(65536);val client=f["client_id"] ?: throw OAuthFailure("invalid_client");if(client.length>2048) throw OAuthFailure("invalid_client")
             if(f["resource"]!=null && f["resource"]!=issuer(call)+"/dulcet/v1") throw OAuthFailure("invalid_target")
             val result=db.write {
                 val userId=when(f["grant_type"]) {
@@ -619,7 +619,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             if(result["error"]!=null) call.send(result,400) else call.send(result)
         } }
         post("/oauth/revoke") { oauth(call) {
-            val f=call.receiveParameters()
+            val f=call.readFormLimited(65536)
             val token=f["token"] ?: throw OAuthFailure("invalid_request")
             db.write {
                 val cid=token.substringBefore('.').substringAfterLast('_')
@@ -631,7 +631,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             call.send(JsonNull)
         } }
         post("/oauth/device_authorization") { oauth(call) {
-            val f=call.receiveParameters();val clientId=f["client_id"] ?: throw OAuthFailure("invalid_client");limited(call,clientId);val client=identities.get(clientId)
+            val f=call.readFormLimited(65536);val clientId=f["client_id"] ?: throw OAuthFailure("invalid_client");limited(call,clientId);val client=identities.get(clientId)
             val scope=clientScopes(client,f["scope"] ?: "")
             val autoUser=ctx.testing.autoUser(client.id)
             if(autoUser!=null) {
@@ -653,7 +653,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             } else call.respondText("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Dulcet device approval</title><form method=\"get\" action=\"device\"><label>Device code <input name=\"user_code\" required></label><button>Review app</button></form></html>",ContentType.Text.Html)
         }
         post("/device") { oauth(call) {
-            val f=call.receiveParameters();limited(call,"device-approval")
+            val f=call.readFormLimited(65536);limited(call,"device-approval")
             val code=f["user_code"] ?: throw OAuthFailure("invalid_request")
             val a=db.read { single("SELECT id FROM api_authorization WHERE user_code=? AND scopes<>'$DEVICE_REQUEST'",code) { authorization(this,it.string("id"))!! } } ?: throw OAuthFailure("access_denied")
             requireIssuer(a.id,call)

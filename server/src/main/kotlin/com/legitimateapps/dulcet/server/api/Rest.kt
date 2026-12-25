@@ -12,9 +12,6 @@ import io.ktor.server.request.contentType
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.request.httpMethod
 import io.ktor.server.request.queryString
-import io.ktor.server.request.receiveText
-import io.ktor.server.request.receiveChannel
-import io.ktor.utils.io.readAvailable
 import java.io.ByteArrayOutputStream
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondBytes
@@ -26,6 +23,7 @@ import com.legitimateapps.dulcet.server.db.Db
 import com.legitimateapps.dulcet.server.v1.ApiAuth
 import com.legitimateapps.dulcet.server.v1.DeviceKey
 import com.legitimateapps.dulcet.server.v1.hasBody
+import com.legitimateapps.dulcet.server.v1.readTextLimited
 import kotlinx.coroutines.runBlocking
 import org.slf4j.LoggerFactory
 
@@ -141,6 +139,11 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
 
     private suspend fun dispatch(call: ApplicationCall) {
         val method = call.parameters["method"].orEmpty().removeSuffix(".view")
+        val handler = handlers[method]
+        if (handler == null) {
+            call.respondText("404 page not found\n", ContentType.Text.Plain, HttpStatusCode.NotFound)
+            return
+        }
         val lyricSearch = method == "searchDulcetLyrics"
         if (lyricSearch && call.request.queryString().length > 65536) {
             call.respond(io.ktor.http.HttpStatusCode.PayloadTooLarge)
@@ -169,26 +172,16 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
         var body: String? = null
         if (call.request.httpMethod == HttpMethod.Post && call.request.hasBody()) {
             val type = call.request.contentType()
+            val limit = if (directory || lyricSearch) 65536 else MAX_REST_BODY
             if (type.match(ContentType.Application.FormUrlEncoded)) {
-                val text = if (directory || lyricSearch) {
-                    if ((call.request.headers["Content-Length"]?.toLongOrNull() ?: 0) > 65536) {
-                        call.respond(io.ktor.http.HttpStatusCode.PayloadTooLarge); return
-                    }
-                    val channel = call.receiveChannel(); val bytes = ByteArrayOutputStream(); val buffer = ByteArray(4096)
-                    while (true) {
-                        val count = channel.readAvailable(buffer, 0, buffer.size)
-                        if (count < 0) break
-                        if (bytes.size() + count > 65536) { call.respond(io.ktor.http.HttpStatusCode.PayloadTooLarge); return }
-                        bytes.write(buffer, 0, count)
-                    }
-                    bytes.toString(Charsets.UTF_8)
-                } else call.receiveText()
+                val text = call.readTextLimited(limit) ?: run { call.respond(HttpStatusCode.PayloadTooLarge); return }
                 merge(text)
-            }
-            else if (lyricSearch) {
-                call.respond(io.ktor.http.HttpStatusCode.UnsupportedMediaType)
+            } else if (lyricSearch) {
+                call.respond(HttpStatusCode.UnsupportedMediaType)
                 return
-            } else body = call.receiveText()
+            } else {
+                body = call.readTextLimited(limit) ?: run { call.respond(HttpStatusCode.PayloadTooLarge); return }
+            }
         }
         val format = when (merged["f"]?.firstOrNull()) {
             "json" -> Format.JSON
@@ -203,11 +196,6 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
         val callback = merged["callback"]?.firstOrNull()
         if (format == Format.JSONP && callback != null && !Envelope.JSONP_CALLBACK.matches(callback)) {
             call.respond(Envelope.render(Envelope.error(10, "Invalid JSONP callback"), Format.JSON, null))
-            return
-        }
-        val handler = handlers[method]
-        if (handler == null) {
-            call.respondText("404 page not found\n", ContentType.Text.Plain, HttpStatusCode.NotFound)
             return
         }
         val reply: Node = try {
@@ -301,6 +289,7 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
     }
 
     companion object {
+        private const val MAX_REST_BODY = 2 * 1024 * 1024
         val anonymous = User(id = "", name = "", isAdmin = false)
 
         /** Answered with files, ffmpeg, somebody else's server or work on another thread, which no transaction may wait for. */

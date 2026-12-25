@@ -71,21 +71,25 @@ internal suspend fun ApplicationCall.receiveBody() {
 }
 /** A request that names neither a length nor an encoding has no body (RFC 9112, 6.3). Asked for one all the same, the engine waits until the client hangs up. */
 internal fun ApplicationRequest.hasBody() = HttpHeaders.ContentLength in headers || HttpHeaders.TransferEncoding in headers
-private suspend fun ApplicationCall.bodyText(): String {
+internal suspend fun ApplicationCall.readTextLimited(maxBytes: Int): String? {
     if (!request.hasBody()) return ""
     val length = request.headers[HttpHeaders.ContentLength]?.toLongOrNull()
-    if (length != null && length > 1024 * 1024) throw ApiProblem(413,"invalid-request", "Body exceeds 1 MiB")
-    val channel=receiveChannel()
-    val bytes=ByteArrayOutputStream()
-    val buffer=ByteArray(8192)
-    while(true) {
-        val count=channel.readAvailable(buffer,0,buffer.size)
-        if(count<0) break
-        if(bytes.size()+count>1024*1024) throw ApiProblem(413,"invalid-request","Body exceeds 1 MiB")
-        bytes.write(buffer,0,count)
+    if (length != null && length > maxBytes) return null
+    val channel = receiveChannel()
+    val bytes = ByteArrayOutputStream()
+    val buffer = ByteArray(8192)
+    while (true) {
+        val count = channel.readAvailable(buffer, 0, buffer.size)
+        if (count < 0) break
+        if (bytes.size() + count > maxBytes) return null
+        bytes.write(buffer, 0, count)
     }
     return bytes.toString(Charsets.UTF_8)
 }
+internal suspend fun ApplicationCall.readFormLimited(maxBytes: Int): Parameters =
+    (readTextLimited(maxBytes) ?: throw ApiProblem(413, "invalid-request", "Body exceeds limit")).parseUrlEncodedParameters()
+private suspend fun ApplicationCall.bodyText(): String =
+    readTextLimited(1024 * 1024) ?: throw ApiProblem(413, "invalid-request", "Body exceeds 1 MiB")
 suspend fun ApplicationCall.body(): JsonObject {
     attributes.getOrNull(bodyKey)?.let { return it }
     receiveBody()
