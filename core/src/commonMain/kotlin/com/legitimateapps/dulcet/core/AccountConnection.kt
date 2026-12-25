@@ -334,8 +334,8 @@ public sealed interface DomainError {
         public data object TokenAuthUnsupported : Auth
         public data object Forbidden : Auth
         /**
-         * Somebody took this device out of the account. Said only where the server's identity was confirmed first and its own answer
-         * says so ([AccountConnector]); every other refusal is [InvalidCredentials], and nothing is deleted for that.
+         * Somebody took this device off the account's list. It is [InvalidCredentials] with another sentence: the account and the music
+         * stay until somebody signs out here, since over http anybody on the network can say it, and use a key they read to cause it.
          */
         public data object DeviceRemoved : Auth
         /** The server or an intermediary requested an authentication mechanism Phase 1 does not support. */
@@ -695,8 +695,7 @@ public class AccountConnector private constructor(
                 LibraryEndpointResponse(ping.statusCode, ping.body, ping.logicalRequestUrl,
                     retryAfter = ping.retryAfter).okPayload()
             } catch (failure: LibraryRequestFailure) {
-                return AccountConnectionResult.Failed(
-                    if (deviceKey.wasRemoved(baseUrl, failure.reason)) DomainError.Auth.DeviceRemoved else failure.error)
+                return AccountConnectionResult.Failed(failure.error)
             }
         }
         val pingEnvelope = parseEnvelope(ping.body)
@@ -709,7 +708,7 @@ public class AccountConnector private constructor(
             )
         if (pingEnvelope.status != "ok") {
             return AccountConnectionResult.Failed(
-                mapEnvelopeError(pingEnvelope, ping.logicalRequestUrl, deviceKey),
+                mapEnvelopeError(pingEnvelope, ping.logicalRequestUrl),
             )
         }
         val serverProtocolVersion = pingEnvelope.string("version")
@@ -776,7 +775,7 @@ public class AccountConnector private constructor(
             ?: return AccountConnectionResult.Failed(DomainError.Protocol.MalformedEnvelope)
         if (userEnvelope.status != "ok") {
             return AccountConnectionResult.Failed(
-                mapEnvelopeError(userEnvelope, userResponse.logicalRequestUrl, deviceKey),
+                mapEnvelopeError(userEnvelope, userResponse.logicalRequestUrl),
             )
         }
         val user = userEnvelope.payload["user"] as? JsonObject
@@ -1044,17 +1043,16 @@ public class AccountConnector private constructor(
         }
     }
 
-    private fun mapEnvelopeError(envelope: SubsonicEnvelope, requestUrl: String, deviceKey: DeviceKey?): DomainError {
+    private fun mapEnvelopeError(envelope: SubsonicEnvelope, requestUrl: String): DomainError {
         val error = envelope.payload["error"] as? JsonObject
         val code = error?.int("code") ?: -1
         val message = error?.string("message").orEmpty()
-        if (code == 44 && deviceKey.wasRemoved(requestUrl, error?.string("reason"))) return DomainError.Auth.DeviceRemoved
         return when (code) {
             30 -> DomainError.Protocol.Incompatible(
                 clientVersion = AccountConnectionContract.protocolVersionLevel,
                 serverVersion = envelope.string("version")?.parseProtocolVersion(),
             )
-            else -> AccountConnectionContract.mapSubsonicError(code, message, requestUrl)
+            else -> AccountConnectionContract.mapSubsonicError(code, message, requestUrl, error?.string("reason"))
         }
     }
 
@@ -1405,12 +1403,14 @@ public object AccountConnectionContract {
         code: Int,
         message: String,
         requestUrl: String,
+        reason: String? = null,
     ): DomainError {
         // These attacker-controlled values are accepted at the mapping boundary only. They are
         // intentionally not retained by any DomainError subtype.
         return when (code) {
-            // 44: a device's key that is no good, for whatever reason (see DomainError.Auth.DeviceRemoved).
-            40, 44 -> DomainError.Auth.InvalidCredentials
+            40 -> DomainError.Auth.InvalidCredentials
+            // A device's own key that is no good (docs/dulcet-api, "A key for each device").
+            44 -> if (reason == "device-removed") DomainError.Auth.DeviceRemoved else DomainError.Auth.InvalidCredentials
             41 -> DomainError.Auth.TokenAuthUnsupported
             50 -> DomainError.Auth.Forbidden
             in KNOWN_SUBSONIC_ERROR_CODES -> DomainError.Server.Known(code)

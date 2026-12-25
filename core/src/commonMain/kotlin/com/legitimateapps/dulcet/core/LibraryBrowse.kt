@@ -588,7 +588,7 @@ internal fun LibraryEndpointResponse.okPayload(): JsonObject {
         val code = error.int("code") ?: -1
         val message = error?.string("message").orEmpty()
         throw LibraryRequestFailure(
-            AccountConnectionContract.mapSubsonicError(code, message, redactedUrl), reason = error?.string("reason"),
+            AccountConnectionContract.mapSubsonicError(code, message, redactedUrl, error?.string("reason")), reason = error?.string("reason"),
         )
     }
     return envelope.payload
