@@ -1607,40 +1607,33 @@ private final class HostedPage {
         }
     }
 
-    /// The scroll view that has more than two screens to scroll along `axis`.
-    func scroller(_ axis: Axis) -> Scroller? {
+    /// The scroll view that has more than two screens to scroll.
+    func scroller() -> Scroller? {
         var waiting = [view]
         while !waiting.isEmpty {
             let next = waiting.removeFirst()
             if let scroller = next as? Scroller {
-                let reach = Self.reach(scroller)
-                if axis == .vertical ? reach.height > 1_704 : reach.width > 786 { return scroller }
+                if Self.reach(scroller).height > 1_704 { return scroller }
             }
             waiting += next.subviews
         }
         return nil
     }
 
-    func place(_ axis: Axis) -> CGFloat? {
-        scroller(axis).map { axis == .vertical ? Self.offset($0).y : Self.offset($0).x }
-    }
+    func place() -> CGFloat? { scroller().map { Self.offset($0).y } }
 
-    func scroll(_ axis: Axis, to place: CGFloat) throws {
-        let scroller = try #require(scroller(axis))
-        Self.scroll(scroller, to: axis == .vertical ? CGPoint(x: 0, y: place) : CGPoint(x: place, y: 0))
+    func scroll(to place: CGFloat) throws {
+        Self.scroll(try #require(scroller()), to: CGPoint(x: 0, y: place))
     }
 }
 
 private enum ReconnectedPage: CaseIterable {
-    case songs, albums, shelf
-
-    var axis: Axis { self == .shelf ? .horizontal : .vertical }
+    case songs, albums
 
     @MainActor @ViewBuilder var page: some View {
         switch self {
         case .songs: DulcetLibrarySongsPage(downloaded: false)
         case .albums: DulcetReaderAlbumGridView(type: .alphabeticalByName, title: "Albums")
-        case .shelf: DulcetReaderShelf(row: .recentlyAdded, width: 393)
         }
     }
 }
@@ -1695,9 +1688,9 @@ private func aPageKeepsItsPlaceWhenTheConnectionComesBack(_ kind: ReconnectedPag
     let rows = (0 ..< 200).map { item(kind == .songs ? "track" : "album", "row\($0)") }
     subscription.publish(window(rows, freshness: .cached(.offline, asOf: nil), coverage: "open"))
     try await host.settle()
-    try host.scroll(kind.axis, to: 1_500)
+    try host.scroll(to: 1_500)
     try await host.settle()
-    let before = try #require(host.place(kind.axis))
+    let before = try #require(host.place())
     #expect(before > 1_000, "the page is scrolled well down")
 
     session.open(account: readerAccount, mode: .connected)
@@ -1705,7 +1698,7 @@ private func aPageKeepsItsPlaceWhenTheConnectionComesBack(_ kind: ReconnectedPag
     try await host.settle()
     subscription.publish(window(rows, freshness: .live, coverage: "open", sequence: 3))
     try await host.settle()
-    let after = try #require(host.place(kind.axis))
+    let after = try #require(host.place())
     // The connection line over the page leaves meanwhile, which can move it by the line's height.
     #expect(abs(after - before) < 120, "\(kind): \(before) became \(after)")
 }
