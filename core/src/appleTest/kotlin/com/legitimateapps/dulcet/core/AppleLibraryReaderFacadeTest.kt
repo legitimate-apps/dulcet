@@ -231,7 +231,7 @@ class AppleLibraryReaderFacadeTest {
             AudioContainer.entries.associateWith { it.appleKind() },
             mapOf(
                 AudioContainer.Mp3 to "Mp3", AudioContainer.Mp4 to "Mp4", AudioContainer.Wav to "Wav",
-                AudioContainer.Flac to "Flac", AudioContainer.Ogg to "Ogg", AudioContainer.AdtsAac to "AdtsAac",
+                AudioContainer.Flac to "Flac", AudioContainer.Ogg to "Ogg", AudioContainer.AdtsAac to "AdtsAac", AudioContainer.Other to "Other",
             ),
         )
         fun searchRow(type: SearchResultType, playability: LibraryPlayability?, albumRawId: String? = null) = LibrarySearchRow(
