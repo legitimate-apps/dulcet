@@ -1224,8 +1224,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         refreshQueueAvailability()
         applyListeningPreference()
         publish(queueClient.snapshot())
-        if !sameBinding { restorePersistedQueue(with: [], catalogCoverage: .partial) }
-        else if openedWire { restoreUnreadSelection() }
+        if !sameBinding || (openedWire && !otherAudioIsPlaying()) {
+            restorePersistedQueue(with: [], catalogCoverage: .partial)
+        } else if openedWire {
+            restoreUnreadSelection()
+        }
         startWhatAwaitedConnection()
     }
 
@@ -2945,6 +2948,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 if error == .transport || error == .tlsUntrusted { setServerAvailable(false) }
             default: break
             }
+        }
+        if case .engineTornDown = event {
+            abandonPreload(reason: "engine-torn-down")
         }
         if case .endedNaturally = event { listenLink?.songEnded() }
         var holdingForPreload = false

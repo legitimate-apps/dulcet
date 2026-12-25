@@ -2173,6 +2173,69 @@ extension PlaybackResourceLoadingTests {
             }
         }
     }
+
+    @Test
+    func fixedBitrateTranscodeUsesDirectRangedLoadsOnlyWithStableStrongETag() async {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ScriptedPlaybackURLProtocol.self]
+        let retry = DulcetPlaybackTransportRetryPolicy(delays: [0.01], budget: 5)
+        let log = ScriptedRequestLog()
+        let firstLength = Int(DulcetAVAssetResourceLoaderDelegate.initialChunkLength)
+        ScriptedPlaybackURLProtocol.install { request in
+            let number = log.record(request)
+            switch number {
+            case 1:
+                return .response(status: 206, headers: [
+                    "Content-Type": "audio/mpeg", "Content-Range": "bytes 0-\(firstLength - 1)/900000",
+                    "Content-Length": "\(firstLength)", "ETag": "\"v1\"", "Accept-Ranges": "bytes"
+                ], body: Data(repeating: 0xAA, count: firstLength))
+            case 2:
+                #expect(request.value(forHTTPHeaderField: "If-Range") == "\"v1\"")
+                return .failure(.networkConnectionLost)
+            case 3:
+                #expect(request.value(forHTTPHeaderField: "If-Range") == "\"v1\"")
+                return .response(status: 206, headers: [
+                    "Content-Type": "audio/mpeg", "Content-Range": "bytes \(firstLength)-\(firstLength + 99)/900000",
+                    "Content-Length": "100", "ETag": "\"v1\"", "Accept-Ranges": "bytes"
+                ], body: Data(repeating: 0xAA, count: 100))
+            case 4:
+                #expect(request.value(forHTTPHeaderField: "If-Range") == "\"v1\"")
+                return .response(status: 200, headers: [
+                    "Content-Type": "audio/mpeg", "Content-Length": "900000",
+                    "ETag": "\"v2\"", "Accept-Ranges": "bytes"
+                ], body: Data())
+            case 5:
+                #expect(request.value(forHTTPHeaderField: "If-Range") == nil)
+                return .response(status: 206, headers: [
+                    "Content-Type": "audio/mpeg", "Content-Range": "bytes \(firstLength + 100)-\(firstLength + 199)/900000",
+                    "Content-Length": "100", "ETag": "\"v2\"", "Accept-Ranges": "bytes"
+                ], body: Data(repeating: 0xBB, count: 100))
+            default:
+                #expect(request.value(forHTTPHeaderField: "If-Range") == "\"v2\"")
+                return .response(status: 200, headers: [
+                    "Content-Type": "audio/mpeg", "Content-Length": "910000",
+                    "ETag": "\"v3\"", "Accept-Ranges": "bytes"
+                ], body: Data())
+            }
+        }
+        let resource = DulcetURLSessionPlaybackResource(
+            expectedContainer: .mp3, authorizer: FixedPlaybackAuthorizer(url: URL(string: "https://source.invalid/stream")!),
+            validator: AutomaticRangeValidator(), redirectEvaluator: CredentialStrippingRedirectEvaluator(),
+            sessionConfiguration: configuration, streamsWholeResponses: true, automaticMP3: false, transportRetry: retry)
+        guard case .loaded = await resource.load(from: 0, to: Int64(firstLength - 1), requiresAudioSignature: true) else {
+            Issue.record("First ranged chunk must load"); return
+        }
+        guard case .loaded = await resource.load(from: Int64(firstLength), to: Int64(firstLength + 99)) else {
+            Issue.record("Second ranged chunk must ride out a mid-song transport drop"); return
+        }
+        guard case let .loaded(retagged, _) = await resource.load(from: Int64(firstLength + 100), to: Int64(firstLength + 199)) else {
+            Issue.record("Retagged file of the same length must retry without If-Range and continue"); return
+        }
+        #expect(retagged == Data(repeating: 0xBB, count: 100))
+        guard case .failed(.transport, nil) = await resource.load(from: Int64(firstLength + 200), to: Int64(firstLength + 299)) else {
+            Issue.record("Changed total length must fail as transport so route recovery reopens the song"); return
+        }
+    }
 }
 
 private extension PlaybackTransfer {
@@ -2372,11 +2435,11 @@ extension PlaybackResourceLoadingTests {
 }
 
 private extension DulcetURLSessionPlaybackResource {
-    func load(from start: Int64, to end: Int64) async -> DulcetPlaybackResourceLoadOutcome {
+    func load(from start: Int64, to end: Int64, requiresAudioSignature: Bool = false) async -> DulcetPlaybackResourceLoadOutcome {
         let capture = OSAllocatedUnfairLock(initialState: Data())
         let holder = PlaybackOperationHolder()
         return await withCheckedContinuation { continuation in
-            holder.operation = loadProgressively(.init(range: .init(start: start, endInclusive: end), requiresAudioSignature: false),
+            holder.operation = loadProgressively(.init(range: .init(start: start, endInclusive: end), requiresAudioSignature: requiresAudioSignature),
                 receive: { data, _ in capture.withLock { $0 += data } }, completion: { outcome in
                     withExtendedLifetime(holder) {
                         guard case let .loaded(_, information) = outcome else { return continuation.resume(returning: outcome) }
