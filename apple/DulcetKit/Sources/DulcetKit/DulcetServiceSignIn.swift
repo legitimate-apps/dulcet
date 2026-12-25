@@ -29,6 +29,7 @@ struct DulcetServiceSignIn {
 #endif
         private let page: DulcetServiceSignIn
         private var ending: Task<Void, Never>?
+        private var covering: Task<Void, Never>?
         private var popups: [WKWebView] = []
         private weak var view: WKWebView?
         private var watching: [NSKeyValueObservation] = []
@@ -53,7 +54,36 @@ struct DulcetServiceSignIn {
 
         private func watch(_ view: WKWebView) {
             watching.append(view.observe(\.canGoBack) { [weak self] _, _ in MainActor.assumeIsolated { self?.placeChanged() } })
+            guard view === self.view else { return }
+            watching.append(view.observe(\.url) { [weak self] _, _ in MainActor.assumeIsolated { self?.coverHome() } })
         }
+
+        /// From its sign-in page a service goes to its home page, seconds before the cookies are there: that is covered like the
+        /// rest. Whoever got there another way, by its logo for one, has the page back after a while.
+        private func coverHome() {
+            guard ending == nil, covering == nil, let view, let now = view.url, isHome(now), !isHome(page.url) else { return }
+            // Not hidden: a page nobody can see may stop before it has set them.
+            fade(view, to: 0)
+            covering = Task { [weak view] in
+                try? await Task.sleep(for: .seconds(8))
+                if let view, !Task.isCancelled { fade(view, to: 1) }
+            }
+        }
+
+        private func fade(_ view: WKWebView, to opacity: CGFloat) {
+#if os(macOS)
+            view.alphaValue = opacity
+#else
+            view.alpha = opacity
+#endif
+        }
+
+        private func isHome(_ url: URL) -> Bool {
+            guard let host = url.host(), host == site || host.hasSuffix("." + site) else { return false }
+            return ["", "discover", "home", "feed", "stream"].contains(url.path().trimmingCharacters(in: ["/"]))
+        }
+
+        private var site: String { (page.url.host() ?? "").split(separator: ".").suffix(2).joined(separator: ".") }
 
         private func placeChanged() { page.back.isPossible = !popups.isEmpty || view?.canGoBack == true }
 
@@ -82,7 +112,7 @@ struct DulcetServiceSignIn {
         private func isWhole(_ found: [String: String]) -> Bool { page.cookies.allSatisfy { !$0.value.isRequired || found[$0.key] != nil } }
 
         private func values(in store: WKHTTPCookieStore) async -> [String: String] {
-            let site = (page.url.host() ?? "").split(separator: ".").suffix(2).joined(separator: ".")
+            let site = site
             let all = await store.allCookies().filter { cookie in
                 let domain = cookie.domain.hasPrefix(".") ? String(cookie.domain.dropFirst()) : cookie.domain
                 return !cookie.value.isEmpty && (domain == site || domain.hasSuffix("." + site))

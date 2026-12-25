@@ -64,6 +64,7 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
     }
 
     private val turn = kotlinx.coroutines.sync.Mutex()
+    private val quick = kotlinx.coroutines.sync.Mutex()
     /** When each search last ended, also one that found nothing. */
     private val searched = ConcurrentHashMap<String, Long>()
     /** Until when a search that failed twice is left alone. */
@@ -130,16 +131,15 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
     }
 
     private suspend fun search(userId: String, station: String, artists: () -> List<TasteArtist>) {
-        // One after another: they share the services' patience, and the songs that play go first.
-        turn.withLock {
-            if (picks(userId, station).isEmpty()) {
-                // The whole search takes minutes, and somebody may be waiting: a few songs by their first artists come ahead of it.
-                find(userId, station, artists().take(FIRST_SEEDS), first = true)
-                // What the device says of their taste arrives a moment after the connection.
-                delay(SETTLE_MILLIS)
-            }
-            find(userId, station, artists())
+        if (picks(userId, station).isEmpty()) {
+            // The whole search takes minutes, and somebody may be waiting: a few songs by their first artists come ahead of it.
+            // Beside the whole one of another station, or whoever listens to this one waits for that.
+            quick.withLock { find(userId, station, artists().take(FIRST_SEEDS), first = true) }
+            // What the device says of their taste arrives a moment after the connection.
+            delay(SETTLE_MILLIS)
         }
+        // One after another: they share the services' patience, and the songs that play go first.
+        turn.withLock { find(userId, station, artists()) }
     }
 
     /** A song of the open catalogue that somebody's station would play if they had a service: enough to show, nothing to play. */
