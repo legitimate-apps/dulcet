@@ -220,8 +220,8 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     val playlistMaker = com.legitimateapps.dulcet.server.playlists.PlaylistMaker(this)
     val playlistFolders = com.legitimateapps.dulcet.server.playlists.PlaylistFolders(this)
     val smartPlaylists = com.legitimateapps.dulcet.server.playlists.SmartPlaylists(this)
-    val scanner = Scanner(db, config.musicFolder, Probe(config.ffprobe), atmosFolder = config.atmosFolder, afterLyricsScan = { lyricsSearch.request(); coversAhead?.request(); flacsAhead?.request() }, afterCatalogCommit={ delta -> loudness?.request(); wishFulfilment.enqueue(delta); artistPopularity.refreshLibrary(); firstReleases.refresh(); home.prepare(); radio.prepare(); songOrders.prepare() })
-    override fun close() { serviceSongs.close(); playlistMaker.close(); smartPlaylists.close(); mp3Cache.close(); lyricsSearch.close(); loudness?.close(); firstYears?.close(); coversAhead?.close(); flacsAhead?.close(); discover.close(); charts.close(); discoverCache.close(); integrations.close();wishFulfilment.close();wishJobs.close();lidarrWishes.close();artistPopularity.close();similarArtists.close();firstReleases.close();discoverHttp.close() }
+    val scanner = Scanner(db, config.musicFolder, Probe(config.ffprobe), atmosFolder = config.atmosFolder, fingerprintsLater = { fingerprintsAhead != null }, afterLyricsScan = { lyricsSearch.request(); fingerprintsAhead?.request(); coversAhead?.request(); flacsAhead?.request() }, afterCatalogCommit={ delta -> loudness?.request(); wishFulfilment.enqueue(delta); artistPopularity.refreshLibrary(); firstReleases.refresh(); home.prepare(); radio.prepare(); songOrders.prepare() })
+    override fun close() { serviceSongs.close(); playlistMaker.close(); smartPlaylists.close(); mp3Cache.close(); lyricsSearch.close(); loudness?.close(); firstYears?.close(); fingerprintsAhead?.close(); coversAhead?.close(); flacsAhead?.close(); discover.close(); charts.close(); discoverCache.close(); integrations.close();wishFulfilment.close();wishJobs.close();lidarrWishes.close();artistPopularity.close();similarArtists.close();firstReleases.close();discoverHttp.close() }
     val artwork = Artwork(db, config.musicFolder, config.dataFolder.resolve("cache"), config.ffmpeg, access, playlistPictures::covers, integrations.takeIf { it.configured }, apiMedia.pictureFolder).also { it.kept = apiMedia::picture }
     val transcoder = Transcoder(config.ffmpeg)
     internal val transcodeCache: Path = config.dataFolder.resolve("cache").resolve("transcode")
@@ -240,6 +240,12 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
         }.also { it.start() }
     }
     internal val waiting = com.legitimateapps.dulcet.server.media.WaitingRequests()
+    @Volatile private var fingerprintsAhead: com.legitimateapps.dulcet.server.scan.FingerprintsAhead? = null
+    /** Before the first scan, which leaves them out only when this runs. */
+    fun startFingerprintsAhead() {
+        fingerprintsAhead = com.legitimateapps.dulcet.server.scan.FingerprintsAhead(db, config.musicFolder, Probe(config.ffprobe)) { scanner.isScanning || transcoder.active || waiting.any() }
+        fingerprintsAhead?.request()
+    }
     private var coversAhead: com.legitimateapps.dulcet.server.v1.CoversAhead? = null
     fun startCoversAhead() {
         if (!config.coversAhead) return
@@ -526,6 +532,7 @@ private fun serve(ctx: ServerContext, env: Map<String, String>) {
             .onFailure { log.warn("transcode sweep failed: {}", it.toString()) }
     }
     sweepTranscodes()
+    ctx.startFingerprintsAhead()
     // Reserve the scan synchronously before any measurement can be admitted.
     if (ctx.config.scanOnStart) ctx.scanner.startOrJoin { launchBackground(it) }
     ctx.lyricsSearch.request()

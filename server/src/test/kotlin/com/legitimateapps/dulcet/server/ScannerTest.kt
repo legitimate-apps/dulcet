@@ -76,6 +76,39 @@ class ScannerTest {
     }
 
     @Test
+    fun aFirstImportLeavesTheFingerprintsForLaterAndNoSongIsTakenForAnother() {
+        fun song(path: String, seconds: Double, title: String, track: String) =
+            Fixtures.track(music.resolve(path), seconds, tags = mapOf("title" to title, "artist" to "Ann", "album" to "Album", "track" to track))
+        song("Ann/01.mp3", 1.0, "Stays", "1"); song("Ann/02.mp3", 1.3, "Moves", "2"); song("Ann/03.mp3", 1.6, "Makes room", "3")
+        val probe = com.legitimateapps.dulcet.server.scan.Probe(Fixtures.ffprobe)
+        val scanner = com.legitimateapps.dulcet.server.scan.Scanner(ctx.db, music, probe, fingerprintsLater = { true })
+        fun ids() = ctx.db.read { query("SELECT title,id FROM track") { it.string("title") to it.string("id") }.toMap() }
+        fun made() = ctx.db.read { long("SELECT COUNT(*) FROM track_identity i JOIN track t ON t.path=i.path WHERE i.fingerprint LIKE 'packet-sha256:%'") }
+        scanner.scan()
+        assertEquals(0, made())
+        val before = ids()
+        assertEquals(ScanResultCounts(0, 0, 0, 3), counts(scanner.scan()!!), "a fingerprint that waits is no reason to read a file again")
+
+        Files.createDirectories(music.resolve("Ann/Sorted"))
+        Files.move(music.resolve("Ann/02.mp3"), music.resolve("Ann/Sorted/02.mp3"))
+        song("Ann/03.mp3", 2.2, "Another", "4")
+        scanner.scan()
+        val after = ids()
+        assertEquals(before["Moves"], after["Moves"], "size, length and tags know a moved song")
+        assertTrue(after.getValue("Another") !in before.values, "another song in the same place is a new one")
+        assertEquals(2, made(), "after a first import a file is read whole again")
+
+        val ahead = com.legitimateapps.dulcet.server.scan.FingerprintsAhead(ctx.db, music, probe) { false }
+        assertTrue(ahead.pass())
+        assertEquals(3, made())
+        Files.move(music.resolve("Ann/01.mp3"), music.resolve("Ann/Sorted/01.mp3"))
+        song("Ann/Sorted/01.mp3", 1.0, "Stays, retagged", "1")
+        scanner.scan()
+        assertEquals(before["Stays"], ids()["Stays, retagged"], "one made later is the one a scan makes")
+        assertEquals(ScanResultCounts(0, 0, 0, 3), counts(scanner.scan()!!))
+    }
+
+    @Test
     fun moreNewSongsThanOneWriteTakesComeInParts() {
         Fixtures.track(music.resolve("First/01.mp3"), tags = mapOf("title" to "First", "album" to "First"))
         val shown = mutableListOf<Long>()

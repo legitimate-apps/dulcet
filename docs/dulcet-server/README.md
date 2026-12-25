@@ -422,6 +422,14 @@ ctime later adopts the stronger baseline without a library-wide probe. Standalon
 keep their content-digest fallback; on-demand embedded artwork extraction also keeps its existing
 cache identity behavior.
 
+A fingerprint is made from all the audio of a file. A first import leaves it out, so that a new server
+has its songs sooner; one quiet thread makes the missing ones afterwards, the newest songs first, with a
+pause as long as the work after each file and none made during a scan, a request or a conversion. Until a
+song has one, `track_identity` holds `waits:` and the size of its file: a file that turns up elsewhere is
+the same song when size, length and tags all agree, and a file changed in place stays the same song when
+its length does, or its tags with nearly the same length. Every later scan makes fingerprints as it reads,
+and so does a first import once a song has gone.
+
 #### When the music folder goes away
 
 Songs leave the catalog when their files are deleted, not when a network drive drops out during a

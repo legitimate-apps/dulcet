@@ -37,6 +37,8 @@ class Scanner(
     private val afterCatalogCommit:(ScanDelta)->Unit = {},
     private val rehearsedChanges: Int = REHEARSED_CHANGES,
     private val firstPart: Int = FIRST_PART,
+    /** Whether [FingerprintsAhead] runs beside this and makes the fingerprints a first import leaves out. */
+    private val fingerprintsLater: () -> Boolean = { false },
     /** The drive a folder is on, asked for each folder just before it is listed. */
     private val deviceOf: (Path) -> Any? = { MissingSongs.deviceOf(it) },
 ) {
@@ -169,8 +171,8 @@ class Scanner(
         }
         val present = files.associateBy { it.relative }
         val removed = existing.keys.filter { it !in present }
-        // Migration seeds old ids without fingerprints; fill them before an unchanged file moves.
-        val missingFingerprints = db.read { query("SELECT path FROM track_identity WHERE fingerprint IS NULL OR fingerprint NOT LIKE 'packet-sha256:%'") { it.string("path") }.toSet() }
+        // Migration seeds old ids without fingerprints; fill them before an unchanged file moves. The ones that wait are made beside the scans.
+        val missingFingerprints = db.read { query("SELECT path FROM track_identity WHERE fingerprint IS NULL OR fingerprint NOT LIKE 'packet-sha256:%' AND fingerprint NOT LIKE '${FingerprintsAhead.WAITING}%'") { it.string("path") }.toSet() }
         // Versioned and separate from track rows: older scanners cannot overwrite the baseline.
         // Adopt an existing unchanged file without probing on upgrade. Edits hidden by the old
         // size/mtime predicate before adoption remain undetectable until its next identity change.
@@ -200,6 +202,9 @@ class Scanner(
         val (waiting, due) = differing.partition { file -> unreadable[file.relative]?.let { it.identity == file.stamp(identity(file.relative)) && started < it.due } == true }
         val importing = existing.isEmpty() || db.read { firstImportGoesOn() }
         // What a scan found is written in one go, and everybody else who writes waits for that.
+        // Only while no song has gone yet: one that comes back is known by its audio.
+        val withoutFingerprint = importing && fingerprintsLater() && removed.isEmpty() &&
+            db.read { long("SELECT EXISTS(SELECT 1 FROM track_vanished_v1) OR EXISTS(SELECT 1 FROM track_identity WHERE track_id NOT IN (SELECT id FROM track))") } == 0L
         val inParts = importing || rehearsedChanges > 0 && due.size > rehearsedChanges
         val changed = if (inParts) {
             val most = if (importing) part else (rehearsedChanges / 2).coerceAtLeast(1)
@@ -263,7 +268,7 @@ class Scanner(
                     fun read(): TrackInfo {
                         val tags = probe.probe(com.legitimateapps.dulcet.server.musicFile(root, root.resolve(file.relative)) ?: error("File outside music folder or missing"))
                         val source = com.legitimateapps.dulcet.server.musicFile(root, root.resolve(file.relative)) ?: error("Missing file")
-                        fingerprints[file.relative] = probe.fingerprint(source,tags.sampleRate,tags.channels)
+                        if (!withoutFingerprint || file.relative in existing) fingerprints[file.relative] = probe.fingerprint(source,tags.sampleRate,tags.channels)
                         return TrackInfo.from(file.relative, file.parent, file.name, file.mtime, file.size, tags, file.sidecar)
                     }
                     fun stillThere() = com.legitimateapps.dulcet.server.musicFile(root, root.resolve(file.relative))
@@ -323,7 +328,8 @@ class Scanner(
             val existingIds = existing.values.mapTo(HashSet()) { it.id }
             // Audio another known file held before this scan: songs swapped between paths, not a better copy.
             val heldElsewhere = probed.filter { file ->
-                file.path in existing && long("SELECT COUNT(*) FROM track_identity WHERE fingerprint=? AND path<>?", fingerprints.getValue(file.path), file.path) > 0
+                val fingerprint = fingerprints[file.path]
+                file.path in existing && fingerprint != null && long("SELECT COUNT(*) FROM track_identity WHERE fingerprint=? AND path<>?", fingerprint, file.path) > 0
             }.mapTo(HashSet()) { it.path }
             removed.forEach { path ->
                 val id = existing.getValue(path).id
@@ -346,12 +352,19 @@ class Scanner(
                     execute("DELETE FROM track_genre WHERE track_id = ?", previous.id)
                     claimed.remove(previous.id)
                 }
-                val fingerprint = fingerprints.getValue(track.path)
+                // Without one, for now, its size: enough to know the file again with its tags and its length.
+                val waits = FingerprintsAhead.waitingFor(track.size)
+                val fingerprint = fingerprints[track.path] ?: waits
                 val priorFingerprint=string("SELECT fingerprint FROM track_identity WHERE path=?",track.path)
-                val sameAudio=priorFingerprint == null || !priorFingerprint.startsWith("packet-sha256:") || priorFingerprint == fingerprint
+                val sameAudio=when {
+                    priorFingerprint?.startsWith(FingerprintsAhead.WAITING) == true -> if (prior != null) prior.duration == track.duration || prior.key != null && prior.key == track.songKey() && prior.lasts(track.duration) else priorFingerprint == waits
+                    else -> priorFingerprint == null || !priorFingerprint.startsWith("packet-sha256:") || priorFingerprint == fingerprint
+                }
                 val stored = if(sameAudio) string("SELECT track_id FROM track_identity WHERE path = ?", track.path) else null
-                val moved = query("SELECT path, track_id FROM track_identity WHERE fingerprint = ?", fingerprint) { it.string("path") to it.string("track_id") }
-                    .filter { it.first !in present && it.second !in claimed }.map { it.second }.distinct().singleOrNull()
+                fun away(audio: String) = query("SELECT path, track_id FROM track_identity WHERE fingerprint = ?", audio) { it.string("path") to it.string("track_id") }
+                    .filter { it.first !in present && it.second !in claimed }.map { it.second }.distinct()
+                val moved = fingerprints[track.path]?.let(::away)?.singleOrNull()
+                    ?: away(waits).filter { id -> vanished[id]?.let { it.key == track.songKey() && it.duration == track.duration } == true }.singleOrNull()
                 val legacyCandidate = rawTrack.candidateId()
                 val legacy = query("SELECT path FROM track_identity WHERE track_id = ? AND fingerprint IS NULL", legacyCandidate) { it.string("path") }
                     .takeIf { paths -> paths.isNotEmpty() && paths.none { it in present } && legacyCandidate !in claimed }?.let { legacyCandidate }
@@ -730,7 +743,7 @@ class Scanner(
         if (gone.isEmpty() && remembered.isEmpty() || arrivals.isEmpty()) return Replacements(taken, settled)
         val known = fingerprints.values.toSet().associateWith(owners)
         val moved = known.values.flatten().toSet()
-        val candidates = arrivals.filter { file -> known.getValue(fingerprints.getValue(file.path)).all { it in live } }.groupBy { it.songKey() }
+        val candidates = arrivals.filter { file -> fingerprints[file.path]?.let(known::getValue).orEmpty().all { it in live } }.groupBy { it.songKey() }
         val placed = HashSet<String>()
         fun pair(vanished: List<KnownSong>, matches: (KnownSong, TrackInfo) -> Boolean) {
             for ((key, songs) in vanished.filter { it.id !in moved && it.id !in settled }.groupBy { it.key }) {
