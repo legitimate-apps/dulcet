@@ -91,7 +91,7 @@ struct DulcetListenNowView: View {
 #endif
         .dulcetMacRefresh { Task { await page?.refresh() } }
         .accessibilityIdentifier("dulcet.listenNow")
-        // The status comes by itself, so over shelves it floats. A Home with none says it at the top.
+        // The status comes by itself, so over shelves it floats. A Mac's Home with none says it at the top.
         .dulcetAccountStatusBar(serverReadFailed: page?.serverReadFailed == true, floats: page?.statusFloats == true)
         .environment(\.dulcetAccountMessageShown,
             store.readerConnectionIndicator(serverReadFailed: page?.serverReadFailed == true) != nil)
@@ -198,9 +198,19 @@ private struct DulcetHomeStart: View {
         return window.freshness != .loading
     }
 
+    /// Nobody can say that there is nothing on a server that didn't answer.
+    private var unanswered: DulcetReaderUnavailableReason? {
+        for model in [random, newest] {
+            if case let .unavailable(reason)? = model.window?.freshness { return reason }
+        }
+        return nil
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: DulcetSpacing.xl) {
-            if isEmpty(newest), isEmpty(random) {
+            if isEmpty(newest), isEmpty(random), let unanswered {
+                DulcetReaderUnavailableView(reason: unanswered, subject: .list)
+            } else if isEmpty(newest), isEmpty(random) {
                 DulcetStateMessage(
                     symbol: "music.note.house",
                     title: DulcetStrings.homeEmptyTitle,
@@ -239,9 +249,16 @@ private struct DulcetHomeStart: View {
 struct DulcetShelfPageState<Empty: View>: View {
     let page: DulcetShelfPageModel
     let shelves: [DulcetListenNowShelf]
-    /// The page has no status at its top that goes on saying why it is empty.
-    var saysConnection = false
     @ViewBuilder let empty: () -> Empty
+
+    /// On iPhone and iPad the page has no status at its top that goes on saying why it is empty.
+    private var saysConnection: Bool {
+#if os(iOS)
+        true
+#else
+        false
+#endif
+    }
 
     var body: some View {
         let answers = shelves.map { page.outcomes[$0] ?? .waiting }
