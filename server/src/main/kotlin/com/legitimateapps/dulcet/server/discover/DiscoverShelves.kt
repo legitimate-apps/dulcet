@@ -23,11 +23,17 @@ class DiscoverShelves(private val db:Db,private val access:AccountAccess,private
         "similarArtists"->similar(userId)
         else->throw IllegalArgumentException("Unknown discover shelf")
     }
-    private fun myArtists(userId:String):Set<String> = db.read {
-        query("""SELECT DISTINCT a.mbz_artist_id FROM artist a JOIN track_artist ta ON ta.artist_id=a.id JOIN track t ON t.id=ta.track_id
-            WHERE a.mbz_artist_id IS NOT NULL AND ${access.catalogPredicate(userId,"track","t")}
-            AND EXISTS(SELECT 1 FROM library_item l WHERE l.user_id=? AND
-            ((l.item_type='artist' AND l.item_id=a.id) OR (l.item_type='album' AND l.item_id=t.album_id) OR (l.item_type='song' AND l.item_id=t.id)))""",userId) { it.string("mbz_artist_id") }.toSet()
+    /** The artists of what is in this person's library, looked up from there: going through every song for it took 0.8 s on 44,485 songs. */
+    private fun myArtists(userId:String):Set<String> {
+        val visible=access.catalogPredicate(userId,"track","t")
+        return db.read {
+            query("""WITH mine AS MATERIALIZED (SELECT item_type,item_id FROM library_item WHERE user_id=?),
+                theirs AS (
+                  SELECT ta.artist_id FROM mine m CROSS JOIN track_artist ta ON ta.artist_id=m.item_id CROSS JOIN track t ON t.id=ta.track_id WHERE m.item_type='artist' AND $visible
+                  UNION SELECT ta.artist_id FROM mine m CROSS JOIN track t ON t.album_id=m.item_id CROSS JOIN track_artist ta ON ta.track_id=t.id WHERE m.item_type='album' AND $visible
+                  UNION SELECT ta.artist_id FROM mine m CROSS JOIN track t ON t.id=m.item_id CROSS JOIN track_artist ta ON ta.track_id=t.id WHERE m.item_type='song' AND $visible)
+                SELECT DISTINCT a.mbz_artist_id FROM theirs CROSS JOIN artist a ON a.id=theirs.artist_id WHERE a.mbz_artist_id IS NOT NULL""",userId) { it.string("mbz_artist_id") }.toSet()
+        }
     }
     /** The artists this person can see on the server. Various Artists is a label on compilations, not an artist they have. */
     private fun heldArtists(userId:String):Set<String> = db.read {
