@@ -134,10 +134,16 @@ struct DulcetPlaylistSongPicker: View {
 
     @ViewBuilder
     private var searchContent: some View {
-        let rows = searchModel.current?.rows.filter {
-            $0.result.kind == .track && !$0.isUnavailableOffline
-                && $0.id.providerInstanceID == store.librarySession?.account?.providerInstanceID
-        } ?? []
+        // Only the songs of an answer count here: an album that is known says nothing about them.
+        // A song that can't play without a connection can still be put into the playlist.
+        let songs = searchModel.current.map { found in
+            DulcetReaderSearchPublication(query: found.query, sequence: found.sequence, scope: found.scope, rows: found.rows.filter {
+                $0.result.kind == .track && $0.id.providerInstanceID == store.librarySession?.account?.providerInstanceID
+            }, serverPending: found.serverPending)
+        }
+        let rows = songs?.rows ?? []
+        let content = DulcetReaderSearchContent(query: query, publication: songs,
+                                                isDeviceOnly: store.librarySession?.mode == .deviceOnly || store.librarySession?.isDeviceOffline == true) { _ in }
         if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             DulcetStateMessage(symbol: "magnifyingglass", title: DulcetStrings.playlistAddSongsSearch)
         } else if !rows.isEmpty {
@@ -149,14 +155,19 @@ struct DulcetPlaylistSongPicker: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
-        } else if searchModel.current == nil {
-            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            DulcetStateMessage(
-                symbol: "magnifyingglass",
-                title: DulcetStrings.readerSearchEmptyTitle,
-                message: DulcetStrings.searchEmptyBody
-            )
+            switch content.presentation {
+            case .idle, .waiting, .checkingDevice:
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            case .failed, .offlineNoMatches:
+                DulcetStateMessage(symbol: "magnifyingglass", title: DulcetStrings.readerSearchOfflineEmptyTitle)
+            case .rows, .noMatches:
+                DulcetStateMessage(
+                    symbol: "magnifyingglass",
+                    title: DulcetStrings.readerSearchEmptyTitle,
+                    message: DulcetStrings.searchEmptyBody
+                )
+            }
         }
     }
 
@@ -166,7 +177,7 @@ struct DulcetPlaylistSongPicker: View {
             List {
                 DulcetReaderListRows(model: model) { window in
                     ForEach(Array(window.items.enumerated()), id: \.element.id) { index, item in
-                        if !item.isUnavailableOffline, let track = item.playableTrack {
+                        if let track = item.playableTrack {
                             songRow(track, rating: item.rating)
                                 .dulcetReaderRow(index, in: model)
                                 .dulcetSongRowSeparator(above: index > 0, songRowShowingIndex: false, artwork: true)
@@ -181,7 +192,7 @@ struct DulcetPlaylistSongPicker: View {
                 DulcetReaderListBody(model: model) { window in
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(window.items.enumerated()), id: \.element.id) { index, item in
-                            if !item.isUnavailableOffline, let track = item.playableTrack {
+                            if let track = item.playableTrack {
                                 songRow(track, rating: item.rating)
                                     .dulcetReaderRow(index, in: model)
                                     .dulcetSongRowSeparator(above: index > 0, songRowShowingIndex: false, artwork: true)
