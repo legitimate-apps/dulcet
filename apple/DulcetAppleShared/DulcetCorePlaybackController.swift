@@ -2880,7 +2880,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 #endif
     }
 
-    /// The same for the current entry, whose start failed and is tried again: what sounded before it has ended.
+    /// A recovery can wait at the start of the song or at the last position it reached.
     private func presentWaitingEntry() {
 #if os(iOS) || os(macOS)
         guard routePlaybackWanted, routeRecoveryTask != nil,
@@ -4292,8 +4292,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 
     /// A Pause while the current entry's media is still opening: the start will not play it.
     private func holdPendingStart(_ session: ApplePlaybackCoreSessionDto) -> Bool {
-        // A failed or stopped attempt keeps its pending start (only Ready consumes it), but
-        // nothing is opening there: Pause is not a hold, and a failure stays presented.
+        // Only Ready consumes the pending start. A finished attempt can still have one,
+        // but its Pause belongs to recovery if it waits, and otherwise changes nothing.
         guard pendingStarts[session.attemptId] != nil,
               session.phase != Self.failedPhase, session.phase != Self.stoppedPhase else { return false }
         artworkFetchGate?.end(id: session.attemptId)
@@ -4346,8 +4346,6 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         settleAtmosSwitchNext()
     }
 
-    /// A system pause (interruption, lost output) withdraws Play everywhere it is still waiting:
-    /// the flag a route recovery restarts with, and the autoplay of a start still opening.
     /// The system paused (a call, Siri, another app's audio, an unplugged or dropped output). A
     /// lost output is reported without a pause when nothing was sounding -- a song that failed
     /// and waits for recovery, a restart still opening -- since the engine had nothing to pause;
@@ -4361,11 +4359,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
     }
 
-    /// A system pause withdraws Play everywhere it is still waiting, exactly as the person's
-    /// Pause does: the flag a route recovery restarts with, and the autoplay of a start still
-    /// opening. A song that fails while paused, or a recovery waiting for the network, must not
-    /// start sounding when the network returns. True when a recovery that was waiting has been
-    /// presented as the failure instead, with Try Again.
+    /// True when recovery took the Pause. The engine may still name the previous song,
+    /// and the core needs the failed attempt intact for Play to retry it at its place.
     private func withdrawPlayForSystemPause(_ engineAttempt: DulcetPlaybackAttemptID?) -> Bool {
         failedWhilePlaying = nil
         routePlaybackWanted = false
@@ -4947,7 +4942,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     /// A start that failed before the engine had it. Its transition can already be a skip past
-    /// that entry (spec §12.12), which starts the next one; otherwise the failure is presented.
+    /// that entry (spec §12.12). A route failure can instead leave the same song waiting or paused.
     /// The recursion through `start` is bounded by the core's chain guard.
     private func recordStartFailure(attemptId: String, errorKind: String) {
         defer { settleAtmosSwitchNext() }
@@ -5067,7 +5062,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// account -- one address, plain http on a home network among them -- recovers a song that
     /// had begun playing, its naturally reached successor (including a failed metadata read), a
     /// song that Next or Previous went to while the music played,
-    /// and a recovery that has begun. A first explicit start on a single address reports its
+    /// a person's retry and a recovery already under way. A first explicit start on a single address reports its
     /// failure normally. A certificate failure only recovers where another route exists.
     private func canRecoverRoute(attemptID: String, error: DulcetPlaybackFailure, afterProgress: Bool = false) -> Bool {
         guard let wireClient else { return false }

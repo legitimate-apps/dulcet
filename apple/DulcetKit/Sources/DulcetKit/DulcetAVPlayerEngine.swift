@@ -663,8 +663,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     }
 
     /// The song that is to play next, for as long as nothing of it is here: in a dead spot, or while its
-    /// server is away. The system shows it from the start, as Music does, with its time standing still. The
-    /// audio session stays, and with it the app in the background, so the song can start once the line is back.
+    /// server is away. Its time stands still. Only a person's retry supplies `onActivationRefused`
+    /// because it may take the audio session back to keep the wait alive with the phone locked.
     /// While the song before it still sounds, it keeps the display until the new one can take over, unless
     /// `silencing` says that nothing is about to: then the old one falls silent here.
     public func presentWaitingSelection(
@@ -705,7 +705,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         if let artwork = selection.artworkImageData { artworkBySession[selection.sessionID] = artwork }
         remoteCommandCapabilities = selection.remoteCapabilities
         publishPendingPausedSelection()
-        // The item stays: a call or an unplugged headphone is reported only for an item the engine has.
+        // Keep the item until handover so its teardown cannot clear the waiting entry.
         if sounds, let current {
             endOverlap()
             current.playRequested = false
@@ -2898,6 +2898,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             guard let self, self.preloaded == nil, self.player.items().isEmpty else { return }
             self.audioSession.deactivate()
             self.activeAudioSessionID = nil
+            // A paused wait can outlive the audio session. Play still addresses that entry.
             if self.pendingPausedSelection == nil { self.systemMediaControls.clear() }
             self.cancelAudioSessionGrace?()
             self.cancelAudioSessionGrace = nil
