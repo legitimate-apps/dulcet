@@ -1120,7 +1120,10 @@ public final class DulcetPresentationStore {
     }
 
     public func sendPlaybackControl(_ intent: DulcetPlaybackControlIntent) {
-        playbackChoice += 1
+        switch intent {
+        case .seek, .setShuffle, .cycleRepeat: break
+        case .play, .pause, .toggle, .next, .previous, .retry: playbackChoice += 1
+        }
         dismissedPlaybackFailure = nil
         source.send(.playbackControl(intent))
     }
@@ -1561,8 +1564,9 @@ public final class DulcetPresentationStore {
     public func editQueue(_ intent: DulcetQueueEditIntent) {
         switch intent {
         case .move, .remove, .goOn: break
-        // Play Next and Later start playback on an empty player; a jump or clear is a choice too.
-        case .playNext, .playLater, .clearUpcoming, .jump: playbackChoice += 1
+        case .playNext, .playLater:
+            if !hasPlayer && snapshot.playbackFailure?.queueEntryID == nil { playbackChoice += 1 }
+        case .clearUpcoming, .jump: playbackChoice += 1
         }
         if intent == .clearUpcoming { queueFeeder.stop() }
         source.send(.editQueue(intent))
