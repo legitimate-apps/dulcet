@@ -232,6 +232,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private var failedWhilePlaying: String?
     var wantsPlaybackConnectionRecovery: Bool { routePlaybackWanted && wireClient != nil && hasIdentityAuthority }
     var onPlaybackTransportRecovery: (@MainActor () -> Void)?
+    var onAutoplayTransportRecovery: (@MainActor () -> Void)?
     /// Playback gave up on the server while the device has a network. Nothing else would ask again:
     /// the path did not change, and an open screen may have no read of its own to fail.
     var onPlaybackGaveUpOnServer: (@MainActor () -> Void)?
@@ -3275,7 +3276,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             // after a few attempts, even when the network path never changes.
             queueClient.releaseAutoplayRequest(key: request.key)
             scheduleAutoplayRetry(until: clock.now.advanced(by: .seconds(15)))
-            onPlaybackTransportRecovery?()
+            onAutoplayTransportRecovery?()
             return
         }
         let key = request.key

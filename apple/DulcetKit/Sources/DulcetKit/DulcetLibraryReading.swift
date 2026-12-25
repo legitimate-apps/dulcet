@@ -1118,6 +1118,13 @@ public final class DulcetLibrarySession {
         scheduleRecoveryRetry()
     }
 
+    /// AutoPlay keeps its own timer. Give it one prompt check without taking retries from a playing song.
+    public func retryConnectionForAutoplay() {
+        guard wantsPlaybackConnectionRecovery?() == true else { return }
+        backgroundRecoveryRetries = max(backgroundRecoveryRetries, 1)
+        scheduleRecoveryRetry(after: .seconds(1))
+    }
+
     /// Playback gave up on a server the library last heard from. One answer settles whether it is
     /// gone; without it, playback would stay on device files until the network path changed.
     public func checkConnectionAfterPlaybackFailure() {
