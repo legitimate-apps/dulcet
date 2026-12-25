@@ -1882,15 +1882,18 @@ default. The preference is:
   song about to open may use one of the last five minutes: a complete song measures nothing more.
   Before the first song the pages' own answers tell, while they are still coming: the pace since one's first piece, once
   32 KiB and 200 ms have passed, with the other pages and covers that come beside it. It holds for five minutes on the same
-  network path, and only when it is under 1,170 kb/s and no song has said anything in that time: beside a song or a download a
+  network path, and only when it is under 1,800 kb/s and no song has said anything in that time: beside a song or a download a
   page gets only a part of the link. An answer that was all here before it was read proves only a faster link than was known.
   Compare against the source's exact byte length divided by catalog duration. A FLAC whose rate nobody has said yet
-  counts as 900 kb/s. With no estimate or no known source rate, open the original. With less than 1.3 times its bitrate available, request MP3 at
+  counts as 900 kb/s. With no estimate or no known source rate, open the original. An original above 320 kb/s needs twice its
+  bitrate and a smaller one 1.6 times: a song that plays can't change without a stop, and only what comes beyond its bitrate
+  carries it over a hole in the link. With less available, request MP3 at
   the highest of 256, 192, 128 and 96 kb/s that is below the source's bitrate and that the link carries 1.6 times (its
   pieces are small, and each is a trip of its own), else at the lowest one below the source's, using the ordinary
   legacy hints. Opening the original adds no
   metadata request. One correction may replace the opening attempt in the same listening session
-  before the decoder is ready. A transport failure before measurement keeps the normal failure
+  before the decoder is ready; an original stays there from 1.3 times its bitrate, since the first windows of a fast link
+  say less than it has. A transport failure before measurement keeps the normal failure
   and retry policy. On retry, ask for 256 kb/s at most when the source is above that, using the usual getSong
   check if the source rate is unknown. A speed change never switches a playing song; one that has run dry goes
   on lighter where it stopped. When the last three windows all call for a lighter version than the one that plays, its
