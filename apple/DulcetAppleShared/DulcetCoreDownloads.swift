@@ -2490,10 +2490,9 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     private func clearFramingCutOffWaits(schedule: Bool = true) {
-        guard !framingCutOffCounts.isEmpty else { return }
+        guard reconciled, let client, !framingCutOffCounts.isEmpty else { return }
         let identifiers = Array(framingCutOffCounts.keys)
         clearStoredFramingCutOffCounts()
-        guard reconciled, let client else { return }
         let now = Date().downloadWallClockMilliseconds
         for identifier in identifiers where client.ownsDownloadTask(downloadIdentifier: identifier) {
             _ = client.deferDownloadWithoutRetry(
