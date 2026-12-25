@@ -438,7 +438,7 @@ enum DulcetStrings {
     static let plainHTTPOfferTitle = text("account.plainHTTP.title", "Connect Without Encryption?")
     static let plainHTTPOfferConnect = text("account.plainHTTP.connect", "Connect")
     static func plainHTTPOfferBody(_ address: String) -> String {
-        formatted("account.plainHTTP.body", "%@ has no encrypted connection. Others on this network could read along, your password too. Connect only if this is your server at home.",
+        formatted("account.plainHTTP.body", "%@ has no encrypted connection. Others on this network could listen in and get into your account. Connect only if this is your server at home.",
                   address.replacingOccurrences(of: "http://", with: ""))
     }
     static let serverReplacementTitle = text("account.replace.confirm.title", "Replace This Server’s Local Data?")
