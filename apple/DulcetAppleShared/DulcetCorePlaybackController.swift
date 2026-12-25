@@ -18,6 +18,7 @@ protocol DulcetCorePlaybackEngine: DulcetApplePlaybackEngine {
     func wakeTransportRetries(topologyChanged: Bool)
     /// What the song that plays leaves of the link for covers and for the song behind it.
     var linkRoom: DulcetPlaybackLinkRoom { get }
+    var isLinkSlow: Bool { get }
     /// Whether the engine holds that prepared song open, so that Next can use it (`takeOverPreloaded`).
     /// An engine that can't take a prepared song over on request always says no.
     func holdsOpenPreload(_ attemptID: DulcetPlaybackAttemptID) -> Bool
@@ -27,6 +28,7 @@ protocol DulcetCorePlaybackEngine: DulcetApplePlaybackEngine {
 
 extension DulcetCorePlaybackEngine {
     var linkRoom: DulcetPlaybackLinkRoom { .ample }
+    var isLinkSlow: Bool { false }
     func holdsOpenPreload(_ attemptID: DulcetPlaybackAttemptID) -> Bool { false }
     @discardableResult func joinGroup(currentName: String?, _ connect: @escaping @Sendable (AVPlayerPlaybackCoordinator) -> Void) -> Bool { true }
     func leaveGroup() {}
@@ -386,6 +388,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             defer { arrived = bytes }
             return bytes != 0 && bytes != arrived
         }
+        self.artworkFetchGate?.isLinkSlow = { [weak engine] in engine?.isLinkSlow == true }
         installEngineListener()
         engine.setRemoteCommandRouter(remoteBridge)
         soundCheckChanges = NotificationCenter.default.publisher(for: DulcetSoundCheckSetting.didChange)
@@ -3540,6 +3543,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// Loads artwork through the core's validated artwork path and hands the engine bytes, never
     /// a URL. Keyed by session so a late image for an earlier track cannot land on a later one.
     private func fetchArtwork(for track: DulcetTrack, sessionID: String, carriedFirstPaint: Bool = false) {
+        if sessionID != preload?.sessionID { artworkFetchGate?.songCover = track.artwork.remoteReference?.artworkKey }
         guard !identityRejected, loadSystemArtwork != nil || artworkFetcher != nil,
               !artworkRequestedSessions.contains(sessionID),
               let presentationAccount,
@@ -4655,20 +4659,21 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
              let .positionChanged(attemptID, _, _),
              let .bufferingEnded(attemptID, _):
             let id = attemptID.rawValue
-            let room = isCurrent && routePlaybackWanted && currentRemoteAttemptID == id ? engine.linkRoom : .all
-            if isCurrent { artworkFetchGate.sharesLink = room == .some || room == .none }
-            if room == .none { artworkFetchGate.beginStall(id: id) } else { artworkFetchGate.end(id: id) }
+            guard isCurrent else { return artworkFetchGate.end(id: id) }
+            // The player can call a song playing before it is ready. Until then it leaves nothing of the link.
+            if case .ready = event {} else if pendingStarts[id] != nil { return }
+            artworkFetchGate.note(routePlaybackWanted && currentRemoteAttemptID == id ? engine.linkRoom : .all, for: id)
         case let .failedBeforeStart(attemptID, _),
              let .failedAfterPartial(attemptID, _, _),
              let .skipped(attemptID, _, _),
              let .endedNaturally(attemptID, _),
              let .engineTornDown(attemptID, _),
              let .paused(attemptID, _):
-            if isCurrent { artworkFetchGate.sharesLink = false }
-            artworkFetchGate.end(id: attemptID.rawValue)
-        case let .attemptReplaced(oldAttemptID, _),
-             let .advancedToPreloaded(oldAttemptID, _):
+            if isCurrent { artworkFetchGate.note(.all, for: attemptID.rawValue) } else { artworkFetchGate.end(id: attemptID.rawValue) }
+        case let .attemptReplaced(oldAttemptID, _):
             artworkFetchGate.end(id: oldAttemptID.rawValue)
+        case let .advancedToPreloaded(oldAttemptID, _):
+            artworkFetchGate.advanced(from: oldAttemptID.rawValue)
         case let .buffering(attemptID, _):
             let id = attemptID.rawValue
             guard isCurrent, routePlaybackWanted, currentRemoteAttemptID == id,

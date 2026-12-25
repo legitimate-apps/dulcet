@@ -216,7 +216,8 @@ struct ArtworkFetchCoordinationTests {
 
         gate.end(id: "attempt-ready")
         #expect(!gate.isHolding)
-        #expect(remote.startedCount == 1, "waiting download must start immediately when the song is ready")
+        await artworkSettles { remote.startedCount == 1 }
+        #expect(remote.startedCount == 1, "waiting download must start when the song is ready")
 
         let png = try artworkMemoryFixturePNG()
         remote.complete(index: 0, with: .loaded(png, freshForSeconds: nil))
@@ -378,15 +379,14 @@ struct ArtworkFetchCoordinationTests {
         var started: [Int] = []
         var arrives = true
         gate.isSongArriving = { arrives }
-        gate.sharesLink = true
-        gate.beginStall(id: "song")
+        gate.note(.none, for: "song")
         let covers = (0..<5).map { key in
             coalescer.request(key: key, start: { started.append(key); finish[key] = $0; return {} }, completion: { _ in })
         }
         clock.advance(by: .seconds(12))
         #expect(started.isEmpty, "the song still gets its bytes")
 
-        gate.end(id: "song")
+        gate.note(.some, for: "song")
         #expect(started == [0, 1])
         finish[0]?(0)
         #expect(started == [0, 1, 2])
@@ -394,13 +394,41 @@ struct ArtworkFetchCoordinationTests {
         covers[1].cancel()
         #expect(started == [0, 1, 2, 4], "a download no longer wanted makes room too")
 
-        gate.beginStall(id: "song")
+        gate.note(.none, for: "song")
         coalescer.request(key: 5, start: { _ in started.append(5); return {} }, completion: { _ in })
         coalescer.request(key: 6, start: { _ in started.append(6); return {} }, completion: { _ in })
+        covers[2].cancel()
+        covers[4].cancel()
+        #expect(started == [0, 1, 2, 4])
         arrives = false
-        gate.sharesLink = false
         clock.advance(by: .seconds(4))
-        #expect(started == [0, 1, 2, 4, 5, 6], "nothing comes for the song, and the link is free")
+        #expect(started == [0, 1, 2, 4, 5, 6], "nothing comes for the song")
+    }
+
+    /// The player, the Lock Screen and the car show it, and after a skip on a slow line it would be the last to come.
+    @Test @MainActor
+    func theSongsOwnCoverGoesFirstAndOnceIn512Pixels() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let gate = DulcetArtworkFetchGate(schedule: ManualGateClock().scheduler), remote = ControlledRemoteTransfer()
+        let pipeline = DulcetArtworkFetchPipeline(cache: DulcetArtworkDiskCache(rootDirectory: root), gate: gate, startRemoteFetch: remote.start)
+        gate.songCover = "own"
+        gate.note(.none, for: "song")
+        var own: [DulcetArtworkFetchOutcome] = []
+        _ = pipeline.fetch(makeRequest(key: "other", size: .pixels256)) { _ in }
+        for size in [DulcetArtworkSizeBucket.pixels256, .pixels1024, .pixels512] {
+            _ = pipeline.fetch(makeRequest(key: "own", size: size)) { own.append($0) }
+        }
+        await settleDiskChecks()
+        #expect(remote.startedCount == 0)
+        gate.note(.little, for: "song")
+        await artworkSettles { remote.startedCount == 1 }
+        #expect(remote.sizes == [.pixels512])
+        let png = try artworkMemoryFixturePNG()
+        remote.complete(index: 0, with: .loaded(png, freshForSeconds: nil))
+        await artworkSettles { own.count == 3 }
+        #expect(own.allSatisfy { $0.imageData == png })
+        #expect(remote.startedCount == 1, "the others still wait")
     }
 
     @Test @MainActor
@@ -605,6 +633,7 @@ private final class ControlledRemoteTransfer {
     }
 
     private var transfers: [Transfer] = []
+    private(set) var sizes: [DulcetArtworkSizeBucket] = []
     var startedCount: Int { transfers.count }
     var activeCount: Int { transfers.filter { $0.completion != nil && !$0.cancelled }.count }
     var cancelledCount: Int { transfers.filter(\.cancelled).count }
@@ -617,6 +646,7 @@ private final class ControlledRemoteTransfer {
         let transfer = Transfer()
         transfer.completion = completion
         transfers.append(transfer)
+        sizes.append(request.sizeBucket)
         return {
             guard !transfer.cancelled, transfer.completion != nil else { return }
             transfer.cancelled = true

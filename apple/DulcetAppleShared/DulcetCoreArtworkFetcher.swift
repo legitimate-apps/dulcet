@@ -262,7 +262,7 @@ final class DulcetCoreArtworkFetcher: DulcetArtworkFetching, DulcetArtworkRemote
                     case let .loaded(data, freshFor):
                         let isPhoto = freshFor.map { !DulcetArtworkDiskCache.isStandIn(freshFor: $0) } ?? true
                         resumed.finish((data, isPhoto, false))
-                    case .cancelled:
+                    case .cancelled, .loadedOtherSize:
                         resumed.finish((nil, true, true))
                     case .unavailable, .failed:
                         resumed.finish((nil, true, false))

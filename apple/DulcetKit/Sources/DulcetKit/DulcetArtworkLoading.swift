@@ -54,6 +54,12 @@ public struct DulcetArtworkFetchRequest: Sendable,
         self.excludedSizeBuckets = excludedSizeBuckets
     }
 
+    func asking(for size: DulcetArtworkSizeBucket) -> Self {
+        size == sizeBucket ? self : Self(reference: reference, sizeBucket: size, normalizedServerURL: normalizedServerURL,
+            username: username, password: password, allowLocalHTTP: allowLocalHTTP, cachedOnly: cachedOnly,
+            excludedSizeBuckets: excludedSizeBuckets, purpose: purpose)
+    }
+
     public var description: String { "DulcetArtworkFetchRequest(<redacted>)" }
     public var debugDescription: String { description }
     public var customMirror: Mirror {

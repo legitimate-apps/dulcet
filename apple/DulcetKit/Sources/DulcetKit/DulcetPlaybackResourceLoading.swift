@@ -2217,8 +2217,9 @@ public enum DulcetPlaybackLinkRoom: Sendable {
     case all
     /// It has bytes to come, on a quick link.
     case ample
-    /// On a slow one, with more in the listener's hand than the next piece takes, and with less.
-    case some, none
+    /// On a slow one, with plenty in the listener's hand; with enough for the song's own cover beside its next piece;
+    /// and with less.
+    case some, little, none
 }
 
 public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelegate,
@@ -2344,13 +2345,17 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     /// as it plays: half a megabyte is over four seconds of an ordinary FLAC.
     var leavesRoom: Bool { !hasPendingRequests || pace.link.map { $0.seconds(for: DulcetPlaybackPieces.largest / 2) < 2 } == true }
 
+    /// Most covers of 512 pixels are smaller.
+    private static let coverLength: Int64 = 64 * 1024
+
     /// A link nobody has seen lately counts as quick.
     func room(inHand seconds: @autoclosure () -> TimeInterval) -> DulcetPlaybackLinkRoom {
         guard hasPendingRequests else { return .all }
         guard !leavesRoom, let link = pace.link else { return .ample }
         let piece = lock.withLock { contexts.values.map(\.pieceLength).max() } ?? 0
-        return seconds() < link.seconds(for: max(DulcetPlaybackPieces.largest / 2, piece)) + DulcetPlaybackPieces.reserve
-            ? .none : .some
+        let spare = seconds() - DulcetPlaybackPieces.reserve
+        if spare >= link.seconds(for: max(DulcetPlaybackPieces.largest / 2, piece)) { return .some }
+        return spare >= link.seconds(for: piece) + link.seconds(for: Self.coverLength) ? .little : .none
     }
 
     /// The song prepared here gets the next piece of its beginning. A FLAC only: others have it in their opening

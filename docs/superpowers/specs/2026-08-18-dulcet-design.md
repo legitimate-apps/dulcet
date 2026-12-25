@@ -2054,9 +2054,12 @@ the network makes it ask anew. The wait ends when the player says so or when the
 song that is thrown away gives up what it waits for (§28, 2026-12-23).
 
 Covers come after the audible song too. While it opens or waits for bytes, no further cover is asked for, as long as
-bytes for it keep coming; when none came for 4 s the covers go on. On a link that needs 2 s or more for half a megabyte
-they also wait while what the listener has in hand is less than the next piece takes, half a megabyte at least, and 2 s;
-with more in hand they come two at a time until the song is complete (§28, 2026-12-24).
+bytes for it keep coming; when none came for 4 s the covers go on, or for 12 s where a song opens on a slow link. That
+is a link that needs 2 s or more for half a megabyte. There they also wait while what the listener has in hand is less
+than the next piece takes, half a megabyte at least, and 2 s; with more in hand they come two at a time until the song
+is complete. The playing song's own cover goes before all others, and as soon as the next piece, 64 KB and 2 s are in
+hand. Beside a song on a slow link a page gets 512 pixels where it asked for 1024, and one picture is fetched in one size
+at a time, so that the others can use it (§28, 2026-12-24).
 
 **🚨 Preload is the single behaviour most likely to trip the server's transcode limiter, and revision 2
 made it unconditional.** Resolving *and validating* the next plan while the current one plays means
@@ -8894,6 +8897,12 @@ simulator at 780 kbit/s: a song of 2:49 was complete 90 s before its end, and th
 it, as the original, because the last measured speed was older than 30 s. The next song is now asked for when the current
 one asks for nothing more, and the choice between original and MP3 for a song about to open uses a speed measured in the
 last five minutes.
+
+**2026-12-24 — The playing song's cover goes first, and none beside a song's first bytes (§12.8).** The player can call a
+song playing a moment before it is ready. That word let all waiting covers out beside the first bytes of the song, up to
+1024 pixels each: OBSERVED four at once on an iPhone simulator at 240 kbit/s with 0.8 s a round trip, where one of 200 KB
+takes 7 s. It counts from Ready on. In the same place, three times Next in 4 s: sound came 7.4 and 7.7 s after the
+last one, with no cover beside its first bytes, and its cover stood there within 3 s.
 
 **2026-12-24 — Looking around no longer stops the music on a slow line (§12.8).** OBSERVED on an iPhone simulator at
 240 kbit/s with 0.8 s a round trip: with an MP3 of 96 kbit/s playing, the artist list, an artist and the albums were

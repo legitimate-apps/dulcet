@@ -1,5 +1,6 @@
 import Foundation
 import ImageIO
+import os
 
 /// Coordinates cover-art network starts against active song openings and data stalls so the song
 /// gets the link first. Memory and disk cache hits never consult this gate, and transfers already
@@ -9,6 +10,7 @@ public final class DulcetArtworkFetchGate {
     public typealias Scheduler = @MainActor (Duration, @escaping @MainActor () -> Void) -> (@MainActor () -> Void)
 
     public static let defaultMaximumWait: Duration = .seconds(4)
+    private static let log = Logger(subsystem: "com.legitimateapps.dulcet", category: "ArtworkGate")
 
     public static let defaultScheduler: Scheduler = { delay, fire in
         let task = Task { @MainActor in
@@ -35,17 +37,49 @@ public final class DulcetArtworkFetchGate {
         let cancelDeadline: @MainActor () -> Void
     }
 
+    private struct Waiter {
+        let id: UUID
+        let cover: DulcetArtworkCacheKey?
+        let proceed: @MainActor (Turn) -> Void
+    }
+
     private let maximumWait: Duration
     private let schedule: Scheduler
     private var activeHold: Hold?
     private var expiredOpeningID: String?
-    private var waiters: [(id: UUID, proceed: @MainActor () -> Void)] = []
-    private var running: [UUID: ContinuousClock.Instant] = [:]
+    private var waiters: [Waiter] = []
+    private var running: [UUID: (cover: DulcetArtworkCacheKey?, since: ContinuousClock.Instant)] = [:]
     private var isDraining = false
-    private var isOpen: Bool {
-        activeHold == nil &&
-            (!sharesLink || running.values.count { $0.duration(to: .now) < Self.countsFor } < Self.besideASong)
+    private var room = DulcetPlaybackLinkRoom.ample
+    private var isShared: Bool { room != .all && room != .ample }
+
+    /// When a cover's turn has come: the largest size the link is good for now, and whether it had to wait.
+    struct Turn {
+        let most: DulcetArtworkSizeBucket
+        let waited: Bool
     }
+
+    private func lets(_ cover: DulcetArtworkCacheKey?) -> Bool {
+        let underWay = running.values.filter { $0.since.duration(to: .now) < Self.countsFor }
+        if let activeHold {
+            return activeHold.kind == .stall && room == .little && isOfTheSong(cover) && underWay.isEmpty
+        }
+        // One size of a picture at a time: the others can use it.
+        return !isShared || underWay.count < Self.besideASong
+            && !underWay.contains { $0.cover != nil && $0.cover?.artworkKey == cover?.artworkKey }
+    }
+
+    private func isOfTheSong(_ cover: DulcetArtworkCacheKey?) -> Bool {
+        songCover != nil && cover?.artworkKey == songCover
+    }
+
+    /// Those of the song that plays first, the largest before the others, and then who came first.
+    private var next: Int? {
+        let own = waiters.indices.filter { isOfTheSong(waiters[$0].cover) }
+            .sorted { (waiters[$0].cover?.sizeBucket.rawValue ?? 0) > (waiters[$1].cover?.sizeBucket.rawValue ?? 0) }
+        return (own + waiters.indices).first { lets(waiters[$0].cover) }
+    }
+
     /// Covers under way at once while a song on a slow link still has bytes to come. They can't be called back, so they
     /// are few enough for the song to take the link again soon. One that takes long no longer counts: after a dead spot
     /// its connection can hang for a minute.
@@ -55,9 +89,12 @@ public final class DulcetArtworkFetchGate {
     /// Asked when a hold has lasted ``defaultMaximumWait``: does the song it is for still get its bytes? Then the covers
     /// wait on, or they would take the line from it.
     public var isSongArriving: (@MainActor () -> Bool)?
-    /// The song that plays still has bytes to come on a slow link. Set again and again while it plays.
-    public var sharesLink = false {
-        didSet { drainWaiters() }
+    /// Asked when a song starts to open. On a slow link its first bytes can take as long as that to come.
+    public var isLinkSlow: (@MainActor () -> Bool)?
+    /// The picture of the song that plays: the player, the Lock Screen and the car show it. It goes before all others,
+    /// and doesn't wait until the song has plenty in hand.
+    public var songCover: String? {
+        didSet { if songCover != oldValue { drainWaiters() } }
     }
 
     public init(
@@ -74,11 +111,33 @@ public final class DulcetArtworkFetchGate {
         if activeHold?.id == id && activeHold?.kind == .opening { return }
         if expiredOpeningID == id { return }
         expiredOpeningID = nil
+        assumeRoom()
         installHold(id: id, kind: .opening)
     }
 
-    /// Holds new cover downloads while an already-open song `id` is stalled for data, or soon would be.
+    /// The song prepared behind `id` took over from it.
+    public func advanced(from id: String) {
+        assumeRoom()
+        end(id: id)
+    }
+
+    /// Until a song says what it leaves of the link, covers share a slow one with it.
+    private func assumeRoom() { room = isLinkSlow?() == true ? .some : .ample }
+
+    /// What the song `id`, the one that plays, leaves of the link. Said again and again while it plays.
+    public func note(_ room: DulcetPlaybackLinkRoom, for id: String) {
+        self.room = room
+        if room == .none || room == .little { holdBehind(id: id) } else { end(id: id) }
+        drainWaiters()
+    }
+
+    /// Holds new cover downloads while an already-open song `id` is stalled for data.
     public func beginStall(id: String) {
+        if room == .little { room = .none }
+        holdBehind(id: id)
+    }
+
+    private func holdBehind(id: String) {
         if activeHold?.id == id {
             activeHold?.kind = .stall
             return
@@ -96,21 +155,23 @@ public final class DulcetArtworkFetchGate {
     /// Releases any active hold (stop, disconnect, pause, or binding change).
     public func endAll() {
         expiredOpeningID = nil
-        sharesLink = false
-        guard activeHold != nil else { return }
+        room = .ample
+        guard activeHold != nil else { return drainWaiters() }
         releaseHold()
     }
 
     /// Runs `proceed` immediately when the gate is open, or once it opens. The returned handle is cancelled once the
     /// download is over or no longer wanted: it makes room for the next one.
     public func whenOpen(_ proceed: @escaping @MainActor () -> Void) -> any DulcetArtworkFetchOperation {
-        let token = UUID()
-        if isOpen {
-            running[token] = .now
-            proceed()
-        } else {
-            waiters.append((token, proceed))
-        }
+        whenOpen(for: nil) { _ in proceed() }
+    }
+
+    func whenOpen(
+        for cover: DulcetArtworkCacheKey?,
+        _ proceed: @escaping @MainActor (Turn) -> Void
+    ) -> any DulcetArtworkFetchOperation {
+        let waiter = Waiter(id: UUID(), cover: cover, proceed: proceed), token = waiter.id
+        if lets(cover) { start(waiter, waited: false) } else { waiters.append(waiter) }
         return DulcetArtworkWait { [weak self] in
             guard let self else { return }
             waiters.removeAll { $0.id == token }
@@ -121,10 +182,12 @@ public final class DulcetArtworkFetchGate {
 
     private func installHold(id: String, kind: HoldKind) {
         activeHold?.cancelDeadline()
+        if activeHold == nil { Self.log.info("covers wait opening=\(kind == .opening, privacy: .public)") }
         let token = UUID()
         let deadlineBox = DeadlineCancelBox()
         activeHold = Hold(id: id, kind: kind, token: token, cancelDeadline: { deadlineBox.cancel() })
-        let stop = schedule(maximumWait) { [weak self] in
+        let wait = kind == .opening && isLinkSlow?() == true ? maximumWait * 3 : maximumWait
+        let stop = schedule(wait) { [weak self] in
             deadlineBox.expired = true
             self?.deadlineReached(token: token)
         }
@@ -139,6 +202,7 @@ public final class DulcetArtworkFetchGate {
         guard let hold = activeHold, hold.token == token else { return }
         if isSongArriving?() == true { return installHold(id: hold.id, kind: hold.kind) }
         if hold.kind == .opening { expiredOpeningID = hold.id }
+        Self.log.info("nothing comes for the song")
         releaseHold()
     }
 
@@ -146,6 +210,7 @@ public final class DulcetArtworkFetchGate {
         let hold = activeHold
         activeHold = nil
         hold?.cancelDeadline()
+        Self.log.info("covers go on, waiting=\(self.waiters.count, privacy: .public) shared=\(self.isShared, privacy: .public)")
         drainWaiters()
     }
 
@@ -153,11 +218,13 @@ public final class DulcetArtworkFetchGate {
         guard !isDraining else { return }
         isDraining = true
         defer { isDraining = false }
-        while isOpen, !waiters.isEmpty {
-            let waiter = waiters.removeFirst()
-            running[waiter.id] = .now
-            waiter.proceed()
-        }
+        while let next { start(waiters.remove(at: next), waited: true) }
+    }
+
+    private func start(_ waiter: Waiter, waited: Bool) {
+        running[waiter.id] = (waiter.cover, .now)
+        Self.log.debug("cover goes size=\(waiter.cover?.sizeBucket.rawValue ?? 0, privacy: .public) own=\(self.isOfTheSong(waiter.cover), privacy: .public) waited=\(waited, privacy: .public)")
+        waiter.proceed(Turn(most: isShared ? .pixels512 : .pixels1024, waited: waited))
     }
 }
 
@@ -182,6 +249,8 @@ public protocol DulcetArtworkGateProviding: AnyObject {
 /// Result of one underlying remote cover-art transfer before purpose-specific interpretation.
 public enum DulcetArtworkRemoteTransferOutcome: Sendable, Equatable {
     case loaded(Data, freshForSeconds: TimeInterval?)
+    /// Another size than the one asked for, which was good enough while a song needed the link.
+    case loadedOtherSize(Data, DulcetArtworkSizeBucket)
     case unavailable
     case failed
     case cancelled
@@ -258,6 +327,16 @@ public final class DulcetArtworkFetchCoalescer<Key: Hashable, Value: Sendable> {
         start: @escaping @MainActor (@escaping @MainActor (Value) -> Void) -> (@MainActor () -> Void),
         completion: @escaping @MainActor (Value) -> Void
     ) -> any DulcetArtworkFetchOperation {
+        request(key: key, waitsForGate: waitsForGate, cover: nil, start: { _, finish in start(finish) }, completion: completion)
+    }
+
+    func request(
+        key: Key,
+        waitsForGate: Bool = true,
+        cover: DulcetArtworkCacheKey?,
+        start: @escaping @MainActor (DulcetArtworkFetchGate.Turn, @escaping @MainActor (Value) -> Void) -> (@MainActor () -> Void),
+        completion: @escaping @MainActor (Value) -> Void
+    ) -> any DulcetArtworkFetchOperation {
         let waiterID = UUID()
         if let existing = inFlight[key] {
             existing.waiters.append((waiterID, completion))
@@ -267,9 +346,9 @@ public final class DulcetArtworkFetchCoalescer<Key: Hashable, Value: Sendable> {
         entry.waiters.append((waiterID, completion))
         inFlight[key] = entry
 
-        let beginTransfer: @MainActor () -> Void = { [weak self, weak entry] in
+        let beginTransfer: @MainActor (DulcetArtworkFetchGate.Turn) -> Void = { [weak self, weak entry] turn in
             guard let self, let entry, !entry.finished, self.inFlight[key] === entry else { return }
-            let stop = start { [weak self, weak entry] value in
+            let stop = start(turn) { [weak self, weak entry] value in
                 guard let self, let entry, !entry.finished, self.inFlight[key] === entry else { return }
                 entry.finished = true
                 self.inFlight[key] = nil
@@ -291,10 +370,10 @@ public final class DulcetArtworkFetchCoalescer<Key: Hashable, Value: Sendable> {
         }
 
         if waitsForGate, let gate {
-            let wait = gate.whenOpen(beginTransfer)
+            let wait = gate.whenOpen(for: cover, beginTransfer)
             if entry.finished { wait.cancel() } else { entry.gateWait = wait }
         } else {
-            beginTransfer()
+            beginTransfer(.init(most: .pixels1024, waited: false))
         }
 
         return makeCancelHandle(key: key, entry: entry, waiterID: waiterID)
@@ -399,10 +478,13 @@ public final class DulcetArtworkFetchPipeline {
 
     /// Joins or starts a coalesced, gate-respecting remote transfer for `(serverID, artworkKey, sizeBucket)`
     /// and caches the validated image on disk before delivering the outcome.
+    /// - Parameter takesOtherSizes: while a song needs the link, 512 pixels do for a page that would show more, and so
+    ///   does a copy that came while this one waited.
     public func fetchRemoteCoalesced(
         request: DulcetArtworkFetchRequest,
         artworkKey: String,
         generation: UInt64,
+        takesOtherSizes: Bool = false,
         authorizeCacheWrite: @escaping @Sendable () -> Bool,
         mayFetchRemote: @escaping @MainActor () -> Bool,
         completion: @escaping @MainActor (DulcetArtworkRemoteTransferOutcome) -> Void
@@ -422,46 +504,77 @@ public final class DulcetArtworkFetchPipeline {
             sizeBucket: request.sizeBucket,
             isMade: request.purpose == .made
         )
-        return coalescer.request(key: transferKey, waitsForGate: true, start: { [weak self] finish in
+        return coalescer.request(key: transferKey, cover: cacheKey, start: { [weak self] turn, finish in
             guard let self else { finish(.cancelled); return {} }
             guard mayFetchRemote() else { finish(.cancelled); return {} }
             let state = RemoteTransferState()
-            let stopRemote = self.startRemoteFetch(request, artworkKey) { [weak self] remoteOutcome in
-                guard !state.cancelled, !state.completed else { return }
-                state.completed = true
-                state.stopRemote = nil
-                guard let self, mayFetchRemote() else { finish(.cancelled); return }
-                switch remoteOutcome {
-                case let .loaded(data, freshFor):
-                    guard Self.isDecodableImage(data) else {
-                        finish(.unavailable)
-                        return
-                    }
-                    state.insertTask = Task { @MainActor [weak self] in
-                        guard let self, !Task.isCancelled, !state.cancelled else { return }
-                        guard mayFetchRemote() else { finish(.cancelled); return }
-                        let picture = await self.cache.insert(
-                            data,
-                            for: cacheKey,
-                            freshFor: freshFor,
-                            authorize: authorizeCacheWrite
-                        )
-                        self.reconcileCacheBudget?(request.reference.serverID)
-                        guard !Task.isCancelled, !state.cancelled else { return }
-                        guard mayFetchRemote() else { finish(.cancelled); return }
-                        finish(.loaded(picture, freshForSeconds: freshFor))
-                    }
-                case .unavailable, .failed, .cancelled:
-                    finish(remoteOutcome)
+            let size = takesOtherSizes && turn.most.rawValue < request.sizeBucket.rawValue ? turn.most : request.sizeBucket
+            let key = DulcetArtworkCacheKey(serverID: cacheKey.serverID, artworkKey: artworkKey, sizeBucket: size, isMade: cacheKey.isMade)
+            let transfer: @MainActor () -> Void = { [weak self] in
+                self?.transfer(request.asking(for: size), artworkKey: artworkKey, as: key, state: state, authorizeCacheWrite: authorizeCacheWrite,
+                               mayFetchRemote: mayFetchRemote) { outcome in
+                    if size != request.sizeBucket, case let .loaded(picture, _) = outcome {
+                        finish(.loadedOtherSize(picture, size))
+                    } else { finish(outcome) }
                 }
             }
-            if state.cancelled {
-                stopRemote()
-            } else if !state.completed {
-                state.stopRemote = stopRemote
+            guard takesOtherSizes, turn.waited || size != request.sizeBucket else { transfer(); return { state.cancel() } }
+            state.task = Task { @MainActor [cache] in
+                let same = await cache.saved(for: key).map { (bucket: size, saved: $0) }
+                let found = if let same { same } else { await cache.alternate(for: key) }
+                guard !Task.isCancelled, !state.cancelled else { return }
+                guard let found, found.bucket.rawValue >= size.rawValue, !found.saved.isStale,
+                      Self.isDecodableImage(found.saved.data) else { return transfer() }
+                finish(found.bucket == request.sizeBucket ? .loaded(found.saved.data, freshForSeconds: nil)
+                    : .loadedOtherSize(found.saved.data, found.bucket))
             }
             return { state.cancel() }
         }, completion: completion)
+    }
+
+    private func transfer(
+        _ request: DulcetArtworkFetchRequest,
+        artworkKey: String,
+        as cacheKey: DulcetArtworkCacheKey,
+        state: RemoteTransferState,
+        authorizeCacheWrite: @escaping @Sendable () -> Bool,
+        mayFetchRemote: @escaping @MainActor () -> Bool,
+        finish: @escaping @MainActor (DulcetArtworkRemoteTransferOutcome) -> Void
+    ) {
+        let stopRemote = startRemoteFetch(request, artworkKey) { [weak self] remoteOutcome in
+            guard !state.cancelled, !state.completed else { return }
+            state.completed = true
+            state.stopRemote = nil
+            guard let self, mayFetchRemote() else { finish(.cancelled); return }
+            switch remoteOutcome {
+            case let .loaded(data, freshFor):
+                guard Self.isDecodableImage(data) else {
+                    finish(.unavailable)
+                    return
+                }
+                state.task = Task { @MainActor [weak self] in
+                    guard let self, !Task.isCancelled, !state.cancelled else { return }
+                    guard mayFetchRemote() else { finish(.cancelled); return }
+                    let picture = await self.cache.insert(
+                        data,
+                        for: cacheKey,
+                        freshFor: freshFor,
+                        authorize: authorizeCacheWrite
+                    )
+                    self.reconcileCacheBudget?(request.reference.serverID)
+                    guard !Task.isCancelled, !state.cancelled else { return }
+                    guard mayFetchRemote() else { finish(.cancelled); return }
+                    finish(.loaded(picture, freshForSeconds: freshFor))
+                }
+            case .loadedOtherSize, .unavailable, .failed, .cancelled:
+                finish(remoteOutcome)
+            }
+        }
+        if state.cancelled {
+            stopRemote()
+        } else if !state.completed {
+            state.stopRemote = stopRemote
+        }
     }
 
     /// Fetches the rough covers read so far once more, one after another, so that no cover somebody waits
@@ -518,7 +631,7 @@ private final class RemoteTransferState {
     var cancelled = false
     var completed = false
     var stopRemote: (@MainActor () -> Void)?
-    var insertTask: Task<Void, Never>?
+    var task: Task<Void, Never>?
 
     func cancel() {
         guard !cancelled else { return }
@@ -526,8 +639,8 @@ private final class RemoteTransferState {
         let stop = stopRemote
         stopRemote = nil
         stop?()
-        insertTask?.cancel()
-        insertTask = nil
+        task?.cancel()
+        task = nil
     }
 }
 
@@ -635,6 +748,7 @@ private final class PipelineFetchOperation: DulcetArtworkFetchOperation {
             request: request,
             artworkKey: artworkKey,
             generation: generation,
+            takesOtherSizes: request.purpose == .picture,
             authorizeCacheWrite: authorizeCacheWrite,
             mayFetchRemote: mayFetchRemote
         ) { outcome in
@@ -646,6 +760,8 @@ private final class PipelineFetchOperation: DulcetArtworkFetchOperation {
                 let isStandIn = self.request.purpose == .photo
                     && freshFor.map(DulcetArtworkDiskCache.isStandIn) == true
                 self.deliver(isStandIn ? .unavailable : .loaded(picture))
+            case let .loadedOtherSize(picture, bucket):
+                self.deliver(.loadedFromOtherSize(picture, bucket))
             case .cancelled:
                 self.deliver(.cancelled)
             case .failed:
