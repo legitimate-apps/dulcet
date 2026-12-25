@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import dnssd
 
 /// One answer to one question, whichever callback comes first and whenever somebody waits for it.
 final class JoinAnswer<T: Sendable>: @unchecked Sendable {
@@ -179,6 +180,35 @@ public final class JoinConnection: JoinChannel, @unchecked Sendable {
     }
 }
 
+/// One name on the home network, by way of a host name that is made up as well: a listener's own service names the device, which is
+/// often called after a person. Nothing answers for the made-up host, and nobody asks, since the name itself says where the device is.
+private final class JoinNotice {
+    private final class Said {
+        let give: @Sendable (NWError?) -> Void
+        init(_ give: @escaping @Sendable (NWError?) -> Void) { self.give = give }
+    }
+    private var ref: DNSServiceRef?
+    private let said: Said
+
+    /// `said` may come again with an error, when the system takes the name away.
+    init(name: String, port: UInt16, kind: JoinKind, queue: DispatchQueue, said: @escaping @Sendable (NWError?) -> Void) {
+        self.said = Said(said)
+        let text = ["v=1", "k=\(kind.rawValue)"].flatMap { [UInt8($0.utf8.count)] + Array($0.utf8) }
+        let error = DNSServiceRegister(&ref, 0, 0, name, JoinBeacon.service, "local.", "\(JoinExchange.newBytes(8).joinHex).local.", port.bigEndian,
+                                       UInt16(text.count), text, { _, _, error, _, _, _, context in
+            Unmanaged<Said>.fromOpaque(context!).takeUnretainedValue().give(error == kDNSServiceErr_NoError ? nil : .dns(error))
+        }, Unmanaged.passUnretained(self.said).toOpaque())
+        guard error == kDNSServiceErr_NoError, let ref else { said(.dns(error)); return }
+        DNSServiceSetDispatchQueue(ref, queue)
+    }
+    /// On the queue given: nothing is heard after this.
+    func end() {
+        if let ref { DNSServiceRefDeallocate(ref) }
+        ref = nil
+    }
+    deinit { end() }
+}
+
 /// The new device: findable on the home network while its first page is on screen, under a random name. It never says a
 /// person's, a device's or a server's name.
 public final class JoinBeacon: @unchecked Sendable {
@@ -190,7 +220,8 @@ public final class JoinBeacon: @unchecked Sendable {
     private let lock = NSLock()
     private var open: [(host: String, connection: JoinConnection)] = [], stopped = false
     private let kind: JoinKind, port: UInt16, announce: Bool
-    private var naming: Task<Void, Never>?, named: String?
+    private var naming: Task<Void, Never>?, named: String?, notice: JoinNotice?
+    private let known = JoinAnswer<Void>()
 
     public init(kind: JoinKind, announce: Bool = true) throws {
         (connections, found) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(Self.most))
@@ -198,13 +229,16 @@ public final class JoinBeacon: @unchecked Sendable {
         port = .random(in: 49_152...65_535)
         self.kind = kind; self.announce = announce
         listener = try NWListener(using: JoinConnection.parameters, on: .init(rawValue: port)!)
-        if announce { name(at: JoinHome.addresses().first) }
     }
-    private func name(at address: String?) {
+    /// On the queue. `said` hears once whether the system lets the name out.
+    private func name(at address: String?, said: @escaping @Sendable (NWError?) -> Void) {
+        lock.lock(); let over = stopped; lock.unlock()
+        guard !over else { return }
+        notice?.end(); notice = nil
         named = address
         // Nobody could come here without an address at home.
-        guard let name = address.flatMap({ Self.name(kind, port: port, random: JoinExchange.newBytes(4), address: $0) }) else { listener.service = nil; return }
-        listener.service = .init(name: name, type: Self.service, txtRecord: NWTXTRecord(["v": "1", "k": kind.rawValue]))
+        guard let name = address.flatMap({ Self.name(kind, port: port, random: JoinExchange.newBytes(4), address: $0) }) else { said(nil); return }
+        notice = JoinNotice(name: name, port: port, kind: kind, queue: queue, said: said)
     }
     /// Says where the device is, in hex: version and kind, port, four random bytes, address. Before Android 14 an app can't take back
     /// the question where a name is, and a few that never answer would end all finding there; so nothing has to be asked.
@@ -227,7 +261,16 @@ public final class JoinBeacon: @unchecked Sendable {
         listener.start(queue: queue)
         do {
             let port = try await port.wait()
-            if announce { follow() }
+            if announce {
+                queue.async { [weak self] in
+                    guard let self else { return }
+                    name(at: JoinHome.addresses().first) { [weak self, known] error in
+                        if let error { known.give(.failure(error)); self?.stop() } else { known.give(.success(())) }
+                    }
+                }
+                try await known.wait()
+                follow()
+            }
             return port
         } catch { stop(); throw error }
     }
@@ -236,7 +279,10 @@ public final class JoinBeacon: @unchecked Sendable {
         naming = Task { [weak self] in
             while (try? await Task.sleep(for: .seconds(2))) != nil, let self {
                 let now = JoinHome.addresses().first
-                self.queue.async { [weak self] in if let self, now != self.named { self.name(at: now) } }
+                self.queue.async { [weak self] in
+                    guard let self, now != self.named else { return }
+                    self.name(at: now) { [weak self] in if $0 != nil { self?.stop() } }
+                }
             }
         }
     }
@@ -246,6 +292,8 @@ public final class JoinBeacon: @unchecked Sendable {
         lock.unlock()
         guard first else { return }
         naming?.cancel(); listener.cancel(); found.finish()
+        known.give(.failure(CancellationError()))
+        queue.async { [self] in notice?.end(); notice = nil }
         all.forEach { $0.connection.close() }
     }
     private func accept(_ connection: NWConnection, allowLoopback: Bool) {

@@ -49,7 +49,13 @@ struct JoinSessionTests {
 
     /// A new phone and a signed-in device with the code already typed right.
     private func proven() async throws -> (beacon: JoinBeacon, joiner: JoinSession, helper: JoinSession) {
-        let beacon = try JoinBeacon(kind: .phone, announce: false), port = try await beacon.start(allowLoopback: true)
+        // Its port is made up and may be taken: the app starts anew then, and so does this.
+        var started: (beacon: JoinBeacon, port: UInt16)?
+        for _ in 0..<5 where started == nil {
+            guard let new = try? JoinBeacon(kind: .phone, announce: false) else { continue }
+            if let port = try? await new.start(allowLoopback: true) { started = (new, port) }
+        }
+        let (beacon, port) = try #require(started)
         let out = try await JoinConnection.open(.hostPort(host: "127.0.0.1", port: #require(.init(rawValue: port))), allowLoopback: true)
         var arrivals = beacon.connections.makeAsyncIterator()
         let joiner = JoinSession(role: .joiner, me: phone, app: JoinDevice.app, channel: try #require(await arrivals.next()))
