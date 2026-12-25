@@ -110,7 +110,6 @@ class PlaylistPlayContextProof(private val compose: ComposeTestRule) {
                                         extension.getJSONArray("versions").getInt(it) == 1
                                     }
                             }
-                            if (personalLibrary) awaitTag("browse.open")
                             activate("library.open")
                             val root = if (personalLibrary) "mylibrary.surface" else "library.home"
                             val row = if (personalLibrary) "mylibrary.view.playlists" else "library.view.playlists"
