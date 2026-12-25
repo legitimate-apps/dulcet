@@ -76,7 +76,7 @@ class SilentConnectionAppleTest {
             // The control: the station was asked on the connection that had gone silent.
             assertTrue(server.swallowed.value > 0, "nothing was asked on the silent connection")
             assertEquals(200, answer.getOrThrow().statusCode)
-            assertTrue(first < 10.seconds, "the answer took $first")
+            assertTrue(first < 5.seconds, "the answer took $first")
         } finally {
             transport.close()
             server.close()
