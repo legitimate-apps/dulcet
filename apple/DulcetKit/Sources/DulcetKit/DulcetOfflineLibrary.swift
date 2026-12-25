@@ -3,6 +3,8 @@ import SwiftUI
 
 public struct DulcetOfflineLibraryStorage: Sendable, Equatable {
     public var downloadAtmos = false
+    /// Downloads wait because this device is full.
+    public var lacksSpace = false
     public var automaticDownloadsEnabled: Bool
     public var automaticDownloadsOnCellular: Bool
     public var cacheBudgetBytes: Int64
@@ -64,6 +66,8 @@ public struct DulcetPlaylistDownload: Sendable, Equatable {
     public var songsKnown: Bool
     /// Pending songs currently held on cellular until Wi-Fi is available.
     public var waitingForWiFiCount: Int
+    /// This device is full.
+    public var lacksSpace = false
 
     public init(wanted: Bool, automatic: Bool = false, songCount: Int = 0, downloadedCount: Int = 0,
                 pendingCount: Int = 0, songsKnown: Bool = true, waitingForWiFiCount: Int = 0) {
@@ -78,10 +82,12 @@ public struct DulcetPlaylistDownload: Sendable, Equatable {
 
     /// Every song the device knows is here.
     public var isComplete: Bool { wanted && songsKnown && songCount > 0 && downloadedCount >= songCount }
+    /// Songs wait for room on this device.
+    public var isWaitingForSpace: Bool { wanted && !isComplete && lacksSpace && pendingCount > waitingForWiFiCount }
     /// Songs are held on cellular waiting for Wi-Fi.
     public var isWaitingForWiFi: Bool { wanted && !isComplete && waitingForWiFiCount > 0 && pendingCount == waitingForWiFiCount }
     /// Songs are still on their way.
-    public var isDownloading: Bool { wanted && !isComplete && !isWaitingForWiFi && (pendingCount > 0 || !songsKnown) }
+    public var isDownloading: Bool { wanted && !isComplete && !isWaitingForWiFi && !isWaitingForSpace && (pendingCount > 0 || !songsKnown) }
 }
 
 @MainActor
@@ -169,6 +175,14 @@ public final class DulcetCachingPlaybackResource: DulcetProgressivePlaybackResou
     public func holdTransfers(_ held: Bool) { source.holdTransfers(held) }
     public func wakeTransportRetries(topologyChanged: Bool) {
         source.wakeTransportRetries(topologyChanged: topologyChanged)
+    }
+}
+
+/// Said where the downloads are, while one waits because the device is full.
+struct DulcetNotEnoughSpaceLine: View {
+    var body: some View {
+        Label(DulcetStrings.downloadNotEnoughSpace, systemImage: "exclamationmark.circle")
+            .accessibilityIdentifier("dulcet.downloads.notEnoughSpace")
     }
 }
 
@@ -268,6 +282,7 @@ struct DulcetOfflineLibrarySection: View {
 
     @ViewBuilder
     private var storageSizes: some View {
+        if storage.lacksSpace { DulcetNotEnoughSpaceLine() }
         LabeledContent(DulcetStrings.offlineDownloads, value: bytes(storage.downloadBytes))
         LabeledContent(DulcetStrings.offlineStreamingCache, value: bytes(storage.cacheBytes))
         LabeledContent(DulcetStrings.offlineArtworkCache, value: bytes(storage.artworkBytes))

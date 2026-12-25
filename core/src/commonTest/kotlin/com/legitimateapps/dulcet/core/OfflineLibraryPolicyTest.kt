@@ -268,6 +268,26 @@ class OfflineLibraryPolicyTest {
         assertNull(engine.record(request("evictable").identity))
     }
 
+    @Test fun aFullDeviceHoldsWhatLoadsByItselfAndLetsWhatWasAskedForGoFirst() = fixture { engine, policy ->
+        fun free(automatic: Long, requested: Long) =
+            engine.schedule(context().copy(diskBudgetBytes = 1_000, freeSpace = DownloadFreeSpace(automatic, requested)))
+        policy.reconcileAutomaticDownloads("a", listOf("one", "two", "three").map { AutomaticDownloadMember(request(it, 300), 1) })
+        assertEquals(DownloadScheduleResult.NotEnoughSpace, free(299, 5_000))
+        assertIs<DownloadScheduleResult.Start>(free(500, 5_000))
+        // The first is still on its way, so the same answer has no room for a second; more room has.
+        assertEquals(DownloadScheduleResult.NotEnoughSpace, free(500, 5_000))
+        assertIs<DownloadScheduleResult.Start>(free(600, 5_000))
+
+        // Asked for: past the account's own limit, and ahead of the last automatic one.
+        val large = engine.enqueue(request("large", 2_000))
+        assertEquals(DownloadScheduleResult.NotEnoughSpace, free(5_000, 2_599))
+        val small = engine.enqueue(request("small", 100))
+        assertEquals(small.downloadId, assertIs<DownloadScheduleResult.Start>(free(5_000, 2_599)).record.downloadId)
+        assertEquals(large.downloadId, assertIs<DownloadScheduleResult.Start>(free(5_000, 2_700)).record.downloadId)
+        // What is on its way counts for the account's limit as well.
+        assertEquals(DownloadScheduleResult.DiskBudgetExceeded, free(50_000, 50_000))
+    }
+
     @Test fun schedulingCannotEvictAProtectedCacheFileToFitADownload() = fixture { engine, policy ->
         cache(policy, "protected", 1)
         policy.setProtectedIdentities(setOf(request("protected").identity))

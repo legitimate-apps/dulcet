@@ -731,6 +731,21 @@ public class AppleDownloadClient(
         requireMeteredOverride: Boolean,
         prioritizeMeteredOverride: Boolean,
         completion: (AppleDownloadPreparationOutcomeDto) -> Unit,
+    ): AppleDownloadOperation = prepareNextDownload(wallClockMilliseconds, diskBudgetBytes,
+        unknownLengthReservationBytes, allowAutomaticDownloads, requireMeteredOverride,
+        prioritizeMeteredOverride, Long.MAX_VALUE, Long.MAX_VALUE, completion)
+
+    /** [automaticFreeBytes], [requestedFreeBytes]: [DownloadFreeSpace], as the system just answered. */
+    public fun prepareNextDownload(
+        wallClockMilliseconds: Long,
+        diskBudgetBytes: Long,
+        unknownLengthReservationBytes: Long,
+        allowAutomaticDownloads: Boolean,
+        requireMeteredOverride: Boolean,
+        prioritizeMeteredOverride: Boolean,
+        automaticFreeBytes: Long,
+        requestedFreeBytes: Long,
+        completion: (AppleDownloadPreparationOutcomeDto) -> Unit,
     ): AppleDownloadOperation = AppleDownloadOperationImpl(scope) {
         val outcome = try {
             requireReconciled()
@@ -740,7 +755,7 @@ public class AppleDownloadClient(
                 diskBudgetBytes,
                 unknownLengthReservationBytes,
                 allowAutomaticDownloads = allowAutomaticDownloads,
-            )
+            ).copy(freeSpace = DownloadFreeSpace(automaticFreeBytes, requestedFreeBytes))
             val overrides = if (requireMeteredOverride || prioritizeMeteredOverride) {
                 meteredDownloadIdentifiers().toHashSet()
             } else {
@@ -1739,6 +1754,8 @@ public class AppleDownloadClient(
         )
         DownloadScheduleResult.DiskBudgetExceeded ->
             AppleDownloadPreparationOutcomeDto(null, null, "diskBudgetExceeded", null)
+        DownloadScheduleResult.NotEnoughSpace ->
+            AppleDownloadPreparationOutcomeDto(null, "waitingForSpace", null, null)
         DownloadScheduleResult.TranscodeBudgetReservedForPlayback ->
             AppleDownloadPreparationOutcomeDto(null, "queued", null, null)
     }

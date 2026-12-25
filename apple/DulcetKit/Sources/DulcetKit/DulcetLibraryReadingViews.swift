@@ -803,7 +803,7 @@ extension DulcetPresentationStore {
             return { self.removeDownload(track.id) }
         case .queued, .downloading:
             return nil
-        case .notDownloaded, .cached, .waitingForWiFi, .interrupted, .failed, .missingFile:
+        case .notDownloaded, .cached, .waitingForWiFi, .waitingForSpace, .interrupted, .failed, .missingFile:
             return { self.requestDownload(track, downloadNow: state == .waitingForWiFi) }
         }
     }
@@ -867,7 +867,7 @@ extension DulcetPresentationStore {
     ) -> [DulcetTrack] {
         tracks.filter { track in
             switch state(track) {
-            case .notDownloaded, .cached, .waitingForWiFi, .failed, .interrupted, .missingFile: true
+            case .notDownloaded, .cached, .waitingForWiFi, .waitingForSpace, .failed, .interrupted, .missingFile: true
             case .queued, .downloading, .downloaded, .stale: false
             }
         }
@@ -1929,7 +1929,8 @@ struct DulcetReaderItemMenuItems: View {
         if let albumTracks, !albumTracks.isEmpty {
             return albumTracks.contains { track in
                 let state = store.downloadState(for: track)
-                return state == .downloaded || state == .stale || state == .queued || state == .downloading || state == .waitingForWiFi
+                return state == .downloaded || state == .stale || state == .queued || state == .downloading
+                    || state == .waitingForWiFi || state == .waitingForSpace
             }
         }
         return item.playability == .downloaded
@@ -2097,11 +2098,14 @@ struct DulcetAlbumDownloadStatus: View {
         if !tracks.isEmpty {
             let states = tracks.map { store.downloadState(for: $0) }
             let waitingCount = states.filter { $0 == .waitingForWiFi }.count
+            let lacksSpace = states.contains(.waitingForSpace)
             let activeCount = states.filter { $0 == .queued || $0 == .downloading }.count
 #if os(iOS)
             // The circle after Play says the rest.
             if waitingCount > 0 && activeCount == 0 {
                 statusLabel(DulcetStrings.downloadWaitingForWiFi, systemImage: "arrow.down.circle.dotted")
+            } else if lacksSpace {
+                statusLabel(DulcetStrings.downloadNotEnoughSpace, systemImage: "arrow.down.circle.dotted")
             }
 #else
             let downloadedCount = states.filter { $0 == .downloaded || $0 == .stale }.count
@@ -2109,6 +2113,8 @@ struct DulcetAlbumDownloadStatus: View {
                 statusLabel(DulcetStrings.downloaded, systemImage: "arrow.down.circle.fill")
             } else if waitingCount > 0 && activeCount == 0 {
                 statusLabel(DulcetStrings.downloadWaitingForWiFi, systemImage: "arrow.down.circle.dotted")
+            } else if lacksSpace {
+                statusLabel(DulcetStrings.downloadNotEnoughSpace, systemImage: "arrow.down.circle.dotted")
             } else if activeCount > 0 {
                 statusLabel(
                     DulcetStrings.playlistDownloading(downloadedCount, of: tracks.count),

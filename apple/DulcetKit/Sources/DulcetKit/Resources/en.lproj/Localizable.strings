@@ -67,6 +67,7 @@
 "playlist.people.leave.failed" = "Couldn’t leave · %@";
 "download.playlist.waiting" = "Waiting to Download";
 "download.unavailableOffline" = "Connect to your server to load the album’s songs.";
+"download.notEnoughSpace" = "Not Enough Space";
 "download.state.waitingForWiFi" = "Downloads on Wi-Fi";
 "action.download.now" = "Download Now";
 "download.state.queued" = "Queued";

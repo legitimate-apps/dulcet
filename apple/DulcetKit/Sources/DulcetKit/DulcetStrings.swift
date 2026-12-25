@@ -251,6 +251,7 @@ enum DulcetStrings {
     static let playlistAddedByYou = text("playlist.addedBy.you", "added by you")
     static func playlistAddedBy(_ name: String) -> String { formatted("playlist.addedBy", "added by %@", name) }
     static let playlistDownloadWaiting = text("download.playlist.waiting", "Waiting to Download")
+    static let downloadNotEnoughSpace = text("download.notEnoughSpace", "Not Enough Space")
     static let downloadWaitingForWiFi = text("download.state.waitingForWiFi", "Downloads on Wi-Fi")
     static let downloadNow = text("action.download.now", "Download Now")
     static let downloadQueued = text("download.state.queued", "Queued")
