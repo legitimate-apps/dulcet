@@ -238,7 +238,7 @@ private struct DulcetPlayerToolbarItems: ToolbarContent {
 
 #if os(iOS)
 /// The player's title on one line. One longer than the line rests on its beginning, glides past and starts
-/// again, as the system player's does. With Reduce Motion, and at accessibility sizes, it breaks into lines.
+/// again, as the system player's does. With Reduce Motion, and at accessibility sizes, it breaks into a few lines.
 struct DulcetGlidingTitle: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -258,7 +258,8 @@ struct DulcetGlidingTitle: View {
 
     var body: some View {
         if reduceMotion || dynamicTypeSize.isAccessibilitySize {
-            words.fixedSize(horizontal: false, vertical: true)
+            // The rest of it would come out of the cover.
+            words.lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2).fixedSize(horizontal: false, vertical: true)
         } else {
             words
                 .lineLimit(1)

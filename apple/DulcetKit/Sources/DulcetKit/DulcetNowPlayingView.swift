@@ -1036,6 +1036,8 @@ struct DulcetNowPlayingView: View {
             )
 #if os(macOS)
             .lineLimit(1)
+#elseif os(iOS)
+            .lineLimit(2)
 #endif
         }
         .frame(maxWidth: .infinity, alignment: .leading)
