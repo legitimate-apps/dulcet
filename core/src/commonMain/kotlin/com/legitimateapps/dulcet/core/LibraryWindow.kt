@@ -2126,6 +2126,9 @@ internal class ListWindow(
                     val songs = itemsOf(rows, true).first
                     if (current is LibraryQuery.SongsFound) songs.filter { it.hasEveryWordOf(current.text) } else songs
                 }
+                is LibraryQuery.SongsByGenre -> itemsOf(
+                    cache.tracksByGenre(current.genre).mapIndexed { index, t -> CachedListRow(index, CacheItemKind.Track, track = t) }, true,
+                ).first
                 // Never read, offline: only playlists created on this device can be shown.
                 is LibraryQuery.PlaylistList -> playlistsShown(emptyList())
                 else -> emptyList()
@@ -2780,8 +2783,9 @@ internal class CollectionDetailWindow(
     }
 
     override fun snapshot(): LibraryPublication {
+        val state = cache.listState(listKey)
         val header: LibraryItem? = when (query) {
-            is LibraryQuery.Artist -> cache.artist(rawId)?.takeUnless { it.row.gone }?.toItem(
+            is LibraryQuery.Artist -> (cache.artist(rawId) ?: cache.creditedArtist(rawId))?.takeUnless { it.row.gone }?.toItem(
                 CacheListMember(CacheItemKind.Artist, rawId).let { reader.overlay.pending(cache.serverId, setOf(it))[it] },
             )
             else -> cache.playlist(rawId)?.takeUnless { it.row.gone }?.let { cached ->
@@ -2790,7 +2794,6 @@ internal class CollectionDetailWindow(
                     reader.playlistCovers(listOf(rawId))[rawId].orEmpty())
             }
         }
-        val state = cache.listState(listKey)
         if (query is LibraryQuery.Playlist) return playlistSnapshot(header as LibraryItem.Playlist?, state)
         if (gone) {
             return LibraryPublication(
@@ -2807,18 +2810,28 @@ internal class CollectionDetailWindow(
             )
         }
         touchShown(listKey)
-        // A playlist keeps its duplicate entries (§18.6); an artist's albums are distinct anyway.
-        val (items, _) = if (state != null) itemsOf(cache.listRows(listKey), dedupe = false) else emptyList<LibraryItem>() to emptyList()
-        val itemsUnavailable = if (state != null) null else childListUnavailableReason()
+        val reason = if (state != null) null else childListUnavailableReason()
+        val rows = when {
+            state != null -> cache.listRows(listKey)
+            // An artist opened for the first time: nothing stands there yet that the server's answer would move.
+            reason == null && published.isEmpty() -> emptyList()
+            // The server can't be asked: the albums other lists brought stand until its own list does.
+            else -> cache.albumsBy(rawId).mapIndexed { index, album -> CachedListRow(index, CacheItemKind.Album, album = album) }
+        }
+        val items = itemsOf(rows, dedupe = false).first
         val itemsState = when {
             state != null -> LibraryItemsState.Present
-            itemsUnavailable == null -> LibraryItemsState.Loading
+            reason == null -> LibraryItemsState.Loading
+            items.isNotEmpty() -> LibraryItemsState.Present
             else -> LibraryItemsState.Unavailable
         }
         val live = liveThisSession && reader.sessionEpoch != null && state?.windowEpoch == reader.sessionEpoch?.key
         return LibraryPublication(
-            query, 0, cachedFreshness(state?.fetchedAtWall, live), null, null, header, newestDiscography(items, rawId), itemsState,
-            LibraryItemsOrder.Server, itemsUnavailableReason = itemsUnavailable,
+            query, 0, cachedFreshness(state?.fetchedAtWall, live),
+            // The server may have more of them.
+            LibraryCoverage.Open.takeIf { state == null && itemsState == LibraryItemsState.Present },
+            null, header, newestDiscography(items, rawId), itemsState,
+            LibraryItemsOrder.Server, itemsUnavailableReason = reason.takeIf { itemsState == LibraryItemsState.Unavailable },
         )
     }
 

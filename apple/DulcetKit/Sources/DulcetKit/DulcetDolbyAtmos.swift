@@ -324,7 +324,6 @@ struct DulcetDolbyAtmosSwitch: View {
 /// The Dolby Atmos row of the playback settings, next to Streaming Quality: Automatic, Always On or Off.
 struct DulcetDolbyAtmosSection: View {
     @Bindable var store: DulcetPresentationStore
-    var inForm = false
 
     var body: some View {
         if let mode = store.dolbyAtmos {
@@ -335,26 +334,9 @@ struct DulcetDolbyAtmosSection: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("dulcet.dolby-atmos-setting")
 #else
-            if inForm {
-                Section {
-                    picker(mode)
-                } footer: {
-                    DulcetSettingNote(DulcetStrings.dolbyAtmosFootnote)
-                }
+            Section { picker(mode) }
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("dulcet.dolby-atmos-setting")
-            } else {
-                VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
-                    picker(mode)
-                    Text(DulcetStrings.dolbyAtmosFootnote)
-                        .font(.callout)
-                        .dulcetForeground(.secondaryTextOnWindow)
-                        .lineLimit(nil)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("dulcet.dolby-atmos-setting")
-            }
 #endif
         }
     }

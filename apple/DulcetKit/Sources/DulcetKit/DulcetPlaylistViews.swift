@@ -511,7 +511,7 @@ private struct DulcetPlaylistPageContent: View {
             if let item { DulcetPlaylistUpdateStatus(item: item) }
 #endif
         } actions: {
-            if !playable.isEmpty {
+            if !window.items.isEmpty {
 #if os(iOS)
                 DulcetSongListActions {
                     shuffleButton(window, playable: playable)
@@ -539,7 +539,8 @@ private struct DulcetPlaylistPageContent: View {
     }
 
     private func playButton(_ window: DulcetLibraryWindow, playable: [DulcetTrack], fillsWidth: Bool = false) -> some View {
-        DulcetHeaderPlayAction(fillsWidth: fillsWidth, isCollectionAction: true, isPlaying: store.playsTarget(playTarget(window))) {
+        DulcetHeaderPlayAction(isEnabled: !playable.isEmpty, fillsWidth: fillsWidth, isCollectionAction: true,
+                               isPlaying: store.playsTarget(playTarget(window))) {
             store.pressPlay(playTarget(window)) {
                 store.playReaderTracks(playable, sourceKind: playlistSourceKind(window), sourceID: playlistSourceID(window), sourceName: window.header?.displayTitle ?? "")
             }
@@ -548,7 +549,7 @@ private struct DulcetPlaylistPageContent: View {
     }
 
     private func shuffleButton(_ window: DulcetLibraryWindow, playable: [DulcetTrack]) -> some View {
-        DulcetHeaderShuffleAction(isEnabled: true) {
+        DulcetHeaderShuffleAction(isEnabled: !playable.isEmpty) {
             store.playReaderTracks(playable, shuffle: true, sourceKind: playlistSourceKind(window), sourceID: playlistSourceID(window), sourceName: window.header?.displayTitle ?? "")
         }
         .accessibilityIdentifier("dulcet.playlist.shuffle")
@@ -1070,6 +1071,11 @@ struct DulcetPlaylistDownloadMenuItem: View {
                         store.downloadPlaylistNow(item.id)
                     }
                     .accessibilityIdentifier("dulcet.playlist.downloadNow")
+                } else if download.isWaitingForSpace, download.automatic {
+                    Button(DulcetStrings.download, systemImage: "arrow.down.circle") {
+                        store.setPlaylistDownload(item.id, wanted: true)
+                    }
+                    .accessibilityIdentifier("dulcet.playlist.download")
                 }
                 Button(DulcetStrings.removeDownload, systemImage: "minus.circle") {
                     store.setPlaylistDownload(item.id, wanted: false)
@@ -1096,7 +1102,9 @@ struct DulcetPlaylistDownloadStatus: View {
             Group {
 #if os(iOS)
                 // The circle after Play says the rest.
-                if download.isWaitingForWiFi {
+                if download.isWaitingForSpace {
+                    Label(DulcetStrings.downloadNotEnoughSpace, systemImage: "arrow.down.circle.dotted")
+                } else if download.isWaitingForWiFi {
                     Label(DulcetStrings.downloadWaitingForWiFi, systemImage: "arrow.down.circle.dotted")
                 } else if !download.isComplete, !download.isDownloading {
                     Label(DulcetStrings.playlistDownloadWaiting, systemImage: "arrow.down.circle.dotted")
@@ -1104,6 +1112,8 @@ struct DulcetPlaylistDownloadStatus: View {
 #else
                 if download.isComplete {
                     Label(DulcetStrings.downloaded, systemImage: "arrow.down.circle.fill")
+                } else if download.isWaitingForSpace {
+                    Label(DulcetStrings.downloadNotEnoughSpace, systemImage: "arrow.down.circle.dotted")
                 } else if download.isWaitingForWiFi {
                     Label(DulcetStrings.downloadWaitingForWiFi, systemImage: "arrow.down.circle.dotted")
                 } else if download.pendingCount > 0 || !download.songsKnown {

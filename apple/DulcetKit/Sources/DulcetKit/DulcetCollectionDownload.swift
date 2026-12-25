@@ -33,6 +33,7 @@ enum DulcetCollectionDownloadState: Equatable {
     /// Some of it is not here and nothing brings it.
     case offered
     case waitingForWiFi
+    case waitingForSpace
     case arriving(Int, of: Int)
     case here
 
@@ -44,6 +45,8 @@ enum DulcetCollectionDownloadState: Equatable {
         let here = states.filter { $0 == .downloaded || $0 == .stale }.count
         if here == tracks.count {
             self = .here
+        } else if states.contains(.waitingForSpace) {
+            self = .waitingForSpace
         } else if states.contains(where: { $0 == .queued || $0 == .downloading }) {
             self = .arriving(here, of: tracks.count)
         } else if states.contains(.waitingForWiFi) {
@@ -58,6 +61,8 @@ enum DulcetCollectionDownloadState: Equatable {
         guard let download, download.wanted else { self = .offered; return }
         if download.isComplete {
             self = .here
+        } else if download.isWaitingForSpace {
+            self = .waitingForSpace
         } else {
             self = download.isWaitingForWiFi ? .waitingForWiFi : .arriving(download.downloadedCount, of: download.songCount)
         }
@@ -80,7 +85,7 @@ struct DulcetCollectionDownloadAction: View {
         } label: {
             switch state {
             case .offered: mark("arrow.down")
-            case .waitingForWiFi: mark("arrow.down").opacity(0.5)
+            case .waitingForWiFi, .waitingForSpace: mark("arrow.down").opacity(0.5)
             case let .arriving(count, of: total):
                 mark("arrow.down").hidden()
                     .overlay { DulcetPlaylistDownloadRing(fraction: total == 0 ? 0 : Double(count) / Double(total), size: 20) }
@@ -96,6 +101,8 @@ struct DulcetCollectionDownloadAction: View {
         .alert(name, isPresented: $asks) {
             if state == .waitingForWiFi {
                 Button(DulcetStrings.downloadNow) { download(true) }
+            } else if state == .waitingForSpace {
+                Button(DulcetStrings.download) { download(false) }
             }
             Button(DulcetStrings.removeDownload, role: .destructive, action: remove)
             Button(DulcetStrings.cancel, role: .cancel) {}
@@ -106,6 +113,7 @@ struct DulcetCollectionDownloadAction: View {
         switch state {
         case .offered: DulcetStrings.download
         case .waitingForWiFi: DulcetStrings.downloadWaitingForWiFi
+        case .waitingForSpace: DulcetStrings.downloadNotEnoughSpace
         case let .arriving(count, of: total):
             total == 0 ? DulcetStrings.downloading : DulcetStrings.playlistDownloading(count, of: total)
         case .here: DulcetStrings.downloaded

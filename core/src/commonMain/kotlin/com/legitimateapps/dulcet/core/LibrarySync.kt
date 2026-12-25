@@ -598,27 +598,8 @@ private fun JsonObject.syncCredit(providerInstanceId: String, role: CreditRole):
     )
 }
 
-private fun JsonObject.syncAudioContainer(): AudioContainer? {
-    syncString("suffix")?.lowercase()?.let { suffix ->
-        when (suffix) {
-            "mp3" -> return AudioContainer.Mp3
-            "mp4", "m4a" -> return AudioContainer.Mp4
-            "wav", "wave" -> return AudioContainer.Wav
-            "flac" -> return AudioContainer.Flac
-            "ogg", "oga", "opus" -> return AudioContainer.Ogg
-            "aac", "adts" -> return AudioContainer.AdtsAac
-        }
-    }
-    return when (syncString("contentType")?.substringBefore(';')?.trim()?.lowercase()) {
-        "audio/mpeg", "audio/mp3" -> AudioContainer.Mp3
-        "audio/mp4", "audio/x-m4a", "audio/m4a" -> AudioContainer.Mp4
-        "audio/wav", "audio/wave", "audio/x-wav" -> AudioContainer.Wav
-        "audio/flac", "audio/x-flac" -> AudioContainer.Flac
-        "audio/ogg", "application/ogg" -> AudioContainer.Ogg
-        "audio/aac", "audio/aacp" -> AudioContainer.AdtsAac
-        else -> null
-    }
-}
+private fun JsonObject.syncAudioContainer(): AudioContainer? =
+    audioContainerOf(syncString("suffix"), syncString("contentType"))
 
 internal data class LibrarySyncCheckpoint(
     val generation: Long,
@@ -1251,6 +1232,7 @@ private fun AudioContainer.wireName(): String = when (this) {
     AudioContainer.Flac -> "flac"
     AudioContainer.Ogg -> "ogg"
     AudioContainer.AdtsAac -> "adts_aac"
+    AudioContainer.Other -> "other"
 }
 
 internal fun audioContainerFromWireName(value: String): AudioContainer = when (value) {
@@ -1260,7 +1242,7 @@ internal fun audioContainerFromWireName(value: String): AudioContainer = when (v
     "flac" -> AudioContainer.Flac
     "ogg" -> AudioContainer.Ogg
     "adts_aac" -> AudioContainer.AdtsAac
-    else -> error("Unknown stored audio container")
+    else -> AudioContainer.Other
 }
 
 internal sealed interface LibrarySyncResult {

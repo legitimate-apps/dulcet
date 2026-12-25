@@ -813,15 +813,16 @@ extension DulcetPresentationStore {
             return { self.removeDownload(track.id) }
         case .queued, .downloading:
             return nil
-        case .notDownloaded, .cached, .waitingForWiFi, .interrupted, .failed, .missingFile:
+        case .notDownloaded, .cached, .waitingForWiFi, .waitingForSpace, .interrupted, .failed, .missingFile:
             return { self.requestDownload(track, downloadNow: state == .waitingForWiFi) }
         }
     }
 
     /// An album's tracks, read from the reader (or already loaded on the page), each requested for
-    /// download unless it is already on this device or on its way. The same request a track row's
-    /// Download makes, once per track, so the controller's own rules (connection, storage,
-    /// duplicates) still decide.
+    /// download. Those already here or on their way too: they may have come by themselves, and from
+    /// now on they are the listener's own and stay when Automatic Downloads is turned off. The same
+    /// request a track row's Download makes, once per track, so the controller's own rules
+    /// (connection, storage, duplicates) still decide.
     func resolveAndDownload(_ item: DulcetReaderItem, knownTracks: [DulcetTrack]? = nil, downloadNow: Bool = false) {
         guard downloadsEnabled else { return }
         let enqueue: @MainActor ([DulcetTrack]) -> Void = { [weak self] tracks in
@@ -837,7 +838,7 @@ extension DulcetPresentationStore {
             }
             let candidates = downloadNow
                 ? playable.filter { self.downloadState(for: $0) == .waitingForWiFi }
-                : Self.tracksToDownload(playable, state: { self.downloadState(for: $0) })
+                : playable
             for track in candidates {
                 self.requestDownload(track, downloadNow: downloadNow)
             }
@@ -869,15 +870,15 @@ extension DulcetPresentationStore {
         }
     }
 
-    /// The tracks of a list that a Download asks for: those neither on the device nor already
-    /// queued or downloading. A failed, interrupted or missing download is asked for again.
+    /// The tracks of a list that are why Download is offered: those neither on the device nor
+    /// already queued or downloading. A failed, interrupted or missing download can be asked for again.
     nonisolated static func tracksToDownload(
         _ tracks: [DulcetTrack],
         state: (DulcetTrack) -> DulcetDownloadState
     ) -> [DulcetTrack] {
         tracks.filter { track in
             switch state(track) {
-            case .notDownloaded, .cached, .waitingForWiFi, .failed, .interrupted, .missingFile: true
+            case .notDownloaded, .cached, .waitingForWiFi, .waitingForSpace, .failed, .interrupted, .missingFile: true
             case .queued, .downloading, .downloaded, .stale: false
             }
         }
@@ -1982,7 +1983,8 @@ struct DulcetReaderItemMenuItems: View {
         if let albumTracks, !albumTracks.isEmpty {
             return albumTracks.contains { track in
                 let state = store.downloadState(for: track)
-                return state == .downloaded || state == .stale || state == .queued || state == .downloading || state == .waitingForWiFi
+                return state == .downloaded || state == .stale || state == .queued || state == .downloading
+                    || state == .waitingForWiFi || state == .waitingForSpace
             }
         }
         return item.playability == .downloaded
@@ -2150,11 +2152,14 @@ struct DulcetAlbumDownloadStatus: View {
         if !tracks.isEmpty {
             let states = tracks.map { store.downloadState(for: $0) }
             let waitingCount = states.filter { $0 == .waitingForWiFi }.count
+            let lacksSpace = states.contains(.waitingForSpace)
             let activeCount = states.filter { $0 == .queued || $0 == .downloading }.count
 #if os(iOS)
             // The circle after Play says the rest.
             if waitingCount > 0 && activeCount == 0 {
                 statusLabel(DulcetStrings.downloadWaitingForWiFi, systemImage: "arrow.down.circle.dotted")
+            } else if lacksSpace {
+                statusLabel(DulcetStrings.downloadNotEnoughSpace, systemImage: "arrow.down.circle.dotted")
             }
 #else
             let downloadedCount = states.filter { $0 == .downloaded || $0 == .stale }.count
@@ -2162,6 +2167,8 @@ struct DulcetAlbumDownloadStatus: View {
                 statusLabel(DulcetStrings.downloaded, systemImage: "arrow.down.circle.fill")
             } else if waitingCount > 0 && activeCount == 0 {
                 statusLabel(DulcetStrings.downloadWaitingForWiFi, systemImage: "arrow.down.circle.dotted")
+            } else if lacksSpace {
+                statusLabel(DulcetStrings.downloadNotEnoughSpace, systemImage: "arrow.down.circle.dotted")
             } else if activeCount > 0 {
                 statusLabel(
                     DulcetStrings.playlistDownloading(downloadedCount, of: tracks.count),
@@ -3715,7 +3722,7 @@ struct DulcetReaderTrackListPage: View {
     private func albumDownload(_ item: DulcetReaderItem, window: DulcetLibraryWindow) -> some View {
         let tracks = window.items.compactMap(\.downloadableTrack)
         let isAdded = item.favouriteTarget.map { store.librarySession?.myLibraryMembership($0) == .added } ?? false
-        let comesByItself = isAdded && store.offlineLibraryStorage?.automaticDownloadsEnabled == true
+        let comesByItself = isAdded && store.offlineLibraryStorage?.bringsMore == true
         if let state = DulcetCollectionDownloadState(albumTracks: tracks, comesByItself: comesByItself, state: { store.downloadState(for: $0) }) {
             DulcetCollectionDownloadAction(state: state, identifier: "dulcet.album.downloadAction") { now in
                 store.resolveAndDownload(item, knownTracks: tracks, downloadNow: now)
@@ -3981,7 +3988,7 @@ struct DulcetReaderArtistPage: View {
                 let playable = topSongs.window?.playableTracks ?? []
                 let hasMusic = !playable.isEmpty || !albums.isEmpty
                 let isPlaying = store.playsTarget(artistTarget)
-                let releases = DulcetArtistDiscography.releaseCountLabel(albums, publishedCount: header.albumCount)
+                let releases = model.window?.releaseCountLabel
                 let play = {
                     store.pressPlay(artistTarget) {
                         store.playArtist(id: id, name: header.displayTitle, topSongs: playable, albums: albums, shuffle: false)
@@ -4039,6 +4046,7 @@ struct DulcetReaderArtistPage: View {
                         artistHeader(
                             header,
                             width: width,
+                            releases: window.releaseCountLabel,
                             playable: topSongs.window?.playableTracks ?? [],
                             albums: window.items.filter { $0.kind == .album }
                         )
@@ -4065,7 +4073,7 @@ struct DulcetReaderArtistPage: View {
     /// The shared detail header: the artist's circle, name and album count, then Play and Shuffle.
     /// Pin, Add to My Library and Favorite are in the toolbar's More, as an album's are.
     private func artistHeader(
-        _ header: DulcetReaderItem, width: CGFloat, playable: [DulcetTrack], albums: [DulcetReaderItem]
+        _ header: DulcetReaderItem, width: CGFloat, releases: String?, playable: [DulcetTrack], albums: [DulcetReaderItem]
     ) -> some View {
         let accessibilitySize = dynamicTypeSize.isAccessibilitySize
         let arrangement = DulcetDetailHeaderArrangement.forWidth(width, accessibilitySize: accessibilitySize)
@@ -4077,7 +4085,7 @@ struct DulcetReaderArtistPage: View {
         return DulcetDetailHeader(
             title: header.displayTitle,
             titleIdentifier: "dulcet.artist.title",
-            metadata: DulcetArtistDiscography.releaseCountLabel(albums, publishedCount: header.albumCount),
+            metadata: releases,
             arrangement: arrangement,
             artworkSize: artworkSize
         ) { size in
@@ -4164,7 +4172,7 @@ private struct DulcetTVArtistDetail: View {
                             if let header {
                                 DulcetTVArtistHero(
                                     title: header.displayTitle,
-                                    metadata: DulcetArtistDiscography.releaseCountLabel(albums, publishedCount: header.albumCount),
+                                    metadata: model.window?.releaseCountLabel,
                                     artwork: header.artwork
                                 ) {
                                     actions(header, playable: topSongs.window?.playableTracks ?? [], albums: albums,

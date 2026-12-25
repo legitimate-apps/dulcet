@@ -408,13 +408,16 @@ public class PlaybackWireClient private constructor(
         transcodeBudget: PlaybackTranscodeBudget = PlaybackTranscodeBudget(),
     ) : this(account, transport, attemptIdSource, transcodeBudget, true)
 
+    /** What the server says it offers, read once. */
+    internal val extensions = AtmosAdvertisement { readOpenSubsonicExtensionsOrNull() }
+
     suspend fun resolve(request: PlaybackResolveRequest): PlaybackResolutionResult {
         require(request.itemId.providerInstanceId == account.providerInstanceId)
         return try {
             if (request.supportsTranscodingExtension) {
                 resolveExtension(request)
             } else {
-                PlaybackResolutionResult.Resolved(resolveLegacy(withoutAHintTheSourceMeets(request)))
+                PlaybackResolutionResult.Resolved(resolveLegacy(withoutAHintTheSourceMeets(inAFormatAPlayerKnows(request))))
             }
         } catch (_: CancellationException) {
             PlaybackResolutionResult.Failed(DomainError.Transport.Cancelled)
@@ -438,7 +441,7 @@ public class PlaybackWireClient private constructor(
         require(!confirmedPosition.isNegative() && confirmedPosition.isFinite())
         val resolved = resolve(request)
         val plan = (resolved as? PlaybackResolutionResult.Resolved)?.plan ?: return resolved
-        if (!confirmedPosition.isPositive() || !plan.isTranscoded()) {
+        if (!confirmedPosition.isPositive() || !plan.isTranscoded() || plan.isKeptWhole()) {
             return resolved
         }
         if (plan.path != PlaybackDeliveryPath.Legacy) {
@@ -680,6 +683,18 @@ public class PlaybackWireClient private constructor(
     }
 
     /**
+     * A song in a format no player knows is asked for converted (spec §12.5): as FLAC where the server keeps what it
+     * converts and gives any part of it, so nothing is lost and a jump goes as in an original; anywhere else as MP3.
+     * A cap has named its format already.
+     */
+    private suspend fun inAFormatAPlayerKnows(request: PlaybackResolveRequest): PlaybackResolveRequest {
+        if (request.sourceContainer != AudioContainer.Other || request.atmos || request.legacyPreference.format != null) return request
+        val keepsWhole = 1 in extensions.discover()?.get("dulcetMp3Ranges").orEmpty()
+        return request.copy(legacyPreference = if (keepsWhole) LegacyPlaybackPreference(AudioContainer.Flac, null)
+            else LegacyPlaybackPreference(AudioContainer.Mp3, 320))
+    }
+
+    /**
      * A streaming-quality cap the original file already meets is dropped, so the original plays:
      * seekable, resumable and never re-encoded (spec §12.5). It applies only where this device
      * plays the source's container directly and the source's own bitrate, read with `getSong`, is
@@ -799,13 +814,15 @@ public class PlaybackWireClient private constructor(
  * The containers a response to this plan may validly be. A legacy `format` hint is a hint: a server
  * without a working transcoder answers it with the original file (trap 28), which played before a
  * cap was chosen and must still play. So a hinted plan accepts the hinted format first and the
- * source's own container second, each under its full signature check. Every other plan expects
- * exactly one container.
+ * source's own container second, each under its full signature check, unless no player knows the
+ * source's. Every other plan expects exactly one container.
  */
 internal fun RemotePlaybackWirePlan.acceptedContainers(): List<AudioContainer> {
     val hint = transcode as? PlaybackWireTranscodeDecision.LegacyHint
     val source = resolutionRequest.sourceContainer
-    return if (path == PlaybackDeliveryPath.Legacy && hint?.format != null && source != expectedContainer) {
+    return if (path == PlaybackDeliveryPath.Legacy && hint?.format != null && source != expectedContainer &&
+        source != AudioContainer.Other
+    ) {
         listOf(expectedContainer, source)
     } else {
         listOf(expectedContainer)
@@ -818,6 +835,14 @@ internal fun RemotePlaybackWirePlan.isTranscoded(): Boolean = when (val decision
     is PlaybackWireTranscodeDecision.LegacyHint ->
         decision.format != null || decision.maxBitRateKbps != null
 }
+
+/**
+ * The FLAC our server makes, once, of a song in a format no player knows. The first request for a part of it waits
+ * until the whole song is converted; from then on it lies there like an original, with a length and any part to ask for.
+ */
+internal fun RemotePlaybackWirePlan.isKeptWhole(): Boolean =
+    path == PlaybackDeliveryPath.Legacy && expectedContainer == AudioContainer.Flac &&
+        resolutionRequest.sourceContainer == AudioContainer.Other && resolutionRequest.legacyTimeOffset == null
 
 /**
  * The plan a download sends: the legacy `stream` request with `format=raw`, the Subsonic API's
@@ -957,6 +982,8 @@ private fun AudioContainer.wireName(): String = when (this) {
     AudioContainer.Flac -> "flac"
     AudioContainer.Ogg -> "ogg"
     AudioContainer.AdtsAac -> "aac"
+    // Never asked for by this name.
+    AudioContainer.Other -> "raw"
 }
 
 private fun String.toAudioContainerOrNull(): AudioContainer? = when (lowercase()) {

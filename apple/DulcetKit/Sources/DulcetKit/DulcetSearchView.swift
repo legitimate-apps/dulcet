@@ -849,16 +849,17 @@ struct DulcetSearchView: View {
                         .listRowBackground(Color.clear)
                 }
                 if place != .awaited {
-                    if selectedGroup == nil {
-                        ForEach(foundPlaylists.prefix(Self.shownPlaylists)) { DulcetReaderListRow(item: $0) }
-                            .listRowInsets(EdgeInsets())
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
+                    let rows = Array(results.enumerated())
+                    let playlists = selectedGroup == nil ? playlistPlaces : (first: [], later: [])
+                    Group {
+                        ForEach(playlists.first) { DulcetReaderListRow(item: $0) }
+                        resultRows(rows.prefix(Self.rowsBeforePlaylists))
+                        ForEach(playlists.later) { DulcetReaderListRow(item: $0) }
+                        resultRows(rows.dropFirst(Self.rowsBeforePlaylists))
                     }
-                    resultRows
-                        .listRowInsets(EdgeInsets())
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
                 }
                 if place == .below {
                     missingMusic
@@ -894,6 +895,20 @@ struct DulcetSearchView: View {
     }
 
     private static let shownPlaylists = 3
+    /// The best artists, songs and albums come before most playlists.
+    private static let rowsBeforePlaylists = 6
+
+    /// Playlists called what was typed come first. Of those that only begin so, one does, and none for a single letter,
+    /// which nearly every library has several playlists for.
+    private var playlistPlaces: (first: [DulcetReaderItem], later: [DulcetReaderItem]) {
+        let typed = DulcetMacTypedWords(searchQuery)
+        let found = foundPlaylists
+        let named = found.filter { typed.isName(of: $0) }
+        let others = found.filter { !typed.isName(of: $0) }
+        let leading = named.isEmpty && typed.isEnoughForServer ? 1 : 0
+        let first = named + others.prefix(leading)
+        return (first, Array(others.dropFirst(leading).prefix(max(0, Self.shownPlaylists - first.count))))
+    }
 
     private var searchTypeChips: some View {
         let availableKinds = groupKinds.filter { kind in allResults.contains { $0.kind == kind } }
@@ -969,9 +984,8 @@ struct DulcetSearchView: View {
         }
     }
 
-    @ViewBuilder
-    private var resultRows: some View {
-        ForEach(Array(results.enumerated()), id: \.element.id) { index, result in
+    private func resultRows(_ rows: ArraySlice<EnumeratedSequence<[DulcetSearchResult]>.Element>) -> some View {
+        ForEach(Array(rows), id: \.element.id) { index, result in
             DulcetTouchSearchResultCell {
                 if let track = result.playableTrack {
                     songRow(track, result: result, rank: index,

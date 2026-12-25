@@ -213,6 +213,7 @@ public final class DulcetPresentationStore {
         _ = snapshot
         return (source as? any DulcetSavedServerManaging)?.pendingDownloadRemovalCount
     }
+    var downloadsOfAccount: Int { (source as? any DulcetSavedServerManaging)?.downloadsOfAccount ?? 0 }
     /// Read with the snapshot, which the retry publishes as `.connecting`.
     public var quietReconnectServerName: String? {
         _ = snapshot
@@ -1187,6 +1188,12 @@ public final class DulcetPresentationStore {
     public var readerOwnsLibrary: Bool {
         guard let session = librarySession else { return false }
         return session.mode != .none
+    }
+
+    /// Nobody is signed in and nothing is saved: the Mac's window is the sign-in page alone, without a sidebar.
+    var showsOnlySignIn: Bool {
+        guard selectedDestination == .settings, !readerOwnsLibrary else { return false }
+        switch snapshot.accountConnection { case .idle, .connecting, .failed: return true; case .saved, .connected: return false }
     }
 
     /// Opens a page from anywhere: from a destination with its own stack -- Library, and Search

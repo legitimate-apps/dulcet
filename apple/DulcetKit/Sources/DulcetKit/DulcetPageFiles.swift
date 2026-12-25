@@ -124,14 +124,37 @@ public final class DulcetPageFiles: Sendable {
             let encoder = PropertyListEncoder()
             encoder.outputFormat = .binary
             guard let data = try? encoder.encode(page) else { return }
-            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-#if os(iOS)
-            // As the database beside it: readable once the device was unlocked after its start.
-            try? data.write(to: file(name), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-#else
-            try? data.write(to: file(name), options: .atomic)
-#endif
+            write(data, to: file(name))
         }
+    }
+
+    /// Translated lyrics, in a folder of their own beside the pages: they go with the account as the pages do, and when
+    /// the system needs the room.
+    private func translationFile(_ name: String) -> URL {
+        folder.appendingPathComponent("Lyrics", isDirectory: true).appendingPathComponent(name + ".plist")
+    }
+
+    func translation(_ name: String) -> [String: String]? {
+        (try? Data(contentsOf: translationFile(name))).flatMap { try? PropertyListDecoder().decode([String: String].self, from: $0) }
+    }
+
+    func write(translation: [String: String], as name: String) {
+        queue.async { [self] in
+            let encoder = PropertyListEncoder()
+            encoder.outputFormat = .binary
+            guard let data = try? encoder.encode(translation) else { return }
+            write(data, to: translationFile(name))
+        }
+    }
+
+    private func write(_ data: Data, to file: URL) {
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+#if os(iOS)
+        // As the database beside it: readable once the device was unlocked after its start.
+        try? data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+#else
+        try? data.write(to: file, options: .atomic)
+#endif
     }
 
     /// Returns when nothing is left of any account.

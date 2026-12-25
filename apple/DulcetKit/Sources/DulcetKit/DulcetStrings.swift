@@ -85,8 +85,13 @@ enum DulcetStrings {
     #else
     static let downloadAtmos = text("offline.downloadAtmos", "Download in Dolby Atmos")
     #endif
+    static let automaticDownloadsOffTitle = text("offline.automaticOff.title", "Turn Off Automatic Downloads?")
+    static let turnOff = text("offline.automaticOff.action", "Turn Off")
+    static func automaticDownloadsOffBody(songs: Int, size: String) -> String {
+        formatted("offline.automaticOff.body", "%1$@ (%2$@) will be removed from this device. Music you downloaded yourself stays.",
+                  readerCount(.tracks, songs), size)
+    }
     static let offlineAutomaticDownloadsOnCellular = text("offline.automaticDownloads.cellular", "Download Over Cellular")
-    static let offlineAutomaticHint = text("offline.automaticHint", "Keep every playlist, and music you add to Library, on this device. With Download Over Cellular off, downloads wait for Wi-Fi unless you choose Download Now.")
     static let offlineDownloads = text("offline.downloads", "Downloads")
     static let offlineStreamingCache = text("offline.streamingCache", "Streaming Cache")
     static let offlineCacheSection = text("offline.cache.section", "Cache")
@@ -97,7 +102,6 @@ enum DulcetStrings {
     static let offlineCache512MB = text("offline.cache.512mb", "512 MB")
     static let offlineCache1GB = text("offline.cache.1gb", "1 GB")
     static let offlineCache2GB = text("offline.cache.2gb", "2 GB")
-    static let offlineCacheHint = text("offline.cache.hint", "Downloaded music stays protected when the streaming cache is cleared.")
     static let offlineClearCache = text("offline.cache.clear", "Clear Streaming Cache")
     static let keepDownload = text("action.download.keep", "Keep Download")
     static let offlineStorage = text("offline.storage", "Storage")
@@ -250,6 +254,7 @@ enum DulcetStrings {
     static let playlistAddedByYou = text("playlist.addedBy.you", "added by you")
     static func playlistAddedBy(_ name: String) -> String { formatted("playlist.addedBy", "added by %@", name) }
     static let playlistDownloadWaiting = text("download.playlist.waiting", "Waiting to Download")
+    static let downloadNotEnoughSpace = text("download.notEnoughSpace", "Not Enough Space")
     static let downloadWaitingForWiFi = text("download.state.waitingForWiFi", "Downloads on Wi-Fi")
     static let downloadNow = text("action.download.now", "Download Now")
     static let downloadQueued = text("download.state.queued", "Queued")
@@ -425,7 +430,6 @@ enum DulcetStrings {
     static let addHTTPSConnection = text("account.connections.add_https", "Add HTTPS Connection")
     static let verifyConnections = text("account.connections.verify", "Verify Connections")
     static let connectionsOfflineDownloads = text("account.connections.offline", "Offline · Your downloads are available")
-    static let connectionsPrivacy = text("account.connections.privacy", "Connections use HTTPS. A remote connection may terminate encryption at your server administrator's proxy, which can read authentication and content.")
     static let savedServers = text("account.savedServers.title", "Servers")
     static let currentServer = text("account.savedServers.current", "Current server")
     static let addServer = text("account.savedServers.add", "Add Server")
@@ -437,11 +441,13 @@ enum DulcetStrings {
     static let tvTextEntryHint = text("account.connect.tv.textEntryHint", "Select a field to enter text with the Apple TV keyboard or a nearby Apple device.")
     static let signOut = text("account.remove.action", "Sign Out")
     static let signOutConfirmationTitle = text("account.remove.confirm.title", "Sign Out of This Server?")
-    static let signOutConfirmationBody = text("account.remove.confirm.body", "Dulcet will delete this account’s Keychain credential and clear its loaded library from this app.")
+    static func signOutConfirmationBody(downloads: Int) -> String {
+        downloads == 1 ? text("account.remove.confirm.body.one", "Its download will be removed from this device.")
+            : formatted("account.remove.confirm.body.many", "Its %@ downloads will be removed from this device.", groupedNumber(downloads))
+    }
     static let signingOut = text("account.remove.progress.title", "Signing out…")
-    static let signingOutBody = text("account.remove.progress.body", "Dulcet is deleting the saved credential before clearing account data.")
     static let signOutErrorTitle = text("account.remove.error.title", "Dulcet Couldn’t Finish Signing Out")
-    static let signOutErrorBody = text("account.remove.error.body", "The account is still connected and its loaded library has not been cleared.")
+    static let signOutErrorBody = text("account.remove.error.body", "You’re still signed in.")
     static let keepAccount = text("account.remove.keep", "Keep Account")
     static func signOutConfirmationTitle(_ address: String) -> String {
         formatted("account.remove.confirm.titleNamed", "Sign Out of %@?", address)
@@ -454,13 +460,8 @@ enum DulcetStrings {
     static let streamingQualityLimitedNetworks = text("settings.streamingQuality.limitedNetworks", "Streaming on Limited Networks")
     static let downloadQualityRow = text("settings.downloadQuality.row", "Downloads")
     static let streamingQualityLimitedFootnote = text("settings.streamingQuality.limitedFootnote", "A limited network is a personal hotspot or Low Data Mode. Changes apply to the next song.")
-    static let streamingQualityFootnote = text("settings.streamingQuality.footnote", "Changes apply to the next song.")
     static let streamingQualityAutomatic = text("settings.streamingQuality.automatic", "Automatic")
     static let streamingQualityAutomaticFootnote = text("settings.streamingQuality.automaticFootnote", "Automatic plays the original when your connection can keep up, and a lighter version when it can't.")
-    static let audioQualityDownloadsFootnote = text("settings.audioQuality.downloadsFootnote", "Changes apply to the next song. Download quality is for new downloads. Songs already on this device stay as they are.")
-    static let audioQualityLimitedDownloadsFootnote = text("settings.audioQuality.limitedDownloadsFootnote", "A limited network is a personal hotspot or Low Data Mode. Changes apply to the next song. Download quality is for new downloads. Songs already on this device stay as they are.")
-    static let audioQualityAutomaticDownloadsFootnote = text("settings.audioQuality.automaticDownloadsFootnote", "Automatic plays the original when your connection can keep up, and a lighter version when it can't. Download quality is for new downloads. Songs already on this device stay as they are.")
-    static let audioQualityOnlyDownloadsFootnote = text("settings.audioQuality.onlyDownloadsFootnote", "Download quality is for new downloads. Songs already on this device stay as they are.")
     static let streamingQualityOriginal = text("settings.streamingQuality.original", "Original")
     static func streamingQualityKbps(_ kbps: Int) -> String {
         formatted("settings.streamingQuality.kbps", "%@ kbps", String(kbps))
@@ -596,7 +597,6 @@ enum DulcetStrings {
     static let crossfadeTitle = text("settings.crossfade.title", "Crossfade")
     static let crossfadeOff = text("settings.crossfade.off", "Off")
     static let equalizer = text("settings.equalizer", "EQ")
-    static let equalizerFootnote = text("settings.equalizerFootnote", "EQ doesn’t apply to songs playing in Dolby Atmos.")
     static let soundCheck = text("settings.soundCheck", "Sound Check")
     static let soundCheckFootnote = text("settings.soundCheckFootnote", "Evens out volume between songs.")
     static let dolbyAtmos = text("settings.dolbyAtmos.title", "Dolby Atmos")
@@ -786,6 +786,7 @@ enum DulcetStrings {
     static let genresChooseOne = text("genres.chooseOne", "Select a Genre")
     static let findInGenres = text("find.genres", "Find in Genres")
     static let artistsChooseOne = text("artists.chooseOne", "Select an Artist")
+    static let allArtists = text("artists.all", "All Artists")
     static let miniPlayerWindow = text("miniPlayer.window", "Mini Player")
     static let miniPlayerNothing = text("miniPlayer.nothing", "Not Playing")
     static let miniPlayerSwitch = text("miniPlayer.switch", "Switch to Mini Player")

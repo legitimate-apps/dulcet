@@ -2,9 +2,15 @@ package com.legitimateapps.dulcet.core
 
 import com.legitimateapps.dulcet.database.DulcetDatabase
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlin.time.ComparableTimeMark
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * My Library on a server that advertises the OpenSubsonic extension `dulcetLibrary` (spec §29.9,
@@ -676,7 +682,8 @@ internal class MyLibrary(
         // and windows' own (a closed search must leave it at zero).
         favourites.addOutcomeListener { outcome ->
             if (outcome.field == MutationField.InLibrary) {
-                changed()
+                // What was tapped shows already. That it arrived can wait a moment, that it was refused can't.
+                if (outcome is MutationOutcome.Saved) changedSoon() else changed()
                 if (outcome is MutationOutcome.Saved) readAfterWrite(outcome)
             }
         }
@@ -696,7 +703,7 @@ internal class MyLibrary(
                 // Gone offline: republish once, so every row's playability and the status say so.
                 // A download change while offline notifies through the reader's local-collections hook.
                 publishedOnline = false
-                changed()
+                changedSoon()
             }
             publishedOnline = reader.online
         }
@@ -819,7 +826,8 @@ internal class MyLibrary(
         refreshRequested = true
         return lock.withLock {
             syncing = true
-            changed()
+            onlyStatusChanged = true
+            try { tellListeners() } finally { onlyStatusChanged = false }
             val outcome = try {
                 refreshLocked()
             } catch (cancelled: CancellationException) {
@@ -834,7 +842,7 @@ internal class MyLibrary(
             }
             lastError = (outcome as? MyLibraryRefreshOutcome.Failed)?.error
             refreshedThisSession = refreshedThisSession || outcome !is MyLibraryRefreshOutcome.Failed
-            changed()
+            changedSoon()
             lastError?.automaticRetryFloorMillis()?.let(reader::readFailedForNow)
             if (outcome !is MyLibraryRefreshOutcome.Failed) reader.scope.launch { guardedSuspend { readArtistPictures() } }
             outcome
@@ -849,7 +857,8 @@ internal class MyLibrary(
      */
     private suspend fun readArtistPictures() {
         if (!reader.online || availability() != MyLibraryAvailability.Available) return
-        val missing = snapshot(MyLibrarySort.RecentlyAdded).artists.filter { it.record.artworkKey == null }
+        soon?.join()
+        val missing = (lastBuilt?.second ?: snapshot(MyLibrarySort.RecentlyAdded)).artists.filter { it.record.artworkKey == null }
             .mapTo(mutableSetOf()) { it.record.rawId }.apply { removeAll(picturesAskedFor) }
         if (missing.isEmpty()) return
         picturesAskedFor += missing
@@ -862,7 +871,7 @@ internal class MyLibrary(
         }
         val artists = parseReaderArtists(sent.response.body).filter { it.rawId in missing }
         reader.cache.writeEntities(CacheWriteStamp(sent.issueSeq, reader.cache.now(), null), CacheEntitySource.ListPage, CacheEntities(artists = artists))
-        if (artists.any { it.artworkKey != null }) changed()
+        if (artists.any { it.artworkKey != null }) changedSoon()
     }
 
     /**
@@ -893,10 +902,29 @@ internal class MyLibrary(
         }
     }
 
+    /**
+     * A read that begins says so with the lists as they stand: building them again takes a large
+     * library a second or more, and what the read brings has them built again when it ends.
+     */
+    private var onlyStatusChanged = false
+    private var lastBuilt: Pair<MyLibrarySort, MyLibrarySnapshot>? = null
+
     /** What the shells draw: every list sorted by [sort], and every item's membership. */
     fun snapshot(sort: MyLibrarySort): MyLibrarySnapshot {
         reader.checkConfined()
-        return guarded(null) { buildSnapshot(sort) } ?: MyLibrarySnapshot(
+        val standing = lastBuilt.takeIf { onlyStatusChanged && it?.first == sort }?.second
+        if (standing != null) {
+            guarded(null) {
+                val state = syncState(store.state())
+                standing.copy(syncState = state, lastError = lastError.takeIf { state != MyLibrarySyncState.Offline })
+            }?.let { return it }
+        }
+        val started = reader.config.monotonic.markNow()
+        val built = guarded(null) { buildSnapshot(sort) }
+        buildTook = started.elapsedNow()
+        builtAt = reader.config.monotonic.markNow()
+        lastBuilt = built?.let { sort to it }
+        return built ?: MyLibrarySnapshot(
             availability(), MyLibrarySyncState.Failed, lastError, null, emptyList(), emptyList(), emptyList(), emptyMap(), emptySet(), emptySet(), false,
         )
     }
@@ -1178,7 +1206,7 @@ internal class MyLibrary(
         changeScheduled = true
         reader.scope.launch {
             changeScheduled = false
-            changed()
+            changedSoon()
         }
     }
 
@@ -1195,11 +1223,40 @@ internal class MyLibrary(
 
     internal fun preferencesChanged() {
         reader.checkConfined()
-        changed()
+        changedSoon()
     }
 
+    /** What someone did shows at once. */
     private fun changed() {
         searchable = null
+        soon?.cancel()
+        soon = null
+        tellListeners()
+    }
+
+    private var soon: Job? = null
+    private var builtAt: ComparableTimeMark? = null
+    private var buildTook = Duration.ZERO
+
+    /**
+     * What the device or the server did shows at once too, unless the lists were built a moment ago:
+     * then everything that comes meanwhile is one change. The larger the library, the longer the moment,
+     * so a first read shows the lists growing without spending its time on building them.
+     */
+    internal fun changedSoon() {
+        reader.checkConfined()
+        searchable = null
+        if (soon != null) return
+        val wait = builtAt?.let { (buildTook * 3).coerceIn(100.milliseconds, 2.seconds) - it.elapsedNow() } ?: Duration.ZERO
+        if (!wait.isPositive()) return changed()
+        soon = reader.scope.launch {
+            delay(wait)
+            soon = null
+            changed()
+        }
+    }
+
+    private fun tellListeners() {
         listeners.toList().forEach { listener -> guarded(Unit) { listener() } }
     }
 
@@ -1258,10 +1315,11 @@ internal class MyLibrary(
         val memberTrackAlbums = songsByAlbum.keys.toSet()
         publishedAlbumTrackIds = tracksOfMemberAlbums
 
+        val cachedAlbums = cache.libraryAlbums()
         val albumIds = members[CacheItemKind.Album].orEmpty() + songsByAlbum.keys
         val albums = albumIds.mapNotNull { id ->
             val explicit = id in members[CacheItemKind.Album].orEmpty()
-            val record = cache.album(id)?.record ?: songsByAlbum[id]?.first()?.record?.let { song ->
+            val record = (cachedAlbums[id] ?: cache.album(id))?.record ?: songsByAlbum[id]?.first()?.record?.let { song ->
                 CacheAlbumRecord(rawId = id, title = song.albumTitle ?: return@let null, credits = song.credits, artworkKey = song.artworkKey)
             } ?: return@mapNotNull null
             val albumMemberSongs = songsByAlbum[id].orEmpty()
@@ -1293,30 +1351,21 @@ internal class MyLibrary(
             MyLibraryArtist(record, id in members[CacheItemKind.Artist].orEmpty(), id in artistPending, rank, addedAt = addedAt(rank))
         }
 
-        val syncState = when {
-            syncing -> MyLibrarySyncState.Syncing
-            // Offline is not a failure: the lists are the device's, and the shells say "You're
-            // offline" rather than "Couldn't refresh" (§16.14).
-            !reader.online -> MyLibrarySyncState.Offline
-            lastError != null -> MyLibrarySyncState.Failed
-            state?.complete != true -> MyLibrarySyncState.Never
-            refreshedThisSession -> MyLibrarySyncState.Current
-            else -> MyLibrarySyncState.Cached
-        }
+        val syncState = syncState(state)
         return MyLibrarySnapshot(
             availability = availability,
             syncState = syncState,
             lastError = if (syncState == MyLibrarySyncState.Offline) null else lastError,
             lastReadAtWall = state?.readAtWall,
-            albums = ordered(sort, albums.sortedWith(order(sort, { it.rank }, { it.record.title }, { it.record.rawId }, stripArticles = true)), "myLibrary.albums", { it.record.rawId }, { it.rank }) { entry ->
+            albums = ordered(sort, albums, "myLibrary.albums", { it.record.title }, stripArticles = true, { it.record.rawId }, { it.rank }) { entry ->
                 val r = entry.record
                 LibraryItem.Album(r.rawId, r.title, r.credits.firstOrNull()?.name, r.credits.firstOrNull()?.artistRawId, r.year, r.genre, r.durationMilliseconds, r.songCount, r.artworkKey, r.userState.starred, r.userState.userRating, r.userState.playCount, false, r.releaseTypes, r.originalReleaseDate, discographyGroup(r.releaseTypes), r.releaseDate)
             },
-            artists = ordered(sort, artists.sortedWith(order(sort, { it.rank }, { it.record.name }, { it.record.rawId }, stripArticles = true)), "myLibrary.artists", { it.record.rawId }, { it.rank }) { entry ->
+            artists = ordered(sort, artists, "myLibrary.artists", { it.record.name }, stripArticles = true, { it.record.rawId }, { it.rank }) { entry ->
                 val r = entry.record
                 LibraryItem.Artist(r.rawId, r.name, r.albumCount, r.artworkKey, r.userState.starred, r.userState.userRating)
             },
-            songs = ordered(sort, songs.sortedWith(order(sort, { it.rank }, { it.record.title }, { it.record.rawId }, stripArticles = false)), "myLibrary.songs", { it.record.rawId }, { it.rank }) { entry ->
+            songs = ordered(sort, songs, "myLibrary.songs", { it.record.title }, stripArticles = false, { it.record.rawId }, { it.rank }) { entry ->
                 val r = entry.record
                 LibraryItem.Track(r.rawId, r.title, r.albumRawId, r.albumTitle, r.credits.firstOrNull()?.name, r.credits.firstOrNull()?.artistRawId, r.discNumber, r.trackNumber, r.durationMilliseconds, r.sourceContainer, r.artworkKey, r.userState.starred, r.userState.userRating, r.userState.playCount, reader.trackPlayability(r.rawId, downloads.local), false, atmos = r.atmos,
                 trackGainDb = r.trackGainDb, trackPeak = r.trackPeak, genre = r.genre, played = r.userState.played)
@@ -1338,14 +1387,23 @@ internal class MyLibrary(
         )
     }
 
+    private fun syncState(state: MyLibraryState?): MyLibrarySyncState = when {
+        syncing -> MyLibrarySyncState.Syncing
+        // Offline is not a failure: the lists are the device's, and the shells say "You're
+        // offline" rather than "Couldn't refresh" (§16.14).
+        !reader.online -> MyLibrarySyncState.Offline
+        lastError != null -> MyLibrarySyncState.Failed
+        state?.complete != true -> MyLibrarySyncState.Never
+        refreshedThisSession -> MyLibrarySyncState.Current
+        else -> MyLibrarySyncState.Cached
+    }
+
     /** Recently Added is newest first whatever order and filter were chosen on the pages of one kind. */
     private fun <T> ordered(
-        sort: MyLibrarySort, items: List<T>, category: String, id: (T) -> String, rank: (T) -> Long, item: (T) -> LibraryItem,
-    ): List<T> = if (sort == MyLibrarySort.RecentlyAdded) items else reader.applyMyLibraryCategory(items, category, id, rank, item = item)
-
-    private fun <T> order(sort: MyLibrarySort, rank: (T) -> Long, name: (T) -> String, id: (T) -> String, stripArticles: Boolean): Comparator<T> = when (sort) {
-        MyLibrarySort.RecentlyAdded -> compareByDescending<T> { rank(it) }.thenBy { id(it) }
-        MyLibrarySort.Alphabetical -> compareBy<T> { catalogSortKey(name(it), stripArticles = stripArticles) }.thenBy { id(it) }
+        sort: MyLibrarySort, items: List<T>, category: String, name: (T) -> String, stripArticles: Boolean, id: (T) -> String, rank: (T) -> Long, item: (T) -> LibraryItem,
+    ): List<T> = when (sort) {
+        MyLibrarySort.RecentlyAdded -> items.sortedWith(compareByDescending<T> { rank(it) }.thenBy { id(it) })
+        MyLibrarySort.Alphabetical -> reader.applyMyLibraryCategory(items, category, name, stripArticles, id, rank, item = item)
     }
 
     private inline fun <T> guarded(fallback: T, block: () -> T): T = try {

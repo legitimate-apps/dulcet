@@ -318,11 +318,13 @@ private struct DulcetSupportOfferRow: View {
 }
 
 /// The app's own icon, whichever channel this is; nothing where the bundle carries none.
-private struct DulcetAppIcon: View {
+struct DulcetAppIcon: View {
+    var size = DulcetMetrics.appIconSize
+
     var body: some View {
         icon?
             .resizable()
-            .frame(width: DulcetMetrics.appIconSize, height: DulcetMetrics.appIconSize)
+            .frame(width: size, height: size)
 #if os(iOS)
             .clipShape(RoundedRectangle(cornerRadius: DulcetMetrics.appIconCornerRadius, style: .continuous))
 #endif

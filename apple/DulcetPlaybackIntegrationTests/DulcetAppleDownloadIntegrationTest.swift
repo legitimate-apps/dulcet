@@ -2970,7 +2970,7 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         let container = try XCTUnwrap(track.sourceContainer)
         let coreContainer: AudioContainer = switch container {
         case .mp3: .mp3; case .mp4: .mp4; case .wav: .wav
-        case .flac: .flac; case .ogg: .ogg; case .adtsAAC: .adtsaac
+        case .flac: .flac; case .ogg: .ogg; case .adtsAAC: .adtsaac; case .other: .other
         }
         let resolved: DulcetPlaybackPlan? = await withCheckedContinuation { continuation in
             _ = wire.startResolve(request: PlaybackResolveRequest(

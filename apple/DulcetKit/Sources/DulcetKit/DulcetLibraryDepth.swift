@@ -603,11 +603,11 @@ struct DulcetDownloadedPage: View {
     @ViewBuilder
     private func songList(_ model: DulcetLibraryWindowModel) -> some View {
 #if os(iOS)
-        DulcetReaderListRows(model: model, emptyState: Self.emptyState) { window in
+        DulcetReaderListRows(model: model, emptyState: Self.emptyState()) { window in
             downloadedSongRows(window, model: model)
         }
 #else
-        DulcetReaderListBody(model: model, emptyState: Self.emptyState) { window in
+        DulcetReaderListBody(model: model, emptyState: Self.emptyState()) { window in
             LazyVStack(alignment: .leading, spacing: 0) {
                 downloadedSongRows(window, model: model)
             }
@@ -626,8 +626,10 @@ struct DulcetDownloadedPage: View {
         }
     }
 
-    static let emptyState = DulcetReaderEmptyState(title: DulcetStrings.downloadedEmptyTitle,
-        hint: nil, systemImage: "arrow.down.circle")
+    static func emptyState(lacksSpace: Bool = false) -> DulcetReaderEmptyState {
+        DulcetReaderEmptyState(title: lacksSpace ? DulcetStrings.downloadNotEnoughSpace : DulcetStrings.downloadedEmptyTitle,
+                               hint: nil, systemImage: "arrow.down.circle")
+    }
 }
 
 /// Downloaded albums or playlists as tiles, artists as rows.
@@ -637,7 +639,7 @@ struct DulcetDownloadedCollection: View {
 
     var body: some View {
         DulcetReaderScreen(query: section.query) { model in
-            DulcetReaderListBody(model: model, emptyState: DulcetDownloadedPage.emptyState) { window in
+            DulcetReaderListBody(model: model, emptyState: DulcetDownloadedPage.emptyState()) { window in
                 if section == .artists {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(window.items.enumerated()), id: \.element.id) { index, item in
@@ -796,6 +798,13 @@ struct DulcetArtistTopSongsPage: View {
             }
             .dulcetSongRowSeparator(above: index > 0, songRowShowingIndex: true, artwork: true)
         }
+    }
+}
+
+extension DulcetLibraryWindow {
+    /// An artist's "9 releases": the server's number, or how many the page lists when it lists all of them.
+    var releaseCountLabel: String? {
+        DulcetArtistDiscography.releaseCountLabel(coverage == .open ? [] : items.filter { $0.kind == .album }, publishedCount: header?.albumCount)
     }
 }
 

@@ -60,6 +60,24 @@ public struct DulcetRootView: View {
         return nil
     }
 
+#if os(macOS)
+    private var macColumns: some View {
+        NavigationSplitView {
+            DulcetMacSidebar(store: store)
+        } detail: {
+            // The Mac's now-playing bar floats over the detail column as glass, and
+            // the sidebar keeps the window's full height beside it.
+            DulcetMacSetSize { DulcetDestinationStack(store: store, barPlacement: .detailColumn) }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { store.pageColumn = $0 }
+        }
+        .navigationSplitViewStyle(.balanced)
+        .modifier(DulcetMacSidePanelColumn(store: store))
+        .modifier(DulcetMacStandingPlayerBar(store: store))
+        .dulcetForeground(.primaryTextOnWindow)
+        .dulcetPlaybackFeedback(store: store)
+    }
+#endif
+
     public var body: some View {
 #if os(macOS)
         DulcetMacSetSize(smallest: DulcetMetrics.macSmallestWindow) {
@@ -68,19 +86,11 @@ public struct DulcetRootView: View {
             } else {
                 ZStack {
                     Color.dulcetWindow.ignoresSafeArea()
-                    NavigationSplitView {
-                        DulcetMacSidebar(store: store)
-                    } detail: {
-                        // The Mac's now-playing bar floats over the detail column as glass, and
-                        // the sidebar keeps the window's full height beside it.
-                        DulcetMacSetSize { DulcetDestinationStack(store: store, barPlacement: .detailColumn) }
-                            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { store.pageColumn = $0 }
+                    if store.showsOnlySignIn {
+                        DulcetAccountConnectionView(store: store).dulcetMacTitleHeadsPage()
+                    } else {
+                        macColumns
                     }
-                    .navigationSplitViewStyle(.balanced)
-                    .modifier(DulcetMacSidePanelColumn(store: store))
-                    .modifier(DulcetMacStandingPlayerBar(store: store))
-                    .dulcetForeground(.primaryTextOnWindow)
-                    .dulcetPlaybackFeedback(store: store)
                 }
             }
         }
@@ -1329,10 +1339,10 @@ struct DulcetDestinationStack: View {
     private var destination: DulcetSidebarDestination { tab ?? store.selectedDestination }
     private var showing: Bool { tab.map { $0 == store.selectedDestination } ?? true }
 
+    private var showsLibraryPages: Bool { [.listenNow, .library, .browse, .radio].contains(destination) }
+
     /// Whether the reader draws this destination's root.
-    private var usesReader: Bool {
-        [.listenNow, .library, .browse, .radio].contains(destination) && store.readerOwnsLibrary
-    }
+    private var usesReader: Bool { showsLibraryPages && store.readerOwnsLibrary }
 
     /// Whether this stack's path is the store's reader stack for its destination: the reader's
     /// own destinations, and Search where it keeps the pages its results open. Search's root is
@@ -1406,7 +1416,8 @@ struct DulcetDestinationStack: View {
             .modifier(DulcetMacShowsPageBar())
             .modifier(DulcetMacPlayerBackButton(store: store))
 #endif
-            .modifier(DulcetRootTitle(isEnabled: usesReader))
+            // Also without an account: a bar whose title changes its kind while it is up leaves the title small.
+            .modifier(DulcetRootTitle(isEnabled: showsLibraryPages))
             .allowsHitTesting(showing)
             .modifier(bar(drawsNotices: showing && showsRoot))
             .navigationDestination(for: StackRoute.self) { path in
