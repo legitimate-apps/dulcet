@@ -1851,7 +1851,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// stop too, or the audio would keep playing under a stopped presentation.
     /// `asksServer` for Next and Previous: with nothing further on this device the queue moves to
     /// the next song anyway and asks for it, and a skip while playing then waits out a dropout as
-    /// a song reached by itself does, rather than ending the music.
+    /// a song reached by itself does, rather than ending the music. In a dead spot the app often learns
+    /// only from this very start that the server is away.
     private func startOrStop(_ transition: ApplePlaybackQueueTransitionDto, asksServer: Bool = false) {
         if transition.startDirective == nil, transition.snapshot?.currentSession == nil {
             retireStart()
@@ -1862,7 +1863,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         let plays = transition.startDirective?.shouldAutoPlay == true
         start(transition.startDirective, allowsUnavailableServerProbe: asksServer && permitsRemoteProbe,
             presentsPausedSelection: transition.startDirective?.shouldAutoPlay == false,
-            continuingAtBoundary: asksServer && plays && !serverAvailable)
+            continuingAtBoundary: asksServer && plays)
     }
 
     /// The engine holds the next song open, at the quality wanted now, and nothing about the current
@@ -4810,7 +4811,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// its confirmed position once the network answers (spec §12.9), the way Music carries on
     /// after a dropout. An enrolled account may also move to another admitted route. Every other
     /// account -- one address, plain http on a home network among them -- recovers a song that
-    /// had begun playing, its naturally reached successor (including a failed metadata read),
+    /// had begun playing, its naturally reached successor (including a failed metadata read), a
+    /// song that Next or Previous went to while the music played,
     /// and a recovery that has begun. A first explicit start on a single address reports its
     /// failure normally. A certificate failure only recovers where another route exists.
     private func canRecoverRoute(attemptID: String, error: DulcetPlaybackFailure, afterProgress: Bool = false) -> Bool {

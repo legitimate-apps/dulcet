@@ -2217,8 +2217,8 @@ Listing route and interruption events is not a policy. The normative policy:
   (progressive) read is never asked again, and a stream that has answered no read fails at once.
   A loss that outlasts the loader's budget or fails on a progressive stream hands off to route
   recovery: it restarts the entry at the confirmed position (a transcode at that position only
-  with `transcodeOffset`, §12.5), for enrolled accounts and, once the song has played, for
-  single-address accounts, and a returning network, topology change, or server answer wakes a
+  with `transcodeOffset`, §12.5), for enrolled accounts and, once the song has played, or was reached by
+  itself or by Next or Previous while the music played (2026-12-24), for single-address accounts, and a returning network, topology change, or server answer wakes a
   waiting recovery at once. For real connectivity loss, route recovery ramps through 2, 4 and
   8 s, probes every 15 s through 10 minutes, backs off to 60 s probes after 10 minutes, and
   stops at 30 minutes (monotonic, never persisted), failing into the normal visible playback
@@ -8901,6 +8901,8 @@ argue against the recorded rationale — not as filling in a blank.
 §12.10).** OBSERVED on an iPhone 11 Pro Max in CarPlay: a 502 from the proxy 35 s before a song's turn threw the
 prepared song away, nothing asked for it again, and silence followed the song before it. In a dead spot of 178 s the
 app gave up the audio session 10 s after a song had ended and emptied the car's display until the next one could play.
+OBSERVED later that evening on the same phone, on a server with one address that went silent: a song reached by Next was
+given up after its first 60 s and stood there paused after the server was back. It waits now as a song reached by itself does.
 **2026-12-24 — Genre stations look for new songs by the artists at home in the genre (§29.4.2).** The
 rule before asked that 0.4 of an artist's tags be the genre. Songs carry many tags, so OBSERVED on a copy of a 44,051-song
 library 183 of 263 genre stations had no artist to look by, Dance-Pop, Disco and Synth-Pop among them, and brought no new

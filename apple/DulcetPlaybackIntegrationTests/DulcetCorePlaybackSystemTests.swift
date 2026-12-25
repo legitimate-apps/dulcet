@@ -1172,6 +1172,30 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
     }
 
     /// The same while the first try still runs, once the phone itself has found no network.
+    /// Next in a dead spot, on a server with one address: the song waits and starts when the server is back.
+    func testNextWhilePlayingWaitsForAServerFoundAwayByThatStart() async throws {
+        let fixture = makeFixture(tracks: ["a", "b"])
+        var delays: [Int64] = []
+        fixture.controller.routeRecoverySleep = { delay in
+            delays.append(delay)
+            if delay > 0 { try await Task.sleep(for: .seconds(120)) }
+        }
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let first = try await fixture.waitForPrepare(rawID: "a")
+        fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+        fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.isPlaying == true }
+        fixture.controller.send(.next)
+        let next = try await fixture.waitForPrepare(rawID: "b", after: 1)
+        fixture.emit(.failedBeforeStart(attemptID: next, error: .transport))
+        await fixture.waitFor { delays == [2_000] }
+        XCTAssertEqual(delays, [2_000])
+        XCTAssertNotEqual(fixture.controller.currentPresentation.status, .failed)
+        fixture.controller.setServerAvailable(true)
+        let retry = try await fixture.waitForPrepare(rawID: "b", after: 2)
+        XCTAssertNotEqual(retry, next)
+    }
+
     func testNextDuringTheFirstSignInWaitsWithNoNetworkToo() async throws {
         let fixture = makeFixture(tracks: ["a", "b"], downloadController: EmptyLocalDownloads(), configuresAccount: false)
         defer { fixture.controller.disconnect(); fixture.queue.close() }
