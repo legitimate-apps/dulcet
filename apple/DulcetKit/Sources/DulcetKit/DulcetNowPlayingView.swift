@@ -523,8 +523,8 @@ struct DulcetNowPlayingView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
                     if showsPanel { compactIdentity } else {
-                        // Like the small header, it stops growing where Play would leave the screen.
-                        trackIdentity(alignment: .leading).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                        // Like the small header, it stops growing where the controls would leave the screen.
+                        trackIdentity(alignment: .leading, actionsBeside: true).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                     }
                     oneColumnControls
                 }
@@ -992,17 +992,18 @@ struct DulcetNowPlayingView: View {
         player.isPlaying || presentation == .destination || reduceMotion ? 1 : DulcetPlayerCover.pausedScale
     }
 
-    private func trackIdentity(alignment: HorizontalAlignment) -> some View {
-        VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
+    private func trackIdentity(alignment: HorizontalAlignment, actionsBeside: Bool = false) -> some View {
+        let actionsBeside = actionsBeside || !dynamicTypeSize.isAccessibilitySize
+        return VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
 #if os(iOS) || os(macOS)
             // A row of its own: the cover gives way for it where there is no room to spare.
             DulcetListeningLine()
 #endif
             HStack(spacing: DulcetSpacing.sm) {
                 identityText
-                if !dynamicTypeSize.isAccessibilitySize { identityActions }
+                if actionsBeside { identityActions }
             }
-            if dynamicTypeSize.isAccessibilitySize { identityActions }
+            if !actionsBeside { identityActions }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
 #if os(tvOS)
