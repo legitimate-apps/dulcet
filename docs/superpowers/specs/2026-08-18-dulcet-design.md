@@ -5393,7 +5393,9 @@ a download: on a slow line they are why it waits (Android's player doesn't repor
 lost ping changes nothing, and a request still out after an answer is asked for again after 6, 12 and
 24 s. While the server is away, songs that aren't downloaded read as unavailable, every screen says
 `failed(unreachable)` over what it has, one with nothing to show is `unavailable` although its read is
-still out, covers are looked for on the device only, and a `ping` goes out every 4 s. The first answer
+still out, covers are looked for on the device only, and a `ping` goes out every 4 s for two minutes
+and then backs off up to 30 s (a returning network asks at once). Foreground recovery retries likewise
+stay at up to 3 s for the first two minutes and then grow to 30 s. The first answer
 ends all of it; where the way back leads through a reconnect, or the address in use has just failed and
 is being rested, it takes as long as those do.
 

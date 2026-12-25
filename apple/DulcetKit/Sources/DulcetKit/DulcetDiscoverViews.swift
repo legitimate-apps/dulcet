@@ -69,6 +69,7 @@ struct DulcetDiscoverDetailView: View {
     @State private var model: DulcetDiscoverModel
     @State private var detail: DulcetDiscoverDetailModel
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(DulcetPresentationStore.self) private var presentationStore: DulcetPresentationStore?
     @State private var pageWidth: CGFloat = 0
     @State private var titleAboveViewport = false
@@ -172,11 +173,13 @@ struct DulcetDiscoverDetailView: View {
             DulcetUIProofMarkers.record("discover-player-bar-required:\(required == true)")
         }
         .dulcetPageBarItem(.more, isShown: item?.kind == "album" && !albumReferences.isEmpty) { albumMore }
-        .task(id: isWaiting) {
-            guard isWaiting else { return }
+        .task(id: isWaiting && scenePhase == .active) {
+            guard isWaiting && scenePhase == .active else { return }
             defer { model.reader.closeWishlist() }
-            // What was asked for can arrive while the page is open.
-            while isWaiting, (try? await Task.sleep(for: .seconds(30))) != nil { model.reader.refreshWishlist(.init()) }
+            // What was asked for can arrive while the page is open and the app is in front.
+            while isWaiting && scenePhase == .active, (try? await Task.sleep(for: .seconds(30))) != nil {
+                model.reader.refreshWishlist(.init())
+            }
         }
         .onChange(of: arrivals) { old, new in if !new.subtracting(old).isEmpty { detail.load(destination) } }
         .onAppear {

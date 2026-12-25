@@ -320,6 +320,7 @@ public final class DulcetLibrarySession {
     /// grants the locked app a bounded retry budget.
     @ObservationIgnored private var recoveryRetry: (any DulcetLibraryReaderCancellable)?
     @ObservationIgnored private var recoveryDelay: Duration = .seconds(1)
+    @ObservationIgnored private var recoveryElapsed: Duration = .zero
     @ObservationIgnored private var backgroundRecoveryRetries = 0
     /// Screens whose reads got no answer. An answered reconnect does not clear a screen: the server
     /// answered that, and the screen failed again.
@@ -1093,6 +1094,7 @@ public final class DulcetLibrarySession {
         recoveryRetry?.cancel()
         recoveryRetry = nil
         recoveryDelay = .seconds(1)
+        recoveryElapsed = .zero
         backgroundRecoveryRetries = 0
         failedWindowReconnectRearms = 0
     }
@@ -1177,10 +1179,12 @@ public final class DulcetLibrarySession {
         return isForeground || backgroundRecoveryRetries > 0
     }
 
+    private static let promptRecoveryDuration: Duration = .seconds(120)
+
     private func scheduleRecoveryRetry(after slow: Duration? = nil) {
         guard canRetryConnection(), lastReachable == true, heldUnreachable == nil,
               mode == .connected, !serverIdentityRejected else { return }
-        let wait = slow ?? recoveryDelay
+        let wait = slow ?? (isOnlyInCar ? min(recoveryDelay, .seconds(12)) : recoveryDelay)
         if let recoveryRetry {
             // A screen's slow retry never holds back one the connection or playback needs sooner.
             guard wait < recoveryRetryWait else { return }
@@ -1188,10 +1192,13 @@ public final class DulcetLibrarySession {
         }
         let generation = readerGeneration
         recoveryRetryWait = wait
-        // A server can restart on the same path. Leave time within the five-second recovery
-        // target for the reconnect and revalidation even when earlier retries all failed.
-        // In the car behind a locked phone the music needs what a weak line carries.
-        if slow == nil { recoveryDelay = min(recoveryDelay * 2, isOnlyInCar ? .seconds(12) : .seconds(3)) }
+        // Stay up to 3 s for the first two minutes on the phone, then grow to 30 s; in the car stay at 12 s.
+        if slow == nil {
+            recoveryElapsed += wait
+            let cap: Duration = isOnlyInCar ? .seconds(12)
+                : (recoveryElapsed >= Self.promptRecoveryDuration ? .seconds(30) : .seconds(3))
+            recoveryDelay = min(recoveryDelay * 2, cap)
+        }
         recoveryRetry = delays.schedule(after: wait) { [weak self] in
             guard let self else { return }
             self.recoveryRetry = nil

@@ -375,24 +375,34 @@ internal class LibraryReader(
 
     /**
      * While the server stays unreachable, the app in the foreground and the platform reporting a path: a `ping` after
-     * [LibraryReaderConfig.reconnectRetryInitialMillis], then one every [LibraryReaderConfig.serverProbeMaxMillis], out
-     * before the last has given up, since a phone in a car has its line back any moment; and one at once when something
-     * else of the server's arrives. Any answered request clears the flag ([issue]) and ends this; so does the background
-     * ([setForeground]).
+     * [LibraryReaderConfig.reconnectRetryInitialMillis], then every [LibraryReaderConfig.serverProbeMaxMillis] for
+     * [LibraryReaderConfig.serverProbeSlowAfter], after which the wait doubles up to
+     * [LibraryReaderConfig.serverProbeSlowMaxMillis]. A returning network asks at once and resets the wait; anything
+     * else from the server also wakes it, and any answered request clears the flag ([issue]) and ends this, as does
+     * leaving the foreground ([setForeground]).
      */
     private suspend fun askUntilBack(): Unit = coroutineScope {
         var wait = config.reconnectRetryInitialMillis
+        var started = config.monotonic.markNow()
         while (foreground && online && serverUnreachable) {
             val heard = ConnectionNetworkEvents.heardCount()
+            val gen = ConnectionNetworkEvents.generation()
             var left = wait
-            while (left > 0 && ConnectionNetworkEvents.heardCount() == heard) {
+            while (left > 0 && ConnectionNetworkEvents.heardCount() == heard && ConnectionNetworkEvents.generation() == gen) {
                 val step = minOf(left, SILENCE_STEP_MILLIS)
                 delay(step)
                 left -= step
             }
             // The ping's own answer has cleared the flag by then. Other bytes, which can answer for it, clear nothing.
             launch { if (serverAnswersPing() == true) setServerUnreachable(false, republish = true) }
-            wait = config.serverProbeMaxMillis
+            wait = if (ConnectionNetworkEvents.generation() != gen) {
+                started = config.monotonic.markNow()
+                config.reconnectRetryInitialMillis
+            } else if (started.elapsedNow() >= config.serverProbeSlowAfter) {
+                minOf(maxOf(wait * 2, config.serverProbeMaxMillis), config.serverProbeSlowMaxMillis)
+            } else {
+                config.serverProbeMaxMillis
+            }
         }
     }
 
@@ -2031,6 +2041,8 @@ internal data class LibraryReaderConfig(
     val serverProbeTimeoutMillis: Long = 6_000,
     val serverProbeAgainMillis: Long = 3_000,
     val serverProbeMaxMillis: Long = 4_000,
+    val serverProbeSlowAfter: Duration = 2.minutes,
+    val serverProbeSlowMaxMillis: Long = 30_000,
 ) {
     init {
         require(pageSize in 1..500)
@@ -2042,7 +2054,7 @@ internal data class LibraryReaderConfig(
         require(epochIntervalMillis > 0 && scanWatchMillis > 0)
         require(reconnectRetryInitialMillis > 0 && reconnectRetryMaxMillis >= reconnectRetryInitialMillis)
         require(silentRequestMillis > 0 && serverProbeAgainMillis > 0)
-        require(serverProbeTimeoutMillis > 0 && serverProbeMaxMillis > 0)
+        require(serverProbeTimeoutMillis > 0 && serverProbeMaxMillis > 0 && serverProbeSlowMaxMillis >= serverProbeMaxMillis)
     }
 }
 
