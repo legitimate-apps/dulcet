@@ -227,7 +227,8 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
      * one, or all of them in Discovery. [mine] answers with that many of the library's first songs for
      * it, [artists] with those an artist's or a genre's station is about. It opens with a song of the
      * library's, so nobody waits for a service when they press play. As long as a station's first new
-     * songs are still being looked for its pages are short, so the app soon asks for the next one. While there
+     * songs are still being looked for its pages are short, a single song where the first page is out and
+     * none is found yet, so the app soon asks for the next and the new ones come right after what it has. While there
      * are too few new songs to have, Discovery too goes on with the library's between them.
      */
     fun station(userId: String, station: String, session: String, seed: Long, offset: Int, size: Int, artists: () -> List<TasteArtist>, mine: (Int) -> List<String>): List<String> {
@@ -240,7 +241,7 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         return synchronized(songs) {
             if (songs.size < offset + size) {
                 val found = if (quiet(userId)) emptyList() else finder.picks(userId, pool)
-                val end = offset + if (found.isEmpty() && finder.searching(userId, pool)) minOf(size, FIRST) else size
+                val end = offset + if (found.size < size && finder.searching(userId, pool)) minOf(size, if (offset == 0 || found.isNotEmpty()) FIRST else 1) else size
                 val by = found.associate { it.id to it.artist }
                 val given = songs.filterTo(HashSet(), ::isId)
                 val lately = songs.takeLast(8).mapNotNullTo(HashSet(), by::get)
