@@ -85,6 +85,29 @@ class LibraryAlbumSongsTest {
     }
 
     @Test
+    fun `offline removal with removedAgo keeps artists, playlists, vanished ids and albumSongs-false items added again since`() = library { call ->
+        val alice = ctx.users.create("alice", "password", false)
+        val bob = ctx.users.create("bob", "password", false)
+        artist("A", "00000000-0000-4000-8000-000000000001")
+        artist("B", "00000000-0000-4000-8000-000000000002")
+        album("Rec", "A", songs = 2)
+        val now = System.currentTimeMillis()
+        ctx.db.write {
+            execute("INSERT INTO playlist(id,owner_id,name,public,created,changed) VALUES('pl-new',?,'New',1,1000,1000)", bob.id)
+            execute("INSERT INTO playlist(id,owner_id,name,public,created,changed) VALUES('pl-old',?,'Old',1,1000,1000)", bob.id)
+        }
+        // Items added recently (after the offline removal ten minutes ago) vs long ago.
+        add(alice, "artist", "A", at = now - 60_000); add(alice, "artist", "B", at = 3_000)
+        add(alice, "playlist", "pl-new", at = now - 60_000); add(alice, "playlist", "pl-old", at = 3_000)
+        add(alice, "song", "Rec/1", at = now - 60_000); add(alice, "song", "Rec/2", at = 3_000)
+        add(alice, "song", "vanished-new", at = now - 60_000); add(alice, "song", "vanished-old", at = 3_000)
+
+        call("removeFromDulcetLibrary", arrayOf("artistId" to "A", "artistId" to "B", "playlistId" to "pl-new", "playlistId" to "pl-old", "id" to "Rec/1", "id" to "Rec/2", "id" to "vanished-new", "id" to "vanished-old", "removedAgo" to "600000"))
+        val kept = ctx.db.read { query("SELECT item_type,item_id FROM library_item WHERE user_id=? ORDER BY item_type,item_id", alice.id) { "${it.string("item_type")} ${it.string("item_id")}" } }
+        assertEquals(listOf("artist A", "playlist pl-new", "song Rec/1", "song vanished-new"), kept)
+    }
+
+    @Test
     fun `a scan that adds or swaps a song of an added album changes what a client compares`() = testApplication {
         val ctx = Fixtures.context(createTempDirectory("library-scan"))
         val folder = ctx.config.musicFolder.resolve("A/Record")
