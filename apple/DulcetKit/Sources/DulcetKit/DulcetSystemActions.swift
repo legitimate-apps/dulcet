@@ -13,7 +13,7 @@ public final class DulcetSystemActions {
             switch self {
             case .connect: "Open Dulcet and connect your music server first."
             case .nothingPlaying: "There is no song in the current queue."
-            case .notFound: "No matching music was found. Try a more specific name."
+            case .notFound: "I couldn't find that in your music."
             case .ambiguous: "Several items have that name. Choose one in Dulcet."
             case .unavailable: "That music or action is unavailable right now. Open Dulcet to try again."
             case .changedAccount: "The active account changed. Try again."
@@ -36,7 +36,8 @@ public final class DulcetSystemActions {
         if !favourite, !session.setFavourite(target, favourite: true) { throw Failure.unavailable }
     }
 
-    public func window(_ query: DulcetLibraryQuery, minimumCount: Int = 0) async throws -> DulcetLibraryWindow {
+    /// `patience`: how many twentieths of a second it may take.
+    public func window(_ query: DulcetLibraryQuery, minimumCount: Int = 0, patience: Int = 300) async throws -> DulcetLibraryWindow {
         let session = try await readySession()
         let generation = session.readerGeneration
         var latest: DulcetLibraryWindow?
@@ -44,7 +45,7 @@ public final class DulcetSystemActions {
         let subscription = reader.subscribeWindow(query) { latest = $0 }
         defer { subscription.close() }
         var extendedCount: Int?
-        for _ in 0..<300 {
+        for _ in 0..<patience {
             try Task.checkCancellation()
             guard session.readerGeneration == generation else { throw Failure.changedAccount }
             if let latest {
@@ -105,48 +106,10 @@ public final class DulcetSystemActions {
         throw Failure.unavailable
     }
 
-    public func play(kind: DulcetReaderItemKind, name: String) async throws {
-        let session = try await readySession()
-        let generation = session.readerGeneration
-        if kind == .playlist {
-            let list = try await window(.playlists)
-            let matches = list.items.filter { Self.sameName($0.title ?? "", name) }
-            guard matches.count == 1, let item = matches.first else {
-                throw matches.isEmpty ? Failure.notFound : Failure.ambiguous
-            }
-            try await play(item)
-            return
-        }
-        var latest: DulcetReaderSearchPublication?
-        guard let subscription = session.subscribeSearch(onPublication: { latest = $0 }) else { throw Failure.connect }
-        defer { subscription.close() }
-        subscription.updateQuery(name)
-        for _ in 0..<300 {
-            try Task.checkCancellation()
-            guard generation == session.readerGeneration else { throw Failure.changedAccount }
-            if let latest, latest.query == name,
-               latest.scope != .deviceWhileServerPending || !latest.serverPending {
-                let matches = latest.rows.filter {
-                    $0.result.kind.rawValue == kind.rawValue && Self.sameName($0.result.title, name)
-                }
-                guard matches.count == 1, let row = matches.first else {
-                    throw matches.isEmpty ? Failure.notFound : Failure.ambiguous
-                }
-                switch kind {
-                case .album: try await playContainer(.album(rawID: row.id.rawID), name: row.result.title, kind: .album, id: row.id)
-                case .artist:
-                    let artist = try await window(.artist(rawID: row.id.rawID))
-                    try await playArtist(artist, name: row.result.title, id: row.id)
-                case .track:
-                    guard !row.isUnavailableOffline, let track = row.result.playableTrack else { throw Failure.unavailable }
-                    try enqueue([track], kind: .search, name: row.result.title, id: nil)
-                default: throw Failure.unavailable
-                }
-                return
-            }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        throw Failure.unavailable
+    /// Shortcuts names the kind apart from the name.
+    public func play(kind: DulcetSpokenRequest.Kind, name: String) async throws {
+        guard let match = try await find([.init(name: name, kind: kind)]) else { throw Failure.notFound }
+        try await play(match)
     }
 
     /// A song tapped in a list plays that list from there, as it does in the app: the rest of the
@@ -222,9 +185,9 @@ public final class DulcetSystemActions {
         guard store.snapshot.nowPlaying?.stationID == station.key else { throw Failure.unavailable }
     }
 
-    public func playFavourites() async throws {
+    public func playFavourites(shuffle: Bool = false) async throws {
         let publication = try await window(.favourites)
-        try enqueue(publication.playableTracks, kind: .library, name: DulcetStrings.readerFavorites, id: nil)
+        try enqueue(publication.playableTracks, kind: .library, name: DulcetStrings.readerFavorites, id: nil, shuffle: shuffle)
     }
 
     public func addCurrent(toPlaylist name: String) async throws {
@@ -250,7 +213,7 @@ public final class DulcetSystemActions {
         throw Failure.unavailable
     }
 
-    private func readySession() async throws -> DulcetLibrarySession {
+    func readySession() async throws -> DulcetLibrarySession {
         var prepared = false
         for _ in 0..<200 {
             try Task.checkCancellation()
@@ -266,7 +229,7 @@ public final class DulcetSystemActions {
         throw Failure.connect
     }
 
-    private func playContainer(_ query: DulcetLibraryQuery, name: String, kind: DulcetPlaybackQueueSourceKind, id: DulcetProviderItemID, shuffle: Bool = false) async throws {
+    func playContainer(_ query: DulcetLibraryQuery, name: String, kind: DulcetPlaybackQueueSourceKind, id: DulcetProviderItemID, shuffle: Bool = false) async throws {
         let publication = try await window(query)
         try enqueue(publication.playableTracks, kind: kind, name: name, id: id, shuffle: shuffle)
     }
@@ -279,7 +242,7 @@ public final class DulcetSystemActions {
         try enqueue(tracks, kind: .artist, name: name, id: id, shuffle: shuffle)
     }
 
-    private func enqueue(_ tracks: [DulcetTrack], kind: DulcetPlaybackQueueSourceKind, name: String, id: DulcetProviderItemID?, shuffle: Bool = false, startingAt start: Int = 0) throws {
+    func enqueue(_ tracks: [DulcetTrack], kind: DulcetPlaybackQueueSourceKind, name: String, id: DulcetProviderItemID?, shuffle: Bool = false, startingAt start: Int = 0) throws {
         guard let store, !tracks.isEmpty else { throw Failure.unavailable }
         guard tracks.allSatisfy({ $0.id.providerInstanceID == store.librarySession?.account?.providerInstanceID }) else { throw Failure.changedAccount }
         store.playTracks(.init(tracks: tracks, sourceKind: kind, sourceID: id, sourceDisplayName: name, startIndex: shuffle ? nil : start, shuffle: shuffle))
