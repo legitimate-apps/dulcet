@@ -47,8 +47,11 @@ private suspend fun ServerAdminExchange.keysOffered(): Boolean {
     return answer.status == 200 && (answer.body?.get("capabilities") as? JsonObject)?.get("dulcet.deviceKeys") is JsonObject
 }
 
-private suspend fun ServerAdminExchange.instanceId(): String? =
-    (ask(ServerAdminRequest(HttpMethod.Get, "/.well-known/dulcet")).takeIf { it.status == 200 }?.body?.get("server") as? JsonObject)?.text("instanceId")
+private suspend fun ServerAdminExchange.instanceId(): String? {
+    val answer = ask(ServerAdminRequest(HttpMethod.Get, "/.well-known/dulcet"))
+    if (answer.status == 429 || answer.status >= 500) throw DeviceAccessFailure(DeviceAccessFailureKind.Busy)
+    return (answer.takeIf { it.status == 200 }?.body?.get("server") as? JsonObject)?.text("instanceId")
+}
 
 private suspend fun ServerAdminExchange.ask(request: ServerAdminRequest): ServerAdminAnswer = try { send(request) } catch (failure: ServerAdminFailure) {
     throw DeviceAccessFailure(if (failure.kind == ServerAdminFailureKind.Unreachable) DeviceAccessFailureKind.Unreachable else DeviceAccessFailureKind.Failed)
@@ -152,7 +155,7 @@ internal data class OwnDevice(val id: String, val name: String, val kind: String
 
 /**
  * What a signed-in device can do about the others: let one in, list them, take one out. With a key of its own it does that with the
- * key. Signed in with a password it opens a session for an hour, proving that it has the password without sending it.
+ * key, which goes only to the server that gave it. Signed in with a password it opens a session for an hour, proving that it has the password without sending it.
  */
 internal class DeviceAccess(
     private val exchange: ServerAdminExchange,
@@ -219,7 +222,10 @@ internal class DeviceAccess(
 
     private suspend fun access(refused: String?): String {
         if (DeviceKey.isKey(password)) {
-            return DeviceKey.of(password)?.key ?: throw DeviceAccessFailure(DeviceAccessFailureKind.SignInAgain)
+            val own = DeviceKey.of(password) ?: throw DeviceAccessFailure(DeviceAccessFailureKind.SignInAgain)
+            // Asked every time: at the same address another machine may stand by now, or this device is in another network, and whoever gets the key can use it.
+            if (exchange.instanceId() != own.instanceId) throw DeviceAccessFailure(DeviceAccessFailureKind.DifferentServer)
+            return own.key
         }
         return signingIn.withLock { session?.takeIf { it != refused } ?: open().also { session = it } }
     }

@@ -27,6 +27,8 @@ public suspend fun connectAndSaveAccount(
     stillWanted: () -> Boolean = { true },
     replacement: AccountReplacement? = null,
     checkLibrary: suspend (StoredAccount, AccountConnectionRequest) -> DomainError? = store::checkLibrary,
+    /** [request]'s own device key at the address that gave it, when that is another one: there it can be ended for sure. */
+    joined: AccountConnectionRequest? = null,
     /** Hears of every device key that nobody holds after this: one that wasn't saved, and one that another took the place of. */
     endKey: (AccountConnectionRequest) -> Unit = {},
 ): AccountConnectOutcome {
@@ -42,7 +44,8 @@ public suspend fun connectAndSaveAccount(
         val again = (outcome as? AccountConnectOutcome.Failed)?.error is DomainError.Transport
         val keys = ((savedAccounts + listOfNotNull(previousActive)).map(StoredAccount::request) + request)
             .filter { isDeviceKey(it.password) && !(again && it == request) }.distinct()
-        if (keys.isNotEmpty()) readingSaved { heldKeys(store) }?.let { now -> keys.filterNot { it.password in now }.forEach(endKey) }
+        if (keys.isNotEmpty()) readingSaved { heldKeys(store) }?.let { now -> keys.filterNot { it.password in now }
+            .forEach { endKey(if (it.password == joined?.password) joined else it) } }
     }
 }
 

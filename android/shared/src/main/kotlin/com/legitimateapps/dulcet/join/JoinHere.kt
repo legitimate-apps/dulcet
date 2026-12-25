@@ -143,7 +143,7 @@ internal suspend fun JoinArrival.besideSaved(store: AccountCredentialStore): Joi
         val saved = first(JoinedAddress.Saved)
         when {
             first(JoinedAddress.Same) != null -> this
-            saved != null -> JoinArrival.SignedIn(new.copy(serverUrl = saved.serverUrl, allowLocalHttp = saved.allowLocalHttp))
+            saved != null -> JoinArrival.SignedIn(new.copy(serverUrl = saved.serverUrl, allowLocalHttp = saved.allowLocalHttp), joined = new)
             else -> JoinArrival.SignedIn(new, staysAt = first(JoinedAddress.SavedIsPlain)?.serverUrl)
         }
     }

@@ -148,6 +148,11 @@ class SavedServerAccountsTest {
         assertEquals("dulcet_dk_3", ended.last(), "The next one took its place")
         attempt("a password")
         assertEquals(listOf("dulcet_dk_1", "dulcet_dk_2", "dulcet_dk_3", "dulcet_dk_4"), ended)
+        val given = AccountConnectionRequest("http://192.0.2.5:4533", "alice", "dulcet_dk_5", true)
+        connectAndSaveAccount(AccountConnectionRequest("https://music.invalid", "alice", "dulcet_dk_5", false),
+            { AccountConnectionResult.Failed(com.legitimateapps.dulcet.core.DomainError.Protocol.ServerIdentityChanged) }, store,
+            joined = given, endKey = { ended += it.serverUrl })
+        assertEquals(given.serverUrl, ended.last(), "Another machine stands at the saved address: the key ends where it was given")
     }
 
     /** An account that can't be read for a moment is still somebody's. */

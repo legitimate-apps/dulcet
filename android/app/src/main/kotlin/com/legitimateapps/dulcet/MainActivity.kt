@@ -159,7 +159,7 @@ internal fun AccountConnectScreen(
     var joinOpen by rememberSaveable { mutableStateOf(false) }
     if (joinOpen && joining != null) {
         JoinPage(joining,
-            onSignedIn = { viewModel.signInWith(it.request, submit = true, staysAt = it.staysAt) },
+            onSignedIn = { viewModel.signInWith(it.request, submit = true, staysAt = it.staysAt, joined = it.joined) },
             onPassword = { viewModel.signInWith(it, submit = false) },
             back = { joinOpen = false })
         return

@@ -77,6 +77,7 @@ internal class AccountConnectViewModel internal constructor(
     /** After signing in through another device: the old address of the same server, which keeps what was downloaded. */
     val musicStaysAt = MutableStateFlow<String?>(null)
     private var staysAt: String? = null
+    private var joined: AccountConnectionRequest? = null
     fun savedAccounts(): List<StoredAccount> = runCatching { credentialStore.savedAccounts() }.getOrDefault(emptyList())
     fun addServer() {
         mutableAdding.value = true
@@ -125,13 +126,14 @@ internal class AccountConnectViewModel internal constructor(
 
     /**
      * What another device handed over: [submit] when it holds this device's own key, and otherwise only the password is missing.
-     * [staysAt] as in [com.legitimateapps.dulcet.join.JoinArrival.SignedIn].
+     * [staysAt] and [joined] as in [com.legitimateapps.dulcet.join.JoinArrival.SignedIn].
      */
-    fun signInWith(request: AccountConnectionRequest, submit: Boolean, staysAt: String? = null) {
+    fun signInWith(request: AccountConnectionRequest, submit: Boolean, staysAt: String? = null, joined: AccountConnectionRequest? = null) {
         // Somebody just said yes to this device; whatever else is being tried here comes second.
         if (mutableState.value.status == AccountConnectStatus.Connecting) submitOrCancel()
         mutableState.value = AccountConnectUiState(request.serverUrl, request.username, request.password, request.allowLocalHttp)
         this.staysAt = staysAt
+        this.joined = joined
         if (submit) submitOrCancel()
     }
 
@@ -165,6 +167,7 @@ internal class AccountConnectViewModel internal constructor(
                 credentialStore,
                 stillWanted = { submittedGeneration == connectionGeneration },
                 replacement = replacement,
+                joined = joined,
                 endKey = { endKeyLater(getApplication(), it) },
             )
             if (submittedGeneration != connectionGeneration) return@launch

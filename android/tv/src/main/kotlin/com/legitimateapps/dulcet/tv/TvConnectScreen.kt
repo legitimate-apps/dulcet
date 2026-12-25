@@ -145,6 +145,7 @@ internal fun TvConnectScreen(
     var username by remember(signInAccount) { mutableStateOf(signInAccount?.username.orEmpty()) }
     var password by remember { mutableStateOf("") }
     var allowLocalHttp by remember(signInAccount) { mutableStateOf(signInAccount?.allowLocalHttp == true) }
+    var joined by remember { mutableStateOf<AccountConnectionRequest?>(null) }
     var attempt by remember { mutableStateOf<Job?>(null) }
     var generation by remember { mutableStateOf(0L) }
     var persistenceFailed by remember { mutableStateOf(false) }
@@ -186,7 +187,7 @@ internal fun TvConnectScreen(
         // Publish the job first, even when a validation failure completes without suspending.
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val outcome = connectAndSaveAccount(request, connect, store, stillWanted = { mine == generation },
-                replacement = replacement, endKey = { com.legitimateapps.dulcet.endKeyLater(context, it) })
+                replacement = replacement, joined = joined, endKey = { com.legitimateapps.dulcet.endKeyLater(context, it) })
             if (mine != generation) return@launch
             finishAttempt()
             when (outcome) {
@@ -251,7 +252,7 @@ internal fun TvConnectScreen(
                 )
                 if (LocalTvHelping.current != null) TvJoinPanel(
                     // Somebody just let this television in; whatever else is being tried here comes second.
-                    onSignedIn = { cancelAttempt(); fillIn(it); submit() },
+                    onSignedIn = { cancelAttempt(); joined = it.joined; fillIn(it.request); submit() },
                     onPassword = { offered = it },
                     connecting = connecting,
                     modifier = Modifier.padding(top = TvSpacing.xl),

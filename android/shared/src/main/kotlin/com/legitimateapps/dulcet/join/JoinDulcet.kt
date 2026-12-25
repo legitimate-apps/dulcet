@@ -45,8 +45,11 @@ interface JoinAccount {
 
 /** How a new device ended up. */
 sealed interface JoinArrival {
-    /** [staysAt]: what this person has here belongs to that plain address of the same server, and can't come along. */
-    class SignedIn(val request: AccountConnectionRequest, val staysAt: String? = null) : JoinArrival
+    /**
+     * [request] is what to sign in with here, [joined] the same key at the address that gave it. [staysAt]: what this person has here
+     * belongs to that plain address of the same server, and can't come along.
+     */
+    class SignedIn(val request: AccountConnectionRequest, val staysAt: String? = null, val joined: AccountConnectionRequest = request) : JoinArrival
 
     /** Address and name came over; the password is asked for, after "Is this your server?". */
     class Password(val request: AccountConnectionRequest) : JoinArrival

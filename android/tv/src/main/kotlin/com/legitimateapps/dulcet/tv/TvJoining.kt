@@ -72,7 +72,7 @@ private fun TvJoinDigits(digits: String, style: TextStyle, modifier: Modifier = 
  * television's own key, [onPassword] one that only lacks the password.
  */
 @Composable
-internal fun TvJoinPanel(onSignedIn: (AccountConnectionRequest) -> Unit, onPassword: (AccountConnectionRequest) -> Unit, connecting: Boolean, modifier: Modifier = Modifier) {
+internal fun TvJoinPanel(onSignedIn: (JoinArrival.SignedIn) -> Unit, onPassword: (AccountConnectionRequest) -> Unit, connecting: Boolean, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val here = remember { NewDeviceHere(context) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -85,7 +85,7 @@ internal fun TvJoinPanel(onSignedIn: (AccountConnectionRequest) -> Unit, onPassw
     val password by rememberUpdatedState(onPassword)
     LaunchedEffect(step) {
         when (val arrival = (step as? JoinNewDevice.Step.Ended)?.arrival) {
-            is JoinArrival.SignedIn -> signedIn(arrival.request)
+            is JoinArrival.SignedIn -> signedIn(arrival)
             is JoinArrival.Password -> password(arrival.request)
             else -> Unit
         }
