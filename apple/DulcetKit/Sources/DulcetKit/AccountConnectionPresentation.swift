@@ -1118,6 +1118,15 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             apply(.accountErrorPersistence, .settings, remembered ?? fallbackForm, .failed(failure))
             return
         }
+        #if os(iOS)
+        if restored == nil, credentialStore != nil, !UIApplication.shared.isProtectedDataAvailable {
+            // UserDefaults can read empty before first unlock, so nil here means "not yet".
+            savedServerName = nil
+            awaitingProtectedDataRestore = true
+            observeProtectedDataAvailability()
+            return
+        }
+        #endif
         endProtectedDataWait()
         guard let restored else { savedServerName = nil; return }
         if let storedID = (credentialStore as? any DulcetProviderInstanceCredentialStoring)?.providerInstanceID {
