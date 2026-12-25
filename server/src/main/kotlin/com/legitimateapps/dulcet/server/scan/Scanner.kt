@@ -308,17 +308,15 @@ class Scanner(
             val oldArtistMembers=oldCredits.groupBy { it.artist }
             fun artistSuccessors(members:List<OldCredit>):List<String> = members.mapNotNull { string("SELECT artist_id FROM track_artist WHERE track_id=? AND role=? AND position=?",it.track,it.role,it.position) }.distinct()
 
-            val priorFingerprints = probed.filter { it.path in existing }.associate { file ->
-                file.path to string("SELECT fingerprint FROM track_identity WHERE path = ?", file.path)
-            }
-            val audioChanged = probed.filter { file ->
-                val priorFp = priorFingerprints[file.path]
-                priorFp != null && priorFp.startsWith("packet-sha256:") && priorFp != fingerprints.getValue(file.path)
-            }.mapTo(HashSet()) { it.path }
             // Files that swapped names in one scan keep their identities only when the audio fingerprint is unique on both sides.
-            val newFpCounts = probed.groupingBy { fingerprints.getValue(it.path) }.eachCount()
             val swapped = HashMap<String, String>()
+            val swappedSources = HashSet<String>()
+            val audioChanged = probed.filter { file ->
+                file.path in existing && string("SELECT fingerprint FROM track_identity WHERE path = ?", file.path)
+                    ?.let { it.startsWith("packet-sha256:") && it != fingerprints.getValue(file.path) } == true
+            }.mapTo(HashSet()) { it.path }
             if (audioChanged.isNotEmpty()) {
+                val newFpCounts = probed.groupingBy { fingerprints.getValue(it.path) }.eachCount()
                 for (file in probed) {
                     val fp = fingerprints.getValue(file.path)
                     if (!fp.startsWith("packet-sha256:") || newFpCounts[fp] != 1) continue
@@ -328,7 +326,10 @@ class Scanner(
                     }
                     val ownerId = owners.map { it.second }.distinct().singleOrNull() ?: continue
                     val livePath = owners.filter { it.first in present }.map { it.first }.distinct().singleOrNull() ?: continue
-                    if (livePath in audioChanged && existing[livePath]?.id == ownerId) swapped[file.path] = ownerId
+                    if (livePath in audioChanged && existing[livePath]?.id == ownerId) {
+                        swapped[file.path] = ownerId
+                        swappedSources.add(livePath)
+                    }
                 }
             }
             val swappedIds = swapped.values.toSet()
@@ -338,7 +339,7 @@ class Scanner(
             // Songs that went in an earlier scan, read only when a file could bring one back.
             val remembered = if (probed.isEmpty()) emptyList() else
                 query("SELECT $SONG_COLUMNS FROM track_vanished_v1 WHERE gone >= ? AND id NOT IN (SELECT id FROM track)", now - REMEMBER_VANISHED_MILLIS, map = ::knownSong)
-            val replacements = replacements(gone, remembered, arrivals, fingerprints, existing.filterKeys { it in present && it !in audioChanged }.values.mapTo(HashSet()) { it.id },
+            val replacements = replacements(gone, remembered, arrivals, fingerprints, existing.filterKeys { it in present && it !in swappedSources }.values.mapTo(HashSet()) { it.id },
                 staying = { folder -> songsIn(folder).filter { it.path in present }.mapNotNullTo(HashSet()) { it.key } },
                 owners = { audio -> query("SELECT track_id FROM track_identity WHERE fingerprint = ?", audio) { it.string("track_id") } })
             val vanished = (remembered + gone).associateBy { it.id }
@@ -351,8 +352,8 @@ class Scanner(
             val heldElsewhere = probed.filter { file ->
                 file.path in existing && long("SELECT COUNT(*) FROM track_identity WHERE fingerprint=? AND path<>?", fingerprints.getValue(file.path), file.path) > 0
             }.mapTo(HashSet()) { it.path }
-            val audioChangedPriors = audioChanged.mapNotNull { path -> songAt(path)?.let { path to it } }.toMap()
-            (removed + audioChanged).forEach { path ->
+            val swappedPriors = if (swappedSources.isEmpty()) emptyMap() else swappedSources.mapNotNull { path -> songAt(path)?.let { path to it } }.toMap()
+            (removed + swappedSources).forEach { path ->
                 val id = existing.getValue(path).id
                 relationships.song(id)
                 execute("DELETE FROM track WHERE path = ?", path)
@@ -365,8 +366,8 @@ class Scanner(
                 fun credit(c: Credit): Credit = c.copy(id = groupId("artist", c.id))
                 val track = rawTrack.copy(artists=rawTrack.artists.map(::credit), albumArtists=rawTrack.albumArtists.map(::credit), composers=rawTrack.composers.map(::credit), albumId=string("SELECT id FROM api_group_identity WHERE type='album' AND key=?",rawTrack.albumId) ?: rawTrack.albumId)
                 val previous = existing[track.path]
-                val prior = if (track.path in audioChanged) audioChangedPriors[track.path] else previous?.let { songAt(track.path) }
-                if (previous != null && track.path !in audioChanged) {
+                val prior = if (track.path in swappedSources) swappedPriors[track.path] else previous?.let { songAt(track.path) }
+                if (previous != null && track.path !in swappedSources) {
                     relationships.song(previous.id)
                     execute("DELETE FROM track WHERE path = ?", track.path)
                     execute("DELETE FROM track_artist WHERE track_id = ?", previous.id)
@@ -374,7 +375,7 @@ class Scanner(
                     claimed.remove(previous.id)
                 }
                 val fingerprint = fingerprints.getValue(track.path)
-                val priorFingerprint = if (previous != null) priorFingerprints[track.path] else string("SELECT fingerprint FROM track_identity WHERE path=?", track.path)
+                val priorFingerprint=string("SELECT fingerprint FROM track_identity WHERE path=?",track.path)
                 val sameAudio=priorFingerprint == null || !priorFingerprint.startsWith("packet-sha256:") || priorFingerprint == fingerprint
                 val stored = if(sameAudio) string("SELECT track_id FROM track_identity WHERE path = ?", track.path) else null
                 val moved = swapped[track.path] ?: query("SELECT path, track_id FROM track_identity WHERE fingerprint = ?", fingerprint) { it.string("path") to it.string("track_id") }
@@ -400,7 +401,7 @@ class Scanner(
                 // The old file's identity goes with its id, so a file returning at that path is a new song.
                 if (upgradedHere) execute("DELETE FROM track_identity WHERE path = ? AND track_id = ?", upgraded!!.path, id)
                 claimed[id] = track.path
-                val created = existingById[id]?.created ?: vanished[id]?.created ?: now
+                val created = previous?.created?.takeIf { previous.id == id } ?: swapped[track.path]?.let { existingById[it]?.created } ?: vanished[id]?.created ?: now
                 if (prior != null && prior.id != id) overwritten.add(prior)
                 // New tags on a file, and a better copy in its folder, keep the album, whatever release they name. A
                 // file from another folder or a later scan has to be of the same release: it may be another edition.
