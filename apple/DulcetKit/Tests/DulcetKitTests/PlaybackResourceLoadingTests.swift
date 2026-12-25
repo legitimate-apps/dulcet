@@ -2442,6 +2442,23 @@ extension PlaybackResourceLoadingTests {
         }
     }
 
+    /// A proxy answers for a server that is being restarted: the song asks again and keeps what it has.
+    @Test
+    func aGatewayThatCannotReachTheServerIsALostConnection() async {
+        let server = OpeningServer()
+        let resource = server.resource()
+        let first = OpeningQuestion(resource)
+        await server.receives(1)
+        server.answer(0)
+        #expect(await first.end == .loaded(OpeningServer.bytes))
+        let next = OpeningQuestion(resource, range: OpeningServer.later)
+        await server.receives(2)
+        server.answer(1, status: 502)
+        await server.receives(3)
+        server.answer(2)
+        #expect(await next.end == .loaded(OpeningServer.bytes))
+    }
+
     /// The answer of a read that was given up is refused while its replacement already runs.
     @Test
     func aRefusalForAReadThatWasGivenUpLeavesTheNextOneAlone() async {

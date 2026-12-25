@@ -1002,6 +1002,11 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                         completion(.failed(error: .transport, refreshReason: nil))
                         return
                     }
+                    // A gateway that could not reach the server is no word of the server's about the song.
+                    if Self.isGatewayWithoutServer(http) {
+                        failTransport(.transport, URLError(.cannotConnectToHost))
+                        return
+                    }
                     if http.statusCode == 429, let busy, !self.lock.withLock({ self.isPrefetch }) {
                         busy(TimeInterval.retryDelay(http.value(forHTTPHeaderField: "Retry-After"), now: Date(), fallback: 1))
                         return
@@ -1103,6 +1108,14 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         held.forEach { $0.operation.cancel() }
         for retry in retries { retry.cancel() }
         for transfer in transfers { transfer.cancellation() }
+    }
+
+    /// The statuses the core's `gatewayCannotReachServer` names, unless the server itself said something in the body.
+    private static func isGatewayWithoutServer(_ response: HTTPURLResponse) -> Bool {
+        guard (502 ... 504).contains(response.statusCode) || (520 ... 524).contains(response.statusCode)
+            || response.statusCode == 530 else { return false }
+        let type = response.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
+        return !type.contains("json") && !type.contains("xml")
     }
 
     private static func strongTag(_ response: HTTPURLResponse) -> String? {
