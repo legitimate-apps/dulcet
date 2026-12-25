@@ -155,6 +155,8 @@ public protocol DulcetStreamingConnecting: AnyObject {
     func sendPlayedElsewhere(_ artists: [String: Double], songs: [DulcetPlayedElsewhere.Loved]) async -> Bool
     /// What a station has beside the library's songs, or would have with a service; nil when the server didn't say.
     func readStationFinds(_ station: String) async -> DulcetStationFinds?
+    /// Looks for songs the library lacks, at most 25, in the order they would play. Nil when the server didn't say.
+    func findServiceSongs(_ songs: [DulcetServiceWant], on album: DulcetServiceWantedAlbum?) async -> DulcetServiceFinds?
     /// Where this account's own notes can be kept on the device.
     var streamingNotesKey: String { get }
 }
@@ -180,7 +182,17 @@ public final class DulcetStreamingServices {
     /// Why the last try ended.
     public var problem: String?
 
-    public init(server: any DulcetStreamingConnecting) { self.server = server }
+    /// What the services have of the songs the library lacks.
+    let songs: DulcetServiceSongs
+    private var isKnown = false
+
+    public init(server: any DulcetStreamingConnecting) { self.server = server; songs = DulcetServiceSongs(server: server) }
+
+    /// A service is connected, so a song the server lacks can play.
+    var canPlay: Bool { connections.contains(where: \.isWorking) }
+
+    /// Reads what is connected, for a page that only plays from it.
+    func know() async { if !isKnown { take(await server.readStreamingServices()) } }
 
     public func close() { watching?.cancel(); watching = nil }
 
@@ -260,7 +272,8 @@ public final class DulcetStreamingServices {
 
     private func take(_ page: DulcetStreamingPage?) {
         guard let page else { return }
-        if connections != page.connections { connections = page.connections }
+        isKnown = true
+        if connections != page.connections { connections = page.connections; songs.forget() }
         if available != page.available { available = page.available }
         if more != page.more { more = page.more }
         let known = Dictionary(page.kinds.map { ($0.service, $0) }) { first, _ in first }

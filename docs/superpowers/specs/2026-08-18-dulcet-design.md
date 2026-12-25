@@ -8976,6 +8976,15 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-25 — A song the server lacks plays from the listener's streaming service (§14.1, §18.1, §29.4.2).** With a service
+connected, a tap on such a song in Search, in a chart, in a playlist from outside or on an album's page plays it, and the arrow
+beside it still asks the server's owner for it. Without one, or where the service lacks the song, the tap does what it did. An
+album's page asks for all its missing songs once, as it opens (`findDulcetStreamingSongs` with `album`); a row only ever goes from
+grey to black, and the count in the header is of the songs that play. A list starts with the server's own songs at once and waits
+only for a missing one whose turn it is. What is found later goes into the queue at its place in the list (`place`): behind the
+nearest song before it that came from the same list, or ahead of the nearest one after it. A queue started from something else
+meanwhile, or cleared, takes none of them. Such a song is never kept, downloaded, counted as the library's or put in a playlist.
+
 **2026-12-25 — An open page follows a server that is still adding music (§16.11).** OBSERVED on Android with a new server of
 2,660 songs: somebody who signed in while it had none kept an empty Library after the first 101 were there, because the scan
 state was read every five minutes. While the server says that it scans, or that it has no songs, and the app is in front with

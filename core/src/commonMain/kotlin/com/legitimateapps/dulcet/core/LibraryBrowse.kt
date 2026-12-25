@@ -1108,8 +1108,12 @@ internal fun parseLookupSong(body: String, rawId: String): CacheTrackRecord? {
     if ("subsonic-response" !in root) return root.lookupV1Track(rawId)
     val payload = root["subsonic-response"] as? JsonObject ?: return null
     if (payload.string("status") != "ok") return null
-    val song = payload["song"] as? JsonObject ?: return null
-    if (song.string("id") != rawId) return null
+    return (payload["song"] as? JsonObject)?.takeIf { it.string("id") == rawId }?.lookupTrack(rawId)
+}
+
+/** An OpenSubsonic `song` as [parseLookupSong] reads it. */
+internal fun JsonObject.lookupTrack(rawId: String): CacheTrackRecord {
+    val song = this
     val title = song.string("title").orEmpty()
     fun lenientId(name: String): String? =
         (song[name] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.takeIf(String::isNotBlank)

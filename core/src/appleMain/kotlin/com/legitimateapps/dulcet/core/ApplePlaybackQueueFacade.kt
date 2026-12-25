@@ -627,6 +627,16 @@ public class ApplePlaybackQueueClient private constructor(
         )
     }
 
+    /** Songs found late: [insertion]'s items, each at its place [at] in [order], the list this queue was started from. */
+    public fun place(insertion: ApplePlaybackQueueInsertionDto, at: List<Int>, order: List<String>): ApplePlaybackQueueTransitionDto = runClosed {
+        require(insertion.items.size == at.size)
+        controllerOrThrow().place(
+            at.zip(insertion.items.map(ApplePlaybackQueueItemDto::toQueueItem)), order,
+            QueueSourceContext(insertion.sourceKind.toQueueSourceKind(),
+                insertion.sourceRawId?.let { ProviderItemId(insertion.items.first().providerInstanceId, it) }, insertion.sourceDisplayName),
+        )
+    }
+
     public fun setAutoplay(enabled: Boolean): ApplePlaybackQueueTransitionDto = runClosed {
         controllerOrThrow().setAutoplay(enabled)
     }

@@ -56,6 +56,9 @@ public enum DulcetQueueEditIntent: Sendable, Hashable {
     /// The next songs of the list the queue was started from, after the person's own; of the songs already
     /// heard the last `keepingHeard` stay. Nobody asked for it, so nothing is said of it.
     case goOn(DulcetQueueAddition, keepingHeard: Int)
+    /// Songs found late, each at its place in `order`, the list the queue was started from, whose unknown songs are
+    /// empty. A queue that is another one by now is left as it is, and nothing is said of it.
+    case place(DulcetQueueAddition, at: [Int], order: [String])
     /// Moves an entry to `toIndex` in `DulcetNowPlaying.queueEntries` -- the entries the app can
     /// show, which may omit ones the library has not read yet. The controller maps it to the
     /// core queue's position.

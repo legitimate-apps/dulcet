@@ -58,6 +58,33 @@ class PlaybackQueueEditingTest {
     }
 
     @Test
+    fun songsFoundLateComeInAtTheirPlaceInTheList() {
+        val fixture = fixture()
+        val order = listOf("a", "b", "c", "d", "e")
+        val context = request(listOf("c")).sourceContext
+        fixture.controller.replaceAndStart(request(listOf("b", "d")))
+        fixture.controller.enqueue(insertion(listOf("own"), QueueInsertionMode.PlayNext))
+
+        fun place(vararg ids: String) = fixture.controller.place(
+            ids.map { order.indexOf(it) to request(listOf(it)).items.single() }, order, context,
+        )
+        // Behind "b" there is a song of the person's own; "c" still belongs to "b".
+        place("c", "e")
+        val edited = place("a")
+
+        assertEquals(listOf("a", "b", "c", "own", "d", "e"), edited.snapshot.rawIds())
+        assertEquals("b", edited.snapshot.rawIds()[edited.snapshot.currentIndex!!])
+        assertNull(edited.startDirective)
+        assertEquals(edited.snapshot.rawIds(), fixture.reopenedRawIds())
+
+        // The person has put on something else meanwhile.
+        fixture.controller.replaceAndStart(request(listOf("x", "y")))
+        place("c")
+        assertEquals(listOf("x", "y"), fixture.reopenedRawIds())
+        fixture.driver.close()
+    }
+
+    @Test
     fun enqueueWithoutAnActiveQueueIsAnInputError() {
         val fixture = fixture()
         assertFailsWith<IllegalArgumentException> {

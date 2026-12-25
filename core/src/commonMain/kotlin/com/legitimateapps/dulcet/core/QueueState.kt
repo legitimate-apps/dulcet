@@ -263,6 +263,38 @@ internal class PersistentQueueStore(
         return load(serverId)
     }
 
+    /**
+     * Puts songs found late where they stand in the list this queue was started from: [entries] by their place in [order],
+     * that list's songs, empty where one isn't known. Each goes behind the nearest song before it that is in the queue from
+     * that list, or ahead of the nearest one after it; without either it is left out, as the queue is another one by now.
+     * Shuffled, it is heard anywhere among what is still to come, before [before].
+     */
+    fun place(serverId: ServerId, entries: List<Pair<Int, QueueEntry>>, order: List<String>, before: QueueEntryId?, random: Random): QueueState {
+        require(entries.all { it.second.providerItemId.providerInstanceId == serverId.value })
+        val state = load(serverId)
+        val shuffled = state.shuffleState == QueueShuffleState.Enabled
+        val original = selectByOriginalPosition(serverId).map(StoredQueueEntry::entry).toMutableList()
+        val heard = state.entries.toMutableList()
+        for ((index, entry) in entries) {
+            fun isThe(place: Int): (QueueEntry) -> Boolean = { it.providerItemId.rawId == order[place] && it.sourceContext == entry.sourceContext }
+            val at = (index - 1 downTo 0).firstNotNullOfOrNull { place -> original.indexOfLast(isThe(place)).takeIf { it >= 0 }?.plus(1) }
+                ?: (index + 1..order.lastIndex).firstNotNullOfOrNull { place -> original.indexOfFirst(isThe(place)).takeIf { it >= 0 } } ?: continue
+            original.add(at, entry)
+            val end = heard.indexOfFirst { it.queueEntryId == before }.takeIf { it >= 0 } ?: heard.size
+            heard.add(random.nextInt(((state.currentIndex ?: -1) + 1).coerceAtMost(end), end + 1), entry)
+        }
+        if (original.size == state.entries.size) return state
+        val places = (if (shuffled) heard else original).withIndex().associate { it.value.queueEntryId to it.index.toLong() }
+        rewriteQueue(
+            serverId,
+            original.mapIndexed { index, entry -> StoredQueueEntry(entry, index.toLong(), places.getValue(entry.queueEntryId)) },
+            state.currentIndex?.let(state.entries::get)?.queueEntryId,
+            state.repeatMode,
+            state.shuffleState,
+        )
+        return load(serverId)
+    }
+
     /** The queue stops being a station and keeps its entries. */
     fun endStation(serverId: ServerId): QueueState {
         val repeatMode = repeatModeToCarry(serverId)

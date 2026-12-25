@@ -172,6 +172,11 @@ struct DulcetDiscoverDetailView: View {
             DulcetUIProofMarkers.record("discover-player-bar-required:\(required == true)")
         }
         .dulcetPageBarItem(.more, isShown: item?.kind == "album" && !albumReferences.isEmpty) { albumMore }
+        .dulcetServiceSongs()
+        .task(id: lacking.isEmpty ? nil : lacking.map(\.id)) {
+            // One question for all of them, as the page opens. The songs it finds turn black.
+            if let item, let service, !lacking.isEmpty { await service.find(lacking, on: item, tracks: songCount) }
+        }
         .task(id: isWaiting) {
             // What was asked for can arrive while the page is open.
             while isWaiting, (try? await Task.sleep(for: .seconds(30))) != nil { model.reader.refreshWishlist(.init()) }
@@ -200,6 +205,44 @@ struct DulcetDiscoverDetailView: View {
 #endif
     }
 
+    private var songCount: Int? {
+        detail.album.flatMap { album in
+            album.editions.first { $0.releaseId == album.selectedReleaseId }?.trackCount
+                ?? (album.tracks.nextCursor == nil && !album.tracks.items.isEmpty ? album.tracks.items.count : nil)
+        }
+    }
+
+    private var service: DulcetServiceSongs? { presentationStore?.serviceSongs }
+
+    /// How many of the album's songs play, here or from a streaming service; nil while none comes from a service.
+    private var songsPlaying: Int? {
+        guard let service, let songs = detail.album?.tracks.items, songs.contains(where: { service.track($0) != nil }) else { return nil }
+        return songs.count { model.references(for: $0).first != nil || service.track($0) != nil }
+    }
+
+    /// Asked for once, when the page has its songs, some of them aren't here and a service is connected.
+    private var lacking: [DulcetDiscoverItem] {
+        guard service != nil, item?.kind == "album" else { return [] }
+        return (detail.album?.tracks.items ?? []).filter { model.references(for: $0).isEmpty }
+    }
+
+    /// The whole album in its order, from `song`: what is here and what a service plays.
+    private func playAll(from song: DulcetDiscoverItem? = nil, shuffle: Bool = false) {
+        guard let presentationStore, let item, let songs = detail.album?.tracks.items else { return }
+        let own = Dictionary((library?.items ?? []).compactMap { row in row.isUnavailableOffline ? nil : row.playableTrack.map { (row.id.rawID, $0) } }) { first, _ in first }
+        let ref = albumReferences.first
+        var lacks: (@MainActor () -> Void)?
+        if let title = song?.title { lacks = { presentationStore.librarySession?.post(DulcetStrings.discoverNotStreamed(title)) } }
+        presentationStore.playOutside(
+            songs.map { song in
+                let ref = model.references(for: song).first
+                return DulcetOutsideSong(item: song, ref: ref, track: ref.flatMap { own[$0.id] })
+            },
+            from: song.flatMap { song in songs.firstIndex { $0.id == song.id } } ?? 0, on: (item, songCount), shuffle: shuffle,
+            sourceKind: ref == nil ? .library : .album, sourceID: ref.map { .init(providerInstanceID: $0.providerInstanceId, rawID: $0.id) },
+            name: item.title, otherwise: lacks)
+    }
+
     /// The same header as the library's album and artist pages, the Request button where Play is there.
     private func header(_ item: DulcetDiscoverItem) -> some View {
         let accessibilitySize = dynamicTypeSize.isAccessibilitySize
@@ -207,12 +250,10 @@ struct DulcetDiscoverDetailView: View {
         // The page's own answer can leave the date out where what led here had it.
         let year = DulcetReleaseDatePresentation.year(item.year, originalReleaseDate: item.releaseDate)
             ?? known.flatMap { DulcetReleaseDatePresentation.year($0.year, originalReleaseDate: $0.releaseDate) }
-        let count = detail.album.flatMap { album in
-            album.editions.first { $0.releaseId == album.selectedReleaseId }?.trackCount
-                ?? (album.tracks.nextCursor == nil && !album.tracks.items.isEmpty ? album.tracks.items.count : nil)
-        }
+        let count = songCount
         // Some of its songs are here: "4 of 10 songs".
-        let part: String? = if item.availability.status == "partlyHeld", !model.isHere(item), let here = item.availability.matchedTrackCount,
+        let playing = songsPlaying
+        let part: String? = if let playing, playing < songCount ?? playing { DulcetStrings.discoverSongsHere(playing, songCount ?? playing) } else if playing != nil { nil } else if item.availability.status == "partlyHeld", !model.isHere(item), let here = item.availability.matchedTrackCount,
                                let total = item.availability.totalTrackCount { DulcetStrings.discoverSongsHere(here, total) } else { nil }
         return DulcetDetailHeader(
             title: item.title,
@@ -275,7 +316,8 @@ struct DulcetDiscoverDetailView: View {
     /// an iPad they stand as on the album's page in the library, Request where Download is there.
     @ViewBuilder
     private func albumActions(_ item: DulcetDiscoverItem) -> some View {
-        if let ref = albumReferences.first {
+        let ref = albumReferences.first
+        if ref != nil || !lacking.isEmpty {
 #if os(iOS)
             DulcetSongListActions {
                 shuffleButton(ref, title: item.title)
@@ -297,17 +339,25 @@ struct DulcetDiscoverDetailView: View {
         }
     }
 
-    private func playButton(_ ref: DulcetDiscoverLibraryRef, title: String, fillsWidth: Bool = false) -> some View {
-        let target = DulcetPlayTarget.collection(.album, .init(providerInstanceID: ref.providerInstanceId, rawID: ref.id))
+    private func playButton(_ ref: DulcetDiscoverLibraryRef?, title: String, fillsWidth: Bool = false) -> some View {
+        let target: DulcetPlayTarget? = if let ref {
+            .collection(.album, .init(providerInstanceID: ref.providerInstanceId, rawID: ref.id))
+        } else {
+            lacking.lazy.compactMap { service?.track($0) }.first { presentationStore?.isNowPlaying($0) == true }.map { .song($0.id) }
+        }
         return DulcetHeaderPlayAction(fillsWidth: fillsWidth, isCollectionAction: true, isPlaying: presentationStore?.playsTarget(target) == true) {
-            presentationStore?.pressPlay(target) { presentationStore?.playDiscoverAlbum(ref, title: title) }
+            presentationStore?.pressPlay(target) {
+                if lacking.isEmpty, let ref { presentationStore?.playDiscoverAlbum(ref, title: title) } else { playAll() }
+            }
         }
         .accessibilityIdentifier("discover.album.play")
     }
 
-    private func shuffleButton(_ ref: DulcetDiscoverLibraryRef, title: String) -> some View {
-        DulcetHeaderShuffleAction(isEnabled: true) { presentationStore?.playDiscoverAlbum(ref, title: title, shuffle: true) }
-            .accessibilityIdentifier("discover.album.shuffle")
+    private func shuffleButton(_ ref: DulcetDiscoverLibraryRef?, title: String) -> some View {
+        DulcetHeaderShuffleAction(isEnabled: true) {
+            if lacking.isEmpty, let ref { presentationStore?.playDiscoverAlbum(ref, title: title, shuffle: true) } else { playAll(shuffle: true) }
+        }
+        .accessibilityIdentifier("discover.album.shuffle")
     }
 
     @ViewBuilder
@@ -353,15 +403,17 @@ struct DulcetDiscoverDetailView: View {
                         .accessibilityAddTraits(.isHeader)
                 }
                 let held = model.references(for: song).first
+                let streamed = held == nil ? service?.track(song) : nil
                 let row = DulcetDiscoverSongRow(number: song.position ?? index + 1, title: song.title,
-                    artist: song.artist == album.item.artist ? nil : song.artist, isMissing: held == nil)
+                    artist: song.artist == album.item.artist ? nil : song.artist, isMissing: held == nil && streamed == nil,
+                    isPlaying: streamed.map { presentationStore?.isNowPlaying($0) == true } == true, isLooking: service?.looking == song.id)
                     .accessibilityElement(children: .ignore)
                     .accessibilityIdentifier("discover.item.\(song.id)")
                     .accessibilityLabel(DulcetStrings.readerRowAccessibility(song.title, DulcetDiscoverItemPresentation(item: song).availabilityText))
                 Group {
                     if let held {
                         DulcetDiscoverHeldSong(ref: held, own: library?.items.first { $0.id.rawID == held.id }, isRead: library != nil,
-                                               number: song.position ?? index + 1, albumArtist: album.item.artist, plain: row) { play(held) }
+                                               number: song.position ?? index + 1, albumArtist: album.item.artist, plain: row) { if lacking.isEmpty { play(held) } else { playAll(from: song) } }
                     } else {
                         missing(song, on: album.item, row: row)
                     }
@@ -380,38 +432,27 @@ struct DulcetDiscoverDetailView: View {
         presentationStore.playDiscoverAlbum(ref, title: item.title, from: song)
     }
 
-    /// A song the server doesn't have. It can be asked for by itself, unless the whole album already was.
+    /// A song the server doesn't have. It can be asked for by itself, unless the whole album already was, and with a
+    /// streaming service it plays.
     @ViewBuilder
     private func missing(_ song: DulcetDiscoverItem, on album: DulcetDiscoverItem, row: some View) -> some View {
-        let source = DulcetWishSource(type: "album", id: album.id)
         // Where the text is largest, the buttons of the rows around it stand at the top.
         let edge: VerticalAlignment = dynamicTypeSize.isAccessibilitySize ? .top : .center
         let isAsked = model.isWaiting(for: song) || model.row(for: song)?.wish?.state == "unavailable"
-        if isAsked {
-            HStack(alignment: edge, spacing: DulcetSpacing.xs) {
+        HStack(alignment: edge, spacing: DulcetSpacing.xs) {
+            if service != nil {
+                Button { playAll(from: song) } label: { row.contentShape(Rectangle()) }.buttonStyle(.plain)
+            } else {
                 row
-                DulcetRequestButton(item: song, model: model, source: source)
             }
-        } else if DulcetDiscoverItemPresentation(item: song).canWish, model.publication?.access.canAddWish == true, !model.isWaiting(for: album) {
-            let request = Button(DulcetStrings.discoverAddWish, systemImage: "arrow.down.to.line") {
-                DulcetHaptic.library.play()
-                model.add(song, source: source)
+            if isAsked || !model.isWaiting(for: album) {
+                DulcetRequestButton(item: song, model: model, source: .init(type: "album", id: album.id))
             }
-            HStack(alignment: edge, spacing: DulcetSpacing.xs) {
-                row
-                Menu { request } label: {
-                    Image(systemName: "ellipsis").dulcetForeground(.secondaryTextOnWindow)
-                        .frame(minWidth: DulcetMetrics.minimumTouchTarget, minHeight: DulcetMetrics.minimumTouchTarget)
-                        .contentShape(Rectangle())
-                }
-                .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain).fixedSize()
-                .accessibilityLabel(DulcetStrings.readerRowAccessibility(DulcetStrings.more, song.title))
-                .accessibilityIdentifier("discover.song.more.\(song.id)")
+        }
+        .contextMenu {
+            if let presentationStore, let track = service?.track(song) {
+                DulcetQueueInsertionMenuItems(addition: .track(track, in: presentationStore), unavailableOffline: false)
             }
-            .contentShape(Rectangle())
-            .contextMenu { request }
-        } else {
-            row
         }
     }
 
@@ -530,16 +571,24 @@ private struct DulcetDiscoverSongRow: View {
     let title: String
     let artist: String?
     let isMissing: Bool
+    let isPlaying: Bool
+    let isLooking: Bool
     private var metrics = DulcetSongRowMetrics()
 
-    init(number: Int, title: String, artist: String?, isMissing: Bool) {
-        self.number = number; self.title = title; self.artist = artist; self.isMissing = isMissing
+    init(number: Int, title: String, artist: String?, isMissing: Bool, isPlaying: Bool = false, isLooking: Bool = false) {
+        self.number = number; self.title = title; self.artist = artist; self.isMissing = isMissing; self.isPlaying = isPlaying; self.isLooking = isLooking
     }
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: DulcetSpacing.xs) {
             Text(String(number)).font(.callout.monospacedDigit()).dulcetForeground(.secondaryTextOnWindow)
+                .opacity(isPlaying || isLooking ? 0 : 1)
                 .frame(width: metrics.indexColumnWidth, alignment: .trailing)
+                .overlay(alignment: .trailing) {
+                    if isLooking { ProgressView().controlSize(.small) } else if isPlaying {
+                        Image(systemName: "speaker.wave.2.fill").font(.caption).dulcetForeground(.primaryTextOnWindow)
+                    }
+                }
             VStack(alignment: .leading, spacing: 0) {
                 Text(verbatim: title).dulcetForeground(isMissing ? .secondaryTextOnWindow : .primaryTextOnWindow)
                 if let artist { Text(verbatim: artist).font(.caption).dulcetForeground(.secondaryTextOnWindow) }

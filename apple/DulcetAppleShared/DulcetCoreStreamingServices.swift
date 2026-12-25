@@ -42,6 +42,18 @@ extension DulcetCoreLibraryReader: DulcetStreamingConnecting {
         }
     }
 
+    func findServiceSongs(_ songs: [DulcetServiceWant], on album: DulcetServiceWantedAlbum?) async -> DulcetServiceFinds? {
+        await withCheckedContinuation { continuation in
+            _ = streaming.find(songs: songs.map { StreamingWanted(key: $0.key, artist: $0.artist, title: $0.title, isrc: $0.isrc) },
+                               album: album.map { StreamingWantedAlbum(title: $0.title, artist: $0.artist, tracks: $0.tracks.map { KotlinInt(int: Int32(clamping: $0)) }) }) { outcome in
+                continuation.resume(returning: outcome.songs.map { answer in
+                    DulcetServiceFinds(songs: Dictionary(zip(answer.keys, answer.songs).compactMap { key, song in DulcetReaderItem(core: song)?.playableTrack.map { (key, $0) } }) { first, _ in first },
+                                       missing: answer.missing, albumFound: answer.albumFound?.boolValue)
+                })
+            }
+        }
+    }
+
     var streamingNotesKey: String { myLibraryServerID }
 
     private func page(_ ask: (@escaping (AppleStreamingPageOutcome) -> Void) -> AppleLibraryReaderOperation) async -> DulcetStreamingPage? {

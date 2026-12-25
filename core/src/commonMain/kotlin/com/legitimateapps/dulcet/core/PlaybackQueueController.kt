@@ -426,21 +426,32 @@ internal class PlaybackQueueController(
     fun goOn(items: List<PlaybackQueueItem>, sourceContext: QueueSourceContext, keptHeard: Int): PlaybackQueueTransition {
         val serverId = queues.activeServerId() ?: return emptyTransition()
         val state = queues.load(serverId)
-        val entries = items.filter { it.itemId.providerInstanceId == serverId.value && canPlayItem(it.itemId) }.map { item ->
-            QueueEntry(
-                queueEntryId = nextQueueEntryId(),
-                providerItemId = item.itemId,
-                sourceContext = sourceContext,
-                addedBy = QueueAddedBy.PlayNow,
-                duration = item.duration,
-                albumRawId = item.albumRawId,
-            )
-        }
+        val entries = items.filter { it.itemId.providerInstanceId == serverId.value && canPlayItem(it.itemId) }.map { it.entry(sourceContext) }
         if (entries.isEmpty() || state.entries.isEmpty() || state.station != null) return emptyTransition()
         val before = state.firstUpcomingAutoplayIndex()?.let { state.entries[it].queueEntryId }
         queues.goOn(serverId, entries, before, keptHeard, shuffleRandom)
         return editedTransition()
     }
+
+    /** Songs found late, each at its place in [order], the list this queue was started from ([PersistentQueueStore.place]). */
+    fun place(items: List<Pair<Int, PlaybackQueueItem>>, order: List<String>, sourceContext: QueueSourceContext): PlaybackQueueTransition {
+        val serverId = queues.activeServerId() ?: return emptyTransition()
+        val state = queues.load(serverId)
+        val entries = items.filter { (at, item) -> at in order.indices && item.itemId.providerInstanceId == serverId.value && canPlayItem(item.itemId) }
+            .map { (at, item) -> at to item.entry(sourceContext) }
+        if (entries.isEmpty() || state.entries.isEmpty() || state.station != null) return emptyTransition()
+        queues.place(serverId, entries, order, state.firstUpcomingAutoplayIndex()?.let { state.entries[it].queueEntryId }, shuffleRandom)
+        return editedTransition()
+    }
+
+    private fun PlaybackQueueItem.entry(sourceContext: QueueSourceContext) = QueueEntry(
+        queueEntryId = nextQueueEntryId(),
+        providerItemId = itemId,
+        sourceContext = sourceContext,
+        addedBy = QueueAddedBy.PlayNow,
+        duration = duration,
+        albumRawId = albumRawId,
+    )
 
     /**
      * The person's AutoPlay setting (§14.8). Turning it off removes the AutoPlay entries that

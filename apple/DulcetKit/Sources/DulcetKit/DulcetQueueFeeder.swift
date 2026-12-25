@@ -92,6 +92,9 @@ final class DulcetQueueFeeder {
     private var landing: String?
     private var defaults: UserDefaults?
 
+    /// Brings in the songs of the list that weren't there when it started.
+    var filling: Task<Void, Never>? { didSet { oldValue?.cancel() } }
+
     var isFeeding: Bool { feed.map { !$0.ended } ?? false }
     var isFed: Bool { feed != nil }
 
@@ -106,6 +109,7 @@ final class DulcetQueueFeeder {
 
     /// Another queue was started, this one was cleared, or its account is being removed.
     func stop() {
+        filling = nil
         endRead()
         feed = nil
         queue = Queue(songs: [], playing: 0)

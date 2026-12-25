@@ -2964,6 +2964,10 @@ internal fun CachedArtist.toItem(pending: PendingUserState?) = LibraryItem.Artis
     userRating = pending?.userRating ?: record.userState.userRating,
 )
 
+/** A song from a streaming service passes through: it is no part of the library this device keeps. */
+internal fun CacheTrackRecord.passing(): LibraryItem.Track =
+    CachedTrack(this, rawId, CacheRowState(null, null, 0, 0, gone = false), metadataMissing = false).toItem(null, LibraryPlayability.Streamable)
+
 internal fun CachedTrack.toItem(pending: PendingUserState?, playability: LibraryPlayability): LibraryItem.Track {
     val artist = record?.credits?.firstOrNull()
     return LibraryItem.Track(
