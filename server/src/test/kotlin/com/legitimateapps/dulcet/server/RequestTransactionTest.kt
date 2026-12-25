@@ -84,7 +84,13 @@ class RequestTransactionTest {
                 override fun transaction(write: Boolean) { writing[Thread.currentThread()] = write }
                 override fun statement(sql: String) {
                     if (before !in sql || writing[Thread.currentThread()] != false || !done.compareAndSet(false, true)) return
-                    changed = runCatching { DriverManager.getConnection("jdbc:sqlite:${db.file}").use { other -> other.createStatement().use { statement -> change.forEach(statement::execute) } } }
+                    // Db calls this holding the observer. Waiting lets go of it, so that a write of the server's own that has begun can end first.
+                    var ended = false
+                    thread {
+                        val result = runCatching { DriverManager.getConnection("jdbc:sqlite:${db.file}").use { other -> other.createStatement().use { statement -> change.forEach(statement::execute) } } }
+                        synchronized(this) { changed = result; ended = true; (this as Object).notifyAll() }
+                    }
+                    while (!ended) (this as Object).wait()
                 }
             }
             try { return request().also { assertTrue(done.get(), "The request never ran: $before"); changed.getOrThrow() } } finally { db.workObserver = null }
