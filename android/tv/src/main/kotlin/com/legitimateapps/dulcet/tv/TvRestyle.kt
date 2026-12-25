@@ -310,12 +310,12 @@ internal fun rememberFirstFocus(): TvFirstFocus {
 internal fun TvSettingRow(label: String, tag: String, supporting: String? = null,
                           leading: (@Composable () -> Unit)? = null, default: Boolean = false,
                           error: Boolean = false, value: String? = null, chevron: Boolean = value != null,
-                          onClick: () -> Unit) {
+                          withRoute: Boolean = false, onClick: () -> Unit) {
     ListItem(
         scale = TvRowScale,
         selected = false,
         onClick = onClick,
-        modifier = Modifier.tvFocus(tag, default),
+        modifier = Modifier.tvFocus(tag, default, withRoute),
         colors = if (error) tvDestructiveRowColors() else ListItemDefaults.colors(contentColor = MaterialTheme.colorScheme.onSurface),
         leadingContent = leading?.let { l -> { l() } },
         supportingContent = supporting?.let { s -> { Text(s, style = MaterialTheme.typography.bodyMedium, color = tvRowLineColor(), maxLines = 2, overflow = TextOverflow.Ellipsis) } },

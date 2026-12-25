@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.tv
 
+import com.legitimateapps.dulcet.join.HelpingHere
 import android.app.Application
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -57,8 +58,15 @@ internal class TvAccountModel(application: Application) : AndroidViewModel(appli
         accountData = CoreAccountDataGateway(application),
         playback = playback,
         journal = AccountRemovalJournal(application),
+        leave = { com.legitimateapps.dulcet.endOwnKey(application, it) },
         onSignedOut = { finished.value += 1 },
     )
+
+    /** What has to be said over whichever page is there. */
+    val notice = MutableStateFlow<String?>(null)
+
+    /** This television lets others in. It outlives the page: whoever typed the right code gets in when that is left. */
+    val helping = HelpingHere(application, viewModelScope) { notice.value = it }
 
     init {
         signOut.resumeInterrupted()
@@ -98,6 +106,19 @@ internal class TvAccountActions(val saved: Boolean, val requestSignOut: () -> Un
     val selectServer: (String) -> Unit = {}, val addServer: (() -> Unit)? = null,
     /** The saved account's own id: the current server, marked in the list. */
     val activeServerId: String? = null)
+
+/** This television letting others in; null in tests of the pages around it. */
+internal val LocalTvHelping = staticCompositionLocalOf<HelpingHere?> { null }
+
+/** Something that has to be said over whichever page is there. */
+@Composable
+internal fun TvJoinNotice(model: TvAccountModel) {
+    val notice by model.notice.collectAsStateWithLifecycle()
+    val text = notice ?: return
+    TvMessageDialog("join.notice", null, text, { model.notice.value = null }, width = TvDialogWidth.List) {
+        TvDialogButton(stringResource(SharedR.string.account_signout_close), "join.notice.close", { model.notice.value = null }, initialFocus = true)
+    }
+}
 
 /** Provided by [TvAccountHost] around the app; null where Sign out cannot be offered at all. */
 internal val LocalTvAccountActions = staticCompositionLocalOf<TvAccountActions?> { null }
