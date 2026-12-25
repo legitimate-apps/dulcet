@@ -82,6 +82,12 @@ class PlaybackQueueEditingTest {
         fixture.controller.place(listOf(1 to request(listOf("c")).items.single()), listOf("a", "c", "a", "d"), context)
         assertEquals(listOf("a", "c", "a", "d"), fixture.reopenedRawIds())
 
+        // Heard shuffled; with Shuffle off the list has its own order.
+        fixture.controller.replaceAndStart(request(listOf("b", "d"), shuffle = true))
+        assertEquals(order.toSet(), place("a", "c", "e").snapshot.rawIds().toSet())
+        fixture.controller.setShuffle(false)
+        assertEquals(order, fixture.reopenedRawIds())
+
         // The person has put on something else meanwhile.
         fixture.controller.replaceAndStart(request(listOf("x", "y")))
         place("c")
