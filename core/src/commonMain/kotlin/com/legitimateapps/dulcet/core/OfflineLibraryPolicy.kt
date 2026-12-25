@@ -3,6 +3,9 @@ package com.legitimateapps.dulcet.core
 import com.legitimateapps.dulcet.database.DulcetDatabase
 import okio.FileHandle
 
+// An unowned file needs no download ordering. Reserve one rank until playback releases it or the app restarts.
+internal const val REMOVE_AFTER_PLAYBACK = Long.MIN_VALUE
+
 public data class OfflineLibrarySettings(val automaticDownloadsEnabled: Boolean, val cacheBudgetBytes: Long)
 public data class AutomaticDownloadMember(val request: DownloadRequest, val addedAtWallClock: Long)
 public data class OfflineLibraryReconciliation(val queued: List<DownloadRecord>, val removed: List<DownloadRecord>)
@@ -85,7 +88,6 @@ internal class OfflineLibraryPolicy(
     private val queries get() = database.offlineLibraryQueries
     private val writes = mutableMapOf<String, CacheWrite>()
     private var protected = emptySet<DownloadIdentity>()
-    private val pendingExplicitRemovals = mutableSetOf<DownloadIdentity>()
     private val artworkUsage = mutableMapOf<String, ArtworkUsage>()
     private val ownershipRevision = mutableMapOf<String, Long>()
     private val accountsRetainingStreamArtwork = mutableSetOf<String>()
@@ -462,14 +464,12 @@ internal class OfflineLibraryPolicy(
                             identity.transcodeProfile,
                             0,
                             0,
-                            old?.added_rank ?: 0,
+                            REMOVE_AFTER_PLAYBACK,
                             old?.last_access_wall ?: row.updatedAtWallClock,
                         )
-                        pendingExplicitRemovals += identity
                         deferredProtected += rawId
                     }
                     else -> {
-                        pendingExplicitRemovals -= identity
                         engine.releaseExplicitDownload(identity)?.let(removed::add)
                     }
                 }
@@ -486,7 +486,8 @@ internal class OfflineLibraryPolicy(
         (releasedServers + (identities - protected).map { it.serverId }).forEach(::artworkOwnersChanged)
         protected = identities.toSet()
         released.forEach { id ->
-            if (pendingExplicitRemovals.remove(id) && isCache(id)) {
+            val owner = engine.retention(id) ?: return@forEach
+            if (owner.explicit_download == 0L && owner.automatic_download == 0L && owner.added_rank == REMOVE_AFTER_PLAYBACK) {
                 engine.remove(id, forceDeleteUnpinnedLyrics = true)
             }
         }

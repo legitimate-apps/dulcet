@@ -386,6 +386,11 @@ internal class DownloadPolicyEngine(
 
         currentCredentialGenerations.keys.forEach(::requireMediaBinding)
         check(isMediaBindingCurrent()) { "media binding was revoked" }
+        database.offlineLibraryQueries.selectDeferredRemovals(REMOVE_AFTER_PLAYBACK).executeAsList().forEach {
+            if (ownsMediaServer(it.server_id)) {
+                removeOwned(DownloadIdentity(it.server_id, it.raw_id, it.transcode_profile), forceDeleteUnpinnedLyrics = true)
+            }
+        }
         val allRows = store.all()
         val rows = allRows.filter { !explicitlyBound || it.identity.serverId in mediaBindingEpochs }
         val inactiveIds = allRows.filter { explicitlyBound && it.identity.serverId !in mediaBindingEpochs }
@@ -1262,6 +1267,10 @@ internal class DownloadPolicyEngine(
      */
     fun remove(identity: DownloadIdentity, forceDeleteUnpinnedLyrics: Boolean = false): DownloadRecord? {
         requireReconciled()
+        return removeOwned(identity, forceDeleteUnpinnedLyrics)
+    }
+
+    private fun removeOwned(identity: DownloadIdentity, forceDeleteUnpinnedLyrics: Boolean): DownloadRecord? {
         requireMediaBinding(identity.serverId)
         val row = store.byIdentity(identity) ?: return null
         val wasRetained = forceDeleteUnpinnedLyrics || !isCacheOnly(identity)
@@ -1440,7 +1449,7 @@ internal class DownloadPolicyEngine(
         val old = retention(row.identity)
         database.offlineLibraryQueries.upsertRetention(
             row.identity.serverId, row.identity.rawId, row.identity.transcodeProfile,
-            1, old?.automatic_download ?: 0, old?.added_rank ?: 0,
+            1, old?.automatic_download ?: 0, old?.added_rank?.takeUnless { it == REMOVE_AFTER_PLAYBACK } ?: 0,
             old?.last_access_wall ?: row.updatedAtWallClock,
         )
     }
