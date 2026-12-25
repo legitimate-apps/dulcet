@@ -19,15 +19,23 @@ import kotlin.concurrent.atomics.ExperimentalAtomicApi
  * Slow and dead look alike from here, so [ping] decides, on a new connection, once nothing has come for [SILENT_MILLIS]
  * (or [BUSY_MILLIS] while other answers keep coming): answered while this request still has nothing, the line is there
  * and this request's connection isn't. The first answer counts and the other request is given up. [turn] lets one
- * request at a time ping, the oldest first, so the reads of a page follow each other as the line carries them.
+ * request at a time ping, the oldest first, so the reads of a page follow each other as the line carries them. The
+ * first of them that is answered so speaks for the rest: [lost] has moved, and they ask again without a ping, and
+ * their answers are no loss of their own ([lose]). A word from the system about the network since the request went out,
+ * [changed], makes the ping come after [CHANGED_MILLIS].
  */
 @OptIn(ExperimentalAtomicApi::class)
 internal suspend fun <T> askAgainWhenSilent(
     turn: Mutex,
     heard: () -> Long = ConnectionNetworkEvents::heardCount,
+    lost: () -> Long = ConnectionNetworkEvents::lostCount,
+    changed: () -> Long = ConnectionNetworkEvents::generation,
+    lose: (since: Long) -> Unit = ConnectionNetworkEvents::connectionLost,
     ping: suspend () -> Boolean,
     ask: suspend (again: Boolean, answering: () -> Unit) -> T,
 ): T = coroutineScope {
+    val lostBefore = lost()
+    val changedBefore = changed()
     val answers = Channel<Pair<Boolean, Result<T>>>(2)
     val answering = AtomicBoolean(false)
     val askedAgain = AtomicBoolean(false)
@@ -45,7 +53,7 @@ internal suspend fun <T> askAgainWhenSilent(
         var quiet = 0L
         var waited = 0L
         var last = heard()
-        while (quiet < SILENT_MILLIS && waited < BUSY_MILLIS) {
+        while (lost() == lostBefore && waited < BUSY_MILLIS && quiet < if (changed() == changedBefore) SILENT_MILLIS else CHANGED_MILLIS) {
             delay(STEP_MILLIS)
             val now = heard()
             waited += STEP_MILLIS
@@ -53,7 +61,7 @@ internal suspend fun <T> askAgainWhenSilent(
             last = now
         }
         turn.withLock {
-            while (!answering.load() && !ping()) delay(PING_AGAIN_MILLIS)
+            while (!answering.load() && lost() == lostBefore && !ping()) delay(PING_AGAIN_MILLIS)
         }
         if (answering.load()) return@launch
         askedAgain.store(true)
@@ -67,11 +75,12 @@ internal suspend fun <T> askAgainWhenSilent(
     }
     coroutineContext.cancelChildren()
     // The first one's connection is dead, and so may be the others kept beside it.
-    if (again && result.isSuccess) ConnectionNetworkEvents.topologyChanged()
+    if (again && result.isSuccess) lose(lostBefore)
     result.getOrThrow()
 }
 
 private const val STEP_MILLIS = 500L
 private const val SILENT_MILLIS = 3_000L
+private const val CHANGED_MILLIS = 1_000L
 private const val BUSY_MILLIS = 5_000L
 private const val PING_AGAIN_MILLIS = 1_000L
