@@ -1077,10 +1077,13 @@ public final class DulcetPresentationStore {
     /// Adds songs to a queue started from a whole list before it runs out.
     @ObservationIgnored let queueFeeder = DulcetQueueFeeder()
 
+    @ObservationIgnored public var onPendingPlaybackChoice: (@MainActor () -> Void)?
+
     /// A playback choice whose songs are still loading.
     @discardableResult
     public func notePlaybackChoice() -> Int {
         playbackChoice += 1
+        onPendingPlaybackChoice?()
         return playbackChoice
     }
 
@@ -1096,21 +1099,21 @@ public final class DulcetPresentationStore {
 
     public func playLibrary(shuffle: Bool) {
         queueFeeder.stop()
-        playbackChoice += 1
+        notePlaybackChoice()
         dismissedPlaybackFailure = nil
         source.send(.playLibrary(shuffle: shuffle))
     }
 
     public func playAlbum(_ id: DulcetProviderItemID, shuffle: Bool) {
         queueFeeder.stop()
-        playbackChoice += 1
+        notePlaybackChoice()
         dismissedPlaybackFailure = nil
         source.send(.playAlbum(id, shuffle: shuffle))
     }
 
     public func activateTrack(albumID: DulcetProviderItemID, trackID: DulcetProviderItemID) {
         queueFeeder.stop()
-        playbackChoice += 1
+        notePlaybackChoice()
         dismissedPlaybackFailure = nil
         source.send(.activateTrack(albumID: albumID, trackID: trackID))
     }
@@ -1494,7 +1497,7 @@ public final class DulcetPresentationStore {
     /// Plays tracks a reader screen resolved.
     public func playTracks(_ intent: DulcetPlaybackQueueIntent) {
         queueFeeder.stop()
-        playbackChoice += 1
+        notePlaybackChoice()
         dismissedPlaybackFailure = nil
         source.send(.playTracks(intent))
     }

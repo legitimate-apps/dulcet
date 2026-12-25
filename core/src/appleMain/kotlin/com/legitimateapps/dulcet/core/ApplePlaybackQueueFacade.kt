@@ -201,6 +201,7 @@ public class ApplePlaybackQueueSnapshotDto internal constructor(
     public val autoplayEnabled: Boolean = false,
     /** AutoPlay is on and neither repeat nor shuffle is: Up Next shows its AutoPlay section. */
     public val autoplayActive: Boolean = false,
+    public val awaitingAutoplay: Boolean = false,
     /** `endOfTrack`, `endOfQueue`, or null when no sleep timer waits for the music. */
     public val stopPoint: String? = null,
     /** The overlap at the current entry's end, in milliseconds; zero is a gapless boundary. */
@@ -1687,6 +1688,7 @@ private fun PlaybackQueueSnapshot.toAppleDto(entries: EntryDtos) = ApplePlayback
     canSkipPastCurrent = canSkipPastCurrent,
     autoplayEnabled = autoplayEnabled,
     autoplayActive = autoplayActive,
+    awaitingAutoplay = awaitingAutoplay,
     stopPoint = when (stopPoint) {
         null -> null
         PlaybackStopPoint.EndOfCurrentEntry -> "endOfTrack"

@@ -349,6 +349,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private var autoplayRetry: Task<Void, Never>?
     private var autoplayFailures = 0
     private var autoplayHadSession = false
+    private var autoplayWait: (session: ApplePlaybackCoreSessionDto, limit: Task<Void, Never>)?
     /// The boundary can complete synchronously or deliver after cancellation.
     struct AutoplayAnswer {
         let tracks: [DulcetTrack]?
@@ -1739,6 +1740,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         guard account != nil else { return publishFailure() }
         guard let snapshot = queueClient.snapshot().snapshot else { return }
         guard let session = snapshot.currentSession else {
+            if autoplayWait != nil, intent == .pause || intent == .toggle {
+                return stopWaitingForAutoplay()
+            }
             // A finished queue keeps its last entry selected with no session (spec §14.3), and so
             // does an engine teardown. Play starts it again as a new session, resuming the listen
             // a teardown cut off (a finished queue keeps no position to resume, spec §15.5).
@@ -2098,6 +2102,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         case let .remove(entryID):
             return applyEdit(queueClient.removeEntry(queueEntryId: entryID.rawValue))
         case .clearUpcoming:
+            stopWaitingForAutoplay()
             return applyEdit(queueClient.clearUpcoming())
         case let .jump(entryID):
             let transition = queueClient.jumpTo(queueEntryId: entryID.rawValue, allowUnavailable: permitsRemoteProbe)
@@ -2401,6 +2406,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private func start(_ directive: ApplePlaybackStartDirectiveDto?, allowsUnavailableServerProbe: Bool = false,
         preservingRouteRecovery: Bool = false, presentsPausedSelection: Bool = false,
         continuingAtBoundary: Bool = false, isRetry: Bool = false) {
+        if directive != nil, autoplayWait != nil { cancelAutoplay(clearRetry: true) }
         let waiting = startAwaitingConnection, settling = attemptAwaitingLocalMedia
         followsWaitingSong = waiting != nil
         attemptAwaitingLocalMedia = nil
@@ -2908,7 +2914,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             rate: 0,
             isPlaying: false,
             seekability: .unknown,
-            remoteCapabilities: remoteCapabilities(snapshot, session: session),
+            remoteCapabilities: snapshot.awaitingAutoplay ? .init() : remoteCapabilities(snapshot, session: session),
             artworkImageData: track?.artwork.remoteReference.flatMap { cachedSystemArtwork?($0) }
         )
     }
@@ -3058,11 +3064,19 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             abandonPreload(reason: "engine-torn-down")
         }
         if case .endedNaturally = event { listenLink?.songEnded() }
+        var endedSession: ApplePlaybackCoreSessionDto?
         var holdingForPreload = false
         var continuingAtBoundary = false
         if case let .endedNaturally(attemptID, _) = event,
-           let session = queueClient.snapshot().snapshot?.currentSession,
+           let snapshot = queueClient.snapshot().snapshot, let session = snapshot.currentSession,
            session.attemptId == attemptID.rawValue {
+            // A queue that reached its last song offline may never have asked. Only a request
+            // outstanding before the end can start a song when the answer comes.
+            if snapshot.autoplayActive, routePlaybackWanted, !networkAvailable || wireClient == nil,
+               Int(snapshot.currentIndex) == snapshot.entries.count - 1, let request = queueClient.takeAutoplayRequest() {
+                queueClient.releaseAutoplayRequest(key: request.key)
+            }
+            endedSession = session
             continuingAtBoundary = progressingSessions.contains(session.playbackSessionId)
             automaticRecoveryEpisodesByEntry[session.queueEntryId] = nil
             recoveryConfirmBaselineByEntry[session.queueEntryId] = nil
@@ -3100,6 +3114,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             Self.log.notice("engine failure kind=\(recoveryError.coreName, privacy: .public) recovering=\(recovering, privacy: .public) wanted=\(self.routePlaybackWanted, privacy: .public) afterProgress=\(failedAfterProgress, privacy: .public)")
         }
         let transition = record(event, awaitingRouteRecovery: recovering)
+        if let endedSession, let snapshot = transition.snapshot, snapshot.awaitingAutoplay,
+           routePlaybackWanted, !autoplayAccessRefused {
+            waitForAutoplay(after: endedSession, in: snapshot)
+        }
         switch event {
         case let .playbackProgressBegan(attemptID, _, _):
             if startsAt?.attemptID == attemptID.rawValue { startsAt = nil }
@@ -3240,10 +3258,39 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
     }
 
+    private func waitForAutoplay(after session: ApplePlaybackCoreSessionDto, in snapshot: ApplePlaybackQueueSnapshotDto) {
+#if os(iOS) || os(macOS)
+        let track = catalog[DulcetProviderItemID(providerInstanceID: session.providerInstanceId, rawID: session.rawId)]
+        engine.presentWaitingSelection(systemSelection(track, snapshot: snapshot, session: session,
+            position: max(session.durationMilliseconds, session.positionMilliseconds)), attemptID: .init(session.attemptId),
+            silencing: false, onActivationRefused: nil)
+        let budget = Duration.milliseconds(routeRecoveryBudgetMilliseconds)
+        autoplayWait = (session, Task { @MainActor [weak self] in
+            try? await Task.sleep(for: budget)
+            guard !Task.isCancelled else { return }
+            self?.stopWaitingForAutoplay()
+        })
+#endif
+    }
+
+    private func endAutoplayWait(handingOver: Bool = false) {
+        guard let wait = autoplayWait else { return }
+        autoplayWait = nil
+        wait.limit.cancel()
+        if !handingOver { engine.withdrawPausedSelection(for: .init(wait.session.attemptId)) }
+    }
+
+    func stopWaitingForAutoplay() {
+        guard autoplayWait != nil else { return }
+        routePlaybackWanted = false
+        cancelAutoplay(clearRetry: true)
+        if let snapshot = queueClient.snapshot().snapshot { publishWithoutSession(snapshot) }
+    }
+
     private func afterPublishing(_ snapshot: ApplePlaybackQueueSnapshotDto) {
         sendCrossfadeIfChanged(snapshot)
         listenLink?.queueChanged()
-        // Give the queue one early retry before the engine releases the audio session.
+        // Give the queue one early retry at the boundary.
         if autoplayHadSession, snapshot.currentSession == nil, let deadline = autoplaySuppressedUntil {
             autoplayFailures = min(autoplayFailures, 1)
             let early = clock.now.advanced(by: .seconds(3))
@@ -3400,6 +3447,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         autoplayToken = nil
         autoplayKey = nil
         autoplayOperation = nil
+        if clearRetry { endAutoplayWait() }
         if let key { queueClient.releaseAutoplayRequest(key: key) }
         operation?.cancel()
         if clearRetry {
@@ -3418,9 +3466,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             queueClient.releaseAutoplayRequest(key: key)
             if errorKind == "forbidden" {
                 autoplayAccessRefused = true
+                stopWaitingForAutoplay()
                 return
             }
             if errorKind == "authentication" {
+                stopWaitingForAutoplay()
                 wireAccessEnabled = false
                 serverAvailable = false
                 _ = configureOfflineDelivery()
@@ -4375,6 +4425,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         setPlaybackPaused(true)
         invalidateMeasurements()
         listenWaitsForPlay = listenLink != nil
+        stopWaitingForAutoplay()
         // A station page already on its way can start the next song even without a session.
         cancelAutoplay(clearRetry: false)
         artworkFetchGate?.endAll()
@@ -4594,6 +4645,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             publishFailure()
             return
         }
+        if !snapshot.awaitingAutoplay { endAutoplayWait(handingOver: transition.startDirective?.shouldAutoPlay == true) }
         if transition.stopPointReached, sleepChoice == .endOfTrack || sleepChoice == .endOfQueue {
             // The queue carried the timer out (§12.13): it stopped, so the timer is spent.
             sleepChoice = nil
@@ -4871,7 +4923,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 sourceDisplayName: queue.all[index].sourceDisplayName,
                 source: Self.source(of: queue.all[index]),
                 elapsed: unreportedStart(of: snapshot.currentSession) ?? restartPosition(of: snapshot.currentSession),
-                isPlaying: false,
+                isPlaying: autoplayWait != nil,
                 outputName: currentOutputName,
                 volume: 1,
                 audioFormat: DulcetAudioFormat(
@@ -4880,7 +4932,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                     } ?? formatName(of: current),
                     sampleRateKilohertz: 0
                 ),
-                phase: .paused,
+                phase: autoplayWait == nil ? .paused : .buffering,
                 seekability: .unknown,
                 progressBegan: false,
                 repeatMode: repeatMode,
@@ -5339,6 +5391,14 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     private func handleRemoteCommand(_ command: DulcetRemotePlaybackCommand) -> Bool {
+        if autoplayWait?.session.playbackSessionId == command.sessionID.rawValue {
+            switch command {
+            case .pause, .toggle: stopWaitingForAutoplay()
+            case .play: send(.play)
+            default: return false
+            }
+            return true
+        }
         guard queueClient.acceptsCommand(
             playbackSessionId: command.sessionID.rawValue,
             requiresSeekable: {

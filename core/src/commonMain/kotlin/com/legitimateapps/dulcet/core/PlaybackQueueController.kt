@@ -87,6 +87,8 @@ internal data class PlaybackQueueSnapshot(
      * already says what plays after the queue). Up Next shows its section only then.
      */
     val autoplayActive: Boolean = false,
+    /** The queue ended while waiting for an answer that can still start the next song. */
+    val awaitingAutoplay: Boolean = false,
     /** Where the sleep timer stops playback, when it waits for a track or the queue to end. */
     val stopPoint: PlaybackStopPoint? = null,
     /**
@@ -1707,6 +1709,7 @@ internal class PlaybackQueueController(
         canSkipPastCurrent = otherEntryIndex(QueueTravel.Forward) != null,
         autoplayEnabled = autoplayEnabled,
         autoplayActive = autoplayIsActive(),
+        awaitingAutoplay = station == null && finishedAwaitingAutoplayKey != null && finishedAwaitingAutoplayKey == autoplayKey(),
         stopPoint = stopPoint,
         crossfadeIntoNext = crossfadeIntoNext(),
         station = station,

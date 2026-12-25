@@ -757,6 +757,14 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     private func withdrawPausedSelectionOnQueue(for attemptID: DulcetPlaybackAttemptID?) {
         dispatchPrecondition(condition: .onQueue(queue))
         guard let pendingPausedSelection, attemptID == nil || pendingPausedSelection.attemptID == attemptID else { return }
+        if pendingPausedSelection.waits, current?.endEmitted == true, current?.plan.attemptID == pendingPausedSelection.attemptID {
+            // AutoPlay kept the ended song on the Lock Screen while it looked for more.
+            self.pendingPausedSelection = nil
+            openingSilence?.end()
+            if let current { updateSystemTransport(for: current, isPlaying: false) }
+            scheduleAudioSessionDeactivationAfterGrace()
+            return
+        }
         stop(reason: .user, withdrawsSystemEntry: attemptID == nil ? .afterHandover : .immediately)
     }
 
