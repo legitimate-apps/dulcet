@@ -1238,11 +1238,12 @@ for missing in sorted(read - written):
 # leg merge, or would break the evidence handoff only at the end of a 70-minute run.
 APPLE_AGGREGATOR = "apple-ci"
 # §21.5 gives connections one Mac/account job and three independent native device jobs, plus
-# apple-release-compile, apple-core-native-test and the iOS, macOS and tvOS platform legs running
-# in parallel with each other on the merge gate (2026-12-08), so Release compilation, native core
-# tests and each platform's proofs never lengthen one another's wall time. Count each matrix member as one slot; the three platform legs make
-# the measured maximum twelve.
-MAX_APPLE_MACOS_JOBS = 12
+# apple-release-compile-macos, apple-release-compile-ios-tvos, apple-core-native-test and the iOS,
+# macOS and tvOS platform legs running in parallel with each other on the merge gate (2026-12-25),
+# so Release compilation, native core tests and each platform's proofs never lengthen one another's
+# wall time. Count each matrix member as one slot; splitting Release compilation into two jobs
+# makes the measured maximum thirteen.
+MAX_APPLE_MACOS_JOBS = 13
 
 def max_concurrent_macos_slots(dependencies, weights):
     """Maximum weighted antichain: dependency paths serialize jobs, including through Linux."""
@@ -1314,12 +1315,13 @@ APPLE_SMOKE_SELECTORS = (
 # The legs the merge gate builds and tests on. Each must be planned, run when planned, and keep its
 # smoke selectors unconditional.
 APPLE_PLATFORM_LEGS = ("apple-platform", "apple-platform-macos", "apple-platform-tvos")
+APPLE_RELEASE_COMPILE_LEGS = ("apple-release-compile-macos", "apple-release-compile-ios-tvos")
 APPLE_RELEASE_COMPILE_SCHEMES = (
-    ("DulcetMac", "generic/platform=macOS"),
-    ("DulcetMacRelease", "generic/platform=macOS"),
-    ("DulcetiOS", "generic/platform=iOS"),
-    ("DulcetiOSRelease", "generic/platform=iOS"),
-    ("DulcetTV", "generic/platform=tvOS"),
+    ("apple-release-compile-macos", "DulcetMac", "generic/platform=macOS"),
+    ("apple-release-compile-macos", "DulcetMacRelease", "generic/platform=macOS"),
+    ("apple-release-compile-ios-tvos", "DulcetiOS", "generic/platform=iOS"),
+    ("apple-release-compile-ios-tvos", "DulcetiOSRelease", "generic/platform=iOS"),
+    ("apple-release-compile-ios-tvos", "DulcetTV", "generic/platform=tvOS"),
 )
 PLATFORM_PLAN = "${{ needs.apple-plan.outputs.platform == 'true' }}"
 CORE_NATIVE_PLAN = "${{ needs.apple-plan.outputs.core_native == 'true' }}"
@@ -1370,18 +1372,19 @@ def merge_gate_errors(apple_lines: list[str], tour_lines: list[str] | None) -> l
         if not re.search(re.escape(selector) + r"(?![\w/-])", unconditional):
             errors.append(f"{where}: {leg} must run `{selector}` in an unconditional step; it is "
                           "part of the merge gate's build, Kit tests and UI smoke (spec §21.6)")
-    if "apple-release-compile" not in spans:
-        errors.append(f"{where}: the merge gate's apple-release-compile job is missing")
-    else:
-        rel_start, rel_end = spans["apple-release-compile"]
+    compiled: set[tuple[str, str, str]] = set()
+    for rel_leg in APPLE_RELEASE_COMPILE_LEGS:
+        if rel_leg not in spans:
+            errors.append(f"{where}: the merge gate's {rel_leg} job is missing")
+            continue
+        rel_start, rel_end = spans[rel_leg]
         rel_props = job_properties(apple_lines, rel_start, rel_end)
         if rel_props.get("if") != PLATFORM_PLAN:
-            errors.append(f"{where}: apple-release-compile must run exactly when the plan says `platform`, "
+            errors.append(f"{where}: {rel_leg} must run exactly when the plan says `platform`, "
                           f"`if: {PLATFORM_PLAN}`")
         if listed(rel_props.get("needs")) != ["apple-plan"]:
-            errors.append(f"{where}: apple-release-compile must need only [apple-plan] so it runs in "
+            errors.append(f"{where}: {rel_leg} must need only [apple-plan] so it runs in "
                           f"parallel with apple-platform; found {listed(rel_props.get('needs'))}")
-        compiled: set[tuple[str, str]] = set()
         for step in job_steps(apple_lines, rel_start, rel_end):
             if "if" in step or str(step.get("continue-on-error", "false")) != "false":
                 continue
@@ -1395,12 +1398,12 @@ def merge_gate_errors(apple_lines: list[str], tour_lines: list[str] | None) -> l
                 if flag("-configuration") == "Release":
                     scheme, destination = flag("-scheme"), flag("-destination")
                     if scheme and destination:
-                        compiled.add((scheme, destination))
-        for scheme, destination in APPLE_RELEASE_COMPILE_SCHEMES:
-            if (scheme, destination) not in compiled:
-                errors.append(f"{where}: apple-release-compile must build scheme `{scheme}` for "
-                              f"`{destination}` in Release with CODE_SIGNING_ALLOWED=NO in an "
-                              "unconditional step")
+                        compiled.add((rel_leg, scheme, destination))
+    for rel_leg, scheme, destination in APPLE_RELEASE_COMPILE_SCHEMES:
+        if (rel_leg, scheme, destination) not in compiled:
+            errors.append(f"{where}: {rel_leg} must build scheme `{scheme}` for "
+                          f"`{destination}` in Release with CODE_SIGNING_ALLOWED=NO in an "
+                          "unconditional step")
     if "apple-core-native-test" not in spans:
         errors.append(f"{where}: the merge gate's apple-core-native-test job is missing")
     else:
@@ -1440,11 +1443,12 @@ REUSE = (
     ("apple-ci", "apple-plan", {"platform": PLANNED_UNLESS_REUSED % "platform",
                                 "core_native": PLANNED_UNLESS_REUSED % "core_native", "reused": REUSED},
      ' "$PLATFORM_LEGS" "$CORE_NATIVE_LEG"',
-     ("apple-platform", "apple-platform-macos", "apple-platform-tvos", "apple-release-compile")),
+     ("apple-platform", "apple-platform-macos", "apple-platform-tvos",
+      "apple-release-compile-macos", "apple-release-compile-ios-tvos")),
 )
 APPLE_REUSE_LEGS = {
     "PLATFORM_LEGS": "${{ steps.plan.outputs.platform == 'true' && 'apple-platform apple-platform-macos "
-                     "apple-platform-tvos apple-release-compile' || '' }}",
+                     "apple-platform-tvos apple-release-compile-macos apple-release-compile-ios-tvos' || '' }}",
     "CORE_NATIVE_LEG": "${{ steps.plan.outputs.core_native == 'true' && 'apple-core-native-test' || '' }}",
 }
 

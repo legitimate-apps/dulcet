@@ -7942,9 +7942,10 @@ because the median is above 75 minutes. Either reading adopts the split.
    test each leg's result for `success` in an unconditional step. It must make exactly one direct
    evidence-verification call, in an unconditional, blocking step that runs after every download,
    and those downloads may not be optional either. No leg may verify evidence, and no Apple job may
-   set `continue-on-error`. There may be at most twelve concurrent macOS slots, counting each matrix
-   member as one (three jobs until 2026-10-03, ten from 2026-11-15, twelve since 2026-12-08, when the
-   three platform legs run in parallel). Runners must use standard labels only. Every job needs a timeout,
+   set `continue-on-error`. There may be at most thirteen concurrent macOS slots, counting each matrix
+   member as one (three jobs until 2026-10-03, ten from 2026-11-15, twelve since 2026-12-08 when the
+   three platform legs run in parallel, thirteen since 2026-12-25 when Release compilation split into
+   macOS and iOS/tvOS jobs). Runners must use standard labels only. Every job needs a timeout,
    and every workflow needs `cancel-in-progress` concurrency. *Amended by §21.6:* a leg the plan may
    skip is checked against the plan instead of against `success` alone, and the downloads and the
    verification call run only on a run that planned every leg. No JUnit directory may be written by
@@ -8031,8 +8032,10 @@ The merge gate is `core-ci` (`core-build`, `conformance-env-linux`, and the phon
 playback legs), `parity-gate`, and `apple-ci`'s merge-gate legs: `apple-platform` (every Apple app
 built in Debug, the Kit tests on macOS, iPhone and tvOS, the macOS design captures and four iPhone UI
 tests: full display, credential entry clearing the action dock, the first-run library title, and the
-compact shell opening Now Playing), `apple-release-compile` in parallel (unsigned Release-configuration
-builds of all five app schemes `release.yml` archives), and `apple-core-native-test` in parallel when
+compact shell opening Now Playing), `apple-release-compile-macos` and
+`apple-release-compile-ios-tvos` in parallel (unsigned Release-configuration
+builds of all five app schemes `release.yml` archives; split from one `apple-release-compile` job on
+2026-12-25), and `apple-core-native-test` in parallel when
 core or Gradle build inputs change (`:core:macosArm64Test` against the native SQLite driver).
 `apple-platform`'s iPadOS steps and its two support-page steps (§18.13, on iPhone and iPad against a
 local `.storekit` file), the conformance and connections jobs and
@@ -8044,7 +8047,8 @@ the event name, so a merge cannot cancel a release's full dispatch.
 
 1. **`apple-plan` decides the legs**, on `ubuntu-latest`, with `tools/ci/plan-apple-legs`.
    **Amended 2026-11-15 and 2026-12-07:** a pull request and a push
-   to `main` are both merge-gate events. Each plans `apple-platform` and `apple-release-compile`
+   to `main` are both merge-gate events. Each plans `apple-platform`, `apple-platform-macos`,
+   `apple-platform-tvos`, `apple-release-compile-macos` and `apple-release-compile-ios-tvos`
    (`platform=true`) when its change has an Apple input, plans `apple-core-native-test`
    (`core_native=true`) when its change touches shared Kotlin core or Gradle build inputs, and never
    plans the conformance or Discover jobs. A push reads its own diff from the checkout: exactly
@@ -8065,12 +8069,13 @@ the event name, so a merge cannot cancel a release's full dispatch.
    Plain manual `workflow_dispatch` runs plan every leg (`platform`, `core_native`, `conformance`,
    `discover`). Neither `apple-ci.yml` nor `apple-design-tour.yml` declares a `schedule` trigger.
    The boolean dispatch input `conformance_only` defaults to `false`; setting it to `true` plans all
-   conformance jobs (and `discover`) and skips `apple-platform` and `apple-release-compile`. It
+   conformance jobs and skips the platform and `apple-release-compile-*` legs. It
    affects only `workflow_dispatch`, never push or pull requests.
    A merge-gate run never plans the
    conformance jobs (`apple-conformance-core`, `apple-conformance-connections`, its three native device jobs and
    `apple-conformance-ipad-iphone`, which share one
-   `conformance` plan output since 2026-10-03), and plans `apple-platform` and `apple-release-compile`
+   `conformance` plan output since 2026-10-03), and plans the platform legs and both
+   `apple-release-compile-*` jobs
    when its change has an Apple input. Apple inputs are
    defined by exclusion: every path counts except documentation, `FEATURES.yml`, Android sources, the
    other workflows and repository metadata, the Kotlin source sets no Apple target compiles
@@ -8099,12 +8104,14 @@ the event name, so a merge cannot cancel a release's full dispatch.
    for PROD only"). `release.yml` runs `tools/release_plan.py full-run-gate` with the plan's
    channel before any step reads a secret. **DEV** needs the merge gate on the exact commit: every
    required check green, and one `apple-ci` check suite in which `apple-ci`, all three platform legs
-   (`apple-platform`, `apple-platform-macos`, `apple-platform-tvos`) and `apple-release-compile`
+   (`apple-platform`, `apple-platform-macos`, `apple-platform-tvos`) and both Release compile legs
+   (`apple-release-compile-macos`, `apple-release-compile-ios-tvos`)
    succeeded (the push to `main` provides it; a plain dispatch suite
    qualifies too). When that push reused its pull request's run (item 1), `release_plan.py` finds the
    pull request and compares the trees itself, and requires that same suite on the pull request's
    head. A push that skipped a platform leg for any other reason does not qualify. **PROD** needs the full
-   run: every required check and the three platform legs, `apple-release-compile`, `apple-conformance-core`,
+   run: every required check and the three platform legs, both `apple-release-compile-*` legs,
+   `apple-conformance-core`,
    `apple-conformance-ipad`, `apple-conformance-iphone`, `apple-conformance-connections` and its
    three native device jobs all concluded `success` on the exact commit, all in the latest
    `apple-ci` aggregator's check suite; results from separate runs cannot be combined. Check IDs
@@ -8897,6 +8904,19 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-25 — Faster Apple pull-request checks (§21.5, §21.6).** In run 51718198971 `apple-platform`
+took 58 minutes and `apple-release-compile` 43: `apple-platform` linked `DulcetCore` twice (the
+standalone CLI link was invalidated inside Xcode's `embedAndSignAppleFrameworkForXcode` phase,
+spending 3m53s re-linking), waited 726 s for simulator and host settle before a 16-minute build, and
+launched `xcodebuild` separately for three short UI proofs. All three platform legs now let Xcode's
+own build phase link the framework once and stop the Gradle/Kotlin daemons afterward; `apple-platform`
+boots the iPhone first, builds while it settles, runs simulator and host settle right before the first
+test, combines the three short UI proofs into one `xcodebuild` run verified by
+`tools/verify-xcode-test-execution`, and runs the post-iPadOS compact-shell isolation and settle on
+full runs only. `apple-release-compile` is split into two parallel jobs (`apple-release-compile-macos`
+and `apple-release-compile-ios-tvos`, raising the full-run cap from twelve macOS slots to thirteen
+while keeping Swift-only pull requests at five).
 
 **2026-12-24 — Dulcet Server gives each device a key of its own (Dulcet API section 3, capability `dulcet.deviceKeys`).** Until now
 every device kept the account's password and signed `/rest` with it, so none could be taken out alone. A device that is in can let in a new

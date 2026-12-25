@@ -15,29 +15,66 @@ def fail(message: str) -> None:
     raise SystemExit(1)
 
 
-if len(sys.argv) < 4:
+if len(sys.argv) < 3:
     fail(
         "usage: verify-xcode-test-execution "
-        "<bundle.xcresult> <expected-class> <expected-method> [<expected-method> ...]"
+        "<bundle.xcresult> <expected-class> <expected-method> [<expected-method> ...]\n"
+        "   or: verify-xcode-test-execution "
+        "<bundle.xcresult> <expected-class>/<expected-method> [<expected-class>/<expected-method> ...]"
     )
 
 bundle_path = Path(sys.argv[1])
-expected_class = sys.argv[2]
-expected_methods = sys.argv[3:]
+specifiers = sys.argv[2:]
+qualified = ["/" in item for item in specifiers]
+if all(qualified):
+    expected: list[tuple[str, str]] = []
+    for item in specifiers:
+        parts = item.split("/")
+        if len(parts) != 2 or not parts[0] or not parts[1]:
+            fail(f"invalid test specifier {item!r}; expected <expected-class>/<expected-method>")
+        expected.append((parts[0], parts[1]))
+    single_class: str | None = None
+elif not any(qualified):
+    if len(specifiers) < 2:
+        fail(
+            "usage: verify-xcode-test-execution "
+            "<bundle.xcresult> <expected-class> <expected-method> [<expected-method> ...]"
+        )
+    single_class = specifiers[0]
+    expected = [(single_class, method) for method in specifiers[1:]]
+else:
+    fail("cannot mix <expected-class> <expected-method> and <expected-class>/<expected-method> forms")
+
 try:
+    if len(set(expected)) != len(expected):
+        raise EvidenceError(f"duplicate expected tests: {expected}")
     cases = read_xcresult(bundle_path)
-    if len(expected_methods) > 1 and (len(cases) != len(expected_methods) or len(set(expected_methods)) != len(expected_methods)):
-        raise EvidenceError(f"expected {len(expected_methods)} distinct tests, observed {len(cases)} results")
-    if len(expected_methods) == 1:
-        require_exact_test(cases, expected_class, expected_methods[0])
+    if len(expected) == 1:
+        require_exact_test(cases, expected[0][0], expected[0][1])
     else:
-        for expected_method in expected_methods:
-            matching = [case for case in cases if case.name.removesuffix("()") == expected_method]
+        if len(cases) != len(expected):
+            raise EvidenceError(f"expected {len(expected)} distinct tests, observed {len(cases)} results")
+        for expected_class, expected_method in expected:
+            expected_parts = expected_class.split(".")
+            expected_bundle = expected_parts[0]
+            expected_suite = expected_parts[-1]
+            matching = [
+                case for case in cases
+                if case.name.removesuffix("()") == expected_method.removesuffix("()")
+                and case.bundle_name == expected_bundle
+                and expected_suite in case.suite_names
+            ]
             require_exact_test(matching, expected_class, expected_method)
 except EvidenceError as error:
     fail(str(error))
 
-print(
-    "xcode test execution valid: "
-    f"class={expected_class} methods={expected_methods} terminal=Passed individual-results={len(cases)}"
-)
+if single_class is not None:
+    print(
+        "xcode test execution valid: "
+        f"class={single_class} methods={specifiers[1:]} terminal=Passed individual-results={len(cases)}"
+    )
+else:
+    print(
+        "xcode test execution valid: "
+        f"tests={[f'{cls}/{method}' for cls, method in expected]} terminal=Passed individual-results={len(cases)}"
+    )
