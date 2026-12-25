@@ -897,9 +897,10 @@ internal class PlaybackQueueController(
         val confirmed = routeRecoveryCheckpoint?.takeIf { it.first == session.playbackSessionId }?.second
             ?: session.currentAttempt.position
         val retried = retryCurrent(allowUnavailableCurrent = true)
-        if (retried.startDirective != null && confirmed != null)
-            routeRecoveryCheckpoint = session.playbackSessionId to confirmed
-        return retried.copy(startDirective = retried.startDirective?.copy(
+        val directive = retried.startDirective ?: return retried
+        routeRecoveryCheckpoint = confirmed?.let { session.playbackSessionId to it }
+        if (!shouldAutoPlay) pausedStartAttempt = directive.attemptId
+        return retried.copy(startDirective = directive.copy(
             resumePosition = confirmed, shouldAutoPlay = shouldAutoPlay))
     }
 
@@ -1068,9 +1069,11 @@ internal class PlaybackQueueController(
         travel = QueueTravel.Forward
         pausedStartAttempt = start.attemptId
         skippedPastFailures.clear()
+        val directive = start.directive(entry, shouldAutoPlay = false, resume = true)
+        routeRecoveryCheckpoint = directive.resumePosition?.let { start.playbackSessionId to it }
         return PlaybackQueueTransition(
             snapshot(),
-            start.directive(entry, shouldAutoPlay = false, resume = true),
+            directive,
             transition.effects,
         )
     }
@@ -1612,9 +1615,11 @@ internal class PlaybackQueueController(
             else -> playback.advanceToNext(start)
         }
         check(coreTransition is PlaybackTransitionResult.Applied)
+        val directive = start.directive(entry, resume = resume)
+        routeRecoveryCheckpoint = directive.resumePosition?.let { start.playbackSessionId to it }
         return PlaybackQueueTransition(
             snapshot(),
-            start.directive(entry, resume = resume),
+            directive,
             if (resume) {
                 coreTransition.effects
             } else {

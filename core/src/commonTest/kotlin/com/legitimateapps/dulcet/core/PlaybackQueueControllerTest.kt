@@ -714,6 +714,47 @@ class PlaybackQueueControllerTest {
         } finally { fixture.driver.close() }
     }
 
+    @Test fun routeRecoveryKeepsRestoredResumePositionAndPausedStartIntent() {
+        val driver = createTestDriver()
+        try {
+            val database = DulcetDatabaseStore.open(driver).database
+            val positions = PersistentResumePositionStore(database)
+            var identity = 0
+            val controller = PlaybackQueueController(
+                PersistentQueueStore(database),
+                positions,
+                PlaybackIdentitySource { prefix -> "$prefix:${identity++}" },
+            )
+            controller.replaceAndStart(request(listOf("a", "b")))
+            positions.save(ProviderItemId(SERVER.value, "a"), 120.seconds)
+
+            val relaunched = PlaybackQueueController(
+                PersistentQueueStore(database),
+                positions,
+                PlaybackIdentitySource { prefix -> "$prefix:${identity++}" },
+            )
+            relaunched.selectAccount(SERVER.value)
+            val restored = assertNotNull(relaunched.restoreCurrentPaused().startDirective)
+            assertEquals(120.seconds, restored.resumePosition)
+            assertEquals(false, restored.shouldAutoPlay)
+
+            relaunched.recordPlaybackEvent(
+                PlaybackEngineEvent.FailedBeforeStart(restored.attemptId, DomainError.Transport.Unreachable),
+                awaitingRouteRecovery = true,
+            )
+            val retried = assertNotNull(relaunched.retryCurrentForRouteRecovery(shouldAutoPlay = false).startDirective)
+            assertEquals(120.seconds, retried.resumePosition)
+            assertEquals(false, retried.shouldAutoPlay)
+
+            val skipped = relaunched.recordPlaybackEvent(
+                PlaybackEngineEvent.FailedBeforeStart(retried.attemptId, DomainError.Server.Known(70)),
+            )
+            val next = assertNotNull(skipped.startDirective)
+            assertEquals("b", next.itemId.rawId)
+            assertEquals(false, next.shouldAutoPlay)
+        } finally { driver.close() }
+    }
+
     private fun fixture(shuffleSeed: Int = 1): Fixture {
         val driver = createTestDriver()
         val database = DulcetDatabaseStore.open(driver).database
