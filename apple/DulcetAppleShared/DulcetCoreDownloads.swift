@@ -116,6 +116,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private var startsSinceHold = 0
     private let defaults: UserDefaults
     private static let automaticDownloadsOnCellularKey = "dulcet.offline.automaticDownloadsOnCellular"
+    private static let framingCutOffCountsKey = "dulcet.offline.framingCutOffCounts"
     private(set) var automaticDownloadsOnCellular: Bool
     private(set) var networkExpensiveOrConstrained: Bool
     private var account: DulcetPlaybackAccount?
@@ -194,6 +195,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private var backgroundEventsWaitTask: Task<Void, Never>?
     private var pendingFramingValidations = 0
     private static let backgroundFramingWaitLimit: Duration = .seconds(25)
+    private var framingCutOffCounts: [String: Int] = [:]
+    #if os(iOS)
+    nonisolated(unsafe) private var appLifecycleObservers: [any NSObjectProtocol] = []
+    #endif
 
     private var hasActiveFramingVerifications: Bool {
         pendingFramingValidations > 0 || !framingVerificationSessions.isEmpty
@@ -308,6 +313,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         self.unknownLengthReservationBytes = unknownLengthReservationBytes
         self.defaults = defaults
         self.automaticDownloadsOnCellular = defaults.bool(forKey: Self.automaticDownloadsOnCellularKey)
+        self.framingCutOffCounts = defaults.dictionary(forKey: Self.framingCutOffCountsKey) as? [String: Int] ?? [:]
         #if DEBUG
         self.networkExpensiveOrConstrained = ProcessInfo.processInfo.arguments.contains("-dulcet-debug-force-cellular-network")
         #else
@@ -315,7 +321,24 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         #endif
         super.init()
         excludeDownloadRootFromBackup()
+        #if os(iOS)
+        appLifecycleObservers.append(
+            NotificationCenter.default.addObserver(
+                forName: UIApplication.didBecomeActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.clearFramingCutOffWaits() }
+            }
+        )
+        #endif
     }
+
+    #if os(iOS)
+    deinit {
+        for observer in appLifecycleObservers { NotificationCenter.default.removeObserver(observer) }
+    }
+    #endif
 
     var allowAutomaticDownloadsOnCurrentNetwork: Bool {
         automaticDownloadsOnCellular || !networkExpensiveOrConstrained
@@ -1789,6 +1812,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         client?.close()
         client = nil
         account = nil
+        clearStoredFramingCutOffCounts()
         notifyDownloadStateChanged()
     }
 
@@ -1834,6 +1858,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         client.close()
         self.client = nil
         account = nil
+        clearStoredFramingCutOffCounts()
         notifyDownloadStateChanged()
         return true
     }
@@ -1951,6 +1976,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         let queued = pendingTracks
         pendingTracks = []
         queued.forEach { requestDownload($0.track, downloadNow: $0.downloadNow) }
+        if isAppActive { clearFramingCutOffWaits(schedule: false) }
         beginRemoteValidation()
         if !networkReachable && !pendingFramingDownloads.isEmpty {
             requeuePendingFramingDownloads()
@@ -2378,6 +2404,58 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         completeBackgroundEvents()
     }
 
+    private func deferDownloadAfterFramingCutOff(identifier: String) {
+        guard let client else { return }
+        let count = (framingCutOffCounts[identifier] ?? 0) + 1
+        framingCutOffCounts[identifier] = count
+        defaults.set(framingCutOffCounts, forKey: Self.framingCutOffCountsKey)
+        // Grow from 1 minute up to 1 hour without spending one of the five failure retries.
+        let waitMilliseconds = min(Int64(60_000) << min(count - 1, 6), Int64(3_600_000))
+        let now = Date().downloadWallClockMilliseconds
+        let outcome = client.deferDownloadWithoutRetry(
+            downloadIdentifier: identifier,
+            waitMilliseconds: waitMilliseconds,
+            wallClockMilliseconds: now
+        )
+        if outcome.state == "queued",
+           let rawID = client.fileTarget(downloadIdentifier: identifier).rawId,
+           let account {
+            let itemID = DulcetProviderItemID(providerInstanceID: account.providerInstanceID, rawID: rawID)
+            publish(status(for: itemID), for: itemID)
+        }
+        notifyDownloadStateChanged()
+        scheduleRetry(at: now + waitMilliseconds)
+    }
+
+    private func clearFramingCutOffCount(for identifier: String) {
+        guard framingCutOffCounts.removeValue(forKey: identifier) != nil else { return }
+        if framingCutOffCounts.isEmpty { defaults.removeObject(forKey: Self.framingCutOffCountsKey) }
+        else { defaults.set(framingCutOffCounts, forKey: Self.framingCutOffCountsKey) }
+    }
+
+    private func clearStoredFramingCutOffCounts() {
+        guard !framingCutOffCounts.isEmpty else { return }
+        framingCutOffCounts = [:]
+        defaults.removeObject(forKey: Self.framingCutOffCountsKey)
+    }
+
+    private func clearFramingCutOffWaits(schedule: Bool = true) {
+        guard !framingCutOffCounts.isEmpty else { return }
+        let identifiers = Array(framingCutOffCounts.keys)
+        clearStoredFramingCutOffCounts()
+        guard reconciled, let client else { return }
+        let now = Date().downloadWallClockMilliseconds
+        for identifier in identifiers where client.ownsDownloadTask(downloadIdentifier: identifier) {
+            _ = client.deferDownloadWithoutRetry(
+                downloadIdentifier: identifier,
+                waitMilliseconds: 0,
+                wallClockMilliseconds: now
+            )
+        }
+        cancelRetry()
+        if schedule { scheduleNextDownload() }
+    }
+
     private func finishBackgroundEventsAfterFramingTimeout() {
         guard !isAppActive else {
             backgroundEventsWaitTask = nil
@@ -2387,7 +2465,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         framingVerificationSessions = [:]
         for transfer in sessions {
             transfer.session.invalidateAndCancel()
-            pauseDownloadForWiFi(identifier: transfer.downloadIdentifier)
+            deferDownloadAfterFramingCutOff(identifier: transfer.downloadIdentifier)
         }
         requeuePendingFramingDownloads()
         completeBackgroundEvents()
@@ -2409,7 +2487,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private func framingVerificationFailed(task: URLSessionDownloadTask, error: Error) {
         completedTaskIdentifiers.remove(task.taskIdentifier)
         if isFramingCutOffInBackground(error), let identifier = task.downloadIdentifier {
-            pauseDownloadForWiFi(identifier: identifier)
+            deferDownloadAfterFramingCutOff(identifier: identifier)
             scheduleNextDownload()
             return
         }
@@ -2763,6 +2841,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         if outcome.retryExhausted {
             notifyDownloadStopped(rawID: rawID)
         } else if publishedState == .downloaded || publishedState == .stale {
+            clearFramingCutOffCount(for: downloadIdentifier)
             stoppedNoticeRawIDs.remove(rawID)
             fillMixes()
             refreshArtworkBudget()

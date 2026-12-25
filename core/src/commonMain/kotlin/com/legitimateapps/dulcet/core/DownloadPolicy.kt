@@ -1004,6 +1004,31 @@ internal class DownloadPolicyEngine(
         return ownedRecord(downloadId)
     }
 
+    /** Returns [downloadId] to queued with an optional wait boundary without spending a retry attempt. */
+    fun deferQueued(
+        downloadId: DownloadId,
+        waitMilliseconds: Long,
+        wallClockMilliseconds: Long,
+    ): DownloadRecord? {
+        requireReconciled()
+        val row = ownedRecord(downloadId) ?: return null
+        if (row.state == DownloadState.Complete || row.state == DownloadState.Stale) return row
+        forgetResumeData(downloadId)
+        val retryAt = if (waitMilliseconds > 0) wallClockMilliseconds + waitMilliseconds else null
+        database.transaction {
+            store.markQueued(downloadId)
+            database.downloadsQueries.updateDownloadRetry(
+                retry_attempt = row.retryAttempt,
+                retry_not_before_wall_clock = retryAt,
+                updated_at_wall_clock = wallClockMilliseconds,
+                server_id = row.identity.serverId,
+                raw_id = row.identity.rawId,
+                transcode_profile = row.identity.transcodeProfile,
+            )
+        }
+        return ownedRecord(downloadId)
+    }
+
     fun resumeDecision(downloadId: DownloadId, wallClockMilliseconds: Long): DownloadResumeDecision {
         requireReconciled()
         val row = ownedRecord(downloadId) ?: return DownloadResumeDecision.RestartFromZero

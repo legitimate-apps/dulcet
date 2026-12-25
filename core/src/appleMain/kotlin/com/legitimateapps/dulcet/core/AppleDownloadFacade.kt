@@ -966,6 +966,22 @@ public class AppleDownloadClient(
         AppleDownloadStatusOutcomeDto("queued", "persistence", null)
     }
 
+    public fun deferDownloadWithoutRetry(
+        downloadIdentifier: String,
+        waitMilliseconds: Long,
+        wallClockMilliseconds: Long,
+    ): AppleDownloadStatusOutcomeDto = try {
+        requireReconciled()
+        val row = requireNotNull(engine).deferQueued(
+            DownloadId(downloadIdentifier),
+            waitMilliseconds,
+            wallClockMilliseconds,
+        )
+        AppleDownloadStatusOutcomeDto(row?.state.appleState(), null, null)
+    } catch (_: Throwable) {
+        AppleDownloadStatusOutcomeDto("queued", "persistence", null)
+    }
+
     public fun retryAttemptCount(rawId: String): Long = try {
         requireReconciled()
         requireNotNull(engine).record(originalIdentity(rawId))?.retryAttempt ?: 0L
