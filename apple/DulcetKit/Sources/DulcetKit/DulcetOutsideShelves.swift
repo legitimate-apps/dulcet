@@ -110,7 +110,7 @@ struct DulcetOutsideSongRow: View {
     }
 
     private var song: DulcetDiscoverItem { songs[index] }
-    private var isPlaying: Bool { store.serviceSongs?.track(song).map(store.isNowPlaying) == true }
+    private var isPlaying: Bool { store.isPlayingOutside(song) }
     private var isLooking: Bool { store.serviceSongs?.looking == song.id }
     private var lines: Int { dynamicTypeSize.isAccessibilitySize ? 3 : 1 }
     private var spoken: String {

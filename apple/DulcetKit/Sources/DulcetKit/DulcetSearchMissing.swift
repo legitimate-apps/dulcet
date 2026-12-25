@@ -344,7 +344,7 @@ struct DulcetSearchMissingRow: View {
                     DulcetDiscoverArtworkView(reader: model.reader, artworkId: item.artworkId, size: metrics.artworkSize,
                                               shape: item.kind == "artist" ? .circle : .rounded, title: item.title)
                         .overlay {
-                            DulcetOutsideSongMark(isPlaying: service?.track(item).map { store?.isNowPlaying($0) == true } == true,
+                            DulcetOutsideSongMark(isPlaying: store?.isPlayingOutside(item) == true,
                                                   isLooking: service?.looking == item.id, size: metrics.artworkSize)
                         }
                     VStack(alignment: .leading, spacing: 0) {

@@ -175,7 +175,7 @@ struct DulcetDiscoverDetailView: View {
         .dulcetServiceSongs()
         .task(id: lacking.isEmpty ? nil : lacking.map(\.id)) {
             // One question for all of them, as the page opens. The songs it finds turn black.
-            if let item, let service, !lacking.isEmpty { await service.find(lacking, on: item, tracks: songCount) }
+            if let item, let service, !lacking.isEmpty { service.askAgain(lacking); await service.find(lacking, on: item, tracks: songCount) }
         }
         .task(id: isWaiting) {
             // What was asked for can arrive while the page is open.
@@ -343,7 +343,7 @@ struct DulcetDiscoverDetailView: View {
         let target: DulcetPlayTarget? = if let ref {
             .collection(.album, .init(providerInstanceID: ref.providerInstanceId, rawID: ref.id))
         } else {
-            lacking.lazy.compactMap { service?.track($0) }.first { presentationStore?.isNowPlaying($0) == true }.map { .song($0.id) }
+            lacking.contains { presentationStore?.isPlayingOutside($0) == true } ? presentationStore?.nowPlayingStreamed.map { .song($0.id) } : nil
         }
         return DulcetHeaderPlayAction(fillsWidth: fillsWidth, isCollectionAction: true, isPlaying: presentationStore?.playsTarget(target) == true) {
             presentationStore?.pressPlay(target) {
@@ -406,7 +406,7 @@ struct DulcetDiscoverDetailView: View {
                 let streamed = held == nil ? service?.track(song) : nil
                 let row = DulcetDiscoverSongRow(number: song.position ?? index + 1, title: song.title,
                     artist: song.artist == album.item.artist ? nil : song.artist, isMissing: held == nil && streamed == nil,
-                    isPlaying: streamed.map { presentationStore?.isNowPlaying($0) == true } == true, isLooking: service?.looking == song.id)
+                    isPlaying: held == nil && presentationStore?.isPlayingOutside(song) == true, isLooking: service?.looking == song.id)
                     .accessibilityElement(children: .ignore)
                     .accessibilityIdentifier("discover.item.\(song.id)")
                     .accessibilityLabel(DulcetStrings.readerRowAccessibility(song.title, DulcetDiscoverItemPresentation(item: song).availabilityText))

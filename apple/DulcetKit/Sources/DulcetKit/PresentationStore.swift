@@ -268,6 +268,11 @@ public final class DulcetPresentationStore {
         access(keyPath: \.nowPlayingTrackID)
         return storedSnapshot.nowPlaying?.current.id
     }
+    /// The current track where a streaming service plays it.
+    var nowPlayingStreamed: DulcetTrack? {
+        access(keyPath: \.nowPlayingTrackID)
+        return storedSnapshot.nowPlaying.flatMap { $0.current.streamed == nil ? nil : $0.current }
+    }
     // A page's Play button follows only the collection or song it represents. Moving to
     // another song on the same album leaves the album's button alone.
     private var playingSong: DulcetPlayTarget?
@@ -1053,7 +1058,12 @@ public final class DulcetPresentationStore {
     /// Bumped by every playback choice made through the store: playing something, a transport
     /// control, a jump or a clear. A request that started earlier (a station's first page) plays
     /// only if no choice came after it.
-    public private(set) var playbackChoice = 0
+    public private(set) var playbackChoice = 0 {
+        didSet {
+            discoverSongsPlaying?.cancel()
+            if serviceSongs?.looking != nil { serviceSongs?.looking = nil }
+        }
+    }
     /// Adds songs to a queue started from a whole list before it runs out.
     @ObservationIgnored let queueFeeder = DulcetQueueFeeder()
 

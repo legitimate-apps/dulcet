@@ -255,13 +255,36 @@ private final class RecordingReaderFactory: DulcetLibraryReaderMaking {
     private(set) var foregrounds: [Bool] = []
     /// Makes readers that also edit playlists.
     var editsPlaylists = false
+    /// Makes readers with a streaming service connected.
+    var streams = false
 
     func makeReader(account: DulcetLibraryReaderAccount, foreground: Bool) -> any DulcetLibraryReading {
-        let reader = editsPlaylists ? PlaylistEditingReader(account: account) : RecordingReader(account: account)
+        let reader = streams ? StreamingReader(account: account) : editsPlaylists ? PlaylistEditingReader(account: account) : RecordingReader(account: account)
         made.append(reader)
         foregrounds.append(foreground)
         return reader
     }
+}
+
+/// A reader whose person has a streaming service connected.
+@MainActor
+private final class StreamingReader: RecordingReader, DulcetStreamingConnecting {
+    var wanted: [[String]] = []
+    var finds: [CheckedContinuation<DulcetServiceFinds?, Never>] = []
+    let streamingNotesKey = "test"
+
+    func readStreamingServices() async -> DulcetStreamingPage? {
+        DulcetStreamingPage(connections: [.init(id: "1", service: "soundcloud", account: nil, isOwn: true, isWorking: true)], available: ["soundcloud"], more: [], kinds: [])
+    }
+    func findServiceSongs(_ songs: [DulcetServiceWant], on album: DulcetServiceWantedAlbum?) async -> DulcetServiceFinds? {
+        wanted.append(songs.map(\.title) + [album?.title ?? ""])
+        return await withCheckedContinuation { finds.append($0) }
+    }
+    func orderStreamingServices(_ ids: [String]) async -> DulcetStreamingPage? { nil }
+    func disconnectStreamingService(_ id: String) async -> DulcetStreamingPage? { nil }
+    func callStreamingStep(_ call: DulcetStreamingCall) async -> DulcetStreamingStep? { nil }
+    func sendPlayedElsewhere(_ artists: [String: Double], songs: [DulcetPlayedElsewhere.Loved]) async -> Bool { true }
+    func readStationFinds(_ station: String) async -> DulcetStationFinds? { nil }
 }
 
 /// A reader that edits playlists, recording who listens for its playlist outcomes.
@@ -3556,6 +3579,7 @@ private final class SystemActionTestSource: DulcetDataSource, DulcetLibrarySessi
     let fixture = DulcetDeterministicDataSource(initialState: .nowPlaying)
     let librarySession: DulcetLibrarySession?
     var queues: [DulcetPlaybackQueueIntent] = []
+    var edits: [DulcetQueueEditIntent] = []
     var downloads: [DulcetTrack] = []
     var downloadsEnabled = false
     init(_ session: DulcetLibrarySession) { librarySession = session }
@@ -3564,6 +3588,7 @@ private final class SystemActionTestSource: DulcetDataSource, DulcetLibrarySessi
     func send(_ action: DulcetPresentationAction) {
         if case let .playTracks(intent) = action { queues.append(intent) }
         if case let .requestDownload(track) = action { downloads.append(track) }
+        if case let .editQueue(edit) = action { edits.append(edit) }
         fixture.send(action)
     }
 }
@@ -4030,6 +4055,37 @@ func wishlistMetadataUsesTheReaderStackAndReturnsToItsPendingList() throws {
     }
 }
 
+
+/// An album of which the server has songs 1 and 3 and the service song 2: it starts at once, and song 2 comes in between.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func aSongFromTheServiceComesInAtItsPlaceOnTheAlbum() async throws {
+    let factory = RecordingReaderFactory()
+    factory.streams = true
+    let session = DulcetLibrarySession(factory: factory)
+    session.open(account: readerAccount, mode: .connected)
+    let source = SystemActionTestSource(session)
+    let store = DulcetPresentationStore(source: source)
+    let reader = try #require(factory.made.first as? StreamingReader)
+    await session.streamingServices?.know()
+
+    func song(_ id: String, _ kind: String = "song") -> DulcetDiscoverItem {
+        .init(id: id, kind: kind, title: id, artist: "Artist", availability: .init(status: "notHeld", completeness: "unknown"))
+    }
+    func here(_ id: String) -> DulcetTrack? { item("track", id, title: id).playableTrack }
+    let songs = [DulcetOutsideSong(item: song("1"), track: here("one")), DulcetOutsideSong(item: song("2")),
+                 DulcetOutsideSong(item: song("3"), track: here("three")), DulcetOutsideSong(item: song("4"))]
+    store.playOutside(songs, on: (song("Album", "album"), 4), name: "Album")
+    while reader.finds.isEmpty, !Task.isCancelled { await Task.yield() }
+    #expect(source.queues.map { $0.tracks.map(\.id.rawID) } == [["one", "three"]], "What is here doesn't wait for the service")
+    #expect(reader.wanted == [["2", "4", "Album"]], "One question for all that is missing")
+
+    try #require(reader.finds.first).resume(returning: DulcetServiceFinds(songs: ["2": try #require(here("svc-two"))], missing: ["4"], albumFound: true))
+    while source.edits.isEmpty, !Task.isCancelled { await Task.yield() }
+    guard !source.edits.isEmpty, case let .place(addition, at, order) = source.edits[0] else { Issue.record("\(source.edits)"); return }
+    #expect(addition.tracks.map(\.id.rawID) == ["svc-two"])
+    #expect(at == [1])
+    #expect(order == ["one", "svc-two", "three", ""])
+}
 
 @Test(arguments: [Int64?.none, Int64?.some(180_000)]) @MainActor
 func discoverSongPlaybackUsesAnExactScopedLookupWithoutATitleSearch(duration: Int64?) throws {
