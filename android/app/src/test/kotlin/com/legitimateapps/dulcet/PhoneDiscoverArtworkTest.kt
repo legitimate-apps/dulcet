@@ -14,6 +14,7 @@ import com.legitimateapps.dulcet.core.DiscoverFailure
 import com.legitimateapps.dulcet.core.DiscoverResult
 import com.legitimateapps.dulcet.library.DiscoverWishlistSession
 import com.legitimateapps.dulcet.search.conformance.FakeDiscoverWishlistSource
+import com.legitimateapps.dulcet.search.conformance.waitOnMain
 import com.legitimateapps.dulcet.ui.ArtworkImages
 import java.io.ByteArrayOutputStream
 import java.util.zip.CRC32
@@ -62,7 +63,7 @@ class PhoneDiscoverArtworkTest {
         compose.setContent {
             read = if (decode == null) rememberDiscoverCover(session, "art", pixels) else rememberDiscoverCover(session, "art", pixels, decode)
         }
-        compose.waitUntil(15_000) { read.settled }
+        waitOnMain("discover cover decode to settle", timeoutMillis = 15_000, compose = compose) { read.settled }
     }
 
     @After fun close() = session.close()
@@ -79,8 +80,7 @@ class PhoneDiscoverArtworkTest {
             else DiscoverResult.Value(cover)
         }
         show()
-        compose.waitUntil(15_000) { source.artworkReads.size == 2 }
-        compose.waitForIdle()
+        waitOnMain("second artwork read after failure", timeoutMillis = 15_000, compose = compose) { source.artworkReads.size == 2 }
         assertEquals(before + 1, ArtworkImages.activity().painted, "the second read's cover is on screen")
     }
 

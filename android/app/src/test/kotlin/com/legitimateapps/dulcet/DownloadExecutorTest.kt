@@ -13,6 +13,8 @@ import com.legitimateapps.dulcet.core.AndroidDownloadState
 import com.legitimateapps.dulcet.core.AudioContainer
 import com.legitimateapps.dulcet.downloads.AndroidDownloads
 import com.legitimateapps.dulcet.search.conformance.HostCredentialCipher
+import com.legitimateapps.dulcet.search.conformance.settleOnMain
+import com.legitimateapps.dulcet.search.conformance.waitOnMain
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Before
@@ -184,12 +186,7 @@ class DownloadExecutorTest {
 
         // The removal waits for the process's library reader, whose completions use the main looper.
         val removal = CoroutineScope(Dispatchers.IO).async { CoreAccountDataGateway(context).removeAccountData(account.id) }
-        val deadline = System.currentTimeMillis() + 60_000
-        while (!removal.isCompleted) {
-            shadowOf(Looper.getMainLooper()).idle()
-            check(System.currentTimeMillis() < deadline) { "The removal never finished" }
-            Thread.sleep(10)
-        }
+        waitOnMain("account removal to finish", timeoutMillis = 60_000) { removal.isCompleted }
         removal.await()
 
         assertEquals(WorkInfo.State.CANCELLED, WorkManager.getInstance(context).getWorkInfoById(pending.id).get()!!.state)
@@ -201,12 +198,10 @@ class DownloadExecutorTest {
         assertTrue(controller !== previous, "a relaunch must reconcile afresh")
         assertTrue(runBlocking { controller.awaitReconciled() })
         // Reconciliation publishes and schedules after it completes; wait for its publication.
-        val deadline = System.currentTimeMillis() + 10_000
-        while (RAW_ID !in controller.statuses.value) {
-            check(System.currentTimeMillis() < deadline) { "The relaunched controller never published" }
-            Thread.sleep(20)
+        waitOnMain("relaunched controller to publish", timeoutMillis = 10_000, pollMillis = 20) {
+            RAW_ID in controller.statuses.value
         }
-        Thread.sleep(200)
+        settleOnMain(200, pollMillis = 20)
         return controller
     }
 
@@ -215,23 +210,22 @@ class DownloadExecutorTest {
      * task may be the controller's own launch pass, which runs beside the call that queued the row.
      */
     private fun awaitOneTask(which: (WorkInfo) -> Boolean = { true }): WorkInfo {
-        val deadline = System.currentTimeMillis() + 10_000
-        while (true) {
-            val matching = downloadTasks().filter(which)
-            if (matching.isNotEmpty()) return matching.singleOrNull() ?: error("More than one download task: $matching")
-            check(System.currentTimeMillis() < deadline) { "No download task was started" }
-            Thread.sleep(20)
+        var matching: List<WorkInfo> = emptyList()
+        waitOnMain("download task to start", timeoutMillis = 10_000, pollMillis = 20) {
+            matching = downloadTasks().filter(which)
+            matching.isNotEmpty()
         }
+        return matching.singleOrNull() ?: error("More than one download task: $matching")
     }
 
     private fun awaitFinished(id: java.util.UUID): WorkInfo.State {
-        val deadline = System.currentTimeMillis() + 15_000
-        while (true) {
-            val state = WorkManager.getInstance(context).getWorkInfoById(id).get()!!.state
-            if (state.isFinished) return state
-            check(System.currentTimeMillis() < deadline) { "The download task never finished: $state" }
-            Thread.sleep(20)
+        var state: WorkInfo.State? = null
+        waitOnMain("download task $id to finish", timeoutMillis = 15_000, pollMillis = 20,
+            detail = { "state=$state" }) {
+            state = WorkManager.getInstance(context).getWorkInfoById(id).get()!!.state
+            state!!.isFinished
         }
+        return checkNotNull(state)
     }
 
     private fun downloadTasks(): List<WorkInfo> =
@@ -239,10 +233,9 @@ class DownloadExecutorTest {
             .filter { info -> info.tags.any { it.startsWith("dulcet.download.id:") } }
 
     private fun awaitDownloaded(controller: AndroidDownloadController) {
-        val deadline = System.currentTimeMillis() + 15_000
-        while (controller.statuses.value[RAW_ID]?.state != AndroidDownloadState.Downloaded) {
-            check(System.currentTimeMillis() < deadline) { "Not downloaded: ${controller.statuses.value}" }
-            Thread.sleep(50)
+        waitOnMain("track to finish downloading", timeoutMillis = 15_000, pollMillis = 50,
+            detail = { "statuses=${controller.statuses.value}" }) {
+            controller.statuses.value[RAW_ID]?.state == AndroidDownloadState.Downloaded
         }
     }
 

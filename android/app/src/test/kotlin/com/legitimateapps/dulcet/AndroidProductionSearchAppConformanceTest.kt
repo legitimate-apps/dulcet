@@ -31,7 +31,7 @@ class AndroidProductionSearchAppConformanceTest {
         compose.onNodeWithTag("search.query").performTextInput("D")
         assertSingleCharacterLocalRows()
         compose.onNodeWithTag("search.query").performTextInput("ulcet")
-        compose.waitUntil(timeoutMillis = 15_000) {
+        waitOnMain("production merged search results", timeoutMillis = 15_000, compose = compose) {
             compose.onNodeWithTag("search.results").fetchSemanticsNode().config[SearchObservation]
                 .rows.any { it.item.title == "Dulcet Health Probe" }
         }
@@ -72,7 +72,7 @@ class AndroidProductionSearchAppConformanceTest {
     }
 
     private fun assertSingleCharacterLocalRows() {
-        compose.waitUntil(timeoutMillis = 5_000) {
+        waitOnMain("single-character local search rows", timeoutMillis = 5_000, compose = compose) {
             compose.onNodeWithTag("search.results").fetchSemanticsNode().config[SearchObservation]
                 .rows.any { it.item.id == environment.localOnly.id }
         }

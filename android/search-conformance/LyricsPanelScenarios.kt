@@ -256,15 +256,13 @@ class LyricsPanelScenarios<A : ComponentActivity>(
     private fun resources() = RuntimeEnvironment.getApplication().resources
 
     private fun await(what: String, condition: () -> Boolean) {
-        try {
-            compose.waitUntil(WAIT_MILLIS) {
-                shadowOf(Looper.getMainLooper()).idle()
-                runCatching(condition).getOrDefault(false)
-            }
-        } catch (timeout: Throwable) {
-            throw AssertionError("Timed out waiting for $what; frames=${observed().lyrics.takeLast(4)} " +
-                "requests=${proxy.log().map { it.endpoint }}", timeout)
-        }
+        waitOnMain(
+            what,
+            timeoutMillis = WAIT_MILLIS,
+            compose = compose,
+            detail = { "frames=${observed().lyrics.takeLast(4)} requests=${proxy.log().map { it.endpoint }}" },
+            condition = condition,
+        )
     }
 
     /** Credentials ride in the query string; nothing the app logged may carry them (docs/TRAPS.md trap 12). */

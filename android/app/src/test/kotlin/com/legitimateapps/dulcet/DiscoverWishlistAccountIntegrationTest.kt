@@ -1,15 +1,15 @@
 package com.legitimateapps.dulcet
 
 import android.database.sqlite.SQLiteDatabase
-import android.os.Looper
 import com.legitimateapps.dulcet.core.*
 import com.legitimateapps.dulcet.library.CoreDiscoverWishlistSource
 import com.legitimateapps.dulcet.library.DiscoverWishlistSession
 import com.legitimateapps.dulcet.search.conformance.LoopbackLibraryServer
+import com.legitimateapps.dulcet.search.conformance.closeLibraryReader
+import com.legitimateapps.dulcet.search.conformance.waitOnMain
 import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
-import java.util.concurrent.TimeUnit
 import kotlin.test.*
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
@@ -18,7 +18,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /** Real production reader/source and Android storage; only HTTP is a disposable loopback fixture.
@@ -167,17 +166,8 @@ class DiscoverWishlistAccountIntegrationTest {
         val digest = MessageDigest.getInstance("SHA-256").digest(provider.toByteArray()).joinToString("") { "%02x".format(it) }
         return File(context.cacheDir, "artwork/$digest")
     }
-    private fun closeReader() {
-        var closed = false
-        AndroidLibraryReader.closeCurrent { closed = true }
-        await("the previous reader must terminate before storage changes") { closed }
-    }
+    private fun closeReader() = closeLibraryReader(timeoutMillis = 15_000)
     private fun await(reason: String, predicate: () -> Boolean) {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15)
-        while (!predicate() && System.nanoTime() < deadline) {
-            shadowOf(Looper.getMainLooper()).idle()
-            Thread.sleep(5)
-        }
-        assertTrue(predicate(), reason)
+        waitOnMain(reason, timeoutMillis = 15_000, pollMillis = 5, condition = predicate)
     }
 }

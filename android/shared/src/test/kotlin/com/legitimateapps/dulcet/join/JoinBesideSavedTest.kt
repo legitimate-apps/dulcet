@@ -3,10 +3,14 @@ package com.legitimateapps.dulcet.join
 import com.legitimateapps.dulcet.AccountCredentialStore
 import com.legitimateapps.dulcet.StoredAccount
 import com.legitimateapps.dulcet.core.AccountConnectionRequest
+import com.legitimateapps.dulcet.core.AccountConnectionResult
+import com.legitimateapps.dulcet.core.DomainError
 import com.legitimateapps.dulcet.core.ServerIdentityPolicy
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 
 /** Signing in again through another device that knows the same server by another address: the music here must not seem gone. */
@@ -47,6 +51,13 @@ class JoinBesideSavedTest {
         val away = "https://music.example.com"
         val home = "https://music.home.example"
         assertEquals(home to away, arriving(home, saved("1", away), getsIn = false))
+    }
+
+    @Test fun aBusyServerIsNotGone() {
+        assertTrue(AccountConnectionResult.Failed(DomainError.Server.Busy(null)).getsIn)
+        // The server just answered at the new address, so a gateway that can't reach it leads nowhere.
+        assertFalse(AccountConnectionResult.Failed(DomainError.Server.HttpStatus(502)).getsIn)
+        assertFalse(AccountConnectionResult.Failed(DomainError.Transport.Unreachable).getsIn)
     }
 
     @Test fun aKeyThatCameOverHttpsStaysOffAPlainAddress() {

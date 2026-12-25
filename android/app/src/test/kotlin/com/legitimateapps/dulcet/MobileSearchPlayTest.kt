@@ -17,6 +17,7 @@ import com.legitimateapps.dulcet.search.SearchAccount
 import com.legitimateapps.dulcet.playback.PlaybackIntents
 import com.legitimateapps.dulcet.search.SearchActivation
 import com.legitimateapps.dulcet.search.SearchPresenter
+import com.legitimateapps.dulcet.search.conformance.waitOnMain
 import org.junit.Rule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -43,7 +44,7 @@ class MobileSearchPlayTest {
         val activated = mutableListOf<SearchResultItem>()
         compose.setContent { MobileSearchScreen(presenter, { activated += it }, account, onPlay = { activated += it }) }
         compose.onNodeWithTag("search.query").performTextInput("echo")
-        compose.waitUntil(5_000) { presenter.state.value.results.size == 3 }
+        waitOnMain("search results", timeoutMillis = 5_000, compose = compose) { presenter.state.value.results.size == 3 }
         // The Songs group can start below the test window after the preceding section headings.
         compose.onNodeWithTag("search.results").performScrollToNode(hasTestTag("search.result.2"))
         compose.onNodeWithTag("search.result.2").performTouchInput { click() }
@@ -63,7 +64,7 @@ class MobileSearchPlayTest {
         val activation = SearchActivation(app, openAlbum = {}, openArtist = {})
         compose.setContent { MobileSearchScreen(presenter, activation::activate, account, onPlay = { played += it }) }
         compose.onNodeWithTag("search.query").performTextInput("echo")
-        compose.waitUntil(5_000) { presenter.state.value.results.size == 3 }
+        waitOnMain("search results", timeoutMillis = 5_000, compose = compose) { presenter.state.value.results.size == 3 }
 
         compose.onNodeWithTag("search.results").performScrollToNode(hasTestTag("search.result.2"))
         // Rank 2 is the track; the album and artist above it offer no Play button.
@@ -92,7 +93,7 @@ class MobileSearchPlayTest {
             MobileSearchScreen(presenter, {}, account, onQueue = { result, insertion -> queued += result.id.rawId to insertion })
         }
         compose.onNodeWithTag("search.query").performTextInput("echo")
-        compose.waitUntil(5_000) { presenter.state.value.results.size == 3 }
+        waitOnMain("search results", timeoutMillis = 5_000, compose = compose) { presenter.state.value.results.size == 3 }
 
         // Only the track row (rank 2) offers the queue menu.
         compose.onAllNodesWithTag("search.queue.0").assertCountEquals(0)
@@ -112,7 +113,7 @@ class MobileSearchPlayTest {
         val presenter = SearchPresenter(account, RankedMergedFixtureSearchSource())
         compose.setContent { MobileSearchScreen(presenter, {}, account) }
         compose.onNodeWithTag("search.query").performTextInput("echo")
-        compose.waitUntil(5_000) { presenter.state.value.results.size == 3 }
+        waitOnMain("search results", timeoutMillis = 5_000, compose = compose) { presenter.state.value.results.size == 3 }
         compose.onNodeWithTag("search.results").performScrollToNode(hasTestTag("search.result.2"))
         compose.onAllNodesWithTag("search.queue.2").assertCountEquals(0)
         presenter.close()
