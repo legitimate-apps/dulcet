@@ -257,6 +257,29 @@ func tvScrubberStopsHoldingWhenFocusLeaves() {
     #expect(hold.stepHold(value: 40, duration: 200, isSeekable: true) == nil)
     #expect(!hold.releaseHold())
 }
+
+@Test @MainActor
+func holdFocusYieldsOnceThePersonMoves() async {
+    let arrivalFocus = DulcetArrivalFocus()
+    var claims = 0
+    var focused = false
+    await dulcetHoldFocus(
+        interval: .milliseconds(1),
+        unlessMoved: arrivalFocus,
+        while: { true },
+        isFocused: { focused },
+        setFocused: { value in
+            claims += 1
+            focused = value
+            if claims == 1 {
+                focused = false
+                arrivalFocus.nativeFocusChanged(isOnBar: false, directional: true)
+            }
+        }
+    )
+    #expect(claims == 1)
+    #expect(!focused)
+}
 #endif
 
 

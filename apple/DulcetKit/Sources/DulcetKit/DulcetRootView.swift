@@ -386,21 +386,34 @@ final class DulcetArrivalFocus {
     }
 }
 
-#if os(tvOS)
 /// Asked for while a page is still arriving or a menu closes, focus is lost without a sign, and the engine
 /// leaves it on the section bar or on the page's first control. This asks until it has held for a moment, and
 /// leaves off as soon as the person moves it or it is no longer `wanted`.
-@MainActor func dulcetHoldFocus(_ focused: FocusState<Bool>.Binding, after wait: Duration = .zero,
-                                unlessMoved arrivalFocus: DulcetArrivalFocus?, while wanted: () -> Bool) async {
+@MainActor func dulcetHoldFocus(
+    after wait: Duration = .zero,
+    interval: Duration = .milliseconds(150),
+    unlessMoved arrivalFocus: DulcetArrivalFocus?,
+    while wanted: () -> Bool,
+    isFocused: () -> Bool,
+    setFocused: (Bool) -> Void
+) async {
     let moves = arrivalFocus?.moves
     if wait > .zero { try? await Task.sleep(for: wait) }
     var held = 0
     for _ in 0..<20 where held < 3 {
         guard !Task.isCancelled, wanted(), arrivalFocus?.moves == moves else { return }
-        focused.wrappedValue = true
-        try? await Task.sleep(for: .milliseconds(150))
-        held = focused.wrappedValue ? held + 1 : 0
+        setFocused(true)
+        try? await Task.sleep(for: interval)
+        guard !Task.isCancelled, wanted(), arrivalFocus?.moves == moves else { return }
+        held = isFocused() ? held + 1 : 0
     }
+}
+
+#if os(tvOS)
+@MainActor func dulcetHoldFocus(_ focused: FocusState<Bool>.Binding, after wait: Duration = .zero,
+                                unlessMoved arrivalFocus: DulcetArrivalFocus?, while wanted: () -> Bool) async {
+    await dulcetHoldFocus(after: wait, unlessMoved: arrivalFocus, while: wanted,
+                          isFocused: { focused.wrappedValue }, setFocused: { focused.wrappedValue = $0 })
 }
 
 /// The platform tab bar owns section appearance and remote navigation.
@@ -570,6 +583,11 @@ private struct DulcetTVPlayerCover: View {
         .dulcetAccountAlerts(store: store)
         .dulcetPlaylistSheets(store: store)
         .modifier(DulcetJoinNotice(model: store.joining))
+        .background {
+            DulcetTVTabFocusObserver { isOnBar, directional in
+                arrivalFocus.nativeFocusChanged(isOnBar: isOnBar, directional: directional)
+            }
+        }
         .environment(arrivalFocus)
     }
 }
