@@ -6,10 +6,11 @@ import com.legitimateapps.dulcet.core.AndroidDeviceProblem
 import com.legitimateapps.dulcet.core.AndroidDeviceProblemException
 import com.legitimateapps.dulcet.core.AndroidOwnDevice
 import java.security.MessageDigest
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Each of a person's devices says once that another one was let in as them. Not a television: whoever sits in front of it may be a guest. */
 class NewDevices(context: Context) {
@@ -25,20 +26,24 @@ class NewDevices(context: Context) {
     private var place = ""
     private var waiting = emptyList<Question>()
 
-    /** Let in from this device, with a yes given here. */
-    private val letInHere = mutableListOf<String>()
+    /** Let in from this device, with a yes given here. Kept: the app may be closed before the next look. */
+    private var letInHere: Set<String>
+        get() = kept.getStringSet(LET_IN_HERE, null).orEmpty()
+        set(names) = kept.edit().putStringSet(LET_IN_HERE, names).apply()
+    private val lookNow = Channel<Unit>(Channel.CONFLATED)
     private var looked: Long? = null
 
     fun letIn(name: String) {
         letInHere += name
         looked = null
+        lookNow.trySend(Unit)
     }
 
     /** For as long as the app is on screen and signed in. */
     suspend fun watch(): Nothing {
         while (true) {
             look()
-            delay(BETWEEN)
+            withTimeoutOrNull(BETWEEN) { lookNow.receive() }
         }
     }
 
@@ -46,6 +51,7 @@ class NewDevices(context: Context) {
     private suspend fun look() {
         if (me.kind == JoinKind.TV || asked.value != null || looked?.let { SystemClock.elapsedRealtime() - it < HOUR } == true) return
         val account = signedInHere(app, me) ?: return
+        val before = letInHere
         val (server, devices) = try {
             (account.offeredBy() ?: return) to account.devices()
         } catch (_: AndroidDeviceProblemException) {
@@ -56,7 +62,10 @@ class NewDevices(context: Context) {
         looked = SystemClock.elapsedRealtime()
         // Whose list it is says nothing to whoever reads these settings.
         place = MessageDigest.getInstance("SHA-256").digest("$server\n${account.username}".encodeToByteArray()).take(8).joinToString("") { "%02x".format(it) }
-        val new = unknown(devices, kept.getStringSet(place, null)).filterNot { letInHere.remove(it.name) }
+        val mine = letInHere.toMutableSet()
+        val new = unknown(devices, kept.getStringSet(place, null)).filterNot { mine.remove(it.name) }
+        // Whoever was let in before this look and isn't on the list has gone again.
+        letInHere = mine - before
         kept.edit().putStringSet(place, devices.map { it.id }.toSet() - new.map { it.id }.toSet()).apply()
         waiting = new.map { Question(it, account.username) }
         next()
@@ -90,6 +99,7 @@ class NewDevices(context: Context) {
     }
 
     private companion object {
+        const val LET_IN_HERE = "let_in_here"
         const val HOUR = 3_600_000L
         const val BETWEEN = 600_000L
     }
