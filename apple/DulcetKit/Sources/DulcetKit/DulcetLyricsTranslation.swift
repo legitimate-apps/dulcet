@@ -128,6 +128,8 @@ final class DulcetLyricsTranslation {
             isOn = false
         }
         isTranslating = false
+        // Answered: opening the lyrics again must not ask the system, or the listener, once more.
+        self.request = nil
     }
 
     @available(iOS 18.0, macOS 15.0, *)
