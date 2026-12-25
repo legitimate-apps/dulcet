@@ -3583,10 +3583,21 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     private func dismissAccountRemovalFailure() {
         guard accountRemovalStatus == .failed, hasRemovableAccount else { return }
         accountRemovalStatus = .idle
+        let status: DulcetAccountConnectionStatus
+        if case .connecting = currentSnapshot.accountConnection, let savedServerName {
+            status = .saved(serverName: savedServerName)
+        } else {
+            status = currentSnapshot.accountConnection
+        }
         publishAccountRemovalState(
-            state: currentSnapshot.accountConnection.accountPresentationState,
-            status: currentSnapshot.accountConnection
+            state: status.accountPresentationState,
+            status: status
         )
+        if case .connected = status { return }
+        if savedServerName != nil {
+            savedReconnectEnabled = true
+            requestSavedReconnect()
+        }
     }
 
     private func publishAccountRemovalState(
