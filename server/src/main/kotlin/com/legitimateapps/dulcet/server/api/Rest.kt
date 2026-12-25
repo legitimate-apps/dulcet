@@ -2,6 +2,7 @@ package com.legitimateapps.dulcet.server.api
 
 import com.legitimateapps.dulcet.server.media.RequestFiles
 import com.legitimateapps.dulcet.server.SERVER_VERSION
+import com.legitimateapps.dulcet.server.auth.AccountGuesses
 import com.legitimateapps.dulcet.server.auth.AuthOutcome
 import com.legitimateapps.dulcet.server.auth.User
 import com.legitimateapps.dulcet.server.auth.Users
@@ -23,7 +24,6 @@ import com.legitimateapps.dulcet.server.db.Db
 import com.legitimateapps.dulcet.server.v1.ApiAuth
 import com.legitimateapps.dulcet.server.v1.BodyRead
 import com.legitimateapps.dulcet.server.v1.DeviceKey
-import com.legitimateapps.dulcet.server.v1.hash
 import com.legitimateapps.dulcet.server.v1.hasBody
 import com.legitimateapps.dulcet.server.v1.readBodyLimited
 import kotlinx.coroutines.runBlocking
@@ -123,7 +123,7 @@ internal class RateLimitedException(val retryAfterSeconds: Long) : RuntimeExcept
  * only `getOpenSubsonicExtensions` is open, as the OpenSubsonic spec requires.
  */
 class RestApi(private val users: Users, private val handlers: Map<String, Handler>, private val open: Set<String>, private val db: Db? = null, private val clientAddresses: com.legitimateapps.dulcet.server.auth.ClientAddresses = com.legitimateapps.dulcet.server.auth.ClientAddresses(),
-    private val auth: ApiAuth? = null, private val clock: () -> Long = System::nanoTime) {
+    private val auth: ApiAuth? = null, private val clock: () -> Long = System::nanoTime, private val accountGuesses: AccountGuesses = AccountGuesses(clock = clock)) {
     private val log = LoggerFactory.getLogger(RestApi::class.java)
     private val failures = LinkedHashMap<String, Pair<Int, Long>>()
     private fun secondsLeft(started: Long, now: Long): Long =
@@ -136,29 +136,23 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
     }
     private fun recordFailure(peer: String) = synchronized(failures) {
         val now = clock()
-        if (failures.size >= 4096 && peer !in failures) failures.remove(failures.keys.first())
+        if (failures.size >= 4096 && peer !in failures) {
+            failures.entries.removeIf { now - it.value.second >= 60_000_000_000L }
+            if (failures.size >= 4096) failures.entries.minWithOrNull(compareBy<Map.Entry<String, Pair<Int, Long>>> { it.value.first }.thenBy { it.value.second })?.let { failures.remove(it.key) }
+        }
         val prior = failures[peer]?.takeIf { now - it.second < 60_000_000_000L }
         failures[peer] = ((prior?.first ?: 0) + 1) to (prior?.second ?: now)
     }
 
-    /** Wrong passwords for one account from everywhere, and the networks that got into it since the server started. */
-    private val guesses = LinkedHashMap<String, Pair<Int, Long>>()
+    /** Networks that got into an account since the server started, so a flood elsewhere does not cut them off. */
     private val letIn = object : LinkedHashMap<String, Unit>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: Map.Entry<String, Unit>) = size > 4096
     }
 
     /** Somebody with many addresses is stopped here, and whoever was in before goes on listening meanwhile. */
-    private fun besieged(peer: String, account: String): Long? = synchronized(guesses) {
-        val entry = guesses[account] ?: return@synchronized null
-        val now = clock()
-        if (now - entry.second >= 60_000_000_000L) { guesses.remove(account); null }
-        else if (entry.first >= ACCOUNT_GUESSES && "$peer $account" !in letIn) secondsLeft(entry.second, now) else null
-    }
-    private fun recordGuess(account: String) = synchronized(guesses) {
-        val now = clock()
-        if (guesses.size >= 4096 && account !in guesses) guesses.remove(guesses.keys.first())
-        val prior = guesses[account]?.takeIf { now - it.second < 60_000_000_000L }
-        guesses[account] = ((prior?.first ?: 0) + 1) to (prior?.second ?: now)
+    private fun besieged(peer: String, name: String, account: String): Long? {
+        if (synchronized(letIn) { "$peer $account" in letIn }) return null
+        return accountGuesses.retryAfterSeconds(name)
     }
 
     fun install(route: Route) {
@@ -321,23 +315,22 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
         val salt = one("s")
         val password = one("p")
         blocked(peer)?.let { throw RateLimitedException(it) }
-        val account = hash(name.lowercase())
-        besieged(peer, account)?.let { throw RateLimitedException(it) }
+        val account = AccountGuesses.key(name)
+        besieged(peer, name, account)?.let { throw RateLimitedException(it) }
         val outcome = when {
             token != null && salt != null -> users.authenticateToken(name, token, salt)
             password != null -> users.authenticatePassword(name, password)
             else -> throw SubsonicError(10, "Required parameter is missing: p or t and s")
         }
         return when (outcome) {
-            is AuthOutcome.Ok -> outcome.user.also { synchronized(guesses) { letIn["$peer $account"] = Unit } }
-            AuthOutcome.WrongCredentials -> { recordFailure(peer); recordGuess(account); throw SubsonicError.wrongCredentials }
+            is AuthOutcome.Ok -> outcome.user.also { synchronized(letIn) { letIn["$peer $account"] = Unit } }
+            AuthOutcome.WrongCredentials -> { recordFailure(peer); accountGuesses.recordFailure(name); throw SubsonicError.wrongCredentials }
         }
     }
 
     companion object {
         private const val MAX_REST_BODY = 2 * 1024 * 1024
         private const val MAX_REST_FIELDS = 100
-        private const val ACCOUNT_GUESSES = 300
         val anonymous = User(id = "", name = "", isAdmin = false)
 
         /** Answered with files, ffmpeg, somebody else's server or work on another thread, which no transaction may wait for. */

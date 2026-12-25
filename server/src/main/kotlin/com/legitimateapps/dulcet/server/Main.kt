@@ -158,6 +158,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     // Before the journal, which may forget rows in the same commit.
     internal val knownWords = com.legitimateapps.dulcet.server.api.NameSearch(db).words
     val users = Users(db, PasswordVault(key))
+    val accountGuesses = com.legitimateapps.dulcet.server.auth.AccountGuesses()
     val journal = com.legitimateapps.dulcet.server.v1.Journal(db, config.dataFolder)
     val connections = Connections(this)
     val testing = com.legitimateapps.dulcet.server.v1.TestMode(this)
@@ -287,7 +288,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
         { call -> com.legitimateapps.dulcet.server.api.authorizeRest(this, call); handler(call) }
     }
 
-    fun restApi() = RestApi(users, handlers(), open = setOf("getOpenSubsonicExtensions"), db = db, clientAddresses = config.clientAddresses, auth = apiAuth)
+    fun restApi() = RestApi(users, handlers(), open = setOf("getOpenSubsonicExtensions"), db = db, clientAddresses = config.clientAddresses, auth = apiAuth, accountGuesses = accountGuesses)
 }
 
 fun Application.dulcetModule(ctx: ServerContext) {

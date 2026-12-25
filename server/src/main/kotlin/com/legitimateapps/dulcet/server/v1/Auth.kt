@@ -532,20 +532,24 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
     private fun limitedUser(call:ApplicationCall,user:String) {
         checkBuckets(call,listOf("user:${caller(call)}:${sha(user)}"))
     }
-    // Count only failed guesses per account: 30/min per caller network, 300/min across all callers.
+    // Count only failed guesses per account: 30/min per caller network, 300/min across all callers and APIs.
     private fun checkAccountAttempt(call:ApplicationCall,user:String) {
         val who=caller(call); val u=sha(user.lowercase())
-        if(currentCount("fail-ip-user:$who:$u")>=30 || currentCount("fail-user:$u")>=ACCOUNT_FAIL_LIMIT) {
+        if(currentCount("fail-ip-user:$who:$u")>=30) {
             call.response.headers.append(HttpHeaders.RetryAfter,"60")
+            throw ApiProblem(429,"rate-limited")
+        }
+        ctx.accountGuesses.retryAfterSeconds(user)?.let { retry ->
+            call.response.headers.append(HttpHeaders.RetryAfter,retry.toString())
             throw ApiProblem(429,"rate-limited")
         }
     }
     private fun recordAccountFailure(call:ApplicationCall,user:String) {
         val who=caller(call); val u=sha(user.lowercase())
         val ipFails=bump("fail-ip-user:$who:$u")
-        val accountFails=bump("fail-user:$u")
-        if(ipFails>=30 || accountFails>=ACCOUNT_FAIL_LIMIT) {
-            call.response.headers.append(HttpHeaders.RetryAfter,"60")
+        val retry=ctx.accountGuesses.recordFailure(user)
+        if(ipFails>=30 || retry!=null) {
+            call.response.headers.append(HttpHeaders.RetryAfter,(retry ?: 60L).toString())
             throw ApiProblem(429,"rate-limited")
         }
     }
@@ -774,7 +778,6 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
         private const val DAY=86_400_000L
         private const val DEVICE_UNUSED=365L*DAY
         private const val CHALLENGE_TTL=60_000L
-        private const val ACCOUNT_FAIL_LIMIT=300
         private const val REFRESH_TTL=90L*DAY
         private val random = SecureRandom()
         private fun id() = UUID.randomUUID().toString()
