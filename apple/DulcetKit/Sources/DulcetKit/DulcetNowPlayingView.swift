@@ -80,7 +80,6 @@ struct DulcetNowPlayingView: View {
     @State private var isCalm = false
     @State private var remoteMoves = 0
     @State private var remoteIsElsewhere = false
-    @FocusState private var calmFocused: Bool
 #endif
     /// The side-by-side player's own height, cover to footer, once laid out.
     @State private var sideBySidePlayerHeight: CGFloat?
@@ -338,7 +337,6 @@ struct DulcetNowPlayingView: View {
             guard calmWait.canCome else { return showControls(focused: !remoteIsElsewhere) }
             guard !isCalm, (try? await Task.sleep(for: Self.calmAfter)) != nil else { return }
             withAnimation(.easeInOut(duration: 0.6)) { isCalm = true }
-            calmFocused = true
         }
 #endif
     }
@@ -374,21 +372,17 @@ struct DulcetNowPlayingView: View {
                  moves: remoteMoves, song: isCalm ? nil : player.current.id, shuffles: player.shuffleEnabled, repeats: player.repeatMode)
     }
 
-    /// The whole screen under the remote while the controls are away, as Apple's guide has it for Music: right is the next song,
-    /// left the song's beginning or the one before, and anything else brings the controls back.
+    /// As Apple's guide has it for Music: right is the next song, left the song's beginning or the one before, the middle pauses, and
+    /// anything else brings the controls back. They come with a pause too, and Back leaves the player.
     private var calmRemote: some View {
-        Button { showControls(focused: true) } label: { Color.clear.contentShape(Rectangle()) }
-            .buttonStyle(DulcetCalmRemoteStyle())
-            .focused($calmFocused)
-            .onMoveCommand { direction in
-                switch direction {
-                case .right where player.canGoNext: onControl(.next)
-                case .left where player.canGoPrevious: onControl(.previous)
-                default: showControls(focused: true)
-                }
+        DulcetTVCalmRemote { press in
+            switch press {
+            case .right where player.canGoNext: onControl(.next)
+            case .left where player.canGoPrevious: onControl(.previous)
+            case .middle: onControl(.pause)
+            default: showControls(focused: true)
             }
-            .accessibilityLabel(DulcetStrings.nowPlaying)
-            .accessibilityIdentifier("dulcet.now-playing.calm")
+        }
     }
 
     private func showControls(focused: Bool) {
