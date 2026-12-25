@@ -654,6 +654,11 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
         } else if typed.isEmpty, category == DulcetMacMyLibrarySongsPage.category {
             let picked = items.playableStarting(at: offset)
             store.playSong(track, inMyLibrary: picked.tracks, sourceName: sourceName, at: picked.startIndex)
+        } else if !typed.isEmpty {
+            let picked = items.playableStarting(at: offset)
+            let run = picked.startIndex.map { picked.tracks.songsRun(aroundIndex: $0) }
+            store.playReaderTracks(run?.tracks ?? picked.tracks.songsRun(around: track), startingAt: track,
+                                   startIndex: run?.startIndex, sourceKind: .library, sourceID: nil, sourceName: sourceName)
         } else {
             let picked = items.playableStarting(at: offset)
             store.playReaderTracks(picked.tracks, startingAt: track, startIndex: picked.startIndex,

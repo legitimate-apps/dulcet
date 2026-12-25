@@ -670,7 +670,7 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
                     do {
                         try await owner.startPlaying {
                             try $0.play(row, at: page.first + offset, among: items, of: page.header, named: self.title,
-                                        inSongs: !whole && self.model.query == .songs, in: window, query: whole ? nil : self.model.query)
+                                        inSongs: self.model.query == .songs, in: window, query: whole ? nil : self.model.query)
                         }
                     }
                     catch { owner.show(error) }
