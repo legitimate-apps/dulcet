@@ -102,7 +102,7 @@ extension DulcetMetrics {
     /// On a cover smaller than the first, the hint stands past its edges, as wide as the second.
     static let serviceHintSmallestCover: CGFloat = 240
     static let serviceHintWidthPastCover: CGFloat = 300
-    static let serviceHintMaxWidth: CGFloat = 420
+    static let serviceHintMaxWidth: CGFloat = 460
 
     /// Corner radius for square artwork drawn `size` points wide. One fixed 12 pt radius turned a
     /// 28 pt thumbnail into a circle, the shape Dulcet keeps for artists. Artists stay `Circle()`.
