@@ -259,7 +259,8 @@ public struct DulcetUpNextSection: View {
                 handleDrag = nil
                 onEdit(intent)
             }
-            land(drag)
+            // One update later: in the same one, the list would animate its new order as well.
+            DispatchQueue.main.async { if handleDrag == nil { land(drag) } }
         } else {
             if completion == .dropped { land(drag) } else { lift?.end() }
             withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { handleDrag = nil }
