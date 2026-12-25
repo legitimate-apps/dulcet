@@ -1741,6 +1741,50 @@ struct AVPlayerCrossfadeTests {
             abs(engine.currentPlayerVolumeForTesting() - 1) < 0.01
         }
     }
+
+    @Test
+    func endedQueueStaysPausedThroughCapabilityUpdatesAndInterruptions() async throws {
+        let audioSession = RecordingAudioSession()
+        let clock = ManualAVPlayerEngineClock()
+        let controls = RecordingSystemMediaControls()
+        let engine = DulcetAVPlayerEngine(clock: clock, usesAVFoundationMediaStack: false,
+            audioSession: audioSession, systemMediaControls: controls)
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        let events = PlaybackEventRecorder()
+        engine.setEventListener { events.append($0) }
+        let only = plan()
+        try #require(await execute(engine, .prepare(commandID: .init("prepare"), plan: only)) ==
+            .accepted(commandID: .init("prepare")))
+        engine.reportCurrentItemReadyForTesting(duration: 2, seekability: .seekable)
+        try #require(await execute(engine, .play(commandID: .init("play"))) == .accepted(commandID: .init("play")))
+        clock.tick(isPlaying: true, mediaPosition: 1, monotonicUptimeNanoseconds: 1_000_000_000)
+        engine.updateRemoteCommandCapabilities(
+            DulcetRemoteCommandCapabilities(seekableAttempt: only.attemptID, allowsNext: false, allowsPrevious: true),
+            for: only.playbackSessionID
+        )
+        try await requireEngineQueueDrain(engine)
+
+        engine.reportCurrentItemEndedForTesting()
+        engine.updateRemoteCommandCapabilities(
+            DulcetRemoteCommandCapabilities(seekableAttempt: nil, allowsNext: false, allowsPrevious: false),
+            for: only.playbackSessionID
+        )
+        try await requireEngineQueueDrain(engine)
+        #expect(controls.publications.last?.isPlaying == false)
+        #expect(controls.publications.last?.rate == 0)
+
+        let activationsBefore = audioSession.activationCount
+        let eventsBeforeInterruption = events.snapshot.count
+        audioSession.publish(.interruptionBegan)
+        audioSession.publish(.interruptionEnded(systemAllowsResume: true))
+        try await requireEngineQueueDrain(engine)
+        #expect(audioSession.activationCount == activationsBefore)
+        #expect(controls.transportPlayingStates.last == false)
+        #expect(!events.snapshot.dropFirst(eventsBeforeInterruption).contains {
+            if case .resumed = $0 { return true }
+            return false
+        })
+    }
 }
 
 /// Controls only the first preroll completion; the retry uses AVPlayer's actual preroll.
