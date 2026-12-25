@@ -5,13 +5,19 @@ import java.text.Normalizer
 
 /** Case- and accent-insensitive key used for search and for grouping names that differ only in case. */
 fun fold(value: String): String {
-    val decomposed = Normalizer.normalize(value, Normalizer.Form.NFKD)
+    val decomposed = if (value.all { it < '\u0080' }) value else Normalizer.normalize(value, Normalizer.Form.NFKD)
     val builder = StringBuilder(decomposed.length)
+    var space = false
     for (character in decomposed) {
-        if (Character.getType(character) == Character.NON_SPACING_MARK.toInt()) continue
-        builder.append(character.lowercaseChar())
+        if (character >= '\u0080' && Character.getType(character) == Character.NON_SPACING_MARK.toInt()) continue
+        if (character == ' ' || character == '\t' || character == '\n' || character == '\r' || character == '\u000B' || character == '\u000C') {
+            if (builder.isNotEmpty() && !space) { builder.append(' '); space = true }
+        } else {
+            builder.append(character.lowercaseChar())
+            space = false
+        }
     }
-    return builder.toString().replace(Regex("\\s+"), " ").trim()
+    return builder.toString().trim()
 }
 
 /**

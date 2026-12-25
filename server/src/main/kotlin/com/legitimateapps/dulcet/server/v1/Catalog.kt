@@ -38,21 +38,31 @@ class ApiCatalog(private val ctx: ServerContext) {
         execute("INSERT OR IGNORE INTO api_group_identity(type,key,id) VALUES('genre',?,?)",name,"gen_${UUID.randomUUID()}")
         string("SELECT id FROM api_group_identity WHERE type='genre' AND key=?",name)!!
     }
-    private fun genres(id:String,album:Boolean,p:Principal):List<JsonObject> = ctx.db.read {
-        query(if(album) "SELECT DISTINCT g.genre FROM track_genre g JOIN track t ON t.id=g.track_id WHERE t.album_id=? AND ${ctx.access.catalogPredicate(p.user.id,"track","t")} ORDER BY g.genre" else "SELECT genre FROM track_genre WHERE track_id=? ORDER BY genre",id) { it.string("genre") }
+    private fun genres(id:String,album:Boolean,p:Principal,trackPred:String?=null):List<JsonObject> = ctx.db.read {
+        query(if(album) "SELECT DISTINCT g.genre FROM track_genre g JOIN track t ON t.id=g.track_id WHERE t.album_id=? AND ${trackPred ?: ctx.access.catalogPredicate(p.user.id,"track","t")} ORDER BY g.genre" else "SELECT genre FROM track_genre WHERE track_id=? ORDER BY genre",id) { it.string("genre") }
     }.map { j("id" to genreId(it),"name" to it) }
     private fun optional(vararg pairs:Pair<String,Any?>)=j(*pairs.filter { it.second!=null && it.second!="" }.toTypedArray())
     /** The date of the edition at hand, and the year the album first came out where that was another. */
-    private fun Db.Session.dates(album:String,year:Int?,p:Principal):List<Pair<String,String?>> {
-        val edition=string("SELECT MAX(t.release_date) FROM track t WHERE t.album_id=? AND ${ctx.access.catalogPredicate(p.user.id,"track","t")}",album)
+    private fun albumDates(edition:String?,year:Int?):List<Pair<String,String?>> {
         val first=year?.toString()
         return listOf("releaseDate" to (edition ?: first),"originalReleaseDate" to first?.takeIf { edition!=null && !edition.startsWith(it) })
     }
-    fun resource(type:String,id:String,p:Principal):JsonObject? = ctx.db.read {
-        if(!ctx.access.canReadCatalog(p.user.id,type,id)) return@read null
+    private fun Db.Session.dates(album:String,year:Int?,p:Principal):List<Pair<String,String?>> =
+        albumDates(string("SELECT MAX(t.release_date) FROM track t WHERE t.album_id=? AND ${ctx.access.catalogPredicate(p.user.id,"track","t")}",album),year)
+    private class AlbumStats(val tracks:Long,val discs:Long,val duration:Double,val edition:String?)
+    fun resource(type:String,id:String,p:Principal):JsonObject? = resource(type,id,p,verified=false,trackPred=null)
+    private fun resource(type:String,id:String,p:Principal,verified:Boolean,trackPred:String?):JsonObject? = ctx.db.read {
+        if(!verified && !ctx.access.canReadCatalog(p.user.id,type,id)) return@read null
         when(type) {
-            "artist" -> single("SELECT * FROM artist WHERE id=?",id) { row -> j("id" to id,"type" to type,"name" to row.string("name"),"sortName" to row.string("sort_name"),"albumCount" to long("SELECT COUNT(DISTINCT t.album_id) FROM track t JOIN album_artist aa ON aa.album_id=t.album_id WHERE aa.artist_id=? AND ${ctx.access.catalogPredicate(p.user.id,"track","t")}",id),"trackCount" to long("SELECT COUNT(DISTINCT t.id) FROM track t JOIN track_artist ta ON ta.track_id=t.id WHERE ta.artist_id=? AND ${ctx.access.catalogPredicate(p.user.id,"track","t")}",id),"userState" to state(id,p),"revision" to ctx.journal.revision(type,id)) + optional("artwork" to art(id,p),"externalIds" to row.stringOrNull("mbz_artist_id")?.let { j("musicbrainzArtistId" to it) }) }.let { it?.let(::JsonObject) }
-            "album" -> single("SELECT * FROM album WHERE id=?",id) { row -> j("id" to id,"type" to type,"title" to row.string("name"),"sortTitle" to row.string("sort_name"),"artistDisplay" to row.string("album_artist"),"credits" to credits(id,true),"isCompilation" to row.bool("compilation"),"trackCount" to long("SELECT COUNT(*) FROM track t WHERE album_id=? AND ${ctx.access.catalogPredicate(p.user.id,"track","t")}",id),"discCount" to long("SELECT COUNT(DISTINCT COALESCE(disc_no,1)) FROM track t WHERE album_id=? AND ${ctx.access.catalogPredicate(p.user.id,"track","t")}",id),"durationMs" to (single("SELECT COALESCE(SUM(duration),0) AS value FROM track t WHERE album_id=? AND ${ctx.access.catalogPredicate(p.user.id,"track","t")}",id) { it.double("value") }!!*1000).toLong(),"addedAt" to iso(row.long("created")),"genres" to genres(id,true,p),"userState" to state(id,p),"revision" to ctx.journal.revision(type,id)) + optional(*dates(id,row.intOrNull("year"),p).toTypedArray(),"artwork" to art(id,p),"externalIds" to row.stringOrNull("mbz_album_id")?.let { j("musicbrainzReleaseId" to it) }) }.let { it?.let(::JsonObject) }
+            "artist" -> single("SELECT * FROM artist WHERE id=?",id) { row ->
+                val pred=trackPred ?: ctx.access.catalogPredicate(p.user.id,"track","t")
+                j("id" to id,"type" to type,"name" to row.string("name"),"sortName" to row.string("sort_name"),"albumCount" to long("SELECT COUNT(DISTINCT t.album_id) FROM track t JOIN album_artist aa ON aa.album_id=t.album_id WHERE aa.artist_id=? AND $pred",id),"trackCount" to long("SELECT COUNT(DISTINCT t.id) FROM track t JOIN track_artist ta ON ta.track_id=t.id WHERE ta.artist_id=? AND $pred",id),"userState" to state(id,p),"revision" to ctx.journal.revision(type,id)) + optional("artwork" to art(id,p),"externalIds" to row.stringOrNull("mbz_artist_id")?.let { j("musicbrainzArtistId" to it) })
+            }.let { it?.let(::JsonObject) }
+            "album" -> single("SELECT * FROM album WHERE id=?",id) { row ->
+                val pred=trackPred ?: ctx.access.catalogPredicate(p.user.id,"track","t")
+                val stats=single("SELECT COUNT(*) AS tracks,COUNT(DISTINCT COALESCE(disc_no,1)) AS discs,COALESCE(SUM(duration),0) AS duration,MAX(release_date) AS edition FROM track t WHERE album_id=? AND $pred",id) { AlbumStats(it.long("tracks"),it.long("discs"),it.double("duration"),it.stringOrNull("edition")) }!!
+                j("id" to id,"type" to type,"title" to row.string("name"),"sortTitle" to row.string("sort_name"),"artistDisplay" to row.string("album_artist"),"credits" to credits(id,true),"isCompilation" to row.bool("compilation"),"trackCount" to stats.tracks,"discCount" to stats.discs,"durationMs" to (stats.duration*1000).toLong(),"addedAt" to iso(row.long("created")),"genres" to genres(id,true,p,pred),"userState" to state(id,p),"revision" to ctx.journal.revision(type,id)) + optional(*albumDates(stats.edition,row.intOrNull("year")).toTypedArray(),"artwork" to art(id,p),"externalIds" to row.stringOrNull("mbz_album_id")?.let { j("musicbrainzReleaseId" to it) })
+            }.let { it?.let(::JsonObject) }
             "track" -> single("SELECT ${com.legitimateapps.dulcet.server.media.EFFECTIVE_GAINS}, t.* FROM track t WHERE id=?",id) { row ->
                 val atmos = string("SELECT track_id FROM atmos_track WHERE track_id=? LIMIT 1", id) != null
                 val audio=optional("atmos" to true.takeIf { atmos }, "codec" to row.stringOrNull("codec"),"container" to container(row.string("suffix")),"bitrate" to row.long("bitrate")*1000,"sampleRate" to row.intOrNull("sample_rate"),"bitDepth" to row.intOrNull("bit_depth"),"channels" to row.intOrNull("channels"),"sizeBytes" to row.long("size"),"lossless" to com.legitimateapps.dulcet.server.isLossless(row.stringOrNull("codec")))
@@ -132,6 +142,115 @@ class ApiCatalog(private val ctx: ServerContext) {
         val next = if (rows.size > limit) codec.encode(j("query" to queryHash, "seed" to seed, "order" to CATALOG_ORDER_VERSION, "key" to listOf(JsonPrimitive(selected.last().second), JsonPrimitive(selected.last().first)))) else null
         return j("items" to selected.mapNotNull { rendered(type, it.first, p) }, "nextCursor" to next, "total" to total)
     }
+    private fun matchesText(primary:JsonElement?,artist:JsonElement?,q:String):Boolean = fold("$primary $artist").contains(q)
+    private fun releaseYear(original:String?,release:String?):Int? = (original ?: release)?.take(4)?.toIntOrNull()
+    private fun sortKey(
+        type:String,sort:String,id:String,seed:String,title:String="",sortTitle:String="",artist:String="",order:String="",artistOrder:String="",
+        albumTitle:String="",albumId:String="",disc:Int=1,track:Int=0,releaseDate:String?=null,metric:Long=0L,keyOf:(String)->String=::catalogSortKey,
+    ):List<JsonPrimitive> = when(sort) {
+        "random" -> listOf(JsonPrimitive(hash(seed+id)))
+        "name" -> listOf(JsonPrimitive(order.ifEmpty { keyOf(sortTitle.ifEmpty { title }) }))
+        "artist" -> listOf(JsonPrimitive(artistOrder.ifEmpty { keyOf(artist) }),JsonPrimitive(if(type=="track" && sortTitle.isNotEmpty()) keyOf(sortTitle) else order.ifEmpty { keyOf(sortTitle.ifEmpty { title }) }))
+        "album" -> listOf(JsonPrimitive(keyOf(albumTitle)),JsonPrimitive(albumId),JsonPrimitive(disc),JsonPrimitive(track))
+        "-addedAt","-playCount","-lastPlayedAt","-libraryAddedAt","-favoritedAt" -> listOf(JsonPrimitive(-metric))
+        "-releaseDate" -> listOf(JsonPrimitive(-(releaseDate?.replace("-","")?.padEnd(8,'0')?.toLongOrNull() ?: 0L)))
+        "releaseDate" -> listOf(JsonPrimitive(releaseDate ?: ""))
+        // A song by its own title, as the unfiltered page and /rest do; an album by its sort title.
+        else -> listOf(JsonPrimitive(order.ifEmpty { keyOf(if(type=="track") title else sortTitle.ifEmpty { title }) }))
+    }+JsonPrimitive(id)
+    private fun slice(entries:List<Entry>,after:List<JsonPrimitive>?,limit:Int,queryHash:String,seed:String):Pair<List<Entry>,String?> {
+        val remaining=if(after==null) entries else entries.filter { compare(it.key,after)>0 }
+        val selected=remaining.take(limit)
+        return selected to if(remaining.size>limit) codec.encode(j("query" to queryHash,"seed" to seed,"order" to CATALOG_ORDER_VERSION,"key" to selected.last().key)) else null
+    }
+    private fun filteredPage(type:String,sort:String,p:Principal,params:Map<String,String>,limit:Int,queryHash:String,seed:String,yearRange:IntRange?,wanted:Set<String>?,after:List<JsonPrimitive>?):JsonObject {
+        fun empty()=j("items" to emptyList<JsonObject>(),"nextCursor" to null,"total" to 0)
+        if(type=="artist" && yearRange!=null) return empty()
+        val q=params["q"]?.let(::fold)?.takeIf { it.isNotEmpty() }
+        val legacy=if(type=="track") "song" else type
+        val alias=when(type) { "track" -> "t"; "album" -> "al"; else -> "ar" }
+        return ctx.db.read {
+            val where=ArrayList<String>(); val args=ArrayList<Any?>()
+            fun add(sql:String,vararg values:Any?) { where+=sql; args.addAll(values) }
+            ctx.access.catalogPredicate(p.user.id,type,alias).takeIf { it!="1=1" }?.let { add("($it)") }
+            wanted?.let { add("$alias.id IN (SELECT value FROM json_each(?))",json(it.toList()).toString()) }
+            when(params["scope"]) {
+                "library" -> when(type) {
+                    "track" -> add("t.id IN (SELECT item_id FROM library_item WHERE user_id=? AND item_type='song')",p.user.id)
+                    "album" -> add("al.id IN (SELECT item_id FROM library_item WHERE user_id=? AND item_type='album' UNION SELECT t.album_id FROM library_item li JOIN track t ON t.id=li.item_id WHERE li.user_id=? AND li.item_type='song')",p.user.id,p.user.id)
+                    "artist" -> add("ar.id IN (SELECT item_id FROM library_item WHERE user_id=? AND item_type='artist' UNION SELECT aa.artist_id FROM library_item li JOIN album_artist aa ON aa.album_id=li.item_id WHERE li.user_id=? AND li.item_type='album' UNION SELECT ta.artist_id FROM library_item li JOIN track_artist ta ON ta.track_id=li.item_id WHERE li.user_id=? AND li.item_type='song')",p.user.id,p.user.id,p.user.id)
+                }
+                "favorites" -> add("$alias.id IN (SELECT item_id FROM annotation WHERE user_id=? AND item_type=? AND starred IS NOT NULL)",p.user.id,legacy)
+            }
+            fun genreName(id:String)=string("SELECT key FROM api_group_identity WHERE type='genre' AND id=?",id)
+            when(type) {
+                "track" -> {
+                    params["albumId"]?.let { add("t.album_id=?",it) }
+                    params["artistId"]?.let { add("t.id IN (SELECT track_id FROM track_artist WHERE artist_id=?)",it) }
+                    params["sourceId"]?.let { add("CAST(t.folder_id AS TEXT)=?",it) }
+                    params["genreId"]?.let { add("t.id IN (SELECT track_id FROM track_genre WHERE genre=?)",genreName(it) ?: return@read empty()) }
+                }
+                "album" -> if(params["artistId"]!=null && params["role"]!=null && params["role"]!="albumArtist") {
+                    add("al.id IN (SELECT t.album_id FROM track t JOIN track_artist ta ON t.id=ta.track_id WHERE ta.artist_id=? AND ta.role=?)",params["artistId"]!!,params["role"]!!)
+                } else {
+                    params["artistId"]?.let { add("al.id IN (SELECT album_id FROM album_artist WHERE artist_id=?)",it) }
+                    params["sourceId"]?.let { add("EXISTS(SELECT 1 FROM track t WHERE t.album_id=al.id AND CAST(t.folder_id AS TEXT)=?)",it) }
+                    params["genreId"]?.let { add("al.id IN (SELECT t.album_id FROM track t JOIN track_genre g ON t.id=g.track_id WHERE g.genre=?)",genreName(it) ?: return@read empty()) }
+                }
+                "artist" -> {
+                    val dbRole=(params["role"] ?: "albumArtist").let { if(it=="albumArtist") "albumartist" else it }
+                    val source=params["sourceId"]
+                    add("EXISTS(SELECT 1 FROM track_artist ta JOIN track t ON t.id=ta.track_id WHERE ta.artist_id=ar.id AND ta.role=?${if(source!=null) " AND CAST(t.folder_id AS TEXT)=?" else ""})",*listOfNotNull(dbRole,source).toTypedArray())
+                }
+            }
+            if(yearRange!=null) when(type) {
+                "track" -> add("(t.year BETWEEN ? AND ? OR t.year>=10000 OR t.year<=-1000 OR (t.year IS NULL AND t.release_date IS NOT NULL AND CAST(substr(t.release_date,1,4) AS INTEGER) BETWEEN ? AND ?))",yearRange.first,yearRange.last,yearRange.first,yearRange.last)
+                "album" -> add("(al.year BETWEEN ? AND ? OR al.year IS NULL OR al.year<1000 OR al.year>=10000)",yearRange.first,yearRange.last)
+            }
+            if(q!=null && '"' !in q && '\\' !in q && (type!="artist" || q !in "null")) add("($alias.search='' OR instr($alias.search,?)>0)",q)
+            val (joinSql,joinArgs)=when(sort) {
+                "-playCount","-lastPlayedAt","-favoritedAt" -> "LEFT JOIN annotation a ON a.user_id=? AND a.item_type=? AND a.item_id=$alias.id" to listOf<Any?>(p.user.id,legacy)
+                "-libraryAddedAt" -> "LEFT JOIN library_item li ON li.user_id=? AND li.item_type=? AND li.item_id=$alias.id" to listOf<Any?>(p.user.id,legacy)
+                else -> "" to emptyList()
+            }
+            var trackPred:String?=null
+            fun trackAccess()=trackPred ?: ctx.access.catalogPredicate(p.user.id,"track","t").also { trackPred=it }
+            val fullEdition=type=="album" && sort in setOf("releaseDate","-releaseDate")
+            val editionCol=if(type!="album" || (yearRange==null && !fullEdition)) "" else "(SELECT MAX(t.release_date) FROM track t WHERE t.album_id=al.id AND ${trackAccess()})".let { sub -> if(fullEdition) ",$sub AS edition" else ",CASE WHEN al.year IS NULL OR al.year<1000 OR al.year>=10000 THEN $sub ELSE NULL END AS edition" }
+            val metricCol=when(sort) {
+                "-addedAt" -> when(type) { "track" -> ",t.created AS m"; "album" -> ",al.created AS m"; else -> ",COALESCE((SELECT MIN(t.created) FROM track_artist ta JOIN track t ON t.id=ta.track_id WHERE ta.artist_id=ar.id),0) AS m" }
+                "-playCount" -> ",COALESCE(a.play_count,0) AS m"; "-lastPlayedAt" -> ",COALESCE(a.played,0) AS m"; "-favoritedAt" -> ",COALESCE(a.starred,0) AS m"; "-libraryAddedAt" -> ",COALESCE(li.added,0) AS m"; else -> ""
+            }
+            val baseCols=when(type) {
+                "track" -> "t.id,t.title,t.sort_title,t.title_order AS ord,t.artist,'' AS artist_ord,t.album,t.album_id,t.disc_no,t.track_no,t.year,t.release_date"
+                "album" -> "al.id,al.name AS title,al.sort_name AS sort_title,al.name_order AS ord,al.album_artist AS artist,al.artist_order AS artist_ord,al.year"
+                else -> "ar.id,ar.name AS title,ar.sort_name AS sort_title,ar.name_order AS ord,'' AS artist,'' AS artist_ord"
+            }
+            val keyCache=HashMap<String,String>(); val needText=sort in setOf("title","name","artist")
+            val entries=query("SELECT $baseCols$editionCol$metricCol FROM $type $alias $joinSql WHERE ${where.ifEmpty { listOf("1=1") }.joinToString(" AND ")}",*(joinArgs+args).toTypedArray()) { row ->
+                if(q!=null && !matchesText(JsonPrimitive(row.string("title")),if(type=="artist") null else JsonPrimitive(row.string("artist")),q)) return@query null
+                val releaseDate=if(type=="album" && (yearRange!=null || fullEdition)) {
+                    val first=row.intOrNull("year")?.toString(); val edition=row.stringOrNull("edition")
+                    if(yearRange!=null && releaseYear(first?.takeIf { edition!=null && !edition.startsWith(it) },edition ?: first).let { it==null || it !in yearRange }) return@query null
+                    edition ?: first
+                } else {
+                    if(type=="track" && yearRange!=null && releaseYear(row.intOrNull("year")?.toString(),row.stringOrNull("release_date")).let { it==null || it !in yearRange }) return@query null
+                    null
+                }
+                val id=row.string("id")
+                Entry(id,sortKey(
+                    type,sort,id,seed,title=if(needText) row.string("title") else "",sortTitle=if(needText) row.stringOrNull("sort_title").orEmpty() else "",
+                    artist=if(sort=="artist") row.string("artist") else "",order=if(needText) row.string("ord") else "",artistOrder=if(sort=="artist") row.string("artist_ord") else "",
+                    albumTitle=if(sort=="album") row.string("album") else "",albumId=if(sort=="album") row.string("album_id") else "",
+                    disc=if(sort=="album") row.intOrNull("disc_no") ?: 1 else 1,track=if(sort=="album") row.intOrNull("track_no") ?: 0 else 0,
+                    releaseDate=releaseDate,metric=if(metricCol.isNotEmpty()) row.long("m") else 0L,keyOf={ keyCache.getOrPut(it) { catalogSortKey(it) } },
+                ))
+            }.filterNotNull().sortedWith { a,b -> compare(a.key,b.key) }
+            val (selected,next)=slice(entries,after,limit,queryHash,seed)
+            val pred=if(selected.isEmpty() || type=="track") null else trackAccess()
+            j("items" to selected.mapNotNull { resource(type,it.id,p,verified=true,trackPred=pred) },"nextCursor" to next,"total" to entries.size)
+        }
+    }
     fun page(type:String,p:Principal,requestParams:Map<String,String>,max:Int=500):JsonObject = page(type,p,requestParams,max,true)
     /** The same page by a walk through the whole catalog. Only a test asks for it, to compare. */
     internal fun walkedPage(type:String,p:Principal,requestParams:Map<String,String>,limit:Int):JsonObject = page(type,p,requestParams+("limit" to "$limit"),limit,false)
@@ -165,6 +284,7 @@ class ApiCatalog(private val ctx: ServerContext) {
         if (indexed && unfiltered) {
             indexedPage(type, sort, p, limit, query, seed, after)?.let { return it }
         }
+        if (indexed && type in setOf("track", "album", "artist")) return filteredPage(type, sort, p, params, limit, query, seed, yearRange, wanted, after)
         val entries=ids(type,p,params).mapNotNull { id ->
             if(wanted!=null && id !in wanted) return@mapNotNull null
             val value=candidate(type,id,p,sort in setOf("-playCount","-lastPlayedAt","-libraryAddedAt","-favoritedAt")) ?: return@mapNotNull null
@@ -186,34 +306,22 @@ class ApiCatalog(private val ctx: ServerContext) {
             }
             if(!matches) return@mapNotNull null
             if(yearRange!=null) {
-                val y=listOf("originalReleaseDate","releaseDate").firstNotNullOfOrNull { value[it]?.jsonPrimitive?.contentOrNull }?.take(4)?.toIntOrNull() ?: return@mapNotNull null
+                val y=releaseYear(value["originalReleaseDate"]?.jsonPrimitive?.contentOrNull,value["releaseDate"]?.jsonPrimitive?.contentOrNull) ?: return@mapNotNull null
                 if(y !in yearRange) return@mapNotNull null
             }
             val q=params["q"]?.let(::fold)
-            if(q!=null && !com.legitimateapps.dulcet.server.fold((value["title"] ?: value["name"]).toString()+" "+value["artistDisplay"]).contains(q)) return@mapNotNull null
+            if(q!=null && !matchesText(value["title"] ?: value["name"],value["artistDisplay"],q)) return@mapNotNull null
             val state=value["userState"] as? JsonObject ?: j()
             fun time(field:String)=state[field]?.jsonPrimitive?.contentOrNull?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrDefault(0) } ?: 0
             fun rawText(field:String)=value[field]?.jsonPrimitive?.contentOrNull.orEmpty()
-            val key=when(sort) {
-                "random" -> listOf(JsonPrimitive(hash(seed+id)))
-                "name" -> listOf(JsonPrimitive(catalogSortKey(rawText("sortName").ifEmpty { rawText("name") })))
-                "artist" -> listOf(JsonPrimitive(catalogSortKey(rawText("artistDisplay"))),JsonPrimitive(catalogSortKey(rawText("sortTitle").ifEmpty { rawText("title") })))
-                "album" -> listOf(JsonPrimitive(catalogSortKey((value["album"] as? JsonObject)?.get("title")?.jsonPrimitive?.content ?: "")),JsonPrimitive((value["album"] as? JsonObject)?.get("id")?.jsonPrimitive?.content ?: ""),JsonPrimitive(value["discNumber"]?.jsonPrimitive?.intOrNull ?: 1),JsonPrimitive(value["trackNumber"]?.jsonPrimitive?.intOrNull ?: 0))
-                "-addedAt" -> listOf(JsonPrimitive(-(value["addedAt"]?.jsonPrimitive?.contentOrNull?.let { java.time.Instant.parse(it).toEpochMilli() } ?: ctx.db.read { long("SELECT MIN(created) FROM track_artist ta JOIN track t ON t.id=ta.track_id WHERE ta.artist_id=?",id) })))
-                "-releaseDate" -> listOf(JsonPrimitive(-(value["releaseDate"]?.jsonPrimitive?.contentOrNull?.replace("-","")?.padEnd(8,'0')?.toLongOrNull() ?: 0)))
-                "releaseDate" -> listOf(JsonPrimitive(value["releaseDate"]?.jsonPrimitive?.contentOrNull ?: ""))
-                "-playCount" -> listOf(JsonPrimitive(-(state["playCount"]?.jsonPrimitive?.longOrNull ?: 0)))
-                "-lastPlayedAt" -> listOf(JsonPrimitive(-time("lastPlayedAt")))
-                "-libraryAddedAt" -> listOf(JsonPrimitive(-time("libraryAddedAt")))
-                "-favoritedAt" -> listOf(JsonPrimitive(-time("favoritedAt")))
-                // A song by its own title, as the unfiltered page and /rest do; an album by its sort title.
-                else -> listOf(JsonPrimitive(catalogSortKey(if(type=="track") rawText("title") else rawText("sortTitle").ifEmpty { rawText("title") })))
-            }+JsonPrimitive(id)
-            Entry(id,key)
+            val metric=when(sort) {
+                "-addedAt" -> value["addedAt"]?.jsonPrimitive?.contentOrNull?.let { java.time.Instant.parse(it).toEpochMilli() } ?: ctx.db.read { long("SELECT MIN(created) FROM track_artist ta JOIN track t ON t.id=ta.track_id WHERE ta.artist_id=?",id) }
+                "-playCount" -> state["playCount"]?.jsonPrimitive?.longOrNull ?: 0L; "-lastPlayedAt" -> time("lastPlayedAt"); "-libraryAddedAt" -> time("libraryAddedAt"); "-favoritedAt" -> time("favoritedAt"); else -> 0L
+            }
+            val album=value["album"] as? JsonObject
+            Entry(id,sortKey(type,sort,id,seed,title=rawText("title").ifEmpty { rawText("name") },sortTitle=rawText("sortTitle").ifEmpty { rawText("sortName") },artist=rawText("artistDisplay"),albumTitle=album?.get("title")?.jsonPrimitive?.content ?: "",albumId=album?.get("id")?.jsonPrimitive?.content ?: "",disc=value["discNumber"]?.jsonPrimitive?.intOrNull ?: 1,track=value["trackNumber"]?.jsonPrimitive?.intOrNull ?: 0,releaseDate=value["releaseDate"]?.jsonPrimitive?.contentOrNull,metric=metric))
         }.sortedWith { a,b -> compare(a.key,b.key) }
-        val remaining=if(after==null) entries else entries.filter { compare(it.key,after)>0 }
-        val selected=remaining.take(limit)
-        val next=if(remaining.size>limit) codec.encode(j("query" to query,"seed" to seed,"order" to CATALOG_ORDER_VERSION,"key" to selected.last().key)) else null
+        val (selected,next)=slice(entries,after,limit,query,seed)
         return j("items" to selected.mapNotNull { rendered(type,it.id,p) },"nextCursor" to next,"total" to entries.size)
     }
     private fun inLibrary(type:String,id:String,p:Principal):Boolean=ctx.db.read {
