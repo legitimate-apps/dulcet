@@ -1059,7 +1059,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             }
         }
         playbackController?.setAuthenticationFailureHandler { [weak self] in self?.signInRefused() }
-        downloadController?.setAuthenticationFailureHandler { [weak self] in self?.signInRefused() }
+        downloadController?.setAuthenticationFailureHandler { [weak self] in self?.signInRefused(readingLibrary: true) }
         librarySession?.onSignInRefused = { [weak self] in self?.signInRefused(readingLibrary: true) }
         librarySession?.onServerIdentityChanged = { [weak self] in self?.handleServerIdentityChanged() }
         downloadController?.setServerIdentityChangedHandler { [weak self] in self?.handleServerIdentityChanged() }
