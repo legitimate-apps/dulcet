@@ -415,6 +415,23 @@ private final class DulcetCarPlayPatience {
     func end() { task?.cancel(); task = nil }
 }
 
+/// A page can appear again before its one-shot observation has fired.
+@MainActor
+private final class DulcetCarPlayObservation {
+    private var pending = false
+
+    func track<Value>(_ read: () -> Value, onChange: @escaping @MainActor () -> Void) -> Value {
+        guard !pending else { return read() }
+        pending = true
+        return withObservationTracking(read) { [weak self] in
+            Task { @MainActor in
+                self?.pending = false
+                onChange()
+            }
+        }
+    }
+}
+
 /// The Radio page in the car: the phone's stations under the same headings, and a tap plays one.
 @MainActor
 private final class DulcetCarPlayRadio: DulcetCarPlayPage {
@@ -441,6 +458,7 @@ private final class DulcetCarPlayRadio: DulcetCarPlayPage {
     func appeared() {
         guard !visible else { return }
         visible = true
+        read = nil
         observe()
         loadPictures()
     }
@@ -450,17 +468,19 @@ private final class DulcetCarPlayRadio: DulcetCarPlayPage {
 
     private func loadPictures() { if visible { covers.load(pictures, scale: owner?.controller?.carTraitCollection.displayScale) } }
 
+    private let observation = DulcetCarPlayObservation()
+
     private func observe() {
         guard !closed, visible else { return }
         guard let store = DulcetSystemActions.shared.store else {
             Task { [weak self] in try? await Task.sleep(for: .milliseconds(100)); self?.observe() }
             return
         }
-        let now = withObservationTracking {
+        let now = observation.track {
             render(store)
             return store.librarySession.flatMap { $0.account == nil ? nil : (reader: $0.readerGeneration, online: $0.isOnline, answers: $0.answeredReconnects) }
         } onChange: { [weak self] in
-            Task { @MainActor in self?.observe() }
+            self?.observe()
         }
         guard let now else { return store.prepareForExternalPlayback() }
         guard read.map({ $0 != now }) ?? true else { return }
@@ -597,17 +617,19 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         model.open(in: session)
     }
 
+    private let observation = DulcetCarPlayObservation()
+
     private func observe() {
         guard !closed, visible else { return }
         guard let store = DulcetSystemActions.shared.store else {
             Task { [weak self] in try? await Task.sleep(for: .milliseconds(100)); self?.observe() }
             return
         }
-        let session = withObservationTracking {
+        let session = observation.track {
             render(store)
             return store.librarySession
         } onChange: { [weak self] in
-            Task { @MainActor in self?.observe() }
+            self?.observe()
         }
         if let session, session.account != nil { if localItems(session) == nil { model.open(in: session) } }
         else { store.prepareForExternalPlayback() }
