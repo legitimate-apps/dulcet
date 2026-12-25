@@ -19,6 +19,8 @@ protocol DulcetCorePlaybackEngine: DulcetApplePlaybackEngine {
     /// What the song that plays leaves of the link for covers and for the song behind it.
     var linkRoom: DulcetPlaybackLinkRoom { get }
     var isLinkSlow: Bool { get }
+    /// Up to where in the song that plays the music is here.
+    var loadedUntil: TimeInterval { get }
     /// Whether the engine holds that prepared song open, so that Next can use it (`takeOverPreloaded`).
     /// An engine that can't take a prepared song over on request always says no.
     func holdsOpenPreload(_ attemptID: DulcetPlaybackAttemptID) -> Bool
@@ -29,6 +31,7 @@ protocol DulcetCorePlaybackEngine: DulcetApplePlaybackEngine {
 extension DulcetCorePlaybackEngine {
     var linkRoom: DulcetPlaybackLinkRoom { .ample }
     var isLinkSlow: Bool { false }
+    var loadedUntil: TimeInterval { 0 }
     func holdsOpenPreload(_ attemptID: DulcetPlaybackAttemptID) -> Bool { false }
     @discardableResult func joinGroup(currentName: String?, _ connect: @escaping @Sendable (AVPlayerPlaybackCoordinator) -> Void) -> Bool { true }
     func leaveGroup() {}
@@ -127,6 +130,16 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private var artworkPrefetchWaiters: [DulcetArtworkReference: Set<String>] = [:]
     private static let heldSystemArtworkLimit = 8
     private var preload: DulcetPreloadInFlight?
+    /// The lighter version of the song that plays, read from where the original will have run dry (spec §12.5).
+    private struct LighterAhead {
+        let session: String
+        let read: DulcetQualityRead
+        var resolve: (any ApplePlaybackWireOperation)?
+        var resource: DulcetURLSessionPlaybackResource?
+        /// Nil until it is at hand, and for a version that is on this device anyway.
+        var plan: DulcetPlaybackPlan?
+    }
+    private var lighterAhead: LighterAhead?
     /// Set after a preload met `Server.Busy`: no preload is attempted before this instant, so a
     /// busy server's own `Retry-After` is honoured rather than re-attacked (spec §12.2, §12.8).
     private var preloadSuppressedUntil: ContinuousClock.Instant?
@@ -656,8 +669,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// The listen whose MP3 failed: it stays on the original however slow the link is.
     private var originalOnlySession: String?
 
-    /// The song prepared behind the paused one waits with it.
+    /// The song prepared behind the paused one waits with it. A pause is time for the original to arrive.
     private func setPlaybackPaused(_ paused: Bool) {
+        if paused { goOnWithOriginal() }
         currentResource?.setPlaybackPaused(paused)
         preload?.resource?.setPlaybackPaused(paused)
     }
@@ -668,12 +682,14 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         currentRead?.forgetOpening()
         currentResource?.discardMeasurementWindows()
         preload?.resource?.discardMeasurementWindows()
+        lighterAhead?.resource?.discardMeasurementWindows()
     }
     private var cachedFormat: (attempt: String, codec: String)?
     private var deferredPreloadAttempt: String?
     private static let preloadWindowMilliseconds: Int64 = 18_000
 
     private func resetQualityHistory() {
+        dropLighterAhead()
         currentRead = nil
         deferredPreloadAttempt = nil
         invalidateMeasurements()
@@ -705,12 +721,17 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             Task { @MainActor [weak self, weak read] in
                 guard let self, let read, observed >= measurementStart,
                       observed.duration(to: clock.now) < .seconds(2) else { return }
-                if currentRead === read { return mediaSample(attempt, kbps: kbps, total: total, observed: observed) }
+                if currentRead === read { return mediaSample(read.attempt, kbps: kbps, total: total, observed: observed) }
                 // A song read ahead tells of the link too, once the playing one leaves all of it. It may be here as a
                 // whole before its turn, and the one behind it would then go by a speed from minutes ago.
                 if preload?.qualityRead === read, engine.linkRoom == .all {
                     noteSpeed(kbps, at: observed)
                     reconsiderSuccessor(byItself: true)
+                }
+                if lighterAhead?.read === read, currentResource?.isReading != true, let playing = currentRead {
+                    noteSpeed(kbps, at: observed)
+                    // The link carries the original again.
+                    if freshWindows.count == 3, !freshWindows.contains(where: { isTooSlow($0.speed, for: playing) }) { goOnWithOriginal() }
                 }
             }
         }
@@ -735,8 +756,109 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             if continueLighter(read, speed: Self.wholeSpeed(read.openingSpeed(adding: kbps))) { return }
         } else if continueLighter(read, speed: steadySpeed) {
             return
+        } else {
+            readLighterAhead(read)
         }
         reconsiderSuccessor(byItself: false)
+    }
+
+    private func isTooSlow(_ speed: Int32, for read: DulcetQualityRead) -> Bool {
+        Self.kbps(measuredQuality(read.track, speed: speed)) < Self.kbps(read.quality)
+    }
+
+    /// The link won't bring the rest of the song in time. While what is here still plays, the lighter version is read from
+    /// where that ends, and the original asks for nothing more. Only when the time for it has come: a link can recover.
+    private func readLighterAhead(_ read: DulcetQualityRead) {
+        guard lighterAhead == nil, nextStreamingQuality == .automatic,
+              freshWindows.count == 3, freshWindows.allSatisfy({ isTooSlow($0.speed, for: read) }),
+              routePlaybackWanted, pendingSeek == nil, unreportedJump == nil, let wireClient,
+              let container = read.track.sourceContainer?.coreContainer,
+              let duration = read.track.duration?.playbackTimeInterval,
+              let rate = read.quality == .original ? sourceRates[read.track.id] : Self.kbps(read.quality),
+              let session = queueClient.snapshot().snapshot?.currentSession, session.attemptId == read.attempt,
+              session.phase == Self.progressingPhase, originalOnlySession != session.playbackSessionId else { return }
+        let speed = steadySpeed, until = engine.loadedUntil
+        let inHand = until - Double(session.positionMilliseconds) / 1_000
+        // The rest takes longer than all that plays meanwhile. The lighter one needs three trips and some hundred
+        // kilobytes, beside a last piece of the original.
+        guard inHand > 0, (duration - until) * (Double(rate) / Double(speed) - 1) > inHand,
+              inHand < 10 + 6_000 / Double(speed) else { return }
+        let quality = measuredQuality(read.track, speed: speed)
+        let ahead = automaticRead(read.track, attempt: read.attempt, quality: quality)
+        lighterAhead = .init(session: session.playbackSessionId, read: ahead)
+        guard downloadController?.offlinePlaybackAsset(for: read.track, preferredQualityWireName: quality.wireName,
+            allowLowerQualityFallback: false, asksForAtmos: false) == nil else { return }
+        let request = PlaybackResolveRequest(
+            playbackSessionId: PlaybackSessionId(value: session.playbackSessionId),
+            attemptId: AttemptId(value: UUID().uuidString),
+            itemId: ProviderItemId(providerInstanceId: session.providerInstanceId, rawId: session.rawId),
+            sourceContainer: container,
+            supportsTranscodingExtension: false,
+            deviceProfile: Self.deviceProfile,
+            legacyPreference: LegacyPlaybackPreference(format: .mp3, maxBitRateKbps: KotlinInt(int: 256)),
+            legacyTimeOffset: nil,
+            atmos: false
+        ).withStreamingQuality(quality: quality)
+        let wireSource = self.wireSource
+        let identityAccess = accountIdentityAccess
+        // The player stops a little before the last it has.
+        let offset = Int64(max(0, until - 4) * Double(Self.kbps(quality)) * 125)
+        let resolve = resolvePlayback(wireClient, request) { [weak self] outcome in
+            Task { @MainActor [weak self] in
+                guard let self, lighterAhead?.read === ahead, !identityRejected, identityAccess?.authorized != false else { return }
+                lighterAhead?.resolve = nil
+                guard let corePlan = outcome.plan, corePlan.isTranscoded, wireClient.mayPreload(plan: corePlan,
+                    currentPlaybackIsTranscoded: currentPlanIsTranscoded) else { return }
+                var resource: DulcetURLSessionPlaybackResource?
+                let plan = DulcetCorePlaybackPlanFactory.makePlan(
+                    client: wireClient,
+                    corePlan: corePlan,
+                    metadata: DulcetNowPlayingMetadata(
+                        title: read.track.title,
+                        artist: read.track.artistNames.joined(separator: ", "),
+                        albumTitle: read.track.albumTitle
+                    ),
+                    retaining: wireSource,
+                    fixtureRequestOrigin: fixtureRequestOrigin?(corePlan),
+                    qualityRead: ahead,
+                    prefetch: true,
+                    onResource: { resource = $0 },
+                    wrapResource: cacheWrapper(for: read.track, qualityWireName: quality.wireName)
+                )
+                lighterAhead?.plan = plan
+                lighterAhead?.resource = resource
+                currentResource?.holdTransfers(true)
+                Self.log.notice("lighter read ahead to=\(Self.kbps(quality), privacy: .public) speed=\(speed, privacy: .public) from=\(until, privacy: .public)")
+                resource?.readAhead(from: offset) { [weak self] in
+                    Task { @MainActor [weak self] in
+                        guard let self, let failed = lighterAhead, failed.read === ahead else { return }
+                        goOnWithOriginal()
+                        // Not again for every window of this song.
+                        lighterAhead = .init(session: failed.session, read: ahead)
+                    }
+                }
+                goOnWithLighterAhead()
+            }
+        }
+        lighterAhead?.resolve = resolve
+    }
+
+    /// Does nothing unless the song has run dry and the lighter version is at hand.
+    private func goOnWithLighterAhead() {
+        if lighterAhead?.plan != nil, let currentRead { _ = continueLighter(currentRead, speed: steadySpeed) }
+    }
+
+    private func goOnWithOriginal() {
+        guard lighterAhead != nil else { return }
+        dropLighterAhead()
+        currentResource?.holdTransfers(false)
+    }
+
+    private func dropLighterAhead() {
+        guard let ahead = lighterAhead else { return }
+        lighterAhead = nil
+        ahead.resolve?.cancel()
+        ahead.resource?.cancelPlayback()
     }
 
     /// The last three windows all say that the next song was asked for as the wrong thing. If they are its own
@@ -779,18 +901,20 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// recovery, and a song that is ready changes only while the core has it waiting for data:
     /// not while it plays, is paused or has failed.
     private func continueLighter(_ read: DulcetQualityRead, speed: Int32) -> Bool {
-        let lighter = measuredQuality(read.track, speed: speed)
+        // What was read ahead plays without the link, too.
+        let atHand = lighterAhead?.plan != nil
+        let lighter = lighterAhead?.plan == nil ? measuredQuality(read.track, speed: speed) : lighterAhead?.read.quality ?? read.quality
         guard nextStreamingQuality == .automatic, Self.kbps(lighter) < Self.kbps(read.quality),
               let session = queueClient.snapshot().snapshot?.currentSession, session.attemptId == read.attempt,
               originalOnlySession != session.playbackSessionId,
               // A late window of an attempt that failed must not start it again.
               session.phase != Self.failedPhase, session.phase != Self.stoppedPhase,
-              heldRouteFailureAttempt != read.attempt, routeRecoveryTask == nil, networkAvailable,
+              heldRouteFailureAttempt != read.attempt, routeRecoveryTask == nil, networkAvailable || atHand,
               // A jump knows its target before the core does.
               pendingSeek == nil, unreportedJump?.attemptID != read.attempt else { return false }
         let pending = pendingStarts[read.attempt]
         if read.committed {
-            guard session.phase == Self.bufferingPhase, pending == nil, routePlaybackWanted, serverAvailable,
+            guard session.phase == Self.bufferingPhase, pending == nil, routePlaybackWanted, serverAvailable || atHand,
                   routeRecoveryBegan == nil, heldRouteFailureAttempt == nil,
                   preload?.endHeld != true else { return false }
             committedQuality = (session.playbackSessionId, lighter)
@@ -801,7 +925,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                   committedQuality?.session != session.playbackSessionId else { return false }
             automaticRetry = (session.playbackSessionId, lighter)
         }
-        Self.log.notice("quality lighter to=\(Self.kbps(lighter), privacy: .public) speed=\(speed, privacy: .public) rate=\(self.sourceRates[read.track.id] ?? 0, privacy: .public) ready=\(read.committed, privacy: .public)")
+        Self.log.notice("quality lighter to=\(Self.kbps(lighter), privacy: .public) speed=\(speed, privacy: .public) rate=\(self.sourceRates[read.track.id] ?? 0, privacy: .public) ready=\(read.committed, privacy: .public) ahead=\(atHand, privacy: .public)")
         // Reuse the same-session replacement used for a missing mix. The old attempt never
         // reaches the failure surface, and the listen keeps the time already heard.
         _ = record(.failedBeforeStart(attemptID: .init(read.attempt), error: .transport), awaitingRouteRecovery: true)
@@ -865,6 +989,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 
     private func streamingQualityChanged() {
         discoverAutomaticQuality()
+        if nextStreamingQuality != .automatic { goOnWithOriginal() }
         successorChoice = nil
         // A downloaded file's preload carries no server plan and does not follow streaming quality.
         guard let preload, preload.resolve != nil || preload.corePlan != nil || preload.isStreamCache else { return }
@@ -1090,7 +1215,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         refreshQueueAvailability()
         if available {
             serviceAutoplay()
-            engine.wakeTransportRetries(topologyChanged: returned)
+            wakeTransportRetries(topologyChanged: returned)
         } else if lost {
             askDeviceForAutoplay()
         }
@@ -1111,8 +1236,14 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     func notifyNetworkTopologyChanged() {
         Self.log.notice("network topology changed")
         invalidateMeasurements()
-        engine.wakeTransportRetries(topologyChanged: true)
+        goOnWithOriginal()
+        wakeTransportRetries(topologyChanged: true)
         retryRouteRecoveryNow()
+    }
+
+    private func wakeTransportRetries(topologyChanged: Bool) {
+        engine.wakeTransportRetries(topologyChanged: topologyChanged)
+        lighterAhead?.resource?.wakeTransportRetries(topologyChanged: topologyChanged)
     }
 
     /// The network came back while a recovery waits out its backoff: ask now rather than at the
@@ -1128,7 +1259,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// The server answers after a silence without a change of the network, as at the end of a dead spot.
     func serverAnswersAgain() {
         guard hasIdentityAuthority else { return }
-        engine.wakeTransportRetries(topologyChanged: false)
+        wakeTransportRetries(topologyChanged: false)
         retryRouteRecoveryNow()
     }
 
@@ -1151,7 +1282,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             discoverAutomaticQuality()
             retryDeviceOnlyArtworkIfConnected()
             // Wi-Fi and cellular can both be satisfied while only Wi-Fi reaches this server.
-            engine.wakeTransportRetries(topologyChanged: false)
+            wakeTransportRetries(topologyChanged: false)
             retryRouteRecoveryNow()
             if preloadLookupRetry != nil {
                 preloadLookupRetry = nil
@@ -1759,6 +1890,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 
     /// The prepared song is the current one from here on, whether the one before it ended or was skipped.
     private func adopt(_ next: DulcetPreloadInFlight) {
+        dropLighterAhead()
         currentResource = next.resource
         currentRead = next.localCodec == nil ? next.qualityRead : nil
         currentRead?.committed = true
@@ -2117,6 +2249,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // What follows a waiting song waits as it did. A song that needs no server ends the wait.
         defer { if startAwaitingConnection == nil, attemptAwaitingLocalMedia == nil { stopWaitingForAnotherSignIn() } }
         startsAt = directive.flatMap { startPosition($0) > 0 ? ($0.attemptId, startPosition($0)) : nil }
+        if lighterAhead?.plan == nil || lighterAhead?.session != directive?.playbackSessionId ||
+            originalOnlySession == directive?.playbackSessionId || nextStreamingQuality != .automatic { dropLighterAhead() }
         guard let directive else {
             // Nothing took the place of the song that waits (Previous on it starts nothing while its
             // server is away): it goes on waiting, as it is still shown.
@@ -2246,6 +2380,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             // The server gave this item no container this client can play: nothing to resolve,
             // and nothing about the connection -- the item's own failure.
             recordStartFailure(attemptId: directive.attemptId, errorKind: "sourceUnavailable")
+            return
+        }
+        if let ahead = lighterAhead, let plan = ahead.plan, !asksForAtmos(track) {
+            goOn(with: ahead, plan, for: track, directive: directive, shouldAutoPlay: shouldAutoPlay)
             return
         }
         // What this device holds is chosen by whether the server answers, never by permission to
@@ -2513,6 +2651,33 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
     }
 
+    /// The same listen goes on with the version that was read ahead: its bytes are here or on their way.
+    private func goOn(with ahead: LighterAhead, _ made: DulcetPlaybackPlan, for track: DulcetTrack,
+        directive: ApplePlaybackStartDirectiveDto, shouldAutoPlay: Bool) {
+        lighterAhead = nil
+        ahead.read.attempt = directive.attemptId
+        currentRead = ahead.read
+        cachedFormat = nil
+        currentResource = ahead.resource
+        ahead.resource?.promoteFromPrefetch()
+        ahead.resource?.setPlaybackPaused(!shouldAutoPlay)
+        currentRemoteAttemptID = directive.attemptId
+        currentPlanIsTranscoded = true
+        atmosAttempt = nil
+        atmosHeldCache = nil
+        pendingStarts[directive.attemptId] = PendingStart(shouldAutoPlay: shouldAutoPlay,
+            resumePositionMilliseconds: startPosition(directive))
+        if !shouldAutoPlay { restoredPausedSessions.insert(directive.playbackSessionId) }
+        publishPreparing()
+        let plan = DulcetPlaybackPlan(playbackSessionID: made.playbackSessionID, attemptID: .init(directive.attemptId),
+            deliveryProtocol: made.deliveryProtocol, expectedContainer: made.expectedContainer,
+            resource: made.resource, metadata: made.metadata)
+        execute(.stop(commandID: commandID("replace"))) { [weak self] _ in
+            guard let self, hasIdentityAuthority, isCurrentStart(directive.attemptId) else { return }
+            prepare(plan, for: track)
+        }
+    }
+
     private func presentPausedSelection(_ track: DulcetTrack?, directive: ApplePlaybackStartDirectiveDto) -> Bool {
 #if os(iOS) || os(macOS)
         guard let snapshot = queueClient.snapshot().snapshot, let session = snapshot.currentSession,
@@ -2767,7 +2932,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
            session.attemptId == attemptID.rawValue {
             // Resolution can merely construct a URL. Remote playback progress, unlike a local
             // retry or a stale/preloaded event, demonstrates a successful current wire attempt.
-            if currentRemoteAttemptID == attemptID.rawValue, session.phase == "Progressing",
+            if currentRemoteAttemptID == attemptID.rawValue, session.phase == Self.progressingPhase,
                networkAvailable, wireClient != nil {
                 setServerAvailable(true)
             }
@@ -2810,6 +2975,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             // (spec §12.8: current playback > preload).
             requestPreloadIfNeeded()
         }
+        if case .buffering = event { goOnWithLighterAhead() }
     }
 
     // MARK: Listening session: AutoPlay, crossfade, sleep timer (spec §14.8, §12.8, §12.13)
@@ -4858,6 +5024,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private var jumpWithoutMusic: String?
 
     private func seek(to position: Duration, session: ApplePlaybackCoreSessionDto) {
+        goOnWithOriginal()
         let command = commandID("seek")
         pendingSeek = (session.attemptId, command, position.playbackMilliseconds)
         unreportedJump = (session.attemptId, command, position.playbackMilliseconds)
@@ -4908,6 +5075,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private static let stoppedPhase = "Stopped"
     /// The wire name of `PlaybackAttemptPhase.Buffering`: ready or playing, and waiting for data.
     private static let bufferingPhase = "Buffering"
+    private static let progressingPhase = "Progressing"
 
     private static let defaultBusyBackoff: TimeInterval = 5
     private static let minimumBusyBackoff: TimeInterval = 1
