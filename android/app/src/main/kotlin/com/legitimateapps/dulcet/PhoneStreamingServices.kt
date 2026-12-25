@@ -80,6 +80,7 @@ import com.legitimateapps.dulcet.ui.DulcetIcons
 internal fun StreamingServicesPage(services: StreamingServicesSession, back: () -> Unit) {
     val state by services.state.collectAsState()
     LaunchedEffect(services) { services.refresh() }
+    var leaving by remember { mutableStateOf<StreamingConnection?>(null) }
     val step = state.step
     if (step != null) { StreamingStepPage(services, step, state.sending); return }
     // Leaving the page while a service is still asked for its first step gives that up.
@@ -96,7 +97,7 @@ internal fun StreamingServicesPage(services: StreamingServicesSession, back: () 
                     connect = { services.connect(connection.service) },
                     moveUp = if (index > 0) { { services.move(index, index - 1) } } else null,
                     moveDown = if (index < state.connections.lastIndex) { { services.move(index, index + 1) } } else null,
-                    disconnect = if (connection.own) { { services.disconnect(connection) } } else null)
+                    disconnect = if (connection.own) { { leaving = connection } } else null)
             }
             if (state.connections.isNotEmpty() && state.offered.isNotEmpty()) HorizontalDivider(Modifier.padding(vertical = DulcetSpacing.s))
             state.offered.forEach { service ->
@@ -104,6 +105,14 @@ internal fun StreamingServicesPage(services: StreamingServicesSession, back: () 
                     trailing = { ConnectButton(service, stringResource(R.string.connect), state.connecting == service, state.connecting == null) { services.connect(service) } })
             }
         }
+    }
+    leaving?.let { connection ->
+        AlertDialog(onDismissRequest = { leaving = null }, modifier = Modifier.testTag("streaming.disconnect.ask"),
+            title = { Text(stringResource(R.string.streaming_disconnect_ask, streamingServiceName(connection.service))) },
+            confirmButton = {
+                TextButton({ leaving = null; services.disconnect(connection) }) { Text(stringResource(R.string.streaming_disconnect), color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton({ leaving = null }) { Text(stringResource(R.string.cancel)) } })
     }
     state.problem?.let { problem ->
         AlertDialog(onDismissRequest = services::dismissProblem, modifier = Modifier.testTag("streaming.problem"),

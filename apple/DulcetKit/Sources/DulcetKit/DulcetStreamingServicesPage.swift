@@ -8,6 +8,8 @@ import SafariServices
 struct DulcetStreamingServicesPage: View {
     @Bindable var services: DulcetStreamingServices
     @Environment(\.openURL) private var openURL
+    /// Asked about before it goes: the menu opens where Connect stood a moment ago.
+    @State private var leaving: DulcetStreamingConnection?
 
     var body: some View {
         Form {
@@ -34,6 +36,13 @@ struct DulcetStreamingServicesPage: View {
         .alert(DulcetStrings.streamingNotConnected, isPresented: Binding(get: { services.problem != nil }, set: { if !$0 { services.problem = nil } })) {
             Button(DulcetStrings.close, role: .cancel) {}
         } message: { if let problem = services.problem { Text(problem) } }
+        .alert(
+            DulcetStrings.streamingDisconnectAsk(leaving.map { DulcetStreamedSong.name(of: $0.service) } ?? DulcetStrings.streamingServices),
+            isPresented: Binding(get: { leaving != nil }, set: { if !$0 { leaving = nil } }), presenting: leaving
+        ) { connection in
+            Button(DulcetStrings.streamingDisconnect, role: .destructive) { Task { await services.disconnect(connection) } }
+            Button(DulcetStrings.cancel, role: .cancel) {}
+        }
     }
 
     private func row(_ service: String, account: String? = nil, @ViewBuilder trailing: () -> some View) -> some View {
@@ -82,7 +91,7 @@ struct DulcetStreamingServicesPage: View {
     }
 
     private func disconnect(_ connection: DulcetStreamingConnection) -> some View {
-        Button(DulcetStrings.streamingDisconnect, systemImage: "xmark.circle", role: .destructive) { Task { await services.disconnect(connection) } }
+        Button(DulcetStrings.streamingDisconnect, systemImage: "xmark.circle", role: .destructive) { leaving = connection }
     }
 
     private func offered(_ service: String) -> some View {
