@@ -1843,10 +1843,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 publishFailure()
             }
             execute(.pause(commandID: commandID("pause")))
-            if !progressingSessions.contains(sessionID) {
-                // Should it fail unheard, what follows it stays paused as well.
-                _ = queueClient.recordStartPauseRequested(playbackSessionId: sessionID, attemptId: session.attemptId)
-            }
+            _ = queueClient.recordStartPauseRequested(playbackSessionId: sessionID, attemptId: session.attemptId)
             publishBeforeFirstProgress(session)
             settleAtmosSwitchNext()
         case .toggle:
@@ -4289,10 +4286,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         guard case .rejected(_, .failed(.engine)) = outcome,
               let session = queueClient.snapshot().snapshot?.currentSession, session.attemptId == attemptID else { return }
         // Refused while the song was still opening: Ready must not play it either.
-        if pendingStarts[session.attemptId]?.shouldAutoPlay == true {
-            pendingStarts[session.attemptId]?.shouldAutoPlay = false
-            _ = queueClient.recordStartPauseRequested(playbackSessionId: session.playbackSessionId, attemptId: session.attemptId)
-        }
+        pendingStarts[session.attemptId]?.shouldAutoPlay = false
+        _ = queueClient.recordStartPauseRequested(playbackSessionId: session.playbackSessionId, attemptId: session.attemptId)
         routePlaybackWanted = false
         routeRecoveryTask?.cancel(); routeRecoveryTask = nil
         publish(queueClient.snapshot())
@@ -4329,14 +4324,13 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         artworkFetchGate?.endAll()
         let session = queueClient.snapshot().snapshot?.currentSession
         if let session, session.attemptId != engineAttempt?.rawValue, holdPendingStart(session) { return false }
-        if let session, pendingStarts[session.attemptId]?.shouldAutoPlay == true {
+        if let session {
             pendingStarts[session.attemptId]?.shouldAutoPlay = false
             _ = queueClient.recordStartPauseRequested(playbackSessionId: session.playbackSessionId, attemptId: session.attemptId)
         }
         // A start that still waits for the download store or the sign-in has no pending start yet.
         if let session, attemptAwaitingLocalMedia == session.attemptId || startAwaitingConnection?.attemptID == session.attemptId {
             localMediaPlaybackIntent = (session.attemptId, false)
-            _ = queueClient.recordStartPauseRequested(playbackSessionId: session.playbackSessionId, attemptId: session.attemptId)
             publishPreparing()
         }
         guard let recovery = routeRecoveryTask else { return false }

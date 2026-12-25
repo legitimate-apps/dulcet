@@ -2475,7 +2475,8 @@ and the next entry gets a new session and attempt. It records no play for the fa
 what §15.2 already evaluated at its failure, and it does not touch the Try Again rules. A restore
 starts no sound; once the person plays, the queue plays on past a failed entry. So a queue restored
 paused moves past an entry that fails before the person plays still paused, and hands that on to
-the next entry; the person's Play ends it, and from then on a skip plays the next entry. The shell
+the next entry. On Apple a manual or system pause holds across failures even after playback has
+begun. Play or a resumption allowed by the system releases that hold. The shell
 reports that Play to the core as the person presses it (`recordPlayRequested`), whatever the
 engine's readiness: a Play pressed while the entry is still preparing reaches the engine only, which
 reports no `Resumed` before Ready, and a failure can come before Ready. The engine's `Resumed` and

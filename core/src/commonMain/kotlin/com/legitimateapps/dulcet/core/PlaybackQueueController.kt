@@ -262,7 +262,7 @@ internal class PlaybackQueueController(
     private val skippedPastFailures = mutableSetOf<QueueEntryId>()
 
     /**
-     * The attempt a restoration started paused, until the person plays it. A restore starts no
+     * The attempt held paused, including after progress, until playback resumes. A restore starts no
      * sound; once the person plays, the queue plays on past a failed entry (§12.12 rule 4). So a
      * skip past this attempt's failure starts the next entry paused too, and hands the mark on;
      * the person's Play clears it. The owner reports that Play when the person presses it
@@ -1053,7 +1053,7 @@ internal class PlaybackQueueController(
         return emptyTransition()
     }
 
-    /** A Pause before readiness also holds the intended transport if this attempt fails. */
+    /** A Pause also holds the intended transport if this attempt fails. */
     fun recordStartPauseRequested(playbackSessionId: PlaybackSessionId, attemptId: AttemptId): PlaybackQueueTransition {
         if (acceptsCommand(playbackSessionId) && hasLiveAttempt() &&
             playback.currentSession?.currentAttempt?.attemptId == attemptId
@@ -1179,7 +1179,8 @@ internal class PlaybackQueueController(
             askedUnavailableAttempt = null
         }
         if (forCurrentAttempt && event.attemptId == pausedStartAttempt &&
-            (event is PlaybackEngineEvent.PlaybackProgressBegan || event is PlaybackEngineEvent.Resumed)
+            (event is PlaybackEngineEvent.PlaybackProgressBegan || event is PlaybackEngineEvent.Resumed ||
+                (event is PlaybackEngineEvent.InterruptionEnded && event.shouldResume))
         ) {
             pausedStartAttempt = null
         }
