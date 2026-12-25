@@ -1090,6 +1090,37 @@ public class AndroidPlaybackController internal constructor(
         }
     }
 
+    public val isServerIdentityRejected: Boolean
+        get() = AndroidServerIdentity.isRejected(account.providerInstanceId)
+
+    /** Whether a Play press can enter buffering or playback right now rather than stalling idle. */
+    public fun canStartFromMediaButton(): Boolean {
+        if (closed) return false
+        val snapshot = queue.snapshot()
+        if (snapshot.entries.isEmpty()) return false
+        if (activePlan != null || startJob?.isActive == true || resolution?.isActive == true) return true
+        if (heldStart != null && !contactOpen()) return networkAvailable && !isServerIdentityRejected
+        val index = (snapshot.currentIndex ?: snapshot.entries.lastIndex).coerceIn(0, snapshot.entries.lastIndex)
+        return networkAvailable || localPlans?.isLocallyPlayable(snapshot.entries[index].itemId.rawId) == true
+    }
+
+    /** Stops waiting for server contact when a headless reconnect finished without opening it. */
+    public fun abortHeldContact(error: DomainError? = null) {
+        if (!live() || contactOpen()) return
+        val directive = currentStartDirective ?: return
+        if (startJob?.isActive != true) return
+        requestGeneration++
+        startJob?.cancel()
+        startJob = null
+        currentStartDirective = null
+        heldStart = directive.copy(shouldAutoPlay = false)
+        wantsPlay = false
+        needsReconnect = true
+        if (error != null) failure = error
+        waitingGuard.release()
+        publish()
+    }
+
     public fun play() {
         if (!live()) return
         if (activePlan == null) {
@@ -1099,11 +1130,21 @@ public class AndroidPlaybackController internal constructor(
                 if (!waitingGuard.isActive) startWakeLock.hold().let { hold ->
                     starting.invokeOnCompletion { startWakeLock.release(hold) }
                 }
-                wantsPlay = true; syncDataSourcePaused(); recordPlayRequested(); return
+                wantsPlay = true; syncDataSourcePaused(); recordPlayRequested(); publish(); return
             }
             if (routeRecoveryJob?.isActive == true && wantsPlay) return
             if (refuseForeignQueue()) return
             if (heldStart != null && !contactOpen()) {
+                if (serverContact?.isChosen() == true && networkAvailable && !isServerIdentityRejected) {
+                    val held = heldStart!!
+                    heldStart = null
+                    wantsPlay = true
+                    syncDataSourcePaused()
+                    recordPlayRequested()
+                    start(held.copy(shouldAutoPlay = true))
+                    publish()
+                    return
+                }
                 // The entry needs the server, which waits for the person (§13.1): say so, send nothing.
                 needsReconnect = true; publish(); return
             }

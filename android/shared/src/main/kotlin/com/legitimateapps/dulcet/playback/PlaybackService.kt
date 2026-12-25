@@ -230,7 +230,7 @@ class PlaybackService : MediaLibraryService() {
         playbackAccountId = account.id
         playbackEndpointAccount = endpoint
         lastArtworkTrackId = null; lastWidgetDisplay = null; lastButtonState = null
-        val surface = SessionSurfacePlayer(applicationContext, controller).also { surfacePlayer = it }
+        val surface = SessionSurfacePlayer(applicationContext, controller, ::openConnectionForSystemPlay).also { surfacePlayer = it }
         widgetMetadataListener = object : Player.Listener {
             override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
                 val bytes = mediaMetadata.artworkData
@@ -364,11 +364,37 @@ class PlaybackService : MediaLibraryService() {
         teardownPlayback(stopController = true)
     }
 
+    private var rejectMediaButtonSession = false
+
+    private fun openConnectionForSystemPlay() {
+        val controller = playback ?: return
+        libraryCallback?.openConnectionForPlayback { error -> controller.abortHeldContact(error) }
+    }
+
+    @OptIn(UnstableApi::class)
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == Intent.ACTION_MEDIA_BUTTON) {
+            val controller = ensurePlayback()
+            val accountId = playbackAccountId
+            val blockedBySignIn = accountId != null && accountId in SavedAccountConnection.waitingForReconnect.value
+            val canStart = controller != null && controller.canStartFromMediaButton() &&
+                (!blockedBySignIn || controller.state.value.playingDownload)
+            if (!canStart && !isPlaybackOngoing) {
+                if (session != null) teardownPlayback(stopController = false)
+                rejectMediaButtonSession = true
+                try { return super.onStartCommand(intent, flags, startId) }
+                finally { rejectMediaButtonSession = false }
+            }
+        }
+        return super.onStartCommand(intent, flags, startId)
+    }
+
     override fun onBind(intent: Intent?): IBinder? =
         if (intent?.action == LOCAL_BIND) LocalBinder() else super.onBind(intent)
 
     @OptIn(UnstableApi::class)
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
+        if (rejectMediaButtonSession) return null
         ensurePlayback()
         return session ?: createSession(
             object : SimpleBasePlayer(Looper.getMainLooper()) { override fun getState(): State = State.Builder().build() },
