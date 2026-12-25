@@ -86,6 +86,7 @@ struct Status { var state = "downloading" }
     func status(rawId: String) -> Status { Status(state: statuses[rawId] ?? "downloading") }
     func isPreparedRequestCurrent(routeBaseUrl: String, routeGeneration: Int64) -> Bool { preparedCurrent }
     func matchesAccountAddress(url: String) -> Bool { addressMatches }
+    func hasMeteredOverride(downloadIdentifier: String) -> Bool { false }
     func restoredDownloadMatchesCredentials(downloadIdentifier: String, credentialGeneration: Int64) -> Bool { false }
 }
 typealias AppleDownloadClient = Client
@@ -182,7 +183,7 @@ extension Date { var downloadWallClockMilliseconds: Int64 { 1 } }
     func refreshArtworkBudget() {}
     func scheduleDownloadedAssetsSync() {}
     func fillMixes() {}
-    func fetchCover(of rawID: String) {}
+    func fetchCover(of rawID: String, allowOnCellular: Bool = false) {}
     func notifyDownloadStopped(rawID: String) {}
     func scheduleRetry(at: Int64?) {}
     func publish(_ state: DulcetDownloadState, for id: DulcetProviderItemID) {}

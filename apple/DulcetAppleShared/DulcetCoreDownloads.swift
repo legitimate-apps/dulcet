@@ -382,16 +382,23 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         #endif
         let wasReachable = networkReachable
         let wasRestricted = networkExpensiveOrConstrained
+        let wasAllowed = allowAutomaticDownloadsOnCurrentNetwork
         networkReachable = reachable
         // Unsatisfied paths have no usable cost classification. Retain the last satisfied cost.
         if reachable { networkExpensiveOrConstrained = effective }
+        let isAllowed = allowAutomaticDownloadsOnCurrentNetwork
+        if wasAllowed && !isAllowed { cancelDownloadedAssetsSync() }
         let pathChanged = topologyChanged || reachable != wasReachable || (reachable && wasRestricted != effective)
         if pathChanged { cancelMixes(); restartRemoteValidation() }
         if reachable, pathChanged || !remoteEligible {
-            if !canStageWiFiOnlyTasks, !allowAutomaticDownloadsOnCurrentNetwork {
+            if !canStageWiFiOnlyTasks, !isAllowed {
                 updateTaskNetworkPolicy()
             }
             wakeDownloads()
+            if !wasAllowed && isAllowed {
+                automaticDownloadDetailsChanged?()
+                scheduleDownloadedAssetsSync()
+            }
         }
         if pathChanged { notifyDownloadStateChanged() }
     }
@@ -1239,11 +1246,19 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
 
     func setAutomaticDownloadsOnCellular(_ enabled: Bool) {
         guard automaticDownloadsOnCellular != enabled else { return }
+        let wasAllowed = allowAutomaticDownloadsOnCurrentNetwork
         cancelMixes()
         automaticDownloadsOnCellular = enabled
         defaults.set(enabled, forKey: Self.automaticDownloadsOnCellularKey)
+        if wasAllowed && !allowAutomaticDownloadsOnCurrentNetwork {
+            cancelDownloadedAssetsSync()
+        }
         updateTaskNetworkPolicy()
         wakeDownloads()
+        if !wasAllowed && allowAutomaticDownloadsOnCurrentNetwork {
+            automaticDownloadDetailsChanged?()
+            scheduleDownloadedAssetsSync()
+        }
         notifyDownloadStateChanged()
     }
 
@@ -1347,7 +1362,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     /// read here, since the reader asks on the main thread at every library page. Asking starts a
     /// plan when none is running; a plan that finds a change calls `automaticDownloadDetailsChanged`.
     func missingAutomaticDownloadDetails() -> AppleOfflineLibraryHydrationDto? {
-        guard reconciled, automaticDownloadContactPermitted else { return nil }
+        guard reconciled, automaticDownloadContactPermitted, allowAutomaticDownloadsOnCurrentNetwork else { return nil }
         if myLibraryPlan == nil { requestMyLibraryReconcile() }
         return automaticDownloadDetails
     }
@@ -1725,11 +1740,24 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         Task { @MainActor [weak self] in await self?.reconcileArtworkCache?(serverID, .reconcile(reservationBytes: 0, budgetBytesOverride: nil)) }
     }
 
-    /// The cover of a song that just arrived, ahead of the covers and lyrics other downloads still wait for:
-    /// whoever goes offline in the middle of a long queue has the covers of the songs that are there.
-    private func fetchCover(of rawID: String) {
-        guard reconciled, remoteEligible, !identityRejected, let account, let fetch = fetchDownloadedCover,
+    /// The cover (and on Download Now over cellular, lyrics too) of a song that just arrived.
+    private func fetchCover(of rawID: String, allowOnCellular: Bool = false) {
+        guard reconciled, remoteEligible, !identityRejected,
+              allowAutomaticDownloadsOnCurrentNetwork || allowOnCellular,
+              let account,
               let asset = client?.downloadedAsset(rawId: rawID) else { return }
+        if allowOnCellular, !allowAutomaticDownloadsOnCurrentNetwork, let sync = syncDownloadedAssets {
+            let target = DulcetDownloadedAssetTarget(
+                rawID: asset.rawId,
+                artist: asset.artist,
+                title: asset.title,
+                artworkKey: asset.artworkKey,
+                trackArtworkKey: asset.trackArtworkKey
+            )
+            Task { @MainActor in await sync(account, [target]) }
+            return
+        }
+        guard let fetch = fetchDownloadedCover else { return }
         let keys = [asset.artworkKey, asset.trackArtworkKey].compactMap(\.self).filter { !$0.isEmpty }
         Task { @MainActor in
             for key in keys { await fetch(account, key) }
@@ -1737,7 +1765,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     private func scheduleDownloadedAssetsSync() {
-        guard reconciled, remoteEligible, !identityRejected, account != nil, syncDownloadedAssets != nil else { return }
+        guard reconciled, remoteEligible, !identityRejected, allowAutomaticDownloadsOnCurrentNetwork,
+              account != nil, syncDownloadedAssets != nil else { return }
         if assetsSyncTask != nil {
             assetsSyncPending = true
             return
@@ -1752,7 +1781,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 }
             }
             guard let self, generation == reconciliationGeneration,
-                  reconciled, remoteEligible, !identityRejected,
+                  reconciled, remoteEligible, !identityRejected, allowAutomaticDownloadsOnCurrentNetwork,
                   let account = self.account,
                   let client = self.client,
                   let sync = self.syncDownloadedAssets else { return }
@@ -2834,6 +2863,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             scheduleRetry(at: outcome.retryNotBeforeWallClock?.int64Value)
             return true
         }
+        let wasMeteredOverride = client.hasMeteredOverride(downloadIdentifier: downloadIdentifier)
         let outcome = client.finishDownload(
             downloadIdentifier: downloadIdentifier,
             statusCode: Int32(statusCode),
@@ -2856,7 +2886,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             stoppedNoticeRawIDs.remove(rawID)
             fillMixes()
             refreshArtworkBudget()
-            fetchCover(of: rawID)
+            fetchCover(of: rawID, allowOnCellular: wasMeteredOverride)
             scheduleDownloadedAssetsSync()
         }
         scheduleNextDownload()
