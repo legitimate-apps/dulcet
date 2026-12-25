@@ -212,7 +212,8 @@ class ConnectionControlsProof(private val compose: ComposeTestRule, private val 
         await("The actual check's wall time is accessible") { exists("connections.checked.$route") && text("connections.checked.$route").startsWith("Last checked:") }
         ui.show("connections.automatic")
         await("Automatic describes the server's route ordering") { exists("connections.automatic") && text("connections.automatic").contains("Automatic") }
-        check(fixture.authenticated(route)) { "Current route text must match a completed authenticated receipt from that exact listener" }
+        // The route is chosen by who answers there; the first signed-in request follows it.
+        await("Current route text must match a completed authenticated receipt from that exact listener") { fixture.authenticated(route) }
     }
     private fun capture(name: String) {
         // Preserve the textual state even if the platform refuses the photograph.

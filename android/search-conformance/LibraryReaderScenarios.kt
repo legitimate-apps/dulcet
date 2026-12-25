@@ -1267,7 +1267,10 @@ class LibraryReaderScenarios<A : ComponentActivity>(
             frames("playlist:$othersId").lastOrNull()?.let { it.freshness == AndroidLibraryFreshness.Live && it.itemRawIds == songs.take(2) } == true
         }
         compose.onNodeWithTag("playlist.owner").assertTextEquals("${ProductionLibraryEnvironment.OTHER_USERNAME}'s playlist")
-        for (control in listOf("playlist.edit", "playlist.menu", "playlist.entry.0.remove", "playlist.entry.0.down")) {
+        // Its menu offers what changes nothing on the server, such as Download.
+        compose.onNodeWithTag("playlist.menu").performClick()
+        compose.onNodeWithTag("playlist.download").assertExists()
+        for (control in listOf("playlist.edit", "playlist.rename", "playlist.delete", "playlist.publish", "playlist.entry.0.remove", "playlist.entry.0.down")) {
             assertTrue(!exists(control), "another user's playlist offers $control")
         }
         compose.onNodeWithTag("playlist.back").performClick()
