@@ -325,19 +325,18 @@ internal class PersistentQueueStore(
         require(state.entries.none { it.queueEntryId == entry.queueEntryId })
         val currentEntryId = state.currentIndex?.let(state.entries::get)?.queueEntryId
         val original = selectByOriginalPosition(serverId)
-        val insertedOriginal = if (state.shuffleState == QueueShuffleState.Disabled) {
-            val insertionIndex = insertionIndex(state.currentIndex, original.size, mode)
-            original.toMutableList().apply {
-                add(insertionIndex, StoredQueueEntry(entry, 0, 0))
-            }.mapIndexed { index, row ->
-                row.copy(originalPosition = index.toLong(), playbackPosition = index.toLong())
-            }
-        } else {
-            original + StoredQueueEntry(
-                entry = entry,
-                originalPosition = original.size.toLong(),
-                playbackPosition = -1,
-            )
+        val originalIndex = when {
+            state.shuffleState == QueueShuffleState.Disabled ->
+                insertionIndex(state.currentIndex, original.size, mode)
+            mode == QueueInsertionMode.PlayNext && currentEntryId != null ->
+                original.indexOfFirst { it.entry.queueEntryId == currentEntryId }
+                    .takeIf { it >= 0 }?.plus(1) ?: original.size
+            else -> original.size
+        }
+        val insertedOriginal = original.toMutableList().apply {
+            add(originalIndex, StoredQueueEntry(entry, 0, 0))
+        }.mapIndexed { index, row ->
+            row.copy(originalPosition = index.toLong(), playbackPosition = index.toLong())
         }
         val rewritten = if (state.shuffleState == QueueShuffleState.Disabled) {
             insertedOriginal
@@ -345,7 +344,7 @@ internal class PersistentQueueStore(
             val playback = selectByPlaybackPosition(serverId).toMutableList()
             playback.add(
                 insertionIndex(state.currentIndex, playback.size, mode),
-                insertedOriginal.last(),
+                insertedOriginal[originalIndex],
             )
             val playbackPositions = playback.mapIndexed { index, row ->
                 row.entry.queueEntryId to index.toLong()
