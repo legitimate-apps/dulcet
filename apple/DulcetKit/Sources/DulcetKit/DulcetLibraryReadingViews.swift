@@ -130,9 +130,25 @@ private struct DulcetReaderRowReport: ViewModifier {
 private struct DulcetListAnchoring: ViewModifier {
     let model: DulcetLibraryWindowModel?
     let proxy: ScrollViewProxy
+#if os(iOS)
+    @Environment(\.dulcetPadChoice) private var choice
+#endif
 
     func body(content: Content) -> some View {
         content
+#if os(iOS)
+            .onChange(of: choice?.returnsTo, initial: true) { _, artist in
+                guard let choice, let artist else { return }
+                Task { @MainActor in
+                    // The rows can still be on their way in; a second look finds them laid out.
+                    for delay in [0, 100] {
+                        if delay == 0 { await Task.yield() } else { try? await Task.sleep(for: .milliseconds(delay)) }
+                        proxy.scrollTo(artist, anchor: .center)
+                    }
+                    if choice.returnsTo == artist { choice.returnsTo = nil }
+                }
+            }
+#endif
             // Screen coordinates: a named space on a `List` ignores the bar above it.
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { model?.listFrame = $0 }
             .onChange(of: model?.anchorRequest) { _, request in
@@ -787,7 +803,7 @@ extension DulcetPresentationStore {
             return { self.removeDownload(track.id) }
         case .queued, .downloading:
             return nil
-        case .notDownloaded, .cached, .waitingForWiFi, .interrupted, .failed, .missingFile:
+        case .notDownloaded, .cached, .waitingForWiFi, .waitingForSpace, .interrupted, .failed, .missingFile:
             return { self.requestDownload(track, downloadNow: state == .waitingForWiFi) }
         }
     }
@@ -851,7 +867,7 @@ extension DulcetPresentationStore {
     ) -> [DulcetTrack] {
         tracks.filter { track in
             switch state(track) {
-            case .notDownloaded, .cached, .waitingForWiFi, .failed, .interrupted, .missingFile: true
+            case .notDownloaded, .cached, .waitingForWiFi, .waitingForSpace, .failed, .interrupted, .missingFile: true
             case .queued, .downloading, .downloaded, .stale: false
             }
         }
@@ -1406,6 +1422,11 @@ struct DulcetReaderListRow: View {
     var isSeparated = false
 #if os(iOS)
     @State private var menuOpen = false
+    @Environment(\.dulcetPadChoice) private var choice
+    private var choosesOnly: Bool { item.kind == .artist && choice?.isBeside == true }
+    private var isChosen: Bool { choosesOnly && choice?.chosen == item.id }
+#else
+    private let choosesOnly = false
 #endif
     /// The first row of a page whose sort control comes before it: a remote arrives on the content.
     var takesFocusOnArrival = false
@@ -1440,6 +1461,12 @@ struct DulcetReaderListRow: View {
     var body: some View {
         HStack(spacing: DulcetSpacing.xs) {
             Button {
+#if os(iOS)
+                if choosesOnly {
+                    choice?.chosen = item.id
+                    return
+                }
+#endif
                 if let route = item.route { store.pushReaderPage(route) }
             } label: {
                 HStack(spacing: labelSpacing) {
@@ -1479,7 +1506,7 @@ struct DulcetReaderListRow: View {
                     }
                     Spacer(minLength: DulcetSpacing.xs)
                     if item.standing.isNew { DulcetNewMark() }
-                    if !offersKeeping {
+                    if !offersKeeping, !choosesOnly {
                         Image(systemName: "chevron.forward")
                             .font(.caption.weight(.semibold))
                             .dulcetForeground(.secondaryTextOnWindow)
@@ -1501,11 +1528,14 @@ struct DulcetReaderListRow: View {
             .accessibilityElement(children: .combine)
             .accessibilityLabel(accessibilityLabel)
             .accessibilityIdentifier("dulcet.library.\(item.kind.rawValue)")
+#if os(iOS)
+            .accessibilityAddTraits(isChosen ? .isSelected : [])
+#endif
             if offersKeeping { DulcetPlaylistKeepButton(item: item, style: .row) }
         }
 #if os(iOS)
         .overlay(alignment: .bottom) {
-            if isSeparated, !menuOpen {
+            if isSeparated, !menuOpen, !isChosen {
                 Divider().padding(.leading, dynamicTypeSize.isAccessibilitySize ? 0 : artworkSize + labelSpacing)
             }
         }
@@ -1516,7 +1546,8 @@ struct DulcetReaderListRow: View {
         // under the dimmed dark page read as no platter at all (round 12).
         .padding(.horizontal, Self.platterInset)
         .background(
-            menuOpen ? AnyShapeStyle(Color(uiColor: .secondarySystemGroupedBackground)) : AnyShapeStyle(.background),
+            menuOpen ? AnyShapeStyle(Color(uiColor: .secondarySystemGroupedBackground))
+                : isChosen ? AnyShapeStyle(Color.dulcetControl) : AnyShapeStyle(.background),
             in: RoundedRectangle(cornerRadius: 12, style: .continuous)
         )
         .dulcetReaderItemContextMenu(item) { menuOpen = $0 }
@@ -1898,7 +1929,8 @@ struct DulcetReaderItemMenuItems: View {
         if let albumTracks, !albumTracks.isEmpty {
             return albumTracks.contains { track in
                 let state = store.downloadState(for: track)
-                return state == .downloaded || state == .stale || state == .queued || state == .downloading || state == .waitingForWiFi
+                return state == .downloaded || state == .stale || state == .queued || state == .downloading
+                    || state == .waitingForWiFi || state == .waitingForSpace
             }
         }
         return item.playability == .downloaded
@@ -2066,11 +2098,14 @@ struct DulcetAlbumDownloadStatus: View {
         if !tracks.isEmpty {
             let states = tracks.map { store.downloadState(for: $0) }
             let waitingCount = states.filter { $0 == .waitingForWiFi }.count
+            let lacksSpace = states.contains(.waitingForSpace)
             let activeCount = states.filter { $0 == .queued || $0 == .downloading }.count
 #if os(iOS)
             // The circle after Play says the rest.
             if waitingCount > 0 && activeCount == 0 {
                 statusLabel(DulcetStrings.downloadWaitingForWiFi, systemImage: "arrow.down.circle.dotted")
+            } else if lacksSpace {
+                statusLabel(DulcetStrings.downloadNotEnoughSpace, systemImage: "arrow.down.circle.dotted")
             }
 #else
             let downloadedCount = states.filter { $0 == .downloaded || $0 == .stale }.count
@@ -2078,6 +2113,8 @@ struct DulcetAlbumDownloadStatus: View {
                 statusLabel(DulcetStrings.downloaded, systemImage: "arrow.down.circle.fill")
             } else if waitingCount > 0 && activeCount == 0 {
                 statusLabel(DulcetStrings.downloadWaitingForWiFi, systemImage: "arrow.down.circle.dotted")
+            } else if lacksSpace {
+                statusLabel(DulcetStrings.downloadNotEnoughSpace, systemImage: "arrow.down.circle.dotted")
             } else if activeCount > 0 {
                 statusLabel(
                     DulcetStrings.playlistDownloading(downloadedCount, of: tracks.count),
@@ -2443,6 +2480,8 @@ struct DulcetReaderPage<Content: View>: View {
     /// hides it.
     var keepsTVNavigationBar = true
     var titleInHeader = false
+    /// Whether the navigation bar takes this page's name.
+    var namesBar = true
     /// The gap the page puts between its sections. A page whose sections can be empty (Listen
     /// Now hides a shelf with nothing in it) passes zero and spaces its visible sections itself,
     /// since a stack spaces an empty child like any other.
@@ -2534,7 +2573,7 @@ struct DulcetReaderPage<Content: View>: View {
         page.dulcetNavigationTitle(title, keepsTVNavigationBar: keepsTVNavigationBar, tvTitleScrolledAway: tvContentScrolled)
 #else
         if titleInHeader {
-            page.dulcetDetailNavigationTitle(title, visible: titleAboveViewport)
+            page.dulcetDetailNavigationTitle(title, visible: titleAboveViewport, enabled: namesBar)
         } else if titleHeadsPage {
             page.dulcetNavigationTitle(title).dulcetMacTitleHeadsPage()
         } else {
@@ -2991,6 +3030,8 @@ struct DulcetReaderSimpleListView: View {
         } else {
             list(model)
         }
+#elseif os(iOS)
+        DulcetPadArtistColumns(isArtists: query == .artists, list: "server", artists: model.window?.items ?? [], title: title) { list(model) }
 #else
         list(model)
 #endif
@@ -3573,7 +3614,7 @@ struct DulcetReaderTrackListPage: View {
     private func albumDownload(_ item: DulcetReaderItem, window: DulcetLibraryWindow) -> some View {
         let tracks = window.items.compactMap(\.downloadableTrack)
         let isAdded = item.favouriteTarget.map { store.librarySession?.myLibraryMembership($0) == .added } ?? false
-        let comesByItself = isAdded && store.offlineLibraryStorage?.automaticDownloadsEnabled == true
+        let comesByItself = isAdded && store.offlineLibraryStorage?.bringsMore == true
         if let state = DulcetCollectionDownloadState(albumTracks: tracks, comesByItself: comesByItself, state: { store.downloadState(for: $0) }) {
             DulcetCollectionDownloadAction(state: state, identifier: "dulcet.album.downloadAction") { now in
                 store.resolveAndDownload(item, knownTracks: tracks, downloadNow: now)
@@ -3733,12 +3774,16 @@ struct DulcetReaderTrackListPage: View {
 struct DulcetReaderArtistPage: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(DulcetPresentationStore.self) private var store
-#if os(iOS)
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-#endif
     let id: DulcetProviderItemID
     /// The title of the list this page stands beside, which names the window and says what is offline.
     var listTitle: String? = nil
+
+    /// On iPad the list beside this page has its own title, and this page says no second one.
+#if os(iOS)
+    private static let listNamesBar = true
+#else
+    private static let listNamesBar = false
+#endif
 
     /// The artist's Play shows Pause while music played from this artist is sounding.
     private var artistTarget: DulcetPlayTarget { .collection(.artist, id) }
@@ -3759,9 +3804,9 @@ struct DulcetReaderArtistPage: View {
         DulcetReaderScreen(query: .artist(rawID: id.rawID), showsDestinationStatus: listTitle == nil) { model in
           DulcetReaderScreen(query: .artistTopSongs(rawID: id.rawID)) { topSongs in
 #if os(iOS)
-            // A phone's artist page opens on the artist's picture, edge to edge, as Music's does.
-            // A regular-width iPad keeps the shared detail header beside its wide columns.
-            if horizontalSizeClass == .compact {
+            // An artist's page opens on the artist's picture, edge to edge, as Music's does. Beside the list
+            // of names on iPad there is no room for one, and the list has the bar.
+            if listTitle == nil {
                 heroPage(model: model, topSongs: topSongs)
             } else {
                 readerPage(model: model, topSongs: topSongs)
@@ -3887,7 +3932,7 @@ struct DulcetReaderArtistPage: View {
 
     private func readerPage(model: DulcetLibraryWindowModel, topSongs: DulcetLibraryWindowModel) -> some View {
             DulcetReaderPage(title: listTitle ?? model.window?.header?.displayTitle ?? "", keepsTVNavigationBar: false,
-                             titleInHeader: listTitle == nil) { width in
+                             titleInHeader: listTitle == nil || Self.listNamesBar, namesBar: listTitle == nil || !Self.listNamesBar) { width in
                 if let window = model.window {
                     if let header = window.header {
                         artistHeader(
@@ -3924,12 +3969,16 @@ struct DulcetReaderArtistPage: View {
         let accessibilitySize = dynamicTypeSize.isAccessibilitySize
         let arrangement = DulcetDetailHeaderArrangement.forWidth(width, accessibilitySize: accessibilitySize)
         let hasMusic = !playable.isEmpty || !albums.isEmpty
+        var artworkSize = arrangement.artworkSize(width: width, accessibilitySize: accessibilitySize)
+#if os(iOS)
+        if listTitle != nil { artworkSize = min(artworkSize, DulcetMetrics.padArtistBesideArtworkSize) }
+#endif
         return DulcetDetailHeader(
             title: header.displayTitle,
             titleIdentifier: "dulcet.artist.title",
             metadata: DulcetArtistDiscography.releaseCountLabel(albums, publishedCount: header.albumCount),
             arrangement: arrangement,
-            artworkSize: arrangement.artworkSize(width: width, accessibilitySize: accessibilitySize)
+            artworkSize: artworkSize
         ) { size in
             DulcetArtworkView(artwork: header.artwork, size: size, role: .artist)
                 .clipShape(Circle())

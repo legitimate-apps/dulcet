@@ -146,6 +146,7 @@ internal fun PhoneApp(
             } catch (_: Throwable) { }
         }
     }
+    com.legitimateapps.dulcet.downloads.DownloadSpaceRecheck(account.providerInstanceId)
     val library = remember(account) { LibrarySession(context, account, foreground, restoredAccount) }
     // My Library (spec §29.4): with `dulcetLibrary` advertised, Library is the account's own library
     // over the server's; without it, Library is the server's one list.

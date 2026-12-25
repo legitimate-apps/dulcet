@@ -16,6 +16,9 @@ public data class OfflineLibraryStats(
     val clearableCacheBytes: Long = 0,
     /** Automatic-only downloads currently waiting for an unmetered (Wi-Fi) network. */
     val waitingForWiFiAutomaticCount: Int = 0,
+    /** Songs here that turning Automatic Downloads off removes, and their size. */
+    val automaticOnlyCount: Int = 0,
+    val automaticOnlyBytes: Long = 0,
 ) {
     public val totalCacheBytes: Long get() = cacheBytes + artworkBytes
 }
@@ -326,6 +329,11 @@ internal class OfflineLibraryPolicy(
         val cache = rows.filter { isCache(it.identity) }
         val automatic = rows.filter { engine.retention(it.identity)?.automatic_download == 1L }
         val waitingForWiFi = automatic.count(isWaiting)
+        val keptByPlaylists = downloadedPlaylistTracks(serverId).tracks
+        val automaticOnly = automatic.filter {
+            it.state in setOf(DownloadState.Complete, DownloadState.Stale) &&
+                engine.retention(it.identity)?.explicit_download == 0L && it.identity.rawId !in keptByPlaylists
+        }
         return OfflineLibraryStats(
             rows.filterNot { isCache(it.identity) }.sumOf { it.fileSizeBytes },
             cache.sumOf { it.fileSizeBytes },
@@ -336,6 +344,8 @@ internal class OfflineLibraryPolicy(
             artworkBytes(serverId),
             cache.filterNot { it.identity in protected }.sumOf { it.fileSizeBytes } + (artworkUsage[serverId]?.evictable ?: 0),
             waitingForWiFi,
+            automaticOnly.size,
+            automaticOnly.sumOf { it.fileSizeBytes + engine.files.mixBytes(it) },
         )
     }
 

@@ -451,6 +451,17 @@ private struct DulcetRadioTile: View {
         .accessibilityLabel(station.queueTitle)
         .accessibilityValue(playing.map { $0.isPlaying ? DulcetStrings.radioPlaying : DulcetStrings.radioPaused } ?? String())
         .accessibilityHint(playing?.isPlaying == true ? DulcetStrings.radioTapToPause : DulcetStrings.radioTapToPlay)
+#if os(macOS)
+        .contextMenu {
+            Button(playing?.isPlaying == true ? DulcetStrings.pause : DulcetStrings.play,
+                   systemImage: playing?.isPlaying == true ? "pause" : "play") { starter.tap(station, store: store) }
+            if let artistID = station.artistID, let provider = store.librarySession?.account?.providerInstanceID {
+                Button(DulcetStrings.goToArtist, systemImage: "music.mic") {
+                    store.showArtist(DulcetProviderItemID(providerInstanceID: provider, rawID: artistID))
+                }
+            }
+        }
+#endif
     }
 
     @ViewBuilder private var picture: some View {

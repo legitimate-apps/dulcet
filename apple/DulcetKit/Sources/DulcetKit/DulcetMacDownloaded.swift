@@ -9,20 +9,28 @@ struct DulcetMacDownloadedPage: View {
     @State private var text = ""
     private static let category = "downloaded"
     private var title: String { DulcetStrings.libraryDownloaded }
+    private var lacksSpace: Bool { store.offlineLibraryStorage?.lacksSpace == true }
 
     var body: some View {
         DulcetReaderScreen(query: .downloaded) { songs in
             let playable = songs.window?.playableTracks ?? []
+            // Nothing here: the message alone, with nothing to shuffle, sort, find or choose between.
+            let isEmpty = songs.window?.items.isEmpty == true
             VStack(spacing: 0) {
-                Picker(title, selection: $section) {
-                    ForEach(DulcetDownloadedSection.allCases) { Text($0.title).tag($0) }
+                if !isEmpty {
+                    Picker(title, selection: $section) {
+                        ForEach(DulcetDownloadedSection.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                    .padding(.vertical, DulcetSpacing.sm)
+                    .accessibilityIdentifier("dulcet.downloaded.section")
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-                .padding(.vertical, DulcetSpacing.sm)
-                .accessibilityIdentifier("dulcet.downloaded.section")
-                if section == .songs { songList(songs) } else {
+                if lacksSpace, !isEmpty {
+                    DulcetNotEnoughSpaceLine().padding(.vertical, DulcetSpacing.sm)
+                }
+                if section == .songs || isEmpty { songList(songs) } else {
                     DulcetMacDownloadedCollection(section: section, title: title, typed: DulcetMacTypedWords(text)).id(section)
                 }
             }
@@ -31,7 +39,7 @@ struct DulcetMacDownloadedPage: View {
             .dulcetForeground(.primaryTextOnWindow)
             .dulcetNavigationTitle(title)
             .dulcetReaderFreshness(songs.window?.freshness)
-            .dulcetPageBarItem(.action) {
+            .dulcetPageBarItem(.action, isShown: !isEmpty) {
                 Button(DulcetStrings.libraryShuffleAll, systemImage: "shuffle") {
                     store.playReaderTracks(playable, shuffle: true, sourceKind: .library, sourceID: nil, sourceName: title)
                 }
@@ -39,14 +47,14 @@ struct DulcetMacDownloadedPage: View {
                 .disabled(playable.isEmpty)
                 .accessibilityIdentifier("dulcet.songs.shuffleAll")
             }
-            .dulcetPageBarItem(.sort, isShown: section == .songs) {
+            .dulcetPageBarItem(.sort, isShown: section == .songs && !isEmpty) {
                 Menu(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") {
                     DulcetLibraryCategoryControls(category: Self.category, menuPresentation: true, offersFilter: false)
                 }
                 .dulcetToolbarMenuTint()
                 .accessibilityIdentifier("dulcet.downloaded.sort")
             }
-            .dulcetMacFind($text, title: section.findTitle)
+            .dulcetMacFind($text, title: section.findTitle, isShown: !isEmpty)
         }
         .onChange(of: section) { _, _ in text = "" }
     }
@@ -57,7 +65,7 @@ struct DulcetMacDownloadedPage: View {
         let found = typed.find(in: songs)
         if songs.isEmpty {
             DulcetReaderPage(title: title) { _ in
-                DulcetReaderListBody(model: model, emptyState: DulcetDownloadedPage.emptyState) { _ in EmptyView() }
+                DulcetReaderListBody(model: model, emptyState: DulcetDownloadedPage.emptyState(lacksSpace: lacksSpace)) { _ in EmptyView() }
             }
         } else if found.isEmpty {
             DulcetMacNothingFound().frame(maxHeight: .infinity)
@@ -78,7 +86,7 @@ private struct DulcetMacDownloadedCollection: View {
     var body: some View {
         DulcetReaderScreen(query: section.query) { model in
             DulcetReaderPage(title: title) { width in
-                DulcetReaderListBody(model: model, emptyState: DulcetDownloadedPage.emptyState) { window in
+                DulcetReaderListBody(model: model, emptyState: section.emptyState) { window in
                     let found = typed.find(in: window.items)
                     if found.isEmpty, !window.items.isEmpty {
                         DulcetMacNothingFound()
@@ -103,6 +111,17 @@ private struct DulcetMacDownloadedCollection: View {
 }
 
 private extension DulcetDownloadedSection {
+    /// Songs are here, but none in this kind of list.
+    var emptyState: DulcetReaderEmptyState {
+        let title = switch self {
+        case .albums: DulcetStrings.noAlbums
+        case .artists: DulcetStrings.noArtists
+        case .playlists: DulcetStrings.readerNoPlaylists
+        case .songs: DulcetStrings.downloadedEmptyTitle
+        }
+        return DulcetReaderEmptyState(title: title, hint: nil, systemImage: "arrow.down.circle")
+    }
+
     var findTitle: String {
         switch self {
         case .albums: DulcetStrings.findInAlbums

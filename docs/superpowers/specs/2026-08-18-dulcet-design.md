@@ -3728,6 +3728,23 @@ downloaded, and what plays offline, is one core rule, `OnDeviceMedia` (§14.5.1)
 
 ### 14.6 Storage budget and eviction priority
 
+**A full device.** Before a download starts, the device is asked what it can still take; the full size
+of every download already on its way is taken off, since an executor may have handed hundreds to its
+system at once. Songs that load by themselves wait while it has no room, and go on by themselves when
+there is. What somebody asked for goes first. While the device is full, Downloaded and a waiting album,
+playlist or song say "Not Enough Space", and each can still be asked for. Nothing on the device is
+deleted to make that room.
+
+On iOS and macOS the two answers are the system's `volumeAvailableCapacityForOpportunisticUsage` and
+`...ForImportantUsage`, and they are the only limit (2026-12-25). Where the system gives none, on Apple TV
+and some external drives, the plain free space counts, less 2 GiB for what loads by itself, and that is
+held to 10 GiB for each account. Past the 10 GiB a song that would load by itself shows as one that isn't
+downloaded, with Download offered: nothing says "Downloading" for what isn't. Android starts one download
+at a time and holds both kinds to its disk budget (§14.5).
+
+Turning Automatic Downloads off removes what came by itself, so it asks first, with the number of songs
+and their size.
+
 One disk budget per account, user-configurable, with a strict priority order:
 
 | class | evictable |
@@ -8932,6 +8949,14 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-25 — Downloads look at the space that is left (§14.6).** OBSERVED on a Mac: a fresh sign-in handed 191 songs of the
+account's own playlists to the system within minutes and went on with 11 GB free, since only finished songs counted against the
+10 GiB and nothing asked the device. The scheduler now counts what is on its way and takes the system's answer for free space;
+what somebody asked for goes first, and says "Not Enough Space" when it doesn't fit. On an external APFS drive with 845 GB free
+the system answered 0 to both of its questions, so the plain figure stands in there. The account's own 10 GiB is gone wherever the
+system answers: it kept part of a larger library offline and nothing said why. Turning Automatic Downloads off removed what had
+come by itself without a word; it now asks first, with the number of songs and their size.
 
 **2026-12-25 — Android plays on through dead spots (§12.9, §12.12).** Android now matches iPhone's
 30-minute outage ride-out for both single- and multi-address accounts: `AndroidPlaybackDataSource`

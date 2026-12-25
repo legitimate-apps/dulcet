@@ -144,12 +144,14 @@ import com.legitimateapps.dulcet.downloads.AlbumDownloads
 import com.legitimateapps.dulcet.downloads.AndroidDownloads
 import com.legitimateapps.dulcet.downloads.DownloadRequests
 import com.legitimateapps.dulcet.downloads.DownloadSettings
+import com.legitimateapps.dulcet.downloads.DownloadSpaceRecheck
 import com.legitimateapps.dulcet.downloads.albumDownloadLine
 import com.legitimateapps.dulcet.downloads.downloadItem
 import com.legitimateapps.dulcet.downloads.downloadLine
 import com.legitimateapps.dulcet.downloads.label
 import com.legitimateapps.dulcet.downloads.playlistDownloadLine
 import com.legitimateapps.dulcet.downloads.rememberDownloadStatuses
+import com.legitimateapps.dulcet.downloads.rememberLacksDownloadSpace
 import com.legitimateapps.dulcet.core.AndroidRadioStation
 import com.legitimateapps.dulcet.library.toTrack
 import com.legitimateapps.dulcet.downloads.rememberPlaylistDownload
@@ -323,6 +325,7 @@ internal fun TvLibraryEntry(
             } catch (_: Throwable) { }
         }
     }
+    DownloadSpaceRecheck(account.providerInstanceId)
     val session = remember(account) { LibrarySession(context, account, foreground, restoredAccount) }
     // My Library (spec §29.4): with `dulcetLibrary` advertised, Library is the account's own library
     // and the catalog moves to Browse; without it, everything is exactly as it always was.
@@ -1897,6 +1900,7 @@ internal fun TvAlbumScreen(
                                 item.downloadItem() != null -> { { requests.download(listOf(item)) } }
                                 else -> null
                             },
+                            onDownload = { requests.download(listOf(item)) }.takeIf { item.downloadItem() != null },
                             onDownloadNow = { requests.downloadNow(listOf(item)) }.takeIf { item.downloadItem() != null },
                             account = account,
                             queue = tvTrackAddition(context, playback, provider, item, album),
@@ -1938,7 +1942,7 @@ internal fun TvAlbumScreen(
                             })
                         })
                     }
-                    if (!downloadState.anyRequested && downloadState.downloadable > 0) {
+                    if (!downloadState.complete && (downloadState.pending == 0 || downloadState.isWaitingForSpace) && downloadState.downloadable > 0) {
                         add(TvQueueChoice(resources.getString(SharedR.string.download_album), "album.download") { requests.download(albumTracks) })
                     }
                 }
@@ -2188,6 +2192,7 @@ internal fun TvTrackRow(track: AndroidLibraryItem.Track, position: Int, playing:
                        onUnavailable: () -> Unit, onFavourite: (() -> Unit)? = null, tagPrefix: String = "album.track",
                        default: Boolean = false, byPosition: Boolean = false, entry: FocusRequester? = null,
                        download: AndroidDownloadStatus? = null, onDownloadToggle: (() -> Unit)? = null,
+                       onDownload: (() -> Unit)? = null,
                        onDownloadNow: (() -> Unit)? = null,
                        account: SearchAccount? = null, queue: TvQueueAddition? = null,
                        session: LibrarySession? = null, library: TvLibraryToggle? = null,
@@ -2218,6 +2223,10 @@ internal fun TvTrackRow(track: AndroidLibraryItem.Track, position: Int, playing:
         if (download?.state == com.legitimateapps.dulcet.core.AndroidDownloadState.WaitingForWiFi && onDownloadNow != null) {
             add(TvQueueChoice(resources.getString(SharedR.string.download_now),
                 "$tagPrefix.$position.actions.downloadNow", onDownloadNow))
+        }
+        if (download?.state == com.legitimateapps.dulcet.core.AndroidDownloadState.WaitingForSpace && onDownload != null) {
+            add(TvQueueChoice(resources.getString(SharedR.string.download_track),
+                "$tagPrefix.$position.actions.downloadRetry", onDownload))
         }
         if (onDownloadToggle != null) {
             add(TvQueueChoice(
@@ -2416,6 +2425,7 @@ private fun TvPlaylistScreen(
     val context = LocalContext.current
     val requests = remember(context) { AccountDownloadRequests.of(context) }
     val downloads = rememberDownloadStatuses(requests)
+    val lacksSpace = rememberLacksDownloadSpace(requests)
     EnterRoute()
     val created by session.createdPlaylists.collectAsState()
     LaunchedEffect(created[rawId]) { created[rawId]?.let { navigator.replace(PLAYLIST + rawId, PLAYLIST + it) } }
@@ -2466,7 +2476,7 @@ private fun TvPlaylistScreen(
                             val parts = mutableListOf<String>()
                             playlist.songCount?.let { parts += pluralStringResource(R.plurals.tv_track_count, it, it) }
                             playlist.durationMilliseconds?.let { tvLongDuration(it) }?.let { parts += it }
-                            resources.playlistDownloadLine(playlistDownload)?.let { parts += it }
+                            resources.playlistDownloadLine(playlistDownload, lacksSpace)?.let { parts += it }
                             if (parts.isNotEmpty()) {
                                 Text(parts.joinToString(" · "), Modifier.testTag("playlist.meta"),
                                     style = tvMetaLineStyle(), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -2527,6 +2537,7 @@ private fun TvPlaylistScreen(
                             item.downloadItem() != null -> { { requests.download(listOf(item)) } }
                             else -> null
                         },
+                        onDownload = { requests.download(listOf(item)) }.takeIf { item.downloadItem() != null },
                         onDownloadNow = { requests.downloadNow(listOf(item)) }.takeIf { item.downloadItem() != null },
                         account = account,
                         queue = tvTrackAddition(context, playback, provider, item, null, playlist),
@@ -2542,7 +2553,8 @@ private fun TvPlaylistScreen(
         TvQueueMenu(
             "playlist.menu", playlist.name,
             buildList {
-                if (!wanted) {
+                if (!wanted || (lacksSpace && playlistDownload.pendingCount > 0 &&
+                        !(playlistDownload.waitingForWiFiCount > 0 && playlistDownload.waitingForWiFiCount == playlistDownload.pendingCount))) {
                     add(TvQueueChoice(resources.getString(SharedR.string.download_album),
                         "playlist.download") { requests.setPlaylistDownload(rawId, true) })
                 }

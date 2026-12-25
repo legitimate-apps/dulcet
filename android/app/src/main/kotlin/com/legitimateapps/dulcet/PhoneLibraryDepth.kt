@@ -64,6 +64,7 @@ internal fun DeviceSongs(account: SearchAccount, session: LibrarySession, action
     val context = LocalContext.current
     val requests = remember(context) { AccountDownloadRequests.of(context) }
     val downloads = rememberDownloadStatuses(requests)
+    val lacksSpace = if (downloaded) rememberLacksDownloadSpace(requests) else false
     val depth by session.depth.collectAsState()
     val shown = if (downloaded) projectDownloadedTracks(tracks, controls.sort, controls.filter) else tracks
     val shuffle = rememberLibraryShuffle(session)
@@ -74,8 +75,10 @@ internal fun DeviceSongs(account: SearchAccount, session: LibrarySession, action
         LazyColumn(Modifier.fillMaxSize()) {
             item {
                 ConnectionNotices(session, accountNotices = false, local = true)
-                EmptyState(com.legitimateapps.dulcet.ui.DulcetIcons.Download, stringResource(R.string.library_empty_downloads),
-                    body = stringResource(R.string.library_empty_downloads_body), actionLabel = stringResource(R.string.library_empty_downloads_action),
+                EmptyState(com.legitimateapps.dulcet.ui.DulcetIcons.Download,
+                    stringResource(if (lacksSpace) SharedR.string.download_not_enough_space else R.string.library_empty_downloads),
+                    body = if (lacksSpace) null else stringResource(R.string.library_empty_downloads_body),
+                    actionLabel = stringResource(R.string.library_empty_downloads_action),
                     onAction = { actions.openRoute("albums") }, actionTag = "library.downloaded.browse", modifier = Modifier.testTag("library.downloaded.empty"), fillsPage = true)
             }
         }

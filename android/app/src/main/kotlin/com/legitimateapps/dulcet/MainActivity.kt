@@ -69,6 +69,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.legitimateapps.dulcet.search.ProductionSearchHostDependencies
 import com.legitimateapps.dulcet.search.SearchHostDependencies
 import com.legitimateapps.dulcet.search.SearchHostDependencyOwner
+import com.legitimateapps.dulcet.ui.rememberTypedText
 import com.legitimateapps.dulcet.ui.DulcetIcons
 import kotlinx.coroutines.flow.first
 import com.legitimateapps.dulcet.shared.R as SharedR
@@ -285,6 +286,9 @@ private fun AccountConnectContent(
     val density = LocalDensity.current
     // StateFlow can conflate a fast retry that produces the same validation error.
     var submissions by remember { mutableIntStateOf(0) }
+    val address = rememberTypedText(state.serverUrl, onServerUrlChanged)
+    val username = rememberTypedText(state.username, onUsernameChanged)
+    val password = rememberTypedText(state.password, onPasswordChanged)
     var submittedAddress by remember { mutableStateOf(state.serverUrl) }
     val addressFailure = (state.status as? AccountConnectStatus.Failed)?.presentation?.takeIf {
         it.title == SharedR.string.error_invalid_url_title || it.title == SharedR.string.error_internationalized_url_title
@@ -318,8 +322,8 @@ private fun AccountConnectContent(
                 verticalArrangement = Arrangement.spacedBy(DulcetSpacing.s),
             ) {
                 OutlinedTextField(
-                    value = state.serverUrl,
-                    onValueChange = onServerUrlChanged,
+                    value = address.text,
+                    onValueChange = address::type,
                     label = { Text(stringResource(R.string.server_address)) },
                     placeholder = { Text(stringResource(R.string.server_address_placeholder)) },
                     isError = addressError != null,
@@ -339,8 +343,8 @@ private fun AccountConnectContent(
                 if (addressError != null) AccountStatusCard(status, noticeSemantics, showRecovery = false)
             }
             OutlinedTextField(
-                value = state.username,
-                onValueChange = onUsernameChanged,
+                value = username.text,
+                onValueChange = username::type,
                 label = { Text(stringResource(R.string.username)) },
                 enabled = !connecting,
                 singleLine = true,
@@ -348,8 +352,8 @@ private fun AccountConnectContent(
                 modifier = Modifier.fillMaxWidth().testTag("account.username"),
             )
             OutlinedTextField(
-                value = state.password,
-                onValueChange = onPasswordChanged,
+                value = password.text,
+                onValueChange = password::type,
                 label = { Text(stringResource(R.string.password)) },
                 enabled = !connecting,
                 singleLine = true,

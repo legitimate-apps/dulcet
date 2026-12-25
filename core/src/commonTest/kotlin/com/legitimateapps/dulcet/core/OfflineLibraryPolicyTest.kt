@@ -23,6 +23,19 @@ class OfflineLibraryPolicyTest {
         assertNotNull(engine.record(explicit.identity))
     }
 
+    @Test fun whatTurningOffSaysItRemovesIsWhatItRemoves() = fixture { engine, policy ->
+        policy.setAutomaticDownloadsEnabled("a", true)
+        val songs = listOf("asked", "first", "second").onEachIndexed { at, id -> cache(policy, id, at + 1L) }
+        engine.enqueue(request("asked"))
+        policy.reconcileAutomaticDownloads("a", songs.map { AutomaticDownloadMember(request(it), 1) })
+        val said = policy.stats("a")
+        val removed = policy.setAutomaticDownloadsEnabled("a", false).removed
+        assertEquals(setOf("first", "second"), removed.map { it.identity.rawId }.toSet())
+        assertEquals(removed.size, said.automaticOnlyCount)
+        assertEquals(removed.sumOf { it.fileSizeBytes }, said.automaticOnlyBytes)
+        assertNotNull(engine.record(request("asked").identity))
+    }
+
     @Test fun newestAutomaticAdditionMovesAheadOfPreviouslyQueuedSongs() = fixture { engine, policy ->
         policy.setAutomaticDownloadsEnabled("a", true)
         val old = AutomaticDownloadMember(request("old"), 1)
@@ -266,6 +279,37 @@ class OfflineLibraryPolicyTest {
         val result = assertIs<DownloadScheduleResult.Start>(engine.schedule(context().copy(diskBudgetBytes = AUDIO.size.toLong())))
         assertEquals(explicit.downloadId, result.record.downloadId)
         assertNull(engine.record(request("evictable").identity))
+    }
+
+    @Test fun whatIsOverTheBudgetLeavesTheCacheTooAndNothingDoesWhereThatIsNotEnough() = fixture { engine, policy ->
+        val song = AUDIO.size.toLong()
+        cache(policy, "first", 1)
+        cache(policy, "second", 2)
+        engine.enqueue(request("wanted", song))
+        assertIs<DownloadScheduleResult.DiskBudgetExceeded>(engine.schedule(context().copy(diskBudgetBytes = song - 1)))
+        assertEquals(song * 2, policy.stats("a").cacheBytes)
+        assertIs<DownloadScheduleResult.Start>(engine.schedule(context().copy(diskBudgetBytes = song)))
+        assertEquals(0, policy.stats("a").cacheBytes)
+    }
+
+    @Test fun aFullDeviceHoldsWhatLoadsByItselfAndLetsWhatWasAskedForGoFirst() = fixture { engine, policy ->
+        fun free(automatic: Long, requested: Long) =
+            engine.schedule(context().copy(diskBudgetBytes = 1_000, freeSpace = DownloadFreeSpace(automatic, requested)))
+        policy.reconcileAutomaticDownloads("a", listOf("one", "two", "three").map { AutomaticDownloadMember(request(it, 300), 1) })
+        assertEquals(DownloadScheduleResult.NotEnoughSpace, free(299, 5_000))
+        assertIs<DownloadScheduleResult.Start>(free(500, 5_000))
+        // The first is still on its way, so the same answer has no room for a second; more room has.
+        assertEquals(DownloadScheduleResult.NotEnoughSpace, free(500, 5_000))
+        assertIs<DownloadScheduleResult.Start>(free(600, 5_000))
+
+        // Asked for: past the account's own limit, and ahead of the last automatic one.
+        val large = engine.enqueue(request("large", 2_000))
+        assertEquals(DownloadScheduleResult.NotEnoughSpace, free(5_000, 2_599))
+        val small = engine.enqueue(request("small", 100))
+        assertEquals(small.downloadId, assertIs<DownloadScheduleResult.Start>(free(5_000, 2_599)).record.downloadId)
+        assertEquals(large.downloadId, assertIs<DownloadScheduleResult.Start>(free(5_000, 2_700)).record.downloadId)
+        // What is on its way counts for the account's limit as well.
+        assertEquals(DownloadScheduleResult.DiskBudgetExceeded, free(50_000, 50_000))
     }
 
     @Test fun schedulingCannotEvictAProtectedCacheFileToFitADownload() = fixture { engine, policy ->

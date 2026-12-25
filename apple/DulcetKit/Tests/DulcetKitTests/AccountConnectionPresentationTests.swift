@@ -1995,11 +1995,11 @@ func aSavedLaunchDownloadTapDoesNotRequestADownload() {
     #expect(downloads.requestedTracks.isEmpty, "Download needs an explicit connection")
 }
 
-/// Where a track's download stands is the controller's answer, and a row reading it is drawn
-/// again when the controller reports a change for that track, or says its answers changed (as
-/// once its downloads are reconciled) -- never a stale answer kept from before.
+/// Where a track's download stands is the controller's answer. A row is drawn again when its own
+/// answer differs, once the controller says so or has read its downloads again, and not for another
+/// song's: at every change of songs the downloads are read again.
 @Test @MainActor
-func aRowsDownloadStateFollowsTheControllerAndIsRedrawnWhenItChanges() {
+func aRowIsRedrawnWhenItsOwnDownloadStateChangesOnly() async {
     let downloads = ControlledDownloadController()
     let store = DulcetPresentationStore(source: DulcetAccountDataSource(
         connector: ControlledAccountConnector(),
@@ -2007,34 +2007,43 @@ func aRowsDownloadStateFollowsTheControllerAndIsRedrawnWhenItChanges() {
         downloadController: downloads
     ))
     let track = fixtureLibraryAlbum().tracks[0]
-    #expect(store.downloadState(for: track) == .notDownloaded)
+    let other = DulcetTrack(
+        id: DulcetProviderItemID(providerInstanceID: track.id.providerInstanceID, rawID: "track:other"),
+        title: "Opaque Track",
+        credits: [DulcetCredit(role: .artist, name: "Opaque Artist", id: nil)],
+        albumTitle: "Opaque Album",
+        discNumber: 1,
+        trackNumber: 1,
+        duration: .seconds(61),
+        mediaSourceID: nil,
+        artwork: DulcetArtwork(seed: "track:opaque", palette: .indigoCoral)
+    )
 
     final class Flag: @unchecked Sendable { var raised = false }
-    func redrawn(after change: () -> Void) -> Bool {
+    func watch(_ track: DulcetTrack) -> Flag {
         let changed = Flag()
-        withObservationTracking {
-            _ = store.downloadState(for: track)
-        } onChange: {
-            changed.raised = true
-        }
-        change()
-        return changed.raised
+        withObservationTracking { _ = store.downloadState(for: track) } onChange: { changed.raised = true }
+        return changed
+    }
+    func readAgain() async {
+        let revision = store.downloadStateRevision
+        downloads.refresh()
+        while store.downloadStateRevision == revision { await Task.yield() }
     }
 
+    #expect(store.downloadState(for: track) == .notDownloaded)
+    var (own, others) = (watch(track), watch(other))
     // Reconciled: the controller now knows the track was downloaded while the app was gone.
     downloads.statuses[track.id] = .downloaded
-    #expect(redrawn { downloads.refresh() })
+    await readAgain()
+    #expect(own.raised && !others.raised)
     #expect(store.downloadState(for: track) == .downloaded)
 
     // One track's report.
-    #expect(redrawn { downloads.publish(.downloading, for: track.id) })
+    (own, others) = (watch(track), watch(other))
+    downloads.publish(.downloading, for: track.id)
+    #expect(own.raised && !others.raised)
     #expect(store.downloadState(for: track) == .downloading)
-
-    // Read once per change, not once per row drawn.
-    let reads = downloads.statusReads
-    _ = store.downloadState(for: track)
-    _ = store.downloadState(for: track)
-    #expect(downloads.statusReads == reads)
 }
 
 @MainActor
