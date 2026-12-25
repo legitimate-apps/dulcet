@@ -636,8 +636,12 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
     }
 
     private func playSelection() {
-        guard let row = table?.selectedRowIndexes.first else { return }
-        play(row)
+        guard let rows = table?.selectedRowIndexes, let row = rows.first else { return }
+        if rows.count > 1 {
+            store.play(selected: rows.compactMap(item(at:)), sourceName: sourceName)
+        } else {
+            play(row)
+        }
     }
 
     /// The song plays on into the ones after it, as from any list.
@@ -784,6 +788,23 @@ struct DulcetMacSongMenu: View {
     }
 }
 
+extension [DulcetReaderItem] {
+    var playableNow: [DulcetTrack] { filter { !$0.isUnavailableOffline }.compactMap(\.playableTrack) }
+}
+
+extension DulcetPresentationStore {
+    /// Several songs chosen play by themselves, from the menu as from Return, without those between them.
+    func play(selected songs: [DulcetReaderItem], sourceName: String, sourceKind: DulcetPlaybackQueueSourceKind = .library,
+              sourceID: DulcetProviderItemID? = nil) {
+        let tracks = songs.playableNow
+        guard !tracks.isEmpty else {
+            librarySession?.post(DulcetStrings.readerPlaysOnReconnect)
+            return
+        }
+        playReaderTracks(tracks, sourceKind: sourceKind, sourceID: sourceID, sourceName: sourceName)
+    }
+}
+
 /// The menu of several selected songs. Each action is for all of them.
 struct DulcetMacSongsMenu: View {
     @Environment(DulcetPresentationStore.self) private var store
@@ -793,13 +814,13 @@ struct DulcetMacSongsMenu: View {
     var sourceID: DulcetProviderItemID? = nil
 
     var body: some View {
-        let playable = songs.filter { !$0.isUnavailableOffline }.compactMap(\.playableTrack)
+        let playable = songs.playableNow
         let tracks = songs.compactMap(\.playableTrack)
         Group {
             Section {
                 if !playable.isEmpty {
                     Button(DulcetStrings.play, systemImage: "play") {
-                        store.playReaderTracks(playable, sourceKind: sourceKind, sourceID: sourceID, sourceName: sourceName)
+                        store.play(selected: songs, sourceName: sourceName, sourceKind: sourceKind, sourceID: sourceID)
                     }
                     DulcetQueueInsertionMenuItems(addition: DulcetQueueAddition(
                         tracks: playable, sourceKind: sourceKind, sourceID: sourceID, sourceDisplayName: sourceName))

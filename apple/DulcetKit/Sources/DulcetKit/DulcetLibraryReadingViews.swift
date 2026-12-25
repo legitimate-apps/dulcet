@@ -690,8 +690,9 @@ extension DulcetPresentationStore {
     }
 
     /// An album's or a playlist's tracks, read from the reader, then played or queued.
-    func resolveAndPlay(_ item: DulcetReaderItem, shuffle: Bool) {
-        guard let query = item.trackListQuery else { return }
+    /// `songs` is the list on a page that leaves some of the item's songs out.
+    func resolveAndPlay(_ item: DulcetReaderItem, shuffle: Bool, songs: DulcetLibraryQuery? = nil) {
+        guard let query = songs ?? item.trackListQuery else { return }
         let stillWanted = beginReaderPlay()
         librarySession?.resolveTracks(of: query) { [weak self] tracks, window in
             guard stillWanted() else { return }
@@ -927,9 +928,10 @@ extension DulcetPresentationStore {
     /// completes with nil.
     func resolveReaderAddition(
         of item: DulcetReaderItem,
+        songs: DulcetLibraryQuery? = nil,
         completion: @escaping @MainActor (DulcetQueueAddition?) -> Void
     ) {
-        guard let query = item.trackListQuery else { return }
+        guard let query = songs ?? item.trackListQuery else { return }
         resolveReaderAddition(
             query: query,
             kind: item.playbackSourceKind,
@@ -963,8 +965,8 @@ extension DulcetPresentationStore {
         }
     }
 
-    func resolveAndQueue(_ item: DulcetReaderItem, next: Bool) {
-        resolveReaderAddition(of: item) { [weak self] addition in
+    func resolveAndQueue(_ item: DulcetReaderItem, next: Bool, songs: DulcetLibraryQuery? = nil) {
+        resolveReaderAddition(of: item, songs: songs) { [weak self] addition in
             guard let addition else { return }
             self?.editQueue(next ? .playNext(addition) : .playLater(addition))
         }
@@ -2013,6 +2015,8 @@ struct DulcetReaderItemMenuItems: View {
     var offersPlaylistChanges = true
     /// Known tracks when shown on an album's own detail page, for exact Download / Remove Download state.
     var albumTracks: [DulcetTrack]? = nil
+    /// The page's list where it leaves songs out, as Downloaded's does: what Play and the queue take.
+    var songs: DulcetLibraryQuery? = nil
 
     private var albumHasWaitingForWiFi: Bool {
         guard item.kind == .album, store.downloadsEnabled else { return false }
@@ -2064,8 +2068,8 @@ struct DulcetReaderItemMenuItems: View {
         if collapsesPlayActions && item.trackListQuery != nil {
             if let target = item.favouriteTarget { DulcetMyLibraryButton(target: target, menu: true) }
             if offersPlayActions {
-                Button(DulcetStrings.play, systemImage: "play") { store.resolveAndPlay(item, shuffle: false) }
-                Button(DulcetStrings.shuffle, systemImage: "shuffle") { store.resolveAndPlay(item, shuffle: true) }
+                Button(DulcetStrings.play, systemImage: "play") { store.resolveAndPlay(item, shuffle: false, songs: songs) }
+                Button(DulcetStrings.shuffle, systemImage: "shuffle") { store.resolveAndPlay(item, shuffle: true, songs: songs) }
             }
             Menu { secondaryMenuItems } label: { Label(DulcetStrings.more, systemImage: "ellipsis.circle") }
         } else { fullMenuItems }
@@ -2086,8 +2090,8 @@ struct DulcetReaderItemMenuItems: View {
 
     @ViewBuilder private var secondaryMenuItems: some View {
         if store.queueEditingEnabled, offersPlayActions {
-            Button(DulcetStrings.playNext, systemImage: "text.line.first.and.arrowtriangle.forward") { store.resolveAndQueue(item, next: true) }
-            Button(DulcetStrings.addToQueue, systemImage: "text.line.last.and.arrowtriangle.forward") { store.resolveAndQueue(item, next: false) }
+            Button(DulcetStrings.playNext, systemImage: "text.line.first.and.arrowtriangle.forward") { store.resolveAndQueue(item, next: true, songs: songs) }
+            Button(DulcetStrings.addToQueue, systemImage: "text.line.last.and.arrowtriangle.forward") { store.resolveAndQueue(item, next: false, songs: songs) }
         }
         if item.kind == .artist {
             DulcetCreateStationMenuItem(seed: item.id, title: item.displayTitle, kind: .artist)
@@ -2125,16 +2129,16 @@ struct DulcetReaderItemMenuItems: View {
     private var fullMenuItems: some View {
         if offersPlayActions {
             Section {
-                Button(DulcetStrings.play, systemImage: "play") { store.resolveAndPlay(item, shuffle: false) }
-                Button(DulcetStrings.shuffle, systemImage: "shuffle") { store.resolveAndPlay(item, shuffle: true) }
+                Button(DulcetStrings.play, systemImage: "play") { store.resolveAndPlay(item, shuffle: false, songs: songs) }
+                Button(DulcetStrings.shuffle, systemImage: "shuffle") { store.resolveAndPlay(item, shuffle: true, songs: songs) }
             }
             if store.queueEditingEnabled {
                 Section {
                     Button(DulcetStrings.playNext, systemImage: "text.line.first.and.arrowtriangle.forward") {
-                        store.resolveAndQueue(item, next: true)
+                        store.resolveAndQueue(item, next: true, songs: songs)
                     }
                     Button(DulcetStrings.addToQueue, systemImage: "text.line.last.and.arrowtriangle.forward") {
-                        store.resolveAndQueue(item, next: false)
+                        store.resolveAndQueue(item, next: false, songs: songs)
                     }
                 }
             }
@@ -3348,6 +3352,12 @@ struct DulcetReaderTrackListPage: View {
         .toolbar { pageToolbar(model.window) }
 #elseif os(macOS)
         .modifier(DulcetMacFindInAlbum(typed: $typed, isAlbum: kind == .album))
+        // A song that Find leaves out is not one the Song menu may still act on.
+        .onChange(of: typed) {
+            guard let selected = store.songSelection.selected, let window = model.window,
+                  !rows(of: window).contains(where: { $0.item.id == selected.song }) else { return }
+            store.songSelection.clear()
+        }
 #endif
     }
 
@@ -3427,7 +3437,8 @@ struct DulcetReaderTrackListPage: View {
                 DulcetTVDetailMoreMenu(identifier: "dulcet.\(kind.rawValue).more") {
                     DulcetReaderItemMenuItems(
                         item: item,
-                        albumTracks: kind == .album ? window.items.compactMap(\.downloadableTrack) : nil
+                        albumTracks: kind == .album ? window.items.compactMap(\.downloadableTrack) : nil,
+                        songs: showCompleteAlbum == nil ? nil : query
                     )
                 }
             }
@@ -3440,7 +3451,8 @@ struct DulcetReaderTrackListPage: View {
         Menu {
             DulcetReaderItemMenuItems(
                 item: item,
-                albumTracks: kind == .album ? window.items.compactMap(\.downloadableTrack) : nil
+                albumTracks: kind == .album ? window.items.compactMap(\.downloadableTrack) : nil,
+                songs: showCompleteAlbum == nil ? nil : query
             )
         }
         label: { Image(systemName: "ellipsis") }
@@ -3562,7 +3574,8 @@ struct DulcetReaderTrackListPage: View {
                 DulcetPageMoreMenu(identifier: "dulcet.\(kind.rawValue).more") {
                     DulcetReaderItemMenuItems(
                         item: item,
-                        albumTracks: kind == .album ? window?.items.compactMap(\.downloadableTrack) : nil
+                        albumTracks: kind == .album ? window?.items.compactMap(\.downloadableTrack) : nil,
+                        songs: showCompleteAlbum == nil ? nil : query
                     )
                 }
                 .dulcetToolbarMenuTint()
