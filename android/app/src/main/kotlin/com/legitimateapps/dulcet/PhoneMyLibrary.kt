@@ -321,6 +321,18 @@ private fun MyLibraryAlbumCard(account: SearchAccount, myLibrary: MyLibrarySessi
     }, onClick = onClick)
 }
 
+/** The same on a cover, where the disc keeps it legible on any picture. */
+@Composable
+internal fun CoverMembershipButton(library: MembershipAction) {
+    IconButton(library.toggle, Modifier.testTag(library.tag + ".cover").semantics { selected = library.added }) {
+        CoverDisc {
+            Icon(if (library.added) DulcetIcons.Check else DulcetIcons.Add,
+                stringResource(if (library.added) SharedR.string.library_remove_from_library else SharedR.string.library_add_to_library),
+                Modifier.size(DulcetSizes.coverMark), tint = if (library.added) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+        }
+    }
+}
+
 /**
  * The + / checkmark of an item's membership, as Apple Music draws it: the check is in the library
  * (tap removes it), the + adds. Its description is the action, and its state is `selected`.
