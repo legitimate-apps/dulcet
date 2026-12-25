@@ -1571,12 +1571,12 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
 
     /// The active account is saved (connected, offline or refused), and not mid-way to another server.
     private var hasRemovableAccount: Bool {
-        guard accountRemovalStatus == .idle, !addingServer,
+        guard !addingServer,
               switchingToServerID == nil || switchingToServerID == providerInstanceID else { return false }
         if case .connected = currentSnapshot.accountConnection { return true }
         return savedServerName != nil
     }
-    public var canSignOut: Bool { hasRemovableAccount }
+    public var canSignOut: Bool { accountRemovalStatus == .idle && hasRemovableAccount }
 
     public var savedServers: [DulcetSavedServer] {
         guard let store = credentialStore as? any DulcetSavedServerCredentialStoring else { return [] }
@@ -3242,7 +3242,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     private func removeAccount() {
         endProtectedDataWait()
         cancelLocalNetworkWatch()
-        guard hasRemovableAccount else { return }
+        guard accountRemovalStatus != .removing, hasRemovableAccount else { return }
         let connectedStatus = currentSnapshot.accountConnection
         accountRemovalStatus = .removing
         publishAccountRemovalState(
@@ -3572,11 +3572,10 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     }
 
     private func dismissAccountRemovalFailure() {
-        guard accountRemovalStatus == .failed,
-              case .connected = currentSnapshot.accountConnection else { return }
+        guard accountRemovalStatus == .failed, hasRemovableAccount else { return }
         accountRemovalStatus = .idle
         publishAccountRemovalState(
-            state: .accountConnected,
+            state: currentSnapshot.accountConnection.accountPresentationState,
             status: currentSnapshot.accountConnection
         )
     }
