@@ -251,7 +251,7 @@ public class AndroidAccountData internal constructor(
             }
             for (directory in directories) {
                 if (directory.name in keptDirectories) continue
-                if (!directory.deleteRecursively()) failure = IOException("cached artwork could not be deleted")
+                if (!deleteCovers(directory)) failure = IOException("cached artwork could not be deleted")
             }
             // A file no row names belongs to no account: nothing could find it to delete it later.
             try {
@@ -267,7 +267,7 @@ public class AndroidAccountData internal constructor(
             withContext(AndroidDownloadController.databaseDispatcher) {
                 // Before the directory goes, so an artwork load finishing after this cannot recreate it.
                 removed += serverId
-                if (artworkRoot.exists() && !artworkRoot.deleteRecursively()) {
+                if (!deleteCovers(artworkRoot)) {
                     throw IOException("cached artwork for the account could not be deleted")
                 }
                 // The account's downloaded files, then every row, in one transaction checked to leave none.
@@ -275,6 +275,15 @@ public class AndroidAccountData internal constructor(
                     DownloadPolicyEngine(store.database, downloadFiles(downloadRoot)).removeAccountData(serverId)
                 }
             }
+
+        /** A cover whose load began before the account went can still be put down here, and a folder with a new file in it stays. */
+        private fun deleteCovers(directory: File): Boolean {
+            repeat(10) {
+                if (directory.deleteRecursively() || !directory.exists()) return true
+                Thread.sleep(30)
+            }
+            return false
+        }
 
         private fun downloadFiles(root: File) = DownloadFileStore(root.path, FileSystem.SYSTEM)
 

@@ -2351,12 +2351,15 @@ internal fun TvTrackRow(
     leading: @Composable () -> Unit,
     supporting: String? = null,
     supportingModifier: Modifier = Modifier,
+    lyricLine: androidx.compose.ui.text.AnnotatedString? = null,
+    spokenSupporting: String? = null,
     titleMaxLines: Int = 1,
     selected: Boolean = false,
     muted: Boolean = false,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val ink = if (muted && !selected) Modifier.alpha(TV_UNAVAILABLE_TRACK_ALPHA) else Modifier
+    val hasSupporting = !supporting.isNullOrEmpty() || lyricLine != null
     ListItem(
         scale = TvRowScale,
         selected = selected,
@@ -2367,10 +2370,22 @@ internal fun TvTrackRow(
         headlineContent = {
             Text(title, ink, style = MaterialTheme.typography.titleMedium, maxLines = titleMaxLines, overflow = TextOverflow.Ellipsis)
         },
-        supportingContent = supporting?.takeIf { it.isNotEmpty() }?.let { line -> {
-            Text(line, supportingModifier.then(ink), style = MaterialTheme.typography.bodyMedium, maxLines = 1,
-                overflow = TextOverflow.Ellipsis, color = tvRowLineColor())
-        } },
+        supportingContent = if (hasSupporting) ({
+            val lineColor = tvRowLineColor()
+            Column {
+                supporting?.takeIf { it.isNotEmpty() }?.let { line ->
+                    val speech = if (spokenSupporting != null) Modifier.semantics {
+                        this.text = androidx.compose.ui.text.AnnotatedString(spokenSupporting)
+                    } else Modifier
+                    Text(line, supportingModifier.then(ink).then(speech), style = MaterialTheme.typography.bodyMedium, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, color = lineColor)
+                }
+                if (lyricLine != null) {
+                    Text(lyricLine, ink.clearAndSetSemantics {}, style = MaterialTheme.typography.bodySmall, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, color = lineColor)
+                }
+            }
+        }) else null,
         trailingContent = trailing,
     )
 }

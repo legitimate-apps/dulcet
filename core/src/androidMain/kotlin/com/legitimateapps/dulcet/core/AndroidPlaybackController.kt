@@ -20,6 +20,9 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -1232,6 +1235,8 @@ public class AndroidPlaybackController internal constructor(
                 // The title arrives with the song's own metadata; nothing is invented meanwhile.
                 start(it)
             }
+            // Android asks a service it has just started what it could play on: the queue is there at once.
+            publish()
             fillQueueMetadata()
         }
     }
@@ -1538,6 +1543,7 @@ public class AndroidPlaybackController internal constructor(
                 start(directive, authorization = authorization)
             return true
         }
+        val reachableAtTap = networkAvailable && serverAvailable
         var recoveredRawContact = false
         suspend fun awaitRawContact(): Boolean {
             val contact = serverContact ?: return false
@@ -1576,7 +1582,11 @@ public class AndroidPlaybackController internal constructor(
                 }
                 // Wait for an in-flight lineage check before resolving this selection. A rejected
                 // probe follows the ordinary Reconnect path below. Local playback never waits.
+                // The server was there at the tap and was just being asked who it is.
+                var checkedDuringTap = false
                 if (!downloaded) {
+                    checkedDuringTap = reachableAtTap && !resolveMetadata &&
+                        AndroidServerIdentity.isBeingChecked(account.providerInstanceId)
                     android.util.Log.d("DulcetPlayQueue", "validation-await generation=$generation")
                     serverContact?.awaitValidation()
                     android.util.Log.d("DulcetPlayQueue", "validation-finished contact=${contactOpen()} current=${generation == requestGeneration} generation=$generation")
@@ -1594,7 +1604,8 @@ public class AndroidPlaybackController internal constructor(
                     return@launch
                 }
                 val knownOffline = !networkAvailable || (!serverAvailable && localPlans != null && !recoveredRawContact)
-                if (!downloaded && knownOffline && !shuffle) {
+                var lineLost = checkedDuringTap && knownOffline
+                if (!downloaded && knownOffline && !shuffle && !lineLost) {
                     android.util.Log.d("DulcetPlayQueue", "refused offline generation=$generation")
                     if (generation == requestGeneration) {
                         dropHeldAdditions(); wantsPlay = wantsPlay && previousWantsPlay; failure = DomainError.Transport.Unreachable; publish()
@@ -1603,11 +1614,19 @@ public class AndroidPlaybackController internal constructor(
                 }
                 val song = if (downloaded || knownOffline) null else {
                     var resolved: Song? = null
-                    while (resolved == null) {
+                    while (resolved == null && !lineLost) {
                         try { resolved = loadSong(chosen.rawId) }
                         catch (cancelled: CancellationException) {
                             coroutineContext.ensureActive()
                             if (!awaitRawContact()) throw cancelled
+                        } catch (failed: Exception) {
+                            val error = when (failed) {
+                                is AndroidPlaybackIOException -> failed.error
+                                is AuthenticatedEndpointFailure -> failed.error
+                                else -> DomainError.Transport.Unreachable
+                            }
+                            if (!checkedDuringTap || !error.isRouteTransportFailure()) throw failed
+                            lineLost = true
                         }
                     }
                     resolved
@@ -1629,6 +1648,8 @@ public class AndroidPlaybackController internal constructor(
                 // Guard: a held addition never starts anything (see applyHeldAdditions). Were one ever
                 // to, the core's choice is already starting, and starting this entry too would cancel it.
                 if (queue.snapshot().currentSession?.playbackSessionId == directive.playbackSessionId) {
+                    // The check found the line gone: the song waits for it like one that was cut off.
+                    if (lineLost) boundaryRecoveryAttempt = directive.attemptId
                     start(directive, song?.takeIf { directive.itemId.rawId == chosen.rawId }, authorization)
                 }
             } catch (cancelled: CancellationException) {
@@ -1666,6 +1687,21 @@ public class AndroidPlaybackController internal constructor(
         if (heldStart != null && !contactOpen()) return networkAvailable && !isServerIdentityRejected
         val index = (snapshot.currentIndex ?: snapshot.entries.lastIndex).coerceIn(0, snapshot.entries.lastIndex)
         return networkAvailable || localPlans?.isLocallyPlayable(snapshot.entries[index].itemId.rawId) == true
+    }
+
+    /**
+     * A song wanted before the server has answered once waits like one whose route was lost: with audio focus, the
+     * CPU and unplugged headphones as during playback, and only for [AndroidPlaybackOutagePolicy.OUTAGE_MAX_MS].
+     * Paused, it holds nothing and has no end.
+     */
+    private suspend fun limitContactWait() {
+        state.map { it.playWhenReady }.distinctUntilChanged().collectLatest { wanted ->
+            if (!wanted) return@collectLatest
+            waitingGuard.acquire(AndroidPlaybackOutagePolicy.OUTAGE_MAX_MS)
+            if (!wantsPlay) { publish(); return@collectLatest }
+            delay(AndroidPlaybackOutagePolicy.OUTAGE_MAX_MS)
+            abortHeldContact(DomainError.Transport.Unreachable)
+        }
     }
 
     /** Stops waiting for server contact when a headless reconnect finished without opening it. */
@@ -2600,19 +2636,22 @@ public class AndroidPlaybackController internal constructor(
                     // Observe the foreground reader's existing recovery. No request or timer is
                     // started here. Stop, a newer selection or moving within the queue cancels it;
                     // Pause keeps the selected entry but withdraws its request for sound.
-                    do {
-                        contact.awaitOpen()
-                        if (generation != requestGeneration || closed ||
-                            queue.snapshot().currentSession?.playbackSessionId != session) return false
-                        if (authorization != AndroidServerIdentity.authorizationEpoch(account.providerInstanceId)) {
-                            wantsPlay = false
-                            waitingGuard.release()
-                            failure = DomainError.Protocol.ServerIdentityChanged
-                            android.util.Log.d("DulcetPlayQueue", "refused held-authorization generation=$generation")
-                            publish()
-                            return false
-                        }
-                    } while (!contactOpen())
+                    val limit = launch { limitContactWait() }
+                    try {
+                        do {
+                            contact.awaitOpen()
+                            if (generation != requestGeneration || closed ||
+                                queue.snapshot().currentSession?.playbackSessionId != session) return false
+                            if (authorization != AndroidServerIdentity.authorizationEpoch(account.providerInstanceId)) {
+                                wantsPlay = false
+                                waitingGuard.release()
+                                failure = DomainError.Protocol.ServerIdentityChanged
+                                android.util.Log.d("DulcetPlayQueue", "refused held-authorization generation=$generation")
+                                publish()
+                                return false
+                            }
+                        } while (!contactOpen())
+                    } finally { limit.cancel() }
                     needsReconnect = false
                     heldQueueAuthorization = null
                     // Identity opens before the reader publishes its later availability hint.
