@@ -5379,7 +5379,7 @@ than a committed generation. What changes is that **the result carries an honest
 |---|---|---|
 | `serverAndDevice` | the server search completed and local rows were merged | none needed, or "Your server" |
 | `deviceWhileServerPending` | too few letters for this server (§18.1), or the request is in flight | nothing: a line that comes and goes moves the rows under it |
-| `deviceOffline` | the server is unreachable | Android: "Searching what's available offline — 1,204 albums and 9,870 tracks on this device". Apple: the shared connection status names the confirmed cause, and each row says whether it plays (§28, 2026-11-27) |
+| `deviceOffline` | the server is unreachable | Android: "Searching what's available offline — 1,204 albums and 9,870 tracks on this device". Apple: the shared connection status names the confirmed cause; what doesn't play is pale, and only VoiceOver says "On this device" (§28, 2026-12-24) |
 | `deviceServerFailed(kind)` | the server search failed | Android: the device label plus the §18.12 kind. Apple: transport failures use the same connection status as `deviceOffline`. Other failures are stated when there are no matches to show. |
 
 The counts in the offline label are the seen-cache's own, so the person can tell "no match" from "no
@@ -8882,6 +8882,12 @@ rule before asked that 0.4 of an artist's tags be the genre. Songs carry many ta
 library 183 of 263 genre stations had no artist to look by, Dance-Pop, Disco and Synth-Pop among them, and brought no new
 song. An artist is now measured against its own strongest other genre, and a genre nobody is at home in goes by those
 who carry it often; 230 of the 263 have artists. The other 33 stay with the library's songs.
+
+**2026-12-24 — Every search result on Apple is two lines (§16.15).** OBSERVED on an iPhone 11 Pro Max: a song whose album
+didn't fit beside its artist took a third line and, without the server, "On this device" a fourth, so three results stood
+above the keyboard where Apple Music shows four, and rows grew when the connection went. The kind, the artist and the album
+share one line now and a long one is cut off; at accessibility sizes they still wrap. What doesn't play is pale, a
+downloaded song has its mark, and VoiceOver still says "On this device" or that an album isn't available offline.
 
 **2026-12-24 — After a dead spot the music goes on within seconds (§12.9, Dulcet API connections).** OBSERVED on an
 iPhone simulator with an HTTPS server at LTE speed and FLAC of 1.1 Mbit/s: a read that hung in a gap of 40 s was asked
