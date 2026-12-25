@@ -2048,7 +2048,9 @@ Format, frame number and both CRCs are a boundary heuristic. Deliberately
 constructed subframe data can imitate a boundary. On damage, retain real
 bytes up to the slot limit and search for the next valid frame. Never change
 representations or synthesize audio. A decoder can still stop on bad data.
-Exclude trailing ID3v1 and APE tags. Limit source blocks to 8 MiB per reader.
+The last frame may use any valid block size code for the exact remaining samples. Exclude trailing
+ID3v1 and APE tags only at a verified frame end. Keep the frame when in doubt. Limit source blocks
+to 8 MiB per reader.
 
 Both server protocols, downloads and whole-cache hits share this path.
 Reset the repeated-range allowance for every accepted FLAC seek. Only the
