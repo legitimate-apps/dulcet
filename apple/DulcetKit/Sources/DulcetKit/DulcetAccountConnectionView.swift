@@ -1192,8 +1192,19 @@ struct DulcetAccountConnectionView: View {
 #endif
 
 #if !os(tvOS)
+    @ViewBuilder
+    private var refusedCredentials: some View {
+        if case let .failed(failure) = store.snapshot.accountConnection, failure.kind == .invalidCredentials {
+            fieldError(failure).id(Self.failureRowID)
+        }
+    }
+
     private var connectionForm: some View {
         Group {
+#if os(macOS)
+            // The Mac offers saved passwords in a bubble under the password field, on top of whatever stands there.
+            refusedCredentials
+#endif
             credentialRow(DulcetStrings.serverAddress) {
                 TextField(DulcetStrings.serverAddress, text: $store.accountServerURL, prompt: Text(DulcetStrings.serverAddressPlaceholder))
                     .labelsHidden()
@@ -1221,9 +1232,9 @@ struct DulcetAccountConnectionView: View {
                     .accessibilityIdentifier("dulcet.account-connect.password")
                     .focused($focusedControl, equals: .password)
             }
-            if case let .failed(failure) = store.snapshot.accountConnection, failure.kind == .invalidCredentials {
-                fieldError(failure).id(Self.failureRowID)
-            }
+#if !os(macOS)
+            refusedCredentials
+#endif
             if showsLocalHTTPConsent {
                 Toggle(DulcetStrings.allowLocalHTTP, isOn: $store.accountAllowLocalHTTP)
                     .fixedSize(horizontal: false, vertical: true)
