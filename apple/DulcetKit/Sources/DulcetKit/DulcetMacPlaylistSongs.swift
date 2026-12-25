@@ -149,7 +149,8 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
                     let chosen = rows.filter { ids.contains($0.id) }
                     if !chosen.isEmpty { menu(for: chosen) }
                 } primaryAction: { ids in
-                    if let row = rows.first(where: { ids.contains($0.id) }) { play(row) }
+                    let chosen = rows.filter { ids.contains($0.id) }
+                    if !chosen.isEmpty { play(chosen) }
                 }
                 .dulcetSongShareHost(pointsAtMouse: true)
                 .onDeleteCommand(perform: edits == nil ? nil : { remove(rows.filter { selection.contains($0.id) }) })
@@ -192,7 +193,15 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
     private func tellSelection(in rows: [Row]) {
         let chosen = rows.filter { selection.contains($0.id) }
         guard let first = chosen.first else { return store.songSelection.clear() }
-        store.songSelection.select(.init(song: first.item.id, index: first.index), menu: { AnyView(menu(for: chosen)) }) { play(first) }
+        store.songSelection.select(.init(song: first.item.id, index: first.index), menu: { AnyView(menu(for: chosen)) }) { play(chosen) }
+    }
+
+    private func play(_ chosen: [Row]) {
+        if let row = chosen.first, chosen.count == 1 {
+            play(row)
+        } else {
+            store.play(selected: chosen.map(\.item), sourceName: title, sourceKind: sourceKind, sourceID: sourceID)
+        }
     }
 
     /// The song plays on into the ones after it, as from any list.
