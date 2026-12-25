@@ -165,6 +165,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     internal val songOrders = com.legitimateapps.dulcet.server.api.SongOrders(db, access)
     internal val catalogCounts = com.legitimateapps.dulcet.server.api.CatalogCounts(db, access, catalog)
     val home = HomeRecommendations(this)
+    val radioSkips = RadioSkips(db)
     val radio = RadioStations(this)
     val discoverHttp = com.legitimateapps.dulcet.server.discover.PoliteHttp()
     val discoverCache = com.legitimateapps.dulcet.server.discover.DiscoverCache(db)
