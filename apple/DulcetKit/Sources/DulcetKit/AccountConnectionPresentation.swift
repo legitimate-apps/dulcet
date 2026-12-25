@@ -129,96 +129,96 @@ public enum DulcetAccountErrorPresenter {
         let copy: (title: String, message: String, recovery: String) = switch context.kind {
         case .invalidServerURL where context.invalidServerURLIsInternationalized:
             (
-                "Use the Punycode Server Address",
-                "Dulcet cannot safely compare internationalized host names yet.",
-                "Enter the punycode spelling instead. For example, müsik.example.invalid is xn--msik-0ra.example.invalid."
+                "Write the Address Without Special Letters",
+                "Dulcet can’t open an address with letters such as ü in it.",
+                "Enter it as punycode, such as xn--msik-0ra.example.com for müsik.example.com."
             )
         case .invalidServerURL:
             (
                 "Check the Server Address",
-                "That address is not a valid OpenSubsonic server URL.",
-                "Enter the full http:// or https:// address. Plain HTTP is limited to explicitly allowed local servers."
+                "This doesn’t look like a server address.",
+                "Enter all of it, such as https://music.example.com."
             )
         case .transportUnreachable:
             (
-                "The Server Could Not Be Reached",
-                "Dulcet could not establish a connection to \(context.serverName).",
-                "Check that the server is running and reachable from this device, then try again."
+                "Can’t Reach the Server",
+                "Nothing answered at this address.",
+                "Check the address and your network, and that the server is turned on."
             )
         case .localNetworkAccessDenied:
             (
                 "Allow Dulcet to Find Devices on Your Local Network",
-                "Your server is on your local network, and Dulcet does not have permission to reach it yet.",
-                "Turn on Local Network for Dulcet in Settings. Dulcet connects as soon as access is allowed."
+                "Your server is on your local network, and Dulcet isn’t allowed to reach it yet.",
+                "Turn on Local Network for Dulcet in Settings. Dulcet connects as soon as it’s on."
             )
         case .transportTimeout:
             (
                 "The Server Took Too Long to Respond",
-                "Account setup reached its 30-second request limit.",
-                "Check the server and network, then try again. You can cancel while Dulcet is waiting."
+                "It may be busy, or the connection slow.",
+                "Try again in a moment."
             )
         case .transportCancelled:
             (
                 "Connection Canceled",
-                "Dulcet stopped the account connection.",
-                "Choose Connect whenever you are ready to try again."
+                "Dulcet stopped connecting.",
+                "Try again whenever you like."
             )
         case .tlsUntrusted:
             (
                 "This Server’s Certificate Isn’t Trusted",
-                "Dulcet stopped before sending account credentials.",
-                "Fix or renew the certificate. For a private certificate authority, install the CA at the operating-system level, then try again."
+                "Dulcet stopped before sending your password.",
+                "Renew the certificate. If you made it yourself, install its CA certificate on this device."
             )
         case .localNetworkPolicyRejected:
             (
-                "Local HTTP Is Not Allowed",
-                "Dulcet will not send credentials over this plaintext connection.",
-                "Use HTTPS, or enable local HTTP only for a server you control on a private local network."
+                "This Address Isn’t Encrypted",
+                "Others on the network could read your password.",
+                "At home, turn on Allow HTTP on this local network. Elsewhere, use an https address."
             )
         case .redirectRejected:
             (
-                "The Server Redirect Was Refused",
-                "The redirect could not be followed safely.",
-                "Enter the server’s final HTTPS address directly and try again."
+                "The Server Sent Dulcet to Another Address",
+                "That address isn’t safe to sign in at.",
+                "Enter the server’s own https address."
             )
         case .serverIdentityChanged:
             ("The Server at This Address Has Changed", "Reconnect to review this server before using saved data.",
              "Open Account and connect again. Dulcet asks before removing any downloads.")
         case .malformedEnvelope:
             (
-                "The Server Response Was Malformed",
-                "The server replied successfully but its OpenSubsonic envelope was not valid.",
-                "Check the server version or its reverse-proxy response, then try again."
+                "Dulcet Couldn’t Read the Server’s Answer",
+                "Something answered at this address, but not the way a music server does.",
+                "Check the address. If it’s right, update the server."
             )
         case .incompatibleProtocol:
             (
-                "The Server Protocol Is Not Compatible",
-                "This server does not support the OpenSubsonic version Dulcet needs.",
-                "Update the server, or use a compatible OpenSubsonic endpoint."
+                "This Server Is Too Old for Dulcet",
+                "Its version doesn’t work with this app.",
+                "Update the server, then try again."
             )
         case .notASubsonicServer:
             (
-                "This Is Not an OpenSubsonic Endpoint",
-                "The address responded, but not as an OpenSubsonic server.",
-                "Enter the server base address rather than a web player or sign-in page."
+                "This Isn’t a Music Server Dulcet Knows",
+                "Something answered at this address, but not a Dulcet or Subsonic server.",
+                "Check the address and the number after the colon."
             )
         case .responseTooLarge:
             (
                 "The Server’s Answer Was Too Large",
-                "The server replied with more data than Dulcet reads for this request.",
-                "Try again. If it keeps happening, check what the server returns for this item."
+                "It sent more than Dulcet can read at once.",
+                "Try again. If it keeps happening, update the server."
             )
         case .knownServerError:
             (
-                "The Server Rejected Account Setup",
-                "The server returned a recognized OpenSubsonic error.",
-                "Review the account and server settings, then try again."
+                "The Server Couldn’t Sign You In",
+                "It answered with an error of its own.",
+                "Try again in a moment. If it keeps happening, check the server."
             )
         case .unknownServerError:
             (
-                "The Server Could Not Complete Account Setup",
-                "The server returned an OpenSubsonic error Dulcet does not recognize.",
-                "Check the server logs or version, then try again."
+                "Something Is Wrong on the Server",
+                "It answered with an error Dulcet doesn’t know.",
+                "Try again in a moment. If it keeps happening, check the server."
             )
         case .deviceRemoved:
             (
@@ -234,64 +234,64 @@ public enum DulcetAccountErrorPresenter {
             )
         case .invalidCredentials:
             (
-                "The Username or Password Was Not Accepted",
-                "The server rejected these account credentials.",
-                "Check the username and password, then try again."
+                "Wrong Username or Password",
+                "The server didn’t accept them.",
+                "Check both, then try again."
             )
         case .tokenAuthenticationUnsupported:
             (
-                "This Account Authentication Is Not Supported",
-                "The server rejected salted-token authentication.",
-                "Enable token authentication on the server or use a compatible endpoint."
+                "Dulcet Can’t Sign In to This Account",
+                "The server wants its password sent in a way Dulcet doesn’t support.",
+                "Turn on token authentication on the server, or use another account."
             )
         case .forbidden:
             (
-                "This Account Is Not Allowed to Connect",
-                "The server accepted the credentials but denied access.",
-                "Ask the server administrator to allow Subsonic API access for this account."
+                "This Account Isn’t Allowed to Connect",
+                "The server knows the account, but turned it away.",
+                "Ask whoever runs the server to allow apps for this account."
             )
         case .unsupportedAuthenticationChallenge:
             (
-                "The Intermediary’s Sign-in Method Is Not Supported",
-                "A reverse proxy requested HTTP, proxy, or client-certificate authentication that account setup does not support.",
-                "Expose the OpenSubsonic endpoint without that extra authentication challenge, then try again."
+                "Another Sign-In Is in the Way",
+                "Something in front of the server asks for a sign-in of its own, which Dulcet can’t give.",
+                "Ask whoever runs the server for an address without it."
             )
         case .crossOriginRedirectRejected:
             (
-                "The Server Redirected to Another Sign-in Host",
+                "Sign-In Goes Through Another Site",
                 context.targetHost.map {
-                    "The server bounced account setup to \($0), so Dulcet refused to carry credentials there."
-                } ?? "The server bounced account setup to another host, so Dulcet refused to carry credentials there.",
-                "Exempt /rest/ from the SSO or identity-provider layer, or point Dulcet at an OpenSubsonic endpoint that is not behind it."
+                    "The server sends you to \($0) first."
+                } ?? "The server sends you to another site first.",
+                "Enter an address that leads straight to the music server, or let /rest/ through without that site’s SSO."
             )
         case .capabilityUnsupported:
             (
-                "A Required Server Capability Is Unavailable",
-                "This server cannot provide a capability required for account setup.",
-                "Update the server or use an endpoint with the required OpenSubsonic capability."
+                "This Server Is Too Old for Dulcet",
+                "It lacks something Dulcet needs to sign in.",
+                "Update the server, then try again."
             )
         case .credentialPersistenceFailed where context.persistenceOperation == .load:
             (
                 "Your Saved Account Could Not Be Opened",
-                "Dulcet found a saved account on this device, but the system Keychain did not return its details.",
-                "Enter the account details and connect again to save it on this device."
+                "Dulcet found your account on this device, but not its password.",
+                "Sign in again to save it here."
             )
         case .credentialPersistenceFailed:
             (
                 "The Account Could Not Be Saved",
-                "The server accepted the account, but the system Keychain did not save it.",
-                "Review Keychain access for Dulcet, then connect again."
+                "The server let you in, but this device didn’t save your password.",
+                "Try again. If you’re asked about the Keychain, allow it."
             )
         case .localPersistenceFailed:
             (
                 "The Local Library Could Not Be Updated",
-                "The server accepted the account, but Dulcet could not read or update this device’s library data.",
-                "Quit and reopen Dulcet, then try again. If the problem continues, update Dulcet."
+                "The server let you in, but Dulcet couldn’t update the music list on this device.",
+                "Quit and reopen Dulcet, then try again. If it keeps happening, update Dulcet."
             )
         case .unrecognizedFailure:
             (
-                "Account Setup Did Not Finish",
-                "Dulcet received a failure it does not recognize.",
+                "Signing In Didn’t Work",
+                "Something went wrong that Dulcet doesn’t recognize.",
                 "Try again. If it keeps happening, update Dulcet."
             )
         }
@@ -311,7 +311,7 @@ public enum DulcetAccountErrorPresenter {
         if context.kind == .crossOriginRedirectRejected {
             localizedMessage = DulcetStrings.dynamicFormatted(
                 "\(localizationPrefix).message",
-                fallback: "The server bounced account setup to %@, so Dulcet refused to carry credentials there.",
+                fallback: "The server sends you to %@ first.",
                 context.targetHost ?? "another host"
             )
         } else {
