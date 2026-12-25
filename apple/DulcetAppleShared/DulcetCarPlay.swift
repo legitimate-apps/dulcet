@@ -63,6 +63,7 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
     private func cameToFront() {
         isInFront = true
         tellInFront()
+        if let store = actions.store { tellFailure(store.playbackFailureWords) }
     }
 
     private func tellInFront() {
@@ -251,16 +252,21 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
             refreshQueue()
             let playing = store.snapshot.nowPlaying
             lists.values.forEach { $0.mark(playing: playing) }
-            let failure = store.playbackFailureWords
-            // The car's own page goes empty and says nothing.
-            if let failure, failure != toldFailure, isInFront { tell(failure) }
-            toldFailure = failure
+            tellFailure(store.playbackFailureWords)
         } onChange: { [weak self] in
             Task { @MainActor in self?.observePlayer() }
         }
     }
 
     private var toldFailure: String?
+
+    /// The car's own page goes empty and says nothing. What fails behind the map is said when the app is back.
+    private func tellFailure(_ failure: String?) {
+        guard let failure else { return toldFailure = nil }
+        guard failure != toldFailure, isInFront, controller != nil else { return }
+        toldFailure = failure
+        tell(failure)
+    }
 
     private func refreshButtons(_ store: DulcetPresentationStore) {
         guard let playing = store.snapshot.nowPlaying else { return CPNowPlayingTemplate.shared.updateNowPlayingButtons([]) }

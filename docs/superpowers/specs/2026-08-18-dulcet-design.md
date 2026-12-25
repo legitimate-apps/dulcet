@@ -5381,7 +5381,8 @@ Nothing watches or asks in the background, and a server held to be away is not h
 on behind a locked phone, and what isn't on the device would stay unplayable long after the line is back.
 A phone locked with the car's screen in front counts as the background here; only a saved sign-in that isn't
 through yet, and a reconnect that failed, are tried again for the car's screen as well, after 1, 2, 4, 8 and then every
-12 s (§28, 2026-12-25). The return to the foreground asks at once, and so does a new network path, which drops the pings that went out over the old one.
+12 s (§28, 2026-12-25). Such a failure isn't told to the player, which finds out by itself: it would pass over the
+coming songs that aren't downloaded. Nothing is read ahead there. The return to the foreground asks at once, and so does a new network path, which drops the pings that went out over the old one.
 The figures are ASSUMED. OBSERVED by `aSilentLineIsNoticedAndASlowOneIsNot` (core, virtual time) and on
 an iPhone simulator behind a proxy that holds every byte back.
 
