@@ -88,7 +88,8 @@ class ApiMedia(private val ctx:ServerContext) {
     private val given:MutableMap<String,java.util.concurrent.ConcurrentHashMap<Pair<String,String>,String>> = java.util.Collections.synchronizedMap(Bounded(20_000))
     suspend fun <T> withCovers(answer:()->T):T = RequestFiles.answer(answer)
 
-    private fun kept(art:Art)=Files.exists(artRoot.resolve(art.id))
+    private fun nonEmpty(path:Path)=Files.isRegularFile(path) && runCatching { Files.size(path)>0 }.getOrDefault(false)
+    private fun kept(art:Art)=nonEmpty(artRoot.resolve(art.id))
     private fun keep(original:Artwork.Original):Art {
         val (image,found)=original.load()
         val art=store(image)
@@ -114,13 +115,14 @@ class ApiMedia(private val ctx:ServerContext) {
         none.forEach { execute("INSERT OR IGNORE INTO api_artwork_none VALUES(?)",it) }
     }
     internal fun freeSpace():Long = Files.getFileStore(artRoot).usableSpace
+    private fun writeAtomic(path:Path,bytes:ByteArray) {
+        val tmp=Files.createTempFile(artRoot,"art-",".tmp")
+        try { Files.write(tmp,bytes);Files.move(tmp,path,java.nio.file.StandardCopyOption.REPLACE_EXISTING,java.nio.file.StandardCopyOption.ATOMIC_MOVE) } finally { runCatching { Files.deleteIfExists(tmp) } }
+    }
     private fun store(image:com.legitimateapps.dulcet.server.media.Image):Art {
         val art=Art("img_${hash(image.bytes)}",image.contentType)
         val path=artRoot.resolve(art.id)
-        if(image.contentType.startsWith("image/") && !Files.exists(path)) {
-            val tmp=Files.createTempFile(artRoot,"art-",".tmp")
-            try { Files.write(tmp,image.bytes);Files.move(tmp,path,java.nio.file.StandardCopyOption.REPLACE_EXISTING,java.nio.file.StandardCopyOption.ATOMIC_MOVE) } finally { Files.deleteIfExists(tmp) }
-        }
+        if(image.contentType.startsWith("image/") && !nonEmpty(path)) writeAtomic(path,image.bytes)
         return art
     }
 
@@ -250,7 +252,7 @@ class ApiMedia(private val ctx:ServerContext) {
     }
     private suspend fun serveArt(call:ApplicationCall,id:String,size:Int,mime:String) {
         val source=artRoot.resolve(id)
-        if(!Files.isRegularFile(source)) throw ApiProblem(404,"not-found")
+        if(!nonEmpty(source)) throw ApiProblem(404,"not-found")
         var bytes=Files.readAllBytes(source)
         var type=mime
         if(size>0) {
@@ -264,15 +266,15 @@ class ApiMedia(private val ctx:ServerContext) {
             call.respond(HttpStatusCode.NotModified)
         } else {
             val variant=if(size==0) source else artRoot.resolve("${id}_${size}_${hash(bytes)}")
-            if(!Files.exists(variant)) Files.write(variant,bytes)
-            serveFile(call,variant,ContentType.parse(type),"private, max-age=31536000, immutable")
+            val cached=size==0 || nonEmpty(variant) || runCatching { writeAtomic(variant,bytes) }.isSuccess
+            serveFile(call,variant,ContentType.parse(type),"private, max-age=31536000, immutable",bytes=if(cached) null else bytes)
         }
     }
 }
-private suspend fun serveFile(call:ApplicationCall,path:Path,type:ContentType,cache:String="private, no-store",songs:com.legitimateapps.dulcet.server.media.OpenSongs?=null) {
+private suspend fun serveFile(call:ApplicationCall,path:Path,type:ContentType,cache:String="private, no-store",songs:com.legitimateapps.dulcet.server.media.OpenSongs?=null,bytes:ByteArray?=null) {
     // By a song's mark a download that was cut off goes on where it stopped, and starts anew when the file has changed since.
     val identity=songs?.let { com.legitimateapps.dulcet.server.media.SourceIdentity.read(path) }
-    val length=identity?.size ?: Files.size(path)
+    val length=bytes?.size?.toLong() ?: identity?.size ?: Files.size(path)
     val goesOn=identity==null || (call.request.headers[HttpHeaders.IfRange] ?: identity.tag)==identity.tag
     val range=call.request.headers[HttpHeaders.Range]?.takeIf { goesOn }?.let { com.legitimateapps.dulcet.server.api.parseRange(it,length) }
     if(identity!=null) call.response.headers.append(HttpHeaders.ETag,identity.tag)
@@ -298,6 +300,7 @@ private suspend fun serveFile(call:ApplicationCall,path:Path,type:ContentType,ca
         override val contentLength=count
         override val status=if(range!=null) HttpStatusCode.PartialContent else HttpStatusCode.OK
         override suspend fun writeTo(channel:ByteWriteChannel) = withContext(Dispatchers.IO) {
+            if(bytes!=null) { channel.writeFully(bytes,start.toInt(),(start+count).toInt()); return@withContext }
             suspend fun copy(readAt:(ByteBuffer,Long)->Int) {
                 var left=count;val buffer=ByteArray(65536)
                 while(left>0) {val n=readAt(ByteBuffer.wrap(buffer,0,minOf(left,buffer.size.toLong()).toInt()),start+count-left);if(n<0)break;channel.writeFully(buffer,0,n);left-=n}
