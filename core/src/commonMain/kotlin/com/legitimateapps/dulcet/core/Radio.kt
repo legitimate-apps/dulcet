@@ -223,10 +223,10 @@ internal class RadioSource(
         val name = artist?.text("name")
         val top = name?.let { optional("getTopSongs", mapOf("artist" to it, "count" to "50")) }
             ?.let { songObjects(it, "topSongs") }.orEmpty().tracks()
-        val own = top.ifEmpty { albumSongs(artist) }.filter { it.longEnough() }.distinctBy { it.id }
+        val own = top.ifEmpty { albumSongs(artist) }.longOnes().distinctBy { it.id }
         val similar = optional("getSimilarSongs2", mapOf("id" to artistId, "count" to "${count * RANDOM_FACTOR}"))
             ?.let { songObjects(it, "similarSongs2") }.orEmpty().tracks()
-            .filter { song -> song.longEnough() && own.none { it.id == song.id } }.distinctBy { it.id }
+            .filter { song -> own.none { it.id == song.id } }.longOnes().distinctBy { it.id }
         val ownLeft = own.filter { it.id.rawId !in heard }
         var othersLeft = similar.filter { it.id.rawId !in heard }
         val wanted = count - count / 3
@@ -248,6 +248,9 @@ internal class RadioSource(
         val page = spreadArtists(mixed, after = afterArtist, stopWhenStuck = mixed.mapTo(mutableSetOf()) { it.artistName }.size > 1)
         return StationPage(page, page.size)
     }
+
+    /** Without the interludes, unless there is nothing else: whoever made a station of them hears them. */
+    private fun List<LibraryTrack>.longOnes() = filter { it.longEnough() }.ifEmpty { this }
 
     private suspend fun albumSongs(artist: JsonObject?): List<LibraryTrack> =
         artist?.objects("album").orEmpty().mapNotNull { it.text("id") }.shuffled().take(3).flatMap { album ->

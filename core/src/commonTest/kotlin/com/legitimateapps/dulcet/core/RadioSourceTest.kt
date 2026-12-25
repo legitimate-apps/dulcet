@@ -138,6 +138,15 @@ class RadioSourceTest {
         assertEquals(12, started.songs.size)
     }
 
+    @Test fun createStationPlaysShortSongsWhereThereIsNothingElse() = runTest {
+        val server = Server { endpoint, _ -> when (endpoint) {
+            "getArtist" -> """"artist":{"id":"ar-Blur","name":"Blur","album":[]}"""
+            "getSimilarSongs2" -> """"similarSongs2":{"song":[${(1..6).joinToString { song(it, "Other$it", duration = 30) }}]}"""
+            else -> null
+        } }
+        assertEquals(6, server.source().start(RadioStation("ar-Blur", "Blur", "artist", StationSource.Artist.storageValue), "Blur Station", 12).songs.size)
+    }
+
     @Test fun upNextNamesStationsThatAreNotAlreadyNames() {
         assertEquals("Gorillaz Station", stationQueueTitle("Gorillaz", "artist"))
         assertEquals("1990s Station", stationQueueTitle("1990s", "decade"))
