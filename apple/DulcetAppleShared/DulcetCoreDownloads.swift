@@ -2452,8 +2452,14 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 return removeSecuredDownload(secured)
             }
             if let token = secured.deliveryToken, latestDeliveryTokens[identifier] == token {
-                guard let base = secured.routeBaseURL, let routeGeneration = secured.routeGeneration,
-                      client.isPreparedRequestCurrent(routeBaseUrl: base, routeGeneration: routeGeneration) else {
+                let routeCurrent = secured.routeBaseURL.flatMap { base in
+                    secured.routeGeneration.map {
+                        client.isPreparedRequestCurrent(routeBaseUrl: base, routeGeneration: $0)
+                    }
+                } == true
+                // A file that arrived whole across a route switch (such as Wi-Fi to mobile)
+                // still belongs to this account if its saved address and identity fit.
+                guard routeCurrent || restoredDeliveryFitsAccount(secured, client: client) else {
                     return removeSecuredDownload(secured)
                 }
             } else {
