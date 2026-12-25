@@ -175,6 +175,7 @@ struct DulcetDiscoverDetailView: View {
         .dulcetPageBarItem(.more, isShown: item?.kind == "album" && !albumReferences.isEmpty) { albumMore }
         .task(id: isWaiting && scenePhase == .active) {
             guard isWaiting && scenePhase == .active else { return }
+            model.reader.openWishlist()
             defer { model.reader.closeWishlist() }
             // What was asked for can arrive while the page is open and the app is in front.
             while isWaiting && scenePhase == .active, (try? await Task.sleep(for: .seconds(30))) != nil {

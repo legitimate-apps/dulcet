@@ -366,11 +366,20 @@ extension DulcetCoreLibraryReader: DulcetDiscoverProviding {
     }
     func setQuery(_ query: String) { guard !closed else { return }; client.setQuery(query: query) }
     func loadMore(kind: String) { guard !closed else { return }; client.loadMore(kind: kind) }
+    private var wishlistPages = 0
+    func openWishlist() {
+        guard !closed else { return }
+        wishlistPages += 1
+    }
     func refreshWishlist(_ filter: DulcetWishFilter) {
         guard !closed else { return }
         client.refreshWishlist(filter: AppleWishFilter(kind: filter.kind, state: filter.state, includeFulfilledHistory: filter.includeFulfilledHistory))
     }
-    func closeWishlist() { guard !closed else { return }; client.closeWishlist() }
+    func closeWishlist() {
+        guard !closed, wishlistPages > 0 else { return }
+        wishlistPages -= 1
+        if wishlistPages == 0 { client.closeWishlist() }
+    }
     private func result<T>(_ value: T?, _ error: AppleDiscoverFailure?) -> Result<T, DulcetDiscoverFailure> {
         if let value { return .success(value) }
         return .failure(error.map(DulcetDiscoverFailure.init(copy:)) ?? .init(code: "invalid-response"))

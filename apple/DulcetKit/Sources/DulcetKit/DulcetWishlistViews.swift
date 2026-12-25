@@ -62,7 +62,7 @@ public struct DulcetWishlistView: View {
             }
         }
         .dulcetMacRefresh(refresh)
-        .onAppear { model.open(); refresh() }
+        .onAppear { model.open(); model.reader.openWishlist(); refresh() }
         .onDisappear { model.close(); model.reader.closeWishlist() }
         .onChange(of: filter) { _, _ in refresh() }
     }

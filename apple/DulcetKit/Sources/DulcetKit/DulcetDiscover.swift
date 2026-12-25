@@ -373,6 +373,7 @@ public struct DulcetWishEnqueued: Sendable, Hashable {
     @discardableResult func add(item: DulcetDiscoverItem, source: DulcetWishSource, completion: @escaping @MainActor (Result<DulcetWishEnqueued, DulcetDiscoverFailure>) -> Void) -> any DulcetLibraryReaderCancellable
     @discardableResult func remove(rowKey: String, completion: @escaping @MainActor (Result<DulcetWishEnqueued, DulcetDiscoverFailure>) -> Void) -> any DulcetLibraryReaderCancellable
     @discardableResult func reject(item: DulcetDiscoverItem, libraryItem: DulcetDiscoverLibraryRef, wishId: String?, completion: @escaping @MainActor (Result<DulcetWishEnqueued, DulcetDiscoverFailure>) -> Void) -> any DulcetLibraryReaderCancellable
+    func openWishlist()
     func refreshWishlist(_ filter: DulcetWishFilter)
     func closeWishlist()
     func close()
@@ -381,6 +382,7 @@ public struct DulcetWishEnqueued: Sendable, Hashable {
 public extension DulcetDiscoverReading {
     func detect() {}
     func closeHome() {}
+    func openWishlist() {}
     func closeWishlist() {}
 }
 

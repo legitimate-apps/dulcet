@@ -27,6 +27,7 @@ private struct DulcetSongRequestWatch: ViewModifier {
                 let model = DulcetDiscoverModel(reader: reader, initialPublication: session.discoverPublication)
                 model.open()
                 requests.model = model
+                reader.openWishlist()
                 defer {
                     model.close()
                     reader.closeWishlist()
