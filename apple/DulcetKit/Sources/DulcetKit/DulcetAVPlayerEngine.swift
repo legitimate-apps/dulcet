@@ -81,7 +81,12 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     private var remoteCommandCapabilities: DulcetRemoteCommandCapabilities
     private var listener: DulcetPlaybackEventHandler?
     private var current: PlayerItemContext? {
-        didSet { if current !== oldValue { room.withLock { $0 = (.ample, 0) } } }
+        didSet {
+            if current !== oldValue {
+                oldValue?.loader.setDeferMetadataRefill(false)
+                room.withLock { $0 = (.ample, 0) }
+            }
+        }
     }
     private var preloaded: PlayerItemContext? {
         didSet {
