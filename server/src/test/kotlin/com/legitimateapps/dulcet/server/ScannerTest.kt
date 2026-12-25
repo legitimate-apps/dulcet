@@ -265,6 +265,19 @@ class ScannerTest {
         }
     }
 
+    @Test fun aFormatUpgradeKeepsTheSongWhenAccentsAreEncodedDifferently() {
+        val tags = mapOf("title" to "Été", "artist" to "Chœur boréal", "album" to "Rêve", "track" to "1")
+        val mp3 = music.resolve("Set/01.mp3")
+        Fixtures.track(mp3, seconds = 1.0, tags = tags)
+        ctx.scanner.scan()
+        val id = ctx.db.read { string("SELECT id FROM track")!! }
+        Files.delete(mp3)
+        Fixtures.track(music.resolve("Set/01.flac"), seconds = 1.2, tags = tags + mapOf(
+            "title" to "E\u0301te\u0301", "artist" to "Chœur bore\u0301al", "album" to "Re\u0302ve"))
+        ctx.scanner.scan()
+        assertEquals(id, ctx.db.read { string("SELECT id FROM track WHERE path='Set/01.flac'") })
+    }
+
     @Test fun aRenameWithTheSameAudioKeepsItsIdAndLyrics() {
         val tags = mapOf("title" to "Call Me", "artist" to "Kali Uchis", "album" to "Por vida", "track" to "2")
         Fixtures.track(music.resolve("Kali Uchis/Por vida (2015)/02 Call Me.flac"), seconds = 1.0, tags = tags)

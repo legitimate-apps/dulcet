@@ -12,6 +12,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import org.slf4j.LoggerFactory
 import java.nio.file.Files
 import java.nio.file.Path
+import java.text.Normalizer
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -714,7 +715,7 @@ class Scanner(
     /** Null when the tags don't place the song: an untagged file's title is its file name, and a ripper fills in names it doesn't know. */
     private fun songKey(title: String, artist: String, album: String, disc: Int?, track: Int?): SongKey? {
         if (track == null || PlaceholderTags.isAlbum(album) || PlaceholderTags.isArtist(artist) || PlaceholderTags.isTitle(title)) return null
-        fun normal(text: String) = text.trim().lowercase().replace(SPACES, " ")
+        fun normal(text: String) = Normalizer.normalize(text.trim().lowercase().replace(SPACES, " "), Normalizer.Form.NFC)
         return SongKey(normal(title), normal(artist), normal(album), disc ?: 1, track)
     }
 
