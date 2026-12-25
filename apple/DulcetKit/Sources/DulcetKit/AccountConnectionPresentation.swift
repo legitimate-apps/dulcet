@@ -817,6 +817,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         accountBehindForm.map { ($0.form, $0.status) } ?? (currentSnapshot.accountForm, currentSnapshot.accountConnection)
     }
     private var switchingToServerID: String?
+    /// The sign-in on the account page is the open account's own, as it is saved or changed; not a new server's or another saved one's.
+    private var formIsOpenAccounts: Bool { !addingServer && (switchingToServerID == nil || switchingToServerID == providerInstanceID) }
     private var pendingConnection: (@MainActor () -> Void)?
     private var refusalLook: Task<Void, Never>?
     /// The saved account the open question is about.
@@ -1436,7 +1438,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             // Reconnect pressed while a timer retry runs unseen replaces it, so the person's attempt
             // is shown and its failure is told as a manual one.
             cancelReconnectRetry()
-            if savedServerName != nil { savedReconnectEnabled = true }
+            // Another server isn't tried again by itself: it would go on as if it were the open account, and what was wrong would be gone.
+            if savedServerName != nil, formIsOpenAccounts { savedReconnectEnabled = true }
             localNetworkRetryUsed = false
             // Reconnect pressed on a library or search screen the reader is already drawing
             // connects where the person is: the screens keep their rows and go live in place.
@@ -1614,7 +1617,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
 
     /// Not when the refusal was about another server, on the way to it.
     private var activeAccountIsRefused: Bool {
-        guard savedServerName != nil, !addingServer, switchingToServerID == nil || switchingToServerID == providerInstanceID,
+        guard savedServerName != nil, formIsOpenAccounts,
               case let .failed(failure) = currentSnapshot.accountConnection else { return false }
         return failure.kind == .invalidCredentials || failure.kind == .deviceRemoved
     }
@@ -1774,6 +1777,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         keepAccountBehindForm()
         addingServer = false
         switchingToServerID = id
+        // The first letter typed after a refusal would bring the open account's state back, and take the cursor away.
+        if !formIsOpenAccounts { savedReconnectEnabled = false }
         prepareSavedServerRoutes?(id)
         submit(request)
     }
@@ -2010,6 +2015,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                     } else {
                         self.libraryAlbums = []
                     }
+                    if !self.formIsOpenAccounts { self.savedReconnectEnabled = true }
                     self.providerInstanceID = instanceID
                     self.endProtectedDataWait()
                     self.addingServer = false
@@ -2390,7 +2396,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                 self.localNetworkRetryUsed = true
                 self.submit(
                     request,
-                    inPlace: automatic || self.currentSnapshot.selectedDestination != .settings,
+                    inPlace: automatic || (self.currentSnapshot.selectedDestination != .settings && self.accountBehindForm == nil),
                     automatic: automatic
                 )
             }
@@ -2400,14 +2406,14 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     /// An answer from the privacy check, recorded where the person is. The spinner was waiting
     /// on it, and it can take as long as the person takes to answer the system's prompt, so
     /// someone who has gone to Library or Search meanwhile is not taken back to Connection:
-    /// Connection shows it when they come to it.
+    /// Connection shows it when they come to it. Another sign-in than the saved one says how it ended, also to whoever closed its page.
     private func publishLocalNetworkAnswer(
         _ answer: DulcetAccountFailurePresentation,
         request: DulcetAccountConnectRequest,
         automatic: Bool = false
     ) {
         let status = reconnectFailureStatus(answer, automatic: automatic)
-        guard currentSnapshot.selectedDestination == .settings else {
+        guard currentSnapshot.selectedDestination == .settings || accountBehindForm != nil else {
             publishInPlace(status: status, form: request)
             return
         }

@@ -303,7 +303,7 @@ private final class ManualReachability: DulcetReachabilityMonitoring {
 
 /// Virtual time for the session's delays: nothing runs until the test advances the clock.
 @MainActor
-private final class ManualDelays: DulcetDelayScheduling {
+final class ManualDelays: DulcetDelayScheduling {
     private final class Entry: DulcetLibraryReaderCancellable {
         let due: Duration
         var action: (@MainActor () -> Void)?
