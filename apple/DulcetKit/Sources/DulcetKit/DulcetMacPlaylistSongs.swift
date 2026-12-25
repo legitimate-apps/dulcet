@@ -153,13 +153,11 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
                 }
                 .dulcetSongShareHost(pointsAtMouse: true)
                 .onDeleteCommand(perform: edits == nil ? nil : { remove(rows.filter { selection.contains($0.id) }) })
-                .onChange(of: selection) { _, chosen in
-                    guard let row = rows.first(where: { chosen.contains($0.id) }) else { return store.songSelection.clear() }
-                    store.songSelection.select(.init(song: row.item.id, index: row.index)) { play(row) }
-                }
+                .onChange(of: selection) { _, _ in tellSelection(in: rows) }
                 .onChange(of: rows.map(\.id)) { _, ids in selection.formIntersection(ids) }
                 .onChange(of: all.map(\.id)) { old, new in selection = Row.chosen(selection, from: old, to: new) }
                 .onChange(of: window.items) { _, items in
+                    if store.songSelection.selected != nil { tellSelection(in: rows) }
                     if items.map(\.id) == arranged?.map(\.id) { arranged = nil }
                 }
                 .task(id: store.songSelection.songToReveal) { await reveal(store.songSelection.songToReveal, in: rows, proxy) }
@@ -187,6 +185,13 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
     }
 
     // MARK: Playing
+
+    /// Space, Return and the menu bar are for what is selected here.
+    private func tellSelection(in rows: [Row]) {
+        let chosen = rows.filter { selection.contains($0.id) }
+        guard let first = chosen.first else { return store.songSelection.clear() }
+        store.songSelection.select(.init(song: first.item.id, index: first.index), menu: { AnyView(menu(for: chosen)) }) { play(first) }
+    }
 
     /// The song plays on into the ones after it, as from any list.
     private func play(_ row: Row) {
