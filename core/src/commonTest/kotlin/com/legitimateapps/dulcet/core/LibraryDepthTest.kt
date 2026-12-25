@@ -486,7 +486,7 @@ class LibraryDepthTest {
         val reader = env.reader()
         val items = listOf(track("Zulu"), track("Alpha"))
         fun sorted(fallback: String = "title") = reader.applyMyLibraryCategory(
-            items, "myLibrary.songs", { it.rawId }, { if (it.rawId == "Zulu") 2L else 1L }, fallback,
+            items, "myLibrary.songs", { it.title }, false, { it.rawId }, { if (it.rawId == "Zulu") 2L else 1L }, fallback,
         ) { LibraryItem.Track(it.rawId, it.title, it.albumRawId, it.albumTitle, null, null, null, null, null, null, null, false, null, 0, LibraryPlayability.Downloaded, false) }
         assertEquals("title", reader.cache.libraryDepthState().sort("myLibrary.songs"))
         assertEquals(listOf("Alpha", "Zulu"), sorted().map { it.rawId })
