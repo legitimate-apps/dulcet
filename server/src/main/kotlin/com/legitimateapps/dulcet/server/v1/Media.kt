@@ -41,6 +41,7 @@ class ApiMedia(private val ctx:ServerContext) {
             execute("CREATE TABLE IF NOT EXISTS api_artwork_source(key TEXT PRIMARY KEY,artwork_id TEXT NOT NULL REFERENCES api_artwork(id) ON DELETE CASCADE,mime TEXT NOT NULL)")
             execute("CREATE INDEX IF NOT EXISTS api_artwork_source_id ON api_artwork_source(artwork_id)")
             execute("CREATE TABLE IF NOT EXISTS api_artwork_item(artwork_id TEXT NOT NULL REFERENCES api_artwork(id) ON DELETE CASCADE,type TEXT NOT NULL,item_id TEXT NOT NULL,PRIMARY KEY(artwork_id,type,item_id))")
+            execute("CREATE TABLE IF NOT EXISTS api_artwork_playlist(artwork_id TEXT NOT NULL REFERENCES api_artwork(id) ON DELETE CASCADE,playlist_id TEXT NOT NULL,covers TEXT NOT NULL,folders TEXT NOT NULL,PRIMARY KEY(artwork_id,playlist_id,covers,folders))")
             execute("CREATE TABLE IF NOT EXISTS api_artwork_grant(parent TEXT NOT NULL,user_id TEXT NOT NULL,id TEXT NOT NULL,size INTEGER NOT NULL,expires INTEGER NOT NULL,PRIMARY KEY(parent,user_id,id,size))")
             // Files that have no picture after all, so that reading ahead asks each of them once.
             execute("CREATE TABLE IF NOT EXISTS api_artwork_none(key TEXT PRIMARY KEY) WITHOUT ROWID")
@@ -86,6 +87,7 @@ class ApiMedia(private val ctx:ServerContext) {
 
     /** What each picture was given out for that the database does not say yet: that waits until nobody is writing. */
     private val given:MutableMap<String,java.util.concurrent.ConcurrentHashMap<Pair<String,String>,String>> = java.util.Collections.synchronizedMap(Bounded(20_000))
+    private val givenPlaylist:MutableMap<Pair<String,String>,java.util.concurrent.ConcurrentHashMap<Pair<String,String>,Boolean>> = java.util.Collections.synchronizedMap(Bounded(20_000))
     suspend fun <T> withCovers(answer:()->T):T = RequestFiles.answer(answer)
 
     private fun nonEmpty(path:Path)=Files.isRegularFile(path) && runCatching { Files.size(path)>0 }.getOrDefault(false)
@@ -136,13 +138,18 @@ class ApiMedia(private val ctx:ServerContext) {
         if(!art.mime.startsWith("image/")) return null
         val type=ctx.apiCatalog.kind(id) ?: return null
         val item=type to id
-        if(ctx.db.read { long("SELECT COUNT(*) FROM api_artwork_item WHERE artwork_id=? AND type=? AND item_id=?",art.id,type,id) }>0) given[art.id]?.remove(item)
+        val scope=if(type=="playlist") ctx.db.read { playlistScope(id,p.user.id) } else null
+        if(scope!=null) givenPlaylist.computeIfAbsent(art.id to id) { java.util.concurrent.ConcurrentHashMap() }[scope]=true
+        val storedItem=ctx.db.read { long("SELECT COUNT(*) FROM api_artwork_item WHERE artwork_id=? AND type=? AND item_id=?",art.id,type,id)>0 }
+        val storedScope=scope==null || ctx.db.read { long("SELECT COUNT(*) FROM api_artwork_playlist WHERE artwork_id=? AND playlist_id=? AND covers=? AND folders=?",art.id,id,scope.first,scope.second)>0 }
+        if(storedItem && storedScope) { given[art.id]?.remove(item); if(scope!=null) givenPlaylist[art.id to id]?.remove(scope) }
         else {
             given.computeIfAbsent(art.id) { java.util.concurrent.ConcurrentHashMap() }[item]=art.mime
-            ctx.db.later("artwork" to (art.id to item)) {
+            ctx.db.later("artwork" to Triple(art.id,item,scope)) {
                 // Cache files can outlive a rolled-back transaction; restore their database metadata.
                 execute("INSERT OR IGNORE INTO api_artwork VALUES(?,?)",art.id,art.mime)
                 execute("INSERT OR IGNORE INTO api_artwork_item VALUES(?,?,?)",art.id,type,id)
+                if(scope!=null) execute("INSERT OR IGNORE INTO api_artwork_playlist VALUES(?,?,?,?)",art.id,id,scope.first,scope.second)
             }
         }
         return j("id" to art.id)
@@ -241,9 +248,37 @@ class ApiMedia(private val ctx:ServerContext) {
         } }
         file.second?.let { ctx.wholeSongs.read(it.path);serveFile(call,it.path,ContentType.parse(it.mime),songs=ctx.openSongs) } ?: serveArt(call,value["id"]!!.jsonPrimitive.content,value["size"]!!.jsonPrimitive.int,file.first!!)
     }
+    private fun Db.Session.playlistScope(playlistId:String,userId:String):Pair<String,String> {
+        val covers=ctx.playlistPictures.covers(playlistId,userId)
+        val pred=ctx.access.catalogPredicate(userId,"track","t")
+        val folders=covers.flatMapTo(LinkedHashSet()) { cover ->
+            if(cover.startsWith("mf-")) query("SELECT CAST(folder_id AS TEXT) AS f FROM track WHERE id=?",cover.removePrefix("mf-")) { it.string("f") }
+            else {
+                val album=cover.removePrefix("al-")
+                val (folderArt,artTrack)=single("SELECT folder_art,art_track_id FROM album WHERE id=?",album) { it.stringOrNull("folder_art") to it.stringOrNull("art_track_id") } ?: (null to null)
+                val fromDir=folderArt?.let { art -> query("SELECT DISTINCT CAST(t.folder_id AS TEXT) AS f FROM track t WHERE t.album_id=? AND t.parent_dir=? AND $pred",album,Path.of(art).parent?.toString().orEmpty()) { it.string("f") } }.orEmpty()
+                fromDir.ifEmpty {
+                    artTrack?.takeIf { ctx.access.canReadCatalog(userId,"track",it) }?.let { query("SELECT CAST(folder_id AS TEXT) AS f FROM track WHERE id=?",it) { r -> r.string("f") } }
+                        ?: query("SELECT CAST(t.folder_id AS TEXT) AS f FROM track t WHERE t.album_id=? AND t.has_embedded_art=1 AND $pred ORDER BY t.id LIMIT 1",album) { it.string("f") }
+                }
+            }
+        }
+        return covers.joinToString("\n") to folders.sorted().joinToString(",")
+    }
     private fun visibleArtwork(userId:String,id:String):Boolean = ctx.db.read {
         (query("SELECT type,item_id FROM api_artwork_item WHERE artwork_id=?",id) { it.string("type") to it.string("item_id") }+given[id].orEmpty().keys).distinct()
-            .any { (type,item) -> if(type=="playlist") ctx.access.playlists.may(userId,item,com.legitimateapps.dulcet.server.auth.PlaylistAction.Read) else ctx.access.canReadCatalog(userId,type,item) }
+            .any { (type,item) ->
+                if(type!="playlist") ctx.access.canReadCatalog(userId,type,item)
+                else ctx.access.playlists.may(userId,item,com.legitimateapps.dulcet.server.auth.PlaylistAction.Read) && run {
+                    val scopes=query("SELECT covers,folders FROM api_artwork_playlist WHERE artwork_id=? AND playlist_id=?",id,item) { it.string("covers") to it.string("folders") }+givenPlaylist[id to item].orEmpty().keys
+                    if(scopes.isEmpty()) ctx.access.isUnrestricted(userId)
+                    else {
+                        val current=ctx.playlistPictures.covers(item,userId).joinToString("\n")
+                        val allowed=ctx.access.sourceIds(userId)
+                        scopes.any { (covers,folders) -> covers==current && folders.split(',').filter(String::isNotEmpty).all { it in allowed } }
+                    }
+                }
+            }
     }
     /** The type of a picture [userId] may see. */
     private fun artwork(userId:String,id:String):String = ctx.db.read {

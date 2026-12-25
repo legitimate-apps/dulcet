@@ -310,7 +310,7 @@ private fun albumList(ctx: ServerContext, call: Call, container: String, legacy:
         }
         "byGenre" -> {
             val genre = call.param("genre") ?: throw SubsonicError.missing("genre")
-            where = "al.id IN (SELECT t.album_id FROM track t JOIN track_genre g ON g.track_id = t.id WHERE g.genre = ?)"
+            where = "al.id IN (SELECT t.album_id FROM track t JOIN track_genre g ON g.track_id = t.id WHERE g.genre = ? AND ${ctx.access.catalogPredicate(call.user.id, "track", "t")})"
             args.add(genre)
             "al.name_order, al.id"
         }

@@ -287,6 +287,9 @@ class Catalog(private val db: Db, private val access: com.legitimateapps.dulcet.
 
     fun artists(userId: String, where: String = "ar.album_count > 0", args: List<Any?> = emptyList(), order: String = "ar.name_order, ar.id", limit: Int = -1, offset: Int = 0, elementName: String = "artist"): List<Node> = db.read {
         val unrestricted = access.isUnrestricted(userId) && access.sourceIds(userId).isNotEmpty()
+        val filter = if (!unrestricted && where == "ar.album_count > 0")
+            "EXISTS(SELECT 1 FROM album_artist aa JOIN track vt ON vt.album_id=aa.album_id WHERE aa.artist_id=ar.id AND ${access.catalogPredicate(userId,"track","vt")})"
+        else where
         val countProjection = if (unrestricted) {
             "ar.album_count AS visible_album_count, ar.song_count AS visible_song_count,"
         } else {
@@ -299,7 +302,7 @@ class Catalog(private val db: Db, private val access: com.legitimateapps.dulcet.
                a.starred AS u_starred, a.rating AS u_rating, li.added AS u_added FROM artist ar
                LEFT JOIN annotation a ON a.user_id = ? AND a.item_type = 'artist' AND a.item_id = ar.id
                LEFT JOIN library_item li ON li.user_id = ? AND li.item_type = 'artist' AND li.item_id = ar.id
-               WHERE ($where) AND ${access.catalogPredicate(userId,"artist","ar")} ORDER BY $order LIMIT ? OFFSET ?""",
+               WHERE ($filter) AND ${access.catalogPredicate(userId,"artist","ar")} ORDER BY $order LIMIT ? OFFSET ?""",
             userId, userId, *args.toTypedArray(), limit, offset,
         ) { row ->
             Node(elementName).apply {

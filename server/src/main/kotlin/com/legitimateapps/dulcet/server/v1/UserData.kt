@@ -256,7 +256,7 @@ class ApiUserData(private val ctx: ServerContext) {
 
     /** As [p] is shown it; whoever calls has made sure that they may see it. */
     private fun playlist(id:String,p:Principal):JsonObject? = db.read { single("""SELECT p.*,u.name AS owner_name,(SELECT display_name FROM api_profile WHERE user_id=p.owner_id) AS owner_display,(SELECT COUNT(*) FROM playlist_track WHERE playlist_id=p.id) AS item_count,
-            (SELECT COALESCE(SUM(t.duration),0) FROM playlist_track pt JOIN track t ON t.id=pt.track_id WHERE pt.playlist_id=p.id) AS duration FROM playlist p JOIN user u ON u.id=p.owner_id WHERE p.id=?""",id) { r ->
+            (SELECT COALESCE(SUM(t.duration),0) FROM playlist_track pt JOIN track t ON t.id=pt.track_id WHERE pt.playlist_id=p.id AND ${ctx.access.catalogPredicate(p.user.id,"track","t")}) AS duration FROM playlist p JOIN user u ON u.id=p.owner_id WHERE p.id=?""",id) { r ->
             val may=ctx.access.playlists.allowed(p.user.id,id); val public=r.bool("public")
             j("id" to id,"type" to "playlist","name" to r.string("name"),"description" to r.stringOrNull("comment"),"owner" to JsonObject(j("id" to r.string("owner_id"),"name" to r.string("owner_name"))+(r.stringOrNull("owner_display")?.let { j("displayName" to it) } ?: j())),"visibility" to if(public) "public" else "private","readOnly" to (PlaylistAction.ChangeSongs !in may),
                 "sharedWithMe" to (PlaylistAction.Leave in may),"permissions" to j("editDetails" to (PlaylistAction.ChangeDetails in may),"changeVisibility" to ((if(public) PlaylistAction.Withdraw else PlaylistAction.Publish) in may),"delete" to (PlaylistAction.Delete in may),"editRules" to ctx.smartPlaylists.mayEditRules(p.user.id,id)),"smart" to ctx.smartPlaylists.isSmart(id),"itemCount" to r.long("item_count"),"durationMs" to (r.double("duration")*1000).toLong(),"createdAt" to stamp(r.long("created")),"updatedAt" to stamp(r.long("changed")),"revision" to ctx.journal.revision("playlist",id)).let { row -> ctx.apiMedia.artworkRef(id,p)?.let { JsonObject(row+j("artwork" to it)) } ?: row }.let { row -> ctx.access.playlists.people(p.user.id,id).takeIf { it.isNotEmpty() }?.let { people -> JsonObject(row+j("peopleCount" to people.size,"people" to people.take(5).map { one -> JsonObject(j("id" to one.id,"name" to one.account)+(one.display?.let { j("displayName" to it) } ?: j())) })) } ?: row }
@@ -595,8 +595,10 @@ class ApiUserData(private val ctx: ServerContext) {
     private fun playlistName(body:JsonObject):String=text(body,"name").also { if(it.length !in 1..200) throw ApiProblem(400,"invalid-request") }
     private fun visibility(body:JsonObject):String=(if("visibility" in body) text(body,"visibility") else "private").also { if(it !in setOf("private","public")) throw ApiProblem(400,"invalid-request") }
     private fun requireScope(p:Principal,scope:String) = requireScopes(p,scope)
-    /** Null for an id never issued, and for a playlist [p] may not know about. */
-    private fun itemType(id:String,p:Principal):String? = db.read { listOf("track","album","artist","playlist").firstOrNull { long("SELECT COUNT(*) FROM $it WHERE id=?",id)>0 } }?.takeIf { it!="playlist" || ctx.access.playlists.may(p.user.id,id,PlaylistAction.Read) }
+    /** Null for an id never issued, and for an item or playlist [p] may not know about. */
+    private fun itemType(id:String,p:Principal):String? = db.read { listOf("track","album","artist","playlist").firstOrNull { long("SELECT COUNT(*) FROM $it WHERE id=?",id)>0 } }?.takeIf {
+        if(it=="playlist") ctx.access.playlists.may(p.user.id,id,PlaylistAction.Read) else ctx.access.canReadCatalog(p.user.id,it,id)
+    }
     private fun legacyType(type:String)=if(type=="track") "song" else type
     private fun apiType(type:String)=if(type=="song") "track" else type
     private fun Db.Session.journal(type:String,id:String,user:String,op:String) { execute("INSERT INTO api_journal(type,id,user_id,op,at) VALUES (?,?,?,?,?)",type,id,user,op,System.currentTimeMillis()) }
