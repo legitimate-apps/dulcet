@@ -124,6 +124,16 @@ internal fun AccountConnectScreen(
             dismissButton = { androidx.compose.material3.TextButton(onClick = { viewModel.replacement.answer(false) },
                 modifier = Modifier.testTag("account.replacement.cancel")) { Text(stringResource(R.string.cancel)) } })
     }
+    state.plainOffer?.let { address ->
+        androidx.compose.material3.AlertDialog(onDismissRequest = { viewModel.answerPlainOffer(false) },
+            modifier = Modifier.testTag("account.plainOffer"),
+            title = { Text(stringResource(SharedR.string.plain_offer_title)) },
+            text = { Text(stringResource(SharedR.string.plain_offer_body, address.removePrefix("http://"))) },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = { viewModel.answerPlainOffer(true) },
+                modifier = Modifier.testTag("account.plainOffer.connect")) { Text(stringResource(SharedR.string.plain_offer_confirm)) } },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { viewModel.answerPlainOffer(false) },
+                modifier = Modifier.testTag("account.plainOffer.cancel")) { Text(stringResource(R.string.cancel)) } })
+    }
     val signOutCallbacks = remember(viewModel) { viewModel.signOut.callbacks() }
     val context = LocalContext.current
     // Re-read on every sign-out step too: a finished sign-out may leave the form state unchanged.
