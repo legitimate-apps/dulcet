@@ -5,6 +5,9 @@ import CryptoKit
 import DulcetCore
 import DulcetKit
 import Foundation
+#if os(iOS)
+import UIKit
+#endif
 
 /// The core's artwork trim inputs, handed from its completion -- which runs on the main thread --
 /// to the main-actor caller awaiting it. Immutable, and only ever read on the main thread.
@@ -95,6 +98,19 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private let unknownLengthReservationBytes: Int64
     private var freeSpace: (value: DulcetDownloadFreeSpace, readAt: ContinuousClock.Instant)?
     private var freeSpaceRead: Task<Void, Never>?
+    /// What loads by itself goes a few at a time while the app runs, so songs arrive one after another. In the pocket the
+    /// system runs the app only now and then, so it gets a good number at once.
+    private static let automaticAtOnce = 3, automaticInPocket = 50
+    /// Over HTTP/2 every task runs at the same time, so those beyond the pace wait here, stopped.
+    private var pacedTaskIdentifiers: Set<Int> = []
+    private var isInFront = true { didSet { if isInFront != oldValue { paceChanged() } } }
+    var isPlaying = false { didSet { if isPlaying != oldValue { paceChanged() } } }
+    private var isAppRunning: Bool { isInFront || isPlaying }
+    /// A playing song's own bytes go before every download.
+    var songNeedsLink = false { didSet { if songNeedsLink != oldValue { applyPace() } } }
+    #if os(iOS)
+    private var handOver = UIBackgroundTaskIdentifier.invalid
+    #endif
     private enum Hold {
         /// This device is full: every download waits.
         case deviceFull
@@ -1947,6 +1963,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                                 }
                             }
                         }
+                        applyPace()
                         processSecuredDownloads()
                         resumePendingDownloads()
                         scheduleDownloadedAssetsSync()
@@ -2054,6 +2071,62 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         return space.isSystemAnswer ? .max : diskBudgetBytes
     }
 
+    func follow(startsInFront: Bool) {
+        #if os(iOS)
+        isInFront = startsInFront
+        for (name, inFront) in [(UIApplication.didEnterBackgroundNotification, false), (UIApplication.willEnterForegroundNotification, true)] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.isInFront = inFront }
+            }
+        }
+        #endif
+    }
+
+    private func paceChanged() {
+        applyPace()
+        guard !isAppRunning else { return endHandOver() }
+        #if os(iOS)
+        // Time to hand the next songs to the system before it stops the app.
+        if handOver == .invalid {
+            handOver = UIApplication.shared.beginBackgroundTask { [weak self] in
+                MainActor.assumeIsolated { self?.endHandOver() }
+            }
+        }
+        #endif
+        scheduleNextDownload()
+    }
+
+    private func endHandOver() {
+        #if os(iOS)
+        guard handOver != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(handOver)
+        handOver = .invalid
+        #endif
+    }
+
+    /// Stops the downloads that have to wait and lets the others go on.
+    private func applyPace() {
+        guard reconciled, remoteEligible, !identityRejected else { return }
+        let live = knownTasks.filter {
+            !removedTaskIdentifiers.contains($0.key) && !completedTaskIdentifiers.contains($0.key) && $0.value.state != .completed
+        }
+        pacedTaskIdentifiers.formIntersection(live.keys)
+        let needsLink = isAppRunning && songNeedsLink
+        let automatic = isAppRunning && !needsLink && live.count > Self.automaticAtOnce
+            ? Set(client?.automaticDownloadIdentifiers() ?? []) : []
+        var going = 0
+        for (identifier, task) in live.sorted(by: { $0.key < $1.key }) {
+            let comesByItself = task.taskDescription.map(automatic.contains) == true
+            let waits = needsLink || comesByItself && going >= Self.automaticAtOnce
+            if comesByItself, !waits { going += 1 }
+            if waits {
+                if task.state == .running { task.suspend(); pacedTaskIdentifiers.insert(identifier) }
+            } else if pacedTaskIdentifiers.remove(identifier) != nil, task.state == .suspended {
+                task.resume()
+            }
+        }
+    }
+
     /// Off the main thread: the system may take a quarter of a second to answer.
     private func readFreeSpaceThenSchedule() {
         guard freeSpaceRead == nil else { return }
@@ -2068,6 +2141,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     private func scheduleNextDownload() {
+        applyPace()
         guard reconciled, remoteEligible, networkReachable, !identityRejected, validatingDeliveries.isEmpty,
               pendingAutomaticDownloadsEnabled == nil, queuePrepareOperation == nil, let client else { return }
         guard let freeSpace = recentFreeSpace else { return readFreeSpaceThenSchedule() }
@@ -2084,7 +2158,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             requireMeteredOverride: !allowAutomaticDownloadsOnCurrentNetwork && !hasWiFiStagingCapacity,
             prioritizeMeteredOverride: !allowAutomaticDownloadsOnCurrentNetwork,
             automaticFreeBytes: freeSpace.automatic.addingClamped(arrived),
-            requestedFreeBytes: freeSpace.requested.addingClamped(arrived)
+            requestedFreeBytes: freeSpace.requested.addingClamped(arrived),
+            maximumAutomaticAtOnce: Int32(isAppRunning ? Self.automaticAtOnce : Self.automaticInPocket)
         ) { [weak self] outcome in
             Task { @MainActor [weak self] in
                 guard let self, generation == reconciliationGeneration else { return }
@@ -2094,7 +2169,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                     let wakeAgain = scheduleAfterPreparation
                     scheduleAfterPreparation = false
                     handlePreparationOutcome(outcome, fallbackItemID: nil)
-                    if outcome.prepared == nil { flushPendingMissingNotice(); fillMixes() }
+                    if outcome.prepared == nil { flushPendingMissingNotice(); fillMixes(); endHandOver() }
                     if wakeAgain || (outcome.terminalState == "waitingForWiFi" && allowAutomaticDownloadsOnCurrentNetwork) {
                         scheduleNextDownload()
                     }

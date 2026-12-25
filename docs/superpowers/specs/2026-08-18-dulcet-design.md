@@ -3741,6 +3741,13 @@ at a time and holds both kinds to its disk budget (§14.5).
 Turning Automatic Downloads off removes what came by itself, so it asks first, with the number of songs
 and their size.
 
+**Playing comes first.** While a song opens, runs dry, or on a slow link still has bytes to come, iOS and
+macOS stop every download and let them go on afterwards (the same signal that holds covers, §12.8). While
+the app is in front or plays, three songs that load by themselves go at a time, so songs arrive one after
+another; what somebody asked for isn't counted. In the background without playing the system stops the app,
+so up to 50 are handed over at once. A limit on connections can't do this: over HTTP/2 the system runs every
+task it was given side by side (OBSERVED 2026-12-25: 30 of 30, also with a limit of 3).
+
 One disk budget per account, user-configurable, with a strict priority order:
 
 | class | evictable |

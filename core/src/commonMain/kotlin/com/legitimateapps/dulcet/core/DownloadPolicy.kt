@@ -156,6 +156,8 @@ public sealed interface DownloadScheduleResult {
     /** The device itself has no room now. */
     public data object NotEnoughSpace : DownloadScheduleResult
     public data object TranscodeBudgetReservedForPlayback : DownloadScheduleResult
+    /** As many songs that load by themselves are on their way as may go at once. */
+    public data object EnoughAtOnce : DownloadScheduleResult
     /** Downloads are queued, but none can start on the current network. */
     public data object WaitingForUnmeteredNetwork : DownloadScheduleResult
 }
@@ -179,6 +181,8 @@ public data class DownloadSchedulingContext(
     val allowAutomaticDownloads: Boolean = true,
     /** Null where the platform folds its free space into [diskBudgetBytes]. */
     val freeSpace: DownloadFreeSpace? = null,
+    /** How many songs that load by themselves may be on their way at once; asked-for ones aren't counted. */
+    val maximumAutomaticAtOnce: Int = Int.MAX_VALUE,
 ) {
     init {
         require(serverId.isNotBlank())
@@ -561,6 +565,12 @@ internal class DownloadPolicyEngine(
             DownloadScheduleResult.NothingQueued
         }
 
+        if (!isManual(first) &&
+            rows.count { it.state == DownloadState.Downloading && !isManual(it) } >= context.maximumAutomaticAtOnce
+        ) {
+            return DownloadScheduleResult.EnoughAtOnce
+        }
+
         fun reservation(row: DownloadRecord): Long =
             row.exactByteLength ?: row.serverSnapshot.sizeBytes ?: context.unknownLengthReservationBytes
         // An executor may have handed many songs to its system at once; their bytes are spoken for.
@@ -609,6 +619,16 @@ internal class DownloadPolicyEngine(
             platformTaskIdentifier = started.downloadId.value,
             temporaryFilePath = files.temporaryPath(started).toString(),
         )
+    }
+
+    /** Songs on their way that nobody asked for. */
+    internal fun automaticOnTheirWay(serverId: String): List<DownloadId> {
+        val asked = explicitPlaylistTrackIds(serverId)
+        val automatic = database.offlineLibraryQueries.selectServerRetentions(serverId).executeAsList()
+            .filter { it.explicit_download == 0L && it.raw_id !in asked }
+            .map { DownloadIdentity(it.server_id, it.raw_id, it.transcode_profile) }.toHashSet()
+        return store.forServer(serverId).filter { it.state == DownloadState.Downloading && it.identity in automatic }
+            .map { it.downloadId }
     }
 
     fun nextRetryNotBefore(serverId: String, includeAutomatic: Boolean = true): Long? =

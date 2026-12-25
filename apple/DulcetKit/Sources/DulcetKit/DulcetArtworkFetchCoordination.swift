@@ -47,7 +47,9 @@ public final class DulcetArtworkFetchGate {
 
     private let maximumWait: Duration
     private let schedule: Scheduler
-    private var activeHold: Hold?
+    private var activeHold: Hold? {
+        didSet { songNeedsLink = activeHold != nil || isShared }
+    }
     private var expiredOpeningID: String?
     private var waiters: [Waiter] = []
     private var running: [UUID: (waiter: Waiter, since: ContinuousClock.Instant)] = [:] {
@@ -60,7 +62,14 @@ public final class DulcetArtworkFetchGate {
     /// Covers are on their way. What is only read in advance waits meanwhile.
     public nonisolated var isBusy: Bool { busyUntil.withLock { $0.map { .now < $0 } ?? false } }
     private var isDraining = false
-    private var room = DulcetPlaybackLinkRoom.ample
+    private var room = DulcetPlaybackLinkRoom.ample {
+        didSet { songNeedsLink = activeHold != nil || isShared }
+    }
+    /// A song opens, runs dry, or still has bytes to come on a slow link. Downloads wait meanwhile.
+    public private(set) var songNeedsLink = false {
+        didSet { if songNeedsLink != oldValue { songNeedsLinkChanged?(songNeedsLink) } }
+    }
+    public var songNeedsLinkChanged: (@MainActor (Bool) -> Void)?
     private var isShared: Bool { room != .all && room != .ample }
 
     /// When a cover's turn has come: the largest size the link is good for now, and whether it had to wait.

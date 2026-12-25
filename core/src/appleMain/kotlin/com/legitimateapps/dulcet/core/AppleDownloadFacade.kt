@@ -624,6 +624,12 @@ public class AppleDownloadClient(
         ).executeAsList()
     } catch (_: Throwable) { emptyList() }
 
+    /** Downloads on their way that nobody asked for. */
+    public fun automaticDownloadIdentifiers(): List<String> = try {
+        requireReconciled()
+        requireNotNull(engine).automaticOnTheirWay(account.providerInstanceId).map { it.value }
+    } catch (_: Throwable) { emptyList() }
+
     private fun clearMeteredOverride(downloadId: DownloadId) {
         requireNotNull(database).database.libraryDepthQueries.deleteEntry(
             account.providerInstanceId, METERED_DOWNLOAD_CATEGORY, downloadId.value,
@@ -735,7 +741,7 @@ public class AppleDownloadClient(
         completion: (AppleDownloadPreparationOutcomeDto) -> Unit,
     ): AppleDownloadOperation = prepareNextDownload(wallClockMilliseconds, diskBudgetBytes,
         unknownLengthReservationBytes, allowAutomaticDownloads, requireMeteredOverride,
-        prioritizeMeteredOverride, Long.MAX_VALUE, Long.MAX_VALUE, completion)
+        prioritizeMeteredOverride, Long.MAX_VALUE, Long.MAX_VALUE, Int.MAX_VALUE, completion)
 
     /** [automaticFreeBytes], [requestedFreeBytes]: [DownloadFreeSpace], as the system just answered. */
     public fun prepareNextDownload(
@@ -747,6 +753,7 @@ public class AppleDownloadClient(
         prioritizeMeteredOverride: Boolean,
         automaticFreeBytes: Long,
         requestedFreeBytes: Long,
+        maximumAutomaticAtOnce: Int,
         completion: (AppleDownloadPreparationOutcomeDto) -> Unit,
     ): AppleDownloadOperation = AppleDownloadOperationImpl(scope) {
         val outcome = try {
@@ -757,7 +764,10 @@ public class AppleDownloadClient(
                 diskBudgetBytes,
                 unknownLengthReservationBytes,
                 allowAutomaticDownloads = allowAutomaticDownloads,
-            ).copy(freeSpace = DownloadFreeSpace(automaticFreeBytes, requestedFreeBytes))
+            ).copy(
+                freeSpace = DownloadFreeSpace(automaticFreeBytes, requestedFreeBytes),
+                maximumAutomaticAtOnce = maximumAutomaticAtOnce,
+            )
             val overrides = if (requireMeteredOverride || prioritizeMeteredOverride) {
                 meteredDownloadIdentifiers().toHashSet()
             } else {
@@ -1759,6 +1769,8 @@ public class AppleDownloadClient(
             AppleDownloadPreparationOutcomeDto(null, null, "diskBudgetExceeded", null)
         DownloadScheduleResult.NotEnoughSpace ->
             AppleDownloadPreparationOutcomeDto(null, "waitingForSpace", null, null)
+        DownloadScheduleResult.EnoughAtOnce ->
+            AppleDownloadPreparationOutcomeDto(null, "queued", null, null)
         DownloadScheduleResult.TranscodeBudgetReservedForPlayback ->
             AppleDownloadPreparationOutcomeDto(null, "queued", null, null)
     }

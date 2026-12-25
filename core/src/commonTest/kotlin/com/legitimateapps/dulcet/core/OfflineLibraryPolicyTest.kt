@@ -23,6 +23,18 @@ class OfflineLibraryPolicyTest {
         assertNotNull(engine.record(explicit.identity))
     }
 
+    @Test fun whatWasAskedForGoesBesideAsManySongsAsMayComeByThemselves() = fixture { engine, policy ->
+        policy.setAutomaticDownloadsEnabled("a", true)
+        policy.reconcileAutomaticDownloads("a", listOf("one", "two", "three").map { AutomaticDownloadMember(request(it), 1) })
+        val pace = context().copy(freeSpace = DownloadFreeSpace(Long.MAX_VALUE, Long.MAX_VALUE), maximumAutomaticAtOnce = 2)
+        repeat(2) { assertIs<DownloadScheduleResult.Start>(engine.schedule(pace)) }
+        assertEquals(DownloadScheduleResult.EnoughAtOnce, engine.schedule(pace))
+        engine.enqueue(request("asked"))
+        assertEquals("asked", assertIs<DownloadScheduleResult.Start>(engine.schedule(pace)).record.identity.rawId)
+        assertEquals(2, engine.automaticOnTheirWay("a").size)
+        assertEquals(DownloadScheduleResult.EnoughAtOnce, engine.schedule(pace))
+    }
+
     @Test fun whatTurningOffSaysItRemovesIsWhatItRemoves() = fixture { engine, policy ->
         policy.setAutomaticDownloadsEnabled("a", true)
         val songs = listOf("asked", "first", "second").onEachIndexed { at, id -> cache(policy, id, at + 1L) }

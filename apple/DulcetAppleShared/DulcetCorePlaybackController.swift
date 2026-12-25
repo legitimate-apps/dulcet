@@ -219,7 +219,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         try await Task.sleep(for: .milliseconds(milliseconds))
     }
     private var serverOffsetAttempt: (id: String, milliseconds: Int64)?
-    private var routePlaybackWanted = false
+    private var routePlaybackWanted = false {
+        didSet { if routePlaybackWanted != oldValue { onPlaybackWantedChange?(routePlaybackWanted) } }
+    }
+    /// A song plays or is about to, and keeps the app running behind the lock screen.
+    var onPlaybackWantedChange: ((Bool) -> Void)?
     var wantsPlaybackConnectionRecovery: Bool { routePlaybackWanted && wireClient != nil && hasIdentityAuthority }
     var onPlaybackTransportRecovery: (@MainActor () -> Void)?
     /// Playback gave up on the server while the device has a network. Nothing else would ask again:
