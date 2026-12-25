@@ -787,15 +787,14 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
     }
 
     /// Has a read that brings nothing asked for once more beside it (``DulcetPlaybackTransportRetryPolicy/silence``).
-    /// The beginning of a light version goes to the player as it arrives, so it is asked for again only while
-    /// nothing of it has come.
+    /// The beginning of a light version is one of them: nothing of it reaches the player before all of it is here.
     private func watch(_ request: DulcetPlaybackResourceLoadRequest, progressive: ProgressivePlaybackBuffer?,
                        retrying: RetryingPlaybackLoadOperation,
                        silence: TimeInterval, after wait: TimeInterval) {
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + wait) { [weak self, weak retrying] in
             guard let self, let retrying else { return }
             let asks = lock.withLock { !holdsTransfers && !playbackPaused }
-            guard let look = retrying.look(for: silence, asks: asks, onlyBeforeProgress: progressive != nil) else { return }
+            guard let look = retrying.look(for: silence, asks: asks) else { return }
             if let beside = look.beside {
                 Self.rangeGuardLogger.notice("Playback byte-range read is silent; asking beside it")
                 ask(request, progressive: progressive, retrying: retrying, generation: beside, isRetryAttempt: true)
@@ -1022,11 +1021,12 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                 mediaRequest.allowsConstrainedNetworkAccess = mediaRequest.allowsConstrainedNetworkAccess && self.sessionConfiguration.allowsConstrainedNetworkAccess
                 let task = self.sessionForLoading().dataTask(with: mediaRequest)
                 if prefetch { task.priority = URLSessionTask.lowPriority }
+                let read = UUID()
                 self.setTaskCompletion(taskIdentifier: task.taskIdentifier, prefetch: prefetch, receive: progressive.map { buffer in
                     { @Sendable data, response in
                         // A busy reply is never part of the audio representation, and of two reads side by side
                         // only the one that goes on fills it.
-                        if (response as? HTTPURLResponse)?.statusCode != 429, isCurrent() { buffer.append(data, response: response) }
+                        if (response as? HTTPURLResponse)?.statusCode != 429, isCurrent() { buffer.append(data, response: response, of: read) }
                     }
                 }, bodySnapshot: progressive.map { buffer in
                     { @Sendable in buffer.snapshot() }
@@ -1692,9 +1692,9 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
 
     /// When to look again, and the number of an attempt to be made beside the current one if that has brought nothing
     /// for `silence`. Nil once the read is over.
-    func look(for silence: TimeInterval, asks: Bool, onlyBeforeProgress: Bool = false) -> (wait: TimeInterval, beside: UInt64?)? {
+    func look(for silence: TimeInterval, asks: Bool) -> (wait: TimeInterval, beside: UInt64?)? {
         lock.lock()
-        guard !cancelled, completion != nil, !(onlyBeforeProgress && receivedProgress) else { lock.unlock(); return nil }
+        guard !cancelled, completion != nil else { lock.unlock(); return nil }
         let left = lastSign + silence - ProcessInfo.processInfo.systemUptime
         guard asks, inner != nil, busyDeadline == nil, left <= 0 else {
             lock.unlock()
@@ -2017,6 +2017,7 @@ private final class ProgressivePlaybackBuffer: @unchecked Sendable {
     private var primary: (any DulcetPlaybackResourceLoadOperation)?
     private var subscribers: [UUID: Subscriber] = [:]
     private var body = Data()
+    private var read: UUID?
     private var information: DulcetPlaybackContentInformation?
     private var terminal: DulcetPlaybackResourceLoadOutcome?
     private var retired = false
@@ -2069,9 +2070,15 @@ private final class ProgressivePlaybackBuffer: @unchecked Sendable {
             }
         }
     }
-    func append(_ data: Data, response: URLResponse?) {
+    /// The bytes of one `read`. Another one that takes its place starts from the beginning again.
+    func append(_ data: Data, response: URLResponse?, of read: UUID) {
         queue.async {
             guard self.terminal == nil, !self.retired else { return }
+            if read != self.read {
+                guard self.information == nil else { return }
+                self.body = Data()
+                self.read = read
+            }
             guard self.authority() else { self.reject(.transport); return }
             if self.body.isEmpty, let http = response as? HTTPURLResponse, http.statusCode == 200 {
                 self.start = 0 // A server that ignored Range answered the representation from zero.

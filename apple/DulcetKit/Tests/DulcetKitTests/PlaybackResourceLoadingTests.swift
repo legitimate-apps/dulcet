@@ -897,6 +897,8 @@ private final class ScriptedPlaybackURLProtocol: URLProtocol, @unchecked Sendabl
         case response(status: Int, headers: [String: String], body: Data)
         /// The head and `body`, then the connection lost before the declared length arrived.
         case endedByLostConnection(status: Int, headers: [String: String], body: Data)
+        /// The head and `body`, then silence.
+        case stalled(headers: [String: String], body: Data)
         case redirect(URL)
         case held(@Sendable () -> Void)
         /// No response at all: the connection could not be made or was refused at once.
@@ -926,6 +928,10 @@ private final class ScriptedPlaybackURLProtocol: URLProtocol, @unchecked Sendabl
         switch handler(request) {
         case let .held(started):
             started()
+        case let .stalled(headers, body):
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 206, httpVersion: "HTTP/1.1", headerFields: headers)!,
+                                cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: body)
         case let .failure(code):
             client?.urlProtocol(self, didFailWithError: URLError(code))
         case let .redirect(target):
@@ -2296,17 +2302,18 @@ extension PlaybackResourceLoadingTests {
 
 extension PlaybackResourceLoadingTests {
     /// A song that starts again while its server is away: the read the dead line swallowed must not be waited out.
-    @Test
-    func aSilentBeginningOfALightVersionIsAskedForAgainAndComesOnce() async {
+    @Test(arguments: [0, 20_000])
+    func aSilentBeginningOfALightVersionIsAskedForAgainAndComesOnce(cameBefore: Int) async {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [ScriptedPlaybackURLProtocol.self]
         let log = ScriptedRequestLog()
         ScriptedPlaybackURLProtocol.install { request in
-            guard log.record(request) > 1 else { return .held({}) }
-            return .response(status: 206, headers: [
-                "Content-Type": "audio/mpeg", "Content-Length": "32768", "ETag": "\"same\"",
-                "Content-Range": "bytes 0-32767/900000"
-            ], body: Data(repeating: 31, count: 32_768))
+            let headers = ["Content-Type": "audio/mpeg", "Content-Length": "32768", "ETag": "\"same\"",
+                           "Content-Range": "bytes 0-32767/900000"]
+            guard log.record(request) > 1 else {
+                return cameBefore == 0 ? .held({}) : .stalled(headers: headers, body: Data(repeating: 31, count: cameBefore))
+            }
+            return .response(status: 206, headers: headers, body: Data(repeating: 31, count: 32_768))
         }
         let resource = DulcetURLSessionPlaybackResource(
             expectedContainer: .mp3, authorizer: FixedPlaybackAuthorizer(url: URL(string: "https://source.invalid/stream")!),
