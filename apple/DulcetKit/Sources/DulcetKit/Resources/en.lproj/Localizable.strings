@@ -101,8 +101,6 @@
 "control.on" = "On";
 "control.off" = "Off";
 "player.buffering" = "Buffering…";
-"player.paused" = "Paused";
-"player.ready" = "Ready to play";
 "action.favorite" = "Add to Favorites";
 "action.unfavorite" = "Remove from Favorites";
 "action.volume" = "Volume";

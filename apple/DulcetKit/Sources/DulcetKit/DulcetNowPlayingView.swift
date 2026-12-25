@@ -1352,19 +1352,6 @@ struct DulcetNowPlayingView: View {
         .anchorPreference(key: DulcetPlayerLayoutKey.self, value: .bounds) { [.footer: $0] }
     }
 
-    /// iOS and Apple TV hold the time row in place as a selection opens. Its progress reads from the
-    /// new session immediately, including before that session is ready to seek.
-    static func showsProgressIndicator(
-        progressBegan: Bool,
-        phase: DulcetPlaybackPresentationPhase
-    ) -> Bool {
-#if os(iOS) || os(tvOS)
-        true
-#else
-        progressBegan || phase == .paused
-#endif
-    }
-
     private var playbackProgress: some View {
 #if os(tvOS)
         let timesGap = DulcetSpacing.xs
@@ -1372,20 +1359,13 @@ struct DulcetNowPlayingView: View {
         let timesGap = DulcetSpacing.xxs
 #endif
         return VStack(spacing: timesGap) {
-            if Self.showsProgressIndicator(progressBegan: player.progressBegan, phase: player.phase) {
-                // The state is read here, so a scrub redraws the player; the position is read
-                // inside, so a playback tick redraws only the progress and the times.
-                let preview = scrubPreview?.selection == ScrubSelection(player) ? scrubPreview?.seconds : nil
-                let cueShown = bufferingCueShown
-                DulcetLivePlaybackTime(store: store) { elapsed in
-                    progressRows(seconds: displayedSeconds(elapsed: elapsed, preview: preview), cueShown: cueShown)
-                }
-            } else if player.phase != .buffering {
-                Text(playbackPhaseLabel)
-                    .font(.subheadline)
-                    .dulcetForeground(.primaryTextOnWindow)
-                    .accessibilityLabel(playbackPhaseLabel)
-                    .frame(maxWidth: .infinity)
+            // From the first moment, also while the song is still opening: nothing below it moves when it starts.
+            // The state is read here, so a scrub redraws the player; the position is read
+            // inside, so a playback tick redraws only the progress and the times.
+            let preview = scrubPreview?.selection == ScrubSelection(player) ? scrubPreview?.seconds : nil
+            let cueShown = bufferingCueShown
+            DulcetLivePlaybackTime(store: store) { elapsed in
+                progressRows(seconds: displayedSeconds(elapsed: elapsed, preview: preview), cueShown: cueShown)
             }
         }
         .dulcetBufferingCue(for: player, shown: $bufferingCueShown)
@@ -1492,9 +1472,15 @@ struct DulcetNowPlayingView: View {
 #endif
 #endif
         } else {
+#if os(macOS)
+            // As tall as the slider that takes its place.
+            Slider(value: .constant(0)).hidden().accessibilityHidden(true)
+                .overlay { ProgressView(value: player.duration == nil ? 0 : seconds, total: durationSeconds) }
+#else
             ProgressView(value: player.duration == nil ? 0 : seconds, total: durationSeconds)
 #if os(iOS)
                 .frame(height: DulcetScrubber.rowHeight)
+#endif
 #endif
         }
 #endif
@@ -1539,14 +1525,6 @@ struct DulcetNowPlayingView: View {
 
     private var durationSeconds: Double {
         player.duration?.dulcetSeconds ?? 1
-    }
-
-    private var playbackPhaseLabel: String {
-        switch player.phase {
-        case .buffering: DulcetStrings.buffering
-        case .paused: DulcetStrings.paused
-        case .ready, .progressing: DulcetStrings.readyToPlay
-        }
     }
 
     private var repeatSymbol: String {
