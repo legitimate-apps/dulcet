@@ -1966,7 +1966,9 @@ default. The preference is:
   User-initiated server-offset seeking remains unavailable. Phase-2 automatic route recovery
   resumes Automatic MP3 by range. Explicit caps may use advertised legacy
   `transcodeOffset:1` to resolve a new remainder at the confirmed position. That remainder
-  does not support interactive seeking. A source already within the cap is not transcoded
+  does not support interactive seeking. The system player and the app show elapsed time and duration
+  from the start of the whole song. Only the decoder counts from the start of the remainder.
+  A source already within the cap is not transcoded
   (above), so the cost falls only on songs a cap actually shrinks.
 - **A cap makes preloads transcoded.** A preload under a cap is a transcode, and it counts against
   the §12.8 budget. The first `Server.Busy` attributable to a preload stops transcoded preloads, and

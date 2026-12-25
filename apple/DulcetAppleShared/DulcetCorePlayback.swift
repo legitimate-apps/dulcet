@@ -190,6 +190,7 @@ enum DulcetCorePlaybackPlanFactory {
             resource: wrapResource?(resource, expectedContainer) ?? resource,
             metadata: metadata
         )
+        plan.mediaTimeOffset = Double(corePlan.mediaTimeOffsetMilliseconds) / 1_000
         plan.duration = duration
         return plan
     }
