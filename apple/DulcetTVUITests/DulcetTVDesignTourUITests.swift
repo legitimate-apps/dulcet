@@ -20,7 +20,7 @@ import XCTest
 /// are focused for their shots, never pressed.
 final class DulcetTVDesignTourUITests: XCTestCase {
     /// Section order in the tvOS section bar, which is also the order the remote traverses.
-    private static let sections = ["listenNow", "library", "browse", "search", "nowPlaying", "settings"]
+    private static let sections = DulcetTVPages.sections
     private static let album = "Threshold Boundary"
     private var shotNumber = 0
 
@@ -96,7 +96,7 @@ final class DulcetTVDesignTourUITests: XCTestCase {
         // while the account connects, so the tour waits for that and launches again.
         step("listen-now", app) {
             app.launch()
-            // A saved-account restore can also land on an offline Listen Now page. Establish
+            // A saved-account restore can also land on an offline Home. Establish
             // the real account through its form regardless of which destination launched.
             guard self.launchSection(app) != nil,
                   self.connectContentTourByRemote(app, server: (url, username, password)) else { return false }
@@ -112,24 +112,20 @@ final class DulcetTVDesignTourUITests: XCTestCase {
             app.launch()
             guard let section = self.launchSection(app) else { return false }
             if section == "Account" {
-                guard app.navigationBars["Listen Now"].waitForExistence(timeout:60) else { return false }
+                guard self.waitFor(60, { DulcetTVPages.title(app) == "Home" }) else { return false }
             }
-            // Library is the person's own places: Playlists and Favorites, a link each.
             return self.selectSection(app, "library")
-                && app.buttons["dulcet.reader.section.playlists"].firstMatch.waitForExistence(timeout: 20)
-                && app.buttons["dulcet.reader.section.favourites"].firstMatch.exists
+                && DulcetTVPages.libraryColumn(app).waitForExistence(timeout: 20)
                 && self.settle(2)
         }
-        // Browse is the server's catalog: its categories, then Recently Added and Most Played.
         step("browse", app) {
-            self.selectSection(app, "browse")
-                && app.buttons["dulcet.reader.section.albums"].firstMatch.waitForExistence(timeout: 20)
-                && app.buttons["dulcet.reader.home.recentlyAdded.all"].firstMatch.waitForExistence(timeout: 30)
+            self.selectSection(app, "browse") && self.waitFor(30) { DulcetTVPages.title(app) == "New" }
+                && app.buttons["dulcet.library.album"].firstMatch.waitForExistence(timeout: 30)
                 && self.settle(3)
         }
         }
 
-        // An album: Browse's Albums, along the grid to Threshold Boundary, whose first track
+        // An album: Library's Albums, along the grid to Threshold Boundary, whose first track
         // carries the synced lyrics the lyrics shot needs, then Select.
         step("album", app) {
             let tile = app.buttons.matching(identifier: "dulcet.library.album")
@@ -274,20 +270,18 @@ final class DulcetTVDesignTourUITests: XCTestCase {
             "-dulcet-debug-account-password", server.password]
         app.launch()
         step("listen-now", app) {
-            app.navigationBars["Listen Now"].waitForExistence(timeout: 60)
+            self.waitFor(60) { DulcetTVPages.title(app) == "Home" }
                 && app.buttons["dulcet.library.album"].firstMatch.waitForExistence(timeout: 30)
         }
         step("library", app) {
-            self.selectSection(app, "library")
-                && app.buttons["dulcet.reader.section.playlists"].firstMatch.waitForExistence(timeout: 20)
+            self.selectSection(app, "library") && DulcetTVPages.libraryColumn(app).waitForExistence(timeout: 20)
         }
         step("browse", app) {
-            self.selectSection(app, "browse")
-                && app.buttons["dulcet.reader.section.albums"].firstMatch.waitForExistence(timeout: 20)
-                && app.buttons["dulcet.reader.home.recentlyAdded.all"].firstMatch.waitForExistence(timeout: 30)
+            self.selectSection(app, "browse") && self.waitFor(30) { DulcetTVPages.title(app) == "New" }
+                && app.buttons["dulcet.library.album"].firstMatch.waitForExistence(timeout: 30)
         }
         step("albums", app) {
-            self.pressByRemote(app.buttons["dulcet.reader.section.albums"].firstMatch, in: app, name: "Albums")
+            self.selectLibrarySection(app, "albums")
                 && app.buttons["dulcet.library.album"].firstMatch.waitForExistence(timeout: 30)
         }
         step("album", app) {
@@ -316,7 +310,7 @@ final class DulcetTVDesignTourUITests: XCTestCase {
                 && app.buttons["dulcet.streaming-quality.unmetered"].firstMatch.waitForExistence(timeout: 20)
                 && app.buttons["dulcet.streaming-quality.metered"].firstMatch.exists
         }
-        print("DULCET FOUNDATION platform=tvos tabs=Listen Now|Library|Browse|Search|Now Playing|Account shots=\(shotNumber)")
+        print("DULCET FOUNDATION platform=tvos tabs=Home|Library|New|Radio|Search|Now Playing|Account shots=\(shotNumber)")
     }
 
     @MainActor
@@ -326,7 +320,7 @@ final class DulcetTVDesignTourUITests: XCTestCase {
         // that account's local data. Answer it; the tour's fixture data is disposable.
         if acceptServerReplacement(app) {
             return waitFor(60) {
-                app.navigationBars["Listen Now"].exists || self.element(labelPrefix: "Connected to", in: app).exists
+                DulcetTVPages.title(app) == "Home" || self.element(labelPrefix: "Connected to", in: app).exists
             }
         }
         guard selectSection(app, "settings") else { return false }
@@ -346,7 +340,7 @@ final class DulcetTVDesignTourUITests: XCTestCase {
               typeByRemote(server.password, into: password, in: app, secure: true),
               pressByRemote(primary, in: app, name: "Connect") else { return false }
         return waitFor(60) {
-            app.navigationBars["Listen Now"].exists || self.element(labelPrefix: "Connected to", in: app).exists
+            DulcetTVPages.title(app) == "Home" || self.element(labelPrefix: "Connected to", in: app).exists
         }
     }
 
@@ -362,41 +356,21 @@ final class DulcetTVDesignTourUITests: XCTestCase {
     @MainActor
     private func enterBaselineSearch(_ text: String, in app: XCUIApplication) -> Bool {
         guard selectSection(app, "search") else { return false }
-        let field = app.textFields["dulcet.search.field"].firstMatch
-        guard field.waitForExistence(timeout: 10), press(.down, until: { field.hasFocus }, bound: 4) else { return false }
-        let current = field.value as? String ?? ""
-        XCUIRemote.shared.press(.select)
-        guard app.keyboards.firstMatch.waitForExistence(timeout: 8) else { return false }
-        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count) + text)
-        let done = app.buttons["done"].firstMatch
-        guard done.waitForExistence(timeout: 8), press(.down, until: { done.hasFocus }, bound: 6) else { return false }
-        XCUIRemote.shared.press(.select)
-        return app.keyboards.firstMatch.waitForNonExistence(timeout: 8)
+        _ = press(.down, until: { self.focusedSection(app) == nil }, bound: 4)
+        return DulcetTVPages.type(text, in: app)
     }
 
     @MainActor
     private func searchScreens(_ app: XCUIApplication) {
         let remote = XCUIRemote.shared
-        // Search with results, by remote: the section bar, the field, the query typed, Done.
+        // The genres before the first letter, then the results of a query.
         step("search-landing", app) {
-            self.selectSection(app, "search") && app.textFields["dulcet.search.field"].firstMatch.waitForExistence(timeout: 15)
-                && self.settle(1)
+            self.selectSection(app, "search") && app.searchFields.firstMatch.waitForExistence(timeout: 15) && self.settle(1)
         }
         step("search", app) {
-            guard self.selectSection(app, "search") else { return false }
-            let field = app.textFields["dulcet.search.field"].firstMatch
-            guard field.waitForExistence(timeout: 30),
-                  self.press(.down, until: { field.hasFocus }, bound: 4) else { return false }
-            remote.press(.select)
-            guard app.keyboards.firstMatch.waitForExistence(timeout: 5) else { return false }
-            field.typeText("Threshold")
-            let done = app.buttons["done"].firstMatch
-            guard done.waitForExistence(timeout: 5),
-                  self.press(.down, until: { done.hasFocus }, bound: 6) else { return false }
-            remote.press(.select)
-            guard app.keyboards.firstMatch.waitForNonExistence(timeout: 5),
+            guard self.enterBaselineSearch("Threshold", in: app),
                   app.buttons["dulcet.search.result.0"].firstMatch.waitForExistence(timeout: 30) else { return false }
-            // Onto the first result, so the shot shows a focused row as well as the list.
+            // Onto the first result, so the shot shows a focused one as well as the rest.
             let results = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'dulcet.search.result.'"))
             _ = self.press(.down, until: { self.focused(in: results) != nil }, bound: 3)
             return self.settle(1.5)
@@ -544,14 +518,13 @@ final class DulcetTVDesignTourUITests: XCTestCase {
         return element.exists ? element : nil
     }
 
-    /// The navigation bar a launch settles on, Connection or Library, or nil after 30 s.
+    /// The page a launch settles on, Account or Home, or nil after 30 s.
     @MainActor
     private func launchSection(_ app: XCUIApplication) -> String? {
         var section: String?
         _ = waitFor(30) {
-            let bar = app.navigationBars.firstMatch
             section = app.descendants(matching: .any)["dulcet.account.settingsForm"].firstMatch.exists ? "Account"
-                : (bar.exists && ["Account", "Listen Now"].contains(bar.identifier) ? bar.identifier : nil)
+                : DulcetTVPages.title(app).flatMap { ["Account", "Home"].contains($0) ? $0 : nil }
             return section != nil
         }
         return section
@@ -560,7 +533,7 @@ final class DulcetTVDesignTourUITests: XCTestCase {
     /// Whether the Now Playing scrubber reports a position past zero.
     @MainActor
     private func progressAdvanced(_ app: XCUIApplication) -> Bool {
-        let progress = app.progressIndicators["Now Playing"].firstMatch
+        let progress = DulcetTVPages.progress(app)
         // One snapshot, so a redraw between reads means "not yet" rather than a failed test.
         guard let value = (try? progress.snapshot())?.value as? String else { return false }
         return !value.hasPrefix("0:00 ")
@@ -581,6 +554,7 @@ final class DulcetTVDesignTourUITests: XCTestCase {
     /// own control, Select.
     @MainActor
     private func selectSection(_ app: XCUIApplication, _ section: String) -> Bool {
+        if DulcetTVPages.isReady(section, leavingPlayerIn: app) { return true }
         guard let target = Self.sections.firstIndex(of: section) else { return false }
         if focusedSection(app) == nil, !press(.up, until: { self.focusedSection(app) != nil }, bound: 4) {
             XCUIRemote.shared.press(.menu)
@@ -601,38 +575,6 @@ final class DulcetTVDesignTourUITests: XCTestCase {
     @MainActor
     private func tourLibrarySections(_ app: XCUIApplication, server: Server) {
         let remote = XCUIRemote.shared
-        for (row, screen) in [("recentlyAdded", "recently-added"), ("recentlyPlayed", "recently-played"), ("mostPlayed", "most-played")] {
-            step(screen, app) {
-                // Keep the first two Home photographs' original play history. The lower
-                // frequent shelf needs enough real fixture albums to traverse horizontally:
-                // a singleton shelf's full-width focus section traps the remote on its card.
-                // Recently played also needs real plays on the server: Listen Now draws no such
-                // shelf until it has history (run 41781975477 showed only New and Explore).
-                if row != "recentlyAdded", !self.seedMostPlayedFixture(server: server) { return false }
-                // Each independent full-list photograph starts from the same real account launch
-                // as Library's proven first shot, so a previous list's scroll/focus is not reused.
-                app.terminate()
-                app.launch()
-                guard self.launchSection(app) == "Listen Now" else { return false }
-                // Recently played is Listen Now's first shelf; the other two are Browse's.
-                let all: XCUIElement
-                if row == "recentlyPlayed" {
-                    all = app.buttons["dulcet.listenNow.recent.all"].firstMatch
-                } else {
-                    guard self.selectLibrarySection(app, "home") else { return false }
-                    all = app.buttons["dulcet.reader.home.\(row).all"].firstMatch
-                    // Browse is a List: a shelf below the fold has no row until focus nears it.
-                    for _ in 0..<12 where !all.exists {
-                        remote.press(.down)
-                        _ = self.settle(0.4)
-                    }
-                }
-                guard all.waitForExistence(timeout: 30), self.focusHomeAllByRemote(all, in: app) else { return false }
-                remote.press(.select)
-                return app.buttons.matching(identifier: "dulcet.library.album").firstMatch.waitForExistence(timeout: 30)
-                    && self.settle(2)
-            }
-        }
         step("all-albums", app) {
             self.selectLibrarySection(app, "albums")
                 && app.buttons.matching(identifier: "dulcet.library.album").firstMatch.waitForExistence(timeout: 30)
@@ -749,7 +691,7 @@ final class DulcetTVDesignTourUITests: XCTestCase {
                 && app.buttons.matching(identifier: "dulcet.reader.track").firstMatch.waitForExistence(timeout: 30)
                 && self.settle(1)
         }
-        if !app.buttons["dulcet.reader.section.albums"].firstMatch.exists { remote.press(.menu) }
+        if !DulcetTVPages.libraryColumn(app).exists { remote.press(.menu) }
         step("favourites", app) {
             self.selectLibrarySection(app, "favourites") && self.settle(2)
         }
@@ -965,82 +907,26 @@ final class DulcetTVDesignTourUITests: XCTestCase {
         return tile.waitForExistence(timeout: 15) && focusByRemote(tile, in: app, bound: 24)
     }
 
-    /// Walk the real remote focus graph to a Home header. Header buttons sit at the far right;
-    /// a lone card cannot move Right, and repeatedly walking only Up/Down skips those buttons.
-    @MainActor
-    private func focusHomeAllByRemote(_ target: XCUIElement, in app: XCUIApplication) -> Bool {
-        var traversed: [String: [String: Int]] = [:]
-        let shelves = ["recentlyAdded", "recentlyPlayed", "mostPlayed", "favourites"]
-        for index in 0..<160 {
-            if target.hasFocus { return true }
-            let held = app.descendants(matching: .any).matching(NSPredicate(format: "hasFocus == true")).firstMatch
-            guard held.exists else {
-                XCUIRemote.shared.press(.down)
-                continue
-            }
-            // Frame coordinates change as Home scrolls. Use the owning shelf plus the named
-            // control/card as the graph node, so scrolling cannot hide a repeated dead end.
-            let owner = shelves.first { row in
-                let shelf = app.descendants(matching: .any)["dulcet.reader.home.\(row)"].firstMatch
-                return shelf.exists && shelf.descendants(matching: .any)
-                    .matching(NSPredicate(format: "hasFocus == true")).firstMatch.exists
-            } ?? "section-bar"
-            let key = owner + "|" + held.identifier + "|" + held.label
-            let from = held.frame, to = target.frame
-            let dx = to.midX - from.midX, dy = to.midY - from.midY
-            let horizontal: (String, XCUIRemote.Button) = dx >= 0 ? ("right", .right) : ("left", .left)
-            let vertical: (String, XCUIRemote.Button) = dy >= 0 ? ("down", .down) : ("up", .up)
-            let oppositeHorizontal: (String, XCUIRemote.Button) = dx >= 0 ? ("left", .left) : ("right", .right)
-            let oppositeVertical: (String, XCUIRemote.Button) = dy >= 0 ? ("up", .up) : ("down", .down)
-            let horizontalGap = to.maxX < from.minX || to.minX > from.maxX ? abs(dx) : 0
-            let verticalGap = to.maxY < from.minY || to.minY > from.maxY ? abs(dy) : 0
-            let toward = horizontalGap > verticalGap
-                ? [horizontal, vertical, oppositeVertical, oppositeHorizontal]
-                : [vertical, horizontal, oppositeHorizontal, oppositeVertical]
-            let counts = traversed[key] ?? [:]
-            // Prefer an untried edge from this actual node; geometric greed alone cycled on the
-            // one-card shelves. If all four were explored, take the least traversed edge.
-            let direction = toward.enumerated().min { lhs, rhs in
-                let a = counts[lhs.element.0] ?? 0, b = counts[rhs.element.0] ?? 0
-                return a == b ? lhs.offset < rhs.offset : a < b
-            }!.element
-            traversed[key, default: [:]][direction.0, default: 0] += 1
-            print("DULCET TV HOME GRAPH step=\(index) target=\(target.identifier) node=\(key) direction=\(direction.0)")
-            XCUIRemote.shared.press(direction.1)
-            _ = settle(0.15)
-        }
-        return target.hasFocus
-    }
-
-    /// Restore Library's section bar before traversing it. The app's Library tab restores its
-    /// pushed page; choosing that tab alone cannot expose the section controls underneath it.
+    /// Opens one of Library's pages by its row in the column at the left.
     @MainActor
     private func selectLibrarySection(_ app: XCUIApplication, _ section: String) -> Bool {
-        // Library holds the person's own places; Browse holds the server's catalog, and "home"
-        // is Browse's root, whose shelves carry the full lists.
-        guard ["home", "albums", "artists", "genres", "playlists", "favourites"].contains(section) else { return false }
         if !app.alerts.firstMatch.exists, !app.keyboards.firstMatch.exists,
            app.cells.matching(NSPredicate(format: "hasFocus == true")).firstMatch.exists {
             XCUIRemote.shared.press(.menu)
             _ = settle(0.5)
         }
-        let personal = section == "playlists" || section == "favourites"
-        guard selectSection(app, personal ? "library" : "browse") else { return false }
-        let anchor = app.buttons["dulcet.reader.section.\(personal ? "playlists" : "albums")"].firstMatch
-        // A pushed page hides the root's links. Menu pops the stack only from content focus; from
-        // the app bar Menu has the system's leave-app meaning.
-        for _ in 0..<6 where !anchor.exists {
+        let column = DulcetTVPages.libraryColumn(app)
+        if !column.exists, !selectSection(app, "library") { return false }
+        // A pushed page hides the column. Menu goes back only from the page; from the bar it leaves the app.
+        for _ in 0..<6 where !column.waitForExistence(timeout: 3) {
             if focusedSection(app) != nil {
                 guard press(.down, until: { self.focusedSection(app) == nil }, bound: 6) else { return false }
             }
             XCUIRemote.shared.press(.menu)
-            _ = waitFor(3) { anchor.exists }
             guard app.state == .runningForeground else { return false }
         }
-        guard anchor.waitForExistence(timeout: 10) else { return false }
-        if section == "home" { return true }
-        let link = app.buttons["dulcet.reader.section.\(section)"].firstMatch
-        return pressByRemote(link, in: app, name: section) && link.waitForNonExistence(timeout: 20)
+        guard column.exists, let row = DulcetTVPages.libraryRow(section, in: app) else { return false }
+        return pressByRemote(row, in: app, name: section)
     }
 
     // MARK: - Account states, reached through the shipping form
@@ -1055,7 +941,7 @@ final class DulcetTVDesignTourUITests: XCTestCase {
         defer { refused.release(); silent.release() }
         app.launchArguments = ["-dulcet-debug-scrobble-delivery-marker"]
         app.launch()
-        if launchSection(app) == "Listen Now" {
+        if launchSection(app) == "Home" {
             guard connectByLaunchHook(app, server: server), signOutByRemote(app) else { return }
             app.terminate()
             app.launchArguments = ["-dulcet-debug-scrobble-delivery-marker"]
@@ -1079,7 +965,7 @@ final class DulcetTVDesignTourUITests: XCTestCase {
         }
         step("first-run-search", app) {
             self.selectSection(app, "search")
-                && app.textFields["dulcet.search.field"].firstMatch.waitForExistence(timeout: 15)
+                && app.searchFields.firstMatch.waitForExistence(timeout: 15)
                 && self.settle(1)
         }
         step("now-playing-empty", app) {
@@ -1205,7 +1091,7 @@ final class DulcetTVDesignTourUITests: XCTestCase {
         app.launch()
         // The heading names the server and takes no focus; the button under it does.
         let reconnect = app.buttons["dulcet.account-connect.primary-action"].firstMatch
-        return self.launchSection(app) == "Listen Now" && self.selectSection(app, "settings")
+        return self.launchSection(app) == "Home" && self.selectSection(app, "settings")
             && self.element(labelPrefix: "Reconnect to", in: app).waitForExistence(timeout: 15)
             && self.focusByRemote(reconnect, in: app) && self.settle(1)
     }
@@ -1224,11 +1110,11 @@ final class DulcetTVDesignTourUITests: XCTestCase {
         ]
         app.launch()
         let deadline = ContinuousClock.now.advanced(by: .seconds(60))
-        while app.navigationBars.firstMatch.identifier != "Listen Now", ContinuousClock.now < deadline {
+        while DulcetTVPages.title(app) != "Home", ContinuousClock.now < deadline {
             Thread.sleep(forTimeInterval: 0.25)
         }
-        guard app.navigationBars.firstMatch.identifier == "Listen Now" else {
-            XCTFail("A connection made at launch must land on Listen Now: " + app.debugDescription)
+        guard DulcetTVPages.title(app) == "Home" else {
+            XCTFail("A connection made at launch must land on Home: " + app.debugDescription)
             return false
         }
         guard selectSection(app, "settings") else {
@@ -1474,70 +1360,6 @@ final class DulcetTVDesignTourUITests: XCTestCase {
     // MARK: - Queries
 
     private typealias Server = (url: String, username: String, password: String)
-
-    /// Populate only the disposable server's play history, never a destination in the app.
-    /// The singleton Home failure remains evidence; this photographs the populated state too.
-    private func seedMostPlayedFixture(server: Server) -> Bool {
-        guard let list = fixtureREST("getAlbumList2", [
-            URLQueryItem(name: "type", value: "newest"), URLQueryItem(name: "size", value: "100")
-        ], server: server)?["albumList2"] as? [String: Any],
-              let albums = list["album"] as? [[String: Any]], albums.count > 1 else { return false }
-        for album in albums {
-            guard let id = album["id"] as? String,
-                  let detail = fixtureREST("getAlbum", [URLQueryItem(name: "id", value: id)], server: server)?["album"] as? [String: Any],
-                  let songs = detail["song"] as? [[String: Any]], let songID = songs.first?["id"] as? String,
-                  fixtureREST("scrobble", [
-                    URLQueryItem(name: "id", value: songID),
-                    URLQueryItem(name: "submission", value: "true"),
-                    URLQueryItem(name: "time", value: String(Int64(Date().timeIntervalSince1970 * 1000)))
-                  ], server: server) != nil else { return false }
-        }
-        let frequent = fixtureREST("getAlbumList2", [
-            URLQueryItem(name: "type", value: "frequent"), URLQueryItem(name: "size", value: "100")
-        ], server: server)?["albumList2"] as? [String: Any]
-        let count = (frequent?["album"] as? [[String: Any]])?.count ?? 0
-        print("DULCET TV TOUR FIXTURE most-played albums=\(count) seeded=\(albums.count)")
-        return count >= albums.count
-    }
-
-    /// Authenticated REST setup for the opt-in tour's explicitly disposable loopback fixture.
-    private func fixtureREST(_ endpoint: String, _ query: [URLQueryItem], server: Server) -> [String: Any]? {
-        guard ProcessInfo.processInfo.environment["DULCET_DESIGN_TOUR"] == "1",
-              var components = URLComponents(string: server.url), components.scheme == "http",
-              components.host == "127.0.0.1", components.port != nil else { return nil }
-        let salt = UUID().uuidString.replacingOccurrences(of: "-", with: "")
-        let token = Insecure.MD5.hash(data: Data((server.password + salt).utf8))
-            .map { String(format: "%02x", $0) }.joined()
-        let base = components.path.hasSuffix("/") ? String(components.path.dropLast()) : components.path
-        components.path = base + "/rest/" + endpoint
-        components.queryItems = [
-            URLQueryItem(name: "u", value: server.username), URLQueryItem(name: "t", value: token),
-            URLQueryItem(name: "s", value: salt), URLQueryItem(name: "v", value: "1.16.1"),
-            URLQueryItem(name: "c", value: "dulcet-design-tour"), URLQueryItem(name: "f", value: "json")
-        ] + query
-        guard let target = components.url else { return nil }
-        final class Outcome: @unchecked Sendable { var data: Data? }
-        let outcome = Outcome()
-        let done = DispatchSemaphore(value: 0)
-        let task = URLSession.shared.dataTask(with: target) { data, response, error in
-            if error == nil, (response as? HTTPURLResponse)?.statusCode == 200 { outcome.data = data }
-            done.signal()
-        }
-        task.resume()
-        guard done.wait(timeout: .now() + 15) == .success else {
-            task.cancel()
-            print("DULCET TV TOUR FIXTURE \(endpoint) timed out")
-            return nil
-        }
-        guard let data = outcome.data,
-              let document = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let envelope = document["subsonic-response"] as? [String: Any],
-              envelope["status"] as? String == "ok" else {
-            print("DULCET TV TOUR FIXTURE \(endpoint) did not return an ok envelope")
-            return nil
-        }
-        return envelope
-    }
 
     private struct FaultProxy {
         let url: String
