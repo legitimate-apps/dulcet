@@ -171,7 +171,7 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
         "getCoverArt" to { call ->
             val id = call.required("id")
             val image = withContext(Dispatchers.IO) {
-                if (ctx.serviceSongs.isId(id) || ctx.serviceSongs.isShown(call.user.id, id)) ctx.serviceSongs.cover(call.user.id, id, call.intOrNull("size")) else ctx.artwork.image(id, call.intOrNull("size"), call.user)
+                com.legitimateapps.dulcet.server.streaming.ServiceKind.symbol(id)?.let { com.legitimateapps.dulcet.server.media.Image(it, "image/png") } ?: if (ctx.serviceSongs.isId(id) || ctx.serviceSongs.isShown(call.user.id, id)) ctx.serviceSongs.cover(call.user.id, id, call.intOrNull("size")) else ctx.artwork.image(id, call.intOrNull("size"), call.user)
             } ?: throw SubsonicError.notFound("Artwork")
             // An artist's stand-in for a photo the Connections layer may still supply is kept briefly, not for years.
             call.ktor.response.headers.append(HttpHeaders.CacheControl, "private, max-age=${image.cacheSeconds ?: 315360000}")

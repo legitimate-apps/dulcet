@@ -1,8 +1,11 @@
 package com.legitimateapps.dulcet.server.api
 
 import com.legitimateapps.dulcet.server.ServerContext
+import com.legitimateapps.dulcet.server.streaming.AskedAlbum
+import com.legitimateapps.dulcet.server.streaming.AskedSong
 import com.legitimateapps.dulcet.server.streaming.MusicAssistantFailure
 import com.legitimateapps.dulcet.server.streaming.Players
+import com.legitimateapps.dulcet.server.streaming.ServiceKind
 import com.legitimateapps.dulcet.server.streaming.StreamingServices
 import com.legitimateapps.dulcet.server.v1.j
 import com.legitimateapps.dulcet.server.v1.origin
@@ -27,6 +30,10 @@ fun streamingHandlers(ctx: ServerContext): Map<String, Handler> {
     fun answer(call: Call) = extensionReply("dulcetStreaming", j(
         "service" to services.of(call.user.id).map { source -> JsonObject(j("id" to source.instance, "service" to source.service, "account" to source.account, "own" to source.own, "working" to source.working).filterValues { it != JsonNull }) },
         "available" to StreamingServices.OFFERED,
+        "more" to services.further,
+        "about" to ServiceKind.ALL.values.map { kind ->
+            JsonObject(j("service" to kind.id, "name" to kind.name, "color" to kind.color, "needs" to kind.needs, "tried" to kind.tried, "symbol" to kind.symbol).filterValues { it != JsonNull })
+        },
     ))
     fun step(value: JsonObject) = extensionReply("dulcetStreamingStep", value)
     /** This server as the person's device reaches it. A sign-in never crosses the internet unprotected. */
@@ -39,6 +46,18 @@ fun streamingHandlers(ctx: ServerContext): Map<String, Handler> {
             extensionReply("dulcetStreamingFinds", j(
                 "brings" to ctx.radio.brings(c.required("station")),
                 "song" to ctx.radio.shown(c.user.id, c.required("station")).map { j("id" to it.id, "title" to it.title, "artist" to it.artist, "coverArt" to it.id, "playable" to ctx.serviceSongs.isId(it.id)) },
+            ))
+        },
+        "findDulcetStreamingSongs" to handler { c ->
+            val asked = runCatching { (Json.parseToJsonElement(c.required("songs")) as JsonArray).map { it as JsonObject; AskedSong.of(it) } }.getOrNull()?.takeIf { it.size in 1..25 }
+                ?: throw SubsonicError(0, "songs is a JSON array of 1 to 25, each with key, artist and title", "invalid-request")
+            val album = c.param("album")?.let { text ->
+                runCatching { AskedAlbum.of(Json.parseToJsonElement(text) as JsonObject) }.getOrElse { throw SubsonicError(0, "album is a JSON object with title and artist", "invalid-request") }
+            }
+            val answer = ctx.serviceSongs.look(c.user.id, asked, album)
+            extensionReply("dulcetStreamingSongs", j(
+                "found" to answer.found.map { (key, song) -> j("key" to key, "song" to ctx.serviceSongs.node(song).toJson()) },
+                "waiting" to answer.waiting, "missing" to answer.missing, *listOfNotNull(answer.albumFound?.let { "albumFound" to it }).toTypedArray(),
             ))
         },
         "orderDulcetStreaming" to handler { c -> services.order(c.user.id, c.params("id")); answer(c) },

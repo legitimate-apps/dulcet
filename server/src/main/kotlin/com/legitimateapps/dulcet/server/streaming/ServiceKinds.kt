@@ -1,0 +1,82 @@
+package com.legitimateapps.dulcet.server.streaming
+
+/**
+ * What the apps show of a streaming service, so that one the server learns needs no new app: its [name], its own
+ * [color] behind the symbol, and what a person needs to play from it. [tried] is false until somebody has heard a song of it here.
+ */
+class ServiceKind(val id: String, val name: String, val color: String, val needs: String? = null, val tried: Boolean = false) {
+    /** For `getCoverArt`: a white symbol on nothing. */
+    val symbol get() = PREFIX + id
+
+    companion object {
+        private const val PREFIX = "service-"
+        private const val PAID = "Needs a subscription"
+        private const val PREMIUM = "Needs Premium"
+
+        val ALL = listOf(
+            ServiceKind("apple_music", "Apple Music", "#FA2E4A", PAID, tried = true),
+            ServiceKind("spotify", "Spotify", "#1FD661", PREMIUM),
+            ServiceKind("tidal", "TIDAL", "#000000", PAID),
+            ServiceKind("deezer", "Deezer", "#A238FF", PREMIUM),
+            ServiceKind("qobuz", "Qobuz", "#000000", PAID),
+            ServiceKind("soundcloud", "SoundCloud", "#FF5500", tried = true),
+            ServiceKind("ytmusic", "YouTube Music", "#FF0000", PREMIUM),
+            ServiceKind("bandcamp", "Bandcamp", "#1DA0C3"),
+            ServiceKind("qqmusic", "QQ Music", "#31C27C"),
+            ServiceKind("neteasecloudmusic", "NetEase Cloud Music", "#E60026"),
+            ServiceKind("yandex_music", "Yandex Music", "#FF5C28", PAID),
+            ServiceKind("zvuk_music", "Zvuk", "#141414", PAID),
+        ).associateBy { it.id }
+
+        /** They ask for something only somebody who runs programs of their own has: connected at Music Assistant, not from an app. */
+        val TECHNICAL = setOf("neteasecloudmusic", "zvuk_music")
+
+        /** Connected without a hitch, and no song ever came: Bandcamp's search gives no lengths to know a song by, and on 2026-12-25 it answered a server with a page for browsers. */
+        val SILENT = setOf("bandcamp")
+
+        fun name(id: String) = ALL[id]?.name ?: id.replace('_', ' ').replaceFirstChar(Char::uppercase)
+        fun isSymbol(id: String) = id.startsWith(PREFIX) && id.removePrefix(PREFIX) in ALL
+        fun symbol(id: String): ByteArray? = if (isSymbol(id)) ServiceKind::class.java.getResourceAsStream("/streaming/${id.removePrefix(PREFIX)}.png")?.use { it.readBytes() } else null
+    }
+}
+
+/**
+ * The steps of connecting a service, said for somebody who knows the service and Dulcet and nothing of what is
+ * between them. What isn't named here keeps the service's own words.
+ */
+internal object ServiceWords {
+    fun title(service: String, step: String?, said: String?, isSignIn: Boolean) = when {
+        step == "soloist_api_key" -> "Your Spotify Key"
+        isSignIn || service == "apple_music" && step != "app_token" || step == "device_login" || step == "authenticate" || said == null -> "Sign In to ${ServiceKind.name(service)}"
+        else -> plain(said)
+    }
+
+    /** Nothing where the page or the form itself says what to do. */
+    fun text(service: String, step: String?, said: String?, isSignIn: Boolean) = when {
+        isSignIn || service == "apple_music" && step != "app_token" || step == "authenticate" -> null
+        step == "soloist_api_key" -> "Spotify gives everyone with Premium a key of their own. Choose Generate API Key on its page, copy the key and paste it here. By connecting you accept Spotify's terms for it."
+        step == "device_login" -> "Check that ${ServiceKind.name(service)} shows this code"
+        else -> plain(said)
+    }
+
+    /** The name in Spotify's list is Music Assistant's own and can't be changed. */
+    fun progress(step: String?, said: String?) = if (step == "soloist_pairing")
+        "In the Spotify app, play any song, tap the speaker and choose “$PAIRING”. Your device has to be in the same network as your server."
+    else plain(said)
+
+    fun help(said: String?) = plain(said)?.takeUnless { "remote server" in it }
+
+    fun error(service: String, said: String?) = when {
+        said == null -> null
+        TOKEN.containsMatchIn(said) -> "${ServiceKind.name(service)} didn't take the sign-in. Try again."
+        PAIRING in said && "in time" in said -> "“$PAIRING” wasn't chosen in Spotify. If it isn't in Spotify's list, your device and your server are in different networks."
+        "already set up in" in said || "already used by another" in said -> "This account is already connected"
+        else -> plain(said)
+    }
+
+    private const val PAIRING = "Music Assistant Pairing"
+    private val PRODUCT = Regex("Music Assistant(?! Pairing)")
+    private val TOKEN = Regex("\\b(ARL|token|credentials?)\\b", RegexOption.IGNORE_CASE)
+    private val LOG = Regex("\\s*[^.]*\\bMusic Assistant log\\b[^.]*\\.")
+    private fun plain(said: String?) = said?.replace(LOG, "")?.replace(PRODUCT, "Dulcet")?.trim()?.ifEmpty { null }
+}
