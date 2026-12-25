@@ -363,9 +363,9 @@ final class DulcetQueueCarryRecognizer: UIGestureRecognizer {
     /// How long the finger rests in an edge zone before the list starts to move, so a drop on the
     /// last row in view does not scroll it away.
     static let edgeDwell: CFTimeInterval = 0.45
-    /// The fastest the list scrolls, in points a second, with the finger at or past the edge.
     /// How long a finger rests on a grabber before the row lifts, sooner than a row's menu opens.
     static let holdToLift: TimeInterval = 0.2
+    /// The fastest the list scrolls, in points a second, with the finger at or past the edge.
     static let maximumSpeed: CGFloat = 900 // design-token: allow scroll speed, not layout
 
     static func install(on scrollView: UIScrollView) {
